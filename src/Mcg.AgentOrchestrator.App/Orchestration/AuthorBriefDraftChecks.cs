@@ -66,7 +66,7 @@ internal static class AuthorBriefDraftChecks
             .ToArray();
         var numberedCriteria = criteria.Count == 0 || bulletedLines.Length == 0;
         var stackCriteria = AuthorBriefDraftStackCriteria.For(stack);
-        var developerDeferred = criteria.Any(stackCriteria.Matches);
+        var developerDeferred = stackCriteria.Criterion is null || criteria.Any(stackCriteria.Matches);
         var buildItemCount = SectionText("What to build").ReplaceLineEndings("\n").Split('\n')
             .Count(line => Regex.IsMatch(line.TrimStart(), @"^\d+\.", RegexOptions.CultureInvariant));
         var postLandingCriteria = criteria.Select((criterion, index) =>

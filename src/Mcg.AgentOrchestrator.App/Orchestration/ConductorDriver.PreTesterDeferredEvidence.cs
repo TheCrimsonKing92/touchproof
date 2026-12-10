@@ -8,12 +8,20 @@ internal sealed partial class ConductorDriver
 {
     internal Func<Goal, IReadOnlyList<string>, IReadOnlyDictionary<string, IReadOnlyList<string>>>? PreTesterFailureHistory { get; set; }
     internal Func<string, string>? PreTesterMainRevision { get; set; }
+    internal Func<string, string, string, IReadOnlyList<FindingEvidenceSelection>>? PreTesterDiffSelection { get; set; }
     internal PreTesterEvidenceRecorder? PreTesterRecorder { get; set; }
     internal PreTesterResolverObservationWindow? PreTesterResolverObservation { get; set; }
     internal PreTesterTestImpactPlanAttemptCoordinator? PreTesterPlanningAttempts { get; set; }
     internal TickTestImpactPlanMemo? CurrentTestImpactPlanMemo => _testImpactPlanMemo;
     private readonly PreTesterChangedFileGuardClasses _preTesterChangedFileGuards = new();
     private readonly DeveloperDeclarationResolutionCache _declaredResolutions = new(DeveloperDeferredTestSelections.CreateReusableResolver());
+
+    private void RecordPreTesterDeferredEvidenceDecline(Goal goal, TaskSpec developer,
+        PreTesterDeferredEvidenceDeclineClause clause, string? candidateSha, string? detail = null)
+    {
+        if (PreTesterDeferredEvidenceDecline.Format(developer, clause, candidateSha, detail) is { } message)
+            _recordTaskNote(goal.Id, developer.Id, message);
+    }
 
     private void RecordPreTesterDeferredEvidenceExit(
         Goal goal, TaskSpec developer, string testsField, PreTesterDeferredEvidenceExit exit,
@@ -41,13 +49,15 @@ internal sealed partial class ConductorDriver
         result = default!;
         var recorder = PreTesterRecorder ?? PreTesterEvidenceRecorder.FromLegacy(_recordFindingEvidenceRequest, _recordFindingEvidenceRun);
         var (prior, needsReplacementStartedEntry) = PreTesterStoredEntryRecovery.ReadAndHeal(goal, tester.Id, candidateSha, (entry, line) => recorder.Run(goal.Id, tester.Id, entry, line));
-        var decline = EvaluatePreTesterDeferredEvidenceGuard(developer, candidateSha, out var testsField);
+        var decline = PreTesterDeferredEvidenceDecline.Evaluate(
+            _focusedEvidenceRunnerConfigured, developer, candidateSha, out var testsField);
         if (decline != PreTesterDeferredEvidenceDeclineClause.None)
         {
             RecordPreTesterDeferredEvidenceDecline(goal, developer, decline, candidateSha);
             PreTesterStartedEvidence.TryAbandon(prior, decline.ToString(), (entry, line) => recorder.Run(goal.Id, tester.Id, entry, line));
             return false;
         }
+        testsField = PreTesterOptionalDeclaration(testsField);
         var priorEvidence = prior is { Outcome: "unusable" } ? _focusedEvidenceAttemptCoordinator.ReadFocusedReceiptEvidence(goal.Id, prior.ReceiptId, candidateSha!) : null;
         var apparatusUnusable = PreTesterApparatusReceiptClassifier.IsApparatusUnusable(priorEvidence);
         var refreshCount = PreTesterEvidenceRefreshRule.CountForCandidate(goal, tester.Id, candidateSha!);
@@ -78,25 +88,38 @@ internal sealed partial class ConductorDriver
             result = MakeResult(goal.Id.Value, goalPrefix, policy, FocusedEvidencePendingHeld(fromState, observation.Decision, observation.Kind));
             return true;
         }
-        var declaration = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-declared-resolve",
-            () => _declaredResolutions.Resolve(worktreePath, testsField, _cohortWorkspace?.ProjectHomeDirectoryOrNull, candidateSha));
-        if (declaration.Selections.Count == 0)
-        {
-            if (PreTesterStartedEvidence.TryAbandon(prior, nameof(PreTesterDeferredEvidenceExit.NoResolvedClasses), (entry, line) => recorder.Run(goal.Id, tester.Id, entry, line)))
-                return false;
-            RecordPreTesterDeferredEvidenceExit(goal, developer, testsField,
-                PreTesterDeferredEvidenceExit.NoResolvedClasses, prior?.Outcome, declaration.NotRun);
-            return false;
-}
         var settings = _getFindingEvidenceEngineSettings(goal);
-        var normalizedDeclaration = DeveloperDeferredTestSelectionNormalization.Normalize(declaration, settings);
-        var selected = new List<FindingEvidenceSelection>(normalizedDeclaration.Selections);
+        IReadOnlyList<FindingEvidenceSelection> diff;
+        try
+        {
+            var baseCommit = developer.LastDispatch!.BaseCommit!.Trim();
+            diff = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-diff-classes",
+                () => PreTesterDiffSelection is { } read ? read(worktreePath, baseCommit, candidateSha!) :
+                    _cohortWorkspace is null ? [] :
+                    PreTesterDiffTestClasses.Read(worktreePath, baseCommit, candidateSha!, settings));
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            const PreTesterDeferredEvidenceDeclineClause unavailable = PreTesterDeferredEvidenceDeclineClause.CandidateDiffUnavailable;
+            RecordPreTesterDeferredEvidenceDecline(goal, developer, unavailable, candidateSha, exception.Message);
+            PreTesterStartedEvidence.TryAbandon(prior, unavailable.ToString(), (entry, line) => recorder.Run(goal.Id, tester.Id, entry, line));
+            return false;
+        }
+
+        var declaration = ConductorTickStepLedger.MeasureWithinWalk("walk-pretester-declared-resolve",
+            () => string.IsNullOrWhiteSpace(testsField) ? new DeveloperDeferredTestSelection([], []) :
+                _declaredResolutions.Resolve(worktreePath, testsField, _cohortWorkspace?.ProjectHomeDirectoryOrNull, candidateSha));
+        var normalizedDiff = DeveloperDeferredTestSelectionNormalization.Normalize(new(diff, []), settings, preserveDiffOwner: true);
+        var normalizedDeclaration = DeveloperDeferredTestSelectionNormalization.NormalizePreTesterDeclaration(
+            declaration, settings, worktreePath);
+        var selected = normalizedDiff.Selections.Concat(normalizedDeclaration.Selections).ToList();
+        var primaryNotRun = normalizedDiff.NotRun.Concat(normalizedDeclaration.NotRun).ToArray();
         if (selected.Count == 0)
         {
-            if (PreTesterStartedEvidence.TryAbandon(prior, nameof(PreTesterDeferredEvidenceExit.NoNormalizedClasses), (entry, line) => recorder.Run(goal.Id, tester.Id, entry, line)))
-                return false;
-            RecordPreTesterDeferredEvidenceExit(goal, developer, testsField,
-                PreTesterDeferredEvidenceExit.NoNormalizedClasses, prior?.Outcome, normalizedDeclaration.NotRun);
+            var empty = diff.Count == 0 ? PreTesterDeferredEvidenceExit.NoTestClassChanged :
+                PreTesterDeferredEvidenceExit.ChangedClassesNotRunnable;
+            PreTesterStartedEvidence.TryAbandon(prior, empty.ToString(), (entry, line) => recorder.Run(goal.Id, tester.Id, entry, line));
+            RecordPreTesterDeferredEvidenceExit(goal, developer, testsField, empty, prior?.Outcome, primaryNotRun);
             return false;
         }
 
@@ -109,7 +132,7 @@ internal sealed partial class ConductorDriver
                 selected.AddRange(normalized.Selections);
         }
 
-        // Open requests follow Developer declarations, then brief- and Planner-named classes.
+        // Open requests follow diff, declaration, Brief and Planner selections.
         DeveloperDeferredTestSelectionNormalization.AddOpenFindingSelections(
             selected, goal, settings, (project, name) => _resolveFindingEvidenceSiblingClasses(goal, project, name));
         var resolverTick = PreTesterResolverObservation?.ActiveTick;
@@ -121,7 +144,7 @@ internal sealed partial class ConductorDriver
             _testImpactPlanMemo, PreTesterPlanningAttempts is null ? _cohortWorkspace?.IntegrationBranch : _integrationBranch,
             _preTesterChangedFileGuards, worktreePath,
             _getLandingFileScopes(goal), PreTesterMainRevision?.Invoke(worktreePath) ??
-            PreTesterGuardSelections.ReadMainRevision(worktreePath, _cohortWorkspace), candidateSha!, new(selected, normalizedDeclaration.NotRun),
+            PreTesterGuardSelections.ReadMainRevision(worktreePath, _cohortWorkspace), candidateSha!, new(selected, primaryNotRun),
             settings, prior, FormatFindingEvidenceSelection, (entry, line) => recorder.Run(goal.Id, tester.Id, entry, line),
             resolverTick, resolverBoundary, out var planningHold);
         if (guardRequest is not { } ready)
@@ -133,9 +156,7 @@ internal sealed partial class ConductorDriver
         if (abandoned) prior = null;
         needsReplacementStartedEntry |= abandoned;
         var distinct = augmented.Selections.ToArray();
-        var notRun = augmented.NotRun.ToList();
         var request = string.Join("; ", distinct.Select(FormatFindingEvidenceSelection));
-        var selectionNames = distinct.Select(FormatFindingEvidenceSelection).ToArray();
         var identity = FindingEvidenceExecutionClassifier.BuildRequestIdentity(new FindingEvidenceRequest(distinct));
         var refresh = PreTesterEvidenceRefreshRule.LatestForCandidate(goal, tester.Id, candidateSha!);
         var refreshId = CreateFindingEvidenceReceiptId(candidateSha!, "pre-tester-deferred-refresh", identity);
@@ -151,15 +172,19 @@ internal sealed partial class ConductorDriver
             "pre-tester-deferred",
             CreateFindingEvidenceBatchId(candidateSha!, salt, policy.Name, identity),
             [], ExecutionBasisIdentity: BuildFindingEvidenceExecutionBasisIdentity(settings), ReceiptId: receiptId);
+        var started = PreTesterStartedEvidence.CreateRequest(candidateSha!, receiptId, distinct, augmented.NotRun,
+            prior, normalizedDiff, normalizedDeclaration, guards);
+        void RecordStarted() => PreTesterStartedEvidence.RecordStarted(started,
+            (entry, line) => recorder.Request(goal.Id, tester.Id, entry, line));
         if (prior is null && needsReplacementStartedEntry)
-            PreTesterStartedEvidence.RecordStarted(candidateSha!, receiptId, selectionNames, notRun, (entry, line) => recorder.Request(goal.Id, tester.Id, entry, line));
+            RecordStarted();
         observation ??= PreTesterAttemptObservation.Reconcile(
             goal, policy, request, candidateSha, requestContext, TryReconcileFocusedEvidenceAttempt);
         var (completed, evidence, attempt, decision, kind) = observation;
         if (observation.IsPending)
         {
             if (prior is null && !needsReplacementStartedEntry && kind == ConductorParallelAcceptanceAttemptDecisionKind.Started)
-                PreTesterStartedEvidence.RecordStarted(candidateSha!, receiptId, selectionNames, notRun, (entry, line) => recorder.Request(goal.Id, tester.Id, entry, line));
+                RecordStarted();
             result = MakeResult(goal.Id.Value, goalPrefix, policy,
                 FocusedEvidencePendingHeld(fromState, decision, kind));
             return true;
@@ -183,9 +208,10 @@ internal sealed partial class ConductorDriver
                 otherFailures => EveryFailingTestIsInsideCandidateChanges(goal, attributionBatch, otherFailures, liveContext.FailureSourceRevisions)));
         if (attempt is not null)
             _focusedEvidenceAttemptCoordinator.RecordFocusedEvidenceRequestDispositions(attempt, requestContext.FindingRoundFingerprint, receiptId, []);
-        var runEntry = new PreTesterEvidenceEntry(outcome, candidateSha!, receiptId, selectionNames, notRun, attempt?.ResultPath, failingTests);
+        var runEntry = started with { Outcome = outcome, ResultPath = attempt?.ResultPath, FailingTests = failingTests };
         recorder.Run(goal.Id, tester.Id, runEntry, PreTesterUnusableReason.AppendTo(unusable, PreTesterFailureSignatureReader.AppendTo(
             PreTesterEvidenceIndexLines.FormatMarker(runEntry), outcome, failingTests, candidate?.TestResultPaths)));
+        _recordTaskNote(goal.Id, developer.Id, PreTesterDeferredEvidenceExitNote.FormatSelected(runEntry));
         if (PreTesterEvidenceRefreshRule.DecideAfterRun(refresh, receiptId, outcome) == PreTesterEvidenceRefreshDecision.ContinueAfterUnusableRefresh)
         {
             _recordTaskNote(goal.Id, developer.Id,
@@ -217,6 +243,22 @@ internal sealed partial class ConductorDriver
         result = ExecuteDispatchAndStart(
             refreshed, goalPrefix, policy, GoalLifecycle.ResolveState(refreshed, GetFacts(refreshed)));
         return true;
+    }
+
+    private static string PreTesterOptionalDeclaration(string testsField)
+    {
+        if (string.IsNullOrWhiteSpace(testsField)) return testsField;
+        var deferred = testsField.IndexOf("deferred", StringComparison.OrdinalIgnoreCase);
+        var afterDeferred = deferred + "deferred".Length;
+        if (deferred >= 0 &&
+            (deferred == 0 || char.IsWhiteSpace(testsField[deferred - 1])) &&
+            (afterDeferred == testsField.Length || !char.IsLetterOrDigit(testsField[afterDeferred])))
+            return testsField;
+
+        var separator = testsField.IndexOf(" - ", StringComparison.Ordinal);
+        var names = separator < 0 ? testsField : testsField[(separator + 3)..];
+        var declaration = $"deferred - {names}";
+        return DeveloperDeferredTestClassNames.Parse(declaration).Count > 0 ? declaration : testsField;
     }
 
     private bool TryEscalatePreTesterRedLoop(

@@ -128,7 +128,7 @@ internal sealed class PreTesterGuardSelections
         selected.AddRange(normalizedCoupled.Selections);
         notRun.AddRange(normalizedCoupled.NotRun.Where(name => prior?.Outcome != "started" ||
             prior.NotRun.Contains(name, StringComparer.Ordinal)));
-        // Recordings have no provenance field. Keep their Infrastructure block authoritative
+        // Recordings don't identify reverse-dependency provenance. Keep their Infrastructure block authoritative
         // when dependency recomputation returns fewer classes or becomes unavailable.
         if (started && _hasShippingSourceChanges)
             selected.AddRange(PreTesterReverseDependencySelections.RecordedSelections(prior!.Selections));
@@ -208,12 +208,16 @@ internal sealed class PreTesterGuardSelections
         IEnumerable<FindingEvidenceSelection> selected, IReadOnlyList<string>? priorSelections,
         Func<FindingEvidenceSelection, string> format)
     {
-        var cli = priorSelections is null ? _cliSelections : PreTesterCliSurfaceSelections.RecordedSelections(priorSelections).ToArray();
         // Legacy declarations name the umbrella project. Its executor routes these same classes
         // to CLI; canonicalize that overlap before normal duplicate elimination.
-        selected = selected.Select(selection => selection.TestProject == "Infrastructure.Tests" &&
-            priorSelections?.Contains(format(selection), StringComparer.OrdinalIgnoreCase) != true
-            ? cli.FirstOrDefault(item => item.TestClass == selection.TestClass) ?? selection : selection);
+        if (priorSelections is null)
+            selected = selected.Select(UseCliProject);
+        else
+        {
+            var cli = PreTesterCliSurfaceSelections.RecordedSelections(priorSelections).ToArray();
+            selected = selected.Select(selection => priorSelections.Contains(format(selection), StringComparer.OrdinalIgnoreCase)
+                ? selection : UseCliProject(selection, cli));
+        }
         // Pre-change attempts keep their original request identity and per-class TRX obligation.
         return selected.DistinctBy(format).Where(selection => priorSelections is null ||
             (_hasShippingSourceChanges && PreTesterLaunchBudgetGuardClasses.ContainsClass(selection.TestClass)) ||
@@ -223,6 +227,14 @@ internal sealed class PreTesterGuardSelections
               _coupledSelections.Any(item => format(item).Equals(format(selection), StringComparison.OrdinalIgnoreCase))) ||
             priorSelections.Contains(format(selection), StringComparer.OrdinalIgnoreCase)).ToArray();
     }
+
+    internal FindingEvidenceSelection UseCliProject(FindingEvidenceSelection selection) =>
+        UseCliProject(selection, _cliSelections);
+
+    private static FindingEvidenceSelection UseCliProject(FindingEvidenceSelection selection,
+        IReadOnlyList<FindingEvidenceSelection> cli) =>
+        selection.TestProject == "Infrastructure.Tests"
+            ? cli.FirstOrDefault(item => item.TestClass == selection.TestClass) ?? selection : selection;
 
     internal bool EveryFailureIsInsideChanges(IReadOnlyList<string> failures,
         Func<IReadOnlyList<string>, bool> otherFailuresAreInsideChanges)

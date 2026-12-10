@@ -29,12 +29,23 @@ internal static class PreTesterStartedEvidence
     internal static bool HasAbandonmentReason(string message, string reason) =>
         message.EndsWith(AbandonmentSuffix(reason), StringComparison.Ordinal);
 
-    internal static void RecordStarted(string candidateSha, string receiptId, IReadOnlyList<string> selections,
-        IReadOnlyList<string> notRun, Action<PreTesterEvidenceEntry, string> record)
+    internal static PreTesterEvidenceEntry CreateRequest(string candidateSha, string receiptId,
+        IReadOnlyList<FindingEvidenceSelection> selections, IReadOnlyList<string> notRun, PreTesterEvidenceEntry? prior,
+        DeveloperDeferredTestSelection diff, DeveloperDeferredTestSelection declaration, PreTesterGuardSelections guards)
     {
-        var entry = new PreTesterEvidenceEntry("started", candidateSha, receiptId, selections, notRun, null, []);
-        record(entry, PreTesterEvidenceIndexLines.FormatMarker(entry));
+        var names = selections.Select(ConductorDriver.FormatFindingEvidenceSelection).ToArray();
+        // A resumed run owns its recorded origins. Legacy starts carry no origin evidence.
+        return new("started", candidateSha, receiptId, names, notRun, null, [],
+            DiffSelections: prior is null ? SelectedOrigins(diff) : prior.DiffSelections,
+            DeclaredSelections: prior is null ? SelectedOrigins(declaration) : prior.DeclaredSelections);
+
+        string[] SelectedOrigins(DeveloperDeferredTestSelection source) =>
+            source.Selections.Select(guards.UseCliProject).Select(ConductorDriver.FormatFindingEvidenceSelection)
+                .Intersect(names, StringComparer.Ordinal).ToArray();
     }
+
+    internal static void RecordStarted(PreTesterEvidenceEntry entry, Action<PreTesterEvidenceEntry, string> record) =>
+        record(entry, PreTesterEvidenceIndexLines.FormatMarker(entry));
 
     private static string AbandonmentSuffix(string reason) =>
         "; abandoned_reason=" + ReasonToken(reason);

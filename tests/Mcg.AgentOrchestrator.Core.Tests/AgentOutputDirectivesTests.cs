@@ -301,7 +301,7 @@ public sealed class AgentOutputDirectivesTests
     [Xunit.Fact(DisplayName = "Developer_requirements_always_require_failure_evidence_before_editing")]
     public void DeveloperRequirementsAlwaysRequireFailureEvidenceBeforeEditing()
     {
-        const string requirement = "Name the failing test in `tests: deferred`; never run tests.";
+        const string requirement = "Do not run tests. The conductor runs focused tests.";
 
         Assert.Contains(requirement, SdlcRolePromptRequirements.BuildPlainText(AgentRole.Developer), StringComparison.Ordinal);
         Assert.Contains(

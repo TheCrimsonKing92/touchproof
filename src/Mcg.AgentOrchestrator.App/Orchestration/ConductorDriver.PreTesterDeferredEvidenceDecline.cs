@@ -3,35 +3,26 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-internal sealed partial class ConductorDriver
+internal enum PreTesterDeferredEvidenceDeclineClause
 {
-    private enum PreTesterDeferredEvidenceDeclineClause
-    {
-        None,
-        RunnerNotConfigured,
-        TestsFieldMissing,
-        TestsStatusNotDeferred,
-        InvalidCandidate,
-        InvalidBaseCommit,
-        BaseEqualsCandidate
-    }
+    None,
+    RunnerNotConfigured,
+    InvalidCandidate,
+    InvalidBaseCommit,
+    BaseEqualsCandidate,
+    CandidateDiffUnavailable
+}
 
-    private PreTesterDeferredEvidenceDeclineClause EvaluatePreTesterDeferredEvidenceGuard(
-        TaskSpec developer, string? candidateSha, out string testsField)
+internal static class PreTesterDeferredEvidenceDecline
+{
+    internal static PreTesterDeferredEvidenceDeclineClause Evaluate(
+        bool runnerConfigured, TaskSpec developer, string? candidateSha, out string testsField)
     {
-        // Parse first so even a missing runner can name its first failing clause for a recorded result.
-        var hasTestsField = WorkerResultBlockers.TryFindTests(developer.LastVerification, out testsField);
-        var hasDeferredStatus = WorkerResultBlockers.TryGetTestsStatus(
-            developer.LastVerification, out var status) &&
-            status == WorkerResultBlockers.TestsStatus.Deferred;
+        WorkerResultBlockers.TryFindTests(developer.LastVerification, out testsField);
         var baseCommit = developer.LastDispatch?.BaseCommit;
 
-        if (!_focusedEvidenceRunnerConfigured)
+        if (!runnerConfigured)
             return PreTesterDeferredEvidenceDeclineClause.RunnerNotConfigured;
-        if (!hasTestsField)
-            return PreTesterDeferredEvidenceDeclineClause.TestsFieldMissing;
-        if (!hasDeferredStatus)
-            return PreTesterDeferredEvidenceDeclineClause.TestsStatusNotDeferred;
         if (!ConductorGitRevisionReader.IsValid(candidateSha))
             return PreTesterDeferredEvidenceDeclineClause.InvalidCandidate;
         if (!ConductorGitRevisionReader.IsValid(baseCommit))
@@ -41,27 +32,27 @@ internal sealed partial class ConductorDriver
         return PreTesterDeferredEvidenceDeclineClause.None;
     }
 
-    private void RecordPreTesterDeferredEvidenceDecline(
-        Goal goal, TaskSpec developer, PreTesterDeferredEvidenceDeclineClause clause, string? candidateSha)
+    internal static string? Format(
+        TaskSpec developer, PreTesterDeferredEvidenceDeclineClause clause, string? candidateSha, string? detail)
     {
         if (developer.LastDispatch is null ||
+            clause != PreTesterDeferredEvidenceDeclineClause.CandidateDiffUnavailable &&
             developer.LastVerification is not { WorkerResultPresent: true })
-            return;
+            return null;
 
         var slug = clause switch
         {
             PreTesterDeferredEvidenceDeclineClause.RunnerNotConfigured => "runner-not-configured",
-            PreTesterDeferredEvidenceDeclineClause.TestsFieldMissing => "tests-field-missing",
-            PreTesterDeferredEvidenceDeclineClause.TestsStatusNotDeferred => "tests-status-not-deferred",
             PreTesterDeferredEvidenceDeclineClause.InvalidCandidate => "invalid-candidate",
             PreTesterDeferredEvidenceDeclineClause.InvalidBaseCommit => "invalid-base-commit",
             PreTesterDeferredEvidenceDeclineClause.BaseEqualsCandidate => "base-equals-candidate",
+            PreTesterDeferredEvidenceDeclineClause.CandidateDiffUnavailable => "candidate-diff-unavailable",
             _ => throw new InvalidDataException("A pre-Tester decline must have a failing clause.")
         };
-        _recordTaskNote(goal.Id, developer.Id,
-            $"pre-tester-deferred-evidence declined: clause={slug} " +
+        return $"pre-tester-deferred-evidence declined: clause={slug} " +
             $"candidate={FormatPreTesterGuardValue(candidateSha)} " +
-            $"base={FormatPreTesterGuardValue(developer.LastDispatch.BaseCommit)}");
+            $"base={FormatPreTesterGuardValue(developer.LastDispatch.BaseCommit)}" +
+            (detail is null ? "" : $" reason={detail.ReplaceLineEndings(" ")}");
     }
 
     private static string FormatPreTesterGuardValue(string? value)

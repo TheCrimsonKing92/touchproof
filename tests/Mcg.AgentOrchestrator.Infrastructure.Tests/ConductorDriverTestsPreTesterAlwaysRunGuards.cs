@@ -486,22 +486,16 @@ public sealed class ConductorDriverTestsPreTesterAlwaysRunGuards
     }
 
     [Theory]
-    [InlineData("base-equals-candidate")]
-    [InlineData("tests-status-not-deferred")]
-    [InlineData("no-resolved-classes")]
-    [InlineData("no-normalized-classes")]
-    public void LostDeclarationOrClassesAbandonsStartedEntryAndContinues(string reason)
+    [InlineData("base-equals-candidate", false)]
+    [InlineData("no-test-class-changed", false)]
+    [InlineData("no-test-class-changed", true)]
+    public void LostPrimarySelectionAbandonsStartedEntryAndContinues(string reason, bool unconfigured)
     {
-        var tests = reason switch
-        {
-            "tests-status-not-deferred" => "not-run - DeclaredCoreTests",
-            "no-resolved-classes" => "deferred - MissingClass",
-            "no-normalized-classes" => "deferred - UnconfiguredClass",
-            _ => "deferred - DeclaredCoreTests"
-        };
+        var tests = unconfigured ? "deferred - UnconfiguredClass" :
+            reason == "no-test-class-changed" ? "deferred - MissingClass" : "deferred - DeclaredCoreTests";
         using var scenario = new Scenario(tests: tests,
             baseCommit: reason == "base-equals-candidate" ? CandidateSha : BaseSha);
-        if (reason == "no-normalized-classes") scenario.Declare("UnconfiguredClass", "Unconfigured.Tests");
+        if (unconfigured) scenario.Declare("UnconfiguredClass", "Unconfigured.Tests");
         scenario.RecordStarted(["Core.Tests:RemovedCoreTests", CoreSelection, CoreSelection],
             ["SecondMissingTests", "FirstMissingTests", "SecondMissingTests"]);
         var prior = scenario.Latest();

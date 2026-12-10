@@ -90,11 +90,12 @@ internal sealed class DeferredTestSourceFacts(
 
         internal string ReadText(string path) => ReadFile(path, _text, readText);
 
-        internal string[]? ReadCandidateNames(string path, Func<CompilationUnitSyntax, string[]> select) =>
-            ReadParsed(path, _candidates, select);
+        internal string[]? ReadCandidateNames(string path, Func<CompilationUnitSyntax, string[]> select,
+            bool requireReadableSource = false) =>
+            ReadParsed(path, _candidates, select, requireReadableSource);
 
-        internal AncestryFile? ReadAncestry(string path) =>
-            ReadParsed(path, _ancestry, AcceptanceTestClassSourceScannerFactAncestry.Extract);
+        internal AncestryFile? ReadAncestry(string path, bool requireReadableSource) =>
+            ReadParsed(path, _ancestry, AcceptanceTestClassSourceScannerFactAncestry.Extract, requireReadableSource);
 
         private string[] GetEntries(string path, string? pattern, bool firstOnly = false)
         {
@@ -120,13 +121,13 @@ internal sealed class DeferredTestSourceFacts(
         }
 
         private T? ReadParsed<T>(string path, Dictionary<string, (FileStamp Stamp, T? Value)> entries,
-            Func<CompilationUnitSyntax, T> select) where T : class
+            Func<CompilationUnitSyntax, T> select, bool requireReadableSource) where T : class
         {
             try
             {
                 return ReadFile(path, entries, Read);
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (!requireReadableSource && (exception is IOException or UnauthorizedAccessException))
             {
                 return null;
             }

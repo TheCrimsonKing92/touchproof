@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 public sealed class DeveloperPromptNoWorkerTestExecutionTests
 {
     private const string LineA =
-        "- Name the failing test in `tests: deferred`; never run tests.";
+        "- Do not run tests. The conductor runs focused tests.";
     private const string LineB =
         "- Build changed projects with the worker build check.";
 
