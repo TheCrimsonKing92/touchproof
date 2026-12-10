@@ -899,7 +899,8 @@ internal sealed partial class GoalRefinementService
         if (goal?.RefinedSpec is not { } spec || !spec.HasOpenQuestions)
             return goal?.RefinedSpec;
 
-        var answers = (await _collaboration.ListAsync(goalId.Value, cancellationToken).ConfigureAwait(false))
+        var items = await _collaboration.ListAsync(goalId.Value, cancellationToken).ConfigureAwait(false);
+        var answers = items
             .Where(item =>
                 item.Type == CollaborationItemType.Clarification &&
                 CollaborationItemLifecycle.IsTerminal(item.Status) &&
@@ -913,7 +914,10 @@ internal sealed partial class GoalRefinementService
         {
             if (!answers.TryGetValue(question.Id, out var answer))
                 continue;
-            if (string.Equals(question.Answer, answer, StringComparison.Ordinal))
+            var shouldSync = string.IsNullOrWhiteSpace(question.Criterion)
+                ? ShouldSyncCriterionlessFeasibilityAnswer(question, answer, items)
+                : !string.Equals(question.Answer, answer, StringComparison.Ordinal);
+            if (!shouldSync)
                 continue;
 
             spec = await ApplyFeasibilityResolutionAsync(
@@ -928,6 +932,22 @@ internal sealed partial class GoalRefinementService
 
         return spec;
     }
+
+    internal static bool ShouldSyncCriterionlessFeasibilityAnswer(
+        RefinedSpecOpenQuestion question,
+        string answer,
+        IReadOnlyList<CollaborationItem> items) =>
+        AcceptanceCriterionFeasibility.TryParseDisposition(answer, out _) ||
+        !string.Equals(question.Answer, answer, StringComparison.Ordinal) ||
+        !HasOpenClarificationForQuestion(items, question.Id);
+
+    private static bool HasOpenClarificationForQuestion(
+        IReadOnlyList<CollaborationItem> items,
+        string questionId) =>
+        items.Any(item =>
+            item.Type == CollaborationItemType.Clarification &&
+            !CollaborationItemLifecycle.IsTerminal(item.Status) &&
+            string.Equals(item.CorrelationKey, questionId, StringComparison.Ordinal));
 
     // Returns true when a goal has at least one open Clarification item in the collaboration store.
     // Used by the App layer to populate GoalLifecycleFacts.HasOpenClarification.
@@ -1285,6 +1305,12 @@ internal sealed partial class GoalRefinementService
         string answer,
         CancellationToken cancellationToken = default)
     {
+        if (string.IsNullOrWhiteSpace(question.Criterion))
+        {
+            return await ApplyCriterionlessFeasibilityResolutionAsync(
+                kernel, goalId, spec, question, answer, cancellationToken).ConfigureAwait(false);
+        }
+
         var goal = kernel.GetGoal(goalId);
         var raisedClarificationRound = false;
         var includeObjectiveInNextClarification = !(await _collaboration.ListAsync(goalId.Value, cancellationToken))
@@ -1293,8 +1319,7 @@ internal sealed partial class GoalRefinementService
                 !CollaborationItemLifecycle.IsTerminal(item.Status) &&
                 item.Body.Contains("Goal objective:", StringComparison.OrdinalIgnoreCase));
 
-        if (string.IsNullOrWhiteSpace(question.Criterion) ||
-            !AcceptanceCriterionFeasibility.TryParseDisposition(answer, out var disposition))
+        if (!AcceptanceCriterionFeasibility.TryParseDisposition(answer, out var disposition))
         {
             var unresolvedFinding = AcceptanceCriterionFeasibility
                 .Evaluate([question.Criterion ?? question.Question], fallbackRole: AgentRole.Developer)
@@ -1470,6 +1495,81 @@ internal sealed partial class GoalRefinementService
             kernel.SetGoalRefinedSpec(goalId, updated);
         if (raisedClarificationRound)
             kernel.RecordGoalClarificationRound(goalId);
+        return updated;
+    }
+
+    private async Task<RefinedSpec> ApplyCriterionlessFeasibilityResolutionAsync(
+        AgentOrchestratorKernel kernel,
+        GoalId goalId,
+        RefinedSpec spec,
+        RefinedSpecOpenQuestion question,
+        string answer,
+        CancellationToken cancellationToken)
+    {
+        var accepted = AcceptanceCriterionFeasibility.TryParseDisposition(answer, out _);
+        var updated = spec with
+        {
+            OpenQuestions = spec.OpenQuestions
+                .Select(candidate => string.Equals(candidate.Id, question.Id, StringComparison.Ordinal)
+                    ? candidate with { Status = accepted ? "Answered" : candidate.Status, Answer = answer }
+                    : candidate)
+                .ToList()
+        };
+
+        if (accepted)
+        {
+            var rationale = $"Answered by operator (key: {question.Id})";
+            var decision = new RefinedSpecDecision(question.Question, answer, rationale);
+            var decisions = spec.Decisions.ToList();
+            var index = decisions.FindIndex(existing => string.Equals(existing.Rationale, rationale, StringComparison.Ordinal));
+            if (index < 0)
+                decisions.Add(decision);
+            else
+                decisions[index] = decision;
+
+            updated = updated with { Decisions = decisions };
+            kernel.SetGoalRefinedSpec(goalId, updated);
+            kernel.RecordGoalPolicyDecision(goalId, $"Criterion-less feasibility clarification answered: {question.Id}");
+            return updated;
+        }
+
+        var items = await _collaboration.ListAsync(goalId.Value, cancellationToken).ConfigureAwait(false);
+        var needsClarification = !HasOpenClarificationForQuestion(items, question.Id);
+        if (!needsClarification && string.Equals(question.Answer, answer, StringComparison.Ordinal))
+            return spec;
+
+        if (needsClarification)
+        {
+            var topicKey = ResolveQuestionTopicKey(question);
+            var includeObjective = !items.Any(item =>
+                item.Type == CollaborationItemType.Clarification &&
+                !CollaborationItemLifecycle.IsTerminal(item.Status) &&
+                item.Body.Contains("Goal objective:", StringComparison.OrdinalIgnoreCase));
+            var body = $"""
+                Question: {question.Question}
+                Fork kind: {AcceptanceCriterionFeasibility.ForkKind}
+                Topic key: {topicKey}
+
+                Answer with one of these dispositions:
+                - `{FeasibilityDisposition.ReScope}: <replacement scope>`
+                - `OPERATOR-OWNED`
+                - `{FeasibilityDisposition.ReproducingScenario}: <reproducing scenario>`
+                """ + BuildGoalObjectiveSuffix(includeObjective ? kernel.GetGoal(goalId).Objective : null);
+            await _raiseCollaborationItem(
+                CollaborationItemType.Clarification,
+                goalId.Value,
+                BuildClarificationSubject(topicKey),
+                body,
+                question.Id,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        kernel.SetGoalRefinedSpec(goalId, updated);
+        if (needsClarification)
+            kernel.RecordGoalClarificationRound(goalId);
+        kernel.RecordGoalPolicyDecision(
+            goalId,
+            $"Rejected feasibility clarification answer for '{question.Id}': expected re-scope, OPERATOR-OWNED, or supply-reproducing-scenario syntax; clarification remains open.");
         return updated;
     }
 
