@@ -81,6 +81,7 @@ internal static partial class TerminalGoalSweep
         internal readonly TempJanitorCadenceGate TempJanitorGate = new(TempJanitorCadenceGate.DefaultInterval);
         internal readonly BuildRootReapCadenceGate BuildRootGate = new();
         internal readonly BuildRootRetainedByteCache RetainedBytes = new();
+        internal readonly BuildRootLastKnownSizes LastKnownBuildRootSizes = new();
     }
 
     internal static TerminalGoalSweepOwnedRootResult ReapOwnedBuildRoots(
@@ -257,7 +258,8 @@ internal static partial class TerminalGoalSweep
                     retentionSummary = new TerminalBuildRootRetention(storageRoot, registry,
                         goalOwnerInspection,
                         timeProvider ?? TimeProvider.System,
-                        useIncrementalRetainedBytes ? state.RetainedBytes.ForStorage(storageRoot) : null)
+                        useIncrementalRetainedBytes ? state.RetainedBytes.ForStorage(storageRoot) : null,
+                        lastKnownSizes: state.LastKnownBuildRootSizes)
                         .Run(read.ReadableFacts, retentionDays, MaxTerminalBuildRootReclaimsPerSweep, maxBytes).SummaryLine;
                 if (retentionDays > 0 && SchemaBehindGoalIdReader.TryReadAll(read.Unavailable, out var fallbackIds))
                 {

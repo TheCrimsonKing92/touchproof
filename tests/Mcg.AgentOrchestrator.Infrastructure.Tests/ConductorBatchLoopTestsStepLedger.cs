@@ -109,6 +109,66 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
         AssertBound(Phase(tick, "prewalk"), "prewalk_steps");
     }
 
+    [Fact]
+    public void OwnedRootReapReportsOwnPlusSubStepsWithoutDoubleCountingPartition()
+    {
+        var (kernel, _) = SimpleGoal();
+        var cpu = TimeSpan.Zero;
+        var loop = new ConductorBatchLoop(measuredSweep: _ =>
+        {
+            ConductorTickStepLedger.Measure("owned-root-reap", () =>
+            {
+                cpu += TimeSpan.FromMilliseconds(5.5);
+                ConductorTickStepLedger.Measure("owned-root-build-roots", () => cpu += TimeSpan.FromMilliseconds(7.5));
+                ConductorTickStepLedger.Measure("owned-root-temp-janitor", () => cpu += TimeSpan.FromMilliseconds(11));
+                ConductorTickStepLedger.Measure("owned-root-orphan-fixtures", () => cpu += TimeSpan.FromMilliseconds(13));
+            });
+            return null;
+        }, processCpuTime: () => cpu);
+
+        var tick = OneTick(loop, kernel, MakeDriver());
+        var sweep = Phase(tick, "sweep");
+
+        Assert.Contains(" owned_root_reap_steps=own:5:1,owned-root-build-roots:7:1,owned-root-temp-janitor:11:1,owned-root-orphan-fixtures:13:1 ", sweep);
+        Assert.EndsWith(" cpu_ms=37", sweep);
+        var partition = Regex.Match(sweep, @" sweep_steps=(\S+)").Groups[1].Value.Split(',');
+        Assert.Contains("owned-root-reap:37:1", partition);
+        Assert.DoesNotContain(partition, entry => entry.StartsWith("owned-root-", StringComparison.Ordinal)
+            && !entry.StartsWith("owned-root-reap:", StringComparison.Ordinal));
+        Assert.Equal(37L, partition.Sum(entry => long.Parse(entry.Split(':')[1], System.Globalization.CultureInfo.InvariantCulture)));
+
+        var root = CreateTempDirectory("mcg-owned-root-ledger");
+        try
+        {
+            var path = Path.Combine(root, ConductEventLogWriter.CurrentFileName);
+            var log = new ConductEventLogWriter(path);
+            var legacyAt = DateTimeOffset.UnixEpoch;
+            var sweepAt = legacyAt.AddSeconds(1);
+            log.Append("phase-timing", null,
+                "PHASE_TIMING tick=0 phase=sweep sweep_steps=owned-root-reap:2:1,owned-root-build-roots:3:1," +
+                "owned-root-temp-janitor:4:1,owned-root-orphan-fixtures:5:1",
+                legacyAt);
+            log.Append("phase-timing", null, sweep, sweepAt);
+
+            var observations = TickStepLedgerReader.Read(path, earliest: legacyAt);
+            TickStepObservation[] expected =
+            [
+                new(legacyAt, 0, "owned-root-reap", 2),
+                new(legacyAt, 0, "owned-root-build-roots", 3),
+                new(legacyAt, 0, "owned-root-temp-janitor", 4),
+                new(legacyAt, 0, "owned-root-orphan-fixtures", 5),
+                new(sweepAt, tick.Tick, "owned-root-reap", 37),
+                new(sweepAt, tick.Tick, "owned-root-build-roots", 7),
+                new(sweepAt, tick.Tick, "owned-root-temp-janitor", 11),
+                new(sweepAt, tick.Tick, "owned-root-orphan-fixtures", 13)
+            ];
+            Assert.Equal(expected,
+                observations.Where(observation => observation.Step.StartsWith("owned-root-", StringComparison.Ordinal)));
+            Assert.DoesNotContain(observations, observation => observation.Step == "own");
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
     [Xunit.Fact(DisplayName = "Uncalled steps are zero filled and ledger restores on loop exit")]
     public void UncalledStepsAndLoopExit()
     {
