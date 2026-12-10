@@ -42,8 +42,10 @@ public sealed class LogRotationTests : IDisposable
         Assert.Equal("newer record", File.ReadAllText(retained));
     }
 
-    [Fact]
-    public void Timestamped_prune_failure_returns_original_error_and_keeps_log_writable()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Timestamped_prune_failure_returns_original_error_and_keeps_log_writable(bool newArchiveExpires)
     {
         var path = Path.Combine(_root.FullName, "events.log");
         var expired = Path.Combine(_root.FullName, "events-20261210122945.log");
@@ -51,6 +53,12 @@ public sealed class LogRotationTests : IDisposable
         File.WriteAllText(expired, "expired record");
         File.SetLastWriteTimeUtc(path, Stamp.UtcDateTime);
         File.SetLastWriteTimeUtc(expired, Stamp.AddMinutes(-1).UtcDateTime);
+        if (newArchiveExpires)
+        {
+            var retained = Path.Combine(_root.FullName, "events-20261210123145.log");
+            File.WriteAllText(retained, "retained record");
+            File.SetLastWriteTimeUtc(retained, Stamp.AddMinutes(1).UtcDateTime);
+        }
         var failure = new IOException("injected timestamped archive deletion failure");
 
         var result = LogRotation.RotateTimestamped(path, 1, () => Stamp, keep: 1, delete: archive =>
@@ -65,6 +73,38 @@ public sealed class LogRotationTests : IDisposable
         Assert.Equal("before", File.ReadAllText(path));
         File.AppendAllText(path, " after");
         Assert.Equal("before after", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Timing_move_failure_preserves_all_eight_retained_archives()
+    {
+        var path = Path.Combine(_root.FullName, "cli-timing.jsonl");
+        const int maxBytes = 1_048_576;
+        var activeRecord = new string('a', maxBytes);
+        File.WriteAllText(path, activeRecord);
+        File.SetLastWriteTimeUtc(path, Stamp.UtcDateTime);
+
+        var retainedArchives = new List<string>();
+        for (var index = 0; index < 8; index++)
+        {
+            var archive = Path.Combine(_root.FullName, $"cli-timing-2026121012290{index}.jsonl");
+            File.WriteAllText(archive, "retained record");
+            File.SetLastWriteTimeUtc(archive, Stamp.AddMinutes(-1).UtcDateTime);
+            retainedArchives.Add(archive);
+        }
+
+        var failure = new IOException("injected timing archive move failure");
+        var result = LogRotation.RotateTimestamped(path, maxBytes, () => Stamp, keep: 8,
+            move: (_, _) => throw failure);
+
+        Assert.Equal(LogRotationState.Failed, result.State);
+        Assert.Same(failure, result.Failure);
+        Assert.Equal(retainedArchives, Directory.GetFiles(_root.FullName, "cli-timing-*.jsonl")
+            .OrderBy(archive => archive, StringComparer.Ordinal));
+        foreach (var archive in retainedArchives)
+            Assert.Equal("retained record", File.ReadAllText(archive));
+        File.AppendAllText(path, " after");
+        Assert.Equal(activeRecord + " after", File.ReadAllText(path));
     }
 
     [Fact]
