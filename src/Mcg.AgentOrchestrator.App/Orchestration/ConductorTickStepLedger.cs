@@ -55,13 +55,20 @@ internal sealed partial class ConductorTickStepLedger
         "retire-until-goal-lessons", "workspace-intents", "steward", "author", "store-evidence",
         "judge-panel", BoardFillStepName, "eligibility"
     });
+    private const string OwnedRootReap = "owned-root-reap";
+    internal static readonly IReadOnlyList<string> OwnedRootSubStepNames = Array.AsReadOnly(new[]
+    {
+        "owned-root-build-roots", "owned-root-temp-janitor", "owned-root-orphan-fixtures"
+    });
     internal static readonly IReadOnlyList<string> SweepNames = Array.AsReadOnly(new[]
     {
-        "kernel-reload", "refresh-dispatches", "parked-reloads", "terminal-sweep-run", "owned-root-reap",
-        "owned-root-build-roots", "owned-root-temp-janitor", "owned-root-orphan-fixtures",
+        "kernel-reload", "refresh-dispatches", "parked-reloads", "terminal-sweep-run", OwnedRootReap,
+        OwnedRootSubStepNames[0], OwnedRootSubStepNames[1], OwnedRootSubStepNames[2],
         "reconcile-remediation", "host-health", "maintenance", "state-log-check", "failure-clusters",
         "remote-git-mirror", "goal-refinement", "program-health"
     });
+    private static readonly IReadOnlyList<string> SweepPartitionNames =
+        Array.AsReadOnly(SweepNames.Except(OwnedRootSubStepNames, StringComparer.Ordinal).ToArray());
     internal const string ActionableGoalIdQuery = "actionable-goal-id-query";
     internal const string GoalMetadataList = "goal-metadata-list";
     internal const string TerminalDependencyMetadataRead = "terminal-dependency-metadata-read";
@@ -414,11 +421,32 @@ internal sealed partial class ConductorTickStepLedger
     internal string FormatSteps(IReadOnlyList<string> names)
     {
         lock (_gate)
-            return string.Join(',', names.Select(name =>
+        {
+            // Keep zero-millisecond child entries inline for their call counts.
+            if (ReferenceEquals(names, SweepNames) && OwnedRootSubStepNames.Any(name =>
+                _steps.GetValueOrDefault(name).Ticks >= TimeSpan.TicksPerMillisecond))
             {
-                var value = _steps.GetValueOrDefault(name);
-                return FormattableString.Invariant($"{name}:{value.Ticks / TimeSpan.TicksPerMillisecond}:{value.Calls}");
-            }));
+                var partition = string.Join(',', SweepPartitionNames.Select(FormatStep));
+                var own = _steps.GetValueOrDefault(OwnedRootReap);
+                var ownStep = FormatStepValue("own", own.Ticks, own.Calls);
+                var children = string.Join(',', OwnedRootSubStepNames.Select(FormatStep));
+                return $"{partition} owned_root_reap_steps={ownStep},{children}";
+            }
+
+            return string.Join(',', names.Select(FormatStep));
+        }
+
+        string FormatStep(string name)
+        {
+            var value = _steps.GetValueOrDefault(name);
+            var ticks = value.Ticks;
+            if (name == OwnedRootReap)
+                ticks += OwnedRootSubStepNames.Sum(child => _steps.GetValueOrDefault(child).Ticks);
+            return FormatStepValue(name, ticks, value.Calls);
+        }
+
+        static string FormatStepValue(string name, long ticks, long calls) =>
+            FormattableString.Invariant($"{name}:{ticks / TimeSpan.TicksPerMillisecond}:{calls}");
     }
 
     internal long KernelReloadTotalMs
