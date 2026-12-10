@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Infrastructure;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed record AcceptanceHeldEvidenceRow(
@@ -35,22 +37,9 @@ internal sealed record AcceptanceHeldEvidenceSummary(IReadOnlyList<AcceptanceHel
         bytes = 0;
         try
         {
-            long total = 0;
-            var pending = new Stack<string>();
-            pending.Push(path);
-            while (pending.TryPop(out var current))
-            {
-                var attributes = File.GetAttributes(current);
-                if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
-                if ((attributes & FileAttributes.Directory) != 0)
-                {
-                    foreach (var child in Directory.GetFileSystemEntries(current, "*", new EnumerationOptions
-                    { RecurseSubdirectories = false, IgnoreInaccessible = false, AttributesToSkip = 0 }))
-                        pending.Push(child);
-                }
-                else total = checked(total + new FileInfo(current).Length);
-            }
-            bytes = total;
+            var walk = DirectorySizeWalker.Default.Measure(path, stopOnFailure: true);
+            if (!walk.Complete) return false;
+            bytes = walk.Bytes;
             return true;
         }
         // A failed or partial measurement contributes no bytes and cannot break snapshot publication.
