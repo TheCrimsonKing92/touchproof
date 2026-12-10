@@ -40,7 +40,7 @@ internal static class ReverseDependencyEvidenceCostHistory
         var root = Path.Combine(orchestratorDirectory, "acceptance-gate-attempts");
         if (!Directory.Exists(root)) yield break;
         var repository = AcceptancePartitionVerdictCache.ResolveHostStateRoot(worktree);
-        foreach (var path in Directory.EnumerateFiles(root, "*.attempt.json", SearchOption.AllDirectories))
+        foreach (var path in AttemptReceiptEnumerator.Enumerate(root, now.AddDays(-14)))
         {
             var metadata = JsonSerializer.Deserialize<ConductorParallelAcceptanceAttempt>(SelectionFileReadProbe.ReadAllText(path), Json)
                 ?? throw new InvalidDataException($"Null attempt receipt: {path}");
