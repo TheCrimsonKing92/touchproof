@@ -527,6 +527,42 @@ public sealed partial class CollaborationItemStore
             : $"SELECT {SummaryColumns} FROM collaboration_items WHERE goal_id = $goal_id ORDER BY raised_at ASC",
             goalId, cancellationToken);
 
+    public async Task<CollaborationItemStatus?> FindItemStatusAsync(
+        string goalId, string itemId, CancellationToken cancellationToken = default)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT status FROM collaboration_items WHERE id = $id AND goal_id = $goal_id";
+        cmd.Parameters.AddWithValue("$id", itemId);
+        cmd.Parameters.AddWithValue("$goal_id", goalId);
+        var status = (string?)await cmd.ExecuteScalarAsync(cancellationToken);
+        return status is null ? null : Enum.Parse<CollaborationItemStatus>(status);
+    }
+
+    public async Task<IReadOnlyList<CollaborationItem>> ListOpenItemsForDisplayAsync(
+        IReadOnlyList<string> itemIds, CancellationToken cancellationToken = default)
+    {
+        if (itemIds.Count == 0)
+            return [];
+
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT item.id, item.type, item.goal_id, item.status, item.subject, item.body,
+                   item.correlation_key, item.raised_at, item.resolved_at, item.resolution, NULL
+            FROM json_each($ids) AS requested
+            JOIN collaboration_items AS item ON item.id = requested.value
+            WHERE item.status IN ('Raised', 'Delivered')
+            ORDER BY requested.key
+            """;
+        cmd.Parameters.AddWithValue("$ids", Serialize(itemIds));
+        var items = new List<CollaborationItem>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            items.Add(ReadItem(reader));
+        return items;
+    }
+
     private async Task<IReadOnlyList<CollaborationItemSummary>> ReadSummariesAsync(
         string sql, string? goalId, CancellationToken cancellationToken)
     {

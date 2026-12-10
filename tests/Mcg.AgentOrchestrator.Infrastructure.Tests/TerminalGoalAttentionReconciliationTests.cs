@@ -10,7 +10,9 @@ public sealed class TerminalGoalAttentionReconciliationTests : IDisposable
     [Fact]
     public async Task StartupResolvesOnlyTerminalGoalsAndRecordsOneCountPerRun()
     {
-        var repository = new SqliteOrchestratorStateRepository(Path.Combine(_directory, "state.db"));
+        var dbPath = Path.Combine(_directory, "state.db");
+        StateDbMigrations.EnsureUpToDate(dbPath);
+        var repository = new SqliteOrchestratorStateRepository(dbPath);
         var kernel = new AgentOrchestratorKernel();
         var completed = kernel.CreateGoal("Completed goal");
         var cancelled = kernel.CreateGoal("Cancelled goal");

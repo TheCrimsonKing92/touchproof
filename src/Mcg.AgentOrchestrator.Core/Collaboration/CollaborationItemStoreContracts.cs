@@ -61,6 +61,10 @@ public interface ICollaborationItemStore
         CancellationToken cancellationToken = default) =>
         (await ListAsync(goalId, cancellationToken)).Select(CollaborationItemSummary.FromItem).ToArray();
 
+    async Task<CollaborationItemStatus?> FindItemStatusAsync(
+        string goalId, string itemId, CancellationToken cancellationToken = default) =>
+        (await ListSummariesAsync(goalId, cancellationToken)).FirstOrDefault(item => item.Id == itemId)?.Status;
+
     async Task<IReadOnlyList<(string CorrelationKey, CollaborationItemStatus Status)>> ListCorrelationStatusesAsync(
         string prefix, IReadOnlyCollection<string>? goalIds = null, CancellationToken cancellationToken = default) =>
         (goalIds is null ? await ListAsync(cancellationToken: cancellationToken) : await ListForGoalIdsAsync(goalIds, cancellationToken))

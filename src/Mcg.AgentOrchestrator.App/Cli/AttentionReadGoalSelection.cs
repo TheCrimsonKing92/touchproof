@@ -105,7 +105,26 @@ internal static class AttentionReadGoalSelection
         IReadOnlyList<HumanInputRequestSnapshot> openWaits,
         IReadOnlyList<CollaborationItem> storedItems,
         IReadOnlyList<CollaborationItem> attentionQueue,
-        IReadOnlyList<GoalId>? postLandingDutyGoalIds = null)
+        IReadOnlyList<GoalId>? postLandingDutyGoalIds = null) =>
+        SelectCore(metadata, openWaits,
+            storedItems.Select(item => (item.GoalId, item.Type, item.Status)),
+            attentionQueue.Select(item => (item.GoalId, item.Type)), postLandingDutyGoalIds);
+
+    internal static Result SelectFromQueueSummaries(
+        IReadOnlyList<GoalSummary> metadata,
+        IReadOnlyList<HumanInputRequestSnapshot> openWaits,
+        IReadOnlyList<CollaborationItemSummary> attentionQueue,
+        IReadOnlyList<GoalId> postLandingDutyGoalIds) =>
+        SelectCore(metadata, openWaits,
+            attentionQueue.Select(item => (item.GoalId, item.Type, item.Status)),
+            attentionQueue.Select(item => (item.GoalId, item.Type)), postLandingDutyGoalIds);
+
+    private static Result SelectCore(
+        IReadOnlyList<GoalSummary> metadata,
+        IReadOnlyList<HumanInputRequestSnapshot> openWaits,
+        IEnumerable<(string? GoalId, CollaborationItemType Type, CollaborationItemStatus Status)> storedItems,
+        IEnumerable<(string? GoalId, CollaborationItemType Type)> attentionQueue,
+        IReadOnlyList<GoalId>? postLandingDutyGoalIds)
     {
         var goals = metadata.ToDictionary(goal => goal.Id, StringComparer.OrdinalIgnoreCase);
         var parked = metadata

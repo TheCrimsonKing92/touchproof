@@ -10,7 +10,9 @@ public sealed class GoalTerminalAttentionClosureTests : IDisposable
     [InlineData(GoalStatus.Cancelled)]
     public async Task TerminalSaveResolvesAllOpenItemTypesWithoutAnAnswer(GoalStatus terminalStatus)
     {
-        var repository = new SqliteOrchestratorStateRepository(Path.Combine(_directory, "state.db"));
+        var dbPath = Path.Combine(_directory, "state.db");
+        StateDbMigrations.EnsureUpToDate(dbPath);
+        var repository = new SqliteOrchestratorStateRepository(dbPath);
         var store = CollaborationItemStore.ForDirectory(_directory);
         var kernel = new AgentOrchestratorKernel();
         var task = new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer);
@@ -66,7 +68,9 @@ public sealed class GoalTerminalAttentionClosureTests : IDisposable
         var beforeCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var allowCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancellationToken = TestContext.Current.CancellationToken;
-        var repository = new SqliteOrchestratorStateRepository(Path.Combine(_directory, "state.db"))
+        var dbPath = Path.Combine(_directory, "state.db");
+        StateDbMigrations.EnsureUpToDate(dbPath);
+        var repository = new SqliteOrchestratorStateRepository(dbPath)
         {
             BeforeGoalStateOutboxCommit = () =>
             {
@@ -88,7 +92,14 @@ public sealed class GoalTerminalAttentionClosureTests : IDisposable
             }, cancellationToken), cancellationToken);
         try
         {
-            await beforeCommit.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
+            try
+            {
+                await beforeCommit.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
+            }
+            catch (TimeoutException ex)
+            {
+                throw new TimeoutException("The goal-state transaction did not signal BeforeGoalStateOutboxCommit.", ex);
+            }
             var item = await store.RaiseAsync(CollaborationItemType.Notice, goal.Id.Value, "Racing", "Details",
                 cancellationToken: cancellationToken);
             Assert.Equal(CollaborationItemStatus.Raised, item.Status);

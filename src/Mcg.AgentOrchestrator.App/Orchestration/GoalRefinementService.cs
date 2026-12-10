@@ -932,10 +932,13 @@ internal sealed partial class GoalRefinementService
     // Returns true when a goal has at least one open Clarification item in the collaboration store.
     // Used by the App layer to populate GoalLifecycleFacts.HasOpenClarification.
     public static bool HasOpenClarification(IReadOnlyList<CollaborationItem> goalItems) =>
-        goalItems.Any(item =>
-            item.Type == CollaborationItemType.Clarification &&
-            !CollaborationItemLifecycle.IsTerminal(item.Status) &&
-            item.CorrelationKey?.StartsWith(CorrelationKeyPrefix, StringComparison.Ordinal) == true);
+        goalItems.Any(item => IsOpenClarification(item.Type, item.Status, item.CorrelationKey));
+
+    internal static bool IsOpenClarification(
+        CollaborationItemType type, CollaborationItemStatus status, string? correlationKey) =>
+        type == CollaborationItemType.Clarification &&
+        !CollaborationItemLifecycle.IsTerminal(status) &&
+        correlationKey?.StartsWith(CorrelationKeyPrefix, StringComparison.Ordinal) == true;
 
     private async Task<RefinerAttempt> RunRefinerAsync(
         GoalId goalId,

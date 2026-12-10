@@ -179,7 +179,9 @@ internal static class GoalRefinementGate
     }
 
     public static bool HasOpenClarification(OrchestratorWorkspace workspace, Goal goal) =>
-        GoalRefinementService.HasOpenClarification(ListGoalCollaborationItems(workspace, goal));
+        CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory)
+            .ListSummariesAsync(goal.Id.Value).GetAwaiter().GetResult()
+            .Any(item => GoalRefinementService.IsOpenClarification(item.Type, item.Status, item.CorrelationKey));
 
     public static IReadOnlySet<GoalId> OpenClarificationGoalIds(
         OrchestratorWorkspace workspace,

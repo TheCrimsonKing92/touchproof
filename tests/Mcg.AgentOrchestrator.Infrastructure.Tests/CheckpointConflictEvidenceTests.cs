@@ -12,7 +12,9 @@ public sealed class CheckpointConflictEvidenceTests : IDisposable
     public async Task RejectedLargeCheckpointKeepsBothSnapshotsInItsReferencedEvidenceFile()
     {
         var directory = Path.Combine(_root, ".orchestrator");
-        var repository = new SqliteOrchestratorStateRepository(Path.Combine(directory, "state.db"));
+        var dbPath = Path.Combine(directory, "state.db");
+        StateDbMigrations.EnsureUpToDate(dbPath);
+        var repository = new SqliteOrchestratorStateRepository(dbPath);
         var kernel = new AgentOrchestratorKernel();
         var objective = "original-objective " + new string('a', 1_100_000);
         var goal = kernel.CreateGoal(objective, [new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer)]);
