@@ -438,10 +438,15 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
             $"{helperScript} must report the rebuild phase before invoking the fallback launcher.");
     }
 
-    [Xunit.Fact(DisplayName = "Infrastructure_partition_helper_keeps_reconcile_tests_in_remainder")]
-    public void InfrastructurePartitionHelperKeepsReconcileTestsInRemainder()
+    [Xunit.Fact]
+    public void InfrastructurePartitionHelperListsResidualCoverageWithoutNamingReconcileTests()
     {
         var repoRoot = FindCurrentSourceRoot();
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(repoRoot, "config", "acceptance-manifest.json")));
+        var partitions = manifest.RootElement.GetProperty("engine").GetProperty("localTestPartitions");
+        var residual = FindLocalResidualPartition(partitions);
+        var residualHeading = $"- {residual.GetProperty("name").GetString()}: {residual.GetProperty("description").GetString()}";
+        var residualFilter = Assert.Single(residual.GetProperty("additionalFilters").EnumerateArray()).GetString();
         var startInfo = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -464,7 +469,8 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         var stderr = result.Stderr;
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("- Remainder: Infrastructure coverage outside the named focused partitions.", stdout);
+        Assert.Contains($"{residualHeading}{Environment.NewLine}  Additional compatibility coverage: {residualFilter}",
+            stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("ConductorBatchLoopVerificationReconcileTests", stdout, StringComparison.Ordinal);
         Assert.True(string.IsNullOrWhiteSpace(stderr), stderr);
     }

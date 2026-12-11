@@ -6,16 +6,17 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class RemainderPoolPlacementTests
 {
     [Fact]
-    public void LocalRemainderPartitionComplementsFocusedConstraintFilters()
+    public void LocalResidualPartitionComplementsFocusedConstraintFilters()
     {
         var root = InfrastructureTestSupport.FindRepositoryRoot();
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "config", "acceptance-manifest.json")));
-        var partitions = manifest.RootElement.GetProperty("engine").GetProperty("localTestPartitions").EnumerateArray().ToArray();
-        var remainder = Assert.Single(partitions, item => item.GetProperty("name").GetString() == "Remainder");
-        var remainingFilter = Assert.Single(remainder.GetProperty("additionalFilters").EnumerateArray()).GetString()!;
+        var partitions = manifest.RootElement.GetProperty("engine").GetProperty("localTestPartitions");
+        var residual = FindLocalResidualPartition(partitions);
+        var residualName = residual.GetProperty("name").GetString();
+        var remainingFilter = Assert.Single(residual.GetProperty("additionalFilters").EnumerateArray()).GetString()!;
         var remainingTerms = remainingFilter.Split('&');
         Assert.Contains("Category!=HostIntegration", remainingTerms);
-        var focused = partitions.Where(item => item.GetProperty("name").GetString() != "Remainder")
+        var focused = partitions.EnumerateArray().Where(partition => partition.GetProperty("name").GetString() != residualName)
             .SelectMany(partition => partition.GetProperty("additionalFilters").EnumerateArray())
             .SelectMany(filter => filter.GetString()!.Split('&'))
             .Where(term => term.StartsWith("Isolation=", StringComparison.Ordinal)).ToArray();
@@ -39,7 +40,7 @@ public sealed class RemainderPoolPlacementTests
         var smallerIdentity = AcceptanceInfrastructureLaneResolver.ResolveIdentity(four, root);
         Assert.Equal(JsonSerializer.Serialize(identity.Lanes), JsonSerializer.Serialize(smallerIdentity.Lanes));
         Assert.Null(identity.Layout);
-        Assert.DoesNotContain(identity.Lanes, lane => lane.Name == "Remainder");
+        Assert.Single(identity.Lanes, lane => lane.Name == settings.BalancedLanePool.ResidualLaneName);
         Assert.Single(identity.Lanes, lane => lane.Name.StartsWith(settings.BalancedLanePool.LaneNamePrefix + " ",
             StringComparison.Ordinal));
     }

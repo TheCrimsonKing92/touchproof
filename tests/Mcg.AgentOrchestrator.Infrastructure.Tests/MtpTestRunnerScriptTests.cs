@@ -909,9 +909,13 @@ public sealed class MtpTestRunnerScriptTests
     {
         var root = RepositoryRoot();
         var module = Path.Combine(root, "scripts", "MtpTestRunner.psm1").Replace("'", "''", StringComparison.Ordinal);
-        var manifest = Path.Combine(root, "config", "acceptance-manifest.json").Replace("'", "''", StringComparison.Ordinal);
+        var manifest = Path.Combine(root, "config", "acceptance-manifest.json");
+        using var manifestDocument = JsonDocument.Parse(File.ReadAllText(manifest));
+        var partitions = manifestDocument.RootElement.GetProperty("engine").GetProperty("localTestPartitions");
+        var residual = FindLocalResidualPartition(partitions);
+        var residualName = residual.GetProperty("name").GetString();
         var command = $"$ErrorActionPreference = 'Stop'; Import-Module '{module}' -Force; " +
-            $"$partitions = @(Get-MtpLocalPartitions (Read-MtpTestManifest '{manifest}')); " +
+            $"$partitions = @(Get-MtpLocalPartitions (Read-MtpTestManifest '{manifest.Replace("'", "''", StringComparison.Ordinal)}')); " +
             "$result = foreach ($partition in $partitions) { " +
             "foreach ($filter in $partition.Filters) { " +
             "@{ Name = $partition.Name; Args = @(ConvertTo-MtpFilterArguments $filter) } } }; " +
@@ -923,7 +927,7 @@ public sealed class MtpTestRunnerScriptTests
         Assert.Contains(lanes, lane => lane.GetProperty("Name").GetString() == "WorkerDispatch" &&
             lane.GetProperty("Args").EnumerateArray().Select(item => item.GetString())
                 .SequenceEqual(["--filter-trait", "Isolation=EnvMutation", "--filter-not-trait", "Category=HostIntegration"]));
-        Assert.Contains(lanes, lane => lane.GetProperty("Name").GetString() == "Remainder" &&
+        Assert.Contains(lanes, lane => lane.GetProperty("Name").GetString() == residualName &&
             lane.GetProperty("Args").EnumerateArray().Chunk(2).Any(pair =>
                 pair[0].GetString() == "--filter-not-trait" && pair[1].GetString() == "Isolation=EnvMutation"));
     }

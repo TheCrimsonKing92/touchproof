@@ -69,7 +69,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsConcurrentShardSch
                 Assert.Contains("Category!=HostIntegration", call[Array.IndexOf(call, "--filter") + 1],
                     StringComparison.Ordinal);
             });
-            Assert.DoesNotContain(checks, check => check.Name == "infrastructure tests: Remainder");
+            Assert.Single(checks, check => check.Name == $"infrastructure tests: {pool.ResidualLaneName}");
             Assert.DoesNotContain(infrastructureCalls, call =>
                 call.Any(argument => argument.Contains("Dashboard", StringComparison.Ordinal)));
         }
