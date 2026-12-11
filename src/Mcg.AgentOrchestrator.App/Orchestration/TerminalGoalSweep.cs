@@ -433,7 +433,7 @@ internal static partial class TerminalGoalSweep
         int buildRootReapIntervalSeconds = ConductorAutonomyPolicy.DefaultBuildRootReapIntervalSeconds,
         IEnumerable<(GoalId Id, bool IsTerminal)>? buildRootGoalObservation = null,
         SweepReceiptDigestMetrics? receiptDigests = null,
-        bool deferAttentionResolution = false)
+        bool deferMergeEvidenceAttentionResolution = false)
     {
         var runTiming = System.Diagnostics.Stopwatch.StartNew();
         var setupTiming = System.Diagnostics.Stopwatch.StartNew();
@@ -500,9 +500,7 @@ internal static partial class TerminalGoalSweep
         var cacheMisses = 0;
         var terminalizedGoalCount = 0;
         var attentionTiming = System.Diagnostics.Stopwatch.StartNew();
-        var resolvedAttentionItemCount = deferAttentionResolution
-            ? 0
-            : ResolveAttentionForExistingTerminalGoals(kernel, onlyGoalId, attentionStore);
+        var resolvedAttentionItemCount = ResolveAttentionForExistingTerminalGoals(kernel, onlyGoalId, attentionStore);
         attentionTiming.Stop();
         var mergeEvidenceTiming = System.Diagnostics.Stopwatch.StartNew();
         var integrationEvidenceByGoal = ResolveMergeEvidenceCandidates(
@@ -618,7 +616,7 @@ internal static partial class TerminalGoalSweep
                     executionDirectory,
                     goalPendingRecovery,
                     recoveredIntegrationEvidence,
-                    deferAttentionResolution ? null : attentionStore,
+                    deferMergeEvidenceAttentionResolution ? null : attentionStore,
                     repairs,
                     orchestratorDirectory,
                     recoveredCriterionEvidence.AuditDetail);
@@ -653,7 +651,7 @@ internal static partial class TerminalGoalSweep
                     executionDirectory,
                     originalGoal,
                     integrationEvidence,
-                    deferAttentionResolution ? null : attentionStore,
+                    deferMergeEvidenceAttentionResolution ? null : attentionStore,
                     repairs,
                     orchestratorDirectory);
                 resolvedAttentionItemCount += terminalization.ResolvedAttentionItemCount;
@@ -1209,9 +1207,10 @@ internal static partial class TerminalGoalSweep
         }
 
         var resolution = $"goal terminalized from merge evidence at {evidence.IntegrateSha}";
-        var resolvedAttention = attentionStore?.ResolveOpenForTerminalGoalAsync(goal.Id.Value, goal.Status, resolution)
-            .GetAwaiter()
-            .GetResult() ?? 0;
+        var resolutionTask = goal.Status == GoalStatus.Parked
+            ? attentionStore?.ResolveOpenForGoalAsync(goal.Id.Value, resolution)
+            : attentionStore?.ResolveOpenForTerminalGoalAsync(goal.Id.Value, goal.Status, resolution);
+        var resolvedAttention = resolutionTask?.GetAwaiter().GetResult() ?? 0;
         repairs.Add(new TerminalGoalSweepRepair(
             "merge-evidence-terminalized",
             $"integrateSha={evidence.IntegrateSha}; mainSha={evidence.MainSha}; priorStatus={priorStatus}; " +
