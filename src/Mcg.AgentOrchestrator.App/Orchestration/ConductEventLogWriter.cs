@@ -72,7 +72,7 @@ internal sealed class ConductEventLogWriter
 
     public void Append(string eventKind, string? goalId, string detail, DateTimeOffset? timestamp = null)
     {
-        if (eventKind != TickLoadCountersKind)
+        if (eventKind is not (TickLoadCountersKind or SourceCacheSizeDiagnostics.EventKind))
         {
             AppendGoalProgress(eventKind, goalId, detail, null, timestamp);
             return;

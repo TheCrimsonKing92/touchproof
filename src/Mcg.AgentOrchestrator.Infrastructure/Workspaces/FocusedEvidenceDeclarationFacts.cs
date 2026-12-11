@@ -1,12 +1,13 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
+using Mcg.AgentOrchestrator.Core;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal sealed record FocusedEvidenceDeclarationFacts(
+internal sealed partial record FocusedEvidenceDeclarationFacts(
     ImmutableArray<FocusedEvidenceDeclarationFacts.DeclaredType> Types,
     [property: JsonRequired] bool ContainsDiagnostics,
     [property: JsonRequired] bool ContainsErrorDiagnostics,
@@ -28,7 +29,7 @@ internal sealed record FocusedEvidenceDeclarationFacts(
                 diagnostic.Severity == DiagnosticSeverity.Error),
             root.ContainsDirectives,
             root.DescendantNodes().OfType<UsingDirectiveSyntax>()
-                .Select(item => new FocusedEvidenceUsingDirectiveFact(item.Name?.ToString(), item.Alias is not null,
+                .Select(item => new FocusedEvidenceUsingDirectiveFact(PoolOptional(item.Name?.ToString()), item.Alias is not null,
                     item.Parent is CompilationUnitSyntax && item.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)))
                 .ToImmutableArray());
 
@@ -42,7 +43,7 @@ internal sealed record FocusedEvidenceDeclarationFacts(
         var methods = ImmutableArray.CreateBuilder<FocusedEvidenceDeclaredMethodFact>();
         foreach (var method in type.Members.OfType<MethodDeclarationSyntax>())
         {
-            var methodName = method.Identifier.ValueText;
+            var methodName = Pool(method.Identifier.ValueText);
             var attributes = ExtractAttributes(method.AttributeLists);
             methods.Add(new(methodName, attributes));
             methodAttributeNames.AddRange(attributes.Select(attribute => attribute.Name));
@@ -57,7 +58,7 @@ internal sealed record FocusedEvidenceDeclarationFacts(
             type.TypeParameterList is not null,
             type is InterfaceDeclarationSyntax or StructDeclarationSyntax || isRecordStruct,
             type.Ancestors().OfType<TypeDeclarationSyntax>().Any(),
-            type.BaseList?.Types.Select(baseType => baseType.Type.ToString()).ToImmutableArray() ?? [],
+            type.BaseList?.Types.Select(baseType => Pool(baseType.Type.ToString())).ToImmutableArray() ?? [],
             ExtractAttributes(type.AttributeLists), methods.ToImmutable());
         return new(name.SimpleName, name.QualifiedName, isClassOrNonStructRecord, testMethodNames.ToImmutable(),
             type.BaseList is not null, methodAttributeNames.ToImmutable(), shape);
@@ -69,7 +70,7 @@ internal sealed record FocusedEvidenceDeclarationFacts(
 
     private static FocusedEvidenceAttributeUsageFact ExtractAttribute(AttributeSyntax attribute)
     {
-        var name = attribute.Name.ToString();
+        var name = Pool(attribute.Name.ToString());
         if (attribute.ArgumentList?.Arguments is not { Count: 2 } arguments ||
             arguments.Any(argument => argument.NameColon is not null || argument.NameEquals is not null ||
                 argument.Expression is not LiteralExpressionSyntax literal || !literal.IsKind(SyntaxKind.StringLiteralExpression)))
@@ -78,4 +79,7 @@ internal sealed record FocusedEvidenceDeclarationFacts(
         return new(name, true, ((LiteralExpressionSyntax)arguments[0].Expression).Token.ValueText,
             ((LiteralExpressionSyntax)arguments[1].Expression).Token.ValueText);
     }
+
+    private static string Pool(string text) => IdentifierStringPool.Process.GetOrAdd(text);
+    private static string? PoolOptional(string? text) => text is null ? null : Pool(text);
 }
