@@ -150,7 +150,7 @@ internal static class TrainEjectionReport
     private static bool HasLaterAdmission(string state, GoalId goalId, DateTimeOffset completedAt)
     {
         var grouped = Path.Combine(state, "grouped-gate-attempts");
-        if (Directory.Exists(grouped) && Directory.EnumerateFiles(grouped, "*.attempt.json", SearchOption.AllDirectories)
+        if (Directory.Exists(grouped) && AttemptReceiptEnumerator.Enumerate(grouped)
             .Select(ConductorGroupedGateAttemptCoordinator.Read).Any(attempt =>
                 (attempt.OwnerProcessStartedAt ?? attempt.StartedAt) > completedAt &&
                 attempt.OwnerProcessId > 0 && attempt.Members.Any(member => member.GoalId == goalId.Value)))
