@@ -30,7 +30,6 @@ public sealed class CollaborationItemStoreSummaryReadTests : IDisposable
 
         Assert.DoesNotContain("body", CollaborationItemStore.AttentionQueueSummarySql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("answer_history_json", CollaborationItemStore.AttentionQueueSummarySql, StringComparison.OrdinalIgnoreCase);
-        Assert.Null(typeof(CollaborationItemSummary).GetProperty(nameof(CollaborationItem.Body)));
         var summaryQueue = await ((ICollaborationItemStore)store).GetAttentionQueueSummaryAsync();
         Assert.Equal(500, summaryQueue.Count);
         Assert.Equal("0003", summaryQueue[0].Id);

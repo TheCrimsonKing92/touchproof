@@ -118,7 +118,6 @@ internal sealed class CliOwnedGoalCheckpoint
         string orchestratorDirectory, GoalSnapshotSaveResult result, GoalStateSnapshot submitted)
     {
         var directory = Path.Combine(orchestratorDirectory, "operator-evidence", "checkpoint-conflicts");
-        Directory.CreateDirectory(directory);
         var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(result.GoalId))) + ".json";
         var path = Path.Combine(directory, name);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
@@ -141,23 +140,7 @@ internal sealed class CliOwnedGoalCheckpoint
                 return RelativePath();
         }
 
-        var temporaryPath = Path.Combine(directory, $"{name}.{Guid.NewGuid():N}.tmp");
-        try
-        {
-            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temporaryPath, path, overwrite: true);
-        }
-        catch
-        {
-            try { File.Delete(temporaryPath); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            throw;
-        }
+        AtomicFile.WriteAllBytes(path, bytes, flushToDisk: true);
         return RelativePath();
 
         string RelativePath() => $"{Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(orchestratorDirectory)))}/operator-evidence/checkpoint-conflicts/{name}";

@@ -33,6 +33,9 @@ public sealed class GoalTerminalAttentionClosureTests : IDisposable
         if (terminalStatus == GoalStatus.Completed)
         {
             kernel.ReportTaskProgress(goal.Id, task.Id, WorkTaskStatus.Completed, "Implementation done.");
+            kernel.RecordTaskVerification(goal.Id, task.Id,
+                new TaskVerificationRecord("verify", _directory, 0, "passed", "", DateTimeOffset.UnixEpoch));
+            Assert.True(kernel.BeginGoalAcceptanceVerification(goal.Id, "Acceptance verification started."));
             kernel.CompleteGoal(goal.Id, "Landed.");
             await repository.SaveAsync(kernel);
         }
