@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Collections.Frozen;
+using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -25,6 +27,7 @@ internal static partial class WorktreeChangeSetScanner
         IReadOnlyDictionary<string, string?> Touched, bool FileMode)
     {
         internal IReadOnlyList<string> IgnoredFiles { get; init; } = [];
+        internal IReadOnlySet<string> IgnoredLinks { get; init; } = FrozenSet<string>.Empty;
         internal required IReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry?> PreparedEntries { get; init; }
         internal StatusSnapshot? Status { get; init; }
     }
@@ -39,6 +42,18 @@ internal static partial class WorktreeChangeSetScanner
     }
 
     internal enum StatusUntracked { None, Normal, All }
+
+    internal sealed record SharedScan(Result? Result, string? Problem, string? Reason,
+        WorktreeScanDeadlineFailure? DeadlineFailure, string? PlanningProblem, string? StatusProblem);
+
+    internal static bool IsDeclineForced => ForcedDecline.Value is not null;
+
+    internal static bool TryReadIndexStamp(string path, out (bool Exists, long Length, long Seconds, uint Nanoseconds) stamp)
+    {
+        var state = ReadState(path);
+        stamp = (state.Kind == FileKind.Regular, state.Length, state.Write.Seconds, state.Write.Nanoseconds);
+        return state.Kind is FileKind.Regular or FileKind.Missing;
+    }
 
     internal static IDisposable ForceDecline(string reason)
     {
@@ -73,6 +88,68 @@ internal static partial class WorktreeChangeSetScanner
     {
         result = default;
         if (!TryReadStatus(root, site, out var status, out deadlineFailure)) return false;
+        return TryFormatStatusOutput(site, untracked, nulDelimited, status, out result);
+    }
+
+    internal static bool TryReadTickStatusOutput(string root, string site, StatusUntracked untracked,
+        bool nulDelimited, out GitCli.GitResult result, out WorktreeScanDeadlineFailure? deadlineFailure)
+    {
+        var cache = WorktreeScanCache.Current;
+        if (cache is null)
+            return TryReadStatusOutput(root, site, untracked, nulDelimited, out result, out deadlineFailure);
+
+        result = default;
+        deadlineFailure = null;
+        lastDeclineReason = null;
+        var resolve = Volatile.Read(ref WorktreeCleanTreeFastPath.HeadTreeResolver);
+        if (resolve is null) return RecordDecline(site, "HEAD tree resolver unavailable");
+        var shared = cache.Read(root, cache.EnvironmentReader, resolve, site);
+        StatusSnapshot status;
+        if (shared is null)
+        {
+            if (!TryScan(root, cache.EnvironmentReader, resolve,
+                id => WorktreeDirtyTreeHasher.ReadHead(root, id, WorktreeTreeDigest.Run), out var scan,
+                out deadlineFailure, site: site, reportStatus: true)) return false;
+            status = scan.Status!;
+        }
+        else
+        {
+            deadlineFailure = shared.DeadlineFailure;
+            if (shared.Problem is { } problem) return RecordDecline(site, problem, shared.Reason);
+            if (shared.StatusProblem is { } statusProblem) return RecordDecline(site, statusProblem);
+            status = shared.Result!.Status!;
+        }
+        return TryFormatStatusOutput(site, untracked, nulDelimited, status, out result);
+    }
+
+    internal static bool TryReadTickPlanningScan(string root, Func<string, string?> environment,
+        Func<string, Func<string, string?>, string?> resolveHeadTree, Func<string, bool> ignoredFilePredicate,
+        string site, [NotNullWhen(true)] out Result? result, out WorktreeScanDeadlineFailure? deadlineFailure)
+    {
+        var shared = WorktreeScanCache.Current?.Read(root, environment, resolveHeadTree, site);
+        if (shared is null)
+            return TryScan(root, environment, resolveHeadTree, static _ => null, out result,
+                out deadlineFailure, ignoredFilePredicate, site);
+
+        lastDeclineReason = null;
+        result = null;
+        deadlineFailure = shared.DeadlineFailure;
+        if (shared.Problem is { } problem) return RecordDecline(site, problem, shared.Reason);
+        if (shared.PlanningProblem is { } planningProblem) return RecordDecline(site, planningProblem);
+        var scan = shared.Result!;
+        if (scan.IgnoredFiles.Any(path => scan.IgnoredLinks.Contains(path) && ignoredFilePredicate(path)))
+            return RecordDecline(site, "ignored planning input is a symbolic link");
+        result = scan with
+        {
+            IgnoredFiles = Array.AsReadOnly(scan.IgnoredFiles.Where(ignoredFilePredicate).ToArray())
+        };
+        return true;
+    }
+
+    private static bool TryFormatStatusOutput(string site, StatusUntracked untracked, bool nulDelimited,
+        StatusSnapshot status, out GitCli.GitResult result)
+    {
+        result = default;
         if (status.CouldContainRename) return RecordDecline(site, "possible staged rename");
         IReadOnlyList<string> paths = untracked switch
         {
@@ -125,8 +202,30 @@ internal static partial class WorktreeChangeSetScanner
         LaunchLockAttribution? attribution = null, bool reportStatus = false, WorktreeScanDeadline? deadline = null)
     {
         var scan = new Scan(root, ignoredFilePredicate, reportStatus, deadline ?? WorktreeScanDeadline.ForScan(root, site));
-        deadlineFailure = null;
         lastDeclineReason = null;
+        if (TryRunScan(scan, environment, resolveHeadTree, readHead, out result))
+        {
+            deadlineFailure = null;
+            return true;
+        }
+        deadlineFailure = scan.DeadlineFailure;
+        return RecordDecline(site, scan.Problem ?? "unknown", scan.Reason, attribution);
+    }
+
+    internal static SharedScan ReadSharedScan(string root, Func<string, string?> environment,
+        Func<string, Func<string, string?>, string?> resolveHeadTree, string site)
+    {
+        var scan = new Scan(root, null, reportStatus: true, WorktreeScanDeadline.ForScan(root, site), combined: true);
+        if (!TryRunScan(scan, environment, resolveHeadTree,
+            id => WorktreeDirtyTreeHasher.ReadHead(root, id, WorktreeTreeDigest.Run), out var result))
+            return new(null, scan.Problem ?? "unknown", scan.Reason, scan.DeadlineFailure, null, null);
+        return new(result, null, null, null, scan.PlanningProblem, scan.StatusProblem);
+    }
+
+    private static bool TryRunScan(Scan scan, Func<string, string?> environment,
+        Func<string, Func<string, string?>, string?> resolveHeadTree,
+        Func<string, IReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry>?> readHead, out Result? result)
+    {
         try
         {
             if (ForcedDecline.Value is { } forced) scan.Decline(forced);
@@ -138,8 +237,7 @@ internal static partial class WorktreeChangeSetScanner
         }
         result = null;
         if (scan.DeadlineFailure is null) scan.WithinDeadline();
-        deadlineFailure = scan.DeadlineFailure;
-        return RecordDecline(site, scan.Problem ?? "unknown", scan.Reason, attribution);
+        return false;
     }
 
     private static bool RecordDecline(string site, string problem, string? reason = null,
@@ -153,7 +251,7 @@ internal static partial class WorktreeChangeSetScanner
     }
 
     private sealed class Scan(string root, Func<string, bool>? ignoredFilePredicate, bool reportStatus,
-        WorktreeScanDeadline deadline)
+        WorktreeScanDeadline deadline, bool combined = false)
     {
         private readonly long scanStarted = deadline.Clock.GetTimestamp();
         private int entriesObserved;
@@ -167,7 +265,8 @@ internal static partial class WorktreeChangeSetScanner
         private readonly HashSet<string> ignoredIndexOnlyPaths = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string?> touched = new(StringComparer.Ordinal);
         private readonly Dictionary<string, WorktreeDirtyTreeHasher.Entry?> preparedEntries = new(StringComparer.Ordinal);
-        private readonly List<string>? ignoredFiles = ignoredFilePredicate is null ? null : [];
+        private readonly List<string>? ignoredFiles = combined || ignoredFilePredicate is not null ? [] : null;
+        private readonly HashSet<string>? ignoredLinks = combined ? new(StringComparer.Ordinal) : null;
         private Dictionary<string, IndexEntry>? statusIndex;
         private HashSet<string>? statusIndexDirectories;
         private readonly List<StatusEntry>? statusTracked = reportStatus ? [] : null;
@@ -181,6 +280,9 @@ internal static partial class WorktreeChangeSetScanner
         internal string? Reason { get; private set; }
         internal string? Problem { get; private set; }
         internal WorktreeScanDeadlineFailure? DeadlineFailure { get; private set; }
+        internal string? PlanningProblem { get; private set; }
+        internal string? StatusProblem { get; private set; }
+        private bool CollectPlanning => !reportStatus || combined && PlanningProblem is null;
 
         internal bool WithinDeadline()
         {
@@ -270,7 +372,9 @@ internal static partial class WorktreeChangeSetScanner
             head = head.ToLowerInvariant();
             // A valid root cache-tree for this index identifies the same entries as HEAD.
             // In reporting mode this can satisfy a process-free caller on a cold tree cache.
-            var headEntries = cacheTreeRoot == head
+            var headFromIndex = cacheTreeRoot == head;
+            if (combined && !headFromIndex) PlanningProblem = "unsupported HEAD listing";
+            var headEntries = headFromIndex
                 ? index.ToDictionary(pair => pair.Key,
                     pair => new WorktreeDirtyTreeHasher.Entry(pair.Value.Mode, pair.Value.Id), StringComparer.Ordinal)
                 : readHead(head);
@@ -296,14 +400,17 @@ internal static partial class WorktreeChangeSetScanner
                 var fullPath = FullPath(path);
                 var gitlink = gitlinks.Contains(path);
                 if (!TryObserve(fullPath, out var current, gitlink)) return false;
-                if (reportStatus)
+                var special = gitlink || current.Kind == FileKind.Link || entry?.Mode == "120000" || baseline?.Mode == "120000";
+                var statusRead = false;
+                var worktreeChange = ' ';
+                if (reportStatus && StatusProblem is null)
                 {
-                    if (gitlink || current.Kind == FileKind.Link || entry?.Mode == "120000" || baseline?.Mode == "120000")
-                        return Decline("status gitlink or symbolic link");
-                    if (!ReadStatusEntry(path, fullPath, current, indexState, entry, baseline, head.Length)) return false;
-                    continue;
+                    statusRead = special ? DeclineStatus("status gitlink or symbolic link")
+                        : ReadStatusEntry(path, fullPath, current, indexState, entry, baseline, head.Length, out worktreeChange);
+                    if (!statusRead && !combined) return false;
                 }
-                if (gitlink || current.Kind == FileKind.Link || entry?.Mode == "120000" || baseline?.Mode == "120000")
+                if (!CollectPlanning) continue;
+                if (special)
                 {
                     if (!ReadSpecialEntry(path, fullPath, current, gitlink, entry, baseline, head.Length)) return false;
                     continue;
@@ -321,14 +428,27 @@ internal static partial class WorktreeChangeSetScanner
                     touched[path] = mode;
                     continue;
                 }
+                if (statusRead)
+                {
+                    if (worktreeChange == 'M') touched[path] = mode;
+                    continue;
+                }
                 if (entry.StatMatches(current, indexState)) continue;
                 if (!WorktreeDirtyTreeHasher.TryHashBlob(fullPath, head.Length, out var id))
                     return Decline("tracked blob hash or carriage return");
                 if (id != entry.Id) touched[path] = mode;
             }
-            var changedPaths = reportStatus ? statusTracked!.Select(entry => entry.Path) : touched.Keys;
-            if (!WorktreeDirtyTreeHasher.AttributeSourcesAreSafe(
-                    root, common, environment, headEntries, changedPaths, ReadText, WithinDeadline))
+            // With a matching cache tree, tracked status changes are a subset of the
+            // planning changes. Validate their shared sources in the same pass.
+            if (CollectPlanning && !AttributesAreSafe(touched.Keys))
+            {
+                if (!combined || StatusProblem is not null || DeadlineFailure is not null)
+                    return Decline("attribute sources or conversions");
+                PlanningProblem = Problem ?? "attribute sources or conversions";
+                Problem = Reason = null;
+            }
+            if (!CollectPlanning && reportStatus && StatusProblem is null &&
+                !AttributesAreSafe(statusTracked!.Select(entry => entry.Path)))
                 return Decline("attribute sources or conversions");
             if (!string.Equals(head, resolveHeadTree(root, environment), StringComparison.OrdinalIgnoreCase))
                 return Decline("HEAD, index or filesystem changed during scan");
@@ -343,41 +463,60 @@ internal static partial class WorktreeChangeSetScanner
                 if (current != observation.State || directoryEntries?.NamesChanged(path, recheck!) == true)
                     return Decline("HEAD, index or filesystem changed during scan");
             }
-            result = new(head, headEntries, touched, fileMode)
+            result = new(head, combined ? headEntries.ToFrozenDictionary(StringComparer.Ordinal) : headEntries,
+                combined ? new ReadOnlyDictionary<string, string?>(touched) : touched, fileMode)
             {
-                IgnoredFiles = (IReadOnlyList<string>?)ignoredFiles ?? Array.Empty<string>(),
-                PreparedEntries = preparedEntries,
-                Status = reportStatus ? new(
-                    statusTracked!.OrderBy(entry => entry.Path, StringComparer.Ordinal).ToArray(),
-                    statusUntracked!.Order(StringComparer.Ordinal).ToArray(), statusIndexDirectories!) : null,
+                IgnoredFiles = combined ? ignoredFiles!.AsReadOnly() : (IReadOnlyList<string>?)ignoredFiles ?? [],
+                IgnoredLinks = combined ? ignoredLinks!.ToFrozenSet(StringComparer.Ordinal) : FrozenSet<string>.Empty,
+                PreparedEntries = combined ? new ReadOnlyDictionary<string, WorktreeDirtyTreeHasher.Entry?>(preparedEntries) : preparedEntries,
+                Status = reportStatus && StatusProblem is null ? CreateStatusSnapshot() : null,
             };
             return WithinDeadline();
+
+            bool AttributesAreSafe(IEnumerable<string> changes) => WorktreeDirtyTreeHasher.AttributeSourcesAreSafe(
+                root, common, environment, headEntries, changes, ReadText, WithinDeadline);
+        }
+
+        private StatusSnapshot CreateStatusSnapshot()
+        {
+            var tracked = statusTracked!.OrderBy(entry => entry.Path, StringComparer.Ordinal).ToArray();
+            var untracked = statusUntracked!.Order(StringComparer.Ordinal).ToArray();
+            return combined
+                ? new(Array.AsReadOnly(tracked), Array.AsReadOnly(untracked), statusIndexDirectories!.ToFrozenSet(StringComparer.Ordinal))
+                : new(tracked, untracked, statusIndexDirectories!);
+        }
+
+        private bool DeclineStatus(string problem, [CallerFilePath] string source = "", [CallerLineNumber] int line = 0)
+        {
+            if (!combined) return Decline(problem, source, line);
+            StatusProblem = problem;
+            return false;
         }
 
         private bool ReadStatusEntry(string path, string fullPath, FileState current, FileState indexState,
-            IndexEntry? index, WorktreeDirtyTreeHasher.Entry? baseline, int idLength)
+            IndexEntry? index, WorktreeDirtyTreeHasher.Entry? baseline, int idLength, out char y)
         {
             var x = index is null ? 'D' : baseline is null ? 'A' :
                 index.Id != baseline.Id || index.Mode != baseline.Mode ? 'M' : ' ';
-            var y = ' ';
+            y = ' ';
             if (index is not null)
             {
                 if (current.Kind == FileKind.Missing) y = 'D';
                 else
                 {
-                    if (current.Kind != FileKind.Regular) return Decline("tracked path changed file kind");
+                    if (current.Kind != FileKind.Regular) return DeclineStatus("tracked path changed file kind");
                     var mode = fileMode ? (current.Executable ? "100755" : "100644") : index.Mode;
                     if (mode != index.Mode) y = 'M';
                     else if (!index.StatMatches(current, indexState))
                     {
                         if (!WorktreeDirtyTreeHasher.TryHashBlob(fullPath, idLength, out var id))
-                            return Decline("tracked blob hash or carriage return");
+                            return DeclineStatus("tracked blob hash or carriage return");
                         if (id != index.Id) y = 'M';
                     }
                 }
             }
             if (x == ' ' && y == ' ') return true;
-            if (!path.All(char.IsAscii)) return Decline("status path encoding");
+            if (!path.All(char.IsAscii)) return DeclineStatus("status path encoding");
             statusTracked!.Add(new(path, x, y));
             return true;
         }
@@ -632,6 +771,7 @@ internal static partial class WorktreeChangeSetScanner
                 return Decline("worktree root shape");
             var pending = new Stack<(string Relative, List<IgnoreRule> Rules, bool Ignored)>();
             pending.Push(("", rootRules, false));
+            var scanIgnored = ignoredFilePredicate is not null || combined && CollectPlanning;
             while (pending.TryPop(out var directory))
             {
                 if (!WithinDeadline()) return false;
@@ -639,7 +779,7 @@ internal static partial class WorktreeChangeSetScanner
                 var rules = directory.Rules;
                 // Ignore rules in a subtree entered only for reporting cannot re-include its entries.
                 if (directory.Relative.Length > 0 &&
-                    (ignoredFilePredicate is null || !directory.Ignored || trackedDirectories.Contains(directory.Relative)))
+                    (!scanIgnored || !directory.Ignored || trackedDirectories.Contains(directory.Relative)))
                 {
                     rules = [.. rules];
                     if (!ReadRules(Path.Combine(fullDirectory, ".gitignore"), directory.Relative + "/", rules)) return false;
@@ -662,7 +802,7 @@ internal static partial class WorktreeChangeSetScanner
                     var ignored = directory.Ignored || IsIgnored(path, isDirectory, rules);
                     if (isDirectory)
                     {
-                        if (!ignored || (statusIndexDirectories ?? trackedDirectories).Contains(path) || ignoredFilePredicate is not null)
+                        if (!ignored || (statusIndexDirectories ?? trackedDirectories).Contains(path) || scanIgnored)
                             pending.Push((path, rules, ignored));
                     }
                     else if (IsIndexedPath(path))
@@ -671,12 +811,16 @@ internal static partial class WorktreeChangeSetScanner
                     }
                     else if (!ignored)
                     {
-                        if (statusUntracked is not null)
+                        if (statusUntracked is not null && StatusProblem is null)
                         {
-                            if (!path.All(char.IsAscii)) return Decline("status path encoding");
-                            statusUntracked.Add(path);
-                            continue;
+                            if (path.All(char.IsAscii)) statusUntracked.Add(path);
+                            else
+                            {
+                                DeclineStatus("status path encoding");
+                                if (!combined) return false;
+                            }
                         }
+                        if (!CollectPlanning) continue;
                         if (state.Kind == FileKind.Link)
                         {
                             if (!TryReadLinkEntry(state, idLength, out var entry)) return false;
@@ -684,6 +828,11 @@ internal static partial class WorktreeChangeSetScanner
                             touched[path] = entry.Mode;
                         }
                         else touched[path] = null;
+                    }
+                    else if (combined && CollectPlanning)
+                    {
+                        ignoredFiles!.Add(path);
+                        if (state.Kind == FileKind.Link) ignoredLinks!.Add(path);
                     }
                     else if (ignoredFilePredicate?.Invoke(path) == true)
                     {

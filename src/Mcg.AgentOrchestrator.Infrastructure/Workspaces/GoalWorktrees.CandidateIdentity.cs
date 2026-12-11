@@ -53,7 +53,7 @@ public static partial class GoalWorktrees
             return Fail("missing-worktree", out failureReason);
         try
         {
-            var inspection = GitCli.InspectWorktreeStatus(worktreePath, "GoalWorktrees.TryComputeCandidateIdentity");
+            var inspection = InspectCandidateWorktreeStatus(worktreePath);
             if (inspection.ScanDeadline is { } scanDeadline)
                 return Fail(scanDeadline.Describe(), out failureReason);
             if (!inspection.Succeeded || inspection.IsDirty)
@@ -88,6 +88,9 @@ public static partial class GoalWorktrees
             return Fail($"candidate-computation-failed:{ex.GetType().Name}:{ex.Message}", out failureReason);
         }
     }
+
+    internal static GitCli.WorktreeStatusInspection InspectCandidateWorktreeStatus(string worktreePath) =>
+        GitCli.InspectWorktreeStatus(worktreePath, "GoalWorktrees.TryComputeCandidateIdentity", useTickCache: true);
 
     private static string ComputeCandidateManifestIdentity(string worktreePath, string integrationBranch,
         string mergeBase, IReadOnlyList<string> changedFiles, string? projectHomeDirectory, CandidateManifestIdentityMemo? memo,
