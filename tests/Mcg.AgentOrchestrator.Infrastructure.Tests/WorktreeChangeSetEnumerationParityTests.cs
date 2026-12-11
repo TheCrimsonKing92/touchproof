@@ -119,4 +119,44 @@ public sealed class WorktreeChangeSetEnumerationParityTests
             return (succeeded, result, WorktreeChangeSetScanner.LastDeclineReason, queries, enumerations);
         }
     }
+
+    [Fact]
+    public void Scan_OverlongTrackedName_MatchesPerPathDecline()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires the Windows directory scanner.");
+        using var fixture = new WorktreeTreeDigestFixture();
+        var name = new string('a', 256);
+        var fullPath = Path.Combine(fixture.Repo, name);
+        var blob = fixture.Git("rev-parse", "HEAD:tracked.txt").Trim();
+        fixture.Git("update-index", "--add", "--cacheinfo", $"100644,{blob},{name}");
+        fixture.Git("commit", "-m", "Track an overlong Windows path");
+        Assert.Equal(blob, fixture.Git("rev-parse", $"HEAD:{name}").Trim());
+
+        var resolveHead = Assert.IsType<Func<string, Func<string, string?>, string?>>(
+            WorktreeCleanTreeFastPath.HeadTreeResolver);
+        var actual = Scan(forcePerPath: false);
+        var oracle = Scan(forcePerPath: true);
+
+        Assert.Contains(fixture.Repo, actual.Enumerations);
+        Assert.Empty(oracle.Enumerations);
+        Assert.Equal(oracle.Reason, actual.Reason);
+
+        (string? Reason, List<string> Enumerations) Scan(bool forcePerPath)
+        {
+            var queries = new List<string>();
+            var enumerations = new List<string>();
+            using var fallback = forcePerPath ? WorktreeChangeSetScanner.ForcePerPathState() : null;
+            using var observer = WorktreeChangeSetScanner.ObserveFileSystemQueries(queries.Add, enumerations.Add);
+            var succeeded = WorktreeChangeSetScanner.TryScan(fixture.Repo, fixture.ReadEnvironment, resolveHead,
+                id => WorktreeDirtyTreeHasher.ReadHead(fixture.Repo, id, WorktreeTreeDigest.Run),
+                out var result, out var deadline);
+
+            Assert.Contains(fullPath, queries);
+            Assert.False(succeeded);
+            Assert.Null(result);
+            Assert.Null(deadline);
+            Assert.NotNull(WorktreeChangeSetScanner.LastDeclineReason);
+            return (WorktreeChangeSetScanner.LastDeclineReason, enumerations);
+        }
+    }
 }

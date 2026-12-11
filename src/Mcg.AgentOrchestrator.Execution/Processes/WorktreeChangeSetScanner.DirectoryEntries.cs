@@ -194,8 +194,8 @@ internal static partial class WorktreeChangeSetScanner
                     return listed.HasValue;
                 }
 
-                // Let the OS resolve aliases and ambiguous Windows names on a miss.
-                return name.IndexOfAny(['~', ':', '¹', '²', '³']) < 0 &&
+                // Let the OS handle overlong components, aliases and ambiguous Windows names on a miss.
+                return name.Length <= 255 && name.IndexOfAny(['~', ':', '¹', '²', '³']) < 0 &&
                     !GitRevisionReader.IsAmbiguousWindowsRefComponent(name) &&
                     (byName.Count == 0 ||
                      !(namesIgnoringCase ??= new(byName.Keys, StringComparer.OrdinalIgnoreCase)).Contains(name));
