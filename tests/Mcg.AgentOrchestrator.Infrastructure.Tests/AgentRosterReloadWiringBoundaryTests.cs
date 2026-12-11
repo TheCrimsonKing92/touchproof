@@ -10,8 +10,8 @@ public sealed class AgentRosterReloadWiringBoundaryTests
         var assignment = source.IndexOf("context.Agents = agentRoster.View;", StringComparison.Ordinal);
         var driver = source.IndexOf("var loopDriver =", StringComparison.Ordinal);
         var sweep = source.IndexOf("TerminalGoalSweepResult reconcileSweep(", StringComparison.Ordinal);
-        var refresh = source.IndexOf("agentRoster.Refresh();", StringComparison.Ordinal);
-        var reaper = source.IndexOf("loopReaper.BeginRefreshCycle();", StringComparison.Ordinal);
+        var refresh = source.IndexOf("agentRoster.Refresh()", StringComparison.Ordinal);
+        var reaper = source.IndexOf("loopReaper.BeginRefreshCycle()", StringComparison.Ordinal);
         Assert.True(assignment >= 0 && assignment < driver);
         Assert.True(sweep >= 0 && sweep < refresh && refresh < reaper);
     }
