@@ -313,6 +313,17 @@ public sealed class Goal
         return goal;
     }
 
+    internal static Goal CreateProviderHoldView(GoalId id, GoalStatus status, bool isMetadataOnly,
+        IReadOnlyList<TaskSpec> tasks, IEnumerable<ProgressEvent> timeline)
+    {
+        var view = new Goal(id, "Provider hold evidence", tasks, isMetadataOnly, DateTimeOffset.MinValue, null)
+        {
+            Status = status
+        };
+        view._timeline = timeline.ToImmutableList();
+        return view;
+    }
+
     internal TerminalGoalMetadata ToTerminalGoalMetadata()
     {
         if (!IsTerminalMetadataStatus(Status))
