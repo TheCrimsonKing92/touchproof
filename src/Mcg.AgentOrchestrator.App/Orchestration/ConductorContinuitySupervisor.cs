@@ -360,7 +360,8 @@ internal sealed partial class ConductorContinuitySupervisor(
             string? launchFailure = null;
             string? stallFailure = null;
             var activationMonitor = new ActivationMonitor(_timeProvider.GetUtcNow, successor is null ? null :
-                ResolveAdmissionProbe(workingDirectory, currentBuild.CommitSha, successor.RepositoryHead));
+                ResolveAdmissionProbe(workingDirectory, currentBuild.CommitSha, successor.RepositoryHead),
+                firstTickLimits: successor is not null || restoring ? (_activationStallTimeout, _tickStallBudget) : null);
             var liveProcessId = 0;
             var readiness = successor is null
                 ? null
@@ -530,7 +531,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                         failedActivationBuild = failed;
                         restoring = true;
                         RecordActivation("reverted", attempt, failed, currentBuild,
-                            ConductorActivationRevertReason.SuccessorExited, ex.Message);
+                            ConductorActivationRevertReason.SuccessorExited, DescribeFirstTick(ex.Message));
                         EmitHandoff(
                             "failed",
                             attempt,
@@ -713,7 +714,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                         restoring = true;
                         RecordActivation("reverted", attempt, failed, currentBuild,
                             completed == runTask ? ConductorActivationRevertReason.SuccessorExited :
-                                ConductorActivationRevertReason.ReadinessNeverReported, failureReason);
+                                ConductorActivationRevertReason.ReadinessNeverReported, DescribeFirstTick(failureReason));
                         EmitHandoff(
                             "failed",
                             attempt,
