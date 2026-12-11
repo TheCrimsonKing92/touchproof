@@ -6,7 +6,8 @@ internal static class RemoteLaneResourceEligibility
         IReadOnlyList<string> machineLocalKeys)
     {
         if (keys.Count == 0) return null;
-        var foreignKey = keys.FirstOrDefault(key => !machineLocalKeys.Contains(key, StringComparer.Ordinal));
+        var foreignKey = keys.FirstOrDefault(key => key.StartsWith("host:", StringComparison.OrdinalIgnoreCase) ||
+            !machineLocalKeys.Contains(key, StringComparer.Ordinal));
         if (foreignKey is not null) return "exclusive-key:" + foreignKey;
         return requiresBuildSystemChange ? "build-system-change" : null;
     }

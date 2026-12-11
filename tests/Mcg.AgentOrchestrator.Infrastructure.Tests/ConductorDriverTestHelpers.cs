@@ -6,6 +6,20 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Fixture construction only; all resources are supplied by the caller.
 internal static class ConductorDriverTestHelpers
 {
+    internal static OrchestratorWorkspace CreateDispatchCheckpointWorkspace(string root)
+    {
+        MainBranchGitRepositoryTemplate.CopyTo(root, includeSkillCatalog: true);
+        var workspace = OrchestratorWorkspace.ForDirectory(root);
+        var repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
+        SeedCheckpointCodexSignIn(repository);
+        return workspace;
+    }
+
+    internal static void SeedCheckpointCodexSignIn(IProviderConnectionEvidenceStore store) =>
+        store.SaveProviderConnectionObservationAsync("codex-cli",
+            new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus,
+                ProviderConnectionResult.SignedIn, ObservedAt: DateTimeOffset.UtcNow)).GetAwaiter().GetResult();
+
     internal static ConductorParallelAcceptanceAttemptCoordinator SeedLiveAcceptanceAttempt(
         string root,
         Goal goal)

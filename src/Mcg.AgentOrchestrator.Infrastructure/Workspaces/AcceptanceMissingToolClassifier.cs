@@ -46,7 +46,8 @@ internal static class AcceptanceMissingToolClassifier
             $"; signature={matched.Signature}; source={matched.Source}; tool={matched.Tool ?? "unknown"}";
         return check with
         {
-            LaneToolResolution = check.LaneToolResolution is null ? null : new(matched.Tool ?? "unknown"),
+            LaneToolResolution = check.LaneToolResolution is { } resolution
+                ? resolution with { MissingTool = matched.Tool ?? "unknown" } : null,
             FailureClassification = classification,
             FailureCauseEvidence = new AcceptanceFailureCauseEvidence(
                 AcceptanceFailureCause.EnvironmentalApparatus, evidence, check.Name, classification)

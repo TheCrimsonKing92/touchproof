@@ -13,6 +13,8 @@ public sealed class AcceptanceLaneMembershipTests
         var descriptors = RunnableClasses();
         var resolved = AcceptanceLaneMembership.ResolveOwnedCollections(lanes, descriptors);
         var localLane = Xunit.Assert.Single(lanes, lane => lane.Name == localLaneName);
+        var selfHandoff = typeof(ConductorBatchLoopTestsSelfHandoff);
+        Xunit.Assert.True(HasLocalHostOnlyTrait(selfHandoff));
         var expectedTypes = new[]
         {
             typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyFocusedRunner),
@@ -20,7 +22,8 @@ public sealed class AcceptanceLaneMembershipTests
             typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffStdout),
             typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSuppressionFailure),
             typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyHandleProbe),
-            typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffBreakawayFallback)
+            typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffBreakawayFallback),
+            selfHandoff
         };
         var expectedMethods = new[]
         {
@@ -56,7 +59,7 @@ public sealed class AcceptanceLaneMembershipTests
         {
             var methods = testMethods.Where(method => method.DeclaringType == type).ToArray();
             Xunit.Assert.NotEmpty(methods);
-            foreach (var method in methods)
+            foreach (var method in methods.Where(method => method.DeclaringType != selfHandoff))
             {
                 Xunit.Assert.Contains(method.Name, expectedMethods);
                 Xunit.Assert.True(HasLocalHostOnlyTrait(method));
@@ -72,9 +75,10 @@ public sealed class AcceptanceLaneMembershipTests
         Xunit.Assert.Equal(["xunit:DotnetBuildSlots", hostKey], localLane.ExclusiveResourceKeys);
         Xunit.Assert.Equal(localLaneName, Xunit.Assert.Single(lanes,
             lane => lane.ExclusiveResourceKeys.Contains(hostKey)).Name);
-        Xunit.Assert.Equal(["--filter-class", "*DotnetBuildEnvironmentManagerTestsLocalHostOnly*"],
-            AcceptanceCheckCommandBuilder.TranslateMtpFilter(localLane.Filter).ToArray());
-        var reducedArguments = AcceptanceCheckCommandBuilder.TranslateMtpFilter(
+        Xunit.Assert.Equal(["--filter-class", "*DotnetBuildEnvironmentManagerTestsLocalHostOnly*",
+                "--filter-class", selfHandoff.FullName!],
+            AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(localLane.Filter).ToArray());
+        var reducedArguments = AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(
             Xunit.Assert.Single(lanes, lane => lane.Name == "Dotnet build slots").Filter).ToArray();
         Xunit.Assert.Contains(Enumerable.Range(0, reducedArguments.Length / 2), index =>
             reducedArguments[index * 2] == "--filter-not-trait" &&
@@ -98,12 +102,15 @@ public sealed class AcceptanceLaneMembershipTests
         foreach (var type in new[]
                  {
                      typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffStdout),
-                     typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSuppressionFailure)
+                     typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSuppressionFailure),
+                     typeof(ConductorBatchLoopTestsSelfHandoff)
                  })
         {
             Xunit.Assert.DoesNotContain(type, reducedClasses);
             Xunit.Assert.Contains(type, localClasses);
         }
+        Xunit.Assert.Contains(typeof(ConductorBatchLoopTestsSelfHandoffDrainCap), reducedClasses);
+        Xunit.Assert.DoesNotContain(typeof(ConductorBatchLoopTestsSelfHandoffDrainCap), localClasses);
     }
 
     [Xunit.Fact]
@@ -117,11 +124,19 @@ public sealed class AcceptanceLaneMembershipTests
         {
             var configurationPath = Path.Combine(root, "executors.json");
             File.WriteAllText(configurationPath,
-                """{"executors":[{"id":"fixture-executor"}],"lanes":["*"],"machineLocalResourceKeys":["xunit:DotnetBuildSlots"]}""");
+                """
+                {
+                    "executors": [{"id":"fixture-executor"}],
+                    "lanes": ["*"],
+                    "machineLocalResourceKeys": ["xunit:DotnetBuildSlots", "host:DotnetBuildSlotsHostOnly"],
+                    "executorSerializedResourceKeys": ["host:DotnetBuildSlotsHostOnly"]
+                }
+                """);
             var configuration = RemoteLaneExecutorConfiguration.Load(configurationPath)
                 .ResolveLanes(lanes.Select(lane => "infrastructure tests: " + lane.Name));
             Xunit.Assert.True(configuration.Enabled);
-            Xunit.Assert.DoesNotContain("host:DotnetBuildSlotsHostOnly", configuration.MachineLocalResourceKeys);
+            Xunit.Assert.Contains("host:DotnetBuildSlotsHostOnly", configuration.MachineLocalResourceKeys);
+            Xunit.Assert.Contains("host:DotnetBuildSlotsHostOnly", configuration.ExecutorSerializedResourceKeys);
             using var coordinator = new RemoteLaneCoordinator(configuration,
                 new RemoteLaneCandidateIdentity("attempt", "goal", "commit", "tree", "main", "manifest"),
                 root, null, new FakeRemoteLaneExecutor(), TimeProvider.System, TimeSpan.FromSeconds(1), null);
@@ -138,6 +153,7 @@ public sealed class AcceptanceLaneMembershipTests
                 };
                 Xunit.Assert.Contains(check.Name, configuration.Lanes);
                 Xunit.Assert.True(GoalAcceptanceVerifier.TryGetInfrastructurePartitionId(check, out _, out _));
+                Xunit.Assert.Equal(laneName == "Dotnet build slots", coordinator.IsCandidate(check));
                 Xunit.Assert.Equal(laneName == "Dotnet build slots", coordinator.IsEligible(check));
             }
             var refusal = Xunit.Assert.Single(RemoteExecutorHealthLedger.ReadAll(
@@ -171,8 +187,8 @@ public sealed class AcceptanceLaneMembershipTests
         Xunit.Assert.DoesNotContain("cleared for the machine-local list after the P4a hold", row);
     }
 
-    private static bool HasLocalHostOnlyTrait(MethodInfo method) =>
-        method.GetCustomAttributesData().Any(attribute =>
+    private static bool HasLocalHostOnlyTrait(MemberInfo member) =>
+        member.GetCustomAttributesData().Any(attribute =>
             attribute.AttributeType == typeof(Xunit.TraitAttribute) &&
             attribute.ConstructorArguments.Count == 2 &&
             attribute.ConstructorArguments[0].Value as string == "Category" &&

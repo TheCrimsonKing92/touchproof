@@ -215,7 +215,7 @@ internal sealed class AcceptanceGateEngineSettings
             }
             if (!AcceptanceLaneMembership.IsFilterlessCollectionOwner(lane))
             {
-                var translatedFilter = AcceptanceCheckCommandBuilder.TranslateMtpFilter(lane.Filter).ToArray();
+                var translatedFilter = AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(lane.Filter).ToArray();
                 if (lane.OwnedCollections.Count > 0 && !translatedFilter.Contains("--filter-class"))
                 {
                     throw new InvalidDataException($"Acceptance manifest test lane '{lane.Name}' must have an inclusion filter to own a collection.");

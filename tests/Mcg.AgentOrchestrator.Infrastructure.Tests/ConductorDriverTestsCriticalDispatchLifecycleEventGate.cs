@@ -35,6 +35,7 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
         foreach (var entry in goal.Timeline)
             writer.AppendTimelineEvent(entry);
         repository.SaveAsync(kernel).GetAwaiter().GetResult();
+        ConductorDriverTestHelpers.SeedCheckpointCodexSignIn(repository);
         var baselines = kernel.ExportSnapshot().Goals.ToDictionary(snapshot => snapshot.Id, StringComparer.Ordinal);
         var checkpointCalls = 0;
         var conflicts = 0;
@@ -82,8 +83,8 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
             });
 
         var first = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative);
-        Assert.IsType<ConductorAdvanceOutcome.Held>(first.Outcome);
-        Assert.Equal(1, conflicts);
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(first.Outcome);
+        Assert.True(conflicts == 1, $"Expected one checkpoint conflict, observed {conflicts}. {held.Reason}");
         Assert.Equal(0, savedCheckpoints);
         Assert.Null(kernel.GetTask(goal.Id, taskId).LastDispatch);
         Assert.Null(kernel.GetTask(goal.Id, taskId).LastProcess);
