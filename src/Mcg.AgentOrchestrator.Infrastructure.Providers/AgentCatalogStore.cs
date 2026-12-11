@@ -17,6 +17,7 @@ public sealed record AgentCatalog(IReadOnlyList<AgentDefinition> Agents)
     public const string OpenAiGpt6LunaSubscriptionModelAlias = "gpt-6-luna";
     public const string OpenAiGpt6AstraSubscriptionModelAlias = "gpt-6-astra";
     public const string OpenAiGpt62AstraSubscriptionModelAlias = "gpt-6.2-astra";
+    public const string OpenAiGpt63AstraSubscriptionModelAlias = "gpt-6.3-astra";
     public const string AnthropicComplexModelName = "claude-sonnet-5-5";
     public const string XaiSubscriptionModelAlias = "grok-4.7";
     public const string StaleOpenAiCodexSubscriptionModelAlias = "gpt-5.3-codex";
@@ -42,7 +43,8 @@ public sealed record AgentCatalog(IReadOnlyList<AgentDefinition> Agents)
              modelAlias.Equals(OpenAiGpt61TerraSubscriptionModelAlias, StringComparison.OrdinalIgnoreCase) ||
              modelAlias.Equals(OpenAiGpt6LunaSubscriptionModelAlias, StringComparison.OrdinalIgnoreCase) ||
              modelAlias.Equals(OpenAiGpt6AstraSubscriptionModelAlias, StringComparison.OrdinalIgnoreCase) ||
-             modelAlias.Equals(OpenAiGpt62AstraSubscriptionModelAlias, StringComparison.OrdinalIgnoreCase))
+             modelAlias.Equals(OpenAiGpt62AstraSubscriptionModelAlias, StringComparison.OrdinalIgnoreCase) ||
+             modelAlias.Equals(OpenAiGpt63AstraSubscriptionModelAlias, StringComparison.OrdinalIgnoreCase))
             ? "medium"
             : RoutineSubscriptionReasoningEffort;
     }
