@@ -1,5 +1,6 @@
 Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'WorkerBuildReceipt.psm1')
+Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1') -ErrorAction Stop
 
 function Get-CapHash {
     param([string]$Text)
@@ -122,6 +123,7 @@ function Get-CapArguments {
     )
     $properties += "-p:CustomAfterMicrosoftCommonTargets=$($Arm.OutputRoot)/protocol.targets"
     if ($Phase -eq 'setup') { return @('build', $Plan.Project, '-target:Restore') + $properties }
+    $properties += @(Get-BuildAnalyzerArguments -Mode On)
     return @('build', $Plan.Project, '--no-restore', "-logger:CompilerCapLogger,$($Plan.OutputRoot)/logger.dll;$($Arm.OutputRoot)/events.tsv") + $properties
 }
 

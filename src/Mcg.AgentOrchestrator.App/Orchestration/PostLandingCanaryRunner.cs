@@ -376,16 +376,7 @@ internal sealed class PostLandingCanaryRunner : IPostLandingCanaryRunner
         await EnsureSucceededAsync(
             "build freshly landed main binary",
             _dotnetPath,
-            [
-                "build",
-                Path.Combine(sourceRoot, "src", "Mcg.AgentOrchestrator.App", "Mcg.AgentOrchestrator.App.csproj"),
-                "--nologo",
-                "--output",
-                outputDirectory,
-                "-v",
-                "quiet",
-                "-clp:ErrorsOnly"
-            ],
+            CreateMainBuildArguments(sourceRoot, outputDirectory),
             sourceRoot,
             logs,
             lifetime,
@@ -393,6 +384,19 @@ internal sealed class PostLandingCanaryRunner : IPostLandingCanaryRunner
         File.WriteAllText(markerPath, sourceSha + Environment.NewLine);
         return appDllPath;
     }
+
+    internal static string[] CreateMainBuildArguments(string sourceRoot, string outputDirectory) =>
+        [
+            "build",
+            Path.Combine(sourceRoot, "src", "Mcg.AgentOrchestrator.App", "Mcg.AgentOrchestrator.App.csproj"),
+            "--nologo",
+            "--output",
+            outputDirectory,
+            "-v",
+            "quiet",
+            "-clp:ErrorsOnly",
+            .. BuildAnalyzerArguments.Off
+        ];
 
     private async Task<PostLandingCanaryRepositoryState> ReadRepositoryStateAsync(
         string repositoryRoot,

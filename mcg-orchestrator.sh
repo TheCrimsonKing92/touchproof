@@ -64,8 +64,15 @@ done
 echo $$ > "$LOCK_DIR/owner.pid"
 trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT
 
+ANALYZER_SOURCE="$ROOT/src/Mcg.AgentOrchestrator.Execution/Processes/BuildAnalyzerArguments.cs"
+ANALYZER_ARGS=$(sed -nE 's/^[[:space:]]*public static IReadOnlyList<string> Off \{ get; \} = Array\.AsReadOnly<string>\(\["(-p:[[:alnum:]]+=false)", "(-p:[[:alnum:]]+=false)"\]\);[[:space:]]*$/\1 \2/p' "$ANALYZER_SOURCE")
+if [[ ! "$ANALYZER_ARGS" =~ ^-p:[[:alnum:]]+=false\ -p:[[:alnum:]]+=false$ ]]; then
+    echo "ERROR: could not read build analyzer arguments from $ANALYZER_SOURCE" >&2
+    exit 1
+fi
+IFS=' ' read -r -a ANALYZER_PROPERTIES <<< "$ANALYZER_ARGS"
 BUILD_LOG=$(mktemp)
-dotnet build "$APP_PROJECT" --nologo -v quiet -clp:ErrorsOnly >"$BUILD_LOG" 2>&1 || {
+dotnet build "$APP_PROJECT" --nologo -v quiet -clp:ErrorsOnly "${ANALYZER_PROPERTIES[@]}" >"$BUILD_LOG" 2>&1 || {
     BUILD_EXIT=$?
     rm -rf "$LOCK_DIR" 2>/dev/null || true
     trap - EXIT

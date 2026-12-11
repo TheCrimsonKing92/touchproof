@@ -46,6 +46,7 @@ internal sealed class WorkerBuildScopeToolCacheFixture : IDisposable
 
     internal WorkerBuildScopeToolCacheFixture()
     {
+        WorkerBuildAnalyzerPropertiesTests.CopyAnalyzerArgumentSource(Candidate, Home);
         foreach (var relative in new[]
         {
             "scripts/Invoke-WorkerBuildCheck.ps1", "scripts/WorkerBuildScopeToolCache.ps1", "scripts/WorkerBuildReceipt.psm1",

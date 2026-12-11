@@ -10,7 +10,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal static class AcceptanceCheckCommandBuilder
 {
     // 2026-10-26 Infrastructure.Tests build: csc peak 3,726 to 2,577 MB, 42 to 19 s; no analyzer rule is an error.
-    internal static IReadOnlyList<string> AnalyzersOffBuildProperties { get; } = ["-p:RunAnalyzers=false", "-p:EnforceCodeStyleInBuild=false"];
+    internal static IReadOnlyList<string> AnalyzersOffBuildProperties => BuildAnalyzerArguments.Off;
 
     internal static bool IsDotnetCommand(string[] arguments) =>
         arguments.Length > 0 && arguments[0].Equals("dotnet", StringComparison.OrdinalIgnoreCase);

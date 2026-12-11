@@ -25,5 +25,7 @@ if (-not (Test-Path -LiteralPath $toolProject -PathType Leaf)) {
     throw "SQLite tool project not found: $toolProject"
 }
 
-& dotnet run --project $toolProject -- set-goal-status --repo-root $repoRoot @args
+Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1')
+$analyzerArguments = @(Get-BuildAnalyzerArguments)
+& dotnet run --project $toolProject @analyzerArguments -- set-goal-status --repo-root $repoRoot @args
 exit $LASTEXITCODE
