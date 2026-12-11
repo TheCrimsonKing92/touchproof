@@ -20,6 +20,7 @@ internal sealed class FocusedEvidenceDeclarationFactStore(FocusedEvidenceParsedR
     private readonly Dictionary<string, MemoryEntry> _paths = new(OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly Queue<string> _insertionOrder = new();
+    private long _estimatedRetainedBytes;
 
     internal static FocusedEvidenceDeclarationFactStore Current => Override.Value ?? Shared;
 
@@ -53,7 +54,7 @@ internal sealed class FocusedEvidenceDeclarationFactStore(FocusedEvidenceParsedR
         var directory = ResolveDirectory(worktreePath ?? FindWorktree(fullPath));
         var entryPath = directory is null ? null : EntryPath(directory, hash);
         if (entryPath is not null && TryRead(entryPath, hash) is { } stored)
-            return Remember(fullPath, hash, stored);
+            return Remember(fullPath, hash, stored.CanonicalizeIdentifiers());
 
         var root = CSharpSourceFileRootReader.ReadFile(_rootStore, path).Root;
         // The root cache can reuse a metadata match after a rewrite. Use the hashed snapshot if the text differs.
@@ -73,17 +74,33 @@ internal sealed class FocusedEvidenceDeclarationFactStore(FocusedEvidenceParsedR
     private FocusedEvidenceDeclarationFacts Remember(string fullPath, string hash,
         FocusedEvidenceDeclarationFacts facts)
     {
+        var entry = new MemoryEntry(hash, facts, 96 + SourceCacheSizeEstimate.StringBytes(fullPath) +
+            SourceCacheSizeEstimate.StringBytes(hash) + facts.EstimateRetainedBytes());
         lock (_sync)
         {
-            if (!_paths.ContainsKey(fullPath))
+            if (_paths.TryGetValue(fullPath, out var previous))
+            {
+                if (previous.ContentHash == hash) return previous.Facts;
+                _estimatedRetainedBytes -= previous.EstimatedBytes;
+            }
+            else
             {
                 if (_paths.Count == FocusedEvidenceParsedRootCache.Capacity)
-                    _paths.Remove(_insertionOrder.Dequeue());
+                {
+                    _paths.Remove(_insertionOrder.Dequeue(), out var expired);
+                    _estimatedRetainedBytes -= expired!.EstimatedBytes;
+                }
                 _insertionOrder.Enqueue(fullPath);
             }
-            _paths[fullPath] = new(hash, facts);
+            _paths[fullPath] = entry;
+            _estimatedRetainedBytes += entry.EstimatedBytes;
         }
         return facts;
+    }
+
+    internal SourceCacheSizeEstimate MeasureSize()
+    {
+        lock (_sync) return new(_paths.Count, _estimatedRetainedBytes);
     }
 
     private static string? FindWorktree(string fullPath)
@@ -156,7 +173,7 @@ internal sealed class FocusedEvidenceDeclarationFactStore(FocusedEvidenceParsedR
     }
 
     private sealed record Envelope(int ExtractorVersion, string ContentHash, FocusedEvidenceDeclarationFacts? Facts);
-    private sealed record MemoryEntry(string ContentHash, FocusedEvidenceDeclarationFacts Facts);
+    private sealed record MemoryEntry(string ContentHash, FocusedEvidenceDeclarationFacts Facts, long EstimatedBytes);
 
     private sealed class RestoreStore(FocusedEvidenceDeclarationFactStore? previous) : IDisposable
     {

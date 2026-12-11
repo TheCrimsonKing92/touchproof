@@ -20,7 +20,7 @@ internal static class ProviderHoldHistoryStartupSeed
         var result = Apply(kernel, repository, emit, heartbeat)
             ?? throw new InvalidOperationException("Provider hold history seed did not complete.");
         emit(FormattableString.Invariant(
-            $"{CompletedLinePrefix}elapsed_ms={result.ElapsedMs} source_goals={result.Selection.Sources.Count} evidence_goals={result.EvidenceGoals} indexed_goals={result.Index.IndexedGoals} binding_evaluations={result.Index.Evaluations.Values.Sum(entry => entry.Count)} observation_visits={result.Index.Evaluations.Values.Sum(entry => entry.ObservationVisits)}"));
+            $"{CompletedLinePrefix}elapsed_ms={result.ElapsedMs} source_goals={result.Selection.Sources.Count} evidence_goals={result.EvidenceGoals} indexed_goals={result.Index.IndexedGoals} binding_evaluations={result.Index.Evaluations.Values.Sum(entry => entry.Count)} observation_visits={result.Index.Evaluations.Values.Sum(entry => entry.ObservationVisits)} retained_records={kernel.ProviderHoldHistory.Retained.Count} retained_estimated_bytes={kernel.ProviderHoldHistory.EstimateRetainedBytes()}"));
         return kernel;
     }
 
@@ -64,12 +64,13 @@ internal static class ProviderHoldHistoryStartupSeed
             var canonical = Load(candidates.Where(id => !projected.ContainsKey(id.Value)).ToArray());
             var inputs = projected.Values.Concat(canonical.Values).ToArray();
             var pruneStarted = time.GetTimestamp();
-            var index = ProviderHoldSeedIndex.Evaluate(working, existing, inputs, selection.Sources);
+            var index = ProviderHoldSeedIndex.Evaluate(working, existing.Select(evidence => evidence.View).ToArray(),
+                inputs, selection.Sources);
             var pruneMs = Elapsed(pruneStarted);
             // Hold evaluation, dispatch admission and retry use projected goal IDs, task state,
             // bindings, verification evidence and provider markers. Standalone probes also use the
             // matching projected dispatch. Reset and probe-result writes reload the stored source.
-            // Pruning and runtime retention use the same evidence. CopyFrom copies the retained goals.
+            // Pruning and runtime retention use the same evidence. CopyFrom shares the compact records.
             // Candidates without usable projections were loaded above. Among projected goals, only
             // retained taskless markers need a full load because their projections are metadata-only.
             var hydrate = index.RequiredGoals
@@ -78,16 +79,16 @@ internal static class ProviderHoldHistoryStartupSeed
                 .ToArray();
             foreach (var (id, goal) in Load(hydrate)) canonical.Add(id, goal);
             var byId = existing.ToDictionary(goal => goal.Id.Value, StringComparer.Ordinal);
-            foreach (var (id, goal) in projected) byId[id] = goal;
-            foreach (var (id, goal) in canonical) byId[id] = goal;
-            var retained = index.RequiredGoals.Order(StringComparer.Ordinal).Select(id => byId[id]).ToArray();
+            var retained = index.RequiredGoals.Order(StringComparer.Ordinal).Select(id =>
+                canonical.TryGetValue(id, out var goal) || projected.TryGetValue(id, out goal)
+                    ? ProviderHoldGoalEvidence.Project(goal) : byId[id]).ToArray();
             var elapsedMs = Elapsed(started);
             var line = $"PROVIDER_HOLD_HISTORY candidates={candidates.Length} retained={retained.Length} goals={string.Join(",", retained.Select(goal => goal.Id.Value[..Math.Min(8, goal.Id.Value.Length)]))} elapsedMs={elapsedMs.ToString(CultureInfo.InvariantCulture)} loaded={canonical.Count} historyMs={historyMs.ToString(CultureInfo.InvariantCulture)} evidenceMs={evidenceMs.ToString(CultureInfo.InvariantCulture)} pruneMs={pruneMs.ToString(CultureInfo.InvariantCulture)}";
             // Emission is part of seeding: a throwing sink must leave the kernel unchanged too.
             if (candidates.Length > 0 || existing.Count > 0)
                 emit(line + FormattableString.Invariant($" historyCpuMs={historyCpuMs}") + string.Concat(history.Timings.Select(
                     timing => FormattableString.Invariant($" {timing.Key}={timing.Value}"))));
-            kernel.ProviderHoldHistory.Replace(retained);
+            kernel.ProviderHoldHistory.ReplaceEvidence(retained);
             return new(selection, index, candidates.Length, Elapsed(started));
         }
         catch (Exception exception)
