@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 
+using System.Collections.Immutable;
+
 namespace Mcg.AgentOrchestrator.Core;
 
 internal enum TestClassDeclarationOutcome
@@ -303,7 +305,7 @@ internal static class CSharpTestClassScanner
     internal static bool TryReadClassNames(string source, out IReadOnlyList<string> classNames)
     {
         classNames = [];
-        if (!TryTokenize(source, pool: null, out var tokens) || !TryFindDeclarations(tokens, out var declarations))
+        if (!TryTokenize(source, IdentifierStringPool.Process, out var tokens) || !TryFindDeclarations(tokens, out var declarations))
         {
             return false;
         }
@@ -332,10 +334,10 @@ internal static class CSharpTestClassScanner
         var sourceTypeDeclarations = topLevelDeclarations
             .Select(ReadSourceTypeDeclaration)
             .OrderBy(declaration => declaration.Name, StringComparer.Ordinal)
-            .ToArray();
+            .ToImmutableArray();
         symbols = new SourceSymbols(
             sourceTypeDeclarations,
-            classNames);
+            classNames.ToImmutableArray());
         return true;
 
         bool IsReferencedIdentifier(int index) => tokens[index].IsIdentifier && !declarationNameIndexes.Contains(index);
@@ -356,7 +358,8 @@ internal static class CSharpTestClassScanner
                         identifiers.Add(tokens[index].Value);
                 }
 
-                members.Add(new SourceMemberDeclaration(name, tokens[start].Line, tokens[end].Line, identifiers));
+                members.Add(new SourceMemberDeclaration(name, tokens[start].Line, tokens[end].Line,
+                    CompactIdentifierSet<string>.Copy(identifiers)));
             }
 
             Action<string, int, int> addMember = AddMember;
@@ -418,13 +421,13 @@ internal static class CSharpTestClassScanner
             return new SourceTypeDeclaration(
                 declaration.Name,
                 declaration.IsPartial,
-                referencedIdentifiers,
+                CompactIdentifierSet<string>.Copy(referencedIdentifiers),
                 tokens[declarationStart].Line,
                 tokens[declaration.CloseBraceIndex].Line,
-                members.Count == 0 ? [] : members.ToArray(),
-                nestedTypes.Count == 0 ? [] : nestedTypes.ToArray(),
-                unattributedIdentifiers,
-                unattributedLines);
+                members.ToImmutableArray(),
+                nestedTypes.ToImmutableArray(),
+                CompactIdentifierSet<string>.Copy(unattributedIdentifiers),
+                CompactIdentifierSet<int>.Copy(unattributedLines));
         }
     }
 

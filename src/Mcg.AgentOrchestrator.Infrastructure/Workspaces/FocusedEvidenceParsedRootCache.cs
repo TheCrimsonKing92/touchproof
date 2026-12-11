@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using Mcg.AgentOrchestrator.Core;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -10,6 +11,7 @@ internal static partial class FocusedEvidenceParsedRootCache
     internal const int Capacity = 16384;
     // Allow a focused scan's working set while bounding retention of large source files.
     internal const long SourceByteBudget = 32L * 1024 * 1024;
+    internal const long RetainedByteBudget = 64L * 1024 * 1024;
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     internal static Store Shared { get; } = new(Capacity, SourceByteBudget);
@@ -79,12 +81,28 @@ internal static partial class FocusedEvidenceParsedRootCache
             .OfType<TypeDeclarationSyntax>()
             .Reverse()
             .Select(item => item.Identifier.ValueText);
-        return new(declaration.Identifier.ValueText, string.Join(
-            '.', namespaceNames.Concat(containingTypeNames).Append(declaration.Identifier.ValueText)));
+        var simpleName = IdentifierStringPool.Process.GetOrAdd(declaration.Identifier.ValueText);
+        return new(simpleName, IdentifierStringPool.Process.GetOrAdd(string.Join(
+            '.', namespaceNames.Concat(containingTypeNames).Append(simpleName))));
     }
 
     private static ParsedFile Create(CompilationUnitSyntax root) => new(root,
         root.DescendantNodes().OfType<TypeDeclarationSyntax>().Select(GetDeclaredTypeName).ToImmutableArray());
+
+    // Count decoded UTF-16 source text and approximate red/green syntax object
+    // costs. Content is counted once across path aliases; pooled names belong
+    // to the identifier pool, and relabeled roots are held only by callers.
+    private static long EstimateRetainedBytes(ParsedFile file)
+    {
+        var bytes = 320L + 2L * file.Root.FullSpan.Length + 16L * file.Names.Length;
+        foreach (var item in file.Root.DescendantNodesAndTokensAndSelf(descendIntoTrivia: true))
+        {
+            bytes += item.IsNode
+                ? 96L
+                : 64L + 40L * (item.GetLeadingTrivia().Count + item.GetTrailingTrivia().Count);
+        }
+        return bytes;
+    }
 
     private static bool TryFingerprint(string fullPath, out Fingerprint fingerprint)
     {

@@ -320,19 +320,20 @@ internal static class AcceptanceTestClassSourceScanner
                 Variable = variable
             }))
             .Where(item => item.Variable.Initializer?.Value is LiteralExpressionSyntax)
-            .Select(item => new ConstantExtract($"{item.Owner}.{item.Variable.Identifier.ValueText}",
+            .Select(item => new ConstantExtract(AcceptanceSourceExtractIdentifiers.Pool(
+                $"{item.Owner}.{item.Variable.Identifier.ValueText}"),
                 ((LiteralExpressionSyntax)item.Variable.Initializer!.Value).Token.ValueText))
             .ToArray();
 
         var classes = classNodes
             .Select(node => new ClassExtract(
                 NameOf(node),
-                node.Identifier.ValueText,
+                AcceptanceSourceExtractIdentifiers.Pool(node.Identifier.ValueText),
                 node.Modifiers.Any(SyntaxKind.AbstractKeyword),
-                node.BaseList?.Types.FirstOrDefault()?.Type.ToString().Split('.').Last(),
+                AcceptanceSourceExtractIdentifiers.PoolOptional(node.BaseList?.Types.FirstOrDefault()?.Type.ToString().Split('.').Last()),
                 HasFacts(node),
-                ExtractCollection(node),
-                ExtractIsolationTraits(node)))
+                AcceptanceSourceExtractIdentifiers.Canonicalize(ExtractCollection(node)),
+                ExtractIsolationTraits(node).Select(AcceptanceSourceExtractIdentifiers.Canonicalize).ToArray()))
             .ToArray();
         return new FileExtract(constants, classes, AcceptanceTestClassSourceScannerFactAncestry.Extract(declarations, classNodes));
     }
@@ -344,7 +345,7 @@ internal static class AcceptanceTestClassSourceScanner
         var containing = node.Ancestors().OfType<ClassDeclarationSyntax>()
             .Reverse().Select(item => item.Identifier.ValueText);
         var typeName = string.Join("+", containing.Append(node.Identifier.ValueText));
-        return string.Join(".", namespaces.Append(typeName));
+        return AcceptanceSourceExtractIdentifiers.Pool(string.Join(".", namespaces.Append(typeName)));
     }
 
     private static bool HasFacts(ClassDeclarationSyntax node) =>
