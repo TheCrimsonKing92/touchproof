@@ -27,6 +27,35 @@ internal static class ConductLoopTargetLoader
             tickBaselines.TryAdd(goal.Id, goal);
     }
 
+    internal static void RecordReloadObservations(AgentOrchestratorKernel loopKernel, AgentOrchestratorKernel reloadedKernel,
+        IReadOnlyList<string> requestedGoalIds, IReadOnlySet<string> checkpointHeldGoalIds,
+        Dictionary<string, ConductorGoalReloadObservation> observations)
+    {
+        foreach (var goalId in requestedGoalIds)
+        {
+            observations[goalId] = reloadedKernel.TryGetKnownDependencyGoalStatus(new GoalId(goalId), out var loadedStatus)
+                ? Enum.TryParse<GoalStatus>(loadedStatus, ignoreCase: true, out var parsedStatus) &&
+                  (parsedStatus == GoalStatus.Completed || GoalStatusSemantics.ExcludesFromConductorWorkingSet(parsedStatus))
+                    ? new ConductorGoalReloadObservation.Terminal(parsedStatus)
+                    : new ConductorGoalReloadObservation.NotObserved()
+                : new ConductorGoalReloadObservation.Missing();
+        }
+        loopKernel.MarkKnownDependencyGoalStatuses(reloadedKernel.KnownDependencyGoalStatuses.Where(pair =>
+            !checkpointHeldGoalIds.Contains(pair.Key.Value)));
+        loopKernel.MarkKnownCompletedDependencyGoals(reloadedKernel.KnownCompletedDependencyGoals.Where(goalId =>
+            !checkpointHeldGoalIds.Contains(goalId.Value)));
+    }
+
+    internal static void RecordEvictionStatuses(OrchestratorSnapshot snapshot, IReadOnlySet<string> trackedGoalIds,
+        IReadOnlySet<string> checkpointHeldGoalIds, Dictionary<string, GoalStatus> evictedGoalStatuses)
+    {
+        foreach (var goal in snapshot.Goals.Where(goal => trackedGoalIds.Contains(goal.Id) &&
+                     !checkpointHeldGoalIds.Contains(goal.Id) && GoalStatusSemantics.ExcludesFromConductorWorkingSet(goal.Status)))
+        {
+            evictedGoalStatuses[goal.Id] = goal.Status;
+        }
+    }
+
     internal static AgentOrchestratorKernel LoadKernelForTick(
         IOrchestratorStateQueries stateRepository,
         IOperatorIntentStore operatorIntentStore,

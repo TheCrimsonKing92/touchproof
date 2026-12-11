@@ -1,9 +1,7 @@
-using System.Diagnostics;
 using System.Globalization;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using Microsoft.Data.Sqlite;
 using static Mcg.AgentOrchestrator.App.Orchestration.ConductorRelaunchDrainIntentBoundary;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -96,12 +94,8 @@ internal sealed partial class ConductorBatchLoop
     private readonly TimeSpan _blockedRecheckHeartbeatInterval;
     private readonly OrchestratorWorkspace? _workspace;
     private readonly Action<string> _loadTrxCoherenceVerdicts;
-    // Janitorial phases run only on the conductor loop thread; acceptance work never mutates this state.
-    private readonly Dictionary<string, int> _consecutiveJanitorialFailures = new(StringComparer.Ordinal);
+    private readonly ConductorJanitorialPhases _janitorialPhases;
     private readonly ConductorSlotContentionHolds _slotContentionHolds = new();
-    private readonly Dictionary<string, long> _tickPhaseElapsedMs = new(StringComparer.Ordinal);
-    private readonly Action<string>? _janitorialPhaseProbe;
-    private readonly Func<long> _janitorialTimestamp;
     internal static readonly AsyncLocal<ConductEventLogWriter?> CurrentConductEventLogWriter = new();
     private static readonly AsyncLocal<RetryDiagnosticCoalescer?> CurrentRetryDiagnostics = new();
 
@@ -204,8 +198,7 @@ internal sealed partial class ConductorBatchLoop
             TrxCoherenceVerdictStore.EnableAppend(directory);
         });
         _promptRolloutWatch = promptRolloutWatch ?? PromptRolloutWatchCoordinator.CreateDefault(workspace, line => EmitProgress(line));
-        _janitorialPhaseProbe = janitorialPhaseProbe;
-        _janitorialTimestamp = janitorialTimestamp ?? Stopwatch.GetTimestamp;
+        _janitorialPhases = new(janitorialPhaseProbe, janitorialTimestamp, line => EmitProgress(line), SanitizeHandoffDetail);
         if (_blockedRecheckHeartbeatInterval <= TimeSpan.Zero || _blockedRecheckHeartbeatInterval > TimeSpan.FromMinutes(10))
         {
             throw new ArgumentOutOfRangeException(nameof(blockedRecheckHeartbeatInterval));
@@ -259,7 +252,7 @@ internal sealed partial class ConductorBatchLoop
             Console.WriteLine($"[conduct --watch] The existing repo-wide stop file is ignored for named goal {ShortGoalId(onlyGoalId!)}.");
         using var activationAdmissionHealth = BeginActivationAdmission(emitActivationHeartbeat);
         checkpointGoalTick = ResetLandingTickSave(checkpointGoalTick);
-        _consecutiveJanitorialFailures.Clear();
+        _janitorialPhases.ResetFailures();
         _slotContentionHolds.Clear();
         ResetWorkerCapacityWatch();
         var previousConductEventLogWriter = leaseAcquisition.PreviousConductEventLogWriter;
@@ -636,11 +629,23 @@ internal sealed partial class ConductorBatchLoop
         TerminalGoalSweepResult? Sweep() =>
             _sweep(kernel, ProtectedOperatorIntentGoalIds(kernel, checkpointHeldGoals), !drain.IsDraining);
 
-        void ReconcilePendingWakeMaintenance(int tick, List<string> timingLines)
+        TimeSpan? ReconcilePendingWakeMaintenance(int tick, List<string> timingLines, ConductorTickStepLedger? ledger = null)
         {
-            if (pendingWakeMaintenanceKind is not { } kind) return;
+            if (pendingWakeMaintenanceKind is not { } kind) return null;
             pendingWakeMaintenanceKind = null;
-            RunJanitorialPhase(kind, tick, Sweep);
+
+            var wakeSweepClock = ledger is null ? null : StartDiagnosticTimer();
+            ledger?.EnterPhase(WakeSweepPhase);
+            try
+            {
+                RunJanitorialPhase(kind, tick, Sweep);
+            }
+            finally
+            {
+                wakeSweepClock?.Stop();
+                ledger?.LeavePhase();
+            }
+
             RunJanitorialPhase(kind.Replace("-sweep", "-recover-interrupted-dispatches", StringComparison.Ordinal), tick, () =>
             {
                 _recoverInterruptedDispatches(kernel);
@@ -649,6 +654,7 @@ internal sealed partial class ConductorBatchLoop
             TryPersistCheckpoint(persistTick, persistGoalTick, kernel, tick, onlyGoalId,
                 kind, timingLines, busyWriteDelay,
                 checkpointGoalTick: checkpointGoalTick, checkpointHeldGoalIds: checkpointHeldGoals);
+            return wakeSweepClock?.Elapsed;
         }
 
         IReadOnlyList<string> HomeBuildBlockers() => ProjectConductorIdleCheck.ReadBlockers(
@@ -728,7 +734,6 @@ internal sealed partial class ConductorBatchLoop
                 break;
             }
             using var writeOperationTag = SqliteOrchestratorStateRepository.UseWriteOperationTag("loop:tick");
-            _tickPhaseElapsedMs.Clear();
             if (_mainFullVerification is { } mainVerification)
                 RunJanitorialPhase("main-full-verification-poll", totalTicks + 1, () => { mainVerification.Poll(); return true; });
             if (pendingSelfRelaunch is null &&
@@ -860,6 +865,7 @@ internal sealed partial class ConductorBatchLoop
                 }
             }
             var intentBoundaryClock = StartDiagnosticTimer();
+            _stepLedger!.EnterPhase("operator-intent");
             var intentBoundaryCpuStart = ReadProcessCpu();
             _steward?.SupersedeLegacyCaseG();
             var ranIntentBoundaryAtTickStart = !drain.IsDraining && ConductorRelaunchDrainIntentBoundary.RunsAtTickStart(
@@ -871,35 +877,49 @@ internal sealed partial class ConductorBatchLoop
             intentBoundary.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries,
                 escalatedGoals, completedGoals, reapedGoals, goalProjectionCache);
             intentBoundaryClock.Stop();
+            _stepLedger.LeavePhase();
             if (_operatorIntents is not null)
                 preTickTimingLines.Add(FormatPhaseTiming(nextTick, "operator-intent", intentBoundaryClock.Elapsed,
-                    $"operator_intent_steps={_stepLedger!.FormatSteps(ConductorTickStepLedger.OperatorIntentNames)}",
+                    $"operator_intent_steps={_stepLedger.FormatPhaseSteps("operator-intent", ConductorTickStepLedger.OperatorIntentNames)} operator_intent_root_wall={_stepLedger.FormatPhaseRootWall("operator-intent", intentBoundaryClock.Elapsed).Steps}",
                     cpuMs: CpuDeltaMs(intentBoundaryCpuStart, ReadProcessCpu())));
-            ReconcilePendingWakeMaintenance(nextTick, preTickTimingLines);
+            var wakeSweepDetail = FormatWakeSweepTiming(
+                ReconcilePendingWakeMaintenance(nextTick, preTickTimingLines, _stepLedger));
             var preSweepBaseline = GoalKernelChange.CaptureAll(kernel);
             TerminalGoalJournalMetadataCache.BeginMeasurement();
+            _janitorialPhases.BeginSweep();
             var sweepClock = StartDiagnosticTimer();
+            _stepLedger.EnterPhase("sweep");
             var sweepCpuStart = ReadProcessCpu();
             var sweepResult = RunJanitorialPhase("sweep", nextTick, Sweep);
-            foreach (var sweepEvent in (sweepResult?.Events ?? []).Concat(sweepResult?.OwnedRoots?.OperatorEvents ?? []))
+            if (sweepResult is not null)
             {
-                EmitProgress(sweepEvent);
+                RunJanitorialPhase("sweep-progress-output", nextTick, () =>
+                {
+                    foreach (var sweepEvent in sweepResult.Events.Concat(sweepResult.OwnedRoots?.OperatorEvents ?? []))
+                        EmitProgress(sweepEvent);
+                    return true;
+                }, isolateFailures: false);
             }
             var sweepTerminalizedGoalIds = RunJanitorialPhase(
                 "persist-sweep-terminalizations",
                 nextTick,
                 () => PersistSweepTerminalizations(
                     sweepResult, kernel, checkpointGoalTick, persistGoalTick, checkpointHeldGoals, nextTick, preTickTimingLines, busyWriteDelay, preSweepBaseline)) ?? [];
-            foreach (var recovered in RecoverSweepLandingReceipts(sweepResult, sweepTerminalizedGoalIds))
-                HandleLandingRelaunch(nextTick, recovered.Receipt, recovered.ChangedFilesAvailable);
+            RunJanitorialPhase("sweep-landing-receipt-recovery", nextTick, () =>
+            {
+                foreach (var recovered in RecoverSweepLandingReceipts(sweepResult, sweepTerminalizedGoalIds))
+                    HandleLandingRelaunch(nextTick, recovered.Receipt, recovered.ChangedFilesAvailable);
+                return true;
+            }, isolateFailures: false);
             RunJanitorialPhase("recover-interrupted-dispatches", nextTick, () =>
             {
                 _recoverInterruptedDispatches(kernel);
                 return true;
             });
             // Reserve before any dispatch, gate acquisition, landing or next intent application.
-            if (!drain.IsDraining && pendingSelfRelaunch is null && _selfRelaunchEnabled)
-                pendingSelfRelaunch = _homeBuildRelaunchCoordinator?.TryReserve(nextTick, HomeBuildBlockers);
+            if (!drain.IsDraining && pendingSelfRelaunch is null && _selfRelaunchEnabled && _homeBuildRelaunchCoordinator is { } coordinator)
+                pendingSelfRelaunch = RunJanitorialPhase("self-relaunch-reservation", nextTick,
+                    () => coordinator.TryReserve(nextTick, HomeBuildBlockers), isolateFailures: false);
             if (!drain.IsDraining && pendingSelfRelaunch is not null)
             {
                 var drainOutcome = RunJanitorialPhase(
@@ -912,13 +932,17 @@ internal sealed partial class ConductorBatchLoop
                     if (ConductorRelaunchDrainIntentBoundary.RunsAfterDrainStep(
                         ranIntentBoundaryAtTickStart, drainOutcome, pendingSelfRelaunch is not null))
                     {
-                        var drainIntentBoundary = ServiceOperatorIntentBoundary(
-                            kernel, driver, onlyGoalId, checkpointHeldGoals, nextTick,
-                            persistTick, persistGoalTick, checkpointGoalTick, busyWriteDelay);
-                        drainIntentBoundary.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries,
-                            escalatedGoals, completedGoals, reapedGoals, goalProjectionCache);
-                        foreach (var line in drainIntentBoundary.Lines) EmitProgress(line);
-                        intentBoundary = drainIntentBoundary;
+                        RunJanitorialPhase("drain-operator-intent-boundary", nextTick, () =>
+                        {
+                            var drainIntentBoundary = ServiceOperatorIntentBoundary(
+                                kernel, driver, onlyGoalId, checkpointHeldGoals, nextTick,
+                                persistTick, persistGoalTick, checkpointGoalTick, busyWriteDelay);
+                            drainIntentBoundary.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries,
+                                escalatedGoals, completedGoals, reapedGoals, goalProjectionCache);
+                            foreach (var line in drainIntentBoundary.Lines) EmitProgress(line);
+                            intentBoundary = drainIntentBoundary;
+                            return true;
+                        }, isolateFailures: false);
                     }
                     if (drainOutcome?.HeldForRunningDispatches == true && selfRelaunchDrainStartedAt is { } drainStartedAt)
                         RunJanitorialPhase("self-relaunch-drain-admission", nextTick, () =>
@@ -956,16 +980,19 @@ internal sealed partial class ConductorBatchLoop
                                 "self-relaunch-drain-admission", null, busyWriteDelay,
                                 checkpointGoalTick: checkpointGoalTick, checkpointHeldGoalIds: checkpointHeldGoals);
                         });
-                    resolverObservation?.ObserveDrainPass(policy.PreTesterResolverObservationWindowId);
+                    ConductorTickStepLedger.Measure("resolver-drain-observation", () =>
+                        resolverObservation?.ObserveDrainPass(policy.PreTesterResolverObservationWindowId));
                     continue;
                 }
                 if (drainOutcome.Disposition == SelfRelaunchDrainDisposition.BreakLoop)
                 {
-                    resolverObservation?.ObserveDrainPass(policy.PreTesterResolverObservationWindowId);
+                    ConductorTickStepLedger.Measure("resolver-drain-observation", () =>
+                        resolverObservation?.ObserveDrainPass(policy.PreTesterResolverObservationWindowId));
                     break;
                 }
             }
-            using var resolverTick = resolverObservation?.BeginTick(policy.PreTesterResolverObservationWindowId, _utcNow);
+            using var resolverTick = resolverObservation is null ? null : RunJanitorialPhase("resolver-observation-begin-tick", nextTick,
+                () => resolverObservation.BeginTick(policy.PreTesterResolverObservationWindowId, _utcNow), isolateFailures: false);
             RunJanitorialPhase("readmit-resolved-set-aside-goals", nextTick, () =>
             {
                 var now = _utcNow();
@@ -973,18 +1000,26 @@ internal sealed partial class ConductorBatchLoop
                     kernel, driver, sweepResult, onlyGoalId, setAsideGoals, selfClearedSetAsideEntries,
                     excludedGoals, escalatedGoals, reapedGoals, goalProjectionCache, now, readmittedRetryReservations);
                 if (observeTickWithoutDispatch is null && !drain.IsDraining)
-                    reservationBlockedStartBound.Observe(kernel, driver, _workspace, onlyGoalId,
-                        id => !checkpointHeldGoals.ContainsKey(id.Value) && !intentBoundary.UnavailableGoalIds.Contains(id.Value),
-                        id =>
-                        {
-                            goalProjectionCache.Invalidate(id);
-                            return checkpointGoalTick is null ||
-                                ApplyCheckpointOutcomes(checkpointGoalTick(kernel, [id]), [id], checkpointHeldGoals,
-                                    nextTick, ReservationBlockedStartRecovery.DecisionStage, preTickTimingLines).Contains(id);
-                        }, now, setAsideGoals, escalatedGoals, reapedGoals);
+                    RunJanitorialPhase("reservation-blocked-start-bound", nextTick, () =>
+                    {
+                        reservationBlockedStartBound.Observe(kernel, driver, _workspace, onlyGoalId,
+                            id => !checkpointHeldGoals.ContainsKey(id.Value) && !intentBoundary.UnavailableGoalIds.Contains(id.Value),
+                            id =>
+                            {
+                                goalProjectionCache.Invalidate(id);
+                                return checkpointGoalTick is null ||
+                                    ApplyCheckpointOutcomes(checkpointGoalTick(kernel, [id]), [id], checkpointHeldGoals,
+                                        nextTick, ReservationBlockedStartRecovery.DecisionStage, preTickTimingLines).Contains(id);
+                            }, now, setAsideGoals, escalatedGoals, reapedGoals);
+                        return true;
+                    }, isolateFailures: false);
                 ReadmitRecoveredSetAsideGoals(kernel, onlyGoalId, setAsideGoals, completedGoals,
                     escalatedGoals, dependencyEscalatedGoals, reapedGoals, advanceFaultRetries, goalProjectionCache);
-                return GoalPolicyDecisionCheckpoint.Persist(kernel, decisions.Select(decision => decision.GoalId).Distinct().ToArray(), decisions, checkpointGoalTick, (outcomes, ids) => ApplyCheckpointOutcomes(outcomes, ids, checkpointHeldGoals, nextTick, "set-aside-readmission", preTickTimingLines), line => EmitProgress(line, preTickTimingLines));
+                return RunJanitorialPhase("policy-decision-checkpoint-persist", nextTick, () =>
+                    GoalPolicyDecisionCheckpoint.Persist(kernel, decisions.Select(decision => decision.GoalId).Distinct().ToArray(),
+                        decisions, checkpointGoalTick, (outcomes, ids) => ApplyCheckpointOutcomes(outcomes, ids,
+                            checkpointHeldGoals, nextTick, "set-aside-readmission", preTickTimingLines),
+                        line => EmitProgress(line, preTickTimingLines)), isolateFailures: false);
             });
             RunJanitorialPhase("mark-completed-dependency-goals", nextTick, () =>
             {
@@ -999,15 +1034,17 @@ internal sealed partial class ConductorBatchLoop
                 return true;
             });
             sweepClock.Stop();
+            _stepLedger.LeavePhase();
             var dependencyMetadataTiming = TerminalGoalJournalMetadataCache.CompleteMeasurement();
             preTickTimingLines.Add(FormatPhaseTiming(nextTick, "sweep", sweepClock.Elapsed,
-                $"goals={kernel.Goals.Count} completed_dependencies={completedGoals.Count} set_aside={setAsideGoals.Count} dependency_metadata_ms={dependencyMetadataTiming.ElapsedMilliseconds} dependency_journals_read={dependencyMetadataTiming.JournalsRead}{FormatSweepCacheDetail(sweepResult)}{FormatSweepPhaseAttribution(_tickPhaseElapsedMs)}", cpuMs: EndCpuPhase(sweepCpuStart, ref _tickCpuSweepMs)));
+                $"goals={kernel.Goals.Count} completed_dependencies={completedGoals.Count} set_aside={setAsideGoals.Count} dependency_metadata_ms={dependencyMetadataTiming.ElapsedMilliseconds} dependency_journals_read={dependencyMetadataTiming.JournalsRead}{TerminalGoalSweepRunTiming.FormatSweepCacheDetail(sweepResult)}{_janitorialPhases.FormatSweepPhaseAttribution(sweepClock.Elapsed)}{wakeSweepDetail}", cpuMs: EndCpuPhase(sweepCpuStart, ref _tickCpuSweepMs)));
 
             _promptRolloutWatch?.EvaluateTick(kernel);
             if (!drain.IsDraining)
                 RunJanitorialPhase("main-suspect-release", nextTick,
                     () => ServiceMainSuspectRelease(driver, canaryDrain.Tasks, canaryDrain.Gate));
             var preWalkClock = StartDiagnosticTimer();
+            _stepLedger.EnterPhase("prewalk");
             var preWalkCpuStart = ReadProcessCpu();
             RunJanitorialPhase("retire-until-goal-lessons", nextTick, () => ConductorTickStepLedger.Measure("retire-until-goal-lessons", () => RetireUntilGoalLessons(kernel)));
             var afterMaintenanceIntents = new List<OperatorIntentRecord>(intentBoundary.DeferredIntents);
@@ -1071,10 +1108,12 @@ internal sealed partial class ConductorBatchLoop
                 .ToArray();
             ResetScopedGoalStallCounters(eligible, unscopedDispatchableTicks);
             preWalkClock.Stop();
-            AddLedgerPhaseTimings(preTickTimingLines, nextTick, "prewalk", preWalkClock.Elapsed,
+            _stepLedger.LeavePhase();
+            AddLedgerPhaseTimings(preTickTimingLines, nextTick, sweepClock.Elapsed, preWalkClock.Elapsed,
                 $"scoped={scopedGoals.Length} candidates={preWalkCandidates.Length} eligible={eligible.Length} deferred_intent={preWalkIntentChangedGoalIds.Count} excluded_parked={parkedExcludedCount} excluded_terminal={terminalExcludedCount} cache_entries={goalProjectionCache.Count}", cpuMs: EndCpuPhase(preWalkCpuStart, ref _tickCpuPrewalkMs));
 
             var admissionClock = StartDiagnosticTimer();
+            _stepLedger.EnterPhase("admission");
             var admissionCpuStart = ReadProcessCpu();
             var admissionHold = new ConductorAcceptanceAdmissionHold(_workspace?.OrchestratorDirectory ?? leaseDirectory,
                 _utcNow, line => EmitProgress(line), () => CountActiveAcceptanceForRestart(kernel, driver), nextTick);
@@ -1370,9 +1409,12 @@ internal sealed partial class ConductorBatchLoop
             // Batch reconciliation needs tick context; its admission observations must not leak into the walk.
             ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks));
             admissionClock.Stop();
+            _stepLedger.LeavePhase();
             EmitProgress(FormatPhaseTiming(totalTicks, "acceptance-admission", admissionClock.Elapsed,
-                _stepLedger!.FormatAdmission(admissionClock.Elapsed), EndCpuPhase(admissionCpuStart, ref _tickCpuAdmissionMs)), tickLines);
+                $"{_stepLedger.FormatAdmission(admissionClock.Elapsed, "admission")} admission_root_wall={_stepLedger.FormatPhaseRootWall("admission", admissionClock.Elapsed).Steps}",
+                EndCpuPhase(admissionCpuStart, ref _tickCpuAdmissionMs)), tickLines);
             var goalWalkClock = StartDiagnosticTimer();
+            _stepLedger.EnterPhase("walk");
             var goalWalkCpuStart = ReadProcessCpu();
             var glanceDurationStats = drain.IsDraining || _progressiveReviewGlances is null
                 ? Array.Empty<TaskDurationStatsRecord>()
@@ -1716,7 +1758,10 @@ internal sealed partial class ConductorBatchLoop
                 ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
                 FinishGoalWalk(result.Outcome.GetType().Name);
             }
-            goalWalkClock.Stop(); var goalWalkOwnerCpu = ReadProcessCpu() - goalWalkCpuStart; ObserveWorkerCapacityTick(kernel, effectiveGoalStallThreshold);
+            goalWalkClock.Stop();
+            _stepLedger.LeavePhase();
+            var goalWalkOwnerCpu = ReadProcessCpu() - goalWalkCpuStart;
+            ObserveWorkerCapacityTick(kernel, effectiveGoalStallThreshold);
             ConductorExperimentWatch.For(this, _workspace, CurrentConductEventLogWriter.Value ?? _conductEventLogWriter)?.ObserveTick(_utcNow());
             ConductorProviderHoldWatch.For(this, CurrentConductEventLogWriter.Value ?? _conductEventLogWriter)?.ObserveTick(kernel.ProviderHoldScope, _utcNow());
             // Admission runs on this thread. A failed gate read must defer the probe like a live gate.
@@ -2213,57 +2258,8 @@ internal sealed partial class ConductorBatchLoop
             $"LOOP_RELAUNCH_ROLLBACK tick={tick} goal={goalId} phase={SanitizeHandoffDetail(phase)} " +
             $"rolledBack=true continuing=true reason={SanitizeHandoffDetail(reason)}");
 
-    private T? RunJanitorialPhase<T>(
-        string phase,
-        int tick,
-        Func<T> action)
-    {
-        var startTimestamp = _janitorialTimestamp();
-        try
-        {
-            _janitorialPhaseProbe?.Invoke(phase);
-            var result = action();
-
-            if (_consecutiveJanitorialFailures.Remove(phase, out var skippedTicks))
-            {
-                EmitProgress(
-                    $"LOOP_JANITORIAL_RECOVERED tick={tick} phase={SanitizeHandoffDetail(phase)} skippedTicks={skippedTicks}");
-            }
-
-            return result;
-        }
-        catch (SqliteException ex) when (SqliteOrchestratorStateRepository.IsTransientLock(ex))
-        {
-            RecordFailure(ex, transient: true);
-            return default;
-        }
-        catch (Exception ex)
-        {
-            RecordFailure(ex, transient: false);
-            return default;
-        }
-        finally
-        {
-            var elapsedMilliseconds = (long)Stopwatch.GetElapsedTime(startTimestamp, _janitorialTimestamp()).TotalMilliseconds;
-            _tickPhaseElapsedMs[phase] = _tickPhaseElapsedMs.GetValueOrDefault(phase) + elapsedMilliseconds;
-        }
-
-        void RecordFailure(Exception exception, bool transient)
-        {
-            var consecutiveFailures = _consecutiveJanitorialFailures.GetValueOrDefault(phase) + 1;
-            _consecutiveJanitorialFailures[phase] = consecutiveFailures;
-            EmitProgress(
-                $"LOOP_JANITORIAL_FAILED tick={tick} phase={SanitizeHandoffDetail(phase)} transient={transient.ToString().ToLowerInvariant()} " +
-                $"attempts=1 consecutiveFailures={consecutiveFailures} exception={exception.GetType().Name} " +
-                $"message={SanitizeHandoffDetail(exception.Message)}");
-            if (consecutiveFailures == JanitorialFailureEscalationThreshold)
-            {
-                EmitProgress(
-                    $"LOOP_JANITORIAL_DEGRADED tick={tick} phase={SanitizeHandoffDetail(phase)} " +
-                    $"consecutiveFailures={consecutiveFailures} workDeferred=true");
-            }
-        }
-    }
+    private T? RunJanitorialPhase<T>(string phase, int tick, Func<T> action, bool isolateFailures = true) =>
+        _janitorialPhases.Run(phase, tick, action, isolateFailures);
 
     private static string ResolveGoalContext(AgentOrchestratorKernel kernel, string? onlyGoalId)
     {
