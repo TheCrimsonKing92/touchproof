@@ -793,9 +793,10 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         var write = await BeginWriteAsync(ResolveOperationTag(nameof(SaveAsync), operationName), cancellationToken);
         await using var conn = write.Connection;
         var telemetry = write.Telemetry;
+        var terminalGoals = new Dictionary<string, GoalStatus>(StringComparer.Ordinal);
         try
         {
-            await WriteSnapshotAsync(conn, kernel, telemetry, cancellationToken);
+            await WriteSnapshotAsync(conn, kernel, telemetry, terminalGoals, cancellationToken);
             await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
             telemetry.Emit("commit");
         }
@@ -805,6 +806,8 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             telemetry.Emit("rollback", ex);
             throw;
         }
+
+        await CloseTerminalGoalAttentionAsync(terminalGoals, cancellationToken);
     }
 
     public async Task<int> ArchiveTerminalGoalSnapshotsAsync(
@@ -889,6 +892,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             cancellationToken);
         await using var conn = write.Connection;
         var telemetry = write.Telemetry;
+        var terminalGoals = new Dictionary<string, GoalStatus>(StringComparer.Ordinal);
         try
         {
             var updatedAt = DateTimeOffset.UtcNow.ToString("O");
@@ -901,7 +905,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                     goal,
                     updatedAt,
                     versionSql: "goals.version + 1",
-                    cancellationToken,
+                    terminalGoals, cancellationToken,
                     skipUnchanged: true);
                 telemetry.AddWrite(goalWrite);
                 if (goalWrite.RowsWritten > 0)
@@ -919,6 +923,8 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             telemetry.Emit("rollback", ex);
             throw;
         }
+
+        await CloseTerminalGoalAttentionAsync(terminalGoals, cancellationToken);
     }
 
     public async Task<IReadOnlyList<GoalSnapshotSaveResult>> SaveGoalSnapshotsWithMergeAsync(
@@ -1222,6 +1228,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         var write = await BeginWriteAsync(ResolveOperationTag(nameof(TransactAsync), operationName), cancellationToken);
         await using var conn = write.Connection;
         var telemetry = write.Telemetry;
+        var terminalGoals = new Dictionary<string, GoalStatus>(StringComparer.Ordinal);
         T result = default!;
         StateDbCommitBeforeRethrowException? commitBeforeRethrow = null;
         try
@@ -1230,7 +1237,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
 
             async Task CheckpointAsync()
             {
-                await WriteSnapshotAsync(conn, kernel, telemetry, cancellationToken);
+                await WriteSnapshotAsync(conn, kernel, telemetry, terminalGoals, cancellationToken);
             }
 
             bool shouldSave;
@@ -1248,7 +1255,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             }
 
             if (shouldSave)
-                await WriteSnapshotAsync(conn, kernel, telemetry, cancellationToken);
+                await WriteSnapshotAsync(conn, kernel, telemetry, terminalGoals, cancellationToken);
 
             await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
             telemetry.Emit("commit");
@@ -1260,6 +1267,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             throw;
         }
 
+        await CloseTerminalGoalAttentionAsync(terminalGoals, cancellationToken);
         if (commitBeforeRethrow is not null)
             throw commitBeforeRethrow.CreatePostCommitException();
 
@@ -1278,6 +1286,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             cancellationToken, allowUriAttachments: true);
         await using var conn = write.Connection;
         var telemetry = write.Telemetry;
+        var terminalGoals = new Dictionary<string, GoalStatus>(StringComparer.Ordinal);
         T result = default!;
         StateDbCommitBeforeRethrowException? commitBeforeRethrow = null;
         try
@@ -1299,7 +1308,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             }
 
             if (shouldSave)
-                await WriteSnapshotAsync(conn, kernel, telemetry, cancellationToken);
+                await WriteSnapshotAsync(conn, kernel, telemetry, terminalGoals, cancellationToken);
 
             foreach (var message in outboxMessages)
             {
@@ -1317,6 +1326,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             throw;
         }
 
+        await CloseTerminalGoalAttentionAsync(terminalGoals, cancellationToken);
         if (commitBeforeRethrow is not null)
             throw commitBeforeRethrow.CreatePostCommitException();
 
@@ -1988,6 +1998,19 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         }
 
         return results;
+    }
+
+    public async Task<IReadOnlyDictionary<string, GoalStatus>> ListTerminalAttentionGoalStatusesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, status FROM goals WHERE status IN ('Completed', 'Cancelled')";
+        var goals = new Dictionary<string, GoalStatus>(StringComparer.Ordinal);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            goals.Add(reader.GetString(0), Enum.Parse<GoalStatus>(reader.GetString(1)));
+        return goals;
     }
 
     public async Task<IReadOnlyList<GoalSummary>> ListConductLoopGoalMetadataAsync(CancellationToken cancellationToken = default)
@@ -3363,6 +3386,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         SqliteConnection conn,
         AgentOrchestratorKernel kernel,
         SqliteWriteTelemetry.WriteTelemetryScope? telemetry,
+        Dictionary<string, GoalStatus> terminalGoals,
         CancellationToken cancellationToken)
     {
         var snapshot = kernel.ExportSnapshot();
@@ -3375,7 +3399,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                 goal,
                 updatedAt,
                 versionSql: "goals.version + 1",
-                cancellationToken,
+                terminalGoals, cancellationToken,
                 skipUnchanged: true);
             telemetry?.AddWrite(goalWrite);
             if (goalWrite.RowsWritten > 0)
@@ -3622,7 +3646,10 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             var (shouldSave, newState, result) = await transaction(loadedState, loadedVersion, cancellationToken);
 
             if (!shouldSave || newState is null)
+            {
+                await CloseTerminalGoalAttentionAsync(loadedState?.Goal, cancellationToken);
                 return result;
+            }
 
             if (!string.Equals(newState.Goal.Id, goalId.Value, StringComparison.Ordinal) ||
                 newState.HumanInputRequests.Any(request =>
@@ -3668,7 +3695,10 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             var (loadedState, loadedVersion) = await LoadGoalStateAndVersionAsync(goalId, cancellationToken);
             var (shouldSave, newState, result, messages) = await transaction(loadedState, cancellationToken);
             if (!shouldSave || newState is null)
+            {
+                await CloseTerminalGoalAttentionAsync(loadedState?.Goal, cancellationToken);
                 return result;
+            }
 
             if (!string.Equals(newState.Goal.Id, goalId.Value, StringComparison.Ordinal) ||
                 newState.HumanInputRequests.Any(request =>
@@ -3770,6 +3800,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         var write = await BeginWriteAsync(operationName, cancellationToken);
         await using var conn = write.Connection;
         var telemetry = write.Telemetry;
+        var terminalGoals = new Dictionary<string, GoalStatus>(StringComparer.Ordinal);
         try
         {
             int currentVersion;
@@ -3789,7 +3820,8 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             }
 
             var updatedAt = DateTimeOffset.UtcNow.ToString("O");
-            telemetry.AddWrite(await UpsertGoalRowAsync(conn, snapshot, updatedAt, versionSql: "$version", cancellationToken, currentVersion + 1));
+            telemetry.AddWrite(await UpsertGoalRowAsync(conn, snapshot, updatedAt,
+                versionSql: "$version", terminalGoals, cancellationToken, currentVersion + 1));
             telemetry.AddWrite(await UpsertModelFitHistoryRowsAsync(conn, snapshot, cancellationToken));
             if (humanInputRequests is not null)
             {
@@ -3821,7 +3853,6 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             beforeCommit?.Invoke();
             await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
             telemetry.Emit("commit");
-            return true;
         }
         catch (Exception ex)
         {
@@ -3829,6 +3860,28 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             telemetry.Emit("rollback", ex);
             throw;
         }
+
+        await CloseTerminalGoalAttentionAsync(terminalGoals, cancellationToken);
+        return true;
+    }
+
+    private Task CloseTerminalGoalAttentionAsync(GoalSnapshot? goal, CancellationToken cancellationToken) =>
+        goal?.Status is GoalStatus.Completed or GoalStatus.Cancelled
+            ? CloseTerminalGoalAttentionAsync(new Dictionary<string, GoalStatus>(StringComparer.Ordinal)
+                { [goal.Id] = goal.Status }, cancellationToken)
+            : Task.CompletedTask;
+
+    private async Task CloseTerminalGoalAttentionAsync(
+        IReadOnlyDictionary<string, GoalStatus> terminalGoals, CancellationToken cancellationToken)
+    {
+        if (terminalGoals.Count == 0)
+            return;
+
+        // Closure uses its own database. Do it after committing state and before reporting success.
+        // Startup reconciliation can repeat it if the process stops between the two writes.
+        var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_dbPath))!, "collaboration-items.db");
+        if (File.Exists(path))
+            await new CollaborationItemStore(path).ResolveOpenForTerminalGoalsAsync(terminalGoals, cancellationToken);
     }
 
     private static async Task<(int RowsWritten, long SerializedBytes)> UpsertGoalRowAsync(
@@ -3836,6 +3889,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         GoalSnapshot goal,
         string updatedAt,
         string versionSql,
+        Dictionary<string, GoalStatus> terminalGoals,
         CancellationToken cancellationToken,
         int? version = null,
         bool skipUnchanged = false)
@@ -3883,6 +3937,11 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         cmd.Parameters.AddWithValue("$skip_unchanged", skipUnchanged ? 1 : 0);
         cmd.Parameters.AddWithValue("$history_changed", historyChanged || timeline.Changed ? 1 : 0);
         var rows = await cmd.ExecuteNonQueryAsync(cancellationToken);
+        // An unchanged terminal snapshot may be a retry after a durable goal commit.
+        if (goal.Status is GoalStatus.Completed or GoalStatus.Cancelled)
+            terminalGoals[goal.Id] = goal.Status;
+        else
+            terminalGoals.Remove(goal.Id);
         var serializedBytes = rows > 0 ? Encoding.UTF8.GetByteCount(json) : 0;
         if (rows > 0 && measurement is not null)
             measurement.Utf8Bytes = serializedBytes;

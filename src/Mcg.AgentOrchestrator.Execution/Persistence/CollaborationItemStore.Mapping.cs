@@ -35,6 +35,15 @@ public sealed partial class CollaborationItemStore
         JsonSerializer.Deserialize<T>(json, JsonOptions)
         ?? throw new InvalidOperationException("Failed to deserialize collaboration decision payload.");
 
+    private static CollaborationItemSummary ReadSummary(SqliteDataReader reader) => new(
+        reader.GetString(0),
+        Enum.Parse<CollaborationItemType>(reader.GetString(1)),
+        reader.IsDBNull(2) ? null : reader.GetString(2),
+        Enum.Parse<CollaborationItemStatus>(reader.GetString(3)),
+        reader.GetString(4),
+        reader.IsDBNull(5) ? null : reader.GetString(5),
+        DateTimeOffset.Parse(reader.GetString(6)));
+
     private static CollaborationItem ReadItem(SqliteDataReader reader)
     {
         var id = reader.GetString(0);

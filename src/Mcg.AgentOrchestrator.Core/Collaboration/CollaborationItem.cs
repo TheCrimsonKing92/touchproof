@@ -36,6 +36,19 @@ public sealed record CollaborationItem(
         AnswerHistory?.LastOrDefault(answer => !answer.IsRetracted);
 }
 
+public sealed record CollaborationItemSummary(
+    string Id,
+    CollaborationItemType Type,
+    string? GoalId,
+    CollaborationItemStatus Status,
+    string Subject,
+    string? CorrelationKey,
+    DateTimeOffset RaisedAt)
+{
+    internal static CollaborationItemSummary FromItem(CollaborationItem item) =>
+        new(item.Id, item.Type, item.GoalId, item.Status, item.Subject, item.CorrelationKey, item.RaisedAt);
+}
+
 public static class CollaborationItemLifecycle
 {
     private static readonly CollaborationItemStatus[] TerminalStatuses =
@@ -63,6 +76,14 @@ public static class CollaborationItemLifecycle
     public static bool IsReachUpType(CollaborationItemType type) =>
         Array.IndexOf(ReachUpTypes, type) >= 0;
 
+    public static string TerminalGoalResolution(GoalStatus status, string? detail = null)
+    {
+        if (status is not (GoalStatus.Completed or GoalStatus.Cancelled))
+            throw new ArgumentOutOfRangeException(nameof(status), status, "Expected Completed or Cancelled.");
+
+        return detail is null ? $"goal terminal: {status}" : $"{detail} ({status})";
+    }
+
     // Lower value = higher priority in attention queue. Decision first.
     public static int AttentionPriority(CollaborationItemType type) => type switch
     {
@@ -77,9 +98,20 @@ public static class CollaborationItemLifecycle
     // ordered by type priority then raisedAt ascending.
     public static IReadOnlyList<CollaborationItem> BuildAttentionQueue(
         IEnumerable<CollaborationItem> items) =>
+        BuildAttentionQueue(items, item => item.Type, item => item.Status, item => item.RaisedAt);
+
+    public static IReadOnlyList<CollaborationItemSummary> BuildAttentionSummaryQueue(
+        IEnumerable<CollaborationItemSummary> items) =>
+        BuildAttentionQueue(items, item => item.Type, item => item.Status, item => item.RaisedAt);
+
+    private static IReadOnlyList<T> BuildAttentionQueue<T>(
+        IEnumerable<T> items,
+        Func<T, CollaborationItemType> type,
+        Func<T, CollaborationItemStatus> status,
+        Func<T, DateTimeOffset> raisedAt) =>
         items
-            .Where(i => IsReachUpType(i.Type) && !IsTerminal(i.Status))
-            .OrderBy(i => AttentionPriority(i.Type))
-            .ThenBy(i => i.RaisedAt)
+            .Where(item => IsReachUpType(type(item)) && !IsTerminal(status(item)))
+            .OrderBy(item => AttentionPriority(type(item)))
+            .ThenBy(raisedAt)
             .ToList();
 }

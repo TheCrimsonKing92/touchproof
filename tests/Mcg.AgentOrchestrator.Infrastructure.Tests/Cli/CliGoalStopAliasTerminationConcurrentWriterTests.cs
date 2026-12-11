@@ -55,7 +55,7 @@ public sealed class CliGoalStopAliasTerminationConcurrentWriterTests : CliGoalSt
                 Xunit.Assert.Equal(2, stored.Timeline.Count(item => item.Kind == ProgressKind.TaskCancelled));
                 Xunit.Assert.Equal(2, stored.Timeline.Count(item => item.Message == "RESOURCE recording seam"));
                 Xunit.Assert.Equal(2, stored.Timeline.Count(item => item.Message.StartsWith("CANCELLATION_CANDIDATE_EVIDENCE")));
-                Xunit.Assert.Equal(mode == "park" ? CollaborationItemStatus.Resolved : CollaborationItemStatus.Raised,
+                Xunit.Assert.Equal(CollaborationItemStatus.Resolved,
                     Xunit.Assert.Single(await store.ListAsync(seed.GoalId.Value)).Status);
             }
             Xunit.Assert.Equal(0, probe.WholeKernelLoadCount + probe.WholeKernelSaveCount);
