@@ -12,10 +12,13 @@ internal sealed class GoalBuildRootReclaimer(
     DotnetBuildStorageRoot storageRoot,
     IOwnedRunRootStore ownedRoots,
     string owningRepositoryRoot,
-    Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection>? inspectOwner = null)
+    Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection>? inspectOwner = null,
+    Action<string>? deleteDetachedRoot = null)
 {
     private readonly Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> _inspectOwner =
         inspectOwner ?? TerminalBuildRootOwnerIdentity.Inspect;
+    private readonly Action<string> _deleteDetachedRoot =
+        deleteDetachedRoot ?? (path => Directory.Delete(path, recursive: true));
 
     public GoalBuildRootReclaimResult Reclaim(IReadOnlySet<string> storedGoalIds, int maxReclaims,
         GoalBuildRootIndex index, IReadOnlyList<GoalBuildRootIndexRow> selected, IGoalBuildRootFileSystem files,
@@ -28,6 +31,7 @@ internal sealed class GoalBuildRootReclaimer(
         var targets = new List<BuildRootReclaimTarget>();
         var storedPrefixes = storedGoalIds.Where(id => id.Length >= 8)
             .Select(id => id[..8]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var reclaimFolder = Path.Combine(storageRoot.RootPath, "goal-root-reclaim");
         foreach (var row in selected.OrderBy(row => row.RootPath, StringComparer.Ordinal))
         {
             var root = row.RootPath;
@@ -66,6 +70,7 @@ internal sealed class GoalBuildRootReclaimer(
             }
 
             var keptReason = "lease-changed";
+            var detachedRoot = Path.Combine(reclaimFolder, $"{Path.GetFileName(root)}-{Guid.NewGuid():N}");
             try
             {
                 if (!index.WithCurrent(row, () =>
@@ -90,13 +95,17 @@ internal sealed class GoalBuildRootReclaimer(
                         keptReason = "owner-changed";
                         return false;
                     }
-                    Directory.Delete(root, recursive: true);
+                    if ((Directory.CreateDirectory(reclaimFolder).Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Goal build root reclaim folder is outside storage.");
+                    Directory.Move(root, detachedRoot);
                     return true;
                 }))
                 {
                     Record(BuildRootReclaimOutcome.Kept, keptReason);
                     continue;
                 }
+                // The move excludes competing ownership assignments. Recursive deletion can run after commit.
+                _deleteDetachedRoot(detachedRoot);
                 index.Remove(row);
                 reclaimed.Add(root);
                 Record(BuildRootReclaimOutcome.Reclaimed, "unreferenced");
