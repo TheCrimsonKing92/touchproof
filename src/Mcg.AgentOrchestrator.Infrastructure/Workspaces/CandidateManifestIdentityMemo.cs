@@ -98,7 +98,7 @@ internal sealed class CandidateManifestIdentityMemo(
         }
     }
 
-    private static bool TryReadTreeWithoutIgnoredPlanningInputs(string worktree, IReadOnlyList<string> changedFiles,
+    internal static bool TryReadTreeWithoutIgnoredPlanningInputs(string worktree, IReadOnlyList<string> changedFiles,
         Func<string, string?> environment, [NotNullWhen(true)] out string? tree, out WorktreeScanDeadlineFailure? deadline)
     {
         tree = null;
@@ -110,8 +110,13 @@ internal sealed class CandidateManifestIdentityMemo(
 
         var resolveHeadTree = Volatile.Read(ref WorktreeCleanTreeFastPath.HeadTreeResolver);
         if (resolveHeadTree is null ||
-            !WorktreeChangeSetScanner.TryScan(worktree, environment, resolveHeadTree, static _ => null,
-                out var scan, out deadline, IsIgnoredPlanningPath, site: nameof(CandidateManifestIdentityMemo)))
+            !WorktreeChangeSetScanner.TryReadTickPlanningScan(worktree, environment, resolveHeadTree,
+                IsIgnoredPlanningPath, nameof(CandidateManifestIdentityMemo), out var scan, out deadline))
+            return false;
+
+        // A ref can move without an index write. The manifest key still has to describe today's HEAD.
+        if (WorktreeScanCache.Current is not null &&
+            !string.Equals(scan.Head, resolveHeadTree(worktree, environment), StringComparison.OrdinalIgnoreCase))
             return false;
 
         var inspectedDirectories = new HashSet<string>(StringComparer.Ordinal);

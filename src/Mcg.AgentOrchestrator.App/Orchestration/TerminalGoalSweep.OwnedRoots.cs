@@ -59,10 +59,8 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
         }
     }
 
-    private static string Sanitize(string value) => value
-        .Replace('\r', ' ')
-        .Replace('\n', ' ')
-        .Replace('"', '\'');
+    private static string Sanitize(string value) =>
+        OneLineText.Flatten(value, new(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false, QuoteReplacement: '\''));
 }
 
 internal static partial class TerminalGoalSweep

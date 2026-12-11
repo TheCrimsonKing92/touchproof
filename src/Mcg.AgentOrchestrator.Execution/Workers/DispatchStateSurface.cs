@@ -262,7 +262,7 @@ public sealed class DispatchStateSurface
             return new DispatchWorktreeState(workingDirectory, true, false, null, null, null, [], "not a git worktree");
         }
 
-        if (!WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "DispatchStateSurface.InspectWorktree",
+        if (!WorktreeChangeSetScanner.TryReadTickStatusOutput(workingDirectory, "DispatchStateSurface.InspectWorktree",
             WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var status, out var deadline))
         {
             if (deadline is not null)
