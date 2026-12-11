@@ -31,12 +31,12 @@ public sealed class BuildSlotConfirmationAdmissionTests : DotnetBuildEnvironment
                 DotnetBuildEnvironmentManager.TryAcquireFirstAvailableStableSlotExecutionLock(
                     cancellationToken: stop.Token, timeProvider: clock, sleep: confirmationGate.Pause,
                     storageRoot: StorageRoot, claimant: confirmation,
-                    slotWait: BuildSlotWaitConductEvents.Observe(writer, null, BuildSlotRequesterKind.ConfirmationRerun, confirmation.Key))).Lease);
+                    slotWait: BuildSlotWaitConductEvents.CreateObservation(writer, null, BuildSlotRequesterKind.ConfirmationRerun, confirmation.Key))).Lease);
         Task<DotnetBuildEnvironmentLease> StartWorker() => Task.Run(() =>
             Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
                 DotnetBuildEnvironmentManager.TryAcquireFirstAvailableBuildPermit(first.Environment,
                     TimeSpan.FromMinutes(10), stop.Token, timeProvider: clock, sleep: workerGate.Pause, claimant: worker,
-                    slotWait: BuildSlotWaitConductEvents.Observe(writer, null, workerKind, worker.Key))).Lease);
+                    slotWait: BuildSlotWaitConductEvents.CreateObservation(writer, null, workerKind, worker.Key))).Lease);
 
         try
         {
@@ -120,24 +120,27 @@ public sealed class BuildSlotConfirmationAdmissionTests : DotnetBuildEnvironment
         var queue = new BuildPermitWaitQueue(StorageRoot, clock);
         var worker = Claim("worker", BuildPermitClaimantKind.WorkerBuild);
         var gate = Claim("gate", BuildPermitClaimantKind.Gate);
+        var evidence = Claim("evidence", BuildPermitClaimantKind.FocusedEvidence);
         var first = Claim("first", BuildPermitClaimantKind.ConfirmationRerun);
         var second = Claim("second", BuildPermitClaimantKind.ConfirmationRerun);
-        queue.Register(worker);
-        clock.Advance(TimeSpan.FromSeconds(1));
-        queue.Register(gate);
-        clock.Advance(TimeSpan.FromSeconds(1));
-        queue.Register(first);
-        clock.Advance(TimeSpan.FromSeconds(1));
-        queue.Register(second);
-        Assert.Equal(new[] { gate.Key, first.Key, second.Key, worker.Key }, queue.Snapshot().Select(ticket => ticket.Key));
+        var laterGate = Claim("later-gate", BuildPermitClaimantKind.Gate);
+        var claims = new[] { worker, gate, evidence, first, second, laterGate };
+        foreach (var claim in claims)
+        {
+            queue.Register(claim);
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
+        Assert.Equal(new[] { gate.Key, first.Key, second.Key, worker.Key, laterGate.Key, evidence.Key },
+            queue.Snapshot().Select(ticket => ticket.Key));
 
         for (var minute = 0; minute < 29; minute++)
         {
             clock.Advance(TimeSpan.FromMinutes(1));
-            foreach (var claim in new[] { worker, gate, first, second }) queue.Register(claim);
+            foreach (var claim in claims) queue.Register(claim);
         }
-        clock.Advance(TimeSpan.FromSeconds(57));
-        Assert.Equal(new[] { gate.Key, worker.Key, first.Key, second.Key }, queue.Snapshot().Select(ticket => ticket.Key));
+        clock.Advance(TimeSpan.FromSeconds(60 - claims.Length));
+        Assert.Equal(new[] { gate.Key, worker.Key, first.Key, second.Key, laterGate.Key, evidence.Key },
+            queue.Snapshot().Select(ticket => ticket.Key));
     }
 
     [Theory]
@@ -157,7 +160,7 @@ public sealed class BuildSlotConfirmationAdmissionTests : DotnetBuildEnvironment
         Assert.Throws<OperationCanceledException>(() => DotnetBuildEnvironmentManager.TryAcquireFirstAvailableStableSlotExecutionLock(
             cancellationToken: stop.Token, timeProvider: clock,
             sleep: _ => { clock.Advance(TimeSpan.FromMilliseconds(milliseconds)); stop.Cancel(); },
-            storageRoot: StorageRoot, claimant: claimant, slotWait: BuildSlotWaitConductEvents.Observe(
+            storageRoot: StorageRoot, claimant: claimant, slotWait: BuildSlotWaitConductEvents.CreateObservation(
                 new ConductEventLogWriter(path), null, BuildSlotRequesterKind.ConfirmationRerun, claimant.Key)));
         Assert.Empty(new BuildPermitWaitQueue(StorageRoot, clock).Snapshot());
         if (recorded) AssertWait(Assert.Single(ReadEvents(path)), "confirmation-rerun", milliseconds, "cancelled");

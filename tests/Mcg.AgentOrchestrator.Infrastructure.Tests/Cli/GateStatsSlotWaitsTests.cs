@@ -15,7 +15,7 @@ public sealed class GateStatsSlotWaitsTests : CliTaskQueryTestSupport, IDisposab
         var writer = new ConductEventLogWriter(workspace.ConductEventsLogPath);
         var since = DateTimeOffset.Parse("2026-12-10T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
         var until = since.AddHours(1);
-        var observer = BuildSlotWaitConductEvents.Observe(writer, "goal", BuildSlotRequesterKind.WorkerBuild, "worker")!;
+        var observer = BuildSlotWaitConductEvents.CreateObservation(writer, "goal", BuildSlotRequesterKind.WorkerBuild, "worker")!;
         void Record(long wait, BuildSlotWaitOutcome outcome, DateTimeOffset terminal) =>
             observer.Record(new(BuildSlotRequesterKind.WorkerBuild, "worker", wait, outcome, 3, 3, terminal));
 

@@ -869,32 +869,9 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
                 kernel,
                 $"Update src/Mcg.AgentOrchestrator.App/Orchestration/Slot{index}.cs"))
             .ToArray();
-        for (var attempt = 1;
-             attempt < 128 &&
-             goals
-                 .Take(DotnetBuildEnvironmentManager.BuildConcurrencySlotCount)
-                 .Select(BuildPermitIndex)
-                 .Distinct()
-                 .Count() < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount;
-             attempt++)
-        {
-            kernel = new AgentOrchestratorKernel();
-            goals = Enumerable.Range(0, ConductorBatchLoop.DefaultParallelAcceptanceCapacity + 1)
-                .Select(index => CreateVerifiedSimpleGoal(
-                    kernel,
-                    $"Update src/Mcg.AgentOrchestrator.App/Orchestration/Slot{index}.cs"))
-                .ToArray();
-        }
-        if (goals
-            .Take(ConductorBatchLoop.DefaultParallelAcceptanceCapacity)
-            .Select(BuildPermitIndex)
-            .Distinct()
-            .Count() < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount)
-        {
-            throw new InvalidOperationException(
-                $"Could not generate {ConductorBatchLoop.DefaultParallelAcceptanceCapacity} acceptance goals " +
-                $"covering {DotnetBuildEnvironmentManager.BuildConcurrencySlotCount} build permits after 128 attempts.");
-        }
+        var storageRoot = new DotnetBuildStorageRoot(isolatedRoot.Value);
+        var permitIndices = Enumerable.Range(0, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount).ToArray();
+        var otherBuilds = new List<DotnetBuildEnvironmentLease>();
 
         using var release = new ManualResetEventSlim(false);
         using var firstWaveStarted = new CountdownEvent(ConductorBatchLoop.DefaultParallelAcceptanceCapacity);
@@ -908,6 +885,13 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
 
         try
         {
+            foreach (var index in permitIndices.Skip(ConductorBatchLoop.DefaultParallelAcceptanceCapacity))
+            {
+                otherBuilds.Add(DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
+                    DotnetBuildEnvironmentManager.CreateStableSlotAttempt(index, storageRoot: storageRoot),
+                    timeout: TimeSpan.Zero));
+            }
+
             var coordinator = ThreadedAcceptanceAttemptCoordinator(attemptRoot, out waitForAttempts);
             var driver = MakeDriver(
                 getFacts: goal => landed.Contains(goal.Id.Value)
@@ -967,13 +951,10 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
             var heldPermits = inFlightAttempts
                 .Select(ReadAcquirePermit)
                 .ToArray();
-            var configuredPermits = Enumerable
-                .Range(0, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount)
-                .Select(index => $"build-{index}")
-                .ToHashSet(StringComparer.Ordinal);
+            var configuredPermits = permitIndices.Select(index => $"build-{index}");
+            var occupiedPermits = heldPermits.Concat(otherBuilds.Select(lease => lease.Environment.SlotOwnerToken));
             Assert.All(inFlightAttempts, attempt => Assert.True(coordinator.HasLiveAttempt(attempt.GoalId)));
-            Assert.Equal(DotnetBuildEnvironmentManager.BuildConcurrencySlotCount, heldPermits.Distinct(StringComparer.Ordinal).Count());
-            Assert.All(heldPermits, permit => Assert.Contains(permit, configuredPermits));
+            Assert.Equal(configuredPermits.Order(StringComparer.Ordinal), occupiedPermits.Order(StringComparer.Ordinal));
 
             BatchTickSummary? saturatedTick = null;
             var saturatedSummary = new ConductorBatchLoop().Run(
@@ -1040,6 +1021,8 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
         }
         finally
         {
+            foreach (var lease in otherBuilds) lease.Dispose();
+            release.Set();
             waitForAttempts();
             TryDeleteDirectory(attemptRoot);
         }

@@ -968,7 +968,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             storageRoot: _buildStorageRoot,
             holderLabel: holderLabel,
             claimant: claimant,
-            slotWait: BuildSlotWaitConductEvents.Observe(_conductEventLogWriter, null, requesterKind, claimant.Key));
+            slotWait: BuildSlotWaitConductEvents.CreateObservation(_conductEventLogWriter, null, requesterKind, claimant.Key));
         Console.WriteLine(
             $"ACCEPTANCE_LEASE_ACQUIRE cohort={cohortId} permit=acceptance-{lease.Environment.BuildPermitIndex?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"} holderPid={Environment.ProcessId}");
         return lease;
@@ -2270,7 +2270,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 waitReason: AcceptanceBuildPermitWaitReason.AllPermitsBusy),
             timeProvider: _timeProvider,
             sleep: _buildPermitSleep,
-            claimant: claimant, slotWait: BuildSlotWaitConductEvents.Observe(_conductEventLogWriter, candidate.Goal.Id.Value,
+            claimant: claimant, slotWait: BuildSlotWaitConductEvents.CreateObservation(_conductEventLogWriter, candidate.Goal.Id.Value,
                 focusedEvidence ? BuildSlotRequesterKind.FocusedEvidence : BuildSlotRequesterKind.AcceptanceGate, claimant.Key));
         if (acquisition is DotnetBuildLeaseAcquisition.Acquired acquired)
         {

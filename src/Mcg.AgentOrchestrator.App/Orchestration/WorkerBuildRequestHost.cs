@@ -180,7 +180,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             var acquisition = DotnetBuildEnvironmentManager.TryAcquireFirstAvailableBuildPermit(environment,
                 invocation.Deadline - _time.GetUtcNow(), stop.Token,
                 onWait: () => Advance(WorkerBuildPhase.WaitingForBuildSlot), timeProvider: _time,
-                claimant: claimant, slotWait: BuildSlotWaitConductEvents.Observe(_conductEvents, invocation.GoalId,
+                claimant: claimant, slotWait: BuildSlotWaitConductEvents.CreateObservation(_conductEvents, invocation.GoalId,
                     BuildSlotRequesterKind.WorkerBuild, claimant.Key, queueDeadline.Token, lifetime));
             if (acquisition is not DotnetBuildLeaseAcquisition.Acquired) CheckCurrent();
             if (acquisition is DotnetBuildLeaseAcquisition.SlotsBusy)

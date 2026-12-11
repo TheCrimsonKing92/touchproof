@@ -62,6 +62,19 @@ public sealed class SoloRepairCheckAttemptTests
     }
 
     [Theory]
+    [InlineData(1, 1)]
+    [InlineData(64, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount)]
+    public void SoloRepairCheckLimit_ClampsAdmissionToBuildSlotCapacity(int logicalCores, int expected)
+    {
+        var policy = ConductorAutonomyPolicy.Conservative with
+        {
+            MaxConcurrentSoloRepairChecks = ConductorAutonomyPolicy.DefaultMaxConcurrentSoloRepairChecks(logicalCores)
+        };
+
+        Assert.Equal(expected, SoloBaselineRepairCoordinator.EffectiveCheckCapacity(policy));
+    }
+
+    [Theory]
     [InlineData(false, false, "inherited")]
     [InlineData(false, true, "passed")]
     [InlineData(true, false, "inherited")]

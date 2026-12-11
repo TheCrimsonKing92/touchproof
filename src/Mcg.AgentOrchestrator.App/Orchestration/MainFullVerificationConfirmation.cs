@@ -66,7 +66,7 @@ internal static class MainFullVerificationConfirmation
         var result = DotnetBuildEnvironmentManager.TryAcquireFirstAvailableStableSlotExecutionLock(
             limit, cancellationToken: cancellationToken, timeProvider: timeProvider, sleep: sleep, storageRoot: storageRoot,
             holderLabel: "main-full-verification:confirmation-rerun", claimant: claimant,
-            slotWait: BuildSlotWaitConductEvents.Observe(events, null, BuildSlotRequesterKind.ConfirmationRerun, key));
+            slotWait: BuildSlotWaitConductEvents.CreateObservation(events, null, BuildSlotRequesterKind.ConfirmationRerun, key));
         switch (result)
         {
             case DotnetBuildLeaseAcquisition.Acquired acquired:

@@ -170,20 +170,27 @@ public sealed class BuildPermitWaitQueue
                 ordered[index] = gateAndEvidence[next++];
         }
 
-        // Preserve the existing order of all other tickets. A confirmation can pass only
-        // workers and focused evidence still within the overtaking window, or younger tickets.
+        // Keep the existing order on each side of a confirmation. An older gate must
+        // stay ahead of it without shielding a worker or evidence ticket from overtaking.
         foreach (var confirmation in tickets.Where(t => t.Kind == BuildPermitClaimantKind.ConfirmationRerun)
                      .OrderBy(t => t.FirstWaitedAt).ThenBy(t => t.Key, StringComparer.Ordinal))
         {
-            var barrier = ordered.FindLastIndex(ticket =>
-                ticket.Kind == BuildPermitClaimantKind.ConfirmationRerun ||
-                (ticket.Kind != BuildPermitClaimantKind.BackgroundRepair &&
-                 (ticket.FirstWaitedAt < confirmation.FirstWaitedAt ||
-                  (ticket.FirstWaitedAt == confirmation.FirstWaitedAt &&
-                   string.CompareOrdinal(ticket.Key, confirmation.Key) < 0)) &&
-                 (ticket.Kind is not (BuildPermitClaimantKind.WorkerBuild or BuildPermitClaimantKind.FocusedEvidence) ||
-                  now - ticket.FirstWaitedAt >= ConfirmationWaitLimit)));
-            ordered.Insert(barrier + 1, confirmation);
+            bool PrecedesConfirmation(Ticket ticket) => ticket.Kind switch
+            {
+                BuildPermitClaimantKind.ConfirmationRerun => true,
+                BuildPermitClaimantKind.WorkerBuild or BuildPermitClaimantKind.FocusedEvidence =>
+                    now - ticket.FirstWaitedAt >= ConfirmationWaitLimit,
+                BuildPermitClaimantKind.Gate => ticket.FirstWaitedAt < confirmation.FirstWaitedAt ||
+                    (ticket.FirstWaitedAt == confirmation.FirstWaitedAt &&
+                     string.CompareOrdinal(ticket.Key, confirmation.Key) < 0),
+                BuildPermitClaimantKind.BackgroundRepair => false,
+                _ => throw new InvalidOperationException($"Unexpected build permit claimant kind: {ticket.Kind}.")
+            };
+
+            var ahead = ordered.Where(PrecedesConfirmation).ToList();
+            ahead.Add(confirmation);
+            ahead.AddRange(ordered.Where(ticket => !PrecedesConfirmation(ticket)));
+            ordered = ahead;
         }
         return ordered;
     }

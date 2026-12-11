@@ -11,7 +11,7 @@ internal static class BuildSlotWaitConductEvents
 
     internal static string Name<T>(T value) where T : struct, Enum => Names.ConvertName(value.ToString());
 
-    internal static BuildSlotWaitObservation? Observe(ConductEventLogWriter? writer, string? goalId,
+    internal static BuildSlotWaitObservation? CreateObservation(ConductEventLogWriter? writer, string? goalId,
         BuildSlotRequesterKind kind, string key, CancellationToken deadline = default, CancellationToken callerCancellation = default) =>
         writer is null ? null : new(kind, key, record => Append(writer, goalId, record), deadline, callerCancellation);
 
