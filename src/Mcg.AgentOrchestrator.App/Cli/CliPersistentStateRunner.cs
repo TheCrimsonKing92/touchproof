@@ -1459,7 +1459,7 @@ internal static partial class CliPersistentStateRunner
         var sweepTimelineBaseline = TerminalGoalSweepLifecycleEvents.Capture(sweepKernel);
         var sweepCheckpoint = new CliOwnedGoalCheckpoint(stateRepository, sweepKernel);
         var sweep = heartbeat.Run(ConductorStartupHeartbeat.Phases.TerminalSweep, () => StartupTerminalSweep.Run(
-            sweepKernel, workspace, watchGoalId, cleanupContext.Hooks, deferMergeEvidenceAttentionResolution: true));
+            sweepKernel, workspace, watchGoalId, cleanupContext.Hooks, deferCompletedGoalAttentionResolution: true));
         var metadataOnlyExcludedGoalCount = heartbeat.Run(ConductorStartupHeartbeat.Phases.MetadataExclusionCount, () => ConductStartupSweepSnapshots.CountMetadataOnlyExclusions(
             stateRepository, workspace.ExecutionDirectory, workspace.IntegrationBranch, watchGoalId, cleanupContext.Hooks, openWorkGoalIds));
         if (metadataOnlyExcludedGoalCount > 0)

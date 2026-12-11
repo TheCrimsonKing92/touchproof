@@ -13,13 +13,13 @@ internal static class StartupTerminalSweep
         GoalWorktreeCleanupHooks cleanupHooks,
         Func<string, IReadOnlyList<string>, GitCli.GitResult>? gitRunner = null,
         Action<string>? writeLine = null,
-        bool deferMergeEvidenceAttentionResolution = false)
+        bool deferCompletedGoalAttentionResolution = false)
     {
         var timing = Stopwatch.StartNew();
         var result = TerminalGoalSweep.Run(
             sweepKernel, workspace.ExecutionDirectory, workspace.IntegrationBranch, watchGoalId,
             cleanupHooks: cleanupHooks, reclaimGoalRoots: true, gitRunner: gitRunner, workspace: workspace,
-            deferMergeEvidenceAttentionResolution: deferMergeEvidenceAttentionResolution);
+            deferCompletedGoalAttentionResolution: deferCompletedGoalAttentionResolution);
         timing.Stop();
         StartupSweepTotal.Record(timing.ElapsedMilliseconds);
         try
