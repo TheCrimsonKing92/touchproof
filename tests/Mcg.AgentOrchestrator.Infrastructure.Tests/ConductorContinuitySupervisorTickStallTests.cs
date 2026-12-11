@@ -2,8 +2,114 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
+// Parallel-safe: scripted process host, per-scenario clocks and unique exit artifact directories.
 public sealed class ConductorContinuitySupervisorTickStallTests
 {
+    [Xunit.Fact]
+    public async Task FirstTickOutputPastSilenceWindowIsAdopted()
+    {
+        var clock = new FirstTickClock([
+            (1, "first tick progress"),
+            (2, "first tick progress"),
+            (3, "first tick progress"),
+            (4, "ACTIVATION_ADMISSION_HEALTH tick=0 census=ok waiting=0 occupied=0 live=0 evidenceHeld=0 preparing=0"),
+            (5, "TICK_END tick=1 activation=true")
+        ]);
+        var events = await RunFirstTick(clock, TimeSpan.FromMinutes(10));
+
+        var adopted = Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "adopted");
+        Assert.DoesNotContain(events.Events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        AssertActivationDetail(adopted, "ACTIVATION_ADOPTED", null,
+            "healthyTicks=1 silence=120s ceiling=600s first-tick result=tick-completed expired-limit=none");
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task SilentFirstTickPastSilenceWindowRevertsWithTickStall(bool emitWhitespace)
+    {
+        var clock = new FirstTickClock(emitWhitespace ? [(1, " \t ")] : []);
+        var events = await RunFirstTick(clock, TimeSpan.FromMinutes(10));
+
+        var reverted = Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(2), reverted.OccurredAt);
+        AssertActivationDetail(reverted, "ACTIVATION_REVERTED", "TickStall",
+            "lastHealthyTick=0 silence=120s ceiling=600s first-tick result=expired expired-limit=silence");
+        Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "restored");
+    }
+
+    [Xunit.Fact]
+    public async Task DrainOnlyFirstTickRevertsAtOriginalSilenceDeadline()
+    {
+        const string drain = "LOOP_RELAUNCH_DRAIN tick=1 liveGates=1";
+        var clock = new FirstTickClock([(0, drain), (1, drain)]);
+        var events = await RunFirstTick(clock, TimeSpan.FromMinutes(10));
+
+        var reverted = Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(2), reverted.OccurredAt);
+        AssertActivationDetail(reverted, "ACTIVATION_REVERTED", "TickStall",
+            "lastHealthyTick=0 silence=120s ceiling=600s first-tick result=expired expired-limit=silence");
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task OutputProducingFirstTickPastCeilingRevertsWithTickStall(bool emitLateTickEnd)
+    {
+        var ceiling = TimeSpan.FromMinutes(4.5);
+        var clock = new FirstTickClock([
+            (1, "first tick progress"), (2, "first tick progress"), (3, "first tick progress"),
+            (4, "first tick progress"), (5, emitLateTickEnd ? "TICK_END tick=1 activation=true" : "first tick progress")
+        ], deferTimerAt: ceiling);
+        var events = await RunFirstTick(clock, ceiling);
+
+        var reverted = Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.DoesNotContain(events.Events, evt => evt.Operation == "activation" && evt.Status == "adopted");
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(5.5), reverted.OccurredAt);
+        AssertActivationDetail(reverted, "ACTIVATION_REVERTED", "TickStall",
+            "lastHealthyTick=0 silence=120s ceiling=270s first-tick result=expired expired-limit=ceiling");
+    }
+
+    [Xunit.Fact]
+    public async Task FirstTickSilenceExpiryPrecedesLateAdmissionFailure()
+    {
+        static string FailedCensus(int tick) => new ActivationAdmissionSample(
+            tick, CensusFailed: true, WaitingVerified: 0, Occupied: 0, LiveGates: 0).Format();
+
+        var clock = new FirstTickClock([(1, FailedCensus(0)), (2, FailedCensus(1)), (6, FailedCensus(2))],
+            deferTimerAt: TimeSpan.FromMinutes(4), timerResumeDelay: TimeSpan.FromMinutes(3));
+        var events = await RunFirstTick(clock, TimeSpan.FromMinutes(10));
+
+        var reverted = Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(7), reverted.OccurredAt);
+        AssertActivationDetail(reverted, "ACTIVATION_REVERTED", "TickStall",
+            "lastHealthyTick=0 silence=120s ceiling=600s first-tick result=expired expired-limit=silence");
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(1, "TickStall",
+        "lastHealthyTick=0 silence=120s ceiling=600s first-tick result=expired expired-limit=silence")]
+    [Xunit.InlineData(4, "ProbeNotAdmitted",
+        "waitingSeconds=420 waiting=1 lastTick=0 silence=120s ceiling=600s first-tick result=interrupted expired-limit=none")]
+    [Xunit.InlineData(5, "ProbeNotAdmitted",
+        "waitingSeconds=420 waiting=1 lastTick=0 silence=120s ceiling=600s first-tick result=interrupted expired-limit=none")]
+    public async Task FirstTickAndProbeTimeoutsHonorDeadlineOrder(int lastOutputMinute, string reason, string detail)
+    {
+        var waiting = new ActivationAdmissionProbeLine(0, "none", "none", 1).Format();
+        var output = new List<(int Minute, string Line)> { (1, waiting) };
+        for (var minute = 2; minute <= lastOutputMinute; minute++)
+            output.Add((minute, "first tick progress"));
+
+        // The probe expires at minute six. The observer handles its wake-up at minute eight.
+        var clock = new FirstTickClock(output, deferTimerAt: TimeSpan.FromMinutes(2),
+            timerResumeDelay: TimeSpan.FromMinutes(6));
+        var events = await RunFirstTick(clock, TimeSpan.FromMinutes(10), enableAdmissionProbe: true);
+
+        var reverted = Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(8), reverted.OccurredAt);
+        AssertActivationDetail(reverted, "ACTIVATION_REVERTED", reason, detail);
+    }
+
     [Xunit.Fact]
     public async Task StalledSuccessorAfterAdoptionIsRecordedDumpedStoppedAndRelaunchedOnSameBuild()
     {
@@ -199,6 +305,68 @@ public sealed class ConductorContinuitySupervisorTickStallTests
         Assert.Equal(TimeSpan.FromMinutes(45), ConductorContinuitySupervisor.ResolveTickStallBudget("45"));
     }
 
+    private static async Task<RecordingEvents> RunFirstTick(FirstTickClock clock, TimeSpan ceiling,
+        bool enableAdmissionProbe = false)
+    {
+        var events = new RecordingEvents();
+        var childExit = new TaskCompletionSource<ConductorSupervisorProcessResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        ConductorSupervisorProcessRequest? candidate = null;
+        var host = new ScriptedHost((request, index, token) =>
+        {
+            if (index == 0)
+            {
+                ConductorContinuityExitArtifact.Write(request.ExitArtifactPath,
+                    new("max-duration", 1, 1, true));
+                return Task.FromResult(new ConductorSupervisorProcessResult(0, 100));
+            }
+
+            request.OnStandardOutputLine!("LOOP_READY lock=acquired");
+            request.OnStandardOutputLine("LOOP_START tick=0");
+            if (index == 1)
+            {
+                candidate = request;
+                token.Register(() => childExit.TrySetResult(new(-1, 101, TerminationConfirmed: true)));
+                return childExit.Task;
+            }
+
+            Assert.Equal(2, index);
+            Assert.Null(request.CommandPrefix);
+            request.OnStandardOutputLine("TICK_END tick=1 activation=true");
+            ConductorContinuityExitArtifact.Write(request.ExitArtifactPath, new("stop-file", 1, 0, false));
+            return Task.FromResult(new ConductorSupervisorProcessResult(0, 102));
+        });
+        var supervisor = new ConductorContinuitySupervisor(host, events,
+            timeProvider: clock, delay: (_, _) => Task.CompletedTask,
+            inspectStores: () => [new("fixture-store", "fixture.db", 1, 1)],
+            stageSuccessor: _ => Prepared(), dotnetPath: "dotnet-test",
+            activationHealthyTicks: 1, activationStallTimeout: TimeSpan.FromMinutes(2), tickStallBudget: ceiling,
+            changedPathsBetween: enableAdmissionProbe ? (_, _) =>
+                ["src/Mcg.AgentOrchestrator.App/Orchestration/AcceptanceHolderLease.cs"] : null,
+            activationDelay: (duration, _) => clock.Delay(duration, candidate!.OnStandardOutputLine!),
+            tickStallDelay: (_, _) =>
+            {
+                ConductorContinuityExitArtifact.Write(candidate!.ExitArtifactPath, new("stop-file", 1, 0, false));
+                childExit.SetResult(new(0, 101));
+                return Task.CompletedTask;
+            },
+            verifyRunClosure: (folder, _, _) => new(true, folder, 0, 0, "none", "fixture"));
+
+        var exit = await supervisor.RunAsync(["conduct", "--loop"], "C:\\repo", ArtifactDirectory(),
+            "default", "default").WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, exit);
+        return events;
+    }
+
+    private static void AssertActivationDetail(RunEventAppend evt, string lineKind, string? reason, string detail)
+    {
+        Assert.StartsWith(lineKind + " ", evt.Detail, StringComparison.Ordinal);
+        Assert.EndsWith($"reason={reason ?? "none"} detail={detail}", evt.Detail, StringComparison.Ordinal);
+        using var payload = JsonDocument.Parse(evt.PayloadJson!);
+        Assert.Equal(reason, payload.RootElement.GetProperty("reason").GetString());
+        Assert.Equal(detail, payload.RootElement.GetProperty("detail").GetString());
+    }
+
     private static async Task<ScenarioResult> RunStalledSuccessor(string dumpReason, bool terminationConfirmed)
     {
         var events = new RecordingEvents();
@@ -282,6 +450,30 @@ public sealed class ConductorContinuitySupervisorTickStallTests
         public override DateTimeOffset GetUtcNow() => _now;
 
         internal void Advance(TimeSpan duration) => _now += duration;
+    }
+
+    private sealed class FirstTickClock(IEnumerable<(int Minute, string Line)> output,
+        TimeSpan? deferTimerAt = null, TimeSpan? timerResumeDelay = null) : TimeProvider
+    {
+        private readonly Queue<(int Minute, string Line)> _output = new(output);
+        private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        internal Task Delay(TimeSpan duration, Action<string> emit)
+        {
+            var due = _now + duration;
+            // The observer resumes only after this callback delivers the lines and completes the timer.
+            var resumedAt = due - DateTimeOffset.UnixEpoch == deferTimerAt
+                ? due + (timerResumeDelay ?? TimeSpan.FromMinutes(1)) : due;
+            while (_output.TryPeek(out var next) && DateTimeOffset.UnixEpoch.AddMinutes(next.Minute) < resumedAt)
+            {
+                _now = DateTimeOffset.UnixEpoch.AddMinutes(next.Minute);
+                emit(_output.Dequeue().Line);
+            }
+            _now = resumedAt;
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class ScriptedDump(
