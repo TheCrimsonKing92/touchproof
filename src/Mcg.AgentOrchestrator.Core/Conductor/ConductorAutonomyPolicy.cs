@@ -73,6 +73,7 @@ public sealed record ConductorAutonomyPolicy(
     private static readonly int HostSoloRepairCheckLimit = DefaultMaxConcurrentSoloRepairChecks(Environment.ProcessorCount);
 
     public ConductorFeatureSwitches Features { get; init; } = ConductorFeatureSwitches.Default;
+    // Kept for policy file compatibility. Goal build roots are processed on state changes.
     public int BuildRootReapIntervalSeconds { get; init; } = DefaultBuildRootReapIntervalSeconds;
     // Default: min(BuildThrottleLimit, max(1, logical cores / 4)) using integer division.
     public int MaxConcurrentSoloRepairChecks { get; init; } = HostSoloRepairCheckLimit;

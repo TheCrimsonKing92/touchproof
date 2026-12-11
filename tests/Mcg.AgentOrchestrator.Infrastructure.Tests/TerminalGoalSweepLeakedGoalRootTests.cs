@@ -22,6 +22,7 @@ public sealed class TerminalGoalSweepLeakedGoalRootTests
             var before = Snapshot(unownedRoot);
 
             Assert.False(TerminalGoalSweep.IsCanonicalGoalRootStore(db));
+            GoalBuildRootFixture.IndexExistingRoots(db, storage);
             var result = TerminalGoalSweep.ReapOwnedBuildRootsCore(
                 db, storage, new TerminalGoalSweep.OwnedRootSweepState(),
                 _ => false, usesSharedStorageRoot: true);
@@ -56,6 +57,7 @@ public sealed class TerminalGoalSweepLeakedGoalRootTests
             lease["ownerProcessId"] = int.MaxValue;
             File.WriteAllText(leasePath, lease.ToJsonString());
             var liveBytes = Snapshot(liveRoot);
+            GoalBuildRootFixture.IndexExistingRoots(db, storage);
 
             var result = TerminalGoalSweep.ReapOwnedBuildRootsCore(
                 db, storage, new TerminalGoalSweep.OwnedRootSweepState(),
@@ -111,6 +113,7 @@ public sealed class TerminalGoalSweepLeakedGoalRootTests
             var heldBytes = Snapshot(heldRoot);
             var noLeaseBytes = Snapshot(noLeaseRoot);
             var unmarkedBytes = Snapshot(unmarkedRoot);
+            GoalBuildRootFixture.IndexExistingRoots(db, storage);
 
             var result = TerminalGoalSweep.ReapOwnedBuildRootsCore(
                 db, storage, new TerminalGoalSweep.OwnedRootSweepState(), _ => false,

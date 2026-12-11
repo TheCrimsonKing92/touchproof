@@ -17,17 +17,18 @@ public sealed class TerminalGoalSweepObserveOnceTests
             var goalRoot = DotnetBuildEnvironmentManager.ResolveGoalEnvironment(GoalId.New(), storage).RootPath;
             var state = new TerminalGoalSweep.OwnedRootSweepState();
 
-            var first = TerminalGoalSweep.ReapOwnedBuildRootsCore(db, storage, state);
-            var second = TerminalGoalSweep.ReapOwnedBuildRootsCore(db, storage, state);
+            var first = TerminalGoalSweep.ReapOwnedBuildRootsCore(db, storage, state, reconcileAtStartup: true);
+            var second = TerminalGoalSweep.ReapOwnedBuildRootsCore(db, storage, state, reconcileAtStartup: true);
             var fresh = TerminalGoalSweep.ReapOwnedBuildRootsCore(
-                db, storage, new TerminalGoalSweep.OwnedRootSweepState());
+                db, storage, new TerminalGoalSweep.OwnedRootSweepState(), reconcileAtStartup: true);
 
-            foreach (var root in new[] { runRoot, goalRoot })
-            {
-                Assert.Single(first.ObserveOnlyReports.Where(report => report.Contains(root, StringComparison.Ordinal)));
-                Assert.DoesNotContain(second.ObserveOnlyReports, report => report.Contains(root, StringComparison.Ordinal));
-                Assert.Single(fresh.ObserveOnlyReports.Where(report => report.Contains(root, StringComparison.Ordinal)));
-            }
+            Assert.Single(first.ObserveOnlyReports.Where(report => report.Contains(runRoot, StringComparison.Ordinal)));
+            Assert.DoesNotContain(second.ObserveOnlyReports, report => report.Contains(runRoot, StringComparison.Ordinal));
+            Assert.Single(fresh.ObserveOnlyReports.Where(report => report.Contains(runRoot, StringComparison.Ordinal)));
+            Assert.Equal(goalRoot, Assert.Single(first.GoalRootIndexDefects!).RootPath);
+            Assert.Empty(second.GoalRootIndexDefects!);
+            Assert.Empty(fresh.GoalRootIndexDefects!);
+            Assert.True(Directory.Exists(goalRoot));
         }
         finally
         {
