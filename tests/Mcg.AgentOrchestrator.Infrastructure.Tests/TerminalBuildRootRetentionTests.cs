@@ -10,13 +10,14 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
     private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
     private DotnetBuildStorageRoot Storage => new(Path.Combine(_temp, "isolated"));
     private string ReclaimFolder => Path.Combine(Storage.RootPath, "goal-root-reclaim");
+    private string Db => Path.Combine(_temp, "state.db");
 
     [Fact]
     public void OldUnreferencedTerminalRootsAreReclaimedWithinBudget()
     {
         var roots = CreateThree();
         var retention = Retention();
-        var first = retention.Run(roots.Select(pair => pair.Fact).ToArray(), 3, 2);
+        var first = Run(retention, roots.Select(pair => pair.Fact).ToArray(), 3, 2);
         Assert.Equal(2, first.ReclaimedCount);
         Assert.True(first.BytesReclaimed >= 2000);
         Assert.Equal(1, first.Skipped[TerminalBuildRootSkipReason.BudgetExhausted]);
@@ -26,7 +27,8 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         Assert.False(Directory.Exists(roots[1].Root));
         Assert.True(Directory.Exists(roots[2].Root));
         Assert.Empty(Directory.GetDirectories(ReclaimFolder));
-        var second = retention.Run(roots.Select(pair => pair.Fact).ToArray(), 3, 2);
+        var second = Run(retention, roots.Select(pair => pair.Fact).ToArray(), 3, 2,
+            selectedRoots: [roots[2].Root]);
         Assert.Equal(1, second.ReclaimedCount);
         Assert.Equal(roots[2].Root, Assert.Single(second.ReclaimedRoots));
         Assert.False(Directory.Exists(roots[2].Root));
@@ -55,7 +57,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var retention = new TerminalBuildRootRetention(Storage, Registry(),
             TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false), new FixedTimeProvider(_now));
 
-        var result = retention.Run(facts, 1, 10, 0);
+        var result = Run(retention, facts, 1, 10, 0);
 
         Assert.Equal(new[] { leftover, oldRoot, recentRoot }, result.ReclaimedRoots);
         Assert.All(result.ReclaimedRoots, root => Assert.False(Directory.Exists(root)));
@@ -69,7 +71,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         Assert.EndsWith(FormattableString.Invariant(
             $" incomplete-roots=0 reclaimed-bytes-by-reason=age:{ageBytes},size-budget:{budgetBytes},leftover:{leftoverBytes}"), result.SummaryLine);
 
-        var empty = retention.Run(facts, 1, 10, 0);
+        var empty = Run(retention, facts, 1, 10, 0);
 
         Assert.Equal(0, empty.ReclaimedCount);
         Assert.Equal(0, empty.BytesReclaimed);
@@ -105,6 +107,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var facts = new List<StoredGoalRetentionFact>
         { new(goal.Value, Enum.TryParse<GoalStatus>(shape, out var status) ? status : GoalStatus.Completed, _now.AddDays(-10)) };
         var registry = Registry();
+        var index = GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
         if (shape == "not-stored") facts.Clear();
         if (shape == "ambiguous") facts.Add(new("11111111ffffffffffffffffffffffff", GoalStatus.Parked, _now.AddDays(-10)));
         if (shape == "missing-lease") File.Delete(Path.Combine(root, "lease", "lease.json"));
@@ -118,9 +121,9 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
                 new SpawnProcessIdentity(999999, _now.AddDays(-10), Path.Combine(_temp, "dotnet.exe")),
                 goal.Value, null, _now.AddDays(-10));
         var before = Snapshot(root);
-        var result = new TerminalBuildRootRetention(Storage, registry,
-            TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => shape == "live"), TimeProvider.System)
-            .Run(facts, 1, 10);
+        var result = Run(new TerminalBuildRootRetention(Storage, registry,
+            TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => shape == "live"), TimeProvider.System),
+            facts, 1, 10, index: index);
         Assert.Equal(before, Snapshot(root));
         Assert.Equal(0, result.ReclaimedCount);
         var skip = Assert.Single(result.Skipped);
@@ -137,14 +140,14 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var retention = Retention();
         using (var held = new FileStream(Path.Combine(root, "payload.bin"), FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            var first = retention.Run(facts, 1, 2);
+            var first = Run(retention, facts, 1, 2);
             Assert.Equal(0, first.ReclaimedCount);
             Assert.True(Directory.Exists(root));
             Assert.Equal(1, first.Skipped[TerminalBuildRootSkipReason.Held]);
             Assert.Contains("held:1", first.SummaryLine);
         }
         Assert.Equal(before, Snapshot(root));
-        Assert.Equal(1, retention.Run(facts, 1, 2).ReclaimedCount);
+        Assert.Equal(1, Run(retention, facts, 1, 2).ReclaimedCount);
         Assert.False(Directory.Exists(root));
     }
 
@@ -153,7 +156,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
     {
         var roots = CreateThree();
         var snapshots = roots.Select(pair => Snapshot(pair.Root)).ToArray();
-        var result = Retention().Run(roots.Select(pair => pair.Fact).ToArray(), 0, 2);
+        var result = Run(Retention(), roots.Select(pair => pair.Fact).ToArray(), 0, 2);
         Assert.Equal(0, result.ReclaimedCount);
         Assert.Equal(0, result.BytesReclaimed);
         Assert.Empty(result.Skipped);
@@ -175,7 +178,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         {
             var retention = Retention();
             var facts = roots.Select(pair => pair.Fact).ToArray();
-            var failed = retention.Run(facts, 1, 1);
+            var failed = Run(retention, facts, 1, 1);
             Assert.Equal(0, failed.ReclaimedCount);
             Assert.Equal(0, failed.BytesReclaimed);
             Assert.Equal(1, failed.Skipped[TerminalBuildRootSkipReason.RemovalFailed]);
@@ -185,7 +188,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
             renamedFile = Path.Combine(renamed, "payload.bin");
             Assert.True(File.Exists(renamedFile));
             File.SetAttributes(renamedFile, FileAttributes.Normal);
-            var retry = retention.Run(facts, 1, 1);
+            var retry = Run(retention, facts, 1, 1);
             Assert.Equal(1, retry.ReclaimedCount);
             Assert.True(retry.BytesReclaimed >= 1000);
             Assert.Equal(renamed, Assert.Single(retry.ReclaimedRoots));
@@ -210,7 +213,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var total = roots.Sum(pair => Size(pair.Root));
         var budget = total - ordered.Take(count).Sum(Size);
 
-        var result = Retention().Run(roots.Select(pair => pair.Fact).ToArray(), 1, 10, budget);
+        var result = Run(Retention(), roots.Select(pair => pair.Fact).ToArray(), 1, 10, budget);
 
         Assert.Equal(ordered.Take(count), result.ReclaimedRoots);
         Assert.Equal(count, result.ReclaimedCount);
@@ -228,7 +231,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var before = roots.Select(pair => Snapshot(pair.Root)).ToArray();
         var total = roots.Sum(pair => Size(pair.Root));
 
-        var result = Retention().Run(roots.Select(pair => pair.Fact).ToArray(), 1, 10, null);
+        var result = Run(Retention(), roots.Select(pair => pair.Fact).ToArray(), 1, 10, null);
 
         Assert.Empty(result.ReclaimedRoots);
         Assert.Equal(total, result.RetainedBytes.GoalRootBytes);
@@ -243,7 +246,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var roots = CreateRecentThree();
         var remaining = Size(roots[1].Root);
 
-        var result = Retention().Run(roots.Select(pair => pair.Fact).ToArray(), 0, 2, 0);
+        var result = Run(Retention(), roots.Select(pair => pair.Fact).ToArray(), 0, 2, 0);
 
         Assert.Equal(new[] { roots[2].Root, roots[0].Root }, result.ReclaimedRoots);
         Assert.False(Directory.Exists(roots[2].Root));
@@ -258,7 +261,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
     public void SizeBudget_Satisfied_DoesNotDisableAgeReclamation()
     {
         var roots = CreateThree();
-        var result = Retention().Run(roots.Select(pair => pair.Fact).ToArray(), 1, 10,
+        var result = Run(Retention(), roots.Select(pair => pair.Fact).ToArray(), 1, 10,
             roots.Sum(pair => Size(pair.Root)));
         Assert.Equal(3, result.ReclaimedCount);
         Assert.All(roots, pair => Assert.False(Directory.Exists(pair.Root)));
@@ -279,7 +282,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var goal = new GoalId("11111111000000000000000000000000");
         var root = CreateRoot(goal);
         var before = Snapshot(root);
-        var result = Retention().Run([new(goal.Value, status, _now.AddDays(-10))], 1, 10, 0);
+        var result = Run(Retention(), [new(goal.Value, status, _now.AddDays(-10))], 1, 10, 0);
         Assert.Empty(result.ReclaimedRoots);
         Assert.Equal(before, Snapshot(root));
         Assert.Equal(Size(root), result.RetainedBytes.NotTerminalBytes);
@@ -307,9 +310,9 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var sizes = roots.Select(pair => Size(pair.Root)).ToArray();
         var reclaimedBytes = Size(eligible);
 
-        var result = new TerminalBuildRootRetention(Storage, registry,
+        var result = Run(new TerminalBuildRootRetention(Storage, registry,
             TerminalBuildRootOwnerIdentity.FromRunningProbe(pid => pid == liveOwner),
-            new FixedTimeProvider(_now)).Run(facts, 1, 10, 0);
+            new FixedTimeProvider(_now)), facts, 1, 10, 0);
 
         Assert.Equal(eligible, Assert.Single(result.ReclaimedRoots));
         Assert.False(Directory.Exists(eligible));
@@ -341,9 +344,9 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var snapshots = roots.Select(pair => Snapshot(pair.Root)).ToArray();
         var sizes = roots.Select(pair => Size(pair.Root)).ToArray();
 
-        var result = new TerminalBuildRootRetention(Storage, Registry(),
+        var result = Run(new TerminalBuildRootRetention(Storage, Registry(),
             TerminalBuildRootOwnerIdentity.FromRunningProbe(pid => pid == liveOwner),
-            new FixedTimeProvider(_now)).Run(facts, 1, 10);
+            new FixedTimeProvider(_now)), facts, 1, 10);
 
         Assert.Empty(result.ReclaimedRoots);
         for (var index = 0; index < roots.Length; index++)
@@ -398,9 +401,9 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
             Assert.True((File.GetAttributes(junction) & FileAttributes.ReparsePoint) != 0);
             Assert.True(File.Exists(Path.Combine(junction, "large.bin")));
 
-            var result = new TerminalBuildRootRetention(Storage, Registry(),
+            var result = Run(new TerminalBuildRootRetention(Storage, Registry(),
                 TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false),
-                new FixedTimeProvider(_now)).Run(
+                new FixedTimeProvider(_now)),
                 [new(parkedGoal.Value, GoalStatus.Parked, _now.AddDays(-10)),
                  new(terminalGoal.Value, GoalStatus.Completed, _now.AddDays(-10))], 1, 10, budget);
 
@@ -435,10 +438,10 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
         var incomplete = roots[2].Root;
         var lowerBound = 17L;
         var budget = Size(roots[1].Root) + lowerBound;
-        var result = new TerminalBuildRootRetention(Storage, Registry(),
+        var result = Run(new TerminalBuildRootRetention(Storage, Registry(),
             TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false), TimeProvider.System,
-            root => root == incomplete ? new(lowerBound, false) : new(Size(root), true))
-            .Run(roots.Select(pair => pair.Fact).ToArray(), 1, 10, budget);
+            root => root == incomplete ? new(lowerBound, false) : new(Size(root), true)),
+            roots.Select(pair => pair.Fact).ToArray(), 1, 10, budget);
 
         Assert.Equal(roots[0].Root, Assert.Single(result.ReclaimedRoots));
         Assert.True(Directory.Exists(incomplete));
@@ -455,9 +458,9 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
     {
         var root = CreateRoot(new GoalId("11111111000000000000000000000000"));
         var fact = new StoredGoalRetentionFact("11111111000000000000000000000000", GoalStatus.Completed, _now.AddDays(-10));
-        var result = new TerminalBuildRootRetention(Storage, Registry(),
+        var result = Run(new TerminalBuildRootRetention(Storage, Registry(),
             TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false), TimeProvider.System,
-            _ => new(null, false)).Run([fact], days, 10, 0);
+            _ => new(null, false)), [fact], days, 10, 0);
 
         Assert.Equal(expected, result.ReclaimedCount);
         Assert.Equal(expected == 0, Directory.Exists(root));
@@ -472,7 +475,7 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
     [Fact]
     public void SizeBudget_Negative_IsRejected()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => Retention().Run([], 0, 10, -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Run(Retention(), [], 0, 10, -1));
     }
 
     private (StoredGoalRetentionFact Fact, string Root)[] CreateRecentThree()
@@ -517,13 +520,22 @@ public sealed class TerminalBuildRootRetentionTests : IDisposable
 
     private OwnedRunRootRegistry Registry()
     {
-        var db = Path.Combine(_temp, "state.db");
-        StateDbMigrations.EnsureUpToDate(db);
-        return new OwnedRunRootRegistry(db);
+        StateDbMigrations.EnsureUpToDate(Db);
+        return new OwnedRunRootRegistry(Db);
     }
 
     private TerminalBuildRootRetention Retention() => new(Storage, Registry(),
         TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false), TimeProvider.System);
+
+    private TerminalBuildRootRetentionResult Run(TerminalBuildRootRetention retention,
+        IReadOnlyList<StoredGoalRetentionFact> facts, int days, int limit, long? maxBytes = null,
+        GoalBuildRootIndex? index = null, string[]? selectedRoots = null)
+    {
+        index ??= GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
+        var rows = index.ReadAll(Storage);
+        var selected = (selectedRoots ?? rows.Select(row => row.RootPath).ToArray()).ToHashSet(GoalBuildRootIndex.PathComparer);
+        return retention.Run(facts, days, limit, maxBytes, index, rows, selected, SystemGoalBuildRootFileSystem.Instance);
+    }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
