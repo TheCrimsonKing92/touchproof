@@ -18,23 +18,23 @@ internal static class ConductorStatusClarificationReader
         try
         {
             var store = CollaborationItemStore.OpenExisting(workspace.OrchestratorDirectory);
-            var queue = store.GetAttentionQueueAsync().GetAwaiter().GetResult();
-            var items = CliCommandHandlers.CollaborationItemsForAttention(queue, kernel, null, includeHistory: false)
-                .Where(CliCommandHandlers.IsSpecClarification);
+            var items = store.GetAttentionQueueSummaryAsync().GetAwaiter().GetResult()
+                .Where(item => SpecClarificationKey.IsSpecClarification(item.CorrelationKey) && item.GoalId is not null &&
+                    AttentionHumanWaitQuery.IsLiveAttentionGoal(kernel, new GoalId(item.GoalId)));
             var goals = kernel.Goals.ToDictionary(goal => goal.Id.Value, StringComparer.OrdinalIgnoreCase);
             var byGoal = new Dictionary<string, IReadOnlyList<ConductorStatusClarification>>(StringComparer.OrdinalIgnoreCase);
-            List<CollaborationItem>? clarifications = null;
+            var historyByGoal = new Lazy<ILookup<string, string>>(() => store.ListSummariesAsync().GetAwaiter().GetResult()
+                .Where(item => item.GoalId is not null && SpecClarificationKey.IsSpecClarification(item.CorrelationKey))
+                .ToLookup(item => item.GoalId!, item => item.CorrelationKey!, StringComparer.OrdinalIgnoreCase));
             foreach (var group in items.Where(item => item.GoalId is not null && goals.ContainsKey(item.GoalId))
                 .GroupBy(item => item.GoalId!, StringComparer.OrdinalIgnoreCase))
             {
                 var goal = goals[group.Key];
-                clarifications ??= CliCommandHandlers.AllClarifications(store);
-                var all = clarifications.Where(item => string.Equals(item.GoalId, goal.Id.Value,
-                    StringComparison.OrdinalIgnoreCase)).ToList();
+                var identityKeys = historyByGoal.Value[goal.Id.Value];
                 var hold = AuthorOwnerQuestionHold.TryParse(goal.CurrentHold);
                 byGoal[goal.Id.Value] = group.OrderBy(item => item.RaisedAt).Select(item =>
                 {
-                    var id = CliCommandHandlers.ClarificationId(item, all);
+                    var id = AttentionClarificationIdentity.DisplayId(item.CorrelationKey!, identityKeys);
                     var reason = hold?.TargetKind == nameof(OperatorAnswerTargetKind.Clarification) &&
                         string.Equals(hold.TargetId, item.Id, StringComparison.OrdinalIgnoreCase)
                         ? "author-owner-question" : "awaiting-clarification";
