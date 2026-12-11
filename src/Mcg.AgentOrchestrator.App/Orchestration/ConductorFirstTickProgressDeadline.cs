@@ -32,8 +32,4 @@ internal sealed class ConductorFirstTickProgressDeadline(
             ? new(TimeSpan.Zero, armed, armed)
             : new(remaining, armed, Limit.None);
     }
-
-    internal static string Describe(TimeSpan silence, TimeSpan ceiling, string result, Limit expired) =>
-        FormattableString.Invariant(
-            $"silence={silence.TotalSeconds}s ceiling={ceiling.TotalSeconds}s first-tick result={result} expired-limit={expired.ToString().ToLowerInvariant()}");
 }

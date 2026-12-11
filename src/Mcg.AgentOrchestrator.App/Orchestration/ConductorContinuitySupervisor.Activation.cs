@@ -97,8 +97,18 @@ internal sealed partial class ConductorContinuitySupervisor
             {
                 var nonBlank = !string.IsNullOrWhiteSpace(line);
                 if (nonBlank) _lastLineAt = _utcNow();
-                var firstTickOutput = nonBlank && _ticks == 0 && _firstTick is not null;
-                if (firstTickOutput) _firstTick!.Observe(_lastLineAt);
+                var isDrain = _started && line.StartsWith("LOOP_RELAUNCH_DRAIN ", StringComparison.Ordinal);
+                // Drain messages describe the handoff hold and cannot renew the first-tick deadline.
+                var firstTick = nonBlank && !isDrain ? _firstTick : null;
+                if (firstTick is not null)
+                {
+                    firstTick.Observe(_lastLineAt);
+                    if (firstTick.Expired != FirstTickLimit.None)
+                    {
+                        SignalChanged();
+                        return;
+                    }
+                }
                 var startupProgress = !_started && line.StartsWith("STARTUP_PROGRESS phase=", StringComparison.Ordinal);
                 if (startupProgress) _lastStartupProgressAt = _lastLineAt;
                 var probeChanged = false;
@@ -122,7 +132,7 @@ internal sealed partial class ConductorContinuitySupervisor
                 else if (line.StartsWith("TICK_END ", StringComparison.Ordinal) &&
                     line.Contains(" activation=true", StringComparison.Ordinal) && _started)
                 {
-                    if (_firstTick is { Expired: FirstTickLimit.None }) _firstTick = null;
+                    _firstTick = null;
                     _ticks++;
                     var tickStart = line.IndexOf("tick=", StringComparison.Ordinal);
                     var tickText = tickStart < 0 ? string.Empty : line[(tickStart + 5)..].Split(' ')[0];
@@ -131,28 +141,33 @@ internal sealed partial class ConductorContinuitySupervisor
                     _lastTickEndAt = _utcNow();
                     _admissionHealthyAtLastTick = _admissionHealth.Verdict.State == ActivationAdmissionHealthState.Healthy;
                 }
-                else if (_started && line.StartsWith("LOOP_RELAUNCH_DRAIN ", StringComparison.Ordinal))
+                else if (isDrain)
                 {
                     _lastDrainAt = _utcNow();
-                    if (!firstTickOutput) return;
+                    return;
                 }
                 else if (_started && ActivationAdmissionSample.TryParse(line, out var sample))
                 {
                     var wasTripped = _admissionHealth.Verdict.State == ActivationAdmissionHealthState.Tripped;
                     var verdict = _admissionHealth.Observe(sample, _utcNow());
                     if ((wasTripped || verdict.State != ActivationAdmissionHealthState.Tripped) &&
-                        !probeChanged && !firstTickOutput) return;
+                        !probeChanged && firstTick is null) return;
                 }
                 else if ((_started || _loopReadyAt is null || !nonBlank) && !probeChanged && !startupProgress &&
-                    !firstTickOutput)
+                    firstTick is null)
                 {
                     return;
                 }
 
-                var changed = _changed;
-                _changed = NewSignal();
-                changed.TrySetResult();
+                SignalChanged();
             }
+        }
+
+        private void SignalChanged()
+        {
+            var changed = _changed;
+            _changed = NewSignal();
+            changed.TrySetResult();
         }
 
         internal (bool Started, int Ticks, Task Changed, ActivationAdmissionHealthVerdict AdmissionHealth,
@@ -372,8 +387,10 @@ internal sealed partial class ConductorContinuitySupervisor
     {
         var result = expired != FirstTickLimit.None ? "expired" : completed ? "tick-completed" :
             started ? "interrupted" : "not-started";
-        return detail + " " + ConductorFirstTickProgressDeadline.Describe(
-            _activationStallTimeout, _tickStallBudget, result, expired);
+        // The startup progress ceiling has its own diagnostic before LOOP_START.
+        var ceilingField = started ? "ceiling" : "first-tick-hard-limit";
+        return FormattableString.Invariant(
+            $"{detail} silence={_activationStallTimeout.TotalSeconds}s {ceilingField}={_tickStallBudget.TotalSeconds}s first-tick result={result} expired-limit={expired.ToString().ToLowerInvariant()}");
     }
 
     private async Task<Task> WaitForSuccessorReadinessAsync(Task runTask, Task readiness, ActivationMonitor monitor,

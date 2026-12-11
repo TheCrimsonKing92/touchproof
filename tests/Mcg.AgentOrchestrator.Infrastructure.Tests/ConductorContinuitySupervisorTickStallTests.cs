@@ -11,7 +11,7 @@ public sealed class ConductorContinuitySupervisorTickStallTests
         var clock = new FirstTickClock([
             (1, "first tick progress"),
             (2, "first tick progress"),
-            (3, "LOOP_RELAUNCH_DRAIN attempt=1"),
+            (3, "first tick progress"),
             (4, "ACTIVATION_ADMISSION_HEALTH tick=0 census=ok waiting=0 occupied=0 live=0 evidenceHeld=0 preparing=0"),
             (5, "TICK_END tick=1 activation=true")
         ]);
@@ -55,6 +55,22 @@ public sealed class ConductorContinuitySupervisorTickStallTests
         Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(5.5), reverted.OccurredAt);
         AssertActivationDetail(reverted, "ACTIVATION_REVERTED", "TickStall",
             "lastHealthyTick=0 silence=120s ceiling=270s first-tick result=expired expired-limit=ceiling");
+    }
+
+    [Xunit.Fact]
+    public async Task FirstTickSilenceExpiryPrecedesLateAdmissionFailure()
+    {
+        static string FailedCensus(int tick) => new ActivationAdmissionSample(
+            tick, CensusFailed: true, WaitingVerified: 0, Occupied: 0, LiveGates: 0).Format();
+
+        var clock = new FirstTickClock([(1, FailedCensus(0)), (2, FailedCensus(1)), (6, FailedCensus(2))],
+            deferTimerAt: TimeSpan.FromMinutes(4), timerResumeDelay: TimeSpan.FromMinutes(3));
+        var events = await RunFirstTick(clock, TimeSpan.FromMinutes(10));
+
+        var reverted = Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(7), reverted.OccurredAt);
+        AssertActivationDetail(reverted, "ACTIVATION_REVERTED", "TickStall",
+            "lastHealthyTick=0 silence=120s ceiling=600s first-tick result=expired expired-limit=silence");
     }
 
     [Xunit.Fact]
@@ -396,8 +412,8 @@ public sealed class ConductorContinuitySupervisorTickStallTests
         internal void Advance(TimeSpan duration) => _now += duration;
     }
 
-    private sealed class FirstTickClock(IEnumerable<(int Minute, string Line)> output, TimeSpan? deferTimerAt = null)
-        : TimeProvider
+    private sealed class FirstTickClock(IEnumerable<(int Minute, string Line)> output,
+        TimeSpan? deferTimerAt = null, TimeSpan? timerResumeDelay = null) : TimeProvider
     {
         private readonly Queue<(int Minute, string Line)> _output = new(output);
         private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
@@ -409,7 +425,7 @@ public sealed class ConductorContinuitySupervisorTickStallTests
             var due = _now + duration;
             // The observer resumes only after this callback delivers the lines and completes the timer.
             var resumedAt = due - DateTimeOffset.UnixEpoch == deferTimerAt
-                ? due.AddMinutes(1) : due;
+                ? due + (timerResumeDelay ?? TimeSpan.FromMinutes(1)) : due;
             while (_output.TryPeek(out var next) && DateTimeOffset.UnixEpoch.AddMinutes(next.Minute) < resumedAt)
             {
                 _now = DateTimeOffset.UnixEpoch.AddMinutes(next.Minute);
