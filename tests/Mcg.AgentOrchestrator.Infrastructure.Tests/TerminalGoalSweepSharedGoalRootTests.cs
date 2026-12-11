@@ -44,6 +44,7 @@ public sealed class TerminalGoalSweepSharedGoalRootTests
                 GoalId.New(), "acceptance", storageRoot: storage, repositoryRoot: repoRoot).RootPath;
             File.WriteAllText(Path.Combine(root, "keep.bin"), "project goal bytes");
             var before = Snapshot(root);
+            GoalBuildRootFixture.IndexExistingRoots(defaultDb, storage);
 
             var result = TerminalGoalSweep.ReapOwnedBuildRootsCore(
                 defaultDb, storage, new TerminalGoalSweep.OwnedRootSweepState(),

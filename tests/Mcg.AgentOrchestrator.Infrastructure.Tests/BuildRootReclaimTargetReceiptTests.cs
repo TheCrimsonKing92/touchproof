@@ -13,15 +13,19 @@ public sealed class BuildRootReclaimTargetReceiptTests : IDisposable
     private readonly DateTimeOffset _now = DateTimeOffset.UtcNow.AddDays(30);
     private DotnetBuildStorageRoot Storage => new(Path.Combine(_temp, "isolated"));
     private string Repository => Path.Combine(_temp, "repo");
+    private string Db => Path.Combine(_temp, "state.db");
 
     [Fact]
     public void TerminalSweep_ReclaimedAndKeptRoots_ReturnsTargetsAndSameSummary()
     {
         var (gone, live) = CreateRoots();
         var lastUsed = _now.AddDays(-20);
+        var index = GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
+        var rows = index.ReadAll(Storage);
         var result = new TerminalBuildRootRetention(Storage, Registry(), InspectOwner, new FixedClock(_now))
             .Run([new(GoneGoal.Value, GoalStatus.Completed, lastUsed), new(LiveGoal.Value, GoalStatus.Completed, lastUsed)],
-                retentionDays: 1, maxReclaims: 25);
+                retentionDays: 1, maxReclaims: 25, maxBytes: null, index, rows,
+                rows.Select(row => row.RootPath).ToHashSet(), SystemGoalBuildRootFileSystem.Instance);
 
         AssertTargets(result.Targets, gone, live, BuildRootReclaimTarget.TerminalGoalRetention,
             "terminal-goal window-days=1", "age");
@@ -50,8 +54,10 @@ public sealed class BuildRootReclaimTargetReceiptTests : IDisposable
     public void OrphanReclaim_ReclaimedAndKeptRoots_ReturnsTargetsAndSameLists()
     {
         var (gone, live) = CreateRoots();
+        var index = GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
         var result = new GoalBuildRootReclaimer(Storage, Registry(), Repository, InspectOwner)
-            .Reclaim(new HashSet<string>(), maxReclaims: 25);
+            .Reclaim(new HashSet<string>(), maxReclaims: 25, index, index.ReadAll(Storage),
+                SystemGoalBuildRootFileSystem.Instance);
 
         AssertTargets(result.Targets, gone, live, BuildRootReclaimTarget.OrphanGoalReclaimer,
             "orphan-goal unreferenced", "unreferenced");
@@ -112,9 +118,8 @@ public sealed class BuildRootReclaimTargetReceiptTests : IDisposable
 
     private OwnedRunRootRegistry Registry()
     {
-        var db = Path.Combine(_temp, "state.db");
-        StateDbMigrations.EnsureUpToDate(db);
-        return new OwnedRunRootRegistry(db);
+        StateDbMigrations.EnsureUpToDate(Db);
+        return new OwnedRunRootRegistry(Db);
     }
 
     private sealed record RootMeasurement(string Root, int OwnerPid, long Files, long Bytes);

@@ -9,6 +9,7 @@ public sealed class TerminalBuildRootRetentionCachedSizeTests : IDisposable
     private readonly DirectoryInfo _temp = Directory.CreateTempSubdirectory("retention-cache-");
     private static readonly DateTimeOffset Now = new(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
     private DotnetBuildStorageRoot Storage => new(Path.Combine(_temp.FullName, "isolated"));
+    private string Db => Path.Combine(_temp.FullName, "state.db");
 
     [Fact]
     public void BudgetPass_UnchangedCache_SkipsNonTerminalWalkAndMeasuresReclaimedRootOnce()
@@ -29,12 +30,10 @@ public sealed class TerminalBuildRootRetentionCachedSizeTests : IDisposable
         var expectedBytes = TreeBytes(active.Path);
         var traversals = new List<string>();
         var walker = new DirectorySizeWalker(traversals.Add);
-        var lastKnownSizes = new BuildRootLastKnownSizes();
-
         for (var pass = 0; pass < 2; pass++)
         {
-            var result = Retention(null, walker, lastKnownSizes).Run([active.Fact],
-                retentionDays: 0, maxReclaims: 1, maxBytes: 0);
+            var result = Run(Retention(path => TerminalBuildRootRetainedBytes.Measure(path, walker), walker),
+                [active.Fact], pass == 0 ? [active.Path] : []);
 
             Assert.Empty(result.ReclaimedRoots);
             Assert.Equal(expectedBytes, result.RetainedBytes.NotTerminalBytes);
@@ -58,10 +57,8 @@ public sealed class TerminalBuildRootRetentionCachedSizeTests : IDisposable
             registered.Fact.GoalId, null, Now);
         var traversals = new List<(string Root, bool Exists)>();
         var walker = new DirectorySizeWalker(path => traversals.Add((path, Directory.Exists(path))));
-        var lastKnownSizes = new BuildRootLastKnownSizes();
-
-        var first = Retention(null, walker, lastKnownSizes, registry).Run([terminal.Fact, registered.Fact],
-            retentionDays: 0, maxReclaims: 1, maxBytes: 0);
+        var retention = Retention(path => TerminalBuildRootRetainedBytes.Measure(path, walker), walker, registry);
+        var first = Run(retention, [terminal.Fact, registered.Fact], [terminal.Path, registered.Path]);
 
         Assert.Equal(new[] { (terminal.Path, true), (registered.Path, true), (terminal.Path, true) }, traversals);
         Assert.Equal(terminal.Path, Assert.Single(first.ReclaimedRoots));
@@ -72,8 +69,7 @@ public sealed class TerminalBuildRootRetentionCachedSizeTests : IDisposable
         Assert.Equal(registeredBytes, first.RetainedBytes.RegisteredOwnerBytes);
 
         traversals.Clear();
-        var second = Retention(null, walker, lastKnownSizes, registry).Run([terminal.Fact, registered.Fact],
-            retentionDays: 0, maxReclaims: 1, maxBytes: 0);
+        var second = Run(retention, [terminal.Fact, registered.Fact], [registered.Path]);
 
         Assert.Empty(traversals);
         Assert.Empty(second.ReclaimedRoots);
@@ -119,11 +115,11 @@ public sealed class TerminalBuildRootRetentionCachedSizeTests : IDisposable
             Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(denied.FullName));
 
             // Model an in-flight watcher notification with the real, previously cached sample.
-            var result = Retention(path =>
+            var result = Run(Retention(path =>
             {
                 Assert.Equal(terminal.Path, path);
                 return cached;
-            }, walker).Run([terminal.Fact], retentionDays: 0, maxReclaims: 1, maxBytes: 0);
+            }, walker), [terminal.Fact], [terminal.Path]);
 
             Assert.Equal(terminal.Path, Assert.Single(traversals));
             Assert.Contains(denied.FullName, enumerations);
@@ -182,8 +178,10 @@ public sealed class TerminalBuildRootRetentionCachedSizeTests : IDisposable
         traversals.Clear();
         enumerations.Clear();
 
-        var result = Retention(measure, walker).Run([active.Fact, terminal.Fact],
-            retentionDays: 0, maxReclaims: 1, maxBytes: 0);
+        var index = GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
+        if (!invalidateNonTerminal)
+            index.RecordSize(Assert.Single(index.ReadAll(Storage), row => row.RootPath == active.Path), activeSample);
+        var result = Run(Retention(measure, walker), [active.Fact, terminal.Fact], [active.Path, terminal.Path]);
 
         string[] expectedTraversals = invalidateNonTerminal ? [active.Path, terminal.Path] : [terminal.Path];
         Assert.Equal(expectedTraversals, traversals);
@@ -221,15 +219,23 @@ public sealed class TerminalBuildRootRetentionCachedSizeTests : IDisposable
 
     private TerminalBuildRootRetention Retention(
         Func<string, TerminalBuildRootRetainedBytes.Measurement>? measure, DirectorySizeWalker walker,
-        BuildRootLastKnownSizes? lastKnownSizes = null, OwnedRunRootRegistry? registry = null) =>
+        OwnedRunRootRegistry? registry = null) =>
         new(Storage, registry ?? Registry(), TerminalBuildRootOwnerIdentity.FromRunningProbe(_ => false),
-            new FixedTimeProvider(), measure, walker, lastKnownSizes);
+            new FixedTimeProvider(), measure, walker);
+
+    private TerminalBuildRootRetentionResult Run(TerminalBuildRootRetention retention,
+        IReadOnlyList<StoredGoalRetentionFact> facts, string[] selectedRoots)
+    {
+        var index = GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
+        return retention.Run(facts, retentionDays: 0, maxReclaims: 1, maxBytes: 0,
+            index, index.ReadAll(Storage), selectedRoots.ToHashSet(GoalBuildRootIndex.PathComparer),
+            SystemGoalBuildRootFileSystem.Instance);
+    }
 
     private OwnedRunRootRegistry Registry()
     {
-        var database = Path.Combine(_temp.FullName, "state.db");
-        StateDbMigrations.EnsureUpToDate(database);
-        return new(database);
+        StateDbMigrations.EnsureUpToDate(Db);
+        return new(Db);
     }
 
     private sealed class FixedTimeProvider : TimeProvider
