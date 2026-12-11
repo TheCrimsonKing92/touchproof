@@ -14,15 +14,7 @@ internal sealed record ProviderHoldRetentionEvidence(Goal Goal, ProviderHoldRete
 
         var tasks = goal.Tasks.Select(task => new TaskInput(task.Id, task.Status, task.AssignedAgentId,
             task.LatestProviderBudgetRecoveryAt, task.DispatchHistory.ToArray(), task.VerificationHistory.ToArray())).ToArray();
-        return new(goal, new(goal.IsTerminal, tasks, timeline, ProviderHoldHistory.ExhaustedBindings([goal]),
-            tasks.SelectMany(task => task.Dispatches)));
-    }
-
-    internal static ProviderHoldRetentionEvidence ReadRetained(ProviderHoldGoalEvidence evidence)
-    {
-        var view = evidence.View;
-        return new(view, new(view.IsTerminal, [], view.Timeline, ProviderHoldHistory.ExhaustedBindings([view]),
-            view.Tasks.SelectMany(task => task.DispatchHistory)));
+        return new(goal, new(goal.IsTerminal, tasks, timeline, ProviderHoldHistory.ExhaustedBindings([goal])));
     }
 
     private static bool SameHistory<T>(IReadOnlyList<T> current, IReadOnlyList<T> previous) =>
@@ -46,14 +38,14 @@ internal sealed record ProviderHoldRetentionEvidence(Goal Goal, ProviderHoldRete
         internal IReadOnlyCollection<ProviderHoldBinding> Exhaustions { get; }
 
         internal Input(bool terminal, TaskInput[] tasks, IReadOnlyList<ProgressEvent> timeline,
-            IReadOnlyCollection<ProviderHoldBinding> exhaustions, IEnumerable<TaskDispatchRecord> dispatches)
+            IReadOnlyCollection<ProviderHoldBinding> exhaustions)
         {
             _terminal = terminal;
             _tasks = tasks;
             _timeline = timeline;
             Exhaustions = exhaustions;
 
-            foreach (var dispatch in dispatches)
+            foreach (var dispatch in tasks.SelectMany(task => task.Dispatches))
             {
                 _dispatches.Add(ProviderHoldBinding.From(dispatch).ScopedKey);
                 if (dispatch.ModelName is { } model)

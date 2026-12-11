@@ -223,7 +223,6 @@ public sealed class TaskStatusTransitionEventTests
         {
             "Status = WorkTaskStatus.Assigned;",
             "Status = status;",
-            "Status = status,", // CreateProviderHoldView initializes a detached task.
             "Status = WorkTaskStatus.Cancelled;",
             "Status = WorkTaskStatus.Completed;",
             "SetStatus(WorkTaskStatus.Running);",

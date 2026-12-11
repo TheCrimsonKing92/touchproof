@@ -17,13 +17,12 @@ public sealed class ProviderHoldSeedSnapshotRetentionTests
         var ids = new[] { new GoalId(ProviderHoldSeedFixture.Id(799)), new GoalId(ProviderHoldSeedFixture.Id(805)) };
         var canonical = await fixture.Repository.LoadGoalsAsync(ids, TestContext.Current.CancellationToken);
         var kernel = new AgentOrchestratorKernel();
-        var lines = new List<string>();
 
         var seeded = Assert.IsType<ProviderHoldHistoryStartupSeed.Result>(
-            ProviderHoldHistoryStartupSeed.Apply(kernel, fixture.Repository, lines.Add));
+            ProviderHoldHistoryStartupSeed.Apply(kernel, fixture.Repository, _ => { }));
 
         Assert.Equal(ids, kernel.ProviderHoldHistory.Retained.Select(goal => goal.Id));
-        Assert.Contains(" loaded=0 ", Assert.Single(lines));
+        Assert.Empty(kernel.ProviderHoldHistory.Retained.Where(goal => goal.Objective != "Provider seed input"));
         Assert.All(kernel.ProviderHoldHistory.Retained, goal =>
         {
             Assert.True(goal.IsTerminal);
