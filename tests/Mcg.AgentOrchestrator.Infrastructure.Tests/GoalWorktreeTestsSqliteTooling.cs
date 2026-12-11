@@ -469,8 +469,8 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         var stderr = result.Stderr;
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains($"{residualHeading}{Environment.NewLine}  Additional compatibility coverage: {residualFilter}",
-            stdout, StringComparison.Ordinal);
+        Assert.Contains($"{residualHeading}\n  Additional compatibility coverage: {residualFilter}",
+            stdout.ReplaceLineEndings("\n"), StringComparison.Ordinal);
         Assert.DoesNotContain("ConductorBatchLoopVerificationReconcileTests", stdout, StringComparison.Ordinal);
         Assert.True(string.IsNullOrWhiteSpace(stderr), stderr);
     }
