@@ -18,7 +18,7 @@ internal sealed class GoalBuildRootReclaimer(
     private readonly Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> _inspectOwner =
         inspectOwner ?? TerminalBuildRootOwnerIdentity.Inspect;
     private readonly Action<string> _deleteDetachedRoot =
-        deleteDetachedRoot ?? (path => Directory.Delete(path, recursive: true));
+        deleteDetachedRoot ?? (path => RecursiveDirectoryRemoval.Delete(path));
 
     public GoalBuildRootReclaimResult Reclaim(IReadOnlySet<string> storedGoalIds, int maxReclaims,
         GoalBuildRootIndex index, IReadOnlyList<GoalBuildRootIndexRow> selected, IGoalBuildRootFileSystem files,
