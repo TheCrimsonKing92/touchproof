@@ -482,8 +482,21 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
         using var scope = new GoalEvidenceOperationScope(store, operation.ExecutionDirectory, goal, owner,
             operation.LeaseOwner!, null, () => DateTimeOffset.UtcNow);
         var result = operation;
+        var storageRoot = DotnetBuildStorageLayout.CaptureStorageRoot();
+        var root = DotnetBuildStorageLayout.GoalRoot(goal.Id, storageRoot);
+        var resultDirectory = Path.GetDirectoryName(operation.ResultPath)!;
+        if (!new DotnetBuildStorageRoot(root).ContainsPath(resultDirectory))
+            throw new InvalidOperationException("Completion build result path is outside its goal build root.");
+        var relativeResultDirectory = Path.GetRelativePath(root, resultDirectory);
+
+        void CreateResultDirectory() =>
+            GoalBuildRootIndex.EnsureRecorded(
+                GoalBuildRootIndex.ForCreation(explicitStatePath: operation.StatePath),
+                root, goal.Id, operation.ExecutionDirectory, () => Directory.CreateDirectory(Path.Combine(root, relativeResultDirectory)));
+
         try
         {
+            CreateResultDirectory();
             var remaining = operation.Deadline - DateTimeOffset.UtcNow;
             if (remaining <= TimeSpan.Zero) throw new OperationCanceledException();
             var candidateAvailable = WorktreeTreeDigest.TryCompute(operation.WorktreeRoot, out var digest, out var reason, out var failure);
@@ -496,7 +509,6 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
             {
                 using var qos = BuildLaunchQosSweep.Begin("completion-build", args[1], operation.GoalId,
                     Environment.ProcessId, BuildLaunchQosSweep.RootAndDescendants);
-                var storageRoot = DotnetBuildStorageLayout.CaptureStorageRoot();
                 var receiptPath = Path.Combine(DotnetBuildStorageLayout.GoalArtifactsPath(goal.Id, storageRoot), WorkerBuildReceipt.FileName);
                 var placement = NonHomeCompletionBuild.Run(operation, receiptPath, storageRoot);
                 result = operation with
@@ -531,7 +543,7 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
         }
         catch (OperationCanceledException) { result = operation with { Phase = CompletionBuildEvidencePhase.TimedOut, Diagnostic = "Completion build evidence exceeded its deadline." }; }
         catch (Exception ex) { result = operation with { Phase = CompletionBuildEvidencePhase.ApparatusFailure, Diagnostic = ex.ToString() }; }
-        Directory.CreateDirectory(Path.GetDirectoryName(operation.ResultPath)!);
+        CreateResultDirectory();
         var temporary = operation.ResultPath + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(result));
         File.Move(temporary, operation.ResultPath);

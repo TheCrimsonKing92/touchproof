@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 
@@ -11,13 +10,12 @@ internal sealed class TerminalBuildRootRetention(
     Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> inspectOwner,
     TimeProvider timeProvider,
     Func<string, TerminalBuildRootRetainedBytes.Measurement>? measureRoot = null,
-    DirectorySizeWalker? walker = null,
-    BuildRootLastKnownSizes? lastKnownSizes = null)
+    DirectorySizeWalker? walker = null)
 {
-    private readonly BuildRootLastKnownSizes _lastKnownSizes = lastKnownSizes ?? new();
-
     public TerminalBuildRootRetentionResult Run(
-        IReadOnlyList<StoredGoalRetentionFact> goals, int retentionDays, int maxReclaims, long? maxBytes = null)
+        IReadOnlyList<StoredGoalRetentionFact> goals, int retentionDays, int maxReclaims, long? maxBytes,
+        GoalBuildRootIndex index, IReadOnlyList<GoalBuildRootIndexRow> indexed,
+        IReadOnlySet<string> selected, IGoalBuildRootFileSystem files, Action<GoalBuildRootIndexRow>? defer = null)
     {
         var skipped = new Dictionary<TerminalBuildRootSkipReason, int>();
         var reclaimed = new List<string>();
@@ -134,83 +132,91 @@ internal sealed class TerminalBuildRootRetention(
             }
         }
 
-        var sizeWalker = walker ?? DirectorySizeWalker.Default;
-        var measure = measureRoot ?? (root => TerminalBuildRootRetainedBytes.Measure(root, sizeWalker));
-        TerminalBuildRootRetainedBytes.Measurement MeasureAndRecord(string root)
+        var measure = measureRoot ?? files.Measure;
+        TerminalBuildRootRetainedBytes.Measurement MeasureAndRecord(GoalBuildRootIndexRow row)
         {
-            var size = measure(root);
-            _lastKnownSizes.Record(root, size);
+            var size = measure(row.RootPath);
+            index.RecordSize(row, size);
             return size;
         }
 
-        TerminalBuildRootRetainedBytes.Measurement ReuseOrMeasure(string root) =>
-            _lastKnownSizes.TryGet(root, out var size) ? size : MeasureAndRecord(root);
-
-        var goalsFolder = Path.Combine(storageRoot.RootPath, "goals");
-        var children = Children(goalsFolder, out var goalsListed);
-        if (goalsListed) _lastKnownSizes.RetainOnly(goalsFolder, children);
-        var roots = new List<(string Root, TerminalBuildRootRetainedBytes.Measurement Size)>(children.Length);
+        var roots = new List<(string Root, TerminalBuildRootRetainedBytes.Measurement Size)>(indexed.Count);
         var categories = new Dictionary<string, TerminalBuildRootRetainedBytes.Category>();
-        var removed = new HashSet<string>(StringComparer.Ordinal);
-        var candidates = new List<(string Root, TerminalBuildRootRetainedBytes.Measurement Size,
-            string GoalId, GoalLeaseOwner Lease, bool WithinWindow, TerminalBuildRootOwnerInspection Inspection)>();
+        var removed = new HashSet<string>(GoalBuildRootIndex.PathComparer);
+        var candidates = new List<(GoalBuildRootIndexRow Row, TerminalBuildRootRetainedBytes.Measurement Size,
+            GoalBuildRootLease Lease, bool WithinWindow, TerminalBuildRootOwnerInspection Inspection)>();
 
-        foreach (var root in children)
+        foreach (var row in indexed.OrderBy(row => row.RootPath, StringComparer.Ordinal))
         {
+            var root = row.RootPath;
             var prefix = Path.GetFileName(root);
-            if (!byPrefix.TryGetValue(prefix, out var facts) ||
-                facts.Select(fact => fact.GoalId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != 1)
+            byPrefix.TryGetValue(prefix, out var facts);
+            var isActive = facts?.Any(fact => fact.Status is not
+                (GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded)) == true;
+            if (isActive) categories[root] = TerminalBuildRootRetainedBytes.Category.NotTerminal;
+            if (!selected.Contains(root) || !row.HasOwner)
+            {
+                if (row.LastKnownSize is { } knownSize)
+                    roots.Add((root, knownSize));
+                else
+                    retained.AddUnmeasuredRoot();
+                continue;
+            }
+            if (facts is null || facts.Select(fact => fact.GoalId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != 1 ||
+                !StringComparer.OrdinalIgnoreCase.Equals(row.GoalId, facts[0].GoalId))
             {
                 Skip(facts is null ? TerminalBuildRootSkipReason.GoalNotStored : TerminalBuildRootSkipReason.GoalPrefixAmbiguous);
-                if (_lastKnownSizes.TryGet(root, out var lastKnownSize))
+                if (row.LastKnownSize is { } lastKnownSize)
                     roots.Add((root, lastKnownSize));
                 else
                     retained.AddUnmeasuredRoot();
                 continue;
             }
 
-            TerminalBuildRootRetainedBytes.Measurement size;
-            if (facts.Any(fact => fact.Status is not (GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded)))
-            {
-                size = ReuseOrMeasure(root);
-                Skip(TerminalBuildRootSkipReason.GoalNotTerminal);
-                categories[root] = TerminalBuildRootRetainedBytes.Category.NotTerminal;
-            }
-            else if (!IsContainedDirectory(root) ||
+            var size = row.LastKnownSize;
+            if (!GoalBuildRootIndex.IsGoalRoot(storageRoot, root) || !IsContainedDirectory(root) ||
                 (Directory.Exists(reclaimFolder) && !IsContainedDirectory(reclaimFolder)))
             {
-                size = MeasureAndRecord(root);
                 Skip(TerminalBuildRootSkipReason.NotContained);
             }
-            else if (!TryReadLease(root, facts[0].GoalId, out var lease))
+            else if (isActive)
             {
-                size = MeasureAndRecord(root);
-                SkipTarget(root, "lease unreadable", TerminalBuildRootSkipReason.LeaseUnreadable, size.TargetSize);
+                size = row.LastKnownSize ?? MeasureAndRecord(row);
+                Skip(TerminalBuildRootSkipReason.GoalNotTerminal);
+            }
+            else if (files.ReadLease(root) is not { LastUsed: { } } lease || !row.Matches(lease))
+            {
+                SkipTarget(root, "lease unreadable or changed", TerminalBuildRootSkipReason.LeaseUnreadable,
+                    size.GetValueOrDefault().TargetSize);
             }
             else if (ownedRoots.ReadRegisteredPaths([root]).Contains(root))
             {
-                size = ReuseOrMeasure(root);
-                SkipTarget(root, "registered owned root", TerminalBuildRootSkipReason.RegisteredOwnedRoot, size.TargetSize);
+                size = row.LastKnownSize ?? MeasureAndRecord(row);
+                SkipTarget(root, "registered owned root", TerminalBuildRootSkipReason.RegisteredOwnedRoot, size.Value.TargetSize);
                 categories[root] = TerminalBuildRootRetainedBytes.Category.RegisteredOwner;
             }
             else
             {
-                size = MeasureAndRecord(root);
+                size = MeasureAndRecord(row);
                 var withinWindow = retentionDays > 0 &&
                     (lease.LastUsed > cutoff || facts.Any(fact => fact.UpdatedAt is null || fact.UpdatedAt > cutoff));
                 var inspection = inspectOwner(lease.ProcessId, lease.StartedAt);
                 if (inspection.ProtectsRoot) categories[root] = TerminalBuildRootRetainedBytes.Category.LiveOwner;
                 else if (withinWindow) categories[root] = TerminalBuildRootRetainedBytes.Category.Window;
-                candidates.Add((root, size, facts[0].GoalId, lease, withinWindow, inspection));
+                candidates.Add((row, size.Value, lease, withinWindow, inspection));
             }
-            roots.Add((root, size));
+            if (size is { } measurement)
+                roots.Add((root, measurement));
+            else
+                retained.AddUnmeasuredRoot();
         }
 
         var remainingBytes = roots.Sum(root => root.Size.Bytes ?? 0);
         foreach (var candidate in candidates.OrderBy(value => value.Lease.LastUsed)
-                     .ThenBy(value => value.Root, StringComparer.Ordinal))
+                     .ThenBy(value => value.Row.RootPath, StringComparer.Ordinal))
         {
-            var (root, size, goalId, lease, withinWindow, inspection) = candidate;
+            var (row, size, lease, withinWindow, inspection) = candidate;
+            var root = row.RootPath;
             var sizeEligible = maxBytes is { } limit && remainingBytes > limit && size.Complete;
             var ageEligible = retentionDays > 0 && !withinWindow;
             // Keep skip-count precedence independent of retained-byte attribution.
@@ -221,18 +227,22 @@ internal sealed class TerminalBuildRootRetention(
             else if (!ageEligible && !sizeEligible)
                 KeepIneligible(root, inspection.Evidence, withinWindow, size.TargetSize);
             else if (attempts >= maxReclaims)
+            {
                 SkipTarget(root, inspection.Evidence, TerminalBuildRootSkipReason.BudgetExhausted, size.TargetSize);
+                defer?.Invoke(row);
+            }
             else
             {
                 var renamed = Path.Combine(reclaimFolder, $"{Path.GetFileName(root)}-{timeProvider.GetUtcNow().UtcTicks}");
                 var observation = inspection.Evidence;
                 bool ConfirmOwner()
                 {
-                    if (TryReadLease(root, goalId, out var currentLease))
+                    if (files.ReadLease(root) is { } currentLease)
                     {
                         var currentInspection = inspectOwner(currentLease.ProcessId, currentLease.StartedAt);
                         observation = currentInspection.Evidence;
-                        if (currentLease == lease && currentInspection == inspection && !currentInspection.ProtectsRoot)
+                        if (currentLease == lease && currentInspection == inspection && !currentInspection.ProtectsRoot &&
+                            !ownedRoots.ReadRegisteredPaths([root]).Contains(root))
                             return true;
                     }
                     SkipTarget(root, observation, TerminalBuildRootSkipReason.OwnerLive, size.TargetSize);
@@ -240,27 +250,11 @@ internal sealed class TerminalBuildRootRetention(
                     return false;
                 }
 
-                if (!Directory.Exists(reclaimFolder))
-                {
-                    // Check before creating the folder, then revalidate after creating it.
-                    if (!ConfirmOwner())
-                        continue;
-                    try
-                    {
-                        Directory.CreateDirectory(reclaimFolder);
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        attempts++;
-                        SkipTarget(root, observation, TerminalBuildRootSkipReason.Held, size.TargetSize);
-                        continue;
-                    }
-                }
                 if (!ConfirmOwner())
                     continue;
                 attempts++;
-                var liveSize = TerminalBuildRootRetainedBytes.Measure(root, sizeWalker);
-                _lastKnownSizes.Record(root, liveSize);
+                var liveSize = walker is null ? files.Measure(root) : TerminalBuildRootRetainedBytes.Measure(root, walker);
+                index.RecordSize(row, liveSize);
                 if (!liveSize.Complete)
                 {
                     if (ageEligible)
@@ -273,22 +267,30 @@ internal sealed class TerminalBuildRootRetention(
                     continue;
                 }
 
-                // The lease or its owner can change while the live walk is reading the tree.
-                if (!ConfirmOwner())
-                    continue;
                 try
                 {
-                    Directory.Move(root, renamed);
+                    // A creator can replace the lease while the size walk is in progress.
+                    if (!index.WithCurrent(row, () =>
+                    {
+                        if (!IsContainedDirectory(root) || !ConfirmOwner())
+                            return false;
+                        Directory.CreateDirectory(reclaimFolder);
+                        if (!IsContainedDirectory(reclaimFolder))
+                            throw new IOException("Goal build root reclaim folder is outside storage.");
+                        Directory.Move(root, renamed);
+                        return true;
+                    }))
+                        continue;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     SkipTarget(root, observation, TerminalBuildRootSkipReason.Held, size.TargetSize);
                     continue;
                 }
-                _lastKnownSizes.Forget(root);
                 if (Remove(renamed, root, ageEligible ? "age" : "size-budget", observation, policy,
                         liveSize.TargetSize, size.TargetSize))
                 {
+                    index.Remove(row);
                     remainingBytes -= size.Bytes ?? 0;
                     removed.Add(root);
                 }
@@ -331,38 +333,6 @@ internal sealed class TerminalBuildRootRetention(
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         return false;
-    }
-
-    internal readonly record struct GoalLeaseOwner(
-        int ProcessId, DateTimeOffset? StartedAt, DateTimeOffset LastUsed, string Content);
-
-    internal bool TryReadLease(string root, string expectedGoalId, out GoalLeaseOwner owner)
-    {
-        owner = default;
-        try
-        {
-            var leaseFolder = Path.Combine(root, "lease");
-            var leasePath = Path.Combine(leaseFolder, "lease.json");
-            if (!IsContainedDirectory(leaseFolder) ||
-                (File.GetAttributes(leasePath) & FileAttributes.ReparsePoint) != 0) return false;
-            var content = File.ReadAllText(leasePath);
-            using var document = JsonDocument.Parse(content);
-            var lease = document.RootElement;
-            if (!lease.TryGetProperty("goalId", out var id) || id.ValueKind != JsonValueKind.String ||
-                !string.Equals(id.GetString(), expectedGoalId, StringComparison.OrdinalIgnoreCase) ||
-                !lease.TryGetProperty("ownerProcessId", out var pid) || !pid.TryGetInt32(out var processId) || processId <= 0 ||
-                !lease.TryGetProperty("lastUsedAt", out var used) || used.ValueKind != JsonValueKind.String ||
-                !DateTimeOffset.TryParse(used.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var lastUsed) ||
-                !TryReadOwnerStartTime(lease, out var startedAt))
-                return false;
-
-            owner = new(processId, startedAt, lastUsed, content);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
-        {
-            return false;
-        }
     }
 
     internal static bool TryReadOwnerStartTime(JsonElement lease, out DateTimeOffset? startedAt)

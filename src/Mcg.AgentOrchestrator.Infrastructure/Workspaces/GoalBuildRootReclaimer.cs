@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed record GoalBuildRootReclaimResult(
@@ -14,140 +12,110 @@ internal sealed class GoalBuildRootReclaimer(
     DotnetBuildStorageRoot storageRoot,
     IOwnedRunRootStore ownedRoots,
     string owningRepositoryRoot,
-    Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection>? inspectOwner = null)
+    Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection>? inspectOwner = null,
+    Action<string>? deleteDetachedRoot = null)
 {
     private readonly Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> _inspectOwner =
         inspectOwner ?? TerminalBuildRootOwnerIdentity.Inspect;
+    private readonly Action<string> _deleteDetachedRoot =
+        deleteDetachedRoot ?? (path => RecursiveDirectoryRemoval.Delete(path));
 
-    public GoalBuildRootReclaimResult Reclaim(IReadOnlySet<string> storedGoalIds, int maxReclaims)
+    public GoalBuildRootReclaimResult Reclaim(IReadOnlySet<string> storedGoalIds, int maxReclaims,
+        GoalBuildRootIndex index, IReadOnlyList<GoalBuildRootIndexRow> selected, IGoalBuildRootFileSystem files,
+        Action<GoalBuildRootIndexRow>? defer = null)
     {
         ArgumentNullException.ThrowIfNull(storedGoalIds);
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxReclaims, 1);
-        var goalsFolder = Path.Combine(storageRoot.RootPath, "goals");
-        if (!Directory.Exists(goalsFolder))
-            return new GoalBuildRootReclaimResult([], []);
-
+        ArgumentOutOfRangeException.ThrowIfNegative(maxReclaims);
         var reclaimed = new List<string>();
         var failures = new List<string>();
         var targets = new List<BuildRootReclaimTarget>();
-        var storedPrefixes = storedGoalIds
-            .Where(id => id.Length >= 8)
-            .Select(id => id[..8])
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        string[] roots;
-        try { roots = Directory.GetDirectories(goalsFolder); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        var storedPrefixes = storedGoalIds.Where(id => id.Length >= 8)
+            .Select(id => id[..8]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var reclaimFolder = Path.Combine(storageRoot.RootPath, "goal-root-reclaim");
+        foreach (var row in selected.OrderBy(row => row.RootPath, StringComparer.Ordinal))
         {
-            return new GoalBuildRootReclaimResult([], [$"{goalsFolder}: {ex.Message}"]);
-        }
-        foreach (var root in roots.OrderBy(path => path, StringComparer.Ordinal))
-        {
-            if (reclaimed.Count >= maxReclaims)
-                break;
-            var canonical = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-            if (!storageRoot.ContainsPath(canonical) ||
-                storedPrefixes.Contains(Path.GetFileName(canonical)) ||
-                !TryReadLease(canonical, out var lease) ||
-                !SamePath(lease.RepositoryRoot, owningRepositoryRoot) ||
-                storedGoalIds.Contains(lease.GoalId) ||
-                ownedRoots.ReadRegisteredPaths([canonical]).Contains(canonical))
+            var root = row.RootPath;
+            if (!GoalBuildRootIndex.IsGoalRoot(storageRoot, root) ||
+                !GoalBuildRootIndex.SamePath(row.RepositoryRoot, owningRepositoryRoot) ||
+                storedPrefixes.Contains(Path.GetFileName(root)))
                 continue;
+            if (reclaimed.Count >= maxReclaims)
+            {
+                defer?.Invoke(row);
+                continue;
+            }
 
-            var inspection = _inspectOwner(lease.ProcessId, lease.StartedAt);
-            var size = BuildRootReclaimTarget.MeasureTree(canonical);
-            var observation = inspection.Evidence;
+            var size = row.LastKnownSize?.TargetSize ?? default;
+            var observation = "lease unreadable";
             void Record(BuildRootReclaimOutcome outcome, string reason) =>
-                targets.Add(new(canonical, BuildRootReclaimTarget.OrphanGoalReclaimer, observation,
+                targets.Add(new(root, BuildRootReclaimTarget.OrphanGoalReclaimer, observation,
                     "orphan-goal unreferenced", outcome, reason, size.Files, size.Bytes));
 
+            var lease = files.ReadLease(root);
+            if (lease is null || !row.HasOwner || !row.Matches(lease) || ownedRoots.ReadRegisteredPaths([root]).Contains(root))
+            {
+                Record(BuildRootReclaimOutcome.Kept, lease is null || !row.HasOwner ? "lease-unreadable" :
+                    !row.Matches(lease) ? "lease-changed" : "registered-owned-root");
+                continue;
+            }
+            var inspection = _inspectOwner(lease.ProcessId, lease.StartedAt);
+            observation = inspection.Evidence;
+            var measured = files.Measure(root);
+            size = measured.TargetSize;
+            index.RecordSize(row, measured);
             if (inspection.ProtectsRoot)
             {
                 Record(BuildRootReclaimOutcome.Kept, "owner-live");
                 continue;
             }
-            if (!TryReadLease(canonical, out var currentLease))
-            {
-                Record(BuildRootReclaimOutcome.Kept, "lease-unreadable");
-                continue;
-            }
-            var currentInspection = _inspectOwner(currentLease.ProcessId, currentLease.StartedAt);
-            observation = currentInspection.Evidence;
-            if (currentLease != lease || currentInspection != inspection || currentInspection.ProtectsRoot)
-            {
-                Record(BuildRootReclaimOutcome.Kept, currentLease != lease ? "lease-changed" : "owner-changed");
-                continue;
-            }
+
+            var keptReason = "lease-changed";
+            var detachedRoot = Path.Combine(reclaimFolder, $"{Path.GetFileName(root)}-{Guid.NewGuid():N}");
             try
             {
-                Directory.Delete(canonical, recursive: true);
-                reclaimed.Add(canonical);
+                if (!index.WithCurrent(row, () =>
+                {
+                    var current = files.ReadLease(root);
+                    if (current is null)
+                    {
+                        keptReason = "lease-unreadable";
+                        return false;
+                    }
+                    var owner = _inspectOwner(current.ProcessId, current.StartedAt);
+                    observation = owner.Evidence;
+                    if (current != lease)
+                        return false;
+                    if (ownedRoots.ReadRegisteredPaths([root]).Contains(root))
+                    {
+                        keptReason = "registered-owned-root";
+                        return false;
+                    }
+                    if (owner != inspection || owner.ProtectsRoot)
+                    {
+                        keptReason = "owner-changed";
+                        return false;
+                    }
+                    if ((Directory.CreateDirectory(reclaimFolder).Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Goal build root reclaim folder is outside storage.");
+                    Directory.Move(root, detachedRoot);
+                    return true;
+                }))
+                {
+                    Record(BuildRootReclaimOutcome.Kept, keptReason);
+                    continue;
+                }
+                // The move excludes competing ownership assignments. Recursive deletion can run after commit.
+                _deleteDetachedRoot(detachedRoot);
+                index.Remove(row);
+                reclaimed.Add(root);
                 Record(BuildRootReclaimOutcome.Reclaimed, "unreferenced");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                failures.Add($"{canonical}: {ex.Message}");
+                failures.Add($"{root}: {ex.Message}");
                 Record(BuildRootReclaimOutcome.Failed, "removal-failed");
             }
         }
-
         return new GoalBuildRootReclaimResult(reclaimed, failures) { Targets = targets.AsReadOnly() };
-    }
-
-    private readonly record struct GoalLease(
-        string Content, string GoalId, int ProcessId, DateTimeOffset? StartedAt, string? RepositoryRoot);
-
-    private static bool TryReadLease(string root, out GoalLease snapshot)
-    {
-        snapshot = default;
-        var folder = Path.Combine(root, "lease");
-        var path = Path.Combine(folder, "lease.json");
-        try
-        {
-            if (IsReparsePointOrMissing(root) || IsReparsePointOrMissing(folder) ||
-                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                return false;
-            var content = File.ReadAllText(path);
-            using var document = JsonDocument.Parse(content);
-            var lease = document.RootElement;
-            if (!lease.TryGetProperty("goalId", out var id) || id.ValueKind != JsonValueKind.String ||
-                id.GetString() is not { Length: 32 } goalId || !goalId.All(Uri.IsHexDigit) ||
-                !string.Equals(goalId[..8], Path.GetFileName(root), StringComparison.OrdinalIgnoreCase) ||
-                !lease.TryGetProperty("ownerProcessId", out var pid) || !pid.TryGetInt32(out var processId) || processId <= 0 ||
-                !TerminalBuildRootRetention.TryReadOwnerStartTime(lease, out var startedAt))
-                return false;
-            var repositoryRoot = lease.TryGetProperty("repositoryRoot", out var repo) && repo.ValueKind == JsonValueKind.String
-                ? repo.GetString()
-                : null;
-            snapshot = new(content, goalId, processId, startedAt, repositoryRoot);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    private static bool SamePath(string? left, string right)
-    {
-        if (string.IsNullOrWhiteSpace(left))
-            return false;
-        try
-        {
-            return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right),
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return false;
-        }
-    }
-
-    private static bool IsReparsePointOrMissing(string path)
-    {
-        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return true;
-        }
     }
 }

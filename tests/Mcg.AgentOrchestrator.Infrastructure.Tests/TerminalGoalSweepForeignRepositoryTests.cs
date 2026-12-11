@@ -41,6 +41,7 @@ public sealed class TerminalGoalSweepForeignRepositoryTests
             Assert.DoesNotContain(dbB, TerminalGoalSweep.GetSharedGoalStorePaths(
                 dbA, out _, repoA, registryA)!);
 
+            GoalBuildRootFixture.IndexExistingRoots(dbA, storage);
             var cliSweep = TerminalGoalSweep.ReapOwnedBuildRootsCore(
                 dbA, storage, new TerminalGoalSweep.OwnedRootSweepState(), _ => false,
                 usesSharedStorageRoot: true, canonicalRepoRoot: repoA, projectRegistry: registryA,

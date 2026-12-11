@@ -128,6 +128,7 @@ public static class StoreSchemaRegistry
         new("reconcile-sweep-remediation", Persistence + "ReconcileSweepRemediationStore.cs", "state.db", "review", null),
         new("acceptance-lease-coordination", Persistence + "AcceptanceLeaseCoordinationStore.cs", "state.db.acceptance-leases.sqlite", "review", null),
         new("orchestrator-state", Persistence + "SqliteOrchestratorStateRepository.cs", "state.db", "review", null),
+        new("goal-build-root-index", "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalBuildRootIndex.cs", "state.db", "conductor", null),
         new("state-history", Persistence + "StateDbMigrations.cs", "state.db", "state-history", null),
         new("schema-registry", Persistence + "StoreSchemaRegistry.cs", "per-database", "schema-registry", null)
     ]);
