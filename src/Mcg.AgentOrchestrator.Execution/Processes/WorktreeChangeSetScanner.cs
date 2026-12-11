@@ -393,7 +393,9 @@ internal static partial class WorktreeChangeSetScanner
                     if (current.Kind != FileKind.Directory) return Decline(UnsupportedGitlink);
                     if ((directoryEntries?.WalkPaths(fullPath) ?? EnumeratePaths(fullPath)).Any())
                     {
-                        if (ReadState(Path.Combine(fullPath, ".git")).Kind != FileKind.Missing)
+                        var markerPath = Path.Combine(fullPath, ".git");
+                        var markerKind = directoryEntries?.ReadKind(markerPath) ?? ReadState(markerPath).Kind;
+                        if (markerKind != FileKind.Missing)
                             return Decline("populated repository at gitlink path: .git present, nested HEAD requires Git");
                         return Decline(UnsupportedGitlink);
                     }
