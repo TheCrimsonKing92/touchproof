@@ -72,7 +72,7 @@ internal sealed class ConductorInvariantObservationReader(string conductEventsLo
         LastGroupedAttemptReads = 0;
         var groupedPaths = new HashSet<string>(StringComparer.Ordinal);
         if (Directory.Exists(groupedGateAttemptRoot))
-            foreach (var path in Directory.EnumerateFiles(groupedGateAttemptRoot, "*.attempt.json", SearchOption.AllDirectories))
+            foreach (var path in AttemptReceiptEnumerator.Enumerate(groupedGateAttemptRoot))
             {
                 groupedPaths.Add(path);
                 try
