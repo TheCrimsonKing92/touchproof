@@ -764,7 +764,7 @@ internal static partial class WorktreeChangeSetScanner
                 return Decline("ambiguous metadata location");
             for (var parent = Path.GetDirectoryName(path); parent is not null; parent = Path.GetDirectoryName(parent))
             {
-                var kind = (directoryEntries?.Read(parent, out _) ?? ReadState(parent)).Kind;
+                var kind = directoryEntries?.ReadKind(parent) ?? ReadState(parent).Kind;
                 if (kind is not (FileKind.Directory or FileKind.Missing)) return Decline("metadata parent shape");
             }
             if (!TryObserve(path, out var state)) return false;

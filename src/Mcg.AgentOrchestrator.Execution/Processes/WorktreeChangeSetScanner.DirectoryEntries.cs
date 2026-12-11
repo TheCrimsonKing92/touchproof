@@ -50,13 +50,29 @@ internal static partial class WorktreeChangeSetScanner
         internal FileState Read(string path, out bool enumerated)
         {
             enumerated = false;
-            if (path != rootPath && path != root && Path.GetDirectoryName(path) is { } parent &&
-                GetListing(parent) is { } listing && listing.TryRead(Path.GetFileName(path), out var state))
+            if (TryReadEntry(path, out var state))
             {
+                // NTFS can defer updating a directory's timestamps in its parent's listing.
+                // The directory's own "." entry supplies its state for both passes.
+                if (state.Kind == FileKind.Directory)
+                {
+                    if (GetListing(path)?.DirectoryState is not { } directoryState) return ReadPerPath(path);
+                    state = directoryState;
+                }
                 enumerated = true;
                 return state;
             }
             return ReadPerPath(path);
+        }
+
+        internal FileKind ReadKind(string path) =>
+            TryReadEntry(path, out var state) ? state.Kind : ReadPerPath(path).Kind;
+
+        private bool TryReadEntry(string path, out FileState state)
+        {
+            state = default;
+            return path != rootPath && path != root && Path.GetDirectoryName(path) is { } parent &&
+                GetListing(parent) is { } listing && listing.TryRead(Path.GetFileName(path), out state);
         }
 
         internal FileState ReadPerPath(string path) => path == rootPath || path == root
@@ -111,7 +127,15 @@ internal static partial class WorktreeChangeSetScanner
             try
             {
                 var entries = new FileSystemEnumerable<DirectoryEntry>(directory, ReadEntry,
-                    new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false });
+                    new EnumerationOptions
+                    {
+                        AttributesToSkip = 0,
+                        IgnoreInaccessible = false,
+                        ReturnSpecialDirectories = true,
+                    })
+                {
+                    ShouldIncludePredicate = static (ref FileSystemEntry entry) => !entry.FileName.SequenceEqual(".."),
+                };
                 var listing = new Listing();
                 foreach (var entry in entries)
                     if (!listing.TryAdd(entry)) return null;
@@ -146,9 +170,15 @@ internal static partial class WorktreeChangeSetScanner
             private HashSet<string>? namesIgnoringCase;
 
             internal List<string> Names { get; } = [];
+            internal FileState? DirectoryState { get; private set; }
 
             internal bool TryAdd(DirectoryEntry entry)
             {
+                if (entry.Name == ".")
+                {
+                    if (entry.State is { Kind: FileKind.Directory } state) DirectoryState = state;
+                    return true;
+                }
                 if (!byName.TryAdd(entry.Name, entry.State)) return false;
                 Names.Add(entry.Name);
                 return true;
