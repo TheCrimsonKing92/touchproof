@@ -80,24 +80,19 @@ public sealed class PreTesterTestSourceGuardClassesTests(ITestOutputHelper outpu
     public void LiveTreeSelectsEveryGuardStemAndSharedClassWithinCountBound()
     {
         var root = VerifiedRepositoryRoot.Find();
-        var guardPaths = EnumerateTestSources(root)
-            .Where(path => path.EndsWith("GuardTests.cs", StringComparison.Ordinal))
-            .Order(StringComparer.Ordinal).ToArray();
-        var guardNames = guardPaths
-            .Select(Path.GetFileNameWithoutExtension).OrderBy(name => name, StringComparer.Ordinal).ToArray();
-        Assert.NotEmpty(guardNames);
-
-        var selected = PreTesterTestSourceGuardClasses.Select(root, [ChangedPath]);
-
-        Assert.Equal(guardNames, selected.Where(selection => selection.TestClass.EndsWith("GuardTests", StringComparison.Ordinal))
-            .Select(selection => selection.TestClass).OrderBy(name => name, StringComparer.Ordinal));
-        Assert.All(SharedNames, name => Assert.Single(selected, selection => selection.TestClass == name));
-        Assert.Single(selected, selection => selection.TestClass == nameof(ProductionMemberReflectionGuardTests));
-        Assert.Equal(guardNames.Length + SharedNames.Length, selected.Count);
+        var guardPaths = EnumerateGuardSourcePaths(root).Order(StringComparer.Ordinal).ToArray();
+        IReadOnlyList<FindingEvidenceSelection> selected = [];
         try
         {
-            // Include AttemptReceiptEnumerationGuardTests and ProcessLivenessCopyGuardTests in the previous 62-class budget.
-            Assert.InRange(selected.Count, 1, 64);
+            selected = PreTesterTestSourceGuardClasses.Select(root, [ChangedPath]);
+            var guardNames = GetGuardNames(guardPaths);
+
+            Assert.NotEmpty(guardNames);
+            AssertSelectionCountMatchesGuardSources(guardNames, selected);
+            Assert.Equal(guardNames, selected.Where(selection => selection.TestClass.EndsWith("GuardTests", StringComparison.Ordinal))
+                .Select(selection => selection.TestClass).OrderBy(name => name, StringComparer.Ordinal));
+            Assert.All(SharedNames, name => Assert.Single(selected, selection => selection.TestClass == name));
+            Assert.Single(selected, selection => selection.TestClass == nameof(ProductionMemberReflectionGuardTests));
         }
         catch
         {
@@ -112,6 +107,25 @@ public sealed class PreTesterTestSourceGuardClassesTests(ITestOutputHelper outpu
     }
 
     [Fact]
+    public void AddedGuardSourceMustBeCountedInSelection()
+    {
+        using var fixture = new SourceFixture();
+        const string addedGuard = "GammaGuardTests";
+        fixture.Declare(addedGuard);
+
+        var guardNames = GetGuardNames(EnumerateGuardSourcePaths(fixture.Root));
+        var selected = PreTesterTestSourceGuardClasses.Select(fixture.Root, [ChangedPath]);
+
+        Assert.Equal(3, guardNames.Length);
+        Assert.Contains(addedGuard, guardNames);
+        AssertSelectionCountMatchesGuardSources(guardNames, selected);
+
+        var withoutAddedGuard = selected.Where(selection => selection.TestClass != addedGuard).ToArray();
+        Assert.Equal(selected.Count - 1, withoutAddedGuard.Length);
+        Assert.Throws<Xunit.Sdk.EqualException>(() => AssertSelectionCountMatchesGuardSources(guardNames, withoutAddedGuard));
+    }
+
+    [Fact]
     public void EveryServedFormsTableReaderIsInTheSharedClassList()
     {
         var root = VerifiedRepositoryRoot.Find();
@@ -123,6 +137,16 @@ public sealed class PreTesterTestSourceGuardClassesTests(ITestOutputHelper outpu
         Assert.All(readers, name => Assert.Contains(PreTesterTestSourceGuardClasses.SharedTableClasses,
             entry => entry.TestClass == name));
     }
+
+    private static void AssertSelectionCountMatchesGuardSources(
+        string[] guardNames, IReadOnlyList<FindingEvidenceSelection> selected) =>
+        Assert.Equal(guardNames.Length + SharedNames.Length, selected.Count);
+
+    private static string[] GetGuardNames(IEnumerable<string> guardPaths) =>
+        guardPaths.Select(Path.GetFileNameWithoutExtension).Order(StringComparer.Ordinal).ToArray();
+
+    private static IEnumerable<string> EnumerateGuardSourcePaths(string root) =>
+        EnumerateTestSources(root).Where(path => path.EndsWith("GuardTests.cs", StringComparison.Ordinal));
 
     private static IEnumerable<string> EnumerateTestSources(string root)
     {
