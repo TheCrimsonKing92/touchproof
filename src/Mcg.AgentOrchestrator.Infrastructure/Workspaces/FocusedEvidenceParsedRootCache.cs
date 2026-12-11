@@ -89,17 +89,18 @@ internal static partial class FocusedEvidenceParsedRootCache
     private static ParsedFile Create(CompilationUnitSyntax root) => new(root,
         root.DescendantNodes().OfType<TypeDeclarationSyntax>().Select(GetDeclaredTypeName).ToImmutableArray());
 
-    // Count decoded UTF-16 source text and approximate red/green syntax object
-    // costs. Content is counted once across path aliases; pooled names belong
-    // to the identifier pool, and relabeled roots are held only by callers.
+    // Estimate UTF-16 source text, token and trivia text, green syntax objects
+    // and their child references, and the retained root and content record.
+    // Charge content once across path aliases. Callers own relabeled roots
+    // and their red descendants, and the identifier pool owns the names.
     private static long EstimateRetainedBytes(ParsedFile file)
     {
-        var bytes = 320L + 2L * file.Root.FullSpan.Length + 16L * file.Names.Length;
+        var bytes = 320L + 4L * file.Root.FullSpan.Length + 16L * file.Names.Length;
         foreach (var item in file.Root.DescendantNodesAndTokensAndSelf(descendIntoTrivia: true))
         {
             bytes += item.IsNode
-                ? 96L
-                : 64L + 40L * (item.GetLeadingTrivia().Count + item.GetTrailingTrivia().Count);
+                ? 48L
+                : 48L + 32L * (item.GetLeadingTrivia().Count + item.GetTrailingTrivia().Count);
         }
         return bytes;
     }

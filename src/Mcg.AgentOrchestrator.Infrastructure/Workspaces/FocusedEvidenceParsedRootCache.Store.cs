@@ -150,8 +150,12 @@ internal static partial class FocusedEvidenceParsedRootCache
                     {
                         pending = new(() =>
                         {
-                            var file = Parse(path, bytes, parse);
-                            return new ParsedContent(file, EstimateRetainedBytes(file));
+                            var tree = parse(path, bytes).SyntaxTree;
+                            // Traverse a path-specific root so the retained pathless root keeps
+                            // the shared green tree without the materialized red descendants.
+                            var file = Create(tree.WithFilePath(path).GetCompilationUnitRoot());
+                            var pathlessRoot = tree.WithFilePath(string.Empty).GetCompilationUnitRoot();
+                            return new ParsedContent(file with { Root = pathlessRoot }, EstimateRetainedBytes(file));
                         });
                         _contentLoads.Add(hash, pending);
                         ownsParse = true;
