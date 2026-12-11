@@ -49,7 +49,7 @@ internal static class AttentionDismissCommand
 
         var goalPrefix = explicitGoal ? parts[3] : parts[2];
         var goal = AttentionReadGoalSelection.Resolve(context.Kernel, goalPrefix);
-        var open = store.GetAttentionQueueAsync().GetAwaiter().GetResult()
+        var open = store.GetAttentionQueueSummaryAsync().GetAwaiter().GetResult()
             .Where(item => string.Equals(item.GoalId, goal.Id.Value, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
