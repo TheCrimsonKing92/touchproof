@@ -646,7 +646,7 @@ public static partial class GoalWorktrees
         try
         {
             var items = CollaborationItemStore.ForDirectory(CleanupAttentionDirectory(path, hooks))
-                .GetAttentionQueueAsync().GetAwaiter().GetResult();
+                .GetAttentionQueueSummaryAsync().GetAwaiter().GetResult();
             if (items.Any(item => item.CorrelationKey == CleanupAttentionCorrelationKey(path)))
             {
                 // Preserve goal-specific retry text and avoid repeating escalation diagnostics.

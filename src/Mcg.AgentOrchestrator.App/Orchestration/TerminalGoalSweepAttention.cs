@@ -69,17 +69,15 @@ internal static class TerminalGoalSweepAttention
             }
         }
 
-        var items = await store.ListForGoalIdsAsync(sweptGoalIds, cancellationToken);
+        var items = await store.ListCorrelationStatusesAsync(CorrelationKeyPrefix, sweptGoalIds, cancellationToken);
         foreach (var item in items)
         {
-            if (item.CorrelationKey is not { Length: > 0 } correlationKey ||
-                !correlationKey.StartsWith(CorrelationKeyPrefix, StringComparison.Ordinal) ||
-                activeKeys.Contains(correlationKey))
+            if (CollaborationItemLifecycle.IsTerminal(item.Status) || activeKeys.Contains(item.CorrelationKey))
             {
                 continue;
             }
 
-            if (await store.TryResolveAsync(correlationKey, "terminal sweep blocker resolved", cancellationToken))
+            if (await store.TryResolveAsync(item.CorrelationKey, "terminal sweep blocker resolved", cancellationToken))
             {
                 changes++;
             }

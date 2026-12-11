@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
@@ -96,11 +97,24 @@ internal static class OwningProjectResolver
             if (ContainsUnevaluatedExpression(entry)) continue;
             var pattern = entry.Replace('\\', '/');
             while (pattern.StartsWith("./", StringComparison.Ordinal)) pattern = pattern[2..];
-            if (Regex.IsMatch(relative, GlobToRegex(pattern),
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)) return true;
+            if (GlobPattern(pattern).IsMatch(relative)) return true;
         }
 
         return false;
+    }
+
+    // 2026-12-11: static Regex.IsMatch keeps only 15 patterns, so a 450-file change checked against
+    // dozens of Compile globs rebuilt a NonBacktracking regex per check and stalled two conductor
+    // ticks past the 10-minute output-silence watchdog. Build each distinct glob once.
+    private const int MaximumCachedGlobPatterns = 4096;
+    private static readonly ConcurrentDictionary<string, Regex> GlobPatterns = new(StringComparer.Ordinal);
+
+    internal static Regex GlobPattern(string pattern)
+    {
+        if (GlobPatterns.TryGetValue(pattern, out var cached)) return cached;
+        if (GlobPatterns.Count >= MaximumCachedGlobPatterns) GlobPatterns.Clear();
+        return GlobPatterns.GetOrAdd(pattern, static glob => new Regex(GlobToRegex(glob),
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking));
     }
 
     private static bool ContainsUnevaluatedExpression(string value) =>

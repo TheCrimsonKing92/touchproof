@@ -19,7 +19,7 @@ public sealed class TerminalGoalSweepTempJanitorCadenceTests : IDisposable
         var first = RunTick();
 
         Assert.Matches(
-            @" sweep_steps=\S*,owned-root-reap:0:1,owned-root-build-roots:0:1,owned-root-temp-janitor:0:1,owned-root-orphan-fixtures:0:1,",
+            @" sweep_steps=\S*,owned-root-reap:0:1,owned-root-build-roots:0:0,owned-root-temp-janitor:0:1,owned-root-orphan-fixtures:0:1,",
             first.SweepTiming);
         Assert.Equal(
             "SWEEP_OWNED_ROOT_OBSERVED detail=\"owned-root-reap roots_examined=0 roots_removed=0 foreign_rows_reconciled=0 " +
@@ -40,7 +40,7 @@ public sealed class TerminalGoalSweepTempJanitorCadenceTests : IDisposable
             skipped.SweepTiming);
         Assert.Equal(
             "SWEEP_OWNED_ROOT_OBSERVED detail=\"owned-root-reap roots_examined=0 roots_removed=0 foreign_rows_reconciled=0 " +
-            "build-root-reap skipped=cadence temp-artifact-janitor skipped=cadence\"",
+            "temp-artifact-janitor skipped=cadence\"",
             skipped.Observation);
         Assert.True(File.Exists(leaked));
     }

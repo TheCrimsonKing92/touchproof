@@ -68,6 +68,27 @@ public sealed class AuthorOwnerQuestionHoldReconcilerTests
         Xunit.Assert.Single(fixture.ReconciledEvents());
     }
 
+    [Xunit.Fact]
+    public async Task Resolved_clarification_reconciles_without_reading_answer_history()
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.CreateActiveGoal();
+        var item = await fixture.RaiseItem(goal);
+        fixture.RaiseHold(goal, OperatorAnswerTargetKind.Clarification, item.Id);
+        await fixture.ResolveItem(goal);
+        await using var connection = fixture.Collaboration.OpenConnection();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE collaboration_items SET answer_history_json = 'invalid JSON' WHERE id = $id";
+        command.Parameters.AddWithValue("$id", item.Id);
+        Xunit.Assert.Equal(1, await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken));
+
+        var changed = new HashSet<GoalId>();
+        fixture.Reconcile(changed);
+
+        Xunit.Assert.Null(goal.CurrentHold);
+        Xunit.Assert.Equal(goal.Id, Xunit.Assert.Single(changed));
+    }
+
     [Xunit.Theory]
     [Xunit.InlineData("open")]
     [Xunit.InlineData("missing")]

@@ -57,10 +57,7 @@ public sealed class TerminalGoalSweepForeignRowReconcileTests : IDisposable
         TerminalGoalSweepOwnedRootResult Sweep() => TerminalGoalSweep.ReapOwnedBuildRoots(
             dbPath, reclaimGoalRoots: false, tempRoot: Path.Combine(_temp.FullName, "temp"), clock: clock,
             sweepState: sweepState, storageRoot: storage,
-            orchestratorTempParent: Path.Combine(_temp.FullName, "orchestrator-temp"),
-            buildRootReapIntervalSeconds: 1,
-            reapCore: () => TerminalGoalSweep.ReapOwnedBuildRootsCore(dbPath, storage, sweepState,
-                canonicalRepoRoot: _temp.FullName, reclaimGoalRoots: false, timeProvider: clock));
+            orchestratorTempParent: Path.Combine(_temp.FullName, "orchestrator-temp"));
 
         void AssertRows(OwnedRunRootCleanupState foreignState)
         {
