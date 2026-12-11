@@ -102,14 +102,14 @@
       },
       {
         "name": "Dotnet build slots",
-        "filter": "(FullyQualifiedName~GoalWorktreeAcceptanceContentionTests|FullyQualifiedName~WorkerDispatchAcceptanceAdmissionTests|FullyQualifiedName~ConductorCrossTickTests|FullyQualifiedName~DependencyOrderingRegressionTests|FullyQualifiedName~ConductorBatchLoopTests|FullyQualifiedName~PassedReceiptReplayVerdictTests|FullyQualifiedName~OperatorIntentAdjudicationTests|FullyQualifiedName~DotnetBuildEnvironmentManagerTests|FullyQualifiedName~LocalProcessVerifierDotnetBuildSlotTests|FullyQualifiedName~LocalProcessVerifierStaticHookTests|FullyQualifiedName~StructuralCoveragePermitWaitTests)&FullyQualifiedName!~DotnetBuildEnvironmentManagerTestsLocalHostOnly&FullyQualifiedName!~ConductorBatchLoopTestsSelfHandoff&Category!=LocalHostOnly",
+        "filter": "(FullyQualifiedName~GoalWorktreeAcceptanceContentionTests|FullyQualifiedName~WorkerDispatchAcceptanceAdmissionTests|FullyQualifiedName~ConductorCrossTickTests|FullyQualifiedName~DependencyOrderingRegressionTests|FullyQualifiedName~ConductorBatchLoopTests|FullyQualifiedName~PassedReceiptReplayVerdictTests|FullyQualifiedName~OperatorIntentAdjudicationTests|FullyQualifiedName~DotnetBuildEnvironmentManagerTests|FullyQualifiedName~LocalProcessVerifierDotnetBuildSlotTests|FullyQualifiedName~LocalProcessVerifierStaticHookTests|FullyQualifiedName~StructuralCoveragePermitWaitTests)&FullyQualifiedName!~DotnetBuildEnvironmentManagerTestsLocalHostOnly&FullyQualifiedName!~Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorBatchLoopTestsSelfHandoff&Category!=LocalHostOnly",
         "ownedCollections": [ "DotnetBuildSlots" ],
         "estimatedSerialSeconds": 225.1,
         "exclusiveResourceKeys": [ "xunit:DotnetBuildSlots" ]
       },
       {
         "name": "Dotnet build slots local-only",
-        "filter": "FullyQualifiedName~DotnetBuildEnvironmentManagerTestsLocalHostOnly|FullyQualifiedName~ConductorBatchLoopTestsSelfHandoff",
+        "filter": "FullyQualifiedName~DotnetBuildEnvironmentManagerTestsLocalHostOnly|FullyQualifiedName~Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorBatchLoopTestsSelfHandoff",
         "estimatedSerialSeconds": 47.0,
         "exclusiveResourceKeys": [ "xunit:DotnetBuildSlots", "host:DotnetBuildSlotsHostOnly" ]
       },

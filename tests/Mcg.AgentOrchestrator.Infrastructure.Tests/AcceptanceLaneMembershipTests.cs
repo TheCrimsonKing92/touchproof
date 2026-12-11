@@ -1,5 +1,6 @@
 using System.Reflection;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 public sealed class AcceptanceLaneMembershipTests
 {
@@ -76,7 +77,7 @@ public sealed class AcceptanceLaneMembershipTests
         Xunit.Assert.Equal(localLaneName, Xunit.Assert.Single(lanes,
             lane => lane.ExclusiveResourceKeys.Contains(hostKey)).Name);
         Xunit.Assert.Equal(["--filter-class", "*DotnetBuildEnvironmentManagerTestsLocalHostOnly*",
-                "--filter-class", selfHandoff.FullName!],
+                "--filter-class", $"*{selfHandoff.FullName}*"],
             AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(localLane.Filter).ToArray());
         var reducedArguments = AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(
             Xunit.Assert.Single(lanes, lane => lane.Name == "Dotnet build slots").Filter).ToArray();
