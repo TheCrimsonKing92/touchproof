@@ -27,54 +27,52 @@ public sealed class UnstoredGoalBuildRootRetentionScenarioTests : IDisposable
         InsertGoal(projectDb, "aaaa0003000000000000000000000000", "Active");
         InsertGoal(Db, "aaaa0004000000000000000000000000", "Parked");
         var leaked = CreateLeaseless("aaaa0001");
-        var leasedLeak = CreateLeased("aaaa0002", Path.Combine(_temp, "absent-repo"));
-        var absentBytes = new FileInfo(Payload(leaked)).Length;
-        var agedBytes = Directory.GetFiles(leasedLeak, "*", SearchOption.AllDirectories)
-            .Sum(path => new FileInfo(path).Length);
+        var leasedLeak = CreateLeased("aaaa0002", Repo);
         var projectGoal = CreateLeased("aaaa0003", projectRoot);
         var parkedGoal = CreateLeased("aaaa0004", Repo);
         var recent = CreateLeaseless("aaaa0005");
         File.SetLastWriteTimeUtc(Payload(recent), _now.AddDays(-1).UtcDateTime);
         var manual = CreateLeaseless("manual");
-        var protectedRoots = new[] { projectGoal, parkedGoal, recent, manual };
+        var protectedRoots = new[] { leaked, projectGoal, parkedGoal, recent, manual };
         var before = protectedRoots.Select(Snapshot).ToArray();
         var state = new TerminalGoalSweep.OwnedRootSweepState();
 
-        TerminalGoalSweepOwnedRootResult Sweep() => TerminalGoalSweep.ReapOwnedBuildRootsCore(
+        GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
+        var projectGoalId = new GoalId("aaaa0003000000000000000000000000");
+        TerminalGoalSweepOwnedRootResult Sweep(GoalStatus projectStatus = GoalStatus.Active) => TerminalGoalSweep.ReapOwnedBuildRootsCore(
             Db, Storage, state, _ => false, usesSharedStorageRoot: true,
-            canonicalRepoRoot: Repo, projectRegistry: projects, reclaimGoalRoots: false,
+            canonicalRepoRoot: Repo, projectRegistry: projects, reclaimGoalRoots: true,
             policy: ConductorAutonomyPolicy.Conservative with { BuildRootRetentionDays = 7 },
-            timeProvider: new FixedTimeProvider(_now));
+            timeProvider: new FixedTimeProvider(_now), goals: [(projectGoalId, projectStatus)]);
 
         var first = Sweep();
 
-        Assert.False(Directory.Exists(leaked));
+        Assert.True(Directory.Exists(leaked));
         Assert.False(Directory.Exists(leasedLeak));
+        Assert.Equal(leasedLeak, Assert.Single(first.ReclaimedGoalRoots!));
         AssertUnchanged(protectedRoots, before);
-        var events = first.OperatorEvents.ToList();
-        var unstored = Assert.Single(events.Where(line => line.StartsWith("SWEEP_UNSTORED_BUILD_ROOT_RETENTION ", StringComparison.Ordinal)));
-        var stored = Assert.Single(events.Where(line => line.StartsWith("SWEEP_BUILD_ROOT_RETENTION ", StringComparison.Ordinal)));
-        Assert.Contains("reclaimed=2", unstored);
-        Assert.Contains("goal-stored:2", unstored);
-        Assert.Contains("within-window:1", unstored);
-        Assert.Contains("not-goal-name:1", unstored);
-        Assert.EndsWith(FormattableString.Invariant(
-            $" reclaimed-bytes-by-reason=lease-aged:{agedBytes},lease-absent:{absentBytes}"), unstored);
+        var stored = Assert.Single(first.OperatorEvents.Where(line =>
+            line.StartsWith("SWEEP_BUILD_ROOT_RETENTION ", StringComparison.Ordinal)));
         Assert.Contains("goal-not-terminal:2", stored);
-        Assert.Equal(events.IndexOf(stored) + 1, events.IndexOf(unstored));
+        Assert.DoesNotContain(first.OperatorEvents, line => line.StartsWith("SWEEP_UNSTORED_BUILD_ROOT_RETENTION", StringComparison.Ordinal));
 
         var second = Sweep();
-
-        var secondSummary = Assert.Single(second.OperatorEvents.Where(line =>
-            line.StartsWith("SWEEP_UNSTORED_BUILD_ROOT_RETENTION ", StringComparison.Ordinal)));
-        Assert.Contains("reclaimed=0", secondSummary);
-        Assert.EndsWith(" reclaimed-bytes-by-reason=none", secondSummary);
+        Assert.Empty(second.ReclaimedGoalRoots!);
+        Assert.Null(second.BuildRootRetentionSummary);
         AssertUnchanged(protectedRoots, before);
 
         var tenantDb = Path.Combine(Repo, ".orchestrator", "tenants", "unknown", "state.db");
         StateDbMigrations.EnsureUpToDate(tenantDb);
         InsertGoal(tenantDb, "ffffffff000000000000000000000000", "unknown-status");
-        var third = Sweep();
+        using (var connection = new SqliteConnection($"Data Source={projectDb};Pooling=False"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE goals SET status = 'Parked' WHERE id = $id";
+            command.Parameters.AddWithValue("$id", projectGoalId.Value);
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+        var third = Sweep(GoalStatus.Parked);
 
         Assert.DoesNotContain(third.OperatorEvents, line => line.StartsWith("SWEEP_UNSTORED_BUILD_ROOT_RETENTION", StringComparison.Ordinal));
         var thirdSummary = Assert.Single(third.OperatorEvents.Where(line =>

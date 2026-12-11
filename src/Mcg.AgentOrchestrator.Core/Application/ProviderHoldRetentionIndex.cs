@@ -5,7 +5,8 @@ using Evidence = ProviderHoldRetentionEvidence;
 
 /// <summary>Indexes the immutable retained inputs while the eviction path finds the legacy fixed point.</summary>
 internal sealed class ProviderHoldRetentionIndex(
-    SortedDictionary<string, Goal> retained, Func<IReadOnlyCollection<Goal>, ProviderHoldBinding, ProviderBudgetHoldSchedule?> evaluate)
+    SortedDictionary<string, ProviderHoldGoalEvidence> retained,
+    Func<IReadOnlyCollection<Goal>, ProviderHoldBinding, ProviderBudgetHoldSchedule?> evaluate)
 {
     private readonly Dictionary<string, Evidence> _entries = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SortedDictionary<string, Evidence>> _retainedGroups = new(StringComparer.OrdinalIgnoreCase);
@@ -40,10 +41,11 @@ internal sealed class ProviderHoldRetentionIndex(
         {
             var id = goal.Id.Value;
             if (_workingById.ContainsKey(id)) continue;
+            var compact = ProviderHoldGoalEvidence.Project(goal);
             Remove(id, dirty);
             candidates.Remove(id);
-            retained[id] = goal;
-            Add(goal, dirty, candidates);
+            retained[id] = compact;
+            Add(compact, dirty, candidates);
         }
 
         // A goal can be kept by a second binding and later become removable
@@ -129,10 +131,10 @@ internal sealed class ProviderHoldRetentionIndex(
         _workingGroups = groups;
     }
 
-    private void Add(Goal goal, HashSet<string> dirty, SortedSet<string> candidates)
+    private void Add(ProviderHoldGoalEvidence goal, HashSet<string> dirty, SortedSet<string> candidates)
     {
         _goalVisits++;
-        var item = Evidence.Read(goal);
+        var item = Evidence.ReadRetained(goal);
         var id = goal.Id.Value;
         _entries.Add(id, item);
         if (item.InputState.Groups.Count == 0) candidates.Add(id);

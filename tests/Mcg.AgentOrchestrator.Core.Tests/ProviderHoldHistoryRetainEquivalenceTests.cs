@@ -107,6 +107,9 @@ public sealed class ProviderHoldHistoryRetainEquivalenceTests
         var actualIds = actual.Retained.Select(goal => goal.Id.Value).ToArray();
         Assert.True(expectedIds.SequenceEqual(actualIds),
             $"seed={Seed}, scope={scopeIndex}, call={call}: expected [{string.Join(",", expectedIds)}], actual [{string.Join(",", actualIds)}]");
-        Assert.Equal(reference.Scope(working), actual.Scope(working));
+        var expectedScope = reference.Scope(working);
+        var actualScope = actual.Scope(working);
+        Assert.Equal(expectedScope.Select(goal => goal.Id), actualScope.Select(goal => goal.Id));
+        Assert.Equal(working, actualScope.Take(working.Count));
     }
 }

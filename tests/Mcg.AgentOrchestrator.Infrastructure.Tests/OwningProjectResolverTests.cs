@@ -146,6 +146,33 @@ public sealed class OwningProjectResolverTests : WorkerDispatchTestSupport
         Xunit.Assert.Equal(["Lib/Lib.csproj"], Required(root, "Lib/File.cs"));
     }
 
+    [Xunit.Fact]
+    public void GlobPattern_IsBuiltOncePerDistinctGlob()
+    {
+        // Pattern names are unique to this case so parallel cases cannot share them.
+        var glob = $"Unique{Guid.NewGuid():N}/**/*.cs";
+
+        var first = OwningProjectResolver.GlobPattern(glob);
+
+        Xunit.Assert.Same(first, OwningProjectResolver.GlobPattern(glob));
+        Xunit.Assert.NotSame(first, OwningProjectResolver.GlobPattern(glob + "x"));
+    }
+
+    [Xunit.Fact]
+    public void ManyFilesAgainstManyGlobs_ResolveWithCachedPatterns()
+    {
+        var root = CreateTempDirectory();
+        var removes = string.Concat(Enumerable.Range(0, 40).Select(index => $"<Compile Remove=\"Moved{index}\\**\\*.cs\" />"));
+        WriteProject(root, "Parent/Parent.csproj", removes);
+        WriteProject(root, "Parent/Moved7/Moved7.csproj");
+        var movedFiles = Enumerable.Range(0, 200).Select(index => $"Parent/Moved7/File{index}.cs").ToArray();
+        var parentFiles = Enumerable.Range(0, 200).Select(index => $"Parent/Kept/File{index}.CS").ToArray();
+
+        Xunit.Assert.Equal(["Parent/Moved7/Moved7.csproj"], Required(root, movedFiles));
+        Xunit.Assert.Equal(["Parent/Parent.csproj"], Required(root, parentFiles));
+        Xunit.Assert.Empty(Required(root, "Parent/Moved3/Orphan.cs"));
+    }
+
     private static IReadOnlyList<string> Required(string root, params string[] paths) =>
         WorkerBuildEvidenceRequirement.FindRequiredProjects(root, AgentRole.Developer, paths, []);
 

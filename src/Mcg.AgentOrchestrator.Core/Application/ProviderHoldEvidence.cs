@@ -64,17 +64,27 @@ internal sealed record ProviderHoldEvidence(ProviderFailureKind Kind, string Lin
 
     internal string? ScopedModel(TaskDispatchRecord dispatch)
     {
-        var named = ProviderLimitEvidenceParser.GetCliRefusalModelName(Line);
+        var named = RefusedModel;
         if (named is null || string.IsNullOrWhiteSpace(dispatch.ModelName)) return null;
         var scope = new ProviderSubscriptionCooldown("", default, default) { ModelName = named };
         return scope.AppliesToModel(dispatch.ModelName) ? dispatch.ModelName : null;
     }
 
     internal bool Confirmed => Kind is ProviderFailureKind.BudgetExhausted or ProviderFailureKind.AuthenticationRequired;
-    internal bool HasUsageLimitDiagnostic => Kind == ProviderFailureKind.BudgetExhausted && UsageWindow.IsMatch(Line);
+    private string? RefusedModel { get; init; } = ProviderLimitEvidenceParser.GetCliRefusalModelName(Line);
+    internal bool HasUsageLimitDiagnostic { get; init; } =
+        Kind == ProviderFailureKind.BudgetExhausted && UsageWindow.IsMatch(Line);
     internal bool IsWeeklyUsageLimitReached => Kind == ProviderFailureKind.BudgetExhausted && WeeklyUsageLimitReached.IsMatch(Line);
     internal bool OffersSubscriptionCooldownRetry => HasUsageLimitDiagnostic &&
         Line.Contains("purchase more credits or try again", StringComparison.OrdinalIgnoreCase);
+
+    internal static void RegisterRetained(TaskVerificationRecord view, TaskVerificationRecord source)
+    {
+        var evidence = Read(source);
+        Cache.Add(view, evidence == Indeterminate ? Indeterminate : evidence with { Line = "" });
+    }
+
+    internal string? RetainedModel => RefusedModel;
 
     private static bool IsUsageWindowDiagnostic(string line) =>
         WeeklyUsageLimitReached.IsMatch(line) ||

@@ -106,7 +106,7 @@ public sealed class ProviderHoldSeedStoredEvidenceTests
             Assert.Empty(fixture.Loaded);
             Assert.Equal(round != 1, fixture.Decoded.Contains(witness.Id));
             var retained = Assert.Single(kernel.ProviderHoldHistory.Retained, goal => goal.Id.Value == witness.Id);
-            Assert.True(Assert.Single(retained.Tasks).LastProcess is { ProcessId: 1234, IsRunning: true });
+            Assert.True(Assert.Single(retained.View.Tasks).LastProcess is { IsRunning: true });
             Assert.Equal(latest.Id, Assert.Single(ProviderUsageHoldView.Read(kernel.ProviderHoldScope, At.AddHours(1)))
                 .Hold.SourceGoalId.Value);
             Assert.Equal("blob", fixture.Scalar($"SELECT typeof(evidence_json) FROM provider_hold_seed_evidence WHERE goal_id = '{witness.Id}'"));

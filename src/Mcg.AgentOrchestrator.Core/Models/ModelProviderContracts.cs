@@ -376,6 +376,11 @@ public sealed record TaskDispatchRecord(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     string? ClaudeApiHoldIdentity = null)
 {
+    // Some legacy histories repeat a timestamp. A compact view preserves which of those
+    // dispatches compared equal without keeping the metadata that distinguished them.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal int ProviderHoldAttemptVariant { get; init; }
+
     public int BriefVersion { get; internal set; } = BriefVersion;
 
     public string? BriefSnapshot { get; internal set; } = BriefSnapshot;

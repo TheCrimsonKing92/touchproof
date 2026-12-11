@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -16,7 +17,6 @@ internal static class ReverseDependencyTestImpactReader
     // selection for the full suite, so raise it before TEST_IMPACT_HEADROOM_LOW nears the cap.
     internal const int MaximumIndexedSourceFiles = 12_000;
     private const string CacheSchema = "reverse-dependency-index-v1";
-    private static readonly ReverseDependencyIndexCache DefaultCache = new();
 
     internal static ReverseDependencyTestSelection Read(
         string repositoryRoot,
@@ -94,7 +94,7 @@ internal static class ReverseDependencyTestImpactReader
                 return ReverseDependencyTestSelection.Unreadable(snapshotFailure!, headroom: headroom);
             }
 
-            var selectedCache = cache ?? DefaultCache;
+            var selectedCache = cache ?? ReverseDependencyIndexCache.Default;
             var disposition = bypassCache
                 ? ReverseDependencyCacheDisposition.Bypass
                 : ReverseDependencyCacheDisposition.Miss;
@@ -108,8 +108,9 @@ internal static class ReverseDependencyTestImpactReader
                 return Select(index, changedSourcePaths, repositoryRoot, hitReceipt, headroom, propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
             }
 
-            var pool = bypassCache ? null : selectedCache.Pool;
-            index = ParseSnapshot(snapshot, repositoryRoot, pool, out var parseFailure, out reparsedFileCount)!;
+            using var build = bypassCache ? null : selectedCache.BeginBuild(repositoryRoot, snapshot.Sources.Select(
+                source => (source.Path, source.IsTargetTestProject, source.ContentHash, source.Source)), snapshot.Sources.Count);
+            index = ParseSnapshot(snapshot, repositoryRoot, build?.Files, out var parseFailure, out reparsedFileCount)!;
             if (index is null)
             {
                 var failedReceipt = CreateReceipt(
@@ -120,9 +121,9 @@ internal static class ReverseDependencyTestImpactReader
                 return ReverseDependencyTestSelection.Unreadable(parseFailure!, failedReceipt, headroom);
             }
 
-            var retainedSnapshotCount = bypassCache
+            var retainedSnapshotCount = build is null
                 ? selectedCache.Count
-                : selectedCache.Retain(snapshot.Fingerprint, index);
+                : selectedCache.Retain(snapshot.Fingerprint, index, build);
             var receipt = CreateReceipt(snapshot, disposition, reparsedFileCount, retainedSnapshotCount);
             return Select(index, changedSourcePaths, repositoryRoot, receipt, headroom, propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
         }
@@ -610,21 +611,24 @@ internal static class ReverseDependencyTestImpactReader
     private static ReverseDependencyIndex? ParseSnapshot(
         SourceSnapshot snapshot,
         string repositoryRoot,
-        IdentifierStringPool? pool,
+        ReverseDependencyIndexCache.BuildFile[]? sharedFiles,
         out string? failure,
         out int reparsedFileCount)
     {
         failure = null;
         reparsedFileCount = 0;
         var sources = snapshot.Sources;
-        var parsed = new CSharpTestClassScanner.SourceSymbols?[sources.Count];
+        var parsed = new IndexedSourceFile?[sources.Count];
         var faults = new ExceptionDispatchInfo?[sources.Count];
         Parallel.For(0, sources.Count, new ParallelOptions { MaxDegreeOfParallelism = 8 }, index =>
         {
             try
             {
-                if (CSharpTestClassScanner.TryReadSourceSymbols(sources[index].Source, pool, out var symbols))
-                    parsed[index] = symbols;
+                var source = sources[index];
+                if (sharedFiles is not null)
+                    parsed[index] = sharedFiles[index].Entry.File;
+                else if (CSharpTestClassScanner.TryReadSourceSymbols(source.Source, IdentifierStringPool.Process, out var symbols))
+                    parsed[index] = new IndexedSourceFile(source.Path, source.IsTargetTestProject, symbols);
             }
             catch (Exception error)
             {
@@ -636,17 +640,17 @@ internal static class ReverseDependencyTestImpactReader
         // Publish only in source order so the first parsing failure and its receipt stay stable.
         for (var index = 0; index < sources.Count; index++)
         {
-            reparsedFileCount++;
+            if (sharedFiles is null || sharedFiles[index].NeedsScan) reparsedFileCount++;
             var source = sources[index];
             faults[index]?.Throw();
-            if (parsed[index] is not { } symbols)
+            if (parsed[index] is not { } file)
             {
                 failure =
                     $"Reverse-dependency source could not be parsed: {ToRepositoryPath(repositoryRoot, source.Path)}";
                 return null;
             }
 
-            files.Add(source.Path, new IndexedSourceFile(source.Path, source.IsTargetTestProject, symbols));
+            files.Add(source.Path, file);
         }
 
         var knownMembersByType = files.Values
@@ -656,10 +660,11 @@ internal static class ReverseDependencyTestImpactReader
                 group => group.SelectMany(declaration => declaration.Members)
                     .Select(member => member.Name).ToHashSet(StringComparer.Ordinal),
                 StringComparer.Ordinal);
-        return new ReverseDependencyIndex(files, knownMembersByType);
+        return new ReverseDependencyIndex(new ReadOnlyDictionary<string, IndexedSourceFile>(files),
+            new ReadOnlyDictionary<string, HashSet<string>>(knownMembersByType));
     }
 
-    internal static void ClearCacheForTests() => DefaultCache.Clear();
+    internal static void ClearCacheForTests() => ReverseDependencyIndexCache.Default.Clear();
 
     private static ReverseDependencyCacheReceipt CreateReceipt(
         SourceSnapshot snapshot,
