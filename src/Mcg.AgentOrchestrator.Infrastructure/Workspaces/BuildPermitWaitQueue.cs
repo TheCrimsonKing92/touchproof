@@ -41,6 +41,14 @@ public sealed class BuildPermitWaitQueue
     public sealed record Ticket(string Key, BuildPermitClaimantKind Kind, int OwnerPid, bool OwnerBound,
         DateTimeOffset FirstWaitedAt, DateTimeOffset LastRefreshedAt);
 
+    // Preserve the flat ticket format for existing readers. System timestamps share a
+    // monotonic timebase across processes on the host for the lifetime of a live request.
+    private sealed record StoredTicket(string Key, BuildPermitClaimantKind Kind, int OwnerPid, bool OwnerBound,
+        DateTimeOffset FirstWaitedAt, DateTimeOffset LastRefreshedAt, long? FirstWaitTimestamp)
+    {
+        public Ticket ToTicket() => new(Key, Kind, OwnerPid, OwnerBound, FirstWaitedAt, LastRefreshedAt);
+    }
+
     private sealed record Satisfaction(string ExecutionLockPath, string LeaseId);
 
     public string TicketPath(string key) => Path.Combine(_directory,
@@ -49,7 +57,7 @@ public sealed class BuildPermitWaitQueue
     public Ticket Register(BuildPermitClaimant claimant)
     {
         using var guard = Synchronize();
-        return RegisterCore(claimant, _time.GetUtcNow());
+        return RegisterCore(claimant, _time.GetUtcNow()).ToTicket();
     }
 
     public Ticket Adopt(BuildPermitClaimant claimant)
@@ -61,13 +69,13 @@ public sealed class BuildPermitWaitQueue
             OwnerBound = claimant.OwnerBound
         };
         Publish(TicketPath(claimant.Key), ticket);
-        return ticket;
+        return ticket.ToTicket();
     }
 
     public IReadOnlyList<Ticket> Snapshot()
     {
         using var guard = Synchronize();
-        return ReadOrdered(_time.GetUtcNow(), out _);
+        return ReadOrdered(_time.GetUtcNow(), out _).Select(ticket => ticket.ToTicket()).ToList();
     }
 
     public bool Admit(BuildPermitClaimant claimant, int unheldPermitCount)
@@ -106,10 +114,10 @@ public sealed class BuildPermitWaitQueue
         }
     }
 
-    private Ticket RegisterCore(BuildPermitClaimant claimant, DateTimeOffset now, bool throttleWrite = false)
+    private StoredTicket RegisterCore(BuildPermitClaimant claimant, DateTimeOffset now, bool throttleWrite = false)
     {
         var path = TicketPath(claimant.Key);
-        Ticket? prior = null;
+        StoredTicket? prior = null;
         if (File.Exists(path))
         {
             prior = ReadTicket(path);
@@ -126,8 +134,10 @@ public sealed class BuildPermitWaitQueue
             }
         }
         var ticket = prior is null
-            ? new Ticket(claimant.Key, claimant.Kind, claimant.OwnerPid, claimant.OwnerBound, now, now)
-            : prior with { LastRefreshedAt = now };
+            ? new StoredTicket(claimant.Key, claimant.Kind, claimant.OwnerPid, claimant.OwnerBound, now, now,
+                _time.GetTimestamp())
+            // Keep the persisted refresh valid even if UTC moves back before registration.
+            : prior with { LastRefreshedAt = now >= prior.LastRefreshedAt ? now : prior.LastRefreshedAt };
         // Public Register always persists its refresh. Repeated acquisition polls can coalesce
         // writes within one second, far below the four-minute expiry window.
         if (!throttleWrite || prior is null || now - prior.LastRefreshedAt >= RefreshWriteInterval)
@@ -135,10 +145,10 @@ public sealed class BuildPermitWaitQueue
         return ticket;
     }
 
-    private List<Ticket> ReadOrdered(DateTimeOffset now, out bool corrupt)
+    private List<StoredTicket> ReadOrdered(DateTimeOffset now, out bool corrupt)
     {
         corrupt = false;
-        var tickets = new List<Ticket>();
+        var tickets = new List<StoredTicket>();
         foreach (var path in Directory.EnumerateFiles(_directory, "*.json"))
         {
             var ticket = ReadTicket(path);
@@ -172,14 +182,17 @@ public sealed class BuildPermitWaitQueue
 
         // Keep the existing order on each side of a confirmation. An older gate must
         // stay ahead of it without shielding a worker or evidence ticket from overtaking.
+        var timestamp = _time.GetTimestamp();
         foreach (var confirmation in tickets.Where(t => t.Kind == BuildPermitClaimantKind.ConfirmationRerun)
                      .OrderBy(t => t.FirstWaitedAt).ThenBy(t => t.Key, StringComparer.Ordinal))
         {
-            bool PrecedesConfirmation(Ticket ticket) => ticket.Kind switch
+            bool PrecedesConfirmation(StoredTicket ticket) => ticket.Kind switch
             {
                 BuildPermitClaimantKind.ConfirmationRerun => true,
                 BuildPermitClaimantKind.WorkerBuild or BuildPermitClaimantKind.FocusedEvidence =>
-                    now - ticket.FirstWaitedAt >= ConfirmationWaitLimit,
+                    // Legacy tickets or timestamps outside the current timebase have no proven age.
+                    ticket.FirstWaitTimestamp is not long started || started > timestamp ||
+                    _time.GetElapsedTime(started, timestamp) >= ConfirmationWaitLimit,
                 BuildPermitClaimantKind.Gate => ticket.FirstWaitedAt < confirmation.FirstWaitedAt ||
                     (ticket.FirstWaitedAt == confirmation.FirstWaitedAt &&
                      string.CompareOrdinal(ticket.Key, confirmation.Key) < 0),
@@ -195,15 +208,15 @@ public sealed class BuildPermitWaitQueue
         return ordered;
     }
 
-    private bool IsDead(Ticket ticket, DateTimeOffset now) =>
+    private bool IsDead(StoredTicket ticket, DateTimeOffset now) =>
         now - ticket.LastRefreshedAt >= (ticket.Kind == BuildPermitClaimantKind.FocusedEvidence && ticket.OwnerBound
             ? EvidenceTicketStaleAfter : TicketStaleAfter) || (ticket.OwnerBound && !_isAlive(ticket.OwnerPid));
 
-    private static Ticket? ReadTicket(string path)
+    private static StoredTicket? ReadTicket(string path)
     {
         try
         {
-            var ticket = JsonSerializer.Deserialize<Ticket>(File.ReadAllText(path));
+            var ticket = JsonSerializer.Deserialize<StoredTicket>(File.ReadAllText(path));
             return ticket is { Key.Length: > 0, OwnerPid: > 0 } && Enum.IsDefined(ticket.Kind) &&
                 ticket.FirstWaitedAt != default && ticket.LastRefreshedAt >= ticket.FirstWaitedAt
                 ? ticket : null;
@@ -224,7 +237,7 @@ public sealed class BuildPermitWaitQueue
         return true;
     }
 
-    private static bool IsAdmitted(List<Ticket> ordered, BuildPermitClaimant claimant, int unheld)
+    private static bool IsAdmitted(List<StoredTicket> ordered, BuildPermitClaimant claimant, int unheld)
     {
         if (claimant.Kind == BuildPermitClaimantKind.BackgroundRepair &&
             ordered.Any(t => t.Kind != BuildPermitClaimantKind.BackgroundRepair))

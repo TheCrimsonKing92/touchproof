@@ -144,6 +144,50 @@ public sealed class BuildSlotConfirmationAdmissionTests : DotnetBuildEnvironment
     }
 
     [Theory]
+    [InlineData(BuildPermitClaimantKind.WorkerBuild)]
+    [InlineData(BuildPermitClaimantKind.FocusedEvidence)]
+    public void UtcRollbackDoesNotExtendConfirmationOvertaking(BuildPermitClaimantKind kind)
+    {
+        var clock = new AdjustableUtcClock();
+        var writer = new BuildPermitWaitQueue(StorageRoot, clock, _ => true);
+        var reader = new BuildPermitWaitQueue(StorageRoot, clock, _ => true);
+        var waiting = Claim("waiting", kind);
+        var confirmation = Claim("confirmation", BuildPermitClaimantKind.ConfirmationRerun);
+        writer.Register(waiting);
+        for (var minute = 1; minute < 30; minute++)
+        {
+            clock.ElapsedClock.Advance(TimeSpan.FromMinutes(1));
+            if (minute == 20) clock.UtcOffset = TimeSpan.FromMinutes(-10);
+            writer.Register(waiting);
+        }
+        reader.Register(confirmation);
+        clock.ElapsedClock.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1));
+        Assert.True(reader.Admit(confirmation, 1));
+        Assert.False(reader.Admit(waiting, 1));
+
+        clock.ElapsedClock.Advance(TimeSpan.FromTicks(1));
+        Assert.True(reader.Admit(waiting, 1));
+        Assert.False(reader.Admit(confirmation, 1));
+    }
+
+    [Fact]
+    public void LegacyTicketRemainsValidAndProtectedAfterUtcRollsBackBeforeRegistration()
+    {
+        var clock = new AdjustableUtcClock();
+        var queue = new BuildPermitWaitQueue(StorageRoot, clock, _ => true);
+        var worker = Claim("legacy-worker", BuildPermitClaimantKind.WorkerBuild);
+        var confirmation = Claim("confirmation", BuildPermitClaimantKind.ConfirmationRerun);
+        var ticket = queue.Register(worker);
+        File.WriteAllText(queue.TicketPath(worker.Key), JsonSerializer.Serialize(ticket));
+
+        clock.UtcOffset = TimeSpan.FromMinutes(-10);
+        queue.Register(worker);
+        queue.Register(confirmation);
+        Assert.Equal(ticket, queue.Snapshot()[0]);
+        Assert.False(queue.Admit(confirmation, 1));
+    }
+
+    [Theory]
     [InlineData(999, false)]
     [InlineData(1000, true)]
     public void CancellationRemovesTicketAndRecordsOnlyQualifyingWaits(int milliseconds, bool recorded)
@@ -185,6 +229,15 @@ public sealed class BuildSlotConfirmationAdmissionTests : DotnetBuildEnvironment
         if (task is null) return;
         try { (await TestHangGuard.WaitAsync(task, "slot waiter exited during cleanup")).Dispose(); }
         catch (OperationCanceledException) { }
+    }
+
+    private sealed class AdjustableUtcClock : TimeProvider
+    {
+        internal RecordingTimeProvider ElapsedClock { get; } = new();
+        internal TimeSpan UtcOffset { get; set; }
+        public override DateTimeOffset GetUtcNow() => ElapsedClock.GetUtcNow() + UtcOffset;
+        public override long TimestampFrequency => ElapsedClock.TimestampFrequency;
+        public override long GetTimestamp() => ElapsedClock.GetTimestamp();
     }
 
     private sealed class PollGate(CancellationToken cancellationToken) : IDisposable
