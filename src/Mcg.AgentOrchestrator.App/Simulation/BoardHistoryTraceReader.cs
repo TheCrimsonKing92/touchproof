@@ -107,7 +107,7 @@ internal static class BoardHistoryTraceReader
         });
 
         var attempts = Path.Combine(orchestratorDirectory, "acceptance-gate-attempts");
-        foreach (var path in Files(attempts, "*.attempt.json", SearchOption.AllDirectories, skipped))
+        foreach (var path in Files(attempts, root => AttemptReceiptEnumerator.Enumerate(root), skipped))
             ReadInput(path, () =>
             {
                 var attempt = JsonSerializer.Deserialize<ConductorParallelAcceptanceAttempt>(File.ReadAllText(path), Json)
@@ -126,7 +126,7 @@ internal static class BoardHistoryTraceReader
             });
 
         var eventDirectory = Path.Combine(orchestratorDirectory, "goal-events");
-        foreach (var path in Files(eventDirectory, "*.jsonl", SearchOption.TopDirectoryOnly, skipped))
+        foreach (var path in Files(eventDirectory, root => Directory.GetFiles(root, "*.jsonl", SearchOption.TopDirectoryOnly), skipped))
             ReadInput(path, () =>
             {
                 if (File.GetLastWriteTimeUtc(path) < windowStart.UtcDateTime) return;
@@ -182,10 +182,10 @@ internal static class BoardHistoryTraceReader
         catch { connection.Dispose(); throw; }
     }
 
-    private static string[] Files(string directory, string pattern, SearchOption search, List<SkippedTraceInput> skipped)
+    private static string[] Files(string directory, Func<string, IEnumerable<string>> readPaths, List<SkippedTraceInput> skipped)
     {
         if (!Directory.Exists(directory)) return [];
-        try { return Directory.GetFiles(directory, pattern, search).Order(StringComparer.Ordinal).ToArray(); }
+        try { return readPaths(directory).Order(StringComparer.Ordinal).ToArray(); }
         catch (Exception ex) when (IsInputFailure(ex)) { skipped.Add(new(directory, ex.Message)); return []; }
     }
 
