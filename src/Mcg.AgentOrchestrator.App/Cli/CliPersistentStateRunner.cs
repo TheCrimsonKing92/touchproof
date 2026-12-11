@@ -1452,14 +1452,14 @@ internal static partial class CliPersistentStateRunner
     {
         var openWorkGoalIds = new Lazy<IReadOnlyList<GoalId>>(() => TerminalOpenWorkCandidates.Read(stateRepository, Console.WriteLine));
         var watchGoalId = ResolveConductWatchGoalId(args, startupKernel, currentGoal, stateRepository);
-        var sweepKernel = heartbeat.Run(ConductorStartupHeartbeat.Phases.SweepKernelLoad, () => ConductStartupSweepSnapshots.Load(
-            stateRepository, startupKernel, workspace.ExecutionDirectory, workspace.IntegrationBranch, watchGoalId,
+        var sweepKernel = heartbeat.Run(ConductorStartupHeartbeat.Phases.SweepKernelLoad, () => ConductStartupSweepSnapshots.LoadAfterAttentionReconciliation(
+            stateRepository, startupKernel, workspace, watchGoalId,
             cleanupContext.Hooks, openWorkGoalIds));
         observeSweepKernel?.Invoke(sweepKernel);
         var sweepTimelineBaseline = TerminalGoalSweepLifecycleEvents.Capture(sweepKernel);
         var sweepCheckpoint = new CliOwnedGoalCheckpoint(stateRepository, sweepKernel);
         var sweep = heartbeat.Run(ConductorStartupHeartbeat.Phases.TerminalSweep, () => StartupTerminalSweep.Run(
-            sweepKernel, workspace, watchGoalId, cleanupContext.Hooks));
+            sweepKernel, workspace, watchGoalId, cleanupContext.Hooks, deferCompletedGoalAttentionResolution: true));
         var metadataOnlyExcludedGoalCount = heartbeat.Run(ConductorStartupHeartbeat.Phases.MetadataExclusionCount, () => ConductStartupSweepSnapshots.CountMetadataOnlyExclusions(
             stateRepository, workspace.ExecutionDirectory, workspace.IntegrationBranch, watchGoalId, cleanupContext.Hooks, openWorkGoalIds));
         if (metadataOnlyExcludedGoalCount > 0)

@@ -18,9 +18,8 @@ internal static class AuthorOwnerQuestionHoldReconciler
 
             var resolved = question.TargetKind switch
             {
-                nameof(OperatorAnswerTargetKind.Clarification) => collaboration.ListAsync(goal.Id.Value)
-                    .GetAwaiter().GetResult().Any(item => item.Id == question.TargetId &&
-                        CollaborationItemLifecycle.IsTerminal(item.Status)),
+                nameof(OperatorAnswerTargetKind.Clarification) => collaboration.FindItemStatusAsync(goal.Id.Value, question.TargetId)
+                    .GetAwaiter().GetResult() is { } status && CollaborationItemLifecycle.IsTerminal(status),
                 nameof(OperatorAnswerTargetKind.HumanInput) => kernel.HumanInputRequests.Any(request =>
                     request.GoalId == goal.Id && request.Id.Value == question.TargetId && request.IsCompleted),
                 _ => false

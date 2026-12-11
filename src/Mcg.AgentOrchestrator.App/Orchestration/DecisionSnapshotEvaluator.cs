@@ -64,12 +64,13 @@ internal sealed class DecisionSnapshotEvaluator(
 
     private GoalLifecycleFacts ReadLifecycleFacts(Goal goal, GoalOperationJournalSummary journal)
     {
-        var items = _collaboration?.ListAsync(goal.Id.Value).GetAwaiter().GetResult() ?? [];
+        var items = _collaboration?.ListSummariesAsync(goal.Id.Value).GetAwaiter().GetResult() ?? [];
         return new GoalLifecycleFacts(
             IsMerged: GoalOperationJournal.HasCompletedLandingEvidence(journal),
             IsRecorded: GoalOperationJournal.HasCompletedRecordEvidence(journal),
             IsCleanedUp: GoalOperationJournal.HasCompletedCleanupEvidence(journal),
-            HasOpenClarification: GoalRefinementService.HasOpenClarification(items));
+            HasOpenClarification: items.Any(item =>
+                GoalRefinementService.IsOpenClarification(item.Type, item.Status, item.CorrelationKey)));
     }
 
     private static bool HasRoutableCohortFailure(Goal goal)
