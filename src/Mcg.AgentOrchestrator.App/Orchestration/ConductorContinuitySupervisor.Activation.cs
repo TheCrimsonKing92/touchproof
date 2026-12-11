@@ -2,6 +2,7 @@ using System.Globalization;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
+using FirstTickLimit = Mcg.AgentOrchestrator.App.Orchestration.ConductorFirstTickProgressDeadline.Limit;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -66,6 +67,8 @@ internal sealed partial class ConductorContinuitySupervisor
         private readonly object _gate = new();
         private readonly ActivationAdmissionHealthTracker _admissionHealth = new();
         private readonly ActivationAdmissionProbeTracker? _probe;
+        private readonly (TimeSpan Silence, TimeSpan Ceiling)? _firstTickLimits;
+        private ConductorFirstTickProgressDeadline? _firstTick;
         private bool _admissionHealthyAtLastTick = true;
         private bool _started;
         private int _ticks;
@@ -78,19 +81,24 @@ internal sealed partial class ConductorContinuitySupervisor
         private DateTimeOffset? _lastStartupProgressAt;
         private TaskCompletionSource _changed = NewSignal();
 
-        internal ActivationMonitor(Func<DateTimeOffset> utcNow, ActivationAdmissionProbeTracker? probe = null)
+        internal ActivationMonitor(Func<DateTimeOffset> utcNow, ActivationAdmissionProbeTracker? probe = null,
+            (TimeSpan Silence, TimeSpan Ceiling)? firstTickLimits = null)
         {
             _utcNow = utcNow;
             _probe = probe;
+            _firstTickLimits = firstTickLimits;
             _launchedAt = _lastLineAt = utcNow();
         }
 
-        internal void OnLine(string line)
+        internal void OnLine(string? line)
         {
+            if (line is null) return;
             lock (_gate)
             {
                 var nonBlank = !string.IsNullOrWhiteSpace(line);
                 if (nonBlank) _lastLineAt = _utcNow();
+                var firstTickOutput = nonBlank && _ticks == 0 && _firstTick is not null;
+                if (firstTickOutput) _firstTick!.Observe(_lastLineAt);
                 var startupProgress = !_started && line.StartsWith("STARTUP_PROGRESS phase=", StringComparison.Ordinal);
                 if (startupProgress) _lastStartupProgressAt = _lastLineAt;
                 var probeChanged = false;
@@ -108,10 +116,13 @@ internal sealed partial class ConductorContinuitySupervisor
                 if (line.StartsWith("LOOP_START ", StringComparison.Ordinal) && !_started)
                 {
                     _started = true;
+                    if (_firstTickLimits is { } limits)
+                        _firstTick = new(_lastLineAt, limits.Silence, limits.Ceiling);
                 }
                 else if (line.StartsWith("TICK_END ", StringComparison.Ordinal) &&
                     line.Contains(" activation=true", StringComparison.Ordinal) && _started)
                 {
+                    if (_firstTick is { Expired: FirstTickLimit.None }) _firstTick = null;
                     _ticks++;
                     var tickStart = line.IndexOf("tick=", StringComparison.Ordinal);
                     var tickText = tickStart < 0 ? string.Empty : line[(tickStart + 5)..].Split(' ')[0];
@@ -123,15 +134,17 @@ internal sealed partial class ConductorContinuitySupervisor
                 else if (_started && line.StartsWith("LOOP_RELAUNCH_DRAIN ", StringComparison.Ordinal))
                 {
                     _lastDrainAt = _utcNow();
-                    return;
+                    if (!firstTickOutput) return;
                 }
                 else if (_started && ActivationAdmissionSample.TryParse(line, out var sample))
                 {
                     var wasTripped = _admissionHealth.Verdict.State == ActivationAdmissionHealthState.Tripped;
                     var verdict = _admissionHealth.Observe(sample, _utcNow());
-                    if ((wasTripped || verdict.State != ActivationAdmissionHealthState.Tripped) && !probeChanged) return;
+                    if ((wasTripped || verdict.State != ActivationAdmissionHealthState.Tripped) &&
+                        !probeChanged && !firstTickOutput) return;
                 }
-                else if ((_started || _loopReadyAt is null || !nonBlank) && !probeChanged && !startupProgress)
+                else if ((_started || _loopReadyAt is null || !nonBlank) && !probeChanged && !startupProgress &&
+                    !firstTickOutput)
                 {
                     return;
                 }
@@ -143,12 +156,13 @@ internal sealed partial class ConductorContinuitySupervisor
         }
 
         internal (bool Started, int Ticks, Task Changed, ActivationAdmissionHealthVerdict AdmissionHealth,
-            bool AdmissionHealthyAtLastTick, ActivationAdmissionProbeVerdict? Probe, DateTimeOffset? ProbeDeadline) Snapshot()
+            bool AdmissionHealthyAtLastTick, ActivationAdmissionProbeVerdict? Probe, DateTimeOffset? ProbeDeadline,
+            ConductorFirstTickProgressDeadline.Result? FirstTick) Snapshot()
         {
             lock (_gate)
             {
                 return (_started, _ticks, _changed.Task, _admissionHealth.Verdict, _admissionHealthyAtLastTick,
-                    _probe?.Evaluate(_utcNow()), _probe?.NextDeadline);
+                    _probe?.Evaluate(_utcNow()), _probe?.NextDeadline, _firstTick?.Evaluate(_utcNow()));
             }
         }
 
@@ -223,25 +237,30 @@ internal sealed partial class ConductorContinuitySupervisor
         {
             cancellationToken.ThrowIfCancellationRequested();
             var snapshot = monitor.Snapshot();
+            string Detail(string detail) => DescribeFirstTick(detail,
+                started: snapshot.Started, completed: snapshot.Ticks > 0 && snapshot.FirstTick is null);
             var health = snapshot.AdmissionHealth;
             if (checkAdmissionHealth && health.State == ActivationAdmissionHealthState.Tripped)
             {
                 processCts.Cancel();
                 var admissionStopped = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);
-                return new(false, health.Reason, health.Detail, admissionStopped, admissionStopped?.TerminationConfirmed == true);
+                return new(false, health.Reason, Detail(health.Detail), admissionStopped, admissionStopped?.TerminationConfirmed == true);
             }
             if (snapshot.Probe is { State: ActivationAdmissionProbeState.Tripped } probe)
             {
                 processCts.Cancel();
                 var probeStopped = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);
-                return new(false, probe.Reason, probe.Detail, probeStopped, probeStopped?.TerminationConfirmed == true);
+                return new(false, probe.Reason, Detail(probe.Detail), probeStopped, probeStopped?.TerminationConfirmed == true);
             }
+            if (snapshot.FirstTick is { Expired: not FirstTickLimit.None } expired)
+                return await StopForFirstTickStallAsync(expired.Expired).ConfigureAwait(false);
+
             if (snapshot.Ticks >= _activationHealthyTicks &&
                 (snapshot.Probe is null || snapshot.Probe.State is ActivationAdmissionProbeState.Satisfied or ActivationAdmissionProbeState.Skipped) &&
                 (!checkAdmissionHealth || (health.State == ActivationAdmissionHealthState.Healthy &&
                     snapshot.AdmissionHealthyAtLastTick)))
             {
-                return new(true, null, $"healthyTicks={snapshot.Ticks}", null, true,
+                return new(true, null, Detail($"healthyTicks={snapshot.Ticks}"), null, true,
                     ProbeSkippedReason: snapshot.Probe?.SkipReason);
             }
 
@@ -250,17 +269,17 @@ internal sealed partial class ConductorContinuitySupervisor
                 var ended = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);
                 if (ended is not null && HasDeliberateStopArtifact(artifactPath))
                 {
-                    return new(false, null, "deliberate-stop", ended,
+                    return new(false, null, Detail("deliberate-stop"), ended,
                         ended?.TerminationConfirmed == true, DeliberateStop: true);
                 }
 
                 return new(false, ConductorActivationRevertReason.SuccessorExited,
-                    $"exit={ended?.ExitCode.ToString(CultureInfo.InvariantCulture) ?? "unknown"}",
+                    Detail($"exit={ended?.ExitCode.ToString(CultureInfo.InvariantCulture) ?? "unknown"}"),
                     ended, ended?.TerminationConfirmed == true);
             }
 
             var timeout = !snapshot.Started ? _readinessTimeout :
-                snapshot.Ticks == 0 ? _activationStallTimeout : drainWait ?? tickGapTimeout;
+                snapshot.FirstTick?.Delay ?? drainWait ?? tickGapTimeout;
             var startupProgress = monitor.StartupProgress();
             var startupAnchor = !snapshot.Started ? startupProgress.Anchor : null;
             var ceilingReached = false;
@@ -309,6 +328,9 @@ internal sealed partial class ConductorContinuitySupervisor
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            if (snapshot.FirstTick is { } firstTick)
+                return await StopForFirstTickStallAsync(firstTick.Armed).ConfigureAwait(false);
+
             if (startupAnchor is { } deadlineAnchor)
             {
                 ceilingReached = ConductorStartupProgressDeadline.Compute(
@@ -329,11 +351,29 @@ internal sealed partial class ConductorContinuitySupervisor
             return new(false,
                 snapshot.Started ? ConductorActivationRevertReason.TickStall :
                     ConductorActivationRevertReason.ReadinessNeverReported,
-                snapshot.Started ? $"lastHealthyTick={snapshot.Ticks}" : ceilingReached
+                Detail(snapshot.Started ? $"lastHealthyTick={snapshot.Ticks}" : ceilingReached
                     ? $"LOOP_START missing ceiling={(int)ConductorStartupProgressDeadline.Ceiling.TotalSeconds}"
-                    : "LOOP_START missing",
+                    : "LOOP_START missing"),
                 stopped, stopped?.TerminationConfirmed == true);
         }
+
+        async Task<ActivationWindowResult> StopForFirstTickStallAsync(FirstTickLimit expired)
+        {
+            processCts.Cancel();
+            var stopped = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);
+            return new(false, ConductorActivationRevertReason.TickStall,
+                DescribeFirstTick("lastHealthyTick=0", started: true, expired: expired),
+                stopped, stopped?.TerminationConfirmed == true);
+        }
+    }
+
+    private string DescribeFirstTick(string detail, bool started = false, bool completed = false,
+        FirstTickLimit expired = FirstTickLimit.None)
+    {
+        var result = expired != FirstTickLimit.None ? "expired" : completed ? "tick-completed" :
+            started ? "interrupted" : "not-started";
+        return detail + " " + ConductorFirstTickProgressDeadline.Describe(
+            _activationStallTimeout, _tickStallBudget, result, expired);
     }
 
     private async Task<Task> WaitForSuccessorReadinessAsync(Task runTask, Task readiness, ActivationMonitor monitor,
