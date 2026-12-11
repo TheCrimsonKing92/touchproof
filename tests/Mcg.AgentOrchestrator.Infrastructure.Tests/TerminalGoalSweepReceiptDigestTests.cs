@@ -228,5 +228,5 @@ public sealed class TerminalGoalSweepReceiptDigestTests
 
     private static string TimingLine(TerminalGoalSweepResult? result) =>
         ConductorBatchLoop.FormatPhaseTiming(1, "sweep", TimeSpan.Zero,
-            TerminalGoalSweepRunTiming.FormatSweepCacheDetail(result, new Dictionary<string, long>()));
+            TerminalGoalSweepRunTiming.FormatSweepCacheDetail(result));
 }

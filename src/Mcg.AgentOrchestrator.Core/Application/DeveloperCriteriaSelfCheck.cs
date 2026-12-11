@@ -121,7 +121,8 @@ public static class DeveloperCriteriaSelfCheck
         return Parse(value);
     }
 
-    public static string OneLine(string value) => value.Replace('\r', ' ').Replace('\n', ' ');
+    public static string OneLine(string value) =>
+        OneLineText.Flatten(value, new(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false));
 
     private static string NormalizeMarker(string value) =>
         value.Replace("#", string.Empty).Replace("*", string.Empty).Replace("`", string.Empty).Trim();

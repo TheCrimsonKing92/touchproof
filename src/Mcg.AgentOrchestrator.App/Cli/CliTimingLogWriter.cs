@@ -1,7 +1,7 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -21,18 +21,11 @@ internal static class CliTimingLogWriter
             if (!acquired) return;
             var line = JsonSerializer.Serialize(record) + Environment.NewLine;
             Directory.CreateDirectory(directory);
-            if (File.Exists(path) && new FileInfo(path).Length >= 1_048_576)
-            {
-                var stem = "cli-timing-" + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
-                var archive = Path.Combine(directory, stem + ".jsonl");
-                for (var n = 1; File.Exists(archive); n++) archive = Path.Combine(directory, $"{stem}-{n}.jsonl");
-                File.Move(path, archive);
-                foreach (var old in Directory.EnumerateFiles(directory, "cli-timing-*.jsonl")
-                    .OrderByDescending(File.GetLastWriteTimeUtc).ThenByDescending(p => p, StringComparer.Ordinal).Skip(8))
-                {
-                    try { File.Delete(old); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                }
-            }
+            var rotation = LogRotation.RotateTimestamped(path, 1_048_576, static () => DateTimeOffset.UtcNow,
+                keep: 8, continueOnPruneDeleteFailure: true);
+            // A failed deletion of an expired archive still allows the timing record to be written.
+            if (rotation.ArchivePath is null)
+                rotation.ThrowOnFailure();
             File.AppendAllText(path, line);
         }
         finally { if (acquired) mutex.ReleaseMutex(); }
