@@ -727,46 +727,17 @@ public static partial class GoalWorktrees
             return GoalWorktreeDeleteResult.Success;
         }
 
-        var delay = InitialDeleteRetryDelay;
-        var attemptedReadOnlyClear = false;
-        GoalWorktreeDeleteResult lastFailure = GoalWorktreeDeleteResult.Failed(
-            GoalWorktreeDeleteFailureKind.Unknown,
-            "Directory deletion failed.");
-        for (var attempt = 1; attempt <= DeleteRetryAttempts; attempt++)
+        try
         {
-            try
-            {
-                Directory.Delete(deletionPath, recursive: true);
-                return GoalWorktreeDeleteResult.Success;
-            }
-            catch (Exception ex) when (IsTransientDeleteFailure(ex))
-            {
-                lastFailure = GoalWorktreeDeleteResult.Failed(ClassifyDeleteFailure(ex), ex.Message);
-                if (attempt >= DeleteRetryAttempts)
-                {
-                    return lastFailure;
-                }
-
-                // Sandbox workers leave their checkout read-only; Directory.Delete cannot remove a
-                // read-only file (it throws UnauthorizedAccessException), and icacls /reset does not
-                // clear the read-only *attribute*. This is the dominant orphan-sweep failure cause, so
-                // strip the attribute tree-wide once before retrying. In-use handles (not read-only)
-                // fall through to the retry/defer path unchanged.
-                if (!attemptedReadOnlyClear && ex is UnauthorizedAccessException)
-                {
-                    ClearReadOnlyAttributes(deletionPath);
-                    attemptedReadOnlyClear = true;
-                }
-
-                if (retryWait is null)
-                    Thread.Sleep(delay);
-                else
-                    retryWait(path, attempt, delay);
-                delay += delay;
-            }
+            RecursiveDirectoryRemoval.Delete(deletionPath, out _, out _,
+                new(DeleteRetryAttempts, InitialDeleteRetryDelay, DoubleDelay: true),
+                retryWait is null ? null : (attempt, delay) => retryWait(path, attempt, delay));
+            return GoalWorktreeDeleteResult.Success;
         }
-
-        return lastFailure;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return GoalWorktreeDeleteResult.Failed(ClassifyDeleteFailure(ex), ex.Message);
+        }
     }
 
     private static string ToExtendedLengthPath(string path)
@@ -815,30 +786,6 @@ public static partial class GoalWorktrees
 
     internal static bool IsTerminalCleanupStatus(GoalStatus status) =>
         status is GoalStatus.Completed or GoalStatus.Failed or GoalStatus.Cancelled or GoalStatus.Superseded;
-
-    private static void ClearReadOnlyAttributes(string path)
-    {
-        try
-        {
-            var root = new DirectoryInfo(path);
-            if ((root.Attributes & FileAttributes.ReadOnly) != 0)
-            {
-                root.Attributes &= ~FileAttributes.ReadOnly;
-            }
-
-            foreach (var entry in root.EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
-            {
-                if ((entry.Attributes & FileAttributes.ReadOnly) != 0)
-                {
-                    entry.Attributes &= ~FileAttributes.ReadOnly;
-                }
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Best effort; the next delete attempt surfaces any remaining failure.
-        }
-    }
 
     private static bool ClearOrphanDirectory(
         string path,
@@ -1099,11 +1046,6 @@ public static partial class GoalWorktrees
     {
         Console.Error.WriteLine(
             $"warning: worktree-cleanup path=\"{warning.Path}\" operation=\"{warning.Operation}\" exception=\"{warning.Exception.GetType().Name}\" message=\"{warning.Exception.Message}\"");
-    }
-
-    private static bool IsTransientDeleteFailure(Exception ex)
-    {
-        return ex is IOException or UnauthorizedAccessException;
     }
 
     private static GoalWorktreeDeleteFailureKind ClassifyDeleteFailure(Exception ex) =>
