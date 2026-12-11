@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -18,12 +19,8 @@ internal static class ConductorDiagnosticText
         return sanitized.Length > maxReasonLength ? sanitized[..maxReasonLength] : sanitized;
     }
 
-    internal static string BoundSingleLine(string value)
-    {
-        const int maxLength = 512;
-        var singleLine = value.Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ');
-        return singleLine.Length > maxLength ? singleLine[..maxLength] : singleLine;
-    }
+    internal static string BoundSingleLine(string value) =>
+        OneLineText.Flatten(value, new(CollapseCrLf: false, ReplaceTab: true, ReplaceNel: false, MaxLength: 512));
 
     internal static string FormatSlotsBusy(DotnetBuildLeaseAcquisition.SlotsBusy slotsBusy)
     {

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -27,13 +28,7 @@ internal static class CliStartupSweepOutcomeLog
                 catch (AbandonedMutexException) { acquired = true; }
                 if (!acquired) return;
                 Directory.CreateDirectory(directory);
-                if (File.Exists(path) && new FileInfo(path).Length >= 1_048_576)
-                {
-                    File.Delete(path + ".8");
-                    for (var n = 7; n >= 1; n--)
-                        if (File.Exists(path + "." + n)) File.Move(path + "." + n, path + "." + (n + 1));
-                    File.Move(path, path + ".1");
-                }
+                LogRotation.RotateNumbered(path, 1_048_576, keep: 8).ThrowOnFailure();
                 File.AppendAllText(path, line);
             }
             finally { if (acquired) mutex.ReleaseMutex(); }

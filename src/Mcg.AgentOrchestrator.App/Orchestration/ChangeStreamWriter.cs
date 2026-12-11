@@ -1,6 +1,6 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -101,27 +101,9 @@ internal sealed class ChangeStreamWriter(
         return 0;
     }
 
-    private void RotateIfNeeded(DateTimeOffset timestamp)
-    {
-        if (maxBytes <= 0 || !File.Exists(path) || new FileInfo(path).Length < maxBytes) return;
-        var directory = Path.GetDirectoryName(path) ?? ".";
-        var stem = Path.GetFileNameWithoutExtension(path);
-        var stamp = timestamp.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
-        var rotated = Path.Combine(directory, $"{stem}-{stamp}.log");
-        for (var index = 1; File.Exists(rotated); index++)
-            rotated = Path.Combine(directory, $"{stem}-{stamp}-{index}.log");
-        File.Move(path, rotated);
-    }
+    private void RotateIfNeeded(DateTimeOffset timestamp) =>
+        LogRotation.RotateTimestamped(path, maxBytes, () => timestamp, archiveExtension: ".log").ThrowOnFailure();
 
-    private void PruneRotatedGenerations()
-    {
-        var directory = Path.GetDirectoryName(path) ?? ".";
-        foreach (var file in Directory.EnumerateFiles(directory, $"{Path.GetFileNameWithoutExtension(path)}-*.log")
-                     .Select(file => new FileInfo(file)).OrderByDescending(file => file.LastWriteTimeUtc)
-                     .ThenByDescending(file => file.Name, StringComparer.Ordinal).Skip(Math.Max(0, rotatedGenerationCount)))
-        {
-            try { file.Delete(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        }
-    }
+    private void PruneRotatedGenerations() =>
+        LogRotation.PruneTimestampedArchives(path, rotatedGenerationCount, archiveExtension: ".log");
 }

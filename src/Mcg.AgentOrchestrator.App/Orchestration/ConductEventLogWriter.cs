@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
@@ -444,34 +443,8 @@ internal sealed class ConductEventLogWriter
 
     private void RotateIfNeeded()
     {
-        if (_maxBytes <= 0 || !File.Exists(_path))
-            return;
-
-        var info = new FileInfo(_path);
-        if (info.Length < _maxBytes)
-            return;
-
-        RepairExistingActiveLogTail();
-        var stamp = _utcNow().ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
-        var rotatedPath = Path.Combine(
-            info.DirectoryName ?? ".",
-            $"{Path.GetFileNameWithoutExtension(_path)}-{stamp}{info.Extension}");
-        var candidate = rotatedPath;
-        for (var index = 1; File.Exists(candidate); index++)
-        {
-            candidate = Path.Combine(
-                info.DirectoryName ?? ".",
-                $"{Path.GetFileNameWithoutExtension(_path)}-{stamp}-{index}{info.Extension}");
-        }
-
-        try
-        {
-            File.Move(_path, candidate);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Keep appending to the active file. Its size makes the next append retry rotation.
-        }
+        // On archive failure, keep appending to the active file and retry on the next append.
+        _ = LogRotation.RotateTimestamped(_path, _maxBytes, _utcNow, beforeArchive: RepairExistingActiveLogTail);
     }
 }
 

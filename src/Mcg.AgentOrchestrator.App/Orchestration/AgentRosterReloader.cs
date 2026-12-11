@@ -152,7 +152,8 @@ internal sealed class AgentRosterReloader
     }
 
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
-    private static string Sanitize(string message) => message.Replace('\r', ' ').Replace('\n', ' ').Replace('"', '\'');
+    internal static string Sanitize(string message) =>
+        OneLineText.Flatten(message, new(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false, QuoteReplacement: '\''));
     private static bool IsNonFatal(Exception exception) =>
         exception is not OutOfMemoryException and not StackOverflowException and not AccessViolationException;
 

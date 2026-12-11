@@ -560,7 +560,7 @@ internal sealed class TreeBuildOutputStore(
     {
         if (Attributes(path) is null) return false;
         RequireDirectory(path);
-        Directory.Delete(path, recursive: true);
+        RecursiveDirectoryRemoval.Delete(path);
         return true;
     }
 
