@@ -627,7 +627,7 @@ internal static partial class OperatorInbox
                         {
                             // RaiseAsync deduplicates only OPEN rows. A delayed repeat must also
                             // respect terminal rows for this exact obligation, never recreate one.
-                            var rows = await store.ListAsync(goal.Id.Value, token).ConfigureAwait(false);
+                            var rows = await store.ListCorrelationStatusesAsync(itemId, [goal.Id.Value], token).ConfigureAwait(false);
                             if (!rows.Any(row => row.CorrelationKey == itemId &&
                                 CollaborationItemLifecycle.IsTerminal(row.Status)))
                                 await store.RaiseAsync(CollaborationItemType.Decision, goal.Id.Value,
@@ -764,8 +764,8 @@ internal static partial class OperatorInbox
                         {
                             if (await store.TryResolveAsync(itemId, operatorReason, token).ConfigureAwait(false))
                                 return;
-                            var rows = await store.ListAsync(goal.Id.Value, token).ConfigureAwait(false);
-                            var exact = rows.Where(row => row.CorrelationKey == itemId && row.GoalId == goal.Id.Value).ToArray();
+                            var rows = await store.ListCorrelationStatusesAsync(itemId, [goal.Id.Value], token).ConfigureAwait(false);
+                            var exact = rows.Where(row => row.CorrelationKey == itemId).ToArray();
                             if (exact.Length == 0 || exact.Any(row => !CollaborationItemLifecycle.IsTerminal(row.Status)))
                                 // Exceptions leave the existing acceptance-retry outbox message pending;
                                 // Missing would quarantine it, losing a retryable store obligation.

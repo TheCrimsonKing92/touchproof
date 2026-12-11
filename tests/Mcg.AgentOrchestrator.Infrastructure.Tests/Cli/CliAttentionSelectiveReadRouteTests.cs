@@ -35,6 +35,24 @@ public sealed class CliAttentionSelectiveReadRouteTests : CliTaskQueryTestSuppor
     }
 
     [Fact]
+    public async Task List_reads_queue_summaries_and_loads_bodies_only_for_display()
+    {
+        using var fixture = new Fixture(withWait: true);
+        var repository = new ProbeStateRepository(fixture.Kernel);
+        await using var connection = fixture.Store!.OpenConnection();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE collaboration_items SET answer_history_json = 'invalid JSON'";
+        Assert.Equal(4, await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken));
+
+        var read = Run(["attention", "list"], repository, fixture.Workspace, direct: true);
+
+        Assert.True(read.Served);
+        Assert.Contains("subject: Cross-goal decision", read.Output);
+        Assert.Contains("body: Body", read.Output);
+        Assert.DoesNotContain("subject: Decision 2", read.Output);
+    }
+
+    [Fact]
     public void NoReferences_ServesEmptyOutputWithoutLoadingGoals()
     {
         var root = CreateTempDirectory();
@@ -238,7 +256,7 @@ public sealed class CliAttentionSelectiveReadRouteTests : CliTaskQueryTestSuppor
             var archiveReads = reads.Where(read => read.Operation.StartsWith("archive-", StringComparison.Ordinal));
             Assert.Equal(goalId == archived ? new[] { "archive-attempt", "archive-deserialized" } : [],
                 archiveReads.Select(read => read.Operation));
-            Assert.Contains(goalId == target ? "No open attention items" : "Decision 3", output);
+            Assert.Contains("No open attention items", output);
         }
     }
 
