@@ -33,6 +33,7 @@ public sealed class BuildLaunchAnalyzerInventoryTests
     [
         (IsolatedRunner, "@buildarguments"),
         (IsolatedRunner, "@commandarguments"),
+        (IsolatedRunner, "focused build"), // S12 supplement: -FocusedTest builds via Invoke-FocusedChildProcess.
         ("scripts/Invoke-WorkerBuildCheck.ps1", "@buildarguments"),
         ("scripts/Invoke-WorkerBuildCheck.ps1", "build"),
         ("scripts/Invoke-OrchestratorSqliteTool.ps1", "build"),
@@ -127,6 +128,33 @@ public sealed class BuildLaunchAnalyzerInventoryTests
         finally
         {
             directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Audit_NegativeControl_NamesFocusedBuildOmittingSharedSource()
+    {
+        var root = VerifiedRepositoryRoot.Find();
+        var inventory = RepositorySourceInventory.Build(root);
+        Assert.True(inventory.Complete, string.Join(", ", inventory.IncompleteReasons));
+        var source = File.ReadAllText(Path.Combine(root, IsolatedRunner));
+        const string analyzerAssignment = "$buildArguments = @(Add-BuildAnalyzerArguments -Arguments $buildArguments)";
+        var focusedMode = source.IndexOf("function Invoke-FocusedTestMode", StringComparison.Ordinal);
+        Assert.True(focusedMode >= 0);
+        var assignment = source.IndexOf(analyzerAssignment, focusedMode, StringComparison.Ordinal);
+        var launch = source.IndexOf("$build = Invoke-FocusedChildProcess", focusedMode, StringComparison.Ordinal);
+        Assert.True(assignment >= 0 && assignment < launch, "Expected the shared analyzer assignment before the focused build launch.");
+
+        var fixture = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(fixture, source.Remove(assignment, analyzerAssignment.Length));
+            Assert.Equal(new[] { $"{IsolatedRunner}: missing analyzer route for focused build" },
+                AuditPowerShellBuilds(root, inventory, (IsolatedRunner, fixture)));
+        }
+        finally
+        {
+            File.Delete(fixture);
         }
     }
 
@@ -276,8 +304,31 @@ public sealed class BuildLaunchAnalyzerInventoryTests
                 foreach ($command in $ast.FindAll({
                     param($node)
                     $node -is [System.Management.Automation.Language.CommandAst] -and $node.CommandElements.Count -gt 1 -and
-                        ($node.GetCommandName() -in 'dotnet', 'dotnet.exe' -or $node.CommandElements[0].Extent.Text -in '$dotnetHost', '$dotnetPath')
+                        ($node.GetCommandName() -in 'dotnet', 'dotnet.exe', 'Invoke-FocusedChildProcess' -or $node.CommandElements[0].Extent.Text -in '$dotnetHost', '$dotnetPath')
                 }, $true)) {
+                    if ($command.GetCommandName() -eq 'Invoke-FocusedChildProcess') {
+                        $elements = $command.CommandElements
+                        $parameters = @{}
+                        for ($index = 1; $index -lt $elements.Count - 1; $index++) {
+                            if ($elements[$index] -is [System.Management.Automation.Language.CommandParameterAst]) {
+                                $parameters[$elements[$index].ParameterName] = $elements[$index + 1]
+                            }
+                        }
+                        if ($parameters.FileName.Value -eq 'dotnet' -and $parameters.ProcessArguments.Extent.Text -eq '$buildArguments') {
+                            @{ Path = $source.Path; Operation = 'focused build'; Line = $command.Extent.StartLineNumber }
+                            # Follow the argument variable within the block that starts the build.
+                            $buildStatement = $command.Parent.Parent
+                            $argumentAssignment = $buildStatement.Parent.Statements | Where-Object {
+                                $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                                    $_.Left.Extent.Text -eq '$buildArguments' -and
+                                    $_.Extent.StartOffset -lt $buildStatement.Extent.StartOffset
+                            } | Select-Object -Last 1
+                            if ($argumentAssignment.Right.Extent.Text -cne '@(Add-BuildAnalyzerArguments -Arguments $buildArguments)') {
+                                $missingRoutes.Add("$($source.Path): missing analyzer route for focused build")
+                            }
+                        }
+                        continue
+                    }
                     $first = $command.CommandElements[1]
                     $operation = if ($first -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
                         $first.Value
