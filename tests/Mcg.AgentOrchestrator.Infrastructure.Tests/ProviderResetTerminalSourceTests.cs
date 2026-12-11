@@ -82,8 +82,7 @@ public sealed class ProviderResetTerminalSourceTests
         Assert.Equal(ResetAt, marker.ResetAt);
         Assert.Equal(intent.Id, marker.IntentId);
         Assert.Equal(new SubscriptionLimitEvidence.ProviderBindingKey(Binding, "provider-only"), marker.BindingIdentity);
-        Assert.Equal(Serialize(storedGoal.Timeline.Where(evt => ProviderBudgetHoldSchedules.TryParseReset(evt, out _))),
-            Serialize(retained.View.Timeline.Where(evt => ProviderBudgetHoldSchedules.TryParseReset(evt, out _))));
+        Assert.Equal(Serialize(storedGoal.Timeline), Serialize(retained.Timeline));
 
         var restarted = fixture.Restart();
         Assert.DoesNotContain(restarted.Goals, goal => goal.Id == fixture.Source.Id);
@@ -164,11 +163,7 @@ public sealed class ProviderResetTerminalSourceTests
         Assert.Single(ResetNotes(stale, intent.Id));
         Assert.Equal(fixture.Schedule(), fixture.Schedule(stale));
         var storedGoal = (await fixture.Repository.LoadGoalsAsync([fixture.Source.Id])).GetGoal(fixture.Source.Id);
-        var retained = Assert.Single(stale.ProviderHoldHistory.Retained);
-        Assert.Equal(storedGoal.Id, retained.Id);
-        Assert.Equal(storedGoal.Status, retained.Status);
-        Assert.Equal(ProviderUsageHoldView.Read([storedGoal], fixture.Clock.UtcNow),
-            ProviderUsageHoldView.Read([retained.View], fixture.Clock.UtcNow));
+        Assert.Equal(Serialize(storedGoal), Serialize(Assert.Single(stale.ProviderHoldHistory.Retained)));
     }
 
     [Theory]
@@ -194,7 +189,7 @@ public sealed class ProviderResetTerminalSourceTests
             ProviderResets = recorder
         };
         var before = Serialize(await fixture.Stored());
-        var retained = Serialize(fixture.Kernel.ProviderHoldHistory.Retained.Select(goal => goal.View.Timeline));
+        var retained = Serialize(fixture.Kernel.ProviderHoldHistory.Retained.Select(goal => goal.Timeline));
         var schedule = fixture.Schedule();
 
         Assert.Equal($"OPERATOR_INTENT id={intent.Id} verb=provider-reset scope=workspace result=rejected reason={reason}",
@@ -203,7 +198,7 @@ public sealed class ProviderResetTerminalSourceTests
         Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
         Assert.Equal($"Rejected provider-reset: {reason}", rejected.Outcome);
         Assert.Equal(before, Serialize(await fixture.Stored()));
-        Assert.Equal(retained, Serialize(fixture.Kernel.ProviderHoldHistory.Retained.Select(goal => goal.View.Timeline)));
+        Assert.Equal(retained, Serialize(fixture.Kernel.ProviderHoldHistory.Retained.Select(goal => goal.Timeline)));
         Assert.Equal(schedule, fixture.Schedule());
         Assert.Null(await empty.LoadGoalAsync(fixture.Source.Id));
         if (scenario == "success")

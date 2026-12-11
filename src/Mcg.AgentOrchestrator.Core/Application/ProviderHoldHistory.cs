@@ -8,7 +8,7 @@ public sealed class ProviderHoldHistory
     internal delegate ProviderBudgetHoldSchedule? Evaluator(
         IReadOnlyCollection<Goal> scope, string provider, string? credential);
 
-    private SortedDictionary<string, ProviderHoldGoalEvidence> _retained = new(StringComparer.Ordinal);
+    private SortedDictionary<string, Goal> _retained = new(StringComparer.Ordinal);
     private ProviderHoldRetentionIndex? _retentionIndex;
     private readonly Evaluator _evaluate;
     internal (int BindingEvaluations, int GoalVisits) LastRetentionWork { get; private set; }
@@ -30,14 +30,13 @@ public sealed class ProviderHoldHistory
         _evaluate = evaluator;
     }
 
-    public IReadOnlyCollection<ProviderHoldGoalEvidence> Retained => _retained.Values;
+    public IReadOnlyCollection<Goal> Retained => _retained.Values;
 
     public IReadOnlyCollection<Goal> Scope(IReadOnlyCollection<Goal> workingSet)
     {
         if (_retained.Count == 0) return workingSet;
         var ids = workingSet.Select(goal => goal.Id.Value).ToHashSet(StringComparer.Ordinal);
-        return workingSet.Concat(_retained.Values.Where(goal => !ids.Contains(goal.Id.Value))
-            .Select(goal => goal.View)).ToArray();
+        return workingSet.Concat(_retained.Values.Where(goal => !ids.Contains(goal.Id.Value))).ToArray();
     }
 
     public void Retain(Goal leaving, IReadOnlyCollection<Goal> workingSet) => Retain([leaving], workingSet);
@@ -59,26 +58,15 @@ public sealed class ProviderHoldHistory
 
     public void CopyFrom(ProviderHoldHistory other)
     {
-        ReplaceEvidence(other.Retained);
+        Replace(other.Retained.ToArray());
     }
 
-    internal void Replace(IReadOnlyCollection<Goal> goals) =>
-        ReplaceEvidence(goals.Select(ProviderHoldGoalEvidence.Project));
-
-    internal void ReplaceEvidence(IEnumerable<ProviderHoldGoalEvidence> goals)
+    internal void Replace(IReadOnlyCollection<Goal> goals)
     {
-        var retained = new SortedDictionary<string, ProviderHoldGoalEvidence>(StringComparer.Ordinal);
+        var retained = new SortedDictionary<string, Goal>(StringComparer.Ordinal);
         foreach (var goal in goals) retained.Add(goal.Id.Value, goal);
         _retained = retained;
         _retentionIndex = null;
-    }
-
-    internal long EstimateRetainedBytes()
-    {
-        var estimate = new ProviderHoldGoalEvidence.SizeEstimate();
-        foreach (var evidence in _retained.Values) evidence.AddEstimatedBytes(estimate);
-        // The ordered map has one tree node per retained record. Key strings are shared with goal ids.
-        return estimate.Bytes + 48L * _retained.Count;
     }
 
     internal sealed record SeedSelection(IReadOnlySet<string> Sources, IReadOnlySet<string> Dependencies, int RowsRead,
