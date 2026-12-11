@@ -71,6 +71,31 @@ public sealed class IsolationTraitLanePlanFixtureTests : IDisposable
             Assert.Contains(value, error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void SameCollectionNameAcrossProjectsAllowsDifferentDestinations()
+    {
+        var (settings, _, _) = CreateRepository();
+        const string collection = """[Xunit.Collection("FixtureCollection")]""";
+        WriteClass("TaggedTests", collection + """[Xunit.Trait("Isolation", "EnvMutation")]""");
+        var secondProject = Path.Combine(ProjectDirectory, "SeparateProject");
+        Directory.CreateDirectory(Path.Combine(root.FullName, secondProject));
+        var secondProjectPath = Path.Combine(root.FullName, secondProject, "Separate.Tests.csproj");
+        File.WriteAllText(secondProjectPath, """<Project Sdk="Microsoft.NET.Sdk" />""");
+        WriteClass("UntaggedTests", collection, projectDirectory: secondProject);
+
+        var tagged = Assert.Single(AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root.FullName));
+        var secondSources = ImpactReplayChangedSourceRouting.ReadTestProject(secondProjectPath)!.Sources.ToArray();
+        var untagged = Assert.Single(AcceptanceTestClassSourceScanner.ScanWithLaneConstants(root.FullName, secondSources,
+            sourceTexts: null, testProjectPath: secondProjectPath));
+        Assert.Equal("FixtureCollection", tagged.Collection);
+        Assert.Equal(tagged.Collection, untagged.Collection);
+
+        var (_, balanced, constraints) = AcceptanceBalancedLaneExpander.Partition(
+            settings.InfrastructureTestLanes, [tagged, untagged], settings.BalancedLanePool!);
+        Assert.Equal(tagged, Assert.Single(constraints["EnvMutation"]));
+        Assert.Equal(untagged, Assert.Single(balanced));
+    }
+
     private (AcceptanceGateEngineSettings Settings, string ManifestPath, byte[] Manifest) CreateRepository()
     {
         var manifest = File.ReadAllBytes(Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "config", "acceptance-manifest.json"));
@@ -87,8 +112,9 @@ public sealed class IsolationTraitLanePlanFixtureTests : IDisposable
         return (AcceptanceGateEngineSettings.Load(root.FullName), manifestPath, manifest);
     }
 
-    private void WriteClass(string name, string classAttributes, string methodAttributes = "") =>
-        File.WriteAllText(Path.Combine(root.FullName, ProjectDirectory, name + ".cs"), $$"""
+    private void WriteClass(string name, string classAttributes, string methodAttributes = "",
+        string projectDirectory = ProjectDirectory) =>
+        File.WriteAllText(Path.Combine(root.FullName, projectDirectory, name + ".cs"), $$"""
             namespace Fixture;
             {{classAttributes}}
             public sealed class {{name}}

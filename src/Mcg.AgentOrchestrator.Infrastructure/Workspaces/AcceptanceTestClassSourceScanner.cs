@@ -7,7 +7,10 @@ using Mcg.AgentOrchestrator.Core;
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed record AcceptanceTestClassDescriptor(string FullName, string? Collection, string? Constraint = null,
-    bool CollectionUnknown = false);
+    bool CollectionUnknown = false)
+{
+    internal string? TestProjectPath { get; init; }
+}
 internal sealed record AcceptanceTestClassSource(string FullName, IReadOnlyList<string> SourcePaths, string SourceText);
 
 internal static class AcceptanceTestClassSourceScanner
@@ -210,7 +213,8 @@ internal static class AcceptanceTestClassSourceScanner
 
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> ScanWithLaneConstants(
         string worktreePath, string[] files, SelectionSourceTexts? sourceTexts,
-        IReadOnlySet<string>? excludedProjectDirectories = null, IReadOnlySet<string>? testProjectSources = null)
+        IReadOnlySet<string>? excludedProjectDirectories = null, IReadOnlySet<string>? testProjectSources = null,
+        string? testProjectPath = null)
     {
         if (files.Length == 0)
             return sourceTexts is null ? Scan(worktreePath, files) : [];
@@ -222,7 +226,8 @@ internal static class AcceptanceTestClassSourceScanner
             var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
             var laneOnlyExtracts = laneFiles.Except(files.Select(Path.GetFullPath), pathComparer)
                 .Select(file => ExtractText(sourceTexts.Read(file)));
-            return ScanExtracts(files.Select(file => ExtractText(sourceTexts.Read(file))).ToArray(), laneOnlyExtracts);
+            return ScanExtracts(files.Select(file => ExtractText(sourceTexts.Read(file))).ToArray(), laneOnlyExtracts,
+                testProjectPath: testProjectPath);
         }
 
         // Read the lane set first so a warm lane cache also serves the matched files.
@@ -239,7 +244,7 @@ internal static class AcceptanceTestClassSourceScanner
                 .Select(TryExtractLinkedLaneSource).OfType<FileExtract>();
             laneExtracts = laneExtracts.Concat(linkedExtracts);
         }
-        return ScanExtracts(projectExtracts, laneExtracts);
+        return ScanExtracts(projectExtracts, laneExtracts, testProjectPath: testProjectPath);
     }
 
     private static FileExtract? TryExtractLinkedLaneSource(string file)
@@ -259,7 +264,7 @@ internal static class AcceptanceTestClassSourceScanner
 
     private static IReadOnlyList<AcceptanceTestClassDescriptor> ScanExtracts(
         IReadOnlyList<FileExtract> extracts, IEnumerable<FileExtract>? constantSources = null,
-        Lazy<IReadOnlyDictionary<string, string[]>>? referencedConstants = null)
+        Lazy<IReadOnlyDictionary<string, string[]>>? referencedConstants = null, string? testProjectPath = null)
     {
         var derivedFacts = AcceptanceTestClassSourceScannerFactAncestry.Resolve(
             extracts.Select(extract => extract.Ancestry));
@@ -288,7 +293,7 @@ internal static class AcceptanceTestClassSourceScanner
                 var collection = InheritedValue(item, byName, source => source.Collection, []);
                 return new AcceptanceTestClassDescriptor(item.FullName, collection?.Name,
                     ResolveInheritedIsolation(item, byName, [], item.FullName),
-                    CollectionUnknown: collection is { Name: null });
+                    CollectionUnknown: collection is { Name: null }) { TestProjectPath = testProjectPath };
             })
             .OrderBy(item => item.FullName, StringComparer.Ordinal)
             .ToArray();

@@ -74,6 +74,6 @@ internal static class AcceptanceInfrastructureLaneResolver
         var files = ImpactReplayChangedSourceRouting.ReadTestProject(projectPath)?.Sources.ToArray() ?? [];
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         return AcceptanceTestClassSourceScanner.ScanWithLaneConstants(worktreePath, files, sourceTexts,
-            new HashSet<string>(pathComparer) { Path.GetDirectoryName(projectPath)! });
+            new HashSet<string>(pathComparer) { Path.GetDirectoryName(projectPath)! }, testProjectPath: projectPath);
     }
 }

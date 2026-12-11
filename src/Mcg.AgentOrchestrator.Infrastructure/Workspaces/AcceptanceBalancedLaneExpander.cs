@@ -57,8 +57,12 @@ internal static class AcceptanceBalancedLaneExpander
             if (owners.Count > 1) throw new InvalidDataException($"Test class '{item.FullName}' has multiple constrained lanes.");
             if (owners.Count == 0) pool.Add(item);
         }
-        foreach (var collection in orderedClasses.Where(item => item.Collection is not null)
-                     .GroupBy(item => item.Collection, StringComparer.Ordinal))
+        var projectPathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        // xUnit collections are scoped to their test assembly. Synthetic inputs share one implicit assembly.
+        var collections = orderedClasses.Where(item => item.Collection is not null)
+            .GroupBy(item => item.TestProjectPath, projectPathComparer)
+            .SelectMany(project => project.GroupBy(item => item.Collection, StringComparer.Ordinal));
+        foreach (var collection in collections)
         {
             if (!collection.Any(item => item.Constraint is not null) ||
                 collection.Select(item => item.Constraint).Distinct(StringComparer.Ordinal).Count() == 1) continue;

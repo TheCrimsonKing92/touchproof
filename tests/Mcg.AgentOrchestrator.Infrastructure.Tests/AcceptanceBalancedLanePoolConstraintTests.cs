@@ -38,7 +38,7 @@ public sealed class AcceptanceBalancedLanePoolConstraintTests
     {
         var root = InfrastructureTestSupport.FindRepositoryRoot();
         var settings = AcceptanceGateEngineSettings.Load(root);
-        var scanned = AcceptanceTestClassSourceScanner.Scan(root);
+        var scanned = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root);
         var hostMethods = new[] { typeof(SshRemoteLaneExecutorRealTransportTests), typeof(GoalWorktreeTestsSeedIsolation) }
             .SelectMany(type => type.GetMethods().Select(method => new TestDescriptor(method.Name, method.Name,
                 type.FullName!, method.Name, method.GetCustomAttributes(typeof(Xunit.TraitAttribute), inherit: true)
