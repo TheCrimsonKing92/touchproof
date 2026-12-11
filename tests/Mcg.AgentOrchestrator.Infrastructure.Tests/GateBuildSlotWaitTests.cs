@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Parallel safe: each fact owns its build root and scopes its process snapshot.
 public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRootedTestBase
 {
+    private const int ReleasedSlotIndex = 0;
     private readonly RecordingTimeProvider _clock = new();
     private string AttemptRoot => Path.Combine(StorageRoot.RootPath, "attempts");
     private string StateDirectory => Path.Combine(StorageRoot.RootPath, ".orchestrator");
@@ -19,15 +20,14 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
     public void WaitingGateTakesFreedStableSlotAheadOfQueuedRepairCheck()
     {
         using var snapshot = IsolateProcessSnapshot();
-        using var first = HoldSlot(0);
-        using var second = HoldSlot(1);
+        using var slots = new HeldSlots(HoldSlot);
         var candidate = CreateCandidate(new AgentOrchestratorKernel());
         var coordinator = CreateCoordinator();
 
         AssertHeld(coordinator, candidate);
         _clock.Advance(TimeSpan.FromSeconds(1));
         Queue.Register(Repair);
-        first.Dispose();
+        slots.Release(ReleasedSlotIndex);
 
         var repair = AcquireRepairSlot();
         using var unexpectedRepairLease = (repair as DotnetBuildLeaseAcquisition.Acquired)?.Lease;
@@ -49,8 +49,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
     public void HeldSlotsAcrossTicksCreateNoAttemptArtifacts()
     {
         using var snapshot = IsolateProcessSnapshot();
-        using var first = HoldSlot(0);
-        using var second = HoldSlot(1);
+        using var slots = new HeldSlots(HoldSlot);
         var candidate = CreateCandidate(new AgentOrchestratorKernel());
         var coordinator = CreateCoordinator();
         var ticketPath = TicketPath(candidate);
@@ -70,7 +69,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
         }
 
         AssertTransition(Assert.Single(WaitEvents(candidate)), "enter", "slots-unavailable");
-        first.Dispose();
+        slots.Release(ReleasedSlotIndex);
         var launched = Evaluate(coordinator, candidate);
         Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, launched.Attempt.Outcome);
         Assert.Equal(launched.Attempt.MetadataPath, Assert.Single(AttemptFiles(candidate)));
@@ -83,8 +82,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
     public void WaitBoundExpiryFallsThroughToExistingBusyFault()
     {
         using var snapshot = IsolateProcessSnapshot();
-        using var first = HoldSlot(0);
-        using var second = HoldSlot(1);
+        using var slots = new HeldSlots(HoldSlot);
         var candidate = CreateCandidate(new AgentOrchestratorKernel());
         var coordinator = CreateCoordinator();
 
@@ -112,8 +110,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
     public async Task TicketRemovedOnLaunchAndWhenGoalLeavesVerified()
     {
         using var snapshot = IsolateProcessSnapshot();
-        using var first = HoldSlot(0);
-        using var second = HoldSlot(1);
+        using var slots = new HeldSlots(HoldSlot);
         var kernel = new AgentOrchestratorKernel();
         var launching = CreateCandidate(kernel);
         var parked = CreateCandidate(kernel);
@@ -123,11 +120,11 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
 
         AssertHeld(coordinator, launching);
         Assert.True(File.Exists(TicketPath(launching)));
-        first.Dispose();
+        slots.Release(ReleasedSlotIndex);
         Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, Evaluate(coordinator, launching).Attempt.Outcome);
         Assert.False(File.Exists(TicketPath(launching)));
 
-        using var replacement = HoldSlot(0);
+        using var replacement = HoldSlot(ReleasedSlotIndex);
         AssertHeld(coordinator, parked);
         Queue.Register(Repair);
         Assert.True(File.Exists(TicketPath(parked)));
@@ -149,8 +146,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
     public async Task FailedOwnedLaunchReleasesTicketForQueuedRepair()
     {
         using var snapshot = IsolateProcessSnapshot();
-        using var first = HoldSlot(0);
-        using var second = HoldSlot(1);
+        using var slots = new HeldSlots(HoldSlot);
         var kernel = new AgentOrchestratorKernel();
         var candidate = CreateCandidate(kernel);
         var state = new SqliteOrchestratorStateRepository(Path.Combine(StateDirectory, "state.db"));
@@ -165,7 +161,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
 
         AssertHeld(coordinator, candidate);
         Queue.Register(Repair);
-        first.Dispose();
+        slots.Release(ReleasedSlotIndex);
 
         var failed = Evaluate(coordinator, candidate).Attempt;
         Assert.True(ticketPresentAtLaunch);
@@ -185,8 +181,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
     public void CapacityHoldDoesNotCountAsMissedActivationAdmission()
     {
         using var snapshot = IsolateProcessSnapshot();
-        using var first = HoldSlot(0);
-        using var second = HoldSlot(1);
+        using var slots = new HeldSlots(HoldSlot);
         using var probe = new ActivationAdmissionProbeScope(new MemoryStream());
         ActivationAdmissionProbeScope.Current.Value = probe;
         var tracker = new ActivationAdmissionProbeTracker();
@@ -203,7 +198,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
         tracker.Observe(held.Format(), _clock.GetUtcNow());
         Assert.Null(tracker.NextDeadline);
 
-        first.Dispose();
+        slots.Release(ReleasedSlotIndex);
         var launched = Evaluate(coordinator, candidate);
         var admitted = probe.Take(tick: 2);
         Assert.Equal("admitted", admitted.Phase);
@@ -214,8 +209,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
     public void SerialFallbackLaunchesWhileStableSlotsAreHeld()
     {
         using var snapshot = IsolateProcessSnapshot();
-        using var first = HoldSlot(0);
-        using var second = HoldSlot(1);
+        using var slots = new HeldSlots(HoldSlot);
         var candidate = CreateCandidate(new AgentOrchestratorKernel());
         var coordinator = CreateCoordinator();
         var ran = false;
@@ -237,8 +231,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
     public void AttemptCreationFailureReleasesTicketForQueuedRepair()
     {
         using var snapshot = IsolateProcessSnapshot();
-        using var first = HoldSlot(0);
-        using var second = HoldSlot(1);
+        using var slots = new HeldSlots(HoldSlot);
         var candidate = CreateCandidate(new AgentOrchestratorKernel());
         var coordinator = CreateCoordinator();
 
@@ -246,7 +239,7 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
         Queue.Register(Repair);
         var attemptDirectory = Directory.CreateDirectory(GoalAttemptDirectory(candidate));
         File.WriteAllText(Path.Combine(attemptDirectory.FullName, "attempt-sequence.txt"), "2147483647");
-        first.Dispose();
+        slots.Release(ReleasedSlotIndex);
 
         Assert.Throws<OverflowException>(() => Evaluate(coordinator, candidate));
         Assert.False(File.Exists(TicketPath(candidate)));
@@ -258,14 +251,13 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
     public void OwnedProcessFailureBeforeAcquisitionReleasesTicketForQueuedRepair()
     {
         using var snapshot = IsolateProcessSnapshot();
-        using var first = HoldSlot(0);
-        using var second = HoldSlot(1);
+        using var slots = new HeldSlots(HoldSlot);
         var candidate = CreateCandidate(new AgentOrchestratorKernel());
         var coordinator = CreateCoordinator(launchOwnedProcess: _ => new(Environment.ProcessId));
 
         AssertHeld(coordinator, candidate);
         Queue.Register(Repair);
-        first.Dispose();
+        slots.Release(ReleasedSlotIndex);
 
         var launched = Evaluate(coordinator, candidate);
         Assert.True(File.Exists(TicketPath(candidate)));
@@ -346,4 +338,31 @@ public sealed class GateBuildSlotWaitTests : DotnetBuildEnvironmentManagerRooted
 
     private static void AssertTransition(ConductEventRecord evt, string transition, string reason) =>
         Assert.Equal($"state=awaiting-build-slot transition={transition} reason={reason}", evt.Detail);
+
+    private sealed class HeldSlots : IDisposable
+    {
+        private readonly List<DotnetBuildEnvironmentLease> _leases = [];
+
+        public HeldSlots(Func<int, DotnetBuildEnvironmentLease> acquire)
+        {
+            try
+            {
+                for (var slot = 0; slot < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount; slot++)
+                    _leases.Add(acquire(slot));
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        public void Release(int slot) => _leases[slot].Dispose();
+
+        public void Dispose()
+        {
+            foreach (var lease in _leases)
+                lease.Dispose();
+        }
+    }
 }

@@ -2188,12 +2188,15 @@ public sealed class GoalWorktreeAcceptanceContentionTests : GoalWorktreeTestBase
         var kernel = new AgentOrchestratorKernel();
         var goal = CreateCompletedGoal(kernel, "Verify the owned acceptance permit namespace.", Environment.CurrentDirectory);
         var candidate = ConductorParallelAcceptanceCandidate.Create(goal, 0, ["src/Owned.cs"], "branch", "main");
+        var heldPermits = new List<FileStream>();
         try
         {
-            using var first = DotnetBuildEnvironmentManager.AcquireLeaseExecutionLock(
-                DotnetBuildEnvironmentManager.CreateStableSlotAttempt(0, storageRoot: owner.StorageRoot), TimeSpan.Zero);
-            using var second = DotnetBuildEnvironmentManager.AcquireLeaseExecutionLock(
-                DotnetBuildEnvironmentManager.CreateStableSlotAttempt(1, storageRoot: owner.StorageRoot), TimeSpan.Zero);
+            for (var slot = 0; slot < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount; slot++)
+            {
+                heldPermits.Add(DotnetBuildEnvironmentManager.AcquireLeaseExecutionLock(
+                    DotnetBuildEnvironmentManager.CreateStableSlotAttempt(slot, storageRoot: owner.StorageRoot), TimeSpan.Zero));
+            }
+
             _ = DotnetBuildEnvironmentManager.CreateStableSlotAttempt(0, storageRoot: other.StorageRoot);
             var selectedRoot = useOwningRoot ? owner.StorageRoot : other.StorageRoot;
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
@@ -2217,6 +2220,9 @@ public sealed class GoalWorktreeAcceptanceContentionTests : GoalWorktreeTestBase
         }
         finally
         {
+            foreach (var permit in heldPermits)
+                permit.Dispose();
+
             if (Directory.Exists(attemptRoot)) Directory.Delete(attemptRoot, recursive: true);
         }
     }

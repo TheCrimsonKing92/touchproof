@@ -46,6 +46,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdenti
         var runId = train ? ConductorDriver.TrainGateRunIdentity(memberIds)
             : ConductorDriver.CohortGateRunIdentity(memberIds);
         var environment = new DotnetBuildEnvironment(
+            // This heartbeat fixture describes slot 0 and leaves the stable slot grid free.
             "grouped-run", root, Path.Combine(root, "artifacts"),
             Path.Combine(root, "build-slots", "build-0.lock"), [], "grouped-run", BuildPermitIndex: 0);
         string? primaryPath = null;
@@ -103,6 +104,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdenti
         };
         var runClass = kind == "focused" ? GateHeartbeatRunClass.FocusedEvidence : GateHeartbeatRunClass.Acceptance;
         var environment = new DotnetBuildEnvironment(
+            // This heartbeat fixture describes slot 0 and leaves the stable slot grid free.
             "owner-run", root, Path.Combine(root, "artifacts"),
             Path.Combine(root, "build-slots", "build-0.lock"), [], "owner-run", BuildPermitIndex: 0);
         string? primaryPath = null;

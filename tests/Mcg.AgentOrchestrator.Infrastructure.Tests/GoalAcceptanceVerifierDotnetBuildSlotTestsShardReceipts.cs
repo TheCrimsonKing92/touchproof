@@ -273,6 +273,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsShardReceipts : Go
         var operatorDirectory = Path.Combine(root, "operator");
         var executionLockPath = Path.Combine(root, "build-slots", "build-0.lock");
         var gateBuild = new DotnetBuildEnvironment(
+            // The gate and operator share one fixture lock and leave the other slots free.
             "gate-chaos",
             Path.Combine(root, "gate-build"),
             Path.Combine(root, "gate-build", "artifacts"),
