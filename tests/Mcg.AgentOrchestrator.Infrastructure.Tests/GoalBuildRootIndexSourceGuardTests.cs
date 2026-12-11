@@ -19,6 +19,8 @@ public sealed class GoalBuildRootIndexSourceGuardTests
     [InlineData("var goals = Path.Combine(storage, \"goals\"); Directory.CreateDirectory(Path.Combine(goals, prefix));", false)]
     [InlineData("Directory.CreateDirectory(Path.Join(storage, \"goals\", prefix));", false)]
     [InlineData("var goals = System.IO.Path.Join(storage, \"goals\"); Make(Path.Join(goals, prefix));", false)]
+    [InlineData("Directory.CreateDirectory(Combine(storage, \"goals\", prefix));", false)]
+    [InlineData("Make(Join(storage, \"goals\", prefix));", false)]
     [InlineData("if (enabled) GoalBuildRootIndex.EnsureRecorded(index, root, id, repo, () => {}); Make(artifacts);", false)]
     [InlineData("GoalBuildRootIndex.EnsureRecorded(index, otherRoot, otherId, repo, () => Make(artifacts));", false)]
     [InlineData("GoalBuildRootIndex.EnsureRecorded(index, root, id, repo, () => Directory.CreateDirectory(artifacts));", true)]
@@ -26,11 +28,14 @@ public sealed class GoalBuildRootIndexSourceGuardTests
     [InlineData("GoalBuildRootIndex.EnsureRecorded(index, Paths.NestedRoot(), id, repo, () => Directory.CreateDirectory(Paths.NestedRoot()));", true)]
     [InlineData("GoalBuildRootIndex.RecordOwner(index, root, id, repo, start, () => Make(artifacts));", true)]
     [InlineData("GoalBuildRootIndex.EnsureRecorded(index, Path.Combine(storage, \"goals\", prefix), id, repo, () => Directory.CreateDirectory(Path.Join(storage, \"goals\", prefix)));", true)]
+    [InlineData("GoalBuildRootIndex.EnsureRecorded(index, Combine(storage, \"goals\", prefix), id, repo, () => Make(Join(storage, \"goals\", prefix)));", true)]
     [InlineData("Directory.CreateDirectory(string.Join(\"goals\", parts));", true)]
     [InlineData("var store = StatePath(root); Make(store);", true)]
     public void Guard_requires_registration_on_the_creation_path(string body, bool passes)
     {
         var tree = CSharpSyntaxTree.ParseText($$"""
+            using static System.IO.Path;
+
             class Fixture {
                 void Build() {
                     var root = GoalRoot(id);
@@ -253,9 +258,23 @@ public sealed class GoalBuildRootIndexSourceGuardTests
         return bindings;
     }
 
-    private static bool IsPathJoin(InvocationExpressionSyntax call) => call.Expression.ToString() is
-        "Path.Combine" or "Path.Join" or "System.IO.Path.Combine" or "System.IO.Path.Join"
-        or "global::System.IO.Path.Combine" or "global::System.IO.Path.Join";
+    private static bool IsPathJoin(InvocationExpressionSyntax call)
+    {
+        if (call.Expression.ToString() is "Path.Combine" or "Path.Join" or "System.IO.Path.Combine" or "System.IO.Path.Join"
+            or "global::System.IO.Path.Combine" or "global::System.IO.Path.Join")
+            return true;
+
+        if (call.Expression is not IdentifierNameSyntax { Identifier.ValueText: "Combine" or "Join" })
+            return false;
+
+        return call.Ancestors().SelectMany(node => node switch
+        {
+            CompilationUnitSyntax unit => unit.Usings,
+            BaseNamespaceDeclarationSyntax ns => ns.Usings,
+            _ => default
+        }).Any(import => import.StaticKeyword.IsKind(SyntaxKind.StaticKeyword)
+            && import.Name?.ToString() is "System.IO.Path" or "global::System.IO.Path");
+    }
 
     private static string CallName(InvocationExpressionSyntax call) => call.Expression switch
     {
