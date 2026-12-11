@@ -105,7 +105,26 @@ internal static class AttentionReadGoalSelection
         IReadOnlyList<HumanInputRequestSnapshot> openWaits,
         IReadOnlyList<CollaborationItem> storedItems,
         IReadOnlyList<CollaborationItem> attentionQueue,
-        IReadOnlyList<GoalId>? postLandingDutyGoalIds = null)
+        IReadOnlyList<GoalId>? postLandingDutyGoalIds = null) =>
+        SelectCore(metadata, openWaits,
+            storedItems.Select(item => (item.GoalId, item.Type, item.Status)),
+            attentionQueue.Select(item => (item.GoalId, item.Type)), postLandingDutyGoalIds);
+
+    internal static Result SelectFromQueueSummaries(
+        IReadOnlyList<GoalSummary> metadata,
+        IReadOnlyList<HumanInputRequestSnapshot> openWaits,
+        IReadOnlyList<CollaborationItemSummary> attentionQueue,
+        IReadOnlyList<GoalId> postLandingDutyGoalIds) =>
+        SelectCore(metadata, openWaits,
+            attentionQueue.Select(item => (item.GoalId, item.Type, item.Status)),
+            attentionQueue.Select(item => (item.GoalId, item.Type)), postLandingDutyGoalIds);
+
+    private static Result SelectCore(
+        IReadOnlyList<GoalSummary> metadata,
+        IReadOnlyList<HumanInputRequestSnapshot> openWaits,
+        IEnumerable<(string? GoalId, CollaborationItemType Type, CollaborationItemStatus Status)> storedItems,
+        IEnumerable<(string? GoalId, CollaborationItemType Type)> attentionQueue,
+        IReadOnlyList<GoalId>? postLandingDutyGoalIds)
     {
         var goals = metadata.ToDictionary(goal => goal.Id, StringComparer.OrdinalIgnoreCase);
         var parked = metadata
@@ -139,6 +158,24 @@ internal static class AttentionReadGoalSelection
             .ToArray();
         return new Result(false, ids);
     }
+}
+
+internal static class AttentionClarificationIdentity
+{
+    // Full keys disambiguate colliding or single-token topics. Include resolved items when checking
+    // for collisions so answering one clarification does not change the displayed id of another.
+    internal static string DisplayId(string correlationKey, IEnumerable<string> identityKeys)
+    {
+        var topicId = TopicId(correlationKey);
+        var collides = identityKeys.Any(other =>
+            !string.Equals(other, correlationKey, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(TopicId(other), topicId, StringComparison.OrdinalIgnoreCase));
+        var selfDescribing = (topicId.Length <= 8 && topicId.All(Uri.IsHexDigit)) ||
+            topicId.Contains('-', StringComparison.Ordinal);
+        return collides || !selfDescribing ? correlationKey : topicId;
+    }
+
+    internal static string TopicId(string correlationKey) => correlationKey[(correlationKey.LastIndexOf(':') + 1)..];
 }
 
 internal static class AttentionShowParkedState
@@ -210,7 +247,7 @@ internal static class AttentionShowParkedState
         OrchestratorWorkspace workspace, IReadOnlyCollection<Goal> goals, CollaborationItemStore store,
         IReadOnlyDictionary<string, string> parkedResolutions, DateTimeOffset now)
     {
-        var resolvedIds = parkedResolutions.Count == 0 ? [] : store.GetAttentionQueueAsync().GetAwaiter().GetResult()
+        var resolvedIds = parkedResolutions.Count == 0 ? [] : store.GetAttentionQueueSummaryAsync().GetAwaiter().GetResult()
             .Where(item => item.GoalId is not null && parkedResolutions.ContainsKey(item.GoalId))
             .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         if (resolvedIds.Count == 0)

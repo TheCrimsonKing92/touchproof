@@ -578,7 +578,7 @@ internal sealed class DotnetBaseBuildCache
         {
             if (Directory.Exists(path))
             {
-                Directory.Delete(path, recursive: true);
+                RecursiveDirectoryRemoval.Delete(path);
             }
 
             return true;

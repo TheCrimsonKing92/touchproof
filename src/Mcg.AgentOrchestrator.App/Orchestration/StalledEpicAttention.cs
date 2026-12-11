@@ -42,10 +42,9 @@ internal sealed class StalledEpicAttention
             return 0;
         }
         _lastReadFailure = null;
-        var items = _store.ListAsync().GetAwaiter().GetResult();
+        var items = _store.ListCorrelationStatusesAsync(Prefix).GetAwaiter().GetResult();
         var knownKeys = items.Select(item => item.CorrelationKey).ToHashSet(StringComparer.Ordinal);
-        var open = items.Where(item => !CollaborationItemLifecycle.IsTerminal(item.Status) &&
-            item.CorrelationKey?.StartsWith(Prefix, StringComparison.Ordinal) == true).ToArray();
+        var open = items.Where(item => !CollaborationItemLifecycle.IsTerminal(item.Status)).ToArray();
         var stalledPrefixes = new HashSet<string>(StringComparer.Ordinal);
         var changes = 0;
         foreach (var candidate in candidates)
@@ -71,13 +70,13 @@ internal sealed class StalledEpicAttention
                     string.Join("\n", lines), key).GetAwaiter().GetResult();
                 changes++;
             }
-            foreach (var item in open.Where(item => item.CorrelationKey!.StartsWith(epicPrefix, StringComparison.Ordinal) &&
+            foreach (var item in open.Where(item => item.CorrelationKey.StartsWith(epicPrefix, StringComparison.Ordinal) &&
                 item.CorrelationKey != key))
-                if (_store.TryResolveAsync(item.CorrelationKey!, "stalled set changed").GetAwaiter().GetResult()) changes++;
+                if (_store.TryResolveAsync(item.CorrelationKey, "stalled set changed").GetAwaiter().GetResult()) changes++;
         }
         foreach (var item in open.Where(item => !stalledPrefixes.Any(prefix =>
-            item.CorrelationKey!.StartsWith(prefix, StringComparison.Ordinal))))
-            if (_store.TryResolveAsync(item.CorrelationKey!, "epic no longer stalled").GetAwaiter().GetResult()) changes++;
+            item.CorrelationKey.StartsWith(prefix, StringComparison.Ordinal))))
+            if (_store.TryResolveAsync(item.CorrelationKey, "epic no longer stalled").GetAwaiter().GetResult()) changes++;
         return changes;
     }
 

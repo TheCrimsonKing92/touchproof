@@ -704,8 +704,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
             JournalAutoCloseSourceBacklogItem(context, landedGoal);
 
             var resolvedAttentionItems = CollaborationItemStore.ForDirectory(context.Workspace.OrchestratorDirectory)
-                .ResolveOpenForGoalAsync(
-                    landedId.Value,
+                .ResolveOpenForTerminalGoalAsync(
+                    landedId.Value, landedGoal.Status,
                     $"goal terminalized from merge evidence at {landedMergeSha}")
                 .GetAwaiter()
                 .GetResult();

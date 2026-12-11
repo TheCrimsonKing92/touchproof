@@ -10,7 +10,7 @@ internal sealed class StalledEvidenceWaitAttention(
 
     internal void ReconcileAll(IEnumerable<Goal> goals)
     {
-        var open = store.GetAttentionQueueAsync().GetAwaiter().GetResult()
+        var open = store.GetAttentionQueueSummaryAsync().GetAwaiter().GetResult()
             .Where(item => !CollaborationItemLifecycle.IsTerminal(item.Status) &&
                 item.CorrelationKey?.StartsWith(Prefix, StringComparison.Ordinal) == true)
             .Select(item => item.GoalId).ToHashSet(StringComparer.Ordinal);
