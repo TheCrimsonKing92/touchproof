@@ -211,7 +211,11 @@ public static class DotnetBuildEnvironmentManager
         };
     }
 
-    internal static DotnetBuildEnvironment ResolveGoalEnvironment(GoalId goalId, DotnetBuildStorageRoot? storageRoot = null)
+    internal static DotnetBuildEnvironment ResolveGoalEnvironment(GoalId goalId, DotnetBuildStorageRoot? storageRoot = null) =>
+        ResolveGoalEnvironment(goalId, storageRoot, GoalBuildRootRepository());
+
+    internal static DotnetBuildEnvironment ResolveGoalEnvironment(GoalId goalId, DotnetBuildStorageRoot? storageRoot,
+        string repositoryRoot)
     {
         storageRoot ??= CaptureStorageRoot();
         ArgumentNullException.ThrowIfNull(goalId);
@@ -222,9 +226,12 @@ public static class DotnetBuildEnvironmentManager
         var artifactsPath = Path.Combine(root, "artifacts");
         var buildPermitIndex = BuildSlotIndex(Prefix(goalId));
         var executionLockPath = BuildSlotExecutionLockPath(buildPermitIndex, storageRoot);
-        Directory.CreateDirectory(leaseDirectory);
-        Directory.CreateDirectory(artifactsPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(executionLockPath)!);
+        GoalBuildRootIndex.EnsureRecorded(GoalBuildRootIndex.ForCreation(repositoryRoot), root, goalId, repositoryRoot, () =>
+        {
+            Directory.CreateDirectory(leaseDirectory);
+            Directory.CreateDirectory(artifactsPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(executionLockPath)!);
+        });
 
         return new DotnetBuildEnvironment(
             leaseId,
@@ -479,9 +486,12 @@ public static class DotnetBuildEnvironmentManager
         // The rotated lease stays inside the goal root of the same storage root the lease came from:
         // resolving it ambiently would write another root's lease into the current-directory namespace
         // (and can fail outright across volumes).
-        var rotatedRoot = Path.Combine(GoalRoot(goalId, storageRoot), "rotated-leases");
-        Directory.CreateDirectory(rotatedRoot);
+        var root = GoalRoot(goalId, storageRoot);
+        var rotatedRoot = Path.Combine(root, "rotated-leases");
         var target = Path.Combine(rotatedRoot, $"{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Sanitize(reason)}");
+        var index = GoalBuildRootIndex.ForCreation();
+        GoalBuildRootIndex.EnsureRecorded(index, root, goalId, GoalBuildRootRepository(),
+            () => Directory.CreateDirectory(rotatedRoot));
         try
         {
             Directory.Move(leaseDirectory, target);
@@ -1019,39 +1029,43 @@ public static class DotnetBuildEnvironmentManager
         var artifactsPath = Path.Combine(root, "artifacts");
         var buildPermitIndex = BuildSlotIndex(Prefix(goalId));
         var executionLockPath = BuildSlotExecutionLockPath(buildPermitIndex, storageRoot);
-        Directory.CreateDirectory(leaseDirectory);
-        Directory.CreateDirectory(artifactsPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(executionLockPath)!);
-        var staleLockCleared = TryClearStaleLock(lockPath, out var reclaimedProcessId);
-        if (staleLockCleared)
+        var canonicalRepository = GoalBuildRootRepository(repositoryRoot);
+        var staleLockCleared = false;
+        GoalBuildRootIndex.RecordOwner(GoalBuildRootIndex.ForCreation(repositoryRoot), root,
+            goalId, canonicalRepository, ownerProcessStartedAt, () =>
         {
-            File.WriteAllText(
-                Path.Combine(leaseDirectory, GoalLeaseReclaimPendingFileName),
-                JsonSerializer.Serialize(
-                    new DotnetBuildStaleLeaseReclaim.GoalLeaseReclaim(reclaimedProcessId, lockPath),
-                    JsonOptions));
-        }
+            Directory.CreateDirectory(leaseDirectory);
+            Directory.CreateDirectory(artifactsPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(executionLockPath)!);
+            staleLockCleared = TryClearStaleLock(lockPath, out var reclaimedProcessId);
+            if (staleLockCleared)
+            {
+                File.WriteAllText(
+                    Path.Combine(leaseDirectory, GoalLeaseReclaimPendingFileName),
+                    JsonSerializer.Serialize(
+                        new DotnetBuildStaleLeaseReclaim.GoalLeaseReclaim(reclaimedProcessId, lockPath),
+                        JsonOptions));
+            }
 
-        File.WriteAllText(lockPath, Environment.ProcessId.ToString());
-        File.WriteAllText(metadataPath, JsonSerializer.Serialize(
-            new GoalBuildEnvironmentLeaseMetadata(
-                1,
-                goalId.Value,
-                Prefix(goalId),
-                leaseId,
-                root,
-                artifactsPath,
-                Environment.ProcessId,
-                Environment.MachineName,
-                DateTimeOffset.UtcNow,
-                attemptName,
-                staleLockCleared,
-                staleLockCleared ? reclaimedProcessId : null,
-                Path.GetFullPath(repositoryRoot ??
-                    Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_REPOSITORY_ROOT") ??
-                    Environment.CurrentDirectory),
-                ownerProcessStartedAt),
-            JsonOptions));
+            File.WriteAllText(lockPath, Environment.ProcessId.ToString());
+            File.WriteAllText(metadataPath, JsonSerializer.Serialize(
+                new GoalBuildEnvironmentLeaseMetadata(
+                    1,
+                    goalId.Value,
+                    Prefix(goalId),
+                    leaseId,
+                    root,
+                    artifactsPath,
+                    Environment.ProcessId,
+                    Environment.MachineName,
+                    DateTimeOffset.UtcNow,
+                    attemptName,
+                    staleLockCleared,
+                    staleLockCleared ? reclaimedProcessId : null,
+                    canonicalRepository,
+                    ownerProcessStartedAt),
+                JsonOptions));
+        });
 
         var environment = new DotnetBuildEnvironment(
             leaseId,
@@ -1066,6 +1080,10 @@ public static class DotnetBuildEnvironmentManager
             BuildPermitIndex: buildPermitIndex);
         return environment;
     }
+
+    private static string GoalBuildRootRepository(string? repositoryRoot = null) =>
+        Path.GetFullPath(repositoryRoot ??
+            Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_REPOSITORY_ROOT") ?? Environment.CurrentDirectory);
 
     private static IReadOnlyList<string> BuildArguments(string artifactsPath) =>
     [
