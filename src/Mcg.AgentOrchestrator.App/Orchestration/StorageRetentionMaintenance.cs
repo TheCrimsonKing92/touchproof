@@ -1522,9 +1522,7 @@ internal static partial class StorageRetentionMaintenance
                     continue;
                 }
 
-                var refreshedOwner = candidate.SummaryStamp is null
-                    ? EvidenceRetentionPolicy.ResolveOwner(refreshedAttempts, candidate.File.FullName, refreshedOwnerRecords)
-                    : ResolveFinishedAttemptOwner(root, goal.GoalId, refreshedAttempts, candidate.File.FullName, refreshedOwnerRecords);
+                var refreshedOwner = ResolveCandidateOwner(refreshedOwnerRecords);
                 var refreshedLegacyOwner = EvidenceRetentionPolicy.ResolveLegacyShadowOwner(
                     refreshedAttempts,
                     candidate.File.FullName);
@@ -1593,7 +1591,7 @@ internal static partial class StorageRetentionMaintenance
                 if (eligibility.Disposition != EvidenceEligibility.DeleteWhenSafe)
                 {
                     if (age <= WorkerCompressionAge)
-                        RetainPayloadOwner();
+                        RetainPayloadOwner(refreshedOwner);
                     attemptDecisions.AddFile(new EvidenceRetentionDecision(
                         family,
                         EvidenceRetentionAction.Preserved,
@@ -1614,7 +1612,7 @@ internal static partial class StorageRetentionMaintenance
                 if (!snapshot.TryPrepareDeletion(candidate.File.FullName, candidate.Length,
                     candidate.LastWriteTimeUtc, beforeEachAttemptCandidateDeletion, out var refusalReason))
                 {
-                    RetainPayloadOwner();
+                    RetainPayloadOwner(refreshedOwner);
                     if (refusalReason == "candidate-changed-before-effect")
                         budget.RefreshGoalDirectory(goalDirectory);
                     attemptDecisions.AddFile(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
@@ -1624,6 +1622,22 @@ internal static partial class StorageRetentionMaintenance
                     continue;
                 }
 
+                // The snapshot rechecks attempt facts and file metadata. A fresh scope also sees newly published sidecars.
+                var effectOwner = ResolveCandidateOwner(new AcceptanceArtifactOwnerRecord.ReadScope(goalDirectory, goal.GoalId));
+                if (effectOwner != refreshedOwner)
+                {
+                    RetainPayloadOwner(refreshedOwner);
+                    RetainPayloadOwner(effectOwner);
+                    budget.RefreshGoalDirectory(goalDirectory);
+                    attemptDecisions.AddFile(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
+                        candidate.File.FullName, candidate.GoalId, EvidenceOwnerResolution.UniqueTerminal,
+                        effectOwner.RecordFault ?? "artifact-owner-changed-before-effect",
+                        effectOwner.Attempt?.AttemptId, effectOwner.Attempt?.Ordinal,
+                        OwnershipSource: effectOwner.Source, FactRevision: snapshot.Revision));
+                    continue;
+                }
+
+                // The checked attempt facts and owner still match the inputs to the retention policy.
                 var length = candidate.Length;
                 var deletion = TryDeleteExclusive(candidate.File.FullName);
                 attemptDecisions.AddFile(new EvidenceRetentionDecision(
@@ -1681,14 +1695,19 @@ internal static partial class StorageRetentionMaintenance
                 }
                 else
                 {
-                    RetainPayloadOwner();
+                    RetainPayloadOwner(refreshedOwner);
                 }
 
-                void RetainPayloadOwner()
+                void RetainPayloadOwner(RetentionPathOwner owner)
                 {
-                    if (!isAttemptMetadata && refreshedOwner.Attempt is { } retainedOwner)
+                    if (!isAttemptMetadata && owner.Attempt is { } retainedOwner)
                         retainedPayloadOwners.Add(retainedOwner.AttemptId);
                 }
+
+                RetentionPathOwner ResolveCandidateOwner(AcceptanceArtifactOwnerRecord.ReadScope records) =>
+                    candidate.SummaryStamp is null
+                        ? EvidenceRetentionPolicy.ResolveOwner(refreshedAttempts, candidate.File.FullName, records)
+                        : ResolveFinishedAttemptOwner(root, goal.GoalId, refreshedAttempts, candidate.File.FullName, records);
             }
             if (directoryDeleted > 0 && !snapshot.VerifyUnchanged())
             {

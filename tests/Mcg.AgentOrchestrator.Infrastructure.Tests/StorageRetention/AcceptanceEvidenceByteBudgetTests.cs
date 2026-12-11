@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 
 public sealed class AcceptanceEvidenceByteBudgetTests
@@ -153,6 +154,34 @@ public sealed class AcceptanceEvidenceByteBudgetTests
         Assert.Equal(1, hookCalls);
         Assert.True(File.Exists(candidate));
         AssertRevalidationKept(result, candidate);
+        Assert.Equal(8192L, result.AcceptanceEvidenceUnresolvedAllocatedBytes);
+    }
+
+    [Fact]
+    public void ProjectBudget_OwnerSidecarConflictsBeforeRemoval_KeepsArtifact()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var goal = GoalDirectory(fixture, Gate, First);
+        var oldAttempt = WriteAttempt(goal, "old", 1);
+        WriteAttempt(goal, "final", 2);
+        var candidate = WriteFile(goal, "adapter.out.log", 4097);
+        var owner = new AcceptanceArtifactOwnerRecord.Owner(First, "old", goal);
+        AcceptanceArtifactOwnerRecord.Publish(owner, candidate);
+        var hookCalls = 0;
+
+        var result = Sweep(fixture, 0, [First], beforeCandidate: path =>
+        {
+            if (path != candidate) return;
+            hookCalls++;
+            AcceptanceArtifactOwnerRecord.Publish(owner with { AttemptId = "final" }, candidate);
+        });
+
+        Assert.Equal(1, hookCalls);
+        Assert.True(File.Exists(candidate));
+        Assert.True(File.Exists(oldAttempt));
+        Assert.Contains(result.Decisions, decision => decision.Path == candidate &&
+            decision.Action == EvidenceRetentionAction.RetainedUndecidable &&
+            decision.Reason == "artifact-owner-record-conflicting");
         Assert.Equal(8192L, result.AcceptanceEvidenceUnresolvedAllocatedBytes);
     }
 
