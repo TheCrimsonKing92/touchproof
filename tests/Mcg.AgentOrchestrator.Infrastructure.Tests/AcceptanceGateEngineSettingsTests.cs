@@ -1,6 +1,7 @@
 using System.Reflection;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
 [LiveTreeStructural]
@@ -291,6 +292,8 @@ public sealed class AcceptanceGateEngineSettingsTests
                         : lane).ToArray();
         var runnableClasses = typeof(AcceptanceGateEngineSettingsTests).Assembly.GetTypes()
             .Where(IsRunnableTestClass)
+            // A direct DotnetBuildSlots member in the host-only lane bypasses the shared-key exception.
+            .Where(type => type != typeof(ConductorBatchLoopTestsSelfHandoff))
             .Where(type => type != typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffStdout) &&
                 type != typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSuppressionFailure) &&
                 type != typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffBreakawayFallback))
