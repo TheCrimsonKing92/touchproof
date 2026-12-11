@@ -178,7 +178,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
                     }
 
                     var singleGroup = retained.Select(name => AcceptanceBalancedLanePacker.CollectionGroup(descriptors![name]))
-                        .Distinct(StringComparer.Ordinal).Take(2).Count() == 1;
+                        .Distinct().Take(2).Count() == 1;
                     selectedCosts = new(classSeconds, singleGroup, fallbackClasses);
                 }
                 if (whole)

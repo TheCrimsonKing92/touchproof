@@ -71,29 +71,35 @@ public sealed class IsolationTraitLanePlanFixtureTests : IDisposable
             Assert.Contains(value, error.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void SameCollectionNameAcrossProjectsAllowsDifferentDestinations()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SameCollectionNameAcrossProjectsIsPackedIndependently(bool bothConstrained)
     {
         var (settings, _, _) = CreateRepository();
         const string collection = """[Xunit.Collection("FixtureCollection")]""";
-        WriteClass("TaggedTests", collection + """[Xunit.Trait("Isolation", "EnvMutation")]""");
+        const string isolation = """[Xunit.Trait("Isolation", "EnvMutation")]""";
+        WriteClass("FirstProjectTests", collection + isolation);
         var secondProject = Path.Combine(ProjectDirectory, "SeparateProject");
         Directory.CreateDirectory(Path.Combine(root.FullName, secondProject));
         var secondProjectPath = Path.Combine(root.FullName, secondProject, "Separate.Tests.csproj");
         File.WriteAllText(secondProjectPath, """<Project Sdk="Microsoft.NET.Sdk" />""");
-        WriteClass("UntaggedTests", collection, projectDirectory: secondProject);
+        WriteClass("SecondProjectTests", bothConstrained ? collection + isolation : collection,
+            projectDirectory: secondProject);
 
-        var tagged = Assert.Single(AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root.FullName));
+        var first = Assert.Single(AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root.FullName));
         var secondSources = ImpactReplayChangedSourceRouting.ReadTestProject(secondProjectPath)!.Sources.ToArray();
-        var untagged = Assert.Single(AcceptanceTestClassSourceScanner.ScanWithLaneConstants(root.FullName, secondSources,
+        var second = Assert.Single(AcceptanceTestClassSourceScanner.ScanWithLaneConstants(root.FullName, secondSources,
             sourceTexts: null, testProjectPath: secondProjectPath));
-        Assert.Equal("FixtureCollection", tagged.Collection);
-        Assert.Equal(tagged.Collection, untagged.Collection);
+        Assert.Equal("FixtureCollection", first.Collection);
+        Assert.Equal(first.Collection, second.Collection);
 
-        var (_, balanced, constraints) = AcceptanceBalancedLaneExpander.Partition(
-            settings.InfrastructureTestLanes, [tagged, untagged], settings.BalancedLanePool!);
-        Assert.Equal(tagged, Assert.Single(constraints["EnvMutation"]));
-        Assert.Equal(untagged, Assert.Single(balanced));
+        var plan = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, [first, second],
+            new Dictionary<string, double>(), settings.BalancedLanePool!);
+        var firstLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(plan.Lanes, first.FullName));
+        var secondLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(plan.Lanes, second.FullName));
+        Assert.Equal("EnvMutation 1", firstLane.Name);
+        Assert.Equal(bothConstrained ? "EnvMutation 2" : "Balanced 1", secondLane.Name);
     }
 
     private (AcceptanceGateEngineSettings Settings, string ManifestPath, byte[] Manifest) CreateRepository()
