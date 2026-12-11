@@ -138,7 +138,8 @@ public sealed class WorktreeChangeSetEnumerationParityTests
         var oracle = Scan(forcePerPath: true);
 
         Assert.Contains(fixture.Repo, actual.Enumerations);
-        Assert.Empty(oracle.Enumerations);
+        // The per-path scanner still enumerates the root to discover worktree paths.
+        Assert.Equal(fixture.Repo, Assert.Single(oracle.Enumerations));
         Assert.Equal(oracle.Reason, actual.Reason);
 
         (string? Reason, List<string> Enumerations) Scan(bool forcePerPath)
