@@ -148,7 +148,7 @@ public static class ProviderBudgetHoldSchedules
         return matched;
     }
 
-    internal static bool InvalidatesProbeReservation(ProgressEvent evt, TaskId? taskId) =>
+    private static bool InvalidatesProbeReservation(ProgressEvent evt, TaskId? taskId) =>
         evt.TaskId == taskId && evt.Kind is ProgressKind.TaskRedelegated or ProgressKind.ProviderHoldSubstituted or
             ProgressKind.ProviderCapabilitySubstituted or ProgressKind.TaskCancelled;
 
@@ -422,7 +422,7 @@ public static class ProviderBudgetHoldSchedules
         var completedProbes = probeResults.Where(item => InCurrentGeneration(item) && !scheduleHolds.Contains(item))
             .Select(item => item.Verification)
             .Where(verification => verification is not null && verification.CompletedAt >= firstExhaustion)
-            .Select(verification => verification!).Distinct(ProviderHoldProbeCompletion.Comparer).ToArray();
+            .Select(verification => verification!).Distinct().ToArray();
         var k = currentHolds.Count(item => scheduleHolds.Contains(item) && (reset is null ||
                 item.Dispatch!.DispatchedAt >= reset.AppliedAt && item.Dispatch.DispatchedAt >= reset.Marker.ResetAt &&
                 InCurrentGeneration(item)));
