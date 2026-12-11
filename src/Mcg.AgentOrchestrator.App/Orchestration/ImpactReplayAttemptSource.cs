@@ -19,7 +19,7 @@ internal static class ImpactReplayAttemptSource
         var attempts = new List<ImpactReplayStoredAttempt>();
         string[] directories = goalIds is null ? [directory] : goalIds.Select(id => Path.Combine(directory, id))
             .Where(Directory.Exists).ToArray();
-        var inputPaths = directories.SelectMany(root => Directory.EnumerateFiles(root, "*.attempt.json", SearchOption.AllDirectories))
+        var inputPaths = directories.SelectMany(root => AttemptReceiptEnumerator.Enumerate(root))
             .Order(StringComparer.Ordinal).ToArray();
         sink.InventoryDiscovered(inputPaths.Length);
         foreach (var path in inputPaths)

@@ -147,7 +147,7 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
 
     internal IEnumerable<ConductorGroupedGateAttempt> ReadAll() =>
         Directory.Exists(_root)
-            ? Directory.EnumerateFiles(_root, "*.attempt.json", SearchOption.AllDirectories)
+            ? AttemptReceiptEnumerator.Enumerate(_root)
                 .Select(ReadAttempt)
                 .OrderBy(attempt => attempt.StartedAt)
                 .ToArray()

@@ -102,8 +102,8 @@ internal sealed class CostGoalOutcomeGateLedgerReader(string orchestratorDirecto
         string[] metadataPaths;
         try
         {
-            metadataPaths = Directory.GetFiles(Path.Combine(orchestratorDirectory, "grouped-gate-attempts"),
-                "*.attempt.json", SearchOption.AllDirectories);
+            metadataPaths = AttemptReceiptEnumerator.Enumerate(
+                Path.Combine(orchestratorDirectory, "grouped-gate-attempts")).ToArray();
         }
         catch (DirectoryNotFoundException) { return false; }
         foreach (var metadataPath in metadataPaths)

@@ -105,7 +105,7 @@ internal sealed class MainFullVerificationRunner(
         try
         {
             var solo = Directory.Exists(soloAttemptRoot)
-                ? Directory.EnumerateFiles(soloAttemptRoot, "*.attempt.json", SearchOption.AllDirectories)
+                ? AttemptReceiptEnumerator.Enumerate(soloAttemptRoot)
                     .Select(path => (Path: path, Attempt: ReadSoloAttempt(path, ReportFallback)))
                     .Where(entry => entry.Attempt is not null)
                     .Select(entry => (entry.Path, Attempt: entry.Attempt!)).ToArray()

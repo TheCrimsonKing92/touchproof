@@ -336,7 +336,7 @@ Use this procedure when self-relaunch is disabled, when activation reverts, or w
 1. Run `mcg-orchestrator.cmd conductor stop --drain` and record the reported PID and drain file path.
 2. Wait for `LOOP_DRAINED` in `.orchestrator\logs\conduct-events.log`. If the loop reports `LOOP_STOP reason=drain-timeout`, inspect the unfinished identities in that event. Use `conductor status` to check the owner.
 3. Confirm that recorded PID is no longer running with `Get-RepoProcessInfo.ps1 -Id <pid> -IncludeChildren`. An orderly exit normally removes `conduct-loop.lock`; if it remains, remove it only after the owner PID is confirmed dead.
-4. Remove the recorded drain file and run `mcg-orchestrator.cmd conductor start --clear-stop`. The foreground launcher's HEAD/source freshness check prepares current code. `conductor start` binds the resolved workspace and launches that same managed runtime through `Start-OrchestratorCommand.ps1`. For an incompatible schema advance, first complete the explicit quiet setup transition described above.
+4. Remove the recorded drain file and run `mcg-orchestrator.cmd conductor start --clear-stop`. Without an override, the launcher runs the adopted build recorded in `.orchestrator/continuity/home-build-adoption.json`. After `ACTIVATION_REVERTED`, that record still names the restored build, so a plain start relaunches the old code. To start on the current HEAD, set `$env:MCG_ORCHESTRATOR_LAUNCHER_INTREE = '1'` in the same PowerShell call before `conductor start --clear-stop`. The launcher then builds HEAD fresh. Confirm that `conductor status` reads `Generation: current with main`. When activations revert as `TickStall` because ticks run longer than the first-tick window, also set `$env:MCG_ORCHESTRATOR_ACTIVATION_STALL_MINUTES` in that call (default 10). `conductor start` binds the resolved workspace and launches that same managed runtime through `Start-OrchestratorCommand.ps1`. For an incompatible schema advance, first complete the explicit quiet setup transition described above.
 
 ```powershell
 .\scripts\Invoke-RepoScript.ps1 scripts\Get-OrchestratorSnapshot.ps1 -GoalPrefix <goal-prefix>
@@ -350,6 +350,8 @@ if (Test-Path -LiteralPath .orchestrator\conduct-loop.lock) {
 }
 # Use the drain file path printed by conductor stop --drain:
 Remove-Item -LiteralPath <reported-drain-file-path> -ErrorAction Stop
+# After ACTIVATION_REVERTED, build and run current HEAD instead of the adopted build:
+$env:MCG_ORCHESTRATOR_LAUNCHER_INTREE = '1'
 .\mcg-orchestrator.cmd conductor start --clear-stop
 # Fallback launcher when the conductor CLI is unavailable:
 $env:MCG_DISPATCH_MAX_RUNTIME_MIN = '120'

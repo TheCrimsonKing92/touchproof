@@ -2476,7 +2476,7 @@ internal static partial class StorageRetentionMaintenance
     }
 
     private static IEnumerable<AttemptRecordFile> EnumerateAttemptRecordPaths(string directory) =>
-        Directory.EnumerateFiles(directory, "*.attempt.json", SearchOption.TopDirectoryOnly)
+        Directory.EnumerateFiles(directory, AttemptReceiptEnumerator.SearchPattern, SearchOption.TopDirectoryOnly)
             .Select(path => new AttemptRecordFile(path, null));
 
     private static List<AttemptRecordFile>? TryReadWindowsAttemptRecordStamps(string directory)
