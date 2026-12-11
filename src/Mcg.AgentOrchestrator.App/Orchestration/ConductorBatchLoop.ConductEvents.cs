@@ -136,20 +136,6 @@ internal sealed partial class ConductorBatchLoop
     internal static string FormatPhaseTiming(int tick, string phase, TimeSpan elapsed, string detail, long? cpuMs = null) =>
         $"PHASE_TIMING tick={tick} phase={phase} elapsed_ms={(long)elapsed.TotalMilliseconds} {detail}{(cpuMs is { } cpu ? $" cpu_ms={cpu}" : string.Empty)}";
 
-    private string FormatSweepCacheDetail(TerminalGoalSweepResult? result) =>
-        TerminalGoalSweepRunTiming.FormatSweepCacheDetail(result, _tickPhaseElapsedMs);
-
-    private static string FormatSweepPhaseAttribution(IReadOnlyDictionary<string, long> elapsedByPhase) =>
-        $" terminal_sweep_ms={elapsedByPhase.GetValueOrDefault("sweep")}" +
-        $" persist_terminalizations_ms={elapsedByPhase.GetValueOrDefault("persist-sweep-terminalizations")}" +
-        $" recover_dispatches_ms={elapsedByPhase.GetValueOrDefault("recover-interrupted-dispatches")}" +
-        $" count_dispatches_ms={elapsedByPhase.GetValueOrDefault("count-running-dispatches")}" +
-        $" self_relaunch_drain_ms={elapsedByPhase.GetValueOrDefault("self-relaunch-drain")}" +
-        $" canary_await_ms={elapsedByPhase.GetValueOrDefault("await-canary-tasks")}" +
-        $" readmit_setaside_ms={elapsedByPhase.GetValueOrDefault("readmit-resolved-set-aside-goals")}" +
-        $" mark_dependencies_ms={elapsedByPhase.GetValueOrDefault("mark-completed-dependency-goals")}" +
-        $" reconcile_unscoped_ms={elapsedByPhase.GetValueOrDefault("reconcile-unscoped-dispatchable-goals")}";
-
     private static HashSet<string> GetCompletedGoalIds(AgentOrchestratorKernel kernel) =>
         kernel.Goals
             .Where(goal => goal.Status == GoalStatus.Completed)

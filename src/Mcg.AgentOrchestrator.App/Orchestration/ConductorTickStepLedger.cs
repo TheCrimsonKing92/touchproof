@@ -105,16 +105,24 @@ internal sealed partial class ConductorTickStepLedger
         "prep-train-receipts", "prep-oldest-waiter", "prep-retry-priority",
         "prep-interaction-keys", "prep-probe-backoff"
     });
+    private static readonly string[] ProjectionSubstepNames =
+    [
+        "projection-inputs", "projection-inputs-frozen", "projection-inputs-refs", "projection-inputs-approvals",
+        "projection-inputs-key", "projection-facts-lookup", "projection-policy", "projection-key", "projection-key-refs",
+        "projection-key-snapshot", "projection-cache", "projection-owner-approval", "approval-facts-lookup"
+    ];
     private static readonly AsyncLocal<ConductorTickStepLedger?> Current = new();
     private readonly Func<TimeSpan> _cpu;
     private readonly Action<string>? _probe;
     private readonly int _ownerThread = Environment.CurrentManagedThreadId;
     private readonly object _gate = new();
-    private readonly Dictionary<string, (long Ticks, long WallTicks, long Calls, long InclusiveTicks, long InclusiveWallTicks)> _steps = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Phase, string Name), StepTiming> _steps = new();
     private readonly Dictionary<string, (long WallTicks, long Calls)> _kernelReloadSteps = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (long WallTicks, long Calls)> _boardFillSteps = new(StringComparer.Ordinal);
     private BoardFillFrame? _boardFillFrame;
     private readonly Stack<Frame> _frames = new();
+    private string? _phase = "";
+    private long _kernelReloadWallTicks, _kernelReloadCalls;
     private bool _active;
     private long _goalsHydrated, _metadataRows, _terminalJournalStats, _backlogRows, _readinessEvaluations;
     private long _goalsReloaded, _goalsReused;
@@ -147,6 +155,13 @@ internal sealed partial class ConductorTickStepLedger
         Current.Value = this;
         return new Lifetime(this, previous);
     }
+
+    internal void EnterPhase(string? phase)
+    {
+        lock (_gate) _phase = phase;
+    }
+
+    internal void LeavePhase() => EnterPhase(null);
 
     internal static T Measure<T>(string name, Func<T> action)
     {
@@ -262,7 +277,7 @@ internal sealed partial class ConductorTickStepLedger
         // SQLite busy retries can resume on another thread before the owner returns.
         lock (_gate)
         {
-            if (!_active || !KernelReloadNames.Contains(name)) return;
+            if (!_active) return;
             var old = _kernelReloadSteps.GetValueOrDefault(name);
             _kernelReloadSteps[name] = (old.WallTicks + elapsed.Ticks, old.Calls + 1);
         }
@@ -273,22 +288,22 @@ internal sealed partial class ConductorTickStepLedger
         var ledger = Current.Value;
         if (ledger is null) return null;
         Frame? frame = null;
-        bool active;
+        (string Phase, string Name) key;
         lock (ledger._gate)
         {
-            active = ledger._active;
-            if (active)
+            if (!ledger._active || ledger._phase is not { } phase) return null;
+            key = (phase, name);
+            var old = ledger._steps.GetValueOrDefault(key);
+            ledger._steps[key] = old with { Calls = old.Calls + 1 };
+            if (name == KernelReloadStepName) ledger._kernelReloadCalls++;
+            // Other threads still count calls; their process CPU overlaps the owner's
+            // scopes and must not be added to this partition of the phase.
+            if (Environment.CurrentManagedThreadId == ledger._ownerThread)
             {
-                var old = ledger._steps.GetValueOrDefault(name);
-                ledger._steps[name] = (old.Ticks, old.WallTicks, old.Calls + 1, old.InclusiveTicks, old.InclusiveWallTicks);
-                // Other threads still count calls; their process CPU overlaps the owner's
-                // scopes and must not be added to this partition of the phase.
-                frame = Environment.CurrentManagedThreadId == ledger._ownerThread
-                    ? new Frame(name, ledger._cpu()) : null;
-                if (frame is not null) ledger._frames.Push(frame);
+                frame = new Frame(key.Phase, name, ledger._cpu());
+                ledger._frames.Push(frame);
             }
         }
-        if (!active) return null;
         return new ConductorTickStepScope(() =>
         {
             if (frame is not null)
@@ -298,15 +313,24 @@ internal sealed partial class ConductorTickStepLedger
                     var elapsed = Math.Max(0, (ledger._cpu() - frame.Start).Ticks);
                     var wallElapsed = frame.Wall.Elapsed.Ticks;
                     ledger._frames.Pop();
-                    if (ledger._frames.TryPeek(out var parent))
+                    var nested = ledger._frames.TryPeek(out var parent) && parent.Phase == frame.Phase;
+                    if (nested)
                     {
-                        parent.ChildTicks += elapsed;
+                        parent!.ChildTicks += elapsed;
                         parent.ChildWallTicks += wallElapsed;
                     }
-                    var old = ledger._steps[name];
-                    ledger._steps[name] = (old.Ticks + elapsed - frame.ChildTicks,
-                        old.WallTicks + Math.Max(0, wallElapsed - frame.ChildWallTicks), old.Calls,
-                        old.InclusiveTicks + elapsed, old.InclusiveWallTicks + wallElapsed);
+                    var old = ledger._steps[key];
+                    ledger._steps[key] = old with
+                    {
+                        Ticks = old.Ticks + elapsed - frame.ChildTicks,
+                        WallTicks = old.WallTicks + Math.Max(0, wallElapsed - frame.ChildWallTicks),
+                        InclusiveTicks = old.InclusiveTicks + elapsed,
+                        InclusiveWallTicks = old.InclusiveWallTicks + wallElapsed,
+                        RootWallTicks = old.RootWallTicks + (nested ? 0 : wallElapsed),
+                        HasRoot = old.HasRoot || !nested
+                    };
+                    if (frame.KernelReloadWall is { } reloadWall)
+                        ledger._kernelReloadWallTicks += reloadWall.Elapsed.Ticks;
                 }
             }
         });
@@ -418,30 +442,33 @@ internal sealed partial class ConductorTickStepLedger
             if (ledger._active) increment(ledger);
     }
 
-    internal string FormatSteps(IReadOnlyList<string> names)
+    internal string FormatSteps(IReadOnlyList<string> names) => FormatPhaseSteps("", names);
+
+    internal string FormatPhaseSteps(string phase, IReadOnlyList<string> names, string ownedRootStepsField = "owned_root_reap_steps")
     {
         lock (_gate)
         {
+            var unknown = UnknownStepNames(phase, names);
             // Keep zero-millisecond child entries inline for their call counts.
             if (ReferenceEquals(names, SweepNames) && OwnedRootSubStepNames.Any(name =>
-                _steps.GetValueOrDefault(name).Ticks >= TimeSpan.TicksPerMillisecond))
+                Step(phase, name).Ticks >= TimeSpan.TicksPerMillisecond))
             {
-                var partition = string.Join(',', SweepPartitionNames.Select(FormatStep));
-                var own = _steps.GetValueOrDefault(OwnedRootReap);
+                var partition = string.Join(',', SweepPartitionNames.Concat(unknown).Select(FormatStep));
+                var own = Step(phase, OwnedRootReap);
                 var ownStep = FormatStepValue("own", own.Ticks, own.Calls);
                 var children = string.Join(',', OwnedRootSubStepNames.Select(FormatStep));
-                return $"{partition} owned_root_reap_steps={ownStep},{children}";
+                return $"{partition} {ownedRootStepsField}={ownStep},{children}";
             }
 
-            return string.Join(',', names.Select(FormatStep));
+            return string.Join(',', names.Concat(unknown).Select(FormatStep));
         }
 
         string FormatStep(string name)
         {
-            var value = _steps.GetValueOrDefault(name);
+            var value = Step(phase, name);
             var ticks = value.Ticks;
             if (name == OwnedRootReap)
-                ticks += OwnedRootSubStepNames.Sum(child => _steps.GetValueOrDefault(child).Ticks);
+                ticks += OwnedRootSubStepNames.Sum(child => Step(phase, child).Ticks);
             return FormatStepValue(name, ticks, value.Calls);
         }
 
@@ -449,12 +476,41 @@ internal sealed partial class ConductorTickStepLedger
             FormattableString.Invariant($"{name}:{ticks / TimeSpan.TicksPerMillisecond}:{calls}");
     }
 
+    private StepTiming Step(string phase, string name) => _steps.GetValueOrDefault((phase, name));
+
+    private IEnumerable<string> UnknownStepNames(string phase, IEnumerable<string> known) => phase.Length == 0
+        ? []
+        : AdditionalNames(_steps.Keys.Where(key => key.Phase == phase).Select(key => key.Name), known);
+
+    private static IEnumerable<string> AdditionalNames(IEnumerable<string> measured, IEnumerable<string> known) =>
+        measured.Except(known, StringComparer.Ordinal).Order(StringComparer.Ordinal);
+
+    internal (string Steps, long RemainderMs) FormatPhaseRootWall(string phase, TimeSpan elapsed)
+    {
+        lock (_gate)
+        {
+            long remainderMs = elapsed.Ticks / TimeSpan.TicksPerMillisecond;
+            var roots = _steps.Where(entry => entry.Key.Phase == phase && entry.Value.HasRoot)
+                .OrderBy(entry => entry.Key.Name, StringComparer.Ordinal)
+                .ToArray();
+            var entries = new List<string>(roots.Length + 1);
+            foreach (var entry in roots)
+            {
+                var wallMs = entry.Value.RootWallTicks / TimeSpan.TicksPerMillisecond;
+                remainderMs -= wallMs;
+                entries.Add(FormattableString.Invariant($"{entry.Key.Name}:{wallMs}"));
+            }
+            entries.Add(FormattableString.Invariant($"{phase}-remainder:{remainderMs}"));
+            return (string.Join(',', entries), remainderMs);
+        }
+    }
+
     internal long KernelReloadTotalMs
     {
         get
         {
             lock (_gate)
-                return _steps.GetValueOrDefault(KernelReloadStepName).InclusiveWallTicks / TimeSpan.TicksPerMillisecond;
+                return _kernelReloadWallTicks / TimeSpan.TicksPerMillisecond;
         }
     }
 
@@ -463,37 +519,37 @@ internal sealed partial class ConductorTickStepLedger
         lock (_gate)
         {
             long attributedMs = 0;
-            var steps = string.Join(',', KernelReloadNames.Select(name =>
+            var names = KernelReloadNames.Concat(AdditionalNames(_kernelReloadSteps.Keys, KernelReloadNames));
+            var steps = string.Join(',', names.Select(name =>
             {
                 var step = _kernelReloadSteps.GetValueOrDefault(name);
                 var wallMs = step.WallTicks / TimeSpan.TicksPerMillisecond;
                 attributedMs += wallMs;
                 return FormattableString.Invariant($"{name}:{wallMs}:{step.Calls}");
             }));
-            var total = _steps.GetValueOrDefault(KernelReloadStepName);
-            var remainderMs = total.InclusiveWallTicks / TimeSpan.TicksPerMillisecond - attributedMs;
-            return FormattableString.Invariant($"{steps},{KernelReloadRemainderName}:{remainderMs}:{total.Calls}");
+            var remainderMs = _kernelReloadWallTicks / TimeSpan.TicksPerMillisecond - attributedMs;
+            return FormattableString.Invariant($"{steps},{KernelReloadRemainderName}:{remainderMs}:{_kernelReloadCalls}");
         }
     }
 
     internal string FormatBoardFill()
     {
         lock (_gate)
-            return string.Join(',', BoardFillNames.Select(name =>
+            return string.Join(',', BoardFillNames.Concat(AdditionalNames(_boardFillSteps.Keys, BoardFillNames)).Select(name =>
             {
                 var step = _boardFillSteps.GetValueOrDefault(name);
                 return FormattableString.Invariant($"{name}:{step.WallTicks / TimeSpan.TicksPerMillisecond}:{step.Calls}");
             }));
     }
 
-    internal string FormatWalk(TimeSpan elapsed, TimeSpan windowCpu)
+    internal string FormatWalk(TimeSpan elapsed, TimeSpan windowCpu, string phase = "")
     {
         lock (_gate)
         {
             long attributedCpuMs = 0, attributedWallMs = 0;
-            var steps = string.Join(',', WalkNames.Select(name =>
+            var steps = string.Join(',', WalkNames.Concat(UnknownStepNames(phase, WalkNames)).Select(name =>
             {
-                var value = _steps.GetValueOrDefault(name);
+                var value = Step(phase, name);
                 var cpuMs = value.Ticks / TimeSpan.TicksPerMillisecond;
                 var wallMs = value.WallTicks / TimeSpan.TicksPerMillisecond;
                 attributedCpuMs += cpuMs;
@@ -508,35 +564,36 @@ internal sealed partial class ConductorTickStepLedger
         }
     }
 
-    internal string FormatAdmission(TimeSpan elapsed)
+    internal string FormatAdmission(TimeSpan elapsed, string phase = "")
     {
         lock (_gate)
         {
             long attributedMs = 0;
-            var steps = string.Join(',', AdmissionNames.Select(name =>
+            var unknown = UnknownStepNames(phase, AdmissionNames.Concat(PrepNames).Concat(ProjectionSubstepNames));
+            var steps = string.Join(',', AdmissionNames.Concat(unknown).Select(name =>
             {
-                var value = _steps.GetValueOrDefault(name);
+                var value = Step(phase, name);
                 // Prep children are reported separately, so the parent remains inclusive
                 // here without adding those child durations to the phase a second time.
                 var wallMs = (name == "grouped-admission-prep" ? value.InclusiveWallTicks : value.WallTicks) / TimeSpan.TicksPerMillisecond;
                 var cpuTicks = name == "grouped-admission-prep" ? value.InclusiveTicks : value.Ticks;
-                attributedMs += wallMs;
+                if (AdmissionNames.Contains(name)) attributedMs += wallMs;
                 return FormattableString.Invariant($"{name}:{wallMs}:{cpuTicks / TimeSpan.TicksPerMillisecond}:{value.Calls}");
             }));
             var remainder = Math.Max(0, elapsed.Ticks / TimeSpan.TicksPerMillisecond - attributedMs);
             long prepWallTicks = 0;
             var prepSteps = string.Join(',', PrepNames.Select(name =>
             {
-                var value = _steps.GetValueOrDefault(name);
+                var value = Step(phase, name);
                 prepWallTicks += value.InclusiveWallTicks;
                 return FormattableString.Invariant($"{name}:{value.InclusiveWallTicks / TimeSpan.TicksPerMillisecond}:{value.InclusiveTicks / TimeSpan.TicksPerMillisecond}:{value.Calls}");
             }));
-            var prepRemainder = Math.Max(0, _steps.GetValueOrDefault("grouped-admission-prep").InclusiveWallTicks - prepWallTicks) / TimeSpan.TicksPerMillisecond;
+            var prepRemainder = Math.Max(0, Step(phase, "grouped-admission-prep").InclusiveWallTicks - prepWallTicks) / TimeSpan.TicksPerMillisecond;
             var slowest = _slowestProjectionGoalId is null ? "none:0" :
                 FormattableString.Invariant($"{_slowestProjectionGoalId[..8]}:{_slowestProjectionTicks / TimeSpan.TicksPerMillisecond}");
-            var substeps = string.Join(',', new[] { "projection-inputs", "projection-inputs-frozen", "projection-inputs-refs", "projection-inputs-approvals", "projection-inputs-key", "projection-facts-lookup", "projection-policy", "projection-key", "projection-key-refs", "projection-key-snapshot", "projection-cache", "projection-owner-approval", "approval-facts-lookup" }.Select(name =>
+            var substeps = string.Join(',', ProjectionSubstepNames.Select(name =>
             {
-                var value = _steps.GetValueOrDefault(name);
+                var value = Step(phase, name);
                 return FormattableString.Invariant($"{name}:{value.InclusiveWallTicks / TimeSpan.TicksPerMillisecond}:{value.InclusiveTicks / TimeSpan.TicksPerMillisecond}:{value.Calls}");
             }));
             return FormattableString.Invariant($"admission_steps={steps} unattributed_ms={remainder} prep_steps={prepSteps} prep_projection_count={_projectionCount} prep_projection_slowest={slowest} prep_unattributed_ms={prepRemainder} prep_projection_cache=hits:{_projectionCacheHits},misses:{_projectionCacheMisses} prep_merge_conflict_cache=hits:{_mergeConflictCacheHits},misses:{_mergeConflictCacheMisses} prep_approval_hold_cache=hits:{_approvalHoldCacheHits},misses:{_approvalHoldCacheMisses} prep_substeps={substeps} admission_facts=ready:{_factsReady.Count},pending:{_factsPending.Count},oldest_pending_ms:{_oldestFactsPendingMs}");
@@ -581,14 +638,17 @@ internal sealed partial class ConductorTickStepLedger
         }
     }
 
-    private sealed class Frame(string name, TimeSpan start)
+    private readonly record struct StepTiming(long Ticks, long WallTicks, long Calls, long InclusiveTicks,
+        long InclusiveWallTicks, long RootWallTicks, bool HasRoot);
+
+    private sealed class Frame(string phase, string name, TimeSpan start)
     {
+        internal string Phase { get; } = phase;
         internal string Name { get; } = name;
         internal TimeSpan Start { get; } = start;
-        // Reload attribution shares SQLite's Stopwatch clock even if the phase clock is injected.
-        internal ConductorBatchLoop.DiagnosticTimer Wall { get; } = name == KernelReloadStepName
-            ? new ConductorBatchLoop.DiagnosticTimer(null)
-            : ConductorBatchLoop.StartDiagnosticTimer();
+        internal ConductorBatchLoop.DiagnosticTimer Wall { get; } = ConductorBatchLoop.StartDiagnosticTimer();
+        // The reload detail shares SQLite's Stopwatch clock. Phase accounting uses the phase clock.
+        internal Stopwatch? KernelReloadWall { get; } = name == KernelReloadStepName ? Stopwatch.StartNew() : null;
         internal long ChildTicks { get; set; }
         internal long ChildWallTicks { get; set; }
     }

@@ -52,8 +52,7 @@ public sealed class TerminalGoalSweepRunTimingTests
         Assert.False(uncached.CacheConsulted);
         Assert.Equal(TimeSpan.Zero, uncached.RunTiming.CacheFlush);
         Assert.Equal(0, uncached.CacheHitCount + uncached.CacheMissCount);
-        Assert.Contains(" sweep_cache_consulted=0", TerminalGoalSweepRunTiming.FormatTickDetail(uncached,
-            new Dictionary<string, long>()), StringComparison.Ordinal);
+        Assert.Contains(" sweep_cache_consulted=0", TerminalGoalSweepRunTiming.FormatTickDetail(uncached), StringComparison.Ordinal);
 
         var cache = new TerminalGoalSweepCache();
         var cached = fixture.Run(cache);
@@ -62,25 +61,22 @@ public sealed class TerminalGoalSweepRunTimingTests
         {
             Assert.True(result.CacheConsulted);
             Assert.Equal(goalCount, result.CacheHitCount + result.CacheMissCount);
-            Assert.Contains(" sweep_cache_consulted=1", TerminalGoalSweepRunTiming.FormatTickDetail(result,
-                new Dictionary<string, long>()), StringComparison.Ordinal);
+            Assert.Contains(" sweep_cache_consulted=1", TerminalGoalSweepRunTiming.FormatTickDetail(result), StringComparison.Ordinal);
         }
         Assert.Equal(goalCount, cached.CacheMissCount);
         Assert.Equal(goalCount, repeated.CacheHitCount);
     }
 
     [Theory]
-    [InlineData(100, 130, 55, 30)]
-    [InlineData(10, 5, 0, 0)]
-    public void FormatTickDetail_FixedIntervals_SubtractsAndClampsRemainders(
-        int runMs, int sweepMs, int unattributedMs, int outsideRunMs)
+    [InlineData(100, 55)]
+    [InlineData(10, 0)]
+    public void FormatTickDetail_FixedIntervals_SubtractsAndClampsRunRemainder(int runMs, int unattributedMs)
     {
         var result = FixedResult(TimeSpan.FromMilliseconds(runMs));
 
-        var detail = TerminalGoalSweepRunTiming.FormatTickDetail(result,
-            new Dictionary<string, long> { ["sweep"] = sweepMs });
+        var detail = TerminalGoalSweepRunTiming.FormatTickDetail(result);
 
-        Assert.Contains($" sweep_unattributed_ms={unattributedMs} sweep_outside_run_ms={outsideRunMs}",
+        Assert.Contains($" sweep_unattributed_ms={unattributedMs} sweep_cache_consulted=",
             detail, StringComparison.Ordinal);
     }
 
@@ -93,19 +89,18 @@ public sealed class TerminalGoalSweepRunTimingTests
                 TimeSpan.FromMilliseconds(9.4), TimeSpan.FromMilliseconds(0.8))
         };
 
-        var detail = TerminalGoalSweepRunTiming.FormatTickDetail(result,
-            new Dictionary<string, long> { ["sweep"] = 130 });
+        var detail = TerminalGoalSweepRunTiming.FormatTickDetail(result);
 
         Assert.Contains(" sweep_setup_ms=8 sweep_cache_flush_ms=9 sweep_goal_loop_remainder_ms=0 sweep_run_ms=100",
             detail, StringComparison.Ordinal);
-        Assert.Contains(" sweep_unattributed_ms=55 sweep_outside_run_ms=29", detail, StringComparison.Ordinal);
+        Assert.Contains(" sweep_unattributed_ms=55 sweep_cache_consulted=", detail, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void FormatTickDetail_NullResult_ReportsZeroEvenWithDelegateTime()
+    public void FormatTickDetail_NullResult_ReportsZero()
     {
-        Assert.Equal(" sweep_owned_root_ms=0 sweep_setup_ms=0 sweep_cache_flush_ms=0 sweep_goal_loop_remainder_ms=0 sweep_run_ms=0 sweep_slowest=none sweep_unattributed_ms=0 sweep_outside_run_ms=0 sweep_cache_consulted=0",
-            TerminalGoalSweepRunTiming.FormatTickDetail(null, new Dictionary<string, long> { ["sweep"] = 500 }));
+        Assert.Equal(" sweep_owned_root_ms=0 sweep_setup_ms=0 sweep_cache_flush_ms=0 sweep_goal_loop_remainder_ms=0 sweep_run_ms=0 sweep_slowest=none sweep_unattributed_ms=0 sweep_cache_consulted=0",
+            TerminalGoalSweepRunTiming.FormatTickDetail(null));
     }
 
     private static TerminalGoalSweepResult FixedResult(TimeSpan run) => new([])

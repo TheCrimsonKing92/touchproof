@@ -38,41 +38,38 @@ public sealed class ConductorBatchLoopTestsTickCpuLedgerWriterFailure(ITestOutpu
         Directory.CreateDirectory(root);
         var (kernel, _) = SimpleGoal("CPU accounting dispatch");
         var cpu = TimeSpan.Zero;
+        var clock = new ConductorTickPhaseRemainderTests.FixtureClock();
         var driver = MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             dispatchAndStart: goal =>
             {
                 cpu += TimeSpan.FromMilliseconds(25);
+                clock.Advance(25);
                 return DispatchStartOutcome.Started([Assert.Single(goal.Tasks)]);
             });
         BatchTickSummary? captured = null;
         new ConductorBatchLoop(
             workspace: OrchestratorWorkspace.ForDirectory(root), loadTrxCoherenceVerdicts: _ => { },
             utcNow: () => new DateTimeOffset(2026, 10, 10, 0, 0, 0, TimeSpan.Zero),
-            measuredSweep: _ => { cpu += TimeSpan.FromMilliseconds(40); return null; },
-            processCpuTime: () => cpu).Run(
+            measuredSweep: _ =>
+            {
+                cpu += TimeSpan.FromMilliseconds(40);
+                clock.Advance(40);
+                return null;
+            },
+            processCpuTime: () => cpu,
+            janitorialTimestamp: clock.JanitorialTimestamp).WithDiagnosticTimeProvider(clock).Run(
                 kernel, driver, ConductorAutonomyPolicy.Conservative, Path.Combine(root, "stop"),
                 maxIterations: 1, onTick: tick => captured = tick);
         Assert.NotNull(captured);
         return captured;
     }
 
-    // Only transport timestamps, generated goal/task identities and stopwatch timings vary between fixtures.
+    // Dependency metadata reads use Stopwatch. The fixture clocks drive the phase and step timings.
     private static string Normalize(string line)
     {
-        line = Regex.Replace(line, @" ts=\S+$", "");
-        line = Regex.Replace(line, @"\b(?<name>\w+_ms)=\d+", match =>
-            match.Groups["name"].Value.StartsWith("cpu", StringComparison.Ordinal)
-                ? match.Value : match.Groups["name"].Value + "=<clock>");
-        line = Regex.Replace(line, @"(?<=slowest=)[a-f0-9]{8,32}:\d+ms:", "<id>:<clock>ms:");
-        // Walk entries use CPU before wall; normalize their wall before the
-        // admission-entry rule below can interpret the fields in the wrong order.
-        line = Regex.Replace(line, @"walk_steps=\S+", match => Regex.Replace(match.Value,
-            @"(?<step>[a-z][a-z0-9-]*):(?<cpu>\d+):\d+:(?<count>\d+)",
-            "${step}:${cpu}:<clock>:${count}"));
-        // Step entries read name:wall_ms:cpu_ms:count; the fixture's CPU is fake, the wall clock is real.
-        line = Regex.Replace(line, @"(?<=[=,])(?<step>[a-z][a-z0-9-]*):\d+:(?<cpu>\d+):(?<count>\d+)(?=[, ]|$)",
-            "${step}:<clock>:${cpu}:${count}");
+        line = Regex.Replace(line, @"\bdependency_metadata_ms=\d+\b", "dependency_metadata_ms=<clock>");
+        line = Regex.Replace(line, @"\b(slowest|prep_projection_slowest)=[a-f0-9]{8,32}(?=:)", "$1=<id>");
         return Regex.Replace(line, @"\b(goal|task)=[a-f0-9]{8,32}\b", "$1=<id>");
     }
 }
