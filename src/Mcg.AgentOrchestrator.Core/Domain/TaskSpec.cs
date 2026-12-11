@@ -442,6 +442,23 @@ public sealed partial class TaskSpec
     internal static TaskSpec FromSnapshot(TaskSnapshot snapshot)
         => FromSnapshot(snapshot, null);
 
+    internal static TaskSpec CreateProviderHoldView(TaskId id, AgentRole role, WorkTaskStatus status,
+        AgentId? assignedAgent, DateTimeOffset? recoveredAt, TaskDispatchRecord? lastDispatch,
+        bool processRunning, IEnumerable<TaskDispatchRecord> dispatches, IEnumerable<TaskVerificationRecord> verifications)
+    {
+        var view = new TaskSpec(id, "Provider hold evidence", role)
+        {
+            Status = status,
+            AssignedAgentId = assignedAgent,
+            LatestProviderBudgetRecoveryAt = recoveredAt,
+            LastDispatch = lastDispatch,
+            LastProcess = processRunning ? new(0, "", "", "", "", "", default, null, null) : null
+        };
+        view._dispatchHistory.AddRange(dispatches);
+        view._verificationHistory.AddRange(verifications);
+        return view;
+    }
+
     internal static TaskSpec FromSnapshot(TaskSnapshot snapshot, IReadOnlyDictionary<int, string>? briefVersions)
     {
         var task = new TaskSpec(new TaskId(snapshot.Id), snapshot.Description, snapshot.RequiredRole, snapshot.VerificationPlan);
