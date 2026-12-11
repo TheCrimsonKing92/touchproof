@@ -38,6 +38,19 @@ public sealed class ConductorContinuitySupervisorTickStallTests
         Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "restored");
     }
 
+    [Xunit.Fact]
+    public async Task DrainOnlyFirstTickRevertsAtOriginalSilenceDeadline()
+    {
+        const string drain = "LOOP_RELAUNCH_DRAIN tick=1 liveGates=1";
+        var clock = new FirstTickClock([(0, drain), (1, drain)]);
+        var events = await RunFirstTick(clock, TimeSpan.FromMinutes(10));
+
+        var reverted = Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(2), reverted.OccurredAt);
+        AssertActivationDetail(reverted, "ACTIVATION_REVERTED", "TickStall",
+            "lastHealthyTick=0 silence=120s ceiling=600s first-tick result=expired expired-limit=silence");
+    }
+
     [Xunit.Theory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
@@ -71,6 +84,30 @@ public sealed class ConductorContinuitySupervisorTickStallTests
         Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(7), reverted.OccurredAt);
         AssertActivationDetail(reverted, "ACTIVATION_REVERTED", "TickStall",
             "lastHealthyTick=0 silence=120s ceiling=600s first-tick result=expired expired-limit=silence");
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(1, "TickStall",
+        "lastHealthyTick=0 silence=120s ceiling=600s first-tick result=expired expired-limit=silence")]
+    [Xunit.InlineData(4, "ProbeNotAdmitted",
+        "waitingSeconds=420 waiting=1 lastTick=0 silence=120s ceiling=600s first-tick result=interrupted expired-limit=none")]
+    [Xunit.InlineData(5, "ProbeNotAdmitted",
+        "waitingSeconds=420 waiting=1 lastTick=0 silence=120s ceiling=600s first-tick result=interrupted expired-limit=none")]
+    public async Task FirstTickAndProbeTimeoutsHonorDeadlineOrder(int lastOutputMinute, string reason, string detail)
+    {
+        var waiting = new ActivationAdmissionProbeLine(0, "none", "none", 1).Format();
+        var output = new List<(int Minute, string Line)> { (1, waiting) };
+        for (var minute = 2; minute <= lastOutputMinute; minute++)
+            output.Add((minute, "first tick progress"));
+
+        // The probe expires at minute six. The observer handles its wake-up at minute eight.
+        var clock = new FirstTickClock(output, deferTimerAt: TimeSpan.FromMinutes(2),
+            timerResumeDelay: TimeSpan.FromMinutes(6));
+        var events = await RunFirstTick(clock, TimeSpan.FromMinutes(10), enableAdmissionProbe: true);
+
+        var reverted = Assert.Single(events.Events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddMinutes(8), reverted.OccurredAt);
+        AssertActivationDetail(reverted, "ACTIVATION_REVERTED", reason, detail);
     }
 
     [Xunit.Fact]
@@ -268,7 +305,8 @@ public sealed class ConductorContinuitySupervisorTickStallTests
         Assert.Equal(TimeSpan.FromMinutes(45), ConductorContinuitySupervisor.ResolveTickStallBudget("45"));
     }
 
-    private static async Task<RecordingEvents> RunFirstTick(FirstTickClock clock, TimeSpan ceiling)
+    private static async Task<RecordingEvents> RunFirstTick(FirstTickClock clock, TimeSpan ceiling,
+        bool enableAdmissionProbe = false)
     {
         var events = new RecordingEvents();
         var childExit = new TaskCompletionSource<ConductorSupervisorProcessResult>(
@@ -303,6 +341,8 @@ public sealed class ConductorContinuitySupervisorTickStallTests
             inspectStores: () => [new("fixture-store", "fixture.db", 1, 1)],
             stageSuccessor: _ => Prepared(), dotnetPath: "dotnet-test",
             activationHealthyTicks: 1, activationStallTimeout: TimeSpan.FromMinutes(2), tickStallBudget: ceiling,
+            changedPathsBetween: enableAdmissionProbe ? (_, _) =>
+                ["src/Mcg.AgentOrchestrator.App/Orchestration/AcceptanceHolderLease.cs"] : null,
             activationDelay: (duration, _) => clock.Delay(duration, candidate!.OnStandardOutputLine!),
             tickStallDelay: (_, _) =>
             {

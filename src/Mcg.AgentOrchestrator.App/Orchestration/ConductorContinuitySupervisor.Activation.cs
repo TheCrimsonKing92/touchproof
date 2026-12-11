@@ -172,12 +172,19 @@ internal sealed partial class ConductorContinuitySupervisor
 
         internal (bool Started, int Ticks, Task Changed, ActivationAdmissionHealthVerdict AdmissionHealth,
             bool AdmissionHealthyAtLastTick, ActivationAdmissionProbeVerdict? Probe, DateTimeOffset? ProbeDeadline,
-            ConductorFirstTickProgressDeadline.Result? FirstTick) Snapshot()
+            ConductorFirstTickProgressDeadline.Result? FirstTick, bool FirstTickPrecedesProbe) Snapshot()
         {
             lock (_gate)
             {
+                var now = _utcNow();
+                var probe = _probe?.Evaluate(now);
+                var probeDeadline = _probe?.NextDeadline;
+                var firstTick = _firstTick?.Evaluate(now);
+                // The probe retains precedence on a tie, as when it caps the wait below.
+                var firstTickPrecedesProbe = firstTick is { Expired: not FirstTickLimit.None } expired &&
+                    probeDeadline is { } due && expired.Remaining < due - now;
                 return (_started, _ticks, _changed.Task, _admissionHealth.Verdict, _admissionHealthyAtLastTick,
-                    _probe?.Evaluate(_utcNow()), _probe?.NextDeadline, _firstTick?.Evaluate(_utcNow()));
+                    probe, probeDeadline, firstTick, firstTickPrecedesProbe);
             }
         }
 
@@ -261,7 +268,7 @@ internal sealed partial class ConductorContinuitySupervisor
                 var admissionStopped = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);
                 return new(false, health.Reason, Detail(health.Detail), admissionStopped, admissionStopped?.TerminationConfirmed == true);
             }
-            if (snapshot.Probe is { State: ActivationAdmissionProbeState.Tripped } probe)
+            if (snapshot.Probe is { State: ActivationAdmissionProbeState.Tripped } probe && !snapshot.FirstTickPrecedesProbe)
             {
                 processCts.Cancel();
                 var probeStopped = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);

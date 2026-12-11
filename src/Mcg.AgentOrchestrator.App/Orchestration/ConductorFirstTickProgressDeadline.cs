@@ -5,7 +5,10 @@ internal sealed class ConductorFirstTickProgressDeadline(
 {
     internal enum Limit { None, Silence, Ceiling }
 
-    internal readonly record struct Result(TimeSpan Delay, Limit Armed, Limit Expired);
+    internal readonly record struct Result(TimeSpan Remaining, Limit Armed, Limit Expired)
+    {
+        internal TimeSpan Delay => Expired == Limit.None ? Remaining : TimeSpan.Zero;
+    }
 
     private DateTimeOffset _lastOutputAt = loopStartedAt;
 
@@ -21,15 +24,13 @@ internal sealed class ConductorFirstTickProgressDeadline(
 
     internal Result Evaluate(DateTimeOffset now)
     {
-        if (Expired != Limit.None)
-            return new(TimeSpan.Zero, Expired, Expired);
-
         var silenceRemaining = silence - (now - _lastOutputAt);
         var ceilingRemaining = ceiling - (now - loopStartedAt);
-        var armed = silenceRemaining < ceilingRemaining ? Limit.Silence : Limit.Ceiling;
+        var armed = Expired != Limit.None ? Expired :
+            silenceRemaining < ceilingRemaining ? Limit.Silence : Limit.Ceiling;
         var remaining = armed == Limit.Silence ? silenceRemaining : ceilingRemaining;
-        return remaining <= TimeSpan.Zero
-            ? new(TimeSpan.Zero, armed, armed)
+        return Expired != Limit.None || remaining <= TimeSpan.Zero
+            ? new(remaining, armed, armed)
             : new(remaining, armed, Limit.None);
     }
 }
