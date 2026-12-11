@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -197,7 +198,8 @@ internal sealed class OrphanFixtureReaper(IOrphanFixtureReaperSources sources, T
         return false;
     }
 
-    private static string Clean(string value) => value.Replace('\r', ' ').Replace('\n', ' ').Replace('"', '\'');
+    internal static string Clean(string value) =>
+        OneLineText.Flatten(value, new(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false, QuoteReplacement: '\''));
 
     private static string FormatEvidence(string value)
     {
