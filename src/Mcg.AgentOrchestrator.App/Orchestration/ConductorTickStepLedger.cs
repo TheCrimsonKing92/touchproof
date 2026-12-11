@@ -444,7 +444,7 @@ internal sealed partial class ConductorTickStepLedger
 
     internal string FormatSteps(IReadOnlyList<string> names) => FormatPhaseSteps("", names);
 
-    internal string FormatPhaseSteps(string phase, IReadOnlyList<string> names)
+    internal string FormatPhaseSteps(string phase, IReadOnlyList<string> names, string ownedRootStepsField = "owned_root_reap_steps")
     {
         lock (_gate)
         {
@@ -457,7 +457,7 @@ internal sealed partial class ConductorTickStepLedger
                 var own = Step(phase, OwnedRootReap);
                 var ownStep = FormatStepValue("own", own.Ticks, own.Calls);
                 var children = string.Join(',', OwnedRootSubStepNames.Select(FormatStep));
-                return $"{partition} owned_root_reap_steps={ownStep},{children}";
+                return $"{partition} {ownedRootStepsField}={ownStep},{children}";
             }
 
             return string.Join(',', names.Concat(unknown).Select(FormatStep));

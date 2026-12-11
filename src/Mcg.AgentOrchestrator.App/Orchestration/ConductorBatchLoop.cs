@@ -629,11 +629,23 @@ internal sealed partial class ConductorBatchLoop
         TerminalGoalSweepResult? Sweep() =>
             _sweep(kernel, ProtectedOperatorIntentGoalIds(kernel, checkpointHeldGoals), !drain.IsDraining);
 
-        void ReconcilePendingWakeMaintenance(int tick, List<string> timingLines)
+        TimeSpan? ReconcilePendingWakeMaintenance(int tick, List<string> timingLines, ConductorTickStepLedger? ledger = null)
         {
-            if (pendingWakeMaintenanceKind is not { } kind) return;
+            if (pendingWakeMaintenanceKind is not { } kind) return null;
             pendingWakeMaintenanceKind = null;
-            RunJanitorialPhase(kind, tick, Sweep);
+
+            var wakeSweepClock = ledger is null ? null : StartDiagnosticTimer();
+            ledger?.EnterPhase(WakeSweepPhase);
+            try
+            {
+                RunJanitorialPhase(kind, tick, Sweep);
+            }
+            finally
+            {
+                wakeSweepClock?.Stop();
+                ledger?.LeavePhase();
+            }
+
             RunJanitorialPhase(kind.Replace("-sweep", "-recover-interrupted-dispatches", StringComparison.Ordinal), tick, () =>
             {
                 _recoverInterruptedDispatches(kernel);
@@ -642,6 +654,7 @@ internal sealed partial class ConductorBatchLoop
             TryPersistCheckpoint(persistTick, persistGoalTick, kernel, tick, onlyGoalId,
                 kind, timingLines, busyWriteDelay,
                 checkpointGoalTick: checkpointGoalTick, checkpointHeldGoalIds: checkpointHeldGoals);
+            return wakeSweepClock?.Elapsed;
         }
 
         IReadOnlyList<string> HomeBuildBlockers() => ProjectConductorIdleCheck.ReadBlockers(
@@ -869,7 +882,8 @@ internal sealed partial class ConductorBatchLoop
                 preTickTimingLines.Add(FormatPhaseTiming(nextTick, "operator-intent", intentBoundaryClock.Elapsed,
                     $"operator_intent_steps={_stepLedger.FormatPhaseSteps("operator-intent", ConductorTickStepLedger.OperatorIntentNames)} operator_intent_root_wall={_stepLedger.FormatPhaseRootWall("operator-intent", intentBoundaryClock.Elapsed).Steps}",
                     cpuMs: CpuDeltaMs(intentBoundaryCpuStart, ReadProcessCpu())));
-            ReconcilePendingWakeMaintenance(nextTick, preTickTimingLines);
+            var wakeSweepDetail = FormatWakeSweepTiming(
+                ReconcilePendingWakeMaintenance(nextTick, preTickTimingLines, _stepLedger));
             var preSweepBaseline = GoalKernelChange.CaptureAll(kernel);
             TerminalGoalJournalMetadataCache.BeginMeasurement();
             _janitorialPhases.BeginSweep();
@@ -1023,7 +1037,7 @@ internal sealed partial class ConductorBatchLoop
             _stepLedger.LeavePhase();
             var dependencyMetadataTiming = TerminalGoalJournalMetadataCache.CompleteMeasurement();
             preTickTimingLines.Add(FormatPhaseTiming(nextTick, "sweep", sweepClock.Elapsed,
-                $"goals={kernel.Goals.Count} completed_dependencies={completedGoals.Count} set_aside={setAsideGoals.Count} dependency_metadata_ms={dependencyMetadataTiming.ElapsedMilliseconds} dependency_journals_read={dependencyMetadataTiming.JournalsRead}{TerminalGoalSweepRunTiming.FormatSweepCacheDetail(sweepResult)}{_janitorialPhases.FormatSweepPhaseAttribution(sweepClock.Elapsed)}", cpuMs: EndCpuPhase(sweepCpuStart, ref _tickCpuSweepMs)));
+                $"goals={kernel.Goals.Count} completed_dependencies={completedGoals.Count} set_aside={setAsideGoals.Count} dependency_metadata_ms={dependencyMetadataTiming.ElapsedMilliseconds} dependency_journals_read={dependencyMetadataTiming.JournalsRead}{TerminalGoalSweepRunTiming.FormatSweepCacheDetail(sweepResult)}{_janitorialPhases.FormatSweepPhaseAttribution(sweepClock.Elapsed)}{wakeSweepDetail}", cpuMs: EndCpuPhase(sweepCpuStart, ref _tickCpuSweepMs)));
 
             _promptRolloutWatch?.EvaluateTick(kernel);
             if (!drain.IsDraining)

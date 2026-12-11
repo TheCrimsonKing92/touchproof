@@ -4,6 +4,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorBatchLoop
 {
+    private const string WakeSweepPhase = "wake-sweep";
     private ConductorTickStepLedger? _stepLedger;
     private Action<string>? _stepProbe;
     private GitLaunchWindowCensus? _gitCensus;
@@ -41,6 +42,17 @@ internal sealed partial class ConductorBatchLoop
     }
     private string FormatWalkSteps(TimeSpan elapsed, TimeSpan cpu) =>
         $"{_stepLedger!.FormatWalk(elapsed, cpu, "walk")}{_stepLedger.FormatWalkSubsteps()} walk_root_wall={_stepLedger.FormatPhaseRootWall("walk", elapsed).Steps}";
+
+    private string FormatWakeSweepTiming(TimeSpan? elapsed)
+    {
+        if (elapsed is not { } wakeElapsed) return string.Empty;
+        var ledger = _stepLedger!;
+        var steps = ledger.FormatPhaseSteps(WakeSweepPhase, ConductorTickStepLedger.SweepNames,
+            ownedRootStepsField: "wake_sweep_owned_root_reap_steps");
+        var rootWall = ledger.FormatPhaseRootWall(WakeSweepPhase, wakeElapsed);
+        return FormattableString.Invariant(
+            $" wake_sweep_elapsed_ms={wakeElapsed.Ticks / TimeSpan.TicksPerMillisecond} wake_sweep_steps={steps} wake_sweep_root_wall={rootWall.Steps}");
+    }
 
     private void AddLedgerPhaseTimings(List<string> lines, int tick, TimeSpan sweepElapsed, TimeSpan elapsed, string detail, long cpuMs)
     {
