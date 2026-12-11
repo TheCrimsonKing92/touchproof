@@ -16,6 +16,7 @@ public sealed class BuildPermitWaitQueue
     // Gates take the earliest gate/evidence positions, with FIFO order within each kind.
     // This leaves a displaced, earlier worker at least seven minutes of its 12 min queue budget.
     public static readonly TimeSpan GatePrecedenceAfter = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan ConfirmationWaitLimit = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan SynchronizationRetryBudget = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RefreshWriteInterval = TimeSpan.FromSeconds(1);
 
@@ -152,7 +153,8 @@ public sealed class BuildPermitWaitQueue
         }
         // BackgroundRepair tickets always sort behind every other kind and never get the
         // five-minute promotion. Admit them only when no ticket of another kind is waiting.
-        var ordered = tickets.OrderBy(t => t.Kind == BuildPermitClaimantKind.BackgroundRepair)
+        var ordered = tickets.Where(t => t.Kind != BuildPermitClaimantKind.ConfirmationRerun)
+            .OrderBy(t => t.Kind == BuildPermitClaimantKind.BackgroundRepair)
             .ThenBy(t => (t.Kind is BuildPermitClaimantKind.Gate or BuildPermitClaimantKind.FocusedEvidence) &&
                 now - t.FirstWaitedAt >= GatePrecedenceAfter ? 0 : 1)
             .ThenBy(t => t.FirstWaitedAt).ThenBy(t => t.Key, StringComparer.Ordinal).ToList();
@@ -166,6 +168,22 @@ public sealed class BuildPermitWaitQueue
         {
             if (ordered[index].Kind is BuildPermitClaimantKind.Gate or BuildPermitClaimantKind.FocusedEvidence)
                 ordered[index] = gateAndEvidence[next++];
+        }
+
+        // Preserve the existing order of all other tickets. A confirmation can pass only
+        // workers and focused evidence still within the overtaking window, or younger tickets.
+        foreach (var confirmation in tickets.Where(t => t.Kind == BuildPermitClaimantKind.ConfirmationRerun)
+                     .OrderBy(t => t.FirstWaitedAt).ThenBy(t => t.Key, StringComparer.Ordinal))
+        {
+            var barrier = ordered.FindLastIndex(ticket =>
+                ticket.Kind == BuildPermitClaimantKind.ConfirmationRerun ||
+                (ticket.Kind != BuildPermitClaimantKind.BackgroundRepair &&
+                 (ticket.FirstWaitedAt < confirmation.FirstWaitedAt ||
+                  (ticket.FirstWaitedAt == confirmation.FirstWaitedAt &&
+                   string.CompareOrdinal(ticket.Key, confirmation.Key) < 0)) &&
+                 (ticket.Kind is not (BuildPermitClaimantKind.WorkerBuild or BuildPermitClaimantKind.FocusedEvidence) ||
+                  now - ticket.FirstWaitedAt >= ConfirmationWaitLimit)));
+            ordered.Insert(barrier + 1, confirmation);
         }
         return ordered;
     }
@@ -278,6 +296,7 @@ public sealed class BuildPermitWaitQueue
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 Unavailable(ex);
+                if (claimant.Kind == BuildPermitClaimantKind.ConfirmationRerun) throw;
                 return true;
             }
         }
@@ -305,7 +324,7 @@ public sealed class BuildPermitWaitQueue
 
         public void Dispose()
         {
-            if (_acquired || claimant.Kind != BuildPermitClaimantKind.WorkerBuild) return;
+            if (_acquired || claimant.Kind is not (BuildPermitClaimantKind.WorkerBuild or BuildPermitClaimantKind.ConfirmationRerun)) return;
             try { queue.Remove(claimant); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Unavailable(ex); }
         }

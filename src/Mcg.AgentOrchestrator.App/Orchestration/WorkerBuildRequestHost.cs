@@ -23,6 +23,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
     private readonly Func<string, TreeBuildOutputStore?> _resolveOutputStore;
     private readonly Func<string[], CancellationToken, Task<string?>>? _runOutputIdentityProbe;
     private readonly WorkerBuildNuGetPrefetch _nuGetPrefetch;
+    private readonly ConductEventLogWriter _conductEvents;
     private readonly List<object> _unresolved = [];
 
     internal WorkerBuildRequestHost(WorkerBuildHostReference reference, TimeProvider? time = null,
@@ -35,6 +36,8 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         WorkerBuildNuGetPrefetch? nuGetPrefetch = null)
     {
         _reference = reference;
+        _conductEvents = new(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(reference.StatePath))!,
+            "logs", ConductEventLogWriter.CurrentFileName));
         _operations = new(reference.StatePath, reference.ExecutionDirectory);
         _journal = new(reference.StatePath, reference.ExecutionDirectory, new GoalId(reference.GoalId), new TaskId(reference.TaskId));
         using var host = Process.GetCurrentProcess();
@@ -172,11 +175,13 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             {
                 HolderLabel = $"worker-build:goal-{invocation.GoalId[..8]}:role-{task.RequiredRole}:task-{invocation.TaskId[..8]}"
             };
+            var claimant = new BuildPermitClaimant($"worker-build:goal-{invocation.GoalId}:invocation-{invocation.Id}",
+                BuildPermitClaimantKind.WorkerBuild, Environment.ProcessId, OwnerBound: true);
             var acquisition = DotnetBuildEnvironmentManager.TryAcquireFirstAvailableBuildPermit(environment,
                 invocation.Deadline - _time.GetUtcNow(), stop.Token,
                 onWait: () => Advance(WorkerBuildPhase.WaitingForBuildSlot), timeProvider: _time,
-                claimant: new BuildPermitClaimant($"worker-build:goal-{invocation.GoalId}:invocation-{invocation.Id}",
-                    BuildPermitClaimantKind.WorkerBuild, Environment.ProcessId, OwnerBound: true));
+                claimant: claimant, slotWait: BuildSlotWaitConductEvents.Observe(_conductEvents, invocation.GoalId,
+                    BuildSlotRequesterKind.WorkerBuild, claimant.Key, queueDeadline.Token, lifetime));
             if (acquisition is not DotnetBuildLeaseAcquisition.Acquired) CheckCurrent();
             if (acquisition is DotnetBuildLeaseAcquisition.SlotsBusy)
             {

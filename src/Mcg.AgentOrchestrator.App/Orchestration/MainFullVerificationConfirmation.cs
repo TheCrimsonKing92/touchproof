@@ -1,3 +1,4 @@
+using System.Globalization;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -48,6 +49,45 @@ internal static class MainFullVerificationConfirmation
             ? new("incomplete", $"confirmation-unavailable: {string.Join(", ", unavailable)}", Unconfirmed: unconfirmed)
             : new(confirmed.Count > 0 ? "failed" : MainFullVerificationResult.PassedWithUnconfirmed,
                 Failures: confirmed, Unconfirmed: unconfirmed);
+    }
+
+    internal static MainFullVerificationRerun RunWithSlot(DotnetBuildEnvironmentLease? mainLease, string key,
+        DotnetBuildStorageRoot storageRoot, Func<DotnetBuildEnvironmentLease, CancellationToken, MainFullVerificationRerun> rerun,
+        CancellationToken cancellationToken, ConductEventLogWriter? events = null, TimeProvider? timeProvider = null,
+        Action<TimeSpan>? sleep = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (mainLease?.IsExecutionLockHeld == true)
+            return RunHoldingSlot(mainLease);
+
+        var limit = BuildPermitWaitQueue.ConfirmationWaitLimit;
+        var claimant = new BuildPermitClaimant(key, BuildPermitClaimantKind.ConfirmationRerun,
+            Environment.ProcessId, OwnerBound: true);
+        var result = DotnetBuildEnvironmentManager.TryAcquireFirstAvailableStableSlotExecutionLock(
+            limit, cancellationToken: cancellationToken, timeProvider: timeProvider, sleep: sleep, storageRoot: storageRoot,
+            holderLabel: "main-full-verification:confirmation-rerun", claimant: claimant,
+            slotWait: BuildSlotWaitConductEvents.Observe(events, null, BuildSlotRequesterKind.ConfirmationRerun, key));
+        switch (result)
+        {
+            case DotnetBuildLeaseAcquisition.Acquired acquired:
+                using (acquired.Lease)
+                    return RunHoldingSlot(acquired.Lease);
+            case DotnetBuildLeaseAcquisition.SlotsBusy { WaitDuration: { } elapsed }:
+                return new(MainFullVerificationRerunStatus.Unavailable, string.Create(CultureInfo.InvariantCulture,
+                    $"slot-wait-timeout waitedMs={(long)elapsed.TotalMilliseconds} limitMs={(long)limit.TotalMilliseconds}"));
+            case DotnetBuildLeaseAcquisition.BuildLockBlocked blocked:
+                throw new BuildLockBlockedException(blocked.Attribution);
+            default:
+                throw new InvalidOperationException("Confirmation slot wait ended without a terminal result.");
+        }
+
+        MainFullVerificationRerun RunHoldingSlot(DotnetBuildEnvironmentLease lease)
+        {
+            var wasRetained = lease.RetainExecutionLockDuringVerification;
+            lease.RetainExecutionLockDuringVerification = true;
+            try { return rerun(lease, cancellationToken); }
+            finally { lease.RetainExecutionLockDuringVerification = wasRetained; }
+        }
     }
 
     internal static MainFullVerificationRerun RunFocused(IGoalAcceptanceVerifier verifier, string checkout,

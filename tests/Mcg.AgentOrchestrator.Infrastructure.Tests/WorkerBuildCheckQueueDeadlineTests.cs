@@ -121,7 +121,7 @@ public sealed class WorkerBuildCheckQueueDeadlineTests
         using var document = JsonDocument.Parse(line[prefix.Length..]);
         var observed = document.RootElement;
         Assert.Equal(0, observed.GetProperty("helperExitCode").GetInt32());
-        Assert.EndsWith(Path.Combine("goals", "manual", "artifacts-build-1"),
+        Assert.EndsWith(Path.Combine("goals", "manual", "artifacts-build-0"),
             observed.GetProperty("artifactsPath").GetString()!, StringComparison.OrdinalIgnoreCase);
         Assert.True(observed.GetProperty("canonicalReceiptExists").GetBoolean());
         Assert.Equal("success", observed.GetProperty("receipt").GetProperty("buildOutcome").GetString());

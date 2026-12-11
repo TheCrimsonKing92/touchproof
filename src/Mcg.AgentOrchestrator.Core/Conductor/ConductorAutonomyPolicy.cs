@@ -69,7 +69,6 @@ public sealed record ConductorAutonomyPolicy(
     public const int MaximumAcceptanceWidth = 4;
 
     // Mirrors DotnetBuildEnvironmentManager.BuildThrottleLimit, which is in Infrastructure.
-    internal const int SoloRepairCheckBuildSlotCapacity = 2;
     private static readonly int HostSoloRepairCheckLimit = DefaultMaxConcurrentSoloRepairChecks(Environment.ProcessorCount);
 
     public ConductorFeatureSwitches Features { get; init; } = ConductorFeatureSwitches.Default;
@@ -80,7 +79,7 @@ public sealed record ConductorAutonomyPolicy(
     public Guid? PreTesterResolverObservationWindowId { get; init; }
 
     internal static int DefaultMaxConcurrentSoloRepairChecks(int logicalCores) =>
-        Math.Min(SoloRepairCheckBuildSlotCapacity, Math.Max(1, logicalCores / 4));
+        Math.Max(1, logicalCores / 4);
 
     private static readonly GoalLifecycleState[] AllStates =
         Enum.GetValues<GoalLifecycleState>();

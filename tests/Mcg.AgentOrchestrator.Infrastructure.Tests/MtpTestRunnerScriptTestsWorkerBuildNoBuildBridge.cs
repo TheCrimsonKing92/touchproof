@@ -30,7 +30,7 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge : IClassFix
         var repairScript = Path.Combine(fixture.Root, "repair.ps1");
         File.WriteAllText(repairScript, repair["Sanctioned build: ".Length..] + "\nexit $LASTEXITCODE\n");
 
-        var lockPath = Path.Combine(fixture.IsolatedRoot, "build-slots", "build-0.lock");
+        var lockPath = Path.Combine(fixture.IsolatedRoot, "build-slots", "build-2.lock");
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
         using var slot = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
         if (fallbackSlot) slot.Lock(0, 1);
@@ -43,7 +43,7 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge : IClassFix
             "The additive receipt must remain usable by dispatch without a worker start.");
         using var receipt = JsonDocument.Parse(File.ReadAllText(fixture.ReceiptPath));
         var artifacts = receipt.RootElement.GetProperty("artifactsPath").GetString()!;
-        Assert.EndsWith(fallbackSlot ? "artifacts-build-1" : "artifacts", artifacts, StringComparison.Ordinal);
+        Assert.EndsWith(fallbackSlot ? "artifacts-build-0" : "artifacts", artifacts, StringComparison.Ordinal);
         var logs = Directory.GetFiles(artifacts, "*.log", SearchOption.AllDirectories);
         Assert.NotEmpty(logs);
         var logHashes = logs.ToDictionary(path => path, Sha256);

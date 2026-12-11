@@ -20,8 +20,7 @@ public sealed class SoloRepairCheckAttemptTests
         var json = JsonNode.Parse(ConductorAutonomyPolicy.Conservative.ToJson())!.AsObject();
         json.Remove("maxConcurrentSoloRepairChecks");
         var defaults = ConductorAutonomyPolicy.ParseJson(json.ToJsonString());
-        Assert.Equal(Math.Min(DotnetBuildEnvironmentManager.BuildThrottleLimit,
-            Math.Max(1, Environment.ProcessorCount / 4)), defaults.MaxConcurrentSoloRepairChecks);
+        Assert.Equal(Math.Max(1, Environment.ProcessorCount / 4), defaults.MaxConcurrentSoloRepairChecks);
 
         json["maxConcurrentSoloRepairChecks"] = 7;
         var policy = ConductorAutonomyPolicy.ParseJson(json.ToJsonString());
@@ -55,11 +54,10 @@ public sealed class SoloRepairCheckAttemptTests
     [InlineData(4, 1)]
     [InlineData(7, 1)]
     [InlineData(8, 2)]
-    [InlineData(12, 2)]
-    [InlineData(64, 2)]
-    public void SoloRepairCheckLimit_DefaultUsesCoreCountAndBuildSlotCeiling(int logicalCores, int expected)
+    [InlineData(12, 3)]
+    [InlineData(64, 16)]
+    public void SoloRepairCheckLimit_DefaultUsesCoreCount(int logicalCores, int expected)
     {
-        Assert.Equal(DotnetBuildEnvironmentManager.BuildThrottleLimit, ConductorAutonomyPolicy.SoloRepairCheckBuildSlotCapacity);
         Assert.Equal(expected, ConductorAutonomyPolicy.DefaultMaxConcurrentSoloRepairChecks(logicalCores));
     }
 

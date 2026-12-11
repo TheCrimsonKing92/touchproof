@@ -162,6 +162,10 @@ public sealed class DotnetBuildEnvironmentManagerTestsLeasePermitsStaleRecovery 
             DotnetBuildEnvironmentManager.TryAcquireLeaseExecutionLock(
                 RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, 1),
                 TimeSpan.Zero)).Lease;
+        using var lease2 = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
+            DotnetBuildEnvironmentManager.TryAcquireLeaseExecutionLock(
+                RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, 2),
+                TimeSpan.Zero)).Lease;
 
         var acquisition = DotnetBuildEnvironmentManager.TryAcquireFirstAvailableBuildPermit(
             environment,

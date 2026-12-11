@@ -14,7 +14,7 @@ public sealed class AcceptanceSlotPriorityReservationTests : DotnetBuildEnvironm
         var startedAt = clock.GetUtcNow();
         using var reservation = Take(clock);
 
-        Assert.Equal(2, reservation.HeldSlotCount);
+        Assert.Equal(DotnetBuildEnvironmentManager.StableSlotCount, reservation.HeldSlotCount);
         Assert.Throws<DotnetBuildSlotsBusyException>(() =>
             DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(environment, timeProvider: clock,
                 sleep: duration => { sleeps.Add(duration); clock.Advance(duration); }, timeout: timeout));
@@ -22,7 +22,7 @@ public sealed class AcceptanceSlotPriorityReservationTests : DotnetBuildEnvironm
         Assert.NotEmpty(sleeps);
         Assert.True(clock.GetUtcNow() - startedAt >= timeout);
         Assert.True(RootedDotnetBuildEnvironmentManager.IsStableSlotExecutionLeaseAvailable(StorageRoot, slot));
-        Assert.Equal(2, reservation.HeldSlotCount);
+        Assert.Equal(DotnetBuildEnvironmentManager.StableSlotCount, reservation.HeldSlotCount);
     }
 
     [Fact]
@@ -34,9 +34,12 @@ public sealed class AcceptanceSlotPriorityReservationTests : DotnetBuildEnvironm
             with { LeaseId = "goal-worker1" };
         using var holder0 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(worker0, timeout: TimeSpan.Zero);
         using var holder1 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(worker1, timeout: TimeSpan.Zero);
+        var worker2 = RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, 2)
+            with { LeaseId = "goal-worker2" };
+        using var holder2 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(worker2, timeout: TimeSpan.Zero);
         var clock = new RecordingTimeProvider();
         using var reservation = Take(clock);
-        Assert.Equal(2, reservation.HeldSlotCount);
+        Assert.Equal(DotnetBuildEnvironmentManager.StableSlotCount, reservation.HeldSlotCount);
 
         holder0.Dispose();
         Assert.Throws<DotnetBuildSlotsBusyException>(() =>
@@ -53,7 +56,7 @@ public sealed class AcceptanceSlotPriorityReservationTests : DotnetBuildEnvironm
         Assert.True(holder1.IsExecutionLockHeld);
         Assert.False(RootedDotnetBuildEnvironmentManager.IsStableSlotExecutionLeaseAvailable(StorageRoot, 0));
         Assert.False(RootedDotnetBuildEnvironmentManager.IsStableSlotExecutionLeaseAvailable(StorageRoot, 1));
-        Assert.Equal(new[] { gate.Environment.LeaseId, worker1.LeaseId },
+        Assert.Equal(new[] { gate.Environment.LeaseId, worker1.LeaseId, worker2.LeaseId },
             DotnetBuildEnvironmentManager.ReadStableSlotBusyLeaseIds(StorageRoot));
     }
 
@@ -63,7 +66,7 @@ public sealed class AcceptanceSlotPriorityReservationTests : DotnetBuildEnvironm
         var clock = new RecordingTimeProvider();
         var maximum = TimeSpan.FromSeconds(1);
         using var reservation = Take(clock, maximum);
-        Assert.Equal(2, reservation.HeldSlotCount);
+        Assert.Equal(DotnetBuildEnvironmentManager.StableSlotCount, reservation.HeldSlotCount);
         Assert.False(reservation.ObserveExpiry());
         clock.Advance(maximum + TimeSpan.FromTicks(1));
 
@@ -79,7 +82,7 @@ public sealed class AcceptanceSlotPriorityReservationTests : DotnetBuildEnvironm
     public void DisposeReleasesEverySlotBeforeExpiry()
     {
         using var reservation = Take(new RecordingTimeProvider());
-        Assert.Equal(2, reservation.HeldSlotCount);
+        Assert.Equal(DotnetBuildEnvironmentManager.StableSlotCount, reservation.HeldSlotCount);
         reservation.Dispose();
 
         Assert.False(reservation.IsExpired);
@@ -99,8 +102,8 @@ public sealed class AcceptanceSlotPriorityReservationTests : DotnetBuildEnvironm
             var sleeps = 0;
             using var reservation = AcceptanceSlotPriorityReservation.Take(StorageRoot, new RecordingTimeProvider(),
                 TimeSpan.FromSeconds(50), (_, _) => { sleeps++; return Task.CompletedTask; });
-            Assert.Equal(1, reservation.ReservedSlotCount);
-            Assert.Equal(1, reservation.HeldSlotCount);
+            Assert.Equal(DotnetBuildEnvironmentManager.StableSlotCount - 1, reservation.ReservedSlotCount);
+            Assert.Equal(DotnetBuildEnvironmentManager.StableSlotCount - 1, reservation.HeldSlotCount);
             Assert.Equal(0, sleeps);
             using var second = Take(new RecordingTimeProvider());
             Assert.Equal(0, second.HeldSlotCount);
