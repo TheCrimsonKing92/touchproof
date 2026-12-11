@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -99,14 +101,61 @@ internal sealed class CliOwnedGoalCheckpoint
     internal void PersistSweep(AgentOrchestratorKernel checkpoint, string orchestratorDirectory) =>
         Persist(checkpoint, (result, submitted) =>
         {
-            var evidence = $"COMMAND_CHECKPOINT_REJECTED goal={result.GoalId} reason={result.Message} " +
-                $"submitted={JsonSerializer.Serialize(submitted)} stored={JsonSerializer.Serialize(result)}";
             Console.Error.WriteLine($"Startup sweep checkpoint rejected for {result.GoalId}: {result.Message}");
+            var evidence = WriteConflictEvidence(orchestratorDirectory, result, submitted);
+            var goalId = LimitUtf8(result.GoalId, 256);
+            var header = $"COMMAND_CHECKPOINT_REJECTED goal={goalId} reason=";
+            var pointer = $"\nevidence={evidence}\nsubmitted={evidence}#submitted\nstored={evidence}#stored";
+            var guidance = $"\nReload goal-diagnostics {goalId} and reconcile against the authoritative graph before terminalization.";
+            var reason = LimitUtf8(result.Message ?? string.Empty, 4095 - Encoding.UTF8.GetByteCount(header + pointer + guidance));
             CollaborationItemStore.ForDirectory(orchestratorDirectory).RaiseAsync(
                 CollaborationItemType.Decision, result.GoalId, "Startup sweep checkpoint conflict",
-                evidence + $" Reload goal-diagnostics {result.GoalId} and reconcile against the authoritative graph before terminalization.",
+                header + reason + pointer + guidance,
                 $"startup-checkpoint-conflict:{result.GoalId}").GetAwaiter().GetResult();
         });
+
+    private static string WriteConflictEvidence(
+        string orchestratorDirectory, GoalSnapshotSaveResult result, GoalStateSnapshot submitted)
+    {
+        var directory = Path.Combine(orchestratorDirectory, "operator-evidence", "checkpoint-conflicts");
+        var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(result.GoalId))) + ".json";
+        var path = Path.Combine(directory, name);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 1,
+            goalId = result.GoalId,
+            disposition = result.Disposition.ToString(),
+            reason = result.Message,
+            submitted,
+            stored = result.PersistedSnapshot is { } goal
+                ? new GoalStateSnapshot(goal, result.PersistedHumanInputRequests ?? [])
+                : null
+        });
+
+        // Keep one file per goal. Replaying the same rejection reuses the published evidence.
+        if (File.Exists(path))
+        {
+            using var existing = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (existing.Length == bytes.Length && SHA256.HashData(existing).AsSpan().SequenceEqual(SHA256.HashData(bytes)))
+                return RelativePath();
+        }
+
+        AtomicFile.WriteAllBytes(path, bytes, flushToDisk: true);
+        return RelativePath();
+
+        string RelativePath() => $"{Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(orchestratorDirectory)))}/operator-evidence/checkpoint-conflicts/{name}";
+    }
+
+    private static string LimitUtf8(string value, int maxBytes)
+    {
+        if (Encoding.UTF8.GetByteCount(value) <= maxBytes)
+            return value;
+
+        const string trimmed = "… (truncated; see evidence)";
+        Span<byte> buffer = stackalloc byte[maxBytes - Encoding.UTF8.GetByteCount(trimmed)];
+        Encoding.UTF8.GetEncoder().Convert(value.AsSpan(), buffer, flush: true, out var charsUsed, out _, out _);
+        return value[..charsUsed] + trimmed;
+    }
 
     private static GoalStateSnapshot State(OrchestratorSnapshot snapshot, GoalSnapshot goal) =>
         new(goal, snapshot.HumanInputRequests.Where(request => request.GoalId == goal.Id).ToArray());

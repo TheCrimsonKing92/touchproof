@@ -431,7 +431,8 @@ internal static partial class TerminalGoalSweep
         BackgroundDispatchRunner? dispatchRunner = null,
         OrchestratorWorkspace? workspace = null,
         IEnumerable<(GoalId Id, GoalStatus Status)>? buildRootGoalObservation = null,
-        SweepReceiptDigestMetrics? receiptDigests = null)
+        SweepReceiptDigestMetrics? receiptDigests = null,
+        bool deferCompletedGoalAttentionResolution = false)
     {
         var runTiming = System.Diagnostics.Stopwatch.StartNew();
         var setupTiming = System.Diagnostics.Stopwatch.StartNew();
@@ -498,10 +499,7 @@ internal static partial class TerminalGoalSweep
         var cacheMisses = 0;
         var terminalizedGoalCount = 0;
         var attentionTiming = System.Diagnostics.Stopwatch.StartNew();
-        var resolvedAttentionItemCount = ResolveAttentionForExistingTerminalGoals(
-            kernel,
-            onlyGoalId,
-            attentionStore);
+        var resolvedAttentionItemCount = ResolveAttentionForExistingTerminalGoals(kernel, onlyGoalId, attentionStore);
         attentionTiming.Stop();
         var mergeEvidenceTiming = System.Diagnostics.Stopwatch.StartNew();
         var integrationEvidenceByGoal = ResolveMergeEvidenceCandidates(
@@ -618,6 +616,7 @@ internal static partial class TerminalGoalSweep
                     goalPendingRecovery,
                     recoveredIntegrationEvidence,
                     attentionStore,
+                    deferCompletedGoalAttentionResolution,
                     repairs,
                     orchestratorDirectory,
                     recoveredCriterionEvidence.AuditDetail);
@@ -653,6 +652,7 @@ internal static partial class TerminalGoalSweep
                     originalGoal,
                     integrationEvidence,
                     attentionStore,
+                    deferCompletedGoalAttentionResolution,
                     repairs,
                     orchestratorDirectory);
                 resolvedAttentionItemCount += terminalization.ResolvedAttentionItemCount;
@@ -1135,7 +1135,7 @@ internal static partial class TerminalGoalSweep
         GoalId? onlyGoalId,
         ICollaborationItemStore store)
     {
-        var openGoalIds = store.GetAttentionQueueAsync()
+        var openGoalIds = store.GetAttentionQueueSummaryAsync()
             .GetAwaiter()
             .GetResult()
             .Where(item => !string.IsNullOrWhiteSpace(item.GoalId))
@@ -1147,11 +1147,10 @@ internal static partial class TerminalGoalSweep
                      IsTerminalSweepStatus(goal.Status) &&
                      openGoalIds.Contains(goal.Id.Value)))
         {
-            resolved += store.ResolveOpenForGoalAsync(
-                    goal.Id.Value,
-                    $"goal terminal state reconciled: {goal.Status}")
-                .GetAwaiter()
-                .GetResult();
+            var resolution = goal.Status is GoalStatus.Completed or GoalStatus.Cancelled
+                ? store.ResolveOpenForTerminalGoalAsync(goal.Id.Value, goal.Status)
+                : store.ResolveOpenForGoalAsync(goal.Id.Value, $"goal terminal state reconciled: {goal.Status}");
+            resolved += resolution.GetAwaiter().GetResult();
         }
 
         return resolved;
@@ -1163,6 +1162,7 @@ internal static partial class TerminalGoalSweep
         Goal goal,
         GoalIntegrationEvidence evidence,
         ICollaborationItemStore attentionStore,
+        bool deferCompletedGoalAttentionResolution,
         List<TerminalGoalSweepRepair> repairs,
         string orchestratorDirectory,
         string? acceptanceRecoveryAudit = null)
@@ -1209,9 +1209,18 @@ internal static partial class TerminalGoalSweep
         }
 
         var resolution = $"goal terminalized from merge evidence at {evidence.IntegrateSha}";
-        var resolvedAttention = attentionStore.ResolveOpenForGoalAsync(goal.Id.Value, resolution)
-            .GetAwaiter()
-            .GetResult();
+        var resolvedAttention = 0;
+        if (goal.Status == GoalStatus.Parked)
+        {
+            // The saved status stays Parked, so the checkpoint cannot close this attention.
+            resolvedAttention = attentionStore.ResolveOpenForGoalAsync(goal.Id.Value, resolution).GetAwaiter().GetResult();
+        }
+        else if (!deferCompletedGoalAttentionResolution)
+        {
+            resolvedAttention = attentionStore.ResolveOpenForTerminalGoalAsync(goal.Id.Value, goal.Status, resolution)
+                .GetAwaiter().GetResult();
+        }
+
         repairs.Add(new TerminalGoalSweepRepair(
             "merge-evidence-terminalized",
             $"integrateSha={evidence.IntegrateSha}; mainSha={evidence.MainSha}; priorStatus={priorStatus}; " +
