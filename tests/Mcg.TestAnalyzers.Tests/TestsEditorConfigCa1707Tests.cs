@@ -4,6 +4,7 @@ using Xunit;
 
 namespace Mcg.TestAnalyzers.Tests;
 
+[LiveTreeStructural]
 public sealed class TestsEditorConfigCa1707Tests
 {
     [Fact]

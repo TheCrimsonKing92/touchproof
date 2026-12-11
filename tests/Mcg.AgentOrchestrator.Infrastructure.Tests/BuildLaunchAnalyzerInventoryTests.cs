@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
+[LiveTreeStructural]
 public sealed class BuildLaunchAnalyzerInventoryTests
 {
     private const string Authority = "src/Mcg.AgentOrchestrator.Execution/Processes/BuildAnalyzerArguments.cs";
