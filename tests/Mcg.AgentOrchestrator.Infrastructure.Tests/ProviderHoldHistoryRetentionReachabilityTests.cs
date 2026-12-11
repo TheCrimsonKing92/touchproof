@@ -113,7 +113,9 @@ public sealed class ProviderHoldHistoryRetentionReachabilityTests
                 task.SetStatus(WorkTaskStatus.Failed);
                 goal.SetStatus(GoalStatus.Failed);
                 var verification = task.VerificationHistory.Single();
-                Assert.True(verification.StandardOutput.Length >= MinimumOutputBytes); // ASCII fixture text.
+                var fullOutput = Assert.IsType<string>(verification.AuthoritativeStandardOutput);
+                Assert.True(fullOutput.Length >= MinimumOutputBytes,
+                    $"Expected at least {MinimumOutputBytes} bytes of ASCII fixture output, got {fullOutput.Length}.");
                 LoadedGraphs.Add(new(new(goal), new(task), new(task.DispatchHistory.Single()), new(verification)));
             }
 
