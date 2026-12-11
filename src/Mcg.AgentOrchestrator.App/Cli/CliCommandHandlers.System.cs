@@ -94,7 +94,7 @@ internal static partial class CliCommandHandlers
             .Where(c =>
                 c.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase) ||
                 ClarificationId(c, identityUniverse).StartsWith(id, StringComparison.OrdinalIgnoreCase) ||
-                ClarificationTopicId(c.CorrelationKey!).StartsWith(id, StringComparison.OrdinalIgnoreCase))
+                AttentionClarificationIdentity.TopicId(c.CorrelationKey!).StartsWith(id, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
         if (matches.Count > 1)
@@ -122,30 +122,10 @@ internal static partial class CliCommandHandlers
         return matches.Count == 1 ? matches[0] : null;
     }
 
-    // Use the complete trailing topic segment when its shape is unambiguous to the CLI parser. For a true
-    // topic collision or a single-token topic, display the full correlation key as the stable escape hatch.
-    // The identity universe includes resolved history, so answering a peer never changes the remaining id.
     internal static string ClarificationId(
         CollaborationItem clarification,
-        IReadOnlyList<CollaborationItem> identityUniverse)
-    {
-        var correlationKey = clarification.CorrelationKey!;
-        var topicId = ClarificationTopicId(correlationKey);
-        var collides = identityUniverse.Any(other =>
-            !string.Equals(other.CorrelationKey, correlationKey, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(
-                ClarificationTopicId(other.CorrelationKey!),
-                topicId,
-                StringComparison.OrdinalIgnoreCase));
-        return collides || !IsSelfDescribingClarificationTopicId(topicId) ? correlationKey : topicId;
-    }
-
-    private static string ClarificationTopicId(string correlationKey) =>
-        correlationKey[(correlationKey.LastIndexOf(':') + 1)..];
-
-    private static bool IsSelfDescribingClarificationTopicId(string topicId) =>
-        (topicId.Length <= 8 && topicId.All(Uri.IsHexDigit)) ||
-        topicId.Contains('-', StringComparison.Ordinal);
+        IReadOnlyList<CollaborationItem> identityUniverse) =>
+        AttentionClarificationIdentity.DisplayId(clarification.CorrelationKey!, identityUniverse.Select(other => other.CorrelationKey!));
 
     private static bool? TryExecuteSystemCommand(string command, IReadOnlyList<string> parts, CliExecutionContext context)
     {
@@ -401,7 +381,15 @@ internal static partial class CliCommandHandlers
                 var migratedHumanWaits = context.IsReadOnlyQuery ? 0 : context.Kernel.SweepParkedGoalHumanWaits();
                 var migratedCollaborationItems = context.IsReadOnlyQuery ? 0 : AttentionShowParkedState.ResolveOpenItems(context.Kernel, store);
                 var waits = HumanWaitsForAttention(context.Kernel, null, includeHistory: false);
-                var (queue, printedCrossGoal) = PrintCrossGoalAttentionItems(context.Kernel, store);
+                var queue = store.GetAttentionQueueSummaryAsync().GetAwaiter().GetResult()
+                    .Where(item => item.GoalId is null ||
+                        AttentionHumanWaitQuery.IsLiveAttentionGoal(context.Kernel, new GoalId(item.GoalId)))
+                    .ToArray();
+                var crossGoalIds = queue.Where(item => item.GoalId is null).Select(item => item.Id).ToArray();
+                var crossGoalItems = store.ListOpenItemsForDisplayAsync(crossGoalIds).GetAwaiter().GetResult();
+                if (crossGoalItems.Count > 0)
+                    CollaborationItemsTextView.PrintAttentionQueue(crossGoalItems);
+                var goalItemIds = queue.Where(item => item.GoalId is not null).Select(item => item.Id).ToArray();
                 PostLandingDutiesTextView.Print(context.Kernel.Goals);
                 EnvironmentHoldAttentionView.Print(context.Kernel.Goals);
                 var amendmentWaits = PlannerBriefAmendmentHoldAttentionView.PrintListHolds(
@@ -410,10 +398,12 @@ internal static partial class CliCommandHandlers
                 var ownerQuestionHeld = OwnerQuestionHoldAttentionView.Print(context.Kernel.Goals, listNow);
                 var retainedWaitCount = HumanWaitsTextView.Print(waits, listNow, goals: context.Kernel.Goals, compact: true);
                 PlannerBriefAmendmentHoldAttentionView.PrintWaits(amendmentWaits, Console.Out);
-                if (retainedWaitCount > 0 || (amendmentWaits.Length > 0 && queue.Count == 0))
+                if (retainedWaitCount > 0 || (amendmentWaits.Length > 0 && goalItemIds.Length == 0))
                     return migratedHumanWaits > 0 || migratedCollaborationItems > 0;
 
-                if ((!printedCrossGoal && !ownerQuestionHeld) || queue.Count > 0) CollaborationItemsTextView.PrintAttentionQueue(queue);
+                if ((crossGoalItems.Count == 0 && !ownerQuestionHeld) || goalItemIds.Length > 0)
+                    CollaborationItemsTextView.PrintAttentionQueue(
+                        store.ListOpenItemsForDisplayAsync(goalItemIds).GetAwaiter().GetResult());
                 return migratedHumanWaits > 0 || migratedCollaborationItems > 0;
             }
 

@@ -99,6 +99,12 @@ public interface IOrchestratorStateQueries : IProviderConnectionEvidenceQueries
     Task<IReadOnlyList<GoalSummary>> ListGoalIdStatusesAsync(CancellationToken cancellationToken = default) =>
         ListGoalMetadataAsync(cancellationToken);
 
+    async Task<IReadOnlyDictionary<string, GoalStatus>> ListTerminalAttentionGoalStatusesAsync(
+        CancellationToken cancellationToken = default) =>
+        (await ListGoalIdStatusesAsync(cancellationToken))
+        .Where(goal => goal.Status is nameof(GoalStatus.Completed) or nameof(GoalStatus.Cancelled))
+        .ToDictionary(goal => goal.Id, goal => Enum.Parse<GoalStatus>(goal.Status), StringComparer.Ordinal);
+
     Task<IReadOnlyList<GoalSummary>> ListConductLoopGoalMetadataAsync(CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This repository does not support conduct-loop goal metadata queries.");
 

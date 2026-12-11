@@ -28,9 +28,8 @@ internal static class PlanMemoWorktreeInspector
         }
 
         // Decline when the scanner cannot prove the HEAD listing from the index alone.
-        if (!WorktreeChangeSetScanner.TryScan(worktree, environment, resolveHeadTree,
-            static _ => null, out var scan, out deadline, path => IsIgnoredPlanningPath(path, changedPaths),
-            site: nameof(PlanMemoWorktreeInspector)))
+        if (!WorktreeChangeSetScanner.TryReadTickPlanningScan(worktree, environment, resolveHeadTree,
+            path => IsIgnoredPlanningPath(path, changedPaths), nameof(PlanMemoWorktreeInspector), out var scan, out deadline))
         {
             declineReason = "scanner:" + (WorktreeChangeSetScanner.LastDeclineReason ?? "unknown");
             return false;

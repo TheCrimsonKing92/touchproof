@@ -13,7 +13,7 @@ internal sealed class PlannerBriefAmendmentHoldStalledAttention(
     {
         if (kernel() is not { } currentKernel) return;
 
-        var openGoalIds = store.GetAttentionQueueAsync().GetAwaiter().GetResult()
+        var openGoalIds = store.GetAttentionQueueSummaryAsync().GetAwaiter().GetResult()
             .Where(item => item.GoalId is { } goalId && item.CorrelationKey == Prefix + goalId)
             .Select(item => item.GoalId!).ToHashSet(StringComparer.Ordinal);
 

@@ -30,6 +30,10 @@ public interface ICollaborationItemStore
         string resolution,
         CancellationToken cancellationToken = default);
 
+    Task<int> ResolveOpenForTerminalGoalAsync(
+        string goalId, GoalStatus terminalStatus, string? detail = null, CancellationToken cancellationToken = default) =>
+        ResolveOpenForGoalAsync(goalId, CollaborationItemLifecycle.TerminalGoalResolution(terminalStatus, detail), cancellationToken);
+
     Task<int> ResolveOpenForGoalRaisedAtOrBeforeAsync(
         string goalId,
         string resolution,
@@ -44,9 +48,28 @@ public interface ICollaborationItemStore
     Task<IReadOnlyList<CollaborationItem>> GetAttentionQueueAsync(
         CancellationToken cancellationToken = default);
 
+    async Task<IReadOnlyList<CollaborationItemSummary>> GetAttentionQueueSummaryAsync(
+        CancellationToken cancellationToken = default) =>
+        (await GetAttentionQueueAsync(cancellationToken)).Select(CollaborationItemSummary.FromItem).ToArray();
+
     Task<IReadOnlyList<CollaborationItem>> ListAsync(
         string? goalId = null,
         CancellationToken cancellationToken = default);
+
+    async Task<IReadOnlyList<CollaborationItemSummary>> ListSummariesAsync(
+        string? goalId = null,
+        CancellationToken cancellationToken = default) =>
+        (await ListAsync(goalId, cancellationToken)).Select(CollaborationItemSummary.FromItem).ToArray();
+
+    async Task<CollaborationItemStatus?> FindItemStatusAsync(
+        string goalId, string itemId, CancellationToken cancellationToken = default) =>
+        (await ListSummariesAsync(goalId, cancellationToken)).FirstOrDefault(item => item.Id == itemId)?.Status;
+
+    async Task<IReadOnlyList<(string CorrelationKey, CollaborationItemStatus Status)>> ListCorrelationStatusesAsync(
+        string prefix, IReadOnlyCollection<string>? goalIds = null, CancellationToken cancellationToken = default) =>
+        (goalIds is null ? await ListAsync(cancellationToken: cancellationToken) : await ListForGoalIdsAsync(goalIds, cancellationToken))
+        .Where(item => item.CorrelationKey?.StartsWith(prefix, StringComparison.Ordinal) == true)
+        .Select(item => (item.CorrelationKey!, item.Status)).ToArray();
 
     Task<IReadOnlyList<CollaborationItem>> ListForGoalIdsAsync(
         IEnumerable<string> goalIds,

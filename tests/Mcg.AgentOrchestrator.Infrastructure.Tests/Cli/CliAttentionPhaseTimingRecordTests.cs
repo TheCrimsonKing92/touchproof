@@ -55,7 +55,7 @@ public sealed class CliAttentionPhaseTimingRecordTests : CliTaskQueryTestSupport
             var phases = record.GetProperty("phases").EnumerateArray().ToArray();
             string[] expected = show
                 ? ["goal-prefix-resolution", "gate-obligation-goal-ids", "goal-load", "collaboration-goal-items"]
-                : ["goal-metadata", "open-human-waits", "collaboration-items", "attention-queue", "attention-projection",
+                : ["goal-metadata", "open-human-waits", "attention-queue", "attention-projection",
                     "post-landing-duty-goal-ids", "goal-load", "render", "cost-goal-outcomes"];
             Assert.Equal(expected, phases.Select(phase => phase.GetProperty("name").GetString()));
             Assert.All(phases, phase =>

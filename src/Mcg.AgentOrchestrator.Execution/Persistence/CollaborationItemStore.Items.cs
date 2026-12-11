@@ -63,13 +63,23 @@ public sealed partial class CollaborationItemStore
                     var existing = await TryReadOpenItemByCorrelationKeyAsync(conn, correlationKey!, cancellationToken);
                     if (existing is not null)
                     {
+                        var refreshed = await CloseIfGoalTerminalAsync(existing with { Subject = subject, Body = body }, cancellationToken);
                         await using var refresh = conn.CreateCommand();
-                        refresh.CommandText = "UPDATE collaboration_items SET subject = $subject, body = $body WHERE id = $id";
+                        refresh.CommandText = """
+                            UPDATE collaboration_items SET subject = $subject, body = $body, status = $status,
+                                resolved_at = $resolved_at, resolution = $resolution,
+                                answer_history_json = CASE WHEN $status = 'Resolved' THEN COALESCE(answer_history_json, '[]')
+                                                           ELSE answer_history_json END
+                            WHERE id = $id
+                            """;
                         refresh.Parameters.AddWithValue("$subject", subject);
                         refresh.Parameters.AddWithValue("$body", body);
+                        refresh.Parameters.AddWithValue("$status", refreshed.Status.ToString());
+                        refresh.Parameters.AddWithValue("$resolved_at", (object?)refreshed.ResolvedAt?.ToString("O") ?? DBNull.Value);
+                        refresh.Parameters.AddWithValue("$resolution", (object?)refreshed.Resolution ?? DBNull.Value);
                         refresh.Parameters.AddWithValue("$id", existing.Id);
                         await refresh.ExecuteNonQueryAsync(cancellationToken);
-                        if (actions is not null &&
+                        if (refreshed.Status != CollaborationItemStatus.Resolved && actions is not null &&
                             (!await HasActionRowsAsync(conn, correlationKey!, cancellationToken) ||
                              await HasOnlyUnconsumedDefaultActionsAsync(conn, existing.Type, correlationKey!, cancellationToken)))
                         {
@@ -77,15 +87,16 @@ public sealed partial class CollaborationItemStore
                         }
 
                         await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
-                        return existing with { Subject = subject, Body = body };
+                        return refreshed;
                     }
                 }
 
                 var item = new CollaborationItem(
                     Guid.NewGuid().ToString("n"), type, goalId, CollaborationItemStatus.Raised,
                     subject, body, correlationKey, DateTimeOffset.UtcNow, null, null);
+                item = await CloseIfGoalTerminalAsync(item, cancellationToken);
                 await InsertItemAsync(conn, item, cancellationToken);
-                if (!string.IsNullOrWhiteSpace(correlationKey) && actions is not null)
+                if (item.Status == CollaborationItemStatus.Raised && !string.IsNullOrWhiteSpace(correlationKey) && actions is not null)
                     await ReplaceActionsAsync(conn, correlationKey!, actions, cancellationToken);
                 await RunNonQueryAsync(conn, "COMMIT", cancellationToken);
                 return item;
@@ -98,12 +109,40 @@ public sealed partial class CollaborationItemStore
         }, cancellationToken);
     }
 
+    // Called while holding the collaboration write lock. Goal writers close items after their
+    // state commit, so either this read sees the terminal state or their close sees this item.
+    private async Task<CollaborationItem> CloseIfGoalTerminalAsync(CollaborationItem item, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(item.GoalId) ||
+            !(CollaborationItemLifecycle.IsReachUpType(item.Type) || item.Type == CollaborationItemType.Notice))
+            return item;
+
+        var statePath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_dbPath))!, "state.db");
+        if (!File.Exists(statePath))
+            return item;
+
+        await using var state = StateDbConnectionFactory.Open(statePath, StateDbConnectionProfile.QueryOnlyRead);
+        await using var command = state.CreateCommand();
+        command.CommandText = "SELECT status FROM goals WHERE id = $goal_id";
+        command.Parameters.AddWithValue("$goal_id", item.GoalId);
+        var status = await command.ExecuteScalarAsync(cancellationToken) as string;
+        return status is "Completed" or "Cancelled"
+            ? item with
+            {
+                Status = CollaborationItemStatus.Resolved,
+                ResolvedAt = DateTimeOffset.UtcNow,
+                Resolution = CollaborationItemLifecycle.TerminalGoalResolution(Enum.Parse<GoalStatus>(status)),
+                AnswerHistory = item.AnswerHistory ?? []
+            }
+            : item;
+    }
+
     private async Task<CollaborationItem?> TryReadOpenItemByCorrelationKeyAsync(
         Microsoft.Data.Sqlite.SqliteConnection conn, string correlationKey, CancellationToken cancellationToken)
     {
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, type, goal_id, status, subject, body, correlation_key, raised_at, resolved_at, resolution, answer_history_json
+            SELECT id, type, goal_id, status, subject, '' AS body, correlation_key, raised_at, resolved_at, resolution, answer_history_json
             FROM collaboration_items
             WHERE correlation_key = $key AND status NOT IN ('Resolved', 'Closed')
             ORDER BY raised_at ASC
@@ -337,6 +376,43 @@ public sealed partial class CollaborationItemStore
         }, cancellationToken);
     }
 
+    public Task<int> ResolveOpenForTerminalGoalAsync(
+        string goalId, GoalStatus terminalStatus, string? detail = null, CancellationToken cancellationToken = default) =>
+        ResolveTerminalItemsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [goalId] = CollaborationItemLifecycle.TerminalGoalResolution(terminalStatus, detail)
+        }, cancellationToken);
+
+    public Task<int> ResolveOpenForTerminalGoalsAsync(
+        IReadOnlyDictionary<string, GoalStatus> terminalGoals, CancellationToken cancellationToken = default) =>
+        ResolveTerminalItemsAsync(terminalGoals.ToDictionary(goal => goal.Key,
+            goal => CollaborationItemLifecycle.TerminalGoalResolution(goal.Value), StringComparer.Ordinal), cancellationToken);
+
+    private Task<int> ResolveTerminalItemsAsync(
+        IReadOnlyDictionary<string, string> resolutions, CancellationToken cancellationToken)
+    {
+        if (resolutions.Count == 0)
+            return Task.FromResult(0);
+
+        return WithBusyRetryAsync(async () =>
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE collaboration_items
+                SET status = 'Resolved', resolved_at = $resolved_at, resolution = terminal.value,
+                    answer_history_json = COALESCE(answer_history_json, '[]')
+                FROM json_each($resolutions) AS terminal
+                WHERE goal_id = terminal.key
+                  AND collaboration_items.type IN ('Decision', 'Notice', 'Clarification', 'Verify')
+                  AND status IN ('Raised', 'Delivered')
+                """;
+            cmd.Parameters.AddWithValue("$resolved_at", DateTimeOffset.UtcNow.ToString("O"));
+            cmd.Parameters.AddWithValue("$resolutions", Serialize(resolutions));
+            return await cmd.ExecuteNonQueryAsync(cancellationToken);
+        }, cancellationToken);
+    }
+
     public async Task<int> ResolveOpenForGoalRaisedAtOrBeforeAsync(
         string goalId,
         string resolution,
@@ -428,6 +504,102 @@ public sealed partial class CollaborationItemStore
     {
         var open = await ListOpenItemsAsync(cancellationToken);
         return CollaborationItemLifecycle.BuildAttentionQueue(open);
+    }
+
+    private const string SummaryColumns = "id, type, goal_id, status, subject, correlation_key, raised_at";
+
+    internal const string AttentionQueueSummarySql = $"""
+        SELECT {SummaryColumns} FROM collaboration_items
+        WHERE status IN ('Raised', 'Delivered') AND type IN ('Decision', 'Clarification', 'Verify')
+        ORDER BY raised_at ASC
+        """;
+
+    public async Task<IReadOnlyList<CollaborationItemSummary>> GetAttentionQueueSummaryAsync(
+        CancellationToken cancellationToken = default) =>
+        CollaborationItemLifecycle.BuildAttentionSummaryQueue(
+            await ReadSummariesAsync(AttentionQueueSummarySql, null, cancellationToken));
+
+    public Task<IReadOnlyList<CollaborationItemSummary>> ListSummariesAsync(
+        string? goalId = null,
+        CancellationToken cancellationToken = default) =>
+        ReadSummariesAsync(goalId is null
+            ? $"SELECT {SummaryColumns} FROM collaboration_items ORDER BY raised_at ASC"
+            : $"SELECT {SummaryColumns} FROM collaboration_items WHERE goal_id = $goal_id ORDER BY raised_at ASC",
+            goalId, cancellationToken);
+
+    public async Task<CollaborationItemStatus?> FindItemStatusAsync(
+        string goalId, string itemId, CancellationToken cancellationToken = default)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT status FROM collaboration_items WHERE id = $id AND goal_id = $goal_id";
+        cmd.Parameters.AddWithValue("$id", itemId);
+        cmd.Parameters.AddWithValue("$goal_id", goalId);
+        var status = (string?)await cmd.ExecuteScalarAsync(cancellationToken);
+        return status is null ? null : Enum.Parse<CollaborationItemStatus>(status);
+    }
+
+    public async Task<IReadOnlyList<CollaborationItem>> ListOpenItemsForDisplayAsync(
+        IReadOnlyList<string> itemIds, CancellationToken cancellationToken = default)
+    {
+        if (itemIds.Count == 0)
+            return [];
+
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT item.id, item.type, item.goal_id, item.status, item.subject, item.body,
+                   item.correlation_key, item.raised_at, item.resolved_at, item.resolution, NULL
+            FROM json_each($ids) AS requested
+            JOIN collaboration_items AS item ON item.id = requested.value
+            WHERE item.status IN ('Raised', 'Delivered')
+            ORDER BY requested.key
+            """;
+        cmd.Parameters.AddWithValue("$ids", Serialize(itemIds));
+        var items = new List<CollaborationItem>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            items.Add(ReadItem(reader));
+        return items;
+    }
+
+    private async Task<IReadOnlyList<CollaborationItemSummary>> ReadSummariesAsync(
+        string sql, string? goalId, CancellationToken cancellationToken)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        if (goalId is not null)
+            cmd.Parameters.AddWithValue("$goal_id", goalId);
+        var results = new List<CollaborationItemSummary>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            results.Add(ReadSummary(reader));
+        return results;
+    }
+
+    public async Task<IReadOnlyList<(string CorrelationKey, CollaborationItemStatus Status)>> ListCorrelationStatusesAsync(
+        string prefix, IReadOnlyCollection<string>? goalIds = null, CancellationToken cancellationToken = default)
+    {
+        if (goalIds is { Count: 0 })
+            return [];
+
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT correlation_key, status FROM collaboration_items WHERE instr(correlation_key, $prefix) = 1";
+        cmd.Parameters.AddWithValue("$prefix", prefix);
+        if (goalIds is not null)
+        {
+            cmd.CommandText += " AND goal_id IN (SELECT value FROM json_each($goal_ids))";
+            cmd.Parameters.AddWithValue("$goal_ids", Serialize(goalIds));
+        }
+        cmd.CommandText += " ORDER BY raised_at ASC";
+
+        var results = new List<(string, CollaborationItemStatus)>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            results.Add((reader.GetString(0), Enum.Parse<CollaborationItemStatus>(reader.GetString(1))));
+        return results;
     }
 
     private async Task<IReadOnlyList<CollaborationItem>> ListOpenItemsAsync(

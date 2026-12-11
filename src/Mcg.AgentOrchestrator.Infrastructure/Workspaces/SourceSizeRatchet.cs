@@ -590,7 +590,7 @@ internal static class SourceSizeRatchet
             // Goal 7ca0990d: two wiring lines carry the exact train plan and scoped admission reservation; same partials.
             // Goal ed4b8637 wires the explicit inventory execution hold into failed-goal recovery (+3 lines).
             // Goal 2cf85ceb: one property wires the separately owned Planner amendment hold attention.
-            new SourceClassCeiling("ConductorDriver", 12158, 65),
+            new SourceClassCeiling("ConductorDriver", 12157, 65),
             // Goal b7c2f833: epic-at-creation validation and post-commit inheritance call sites
             // require handler glue; resolution/assignment remain in the separate EpicAtCreation type.
             // Measured 12223 total lines across the existing 30 partial files after integrating main; no extra headroom.
@@ -641,7 +641,7 @@ internal static class SourceSizeRatchet
             // Measured 11024 lines across the existing 30 partials, with no extra headroom.
             // Goal a1a4aff1 adds three loop lifetime wiring lines. Notice processing lives in ProcessErrorModeEventObserver.
             // Goal cdc5322a: the loop host distinguishes a supervised relaunch with an unavailable upgrade plan.
-            new SourceClassCeiling("CliCommandHandlers", 10723, 30),
+            new SourceClassCeiling("CliCommandHandlers", 10713, 30),
             // Goal ae77554f extracts bounded remote offer history parsing into RemoteLaneOfferHistoryReader.
             // Measured 9053 total lines across the existing 32 partial files; no extra headroom.
             // Goal 03580ad1 extracts source-mutation edits to AcceptanceSourceMutation; measured 8938 lines in 31 partials.
@@ -750,7 +750,7 @@ internal static class SourceSizeRatchet
             // Goal cdc5322a: the relaunch drain samples the loop's active work and records the upgrade outcome.
             // Goal f0223769: report acceptance census read failures once per tick across batch and fallback admission.
             // Goal dfe3e2e6: wire the drain admission rule into the loop and share the acceptance batch phases.
-            new SourceClassCeiling("ConductorBatchLoop", 7603, 49),
+            new SourceClassCeiling("ConductorBatchLoop", 7600, 49),
             // Goal ec8903af moved the goal-prefix parser to CliGoalPrefixArguments.
             // Goal cd1f6380 adds four lines at the owning transaction boundary, forwarding both
             // registrars and invoking actions after commit; list behavior lives in PostCommitActions.

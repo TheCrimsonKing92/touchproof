@@ -597,9 +597,16 @@ internal static class GitCli
     }
 
     internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, string scanSite)
+        => InspectWorktreeStatus(workingDirectory, scanSite, useTickCache: false);
+
+    internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, string scanSite, bool useTickCache)
     {
-        if (WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, scanSite,
-            WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var status, out var deadline))
+        var read = useTickCache
+            ? WorktreeChangeSetScanner.TryReadTickStatusOutput(workingDirectory, scanSite,
+                WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out var status, out var deadline)
+            : WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, scanSite,
+                WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out status, out deadline);
+        if (read)
             return new(true, ParseCommitWorthyStatusPaths(status.Output), null);
         return deadline is null
             ? InspectWorktreeStatus(workingDirectory)

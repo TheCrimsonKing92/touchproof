@@ -63,20 +63,19 @@ internal sealed partial class ConductorDriver
                 CancellationToken.None).GetAwaiter().GetResult();
         }
 
-        var staleItems = store.ListAsync(cancellationToken: CancellationToken.None)
+        var staleItems = store.ListCorrelationStatusesAsync(CleanBaselineRedCorrelationKeyPrefix)
             .GetAwaiter()
             .GetResult()
             .Where(item =>
-                item.CorrelationKey is { Length: > 0 } key &&
-                key.StartsWith(CleanBaselineRedCorrelationKeyPrefix, StringComparison.Ordinal) &&
-                !string.Equals(key, activeCorrelationKey, StringComparison.Ordinal) &&
+                !CollaborationItemLifecycle.IsTerminal(item.Status) &&
+                !string.Equals(item.CorrelationKey, activeCorrelationKey, StringComparison.Ordinal) &&
                 (receipt.Attestation != CleanBaselineAttestation.Unattested ||
-                 !string.Equals(key, currentCorrelationKey, StringComparison.Ordinal)))
+                 !string.Equals(item.CorrelationKey, currentCorrelationKey, StringComparison.Ordinal)))
             .ToArray();
         foreach (var item in staleItems)
         {
             store.TryResolveAsync(
-                item.CorrelationKey!,
+                item.CorrelationKey,
                 $"clean-test failure correlation no longer active at main {FormatShortSha(mainHeadSha)}",
                 CancellationToken.None).GetAwaiter().GetResult();
         }

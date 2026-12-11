@@ -78,17 +78,15 @@ internal static class CliAttentionQueryCommand
         }
 
         var store = collaboration ?? CollaborationItemStore.OpenExisting(workspace.OrchestratorDirectory);
-        var storedItems = CliInvocationPhases.Measure("collaboration-items",
-            () => store.ListAsync().GetAwaiter().GetResult());
         var attentionQueue = CliInvocationPhases.Measure("attention-queue",
-            () => store.GetAttentionQueueAsync().GetAwaiter().GetResult());
+            () => store.GetAttentionQueueSummaryAsync().GetAwaiter().GetResult());
         var projection = CliInvocationPhases.Measure("attention-projection",
             () => stateQueries.ReadAttentionProjectionAsync().GetAwaiter().GetResult());
         var dutyIds = CliInvocationPhases.Measure("post-landing-duty-goal-ids",
             () => AttentionReadGoalSelection.ReadPostLandingDutyGoalIds(stateQueries, metadata, projection));
         if (dutyIds is null)
             return false;
-        var selection = AttentionReadGoalSelection.Select(metadata, openWaits, storedItems, attentionQueue, dutyIds);
+        var selection = AttentionReadGoalSelection.SelectFromQueueSummaries(metadata, openWaits, attentionQueue, dutyIds);
         if (selection.Decline)
             return false;
 

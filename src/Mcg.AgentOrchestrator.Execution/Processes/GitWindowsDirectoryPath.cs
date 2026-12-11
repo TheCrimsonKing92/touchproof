@@ -15,24 +15,31 @@ internal static class GitWindowsDirectoryPath
         if (root is not { Length: 3 } || root[0] is < 'A' or > 'Z' || root[1] != ':' ||
             root[2] != '\\' || new DriveInfo(root).DriveType != DriveType.Fixed) return false;
 
+        // Comparing the complete path also refuses SUBST drives and any redirected ancestor.
+        return string.Equals(ResolvePhysicalPath(fullPath), fullPath, StringComparison.Ordinal);
+    }
+
+    internal static string? ResolvePhysicalPath(string fullPath)
+    {
         const uint shareReadWriteDelete = 1 | 2 | 4;
         const uint openExisting = 3;
         const uint backupSemantics = 0x02000000;
         using var handle = CreateFileW(fullPath, 0, shareReadWriteDelete, IntPtr.Zero,
             openExisting, backupSemantics, IntPtr.Zero);
-        if (handle.IsInvalid) return false;
+        if (handle.IsInvalid) return null;
 
         var buffer = new StringBuilder(512);
         var length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
-        if (length == 0) return false;
+        if (length == 0) return null;
         if (length >= buffer.Capacity)
         {
             buffer.EnsureCapacity(checked((int)length + 1));
             length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
-            if (length == 0 || length >= buffer.Capacity) return false;
+            if (length == 0 || length >= buffer.Capacity) return null;
         }
-        // Comparing the complete path also refuses SUBST drives and any redirected ancestor.
-        return string.Equals(buffer.ToString(), @"\\?\" + fullPath, StringComparison.Ordinal);
+        var path = buffer.ToString();
+        return path is ['\\', '\\', '?', '\\', >= 'A' and <= 'Z', ':', '\\', ..]
+            ? Path.TrimEndingDirectorySeparator(path[4..]) : null;
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
