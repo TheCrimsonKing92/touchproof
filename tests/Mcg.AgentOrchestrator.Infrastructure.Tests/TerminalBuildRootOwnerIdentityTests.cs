@@ -14,6 +14,7 @@ public sealed class TerminalBuildRootOwnerIdentityTests : IDisposable
     private static readonly GoalId Goal = new("11111111000000000000000000000000");
     private readonly string _temp = Directory.CreateTempSubdirectory("terminal-owner-").FullName;
     private DotnetBuildStorageRoot Storage => new(Path.Combine(_temp, "isolated"));
+    private string Db => Path.Combine(_temp, "state.db");
 
     [Fact]
     public void Lease_FreshlyCreated_RecordsCurrentProcessStartTime()
@@ -35,7 +36,8 @@ public sealed class TerminalBuildRootOwnerIdentityTests : IDisposable
         var environment = CreateAgeEligibleRoot();
         SetLegacyLease(environment, explicitNull);
 
-        Assert.True(Retention().TryReadLease(environment.RootPath, Goal.Value, out var lease));
+        var lease = SystemGoalBuildRootFileSystem.Instance.ReadLease(environment.RootPath);
+        Assert.NotNull(lease);
         Assert.Equal(Environment.ProcessId, lease.ProcessId);
         Assert.Equal(LastUsed, lease.LastUsed);
         Assert.Null(lease.StartedAt);
@@ -77,7 +79,16 @@ public sealed class TerminalBuildRootOwnerIdentityTests : IDisposable
         var environment = CreateAgeEligibleRoot();
         SetLegacyLease(environment, explicitNull: false);
 
-        AssertKept(environment, Run(Retention()));
+        var result = Run(Retention((_, _) =>
+            throw new InvalidOperationException("Unresolved ownership cannot be inspected.")));
+
+        Assert.Empty(result.ReclaimedRoots);
+        Assert.Equal(0, result.ReclaimedCount);
+        Assert.Equal(0, result.BytesReclaimed);
+        Assert.Empty(result.ReclaimedBytesByReason);
+        Assert.Null(result.RetainedBytes.GoalRootBytes);
+        Assert.Equal("build output", File.ReadAllText(Path.Combine(environment.RootPath, "payload")));
+        Assert.False(Directory.Exists(Path.Combine(Storage.RootPath, "goal-root-reclaim")));
     }
 
     [Fact]
@@ -240,13 +251,18 @@ public sealed class TerminalBuildRootOwnerIdentityTests : IDisposable
 
     private TerminalBuildRootRetention Retention(Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection>? inspect = null)
     {
-        var db = Path.Combine(_temp, "state.db");
-        StateDbMigrations.EnsureUpToDate(db);
-        return new(Storage, new OwnedRunRootRegistry(db), inspect ?? TerminalBuildRootOwnerIdentity.Inspect, new FixedClock());
+        StateDbMigrations.EnsureUpToDate(Db);
+        return new(Storage, new OwnedRunRootRegistry(Db), inspect ?? TerminalBuildRootOwnerIdentity.Inspect, new FixedClock());
     }
 
-    private static TerminalBuildRootRetentionResult Run(TerminalBuildRootRetention retention) =>
-        retention.Run([new(Goal.Value, GoalStatus.Completed, LastUsed)], retentionDays: 1, maxReclaims: 1);
+    private TerminalBuildRootRetentionResult Run(TerminalBuildRootRetention retention)
+    {
+        var index = GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
+        var rows = index.ReadAll(Storage);
+        return retention.Run([new(Goal.Value, GoalStatus.Completed, LastUsed)],
+            retentionDays: 1, maxReclaims: 1, maxBytes: null, index, rows,
+            rows.Select(row => row.RootPath).ToHashSet(), SystemGoalBuildRootFileSystem.Instance);
+    }
 
     private void AssertKept(DotnetBuildEnvironment environment, TerminalBuildRootRetentionResult result)
     {

@@ -1,45 +1,74 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-internal sealed class BuildRootReapCadenceGate
+internal sealed class BuildRootChangeTrigger
 {
-    private readonly object sync = new();
-    private readonly HashSet<GoalId> liveGoals = [];
-    private long? lastPassStarted;
+    private Dictionary<string, GoalStatus> _goals = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<(int Pid, DateTimeOffset Start), TerminalBuildRootOwnerInspection> _owners = [];
+    private Dictionary<string, string> _revisions = new(GoalBuildRootIndex.PathComparer);
+    private readonly Dictionary<string, string> _deferred = new(GoalBuildRootIndex.PathComparer);
+
+    internal void ContinueDeferred(IEnumerable<GoalBuildRootIndexRow> rows)
+    {
+        _deferred.Clear();
+        foreach (var row in rows)
+            _deferred[row.RootPath] = row.Revision;
+    }
 
     internal GoalId[] SnapshotPreviouslyLiveGoals()
-    {
-        lock (sync)
-            return liveGoals.ToArray();
-    }
+        => _goals.Where(pair => !IsTerminal(pair.Value)).Select(pair => new GoalId(pair.Key)).ToArray();
 
-    internal TerminalGoalSweepOwnedRootResult? RunIfDue(
-        TimeProvider clock, TimeSpan interval, bool force,
-        IEnumerable<(GoalId Id, bool IsTerminal)>? goals, Func<TerminalGoalSweepOwnedRootResult> reap)
+    internal IReadOnlyList<GoalBuildRootIndexRow> Select(
+        IReadOnlyList<GoalBuildRootIndexRow> rows,
+        IEnumerable<(GoalId Id, GoalStatus Status)> goals,
+        IReadOnlySet<string> reconciledPaths,
+        Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> inspect)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
-        lock (sync)
+        var observedGoals = goals.DistinctBy(goal => goal.Id.Value, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(goal => goal.Id.Value, goal => goal.Status, StringComparer.OrdinalIgnoreCase);
+        var changedGoals = observedGoals.Where(pair =>
+            _goals.TryGetValue(pair.Key, out var previous) && previous != pair.Value)
+            .Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var owners = new Dictionary<(int Pid, DateTimeOffset Start), TerminalBuildRootOwnerInspection>();
+        var selected = new List<GoalBuildRootIndexRow>();
+        foreach (var row in rows)
         {
-            var terminalTransition = false;
-            if (goals is not null)
+            if (!row.HasOwner)
+                continue;
+            var owner = (row.ProcessId!.Value, row.StartedAt!.Value);
+            var hadOwner = _owners.TryGetValue(owner, out var prior);
+            if (!owners.TryGetValue(owner, out var current))
             {
-                foreach (var (id, isTerminal) in goals.DistinctBy(goal => goal.Id))
-                {
-                    if (isTerminal)
-                        terminalTransition |= liveGoals.Remove(id);
-                    else
-                        liveGoals.Add(id);
-                }
+                current = hadOwner && !prior.ProtectsRoot ? prior : inspect(owner.Item1, owner.Item2);
+                owners.Add(owner, current);
             }
 
-            var now = clock.GetTimestamp();
-            if (!force && !terminalTransition && lastPassStarted is { } last &&
-                clock.GetElapsedTime(last, now) < interval)
-                return null;
-
-            lastPassStarted = now;
-            return reap();
+            var newRevision = !_revisions.TryGetValue(row.RootPath, out var revision) || revision != row.Revision;
+            var goalId = row.GoalId!;
+            var initiallyTerminal = newRevision && !_goals.ContainsKey(goalId) &&
+                observedGoals.TryGetValue(goalId, out var status) && IsTerminal(status);
+            var ownerEnded = !current.ProtectsRoot && (newRevision || !hadOwner || prior.ProtectsRoot);
+            // A per-sweep cap can spread one change over multiple ticks. Carry only the
+            // revision that was deferred, so a replacement cannot inherit old work.
+            var pending = _deferred.TryGetValue(row.RootPath, out var deferredRevision) && deferredRevision == row.Revision;
+            if (!reconciledPaths.Contains(row.RootPath) && current.Liveness != TerminalBuildRootOwnerLiveness.Unknown &&
+                (changedGoals.Contains(goalId) || initiallyTerminal || ownerEnded || pending))
+                selected.Add(row);
         }
+
+        // Held or temporarily unavailable goals can reappear. Keep their last known
+        // lifecycle state while they have indexed roots.
+        foreach (var row in rows)
+            if (row.GoalId is { } id && _goals.TryGetValue(id, out var previous))
+                observedGoals.TryAdd(id, previous);
+        _goals = observedGoals;
+        _owners = owners;
+        _revisions = rows.ToDictionary(row => row.RootPath, row => row.Revision, GoalBuildRootIndex.PathComparer);
+        return selected;
     }
+
+    private static bool IsTerminal(GoalStatus status) =>
+        status is GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded;
 }

@@ -11,6 +11,7 @@ public sealed class TerminalBuildRootRetentionScenarioTests : IDisposable
 {
     private readonly string _temp = Directory.CreateTempSubdirectory("retention-scenario-").FullName;
     private readonly List<string> _roots = [];
+    private readonly Dictionary<GoalId, GoalStatus> _goals = [];
     private readonly OrchestratorProjectRegistry _projects;
     private readonly TerminalGoalSweep.OwnedRootSweepState _state = new();
     private string Repo => Path.Combine(_temp, "repo");
@@ -37,10 +38,12 @@ public sealed class TerminalBuildRootRetentionScenarioTests : IDisposable
             File.WriteAllText(leasePath, lease.ToJsonString());
             InsertGoal(Db, goal.Value, statuses[index].ToString(), now.AddDays(-10));
             _roots.Add(root);
+            _goals.Add(goal, statuses[index]);
         }
         for (var index = 0; index < 5; index++)
             Directory.CreateDirectory(Path.Combine(Storage.RootPath, "runs", $"unregistered-{index}"));
         File.WriteAllText(PolicyFile, EnabledPolicy());
+        GoalBuildRootFixture.IndexExistingRoots(Db, Storage);
     }
 
     [Fact]
@@ -60,11 +63,13 @@ public sealed class TerminalBuildRootRetentionScenarioTests : IDisposable
             "SWEEP_OWNED_ROOT_OBSERVED detail=\"observe-only unregistered build roots: count=", StringComparison.Ordinal)));
         Assert.DoesNotContain(first.OperatorEvents, line => line.Contains("observe-only unregistered build root: ", StringComparison.Ordinal));
         Assert.Empty(first.ReclaimedGoalRoots!);
-        // Retention also runs on periodic sweeps that do not request the existing orphan reclaimer.
+        Transition(3, GoalStatus.Superseded);
+        Transition(4, GoalStatus.Superseded);
         var second = Sweep(reclaimGoalRoots: false);
         Assert.Contains("reclaimed=2", Summary(second));
         Assert.All(_roots.Take(4), root => Assert.False(Directory.Exists(root)));
         Assert.Empty(second.ReclaimedGoalRoots!);
+        Transition(6, GoalStatus.Parked);
         var third = Sweep();
         Assert.Contains("reclaimed=0", Summary(third));
         Assert.Empty(third.ReclaimedGoalRoots!);
@@ -137,7 +142,20 @@ public sealed class TerminalBuildRootRetentionScenarioTests : IDisposable
     private TerminalGoalSweepOwnedRootResult Sweep(string? db = null, bool reclaimGoalRoots = true) =>
         TerminalGoalSweep.ReapOwnedBuildRootsCore(db ?? Db, Storage, _state,
             _ => false, usesSharedStorageRoot: true, canonicalRepoRoot: Repo, projectRegistry: _projects,
-            reclaimGoalRoots: reclaimGoalRoots);
+            reclaimGoalRoots: reclaimGoalRoots, goals: _goals.Select(pair => (pair.Key, pair.Value)));
+
+    private void Transition(int number, GoalStatus status)
+    {
+        var id = GoalBuildRootFixture.Id(number);
+        using var connection = new SqliteConnection($"Data Source={Db};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE goals SET status = $status WHERE id = $id";
+        command.Parameters.AddWithValue("$status", status.ToString());
+        command.Parameters.AddWithValue("$id", id.Value);
+        Assert.Equal(1, command.ExecuteNonQuery());
+        _goals[id] = status;
+    }
 
     private void AssertUnchanged(TerminalGoalSweepOwnedRootResult result, string[][] snapshots)
     {

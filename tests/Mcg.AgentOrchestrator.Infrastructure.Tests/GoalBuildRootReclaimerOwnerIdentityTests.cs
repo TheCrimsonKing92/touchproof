@@ -43,12 +43,9 @@ public sealed class GoalBuildRootReclaimerOwnerIdentityTests : IDisposable
     [Theory]
     [InlineData("live", "start time matches")]
     [InlineData("unknown", "could not be verified")]
-    [InlineData("legacy", "legacy lease")]
-    public void Reclaim_LiveUnknownOrLegacyOwner_KeepsRoot(string owner, string evidence)
+    public void Reclaim_LiveOrUnknownOwner_KeepsRoot(string owner, string evidence)
     {
         var environment = CreateRoot();
-        if (owner == "legacy")
-            EditLease(environment, lease => Assert.True(lease.Remove("ownerProcessStartedAt")));
         var leaseBefore = File.ReadAllText(environment.LeaseMetadataPath!);
 
         var result = Reclaim((pid, startedAt) => owner == "unknown"
@@ -58,6 +55,19 @@ public sealed class GoalBuildRootReclaimerOwnerIdentityTests : IDisposable
 
         AssertKept(environment, leaseBefore, result);
         Assert.Contains(evidence, Assert.Single(result.Targets).OwnershipObservation);
+    }
+
+    [Fact]
+    public void Reclaim_UnresolvedLegacyOwner_KeepsRoot()
+    {
+        var environment = CreateRoot();
+        EditLease(environment, lease => Assert.True(lease.Remove("ownerProcessStartedAt")));
+        var leaseBefore = File.ReadAllText(environment.LeaseMetadataPath!);
+
+        var result = Reclaim((_, _) => throw new InvalidOperationException("Unresolved ownership cannot be inspected."));
+
+        AssertKept(environment, leaseBefore, result);
+        Assert.Equal("lease-unreadable", Assert.Single(result.Targets).Reason);
     }
 
     [Theory]
@@ -148,9 +158,10 @@ public sealed class GoalBuildRootReclaimerOwnerIdentityTests : IDisposable
     private GoalBuildRootReclaimResult Reclaim(Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection>? inspect = null)
     {
         var db = Path.Combine(_temp, "state.db");
-        StateDbMigrations.EnsureUpToDate(db);
+        var index = GoalBuildRootFixture.IndexExistingRoots(db, Storage);
         return new GoalBuildRootReclaimer(Storage, new OwnedRunRootRegistry(db), Repository, inspect)
-            .Reclaim(new HashSet<string>(), 25);
+            .Reclaim(new HashSet<string>(), 25, index, index.ReadAll(Storage),
+                SystemGoalBuildRootFileSystem.Instance);
     }
 
     private static void AssertKept(DotnetBuildEnvironment environment, string lease, GoalBuildRootReclaimResult result)
