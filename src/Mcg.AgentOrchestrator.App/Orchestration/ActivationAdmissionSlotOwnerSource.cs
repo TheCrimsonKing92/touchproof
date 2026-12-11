@@ -50,7 +50,7 @@ internal static class ActivationAdmissionSlotOwnerSource
     {
         var root = Path.Combine(stateDirectory, "grouped-gate-attempts");
         if (!Directory.Exists(root)) yield break;
-        foreach (var path in Directory.EnumerateFiles(root, "*.attempt.json", SearchOption.AllDirectories))
+        foreach (var path in AttemptReceiptEnumerator.Enumerate(root))
         {
             ConductorGroupedGateAttempt? attempt = null;
             try { attempt = ConductorGroupedGateAttemptCoordinator.Read(path); }
