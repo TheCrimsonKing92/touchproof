@@ -971,21 +971,10 @@ public sealed class MergeTrainAcceptanceStore
 
     private SqliteConnection Open() => OpenConnection(_databasePath, _readOnly);
 
-    private static SqliteConnection OpenConnection(string dbPath, bool readOnly)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = dbPath,
-            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
-            Cache = readOnly ? SqliteCacheMode.Default : SqliteCacheMode.Shared,
-            Pooling = false
-        }.ConnectionString);
-        connection.Open();
-        using var pragma = connection.CreateCommand();
-        pragma.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
-        pragma.ExecuteNonQuery();
-        return connection;
-    }
+    private static SqliteConnection OpenConnection(string dbPath, bool readOnly) => SqliteStoreConnectionPolicy.Open(
+        dbPath, readOnly, SqliteStoreDurability.PreserveDefaults, foreignKeys: true,
+        operationTag: "MergeTrainAcceptanceStore.OpenConnection", busyTimeoutMilliseconds: 5_000,
+        cacheMode: readOnly ? SqliteCacheMode.Default : SqliteCacheMode.Shared);
 
     private MergeTrainReceipt CaptureEvidence(MergeTrainReceipt receipt, bool freshGeneration)
     {

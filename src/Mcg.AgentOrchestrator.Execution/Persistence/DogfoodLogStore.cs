@@ -58,17 +58,6 @@ public sealed class DogfoodLogStore
     private static InvalidOperationException SchemaSetupRequired(string dbPath, StoreSchemaState state) =>
         new($"Dogfood log store '{dbPath}' schema is {state} (expected version {StoreSchemaRegistry.DogfoodLog.CurrentVersion}); run setup.");
 
-    private string ConnectionString => CreateConnectionString(_dbPath, _readOnly);
-
-    private static string CreateConnectionString(string dbPath, bool readOnly) => readOnly
-        ? new SqliteConnectionStringBuilder
-        {
-            DataSource = dbPath,
-            Mode = SqliteOpenMode.ReadOnly,
-            Pooling = false
-        }.ToString()
-        : $"Data Source={dbPath};Mode=ReadWriteCreate;Pooling=False;";
-
     public async Task<DogfoodLogRecord> UpsertAsync(DogfoodLogAppend entry, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(entry.GoalId))
@@ -150,13 +139,9 @@ public sealed class DogfoodLogStore
         return await reader.ReadAsync(cancellationToken) ? ReadRecord(reader) : null;
     }
 
-    private SqliteConnection OpenConnection()
-    {
-        var conn = new SqliteConnection(ConnectionString);
-        conn.Open();
-        RunNonQuery(conn, "PRAGMA busy_timeout=30000");
-        return conn;
-    }
+    private SqliteConnection OpenConnection() => SqliteStoreConnectionPolicy.Open(
+        _dbPath, _readOnly, SqliteStoreDurability.PreserveDefaults, foreignKeys: false,
+        operationTag: "DogfoodLogStore.OpenConnection", busyTimeoutMilliseconds: 30_000);
 
     public static void Setup(string dbPath)
     {
@@ -164,9 +149,9 @@ public sealed class DogfoodLogStore
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        using var conn = new SqliteConnection(CreateConnectionString(dbPath, readOnly: false));
-        conn.Open();
-        RunNonQuery(conn, "PRAGMA busy_timeout=30000");
+        using var conn = SqliteStoreConnectionPolicy.Open(
+            dbPath, readOnly: false, SqliteStoreDurability.PreserveDefaults, foreignKeys: false,
+            operationTag: "DogfoodLogStore.Setup", busyTimeoutMilliseconds: 30_000);
         var state = StoreSchemaVersions.Verify(conn, StoreSchemaRegistry.DogfoodLog);
         if (state == StoreSchemaState.Newer)
             return;

@@ -159,11 +159,7 @@ internal static class ConductorStatusSnapshotReader
         if (!File.Exists(path)) return null;
         try
         {
-            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-            {
-                DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false
-            }.ToString());
-            connection.Open();
+            using var connection = OpenReadOnly(path, "ConductorStatusSnapshotReader.ReadAdoption");
             using var summary = connection.CreateCommand();
             summary.CommandText = """
                 SELECT detail, payload_json FROM run_events
@@ -380,11 +376,7 @@ internal static class ConductorStatusSnapshotReader
         if (!File.Exists(path)) return null;
         try
         {
-            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-            {
-                DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false
-            }.ToString());
-            connection.Open();
+            using var connection = OpenReadOnly(path, "ConductorStatusSnapshotReader.ReadRecordedSupervisorBuild");
             using var command = connection.CreateCommand();
             command.CommandText = """
                 SELECT detail FROM run_events
@@ -442,14 +434,14 @@ internal static class ConductorStatusSnapshotReader
         catch (JsonException) { return ProcessJobReading.Unknown; }
     }
 
+    private static SqliteConnection OpenReadOnly(string path, string operationTag) => SqliteStoreConnectionPolicy.Open(
+        path, readOnly: true, SqliteStoreDurability.PreserveDefaults, foreignKeys: false,
+        operationTag, busyTimeoutMilliseconds: 0);
+
     internal static DateTimeOffset? ReadLatestTick(string path)
     {
         if (!File.Exists(path)) return null;
-        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false
-        }.ToString());
-        connection.Open();
+        using var connection = OpenReadOnly(path, "ConductorStatusSnapshotReader.ReadLatestTick");
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT occurred_at FROM run_events WHERE event_type = $type ORDER BY seq DESC LIMIT 1";
         command.Parameters.AddWithValue("$type", RunEventTypes.ConductorTick);

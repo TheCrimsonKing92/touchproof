@@ -217,16 +217,9 @@ public sealed partial class EpicPlanStore
         return rows;
     }
 
-    private static SqliteConnection Open(string path, bool readOnly)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        { DataSource = path, Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWrite, Pooling = false }.ToString());
-        connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA busy_timeout=30000; PRAGMA foreign_keys=ON";
-        command.ExecuteNonQuery();
-        return connection;
-    }
+    private static SqliteConnection Open(string path, bool readOnly) => SqliteStoreConnectionPolicy.Open(
+        path, readOnly, SqliteStoreDurability.PreserveDefaults, foreignKeys: true,
+        operationTag: "EpicPlanStore.Open", busyTimeoutMilliseconds: 30_000, createIfMissing: false);
 
     private static SqliteCommand Command(SqliteConnection connection, string sql, string epicId,
         params (string Name, object? Value)[] parameters)
