@@ -16,12 +16,17 @@ internal sealed class LiveAcceptanceAttemptIndex
 
     private readonly string _root;
     private readonly string _path;
+    private readonly string _recoveryDirectory;
+    private readonly string _recoveryPath;
     private readonly string _mutexName;
 
     internal LiveAcceptanceAttemptIndex(string root)
     {
         _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         _path = Path.Combine(_root, FileName);
+        // Keep the marker outside the goal directories managed by attempt retention.
+        _recoveryDirectory = _root + ".live-index-recovery";
+        _recoveryPath = Path.Combine(_recoveryDirectory, "revision");
         var lockRoot = OperatingSystem.IsWindows() ? _root.ToUpperInvariant() : _root;
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(lockRoot)));
         _mutexName = $"Local\\mcg-live-attempt-index-{hash[..24]}";
@@ -31,13 +36,29 @@ internal sealed class LiveAcceptanceAttemptIndex
 
     // A fresh revision on every publication lets a scan or cleanup release the mutex while
     // the coordinator evaluates holder state. A superseded scan cannot replace a newer snapshot.
-    internal sealed record Snapshot(int Version, bool Initialized, Guid Revision, Entry[] Entries);
+    internal sealed record Snapshot(int Version, bool Initialized, Guid Revision, Entry[] Entries)
+    {
+        internal Guid? RecoveryRevision { get; init; }
+    }
 
     internal Snapshot? Read()
     {
         try
         {
-            return UnderLock(ReadSnapshot);
+            return UnderLock(() =>
+            {
+                var snapshot = ReadSnapshot();
+                if (!Directory.Exists(_recoveryDirectory)) return snapshot;
+
+                return UnderRecoveryLock(() =>
+                {
+                    if (ReadRecoveryRevision() is not { } revision) return snapshot;
+                    return new Snapshot(Version, false, snapshot?.Revision ?? Guid.Empty, [])
+                    {
+                        RecoveryRevision = revision
+                    };
+                });
+            });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
         {
@@ -57,10 +78,17 @@ internal sealed class LiveAcceptanceAttemptIndex
             entries.Add(entry);
             // An invalid or missing snapshot may have omitted older attempts. The next census
             // must enumerate before it can trust membership, even though this entry is durable.
-            Publish(current?.Initialized == true, entries);
+            try
+            {
+                Publish(current?.Initialized == true, entries);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+            {
+                return PublishWithRecovery(publishMetadata);
+            }
             publishMetadata();
             return true;
-        });
+        }, onTimeout: () => PublishWithRecovery(publishMetadata));
     }
 
     internal void TryRebuild(Snapshot? observed, Entry[] entries)
@@ -69,7 +97,19 @@ internal sealed class LiveAcceptanceAttemptIndex
 
         TryUpdate(current =>
         {
-            if (current?.Revision == observed?.Revision)
+            if (observed?.RecoveryRevision is { } recoveryRevision)
+            {
+                if ((current?.Revision ?? Guid.Empty) != observed.Revision) return;
+                UnderRecoveryLock(() =>
+                {
+                    if (ReadRecoveryRevision() != recoveryRevision) return false;
+                    Publish(initialized: true, entries);
+                    File.Delete(_recoveryPath);
+                    Directory.Delete(_recoveryDirectory);
+                    return true;
+                });
+            }
+            else if (current?.Revision == observed?.Revision)
                 Publish(initialized: true, entries);
             else if (current is { Initialized: false })
                 // First publications during the scan may have missed enumeration. Their
@@ -167,17 +207,56 @@ internal sealed class LiveAcceptanceAttemptIndex
         AtomicFile.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes(snapshot, Json), flushToDisk: true);
     }
 
-    private T UnderLock<T>(Func<T> action)
+    private bool PublishWithRecovery(Action publishMetadata) =>
+        UnderRecoveryLock(() =>
+        {
+            // A sibling directory needs directory creation rights. Its marker can be written
+            // when root file creation is denied and the existing index cannot be replaced,
+            // deleted, or opened for writing. Record a fresh revision before publishing
+            // metadata so it survives a process exit and fences out earlier scans.
+            AtomicFile.WriteAllBytes(_recoveryPath, Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N")),
+                flushToDisk: true);
+            publishMetadata();
+            return true;
+        });
+
+    private Guid? ReadRecoveryRevision()
     {
-        using var mutex = new Mutex(false, _mutexName);
         try
         {
-            if (!mutex.WaitOne(TimeSpan.FromSeconds(30)))
-                throw new TimeoutException($"Timed out locking acceptance attempt index '{_path}'.");
+            return Guid.TryParse(File.ReadAllText(_recoveryPath), out var revision) ? revision : Guid.Empty;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    // A timed-out publisher can record recovery without the index lock. Readers and
+    // rebuilds take the recovery lock in index-lock order so a scan cannot clear a
+    // revision before its metadata write finishes.
+    private T UnderRecoveryLock<T>(Func<T> action) => UnderLock(_mutexName + "-recovery", action);
+
+    private T UnderLock<T>(Func<T> action, Func<T>? onTimeout = null) =>
+        UnderLock(_mutexName, action, onTimeout);
+
+    private T UnderLock<T>(string mutexName, Func<T> action, Func<T>? onTimeout = null)
+    {
+        using var mutex = new Mutex(false, mutexName);
+        bool acquired;
+        try
+        {
+            acquired = mutex.WaitOne(TimeSpan.FromSeconds(30));
         }
         catch (AbandonedMutexException)
         {
             // The snapshot is replaced atomically even if the previous owner crashed.
+            acquired = true;
+        }
+        if (!acquired)
+        {
+            if (onTimeout is not null) return onTimeout();
+            throw new TimeoutException($"Timed out locking acceptance attempt index '{_path}'.");
         }
 
         try { return action(); }
