@@ -645,7 +645,9 @@ function New-WindowsAutoResumeOperations {
 
     $publish = {
             param($Project, $Destination)
-            & dotnet publish $Project --nologo --configuration Release --output $Destination --verbosity quiet | Out-Null
+            Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1') -ErrorAction Stop
+            $analyzerArguments = @(Get-BuildAnalyzerArguments)
+            & dotnet publish $Project --nologo --configuration Release --output $Destination --verbosity quiet @analyzerArguments | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Failed to publish hidden launcher: $Project" }
         }
     $setMediumIntegrity = {

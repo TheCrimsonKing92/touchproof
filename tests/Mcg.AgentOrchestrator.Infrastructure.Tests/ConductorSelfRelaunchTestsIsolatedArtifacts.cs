@@ -31,11 +31,12 @@ public sealed class ConductorSelfRelaunchTestsIsolatedArtifacts
             Assert.False(Directory.Exists(command.IsolatedArtifactsRoot));
             var property = Assert.Single(command.Arguments.Where(arg => arg.StartsWith(IsolationProperty, StringComparison.Ordinal)));
             Assert.Equal(IsolationProperty + command.IsolatedArtifactsRoot, property);
-            Assert.Equal(new[]
-            {
+            string[] expectedArguments =
+            [
                 "build", fixture.ProjectPath, "--nologo", "--output", command == first ? output : output + "-next",
-                property, "-v", "quiet", "-clp:ErrorsOnly"
-            }, command.Arguments);
+                property, "-v", "quiet", "-clp:ErrorsOnly", .. BuildAnalyzerArguments.Off
+            ];
+            Assert.Equal(expectedArguments, command.Arguments);
         }
     }
 

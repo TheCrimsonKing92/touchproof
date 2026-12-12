@@ -2121,6 +2121,8 @@ function Invoke-MtpBuild {
         [switch]$RequireManagedClosure
     )
 
+    Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1') -ErrorAction Stop
+    $analyzerArguments = @(Get-BuildAnalyzerArguments)
     try {
         $fullRoot = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RepositoryRoot))
         $pathRoot = [IO.Path]::GetPathRoot($fullRoot)
@@ -2179,6 +2181,7 @@ function Invoke-MtpBuild {
             '-nodeReuse:false',
             "-p:McgBuildReceiptProject=$buildTarget"
         )
+        $arguments += $analyzerArguments
         $worktreeLock = $null
         $lockOwned = $false
         $lockWait = $null

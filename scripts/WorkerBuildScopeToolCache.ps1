@@ -337,11 +337,13 @@ function Resolve-WorkerBuildScopeTool {
         $watch = [Diagnostics.Stopwatch]::StartNew()
         # The SDK reports the RID of the dotnet doing the build, including
         # when PowerShell runs under a different architecture.
+        Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1') -ErrorAction Stop
+        $analyzerArguments = @(Get-BuildAnalyzerArguments)
         $buildExit = & {
             # MSBuild sends diagnostics to stderr when a property is requested.
             # Keep them in the log on Windows PowerShell and use dotnet's exit code.
             $ErrorActionPreference = 'Continue'
-            & dotnet build $ToolProject --nologo --configuration Debug --verbosity minimal --artifacts-path $BuildRoot --output $BuildBin -maxcpucount:1 -p:BuildInParallel=false -tl:off -target:Build '-getProperty:NETCoreSdkPortableRuntimeIdentifier' *> $BootstrapLog
+            & dotnet build $ToolProject --nologo --configuration Debug --verbosity minimal --artifacts-path $BuildRoot --output $BuildBin -maxcpucount:1 -p:BuildInParallel=false -tl:off -target:Build '-getProperty:NETCoreSdkPortableRuntimeIdentifier' @analyzerArguments *> $BootstrapLog
             $LASTEXITCODE
         }
         $watch.Stop()
