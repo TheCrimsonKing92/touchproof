@@ -37,6 +37,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1')
 
 $GoalPrefix = $null
 $AttemptName = "manual"
@@ -1672,6 +1673,7 @@ function Invoke-FocusedTestMode {
                 "-maxcpucount:$(Get-BuildMaxCpuCount)",
                 "-p:BuildInParallel=false"
             )
+            $buildArguments = @(Add-BuildAnalyzerArguments -Arguments $buildArguments)
             if ([DateTime]::UtcNow -ge $processDeadline) {
                 $receipt.exitCode = 2
                 $receipt.reason = "budget-exceeded"
@@ -2027,8 +2029,9 @@ try {
                     throw "--no-build requires -ReuseArtifacts so the managed test assembly can be ownership-validated."
                 }
 
-                $buildArguments = Get-ReuseBuildArguments -Values $DotnetArguments
-                & dotnet @buildArguments @isolatedArguments
+                $buildArguments = @(Get-ReuseBuildArguments -Values $DotnetArguments) + $isolatedArguments
+                $buildArguments = @(Add-BuildAnalyzerArguments -Arguments $buildArguments)
+                & dotnet @buildArguments
                 $exitCode = $LASTEXITCODE
                 if ($exitCode -eq 0) {
                     $builtArtifacts = Get-ReusableTestArtifacts -ArtifactsPath $artifactsPath -OwnerToken $ownerToken -DotnetArguments $DotnetArguments
@@ -2051,7 +2054,11 @@ try {
                 }
             }
             else {
-                & dotnet @DotnetArguments @isolatedArguments
+                $commandArguments = $DotnetArguments
+                if ($DotnetArguments[0] -in @('build', 'publish', 'run', 'pack', 'msbuild')) {
+                    $commandArguments = @(Add-BuildAnalyzerArguments -Arguments $commandArguments)
+                }
+                & dotnet @commandArguments @isolatedArguments
                 $exitCode = $LASTEXITCODE
             }
         }

@@ -281,6 +281,11 @@ public sealed class MtpTestRunnerBuildOverlapTests
 
             function Invoke-MtpBuildProcess {
                 param($Executable, $Arguments, $OutputLog, $WorkingDirectory, $StartupHookPath)
+                foreach ($expected in Get-BuildAnalyzerArguments) {
+                    if (@($Arguments | Where-Object { $_ -ceq $expected }).Count -ne 1) {
+                        throw "Expected exactly one '$expected' in the managed build command."
+                    }
+                }
                 $script:attempt++
                 [Console]::WriteLine("event:build:$script:attempt")
                 Wait-BuildProbeGate

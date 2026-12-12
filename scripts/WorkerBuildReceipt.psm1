@@ -176,6 +176,7 @@ function Get-WorkerBuildInvocationPlan {
         [Parameter(Mandatory = $true)][string]$ArtifactsPath,
         [string]$TraversalDirectory
     )
+    Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1') -ErrorAction Stop
     $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $paths = @($Projects | ForEach-Object {
         $path = if ([System.IO.Path]::IsPathRooted($_)) { [System.IO.Path]::GetFullPath($_) } else { [System.IO.Path]::GetFullPath((Join-Path $Root $_)) }
@@ -228,9 +229,9 @@ function Get-WorkerBuildInvocationPlan {
         $xml = $xml.Replace('RESULTS_PATH', (ConvertTo-WorkerBuildMsBuildPath $resultsPath)).Replace('PROJECT_ITEMS', ($items -join "`n"))
         [System.IO.File]::WriteAllText($target, $xml, [System.Text.UTF8Encoding]::new($false))
     }
-    $arguments = [string[]]@('build', $target, '--nologo', '--configuration', $Configuration, '--verbosity', 'minimal',
-        '--artifacts-path', $ArtifactsPath, "-maxcpucount:$maxCpuCount", '-p:BuildInParallel=false', '-clp:ErrorsOnly', '-tl:off',
-        '-p:RunAnalyzers=false', '-p:EnforceCodeStyleInBuild=false')
+    [string[]]$arguments = @('build', $target, '--nologo', '--configuration', $Configuration, '--verbosity', 'minimal',
+        '--artifacts-path', $ArtifactsPath, "-maxcpucount:$maxCpuCount", '-p:BuildInParallel=false', '-clp:ErrorsOnly', '-tl:off') +
+        @(Get-BuildAnalyzerArguments)
     # The temp traversal entry cannot inherit the repository's Directory.Build.rsp.
     if ($mode -eq 'traversal') { $arguments += '-nodeReuse:false' }
     $invocations = [System.Collections.Generic.List[string[]]]::new()

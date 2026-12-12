@@ -31,7 +31,7 @@ internal static class CliStableSlotDotnetCommand
 
         var exitCode = RunProcess(
             "dotnet",
-            [.. parts.Skip(1), .. lease.Environment.Arguments],
+            CreateForwardedArguments(parts.Skip(1).ToArray(), lease.Environment.Arguments),
             context.Workspace.RootDirectory,
             configureDotnetEnvironment: true);
         if (exitCode != 0)
@@ -75,7 +75,7 @@ internal static class CliStableSlotDotnetCommand
         {
             var buildExit = RunProcess(
                 "dotnet",
-                ["build", project, "--nologo", "-v", "quiet", "-clp:ErrorsOnly", .. environment.Arguments],
+                CreateMtpBuildArguments(project, environment.Arguments),
                 context.Workspace.RootDirectory,
                 configureDotnetEnvironment: true);
             if (buildExit != 0)
@@ -136,6 +136,22 @@ internal static class CliStableSlotDotnetCommand
                     Path.DirectorySeparatorChar,
                     StringComparison.OrdinalIgnoreCase);
     }
+
+    internal static string[] CreateForwardedArguments(string[] arguments, IReadOnlyList<string> environmentArguments)
+    {
+        var verb = arguments[0].ToLowerInvariant();
+        if (verb is not ("build" or "publish" or "run" or "test" or "pack" or "msbuild"))
+        {
+            return [.. arguments, .. environmentArguments];
+        }
+
+        var separator = Array.IndexOf(arguments, "--");
+        var end = separator < 0 ? arguments.Length : separator;
+        return [.. arguments.Take(end), .. environmentArguments, .. BuildAnalyzerArguments.Off, .. arguments.Skip(end)];
+    }
+
+    internal static string[] CreateMtpBuildArguments(string project, IReadOnlyList<string> environmentArguments) =>
+        ["build", project, "--nologo", "-v", "quiet", "-clp:ErrorsOnly", .. environmentArguments, .. BuildAnalyzerArguments.Off];
 
     internal static bool ShouldBuildMtpProject(bool noBuild, bool artifactsExist) =>
         !noBuild || !artifactsExist;

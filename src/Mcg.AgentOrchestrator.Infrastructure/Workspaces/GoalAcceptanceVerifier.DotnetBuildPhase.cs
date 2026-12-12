@@ -468,7 +468,7 @@ internal sealed class AcceptanceDotnetBuildPhase
         Console.Out.Flush();
     }
 
-    private static string[] BuildDotnetProjectBuildArguments(string project, string[] templateBuildArguments)
+    internal static string[] BuildDotnetProjectBuildArguments(string project, string[] templateBuildArguments)
     {
         var args = new List<string> { "dotnet", "build", project };
         var startIndex = templateBuildArguments.Length > 2 && !templateBuildArguments[2].StartsWith("-", StringComparison.Ordinal)

@@ -17,13 +17,15 @@ if ([string]::IsNullOrWhiteSpace($Output)) {
 
 $selfContainedValue = if ($SelfContained.IsPresent) { "true" } else { "false" }
 
+Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1')
+$analyzerArguments = @(Get-BuildAnalyzerArguments)
 dotnet publish $project `
     -c $Configuration `
     -r $Runtime `
     --self-contained $selfContainedValue `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
-    -o $Output
+    -o $Output @analyzerArguments
 
 $exe = Join-Path $Output "Mcg.AgentOrchestrator.App.exe"
 Write-Host ""
