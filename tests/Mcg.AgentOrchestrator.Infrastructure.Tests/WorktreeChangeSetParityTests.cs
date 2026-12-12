@@ -134,11 +134,18 @@ public sealed class WorktreeChangeSetParityTests
         Assert.Equal(shape is "link-unchanged" or "gitlink-empty-directory", expected == "wbc1:git-tree:" + head);
         Assert.Equal(expected, fixture.Compute()); // Warm the HEAD listing before measuring.
         var before = WorktreeChangeSetScanner.ThreadFallbackCount;
+        var gitlinkEnumerations = 0;
+        using var queries = WorktreeChangeSetScanner.ObserveFileSystemQueries(_ => { }, directory =>
+        {
+            if (directory == special) gitlinkEnumerations++;
+        });
 
         Assert.Equal(expected, fixture.Compute());
         Assert.Empty(fixture.Launches);
         Assert.Equal(before, WorktreeChangeSetScanner.ThreadFallbackCount);
         Assert.Null(WorktreeChangeSetScanner.LastDeclineReason);
+        if (OperatingSystem.IsWindows() && shape == "gitlink-empty-directory")
+            Assert.Equal(2, gitlinkEnumerations);
     }
 
     [Fact]
