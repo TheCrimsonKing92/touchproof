@@ -180,6 +180,6 @@ internal sealed class StoreInspectionSnapshot : IDisposable
     private void ReleaseSnapshotFiles()
     {
         ReleaseHandles();
-        if (_ownsDirectory && _directory is not null) Directory.Delete(_directory, recursive: true);
+        if (_ownsDirectory && _directory is not null) RecursiveDirectoryRemoval.Delete(_directory);
     }
 }

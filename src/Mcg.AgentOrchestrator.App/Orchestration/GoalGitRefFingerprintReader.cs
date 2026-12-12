@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -40,8 +41,8 @@ internal static class GoalGitRefFingerprintReader
                 }
             }
 
-            var packedRefs = Path.Combine(metadataDirectory, "packed-refs");
-            Append(fingerprint, "packed-refs", File.Exists(packedRefs)
+            var packedRefs = GitRefStoreReader.PackedRefsPath(metadataDirectory);
+            Append(fingerprint, GitRefStoreReader.PackedRefsFileName, File.Exists(packedRefs)
                 ? Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(packedRefs)))
                 : "absent");
 

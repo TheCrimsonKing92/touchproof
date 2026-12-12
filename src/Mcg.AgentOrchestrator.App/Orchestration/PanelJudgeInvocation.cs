@@ -30,7 +30,7 @@ internal static class PanelJudgeInvocation
         { return new(judge, PanelJudgeOutcome.InvocationFailed, null, "", "", Reason: exception.Message, ModelAlias: binding.Alias, WorkerProfileName: binding.WorkerProfileName); }
         finally
         {
-            try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+            try { if (Directory.Exists(directory)) RecursiveDirectoryRemoval.Delete(directory); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }

@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Core;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Owned by exactly one lookup, including its nested confirmation. Never retained by a reader.
@@ -26,19 +28,5 @@ internal sealed class GitLookupDirectoryProbe
         return true;
     }
 
-    internal static bool EntryExists(string path)
-    {
-        // Attributes preserves access/I/O failures while returning -1 for ordinary absence.
-        var entry = new FileInfo(path);
-        if (entry.Attributes != (FileAttributes)(-1)) return true;
-        if (OperatingSystem.IsWindows())
-        {
-            // Windows also folds ERROR_NOT_READY into -1. Query the volume root with the
-            // throwing API so an unavailable volume remains an I/O failure, not absence.
-            try { _ = File.GetAttributes(Path.GetPathRoot(entry.FullName)!); }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
-        }
-        return false;
-    }
+    internal static bool EntryExists(string path) => GitRefStoreReader.EntryExists(path);
 }

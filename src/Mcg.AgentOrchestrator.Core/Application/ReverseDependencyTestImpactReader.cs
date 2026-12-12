@@ -95,12 +95,13 @@ internal static class ReverseDependencyTestImpactReader
             }
 
             var selectedCache = cache ?? ReverseDependencyIndexCache.Default;
+            var canReuseIndex = !bypassCache && snapshot.HasStableRepositoryIdentity;
             var disposition = bypassCache
                 ? ReverseDependencyCacheDisposition.Bypass
                 : ReverseDependencyCacheDisposition.Miss;
             var reparsedFileCount = 0;
             ReverseDependencyIndex index;
-            if (!bypassCache && selectedCache.TryGet(snapshot.Fingerprint, out var cachedIndex, out var hitCount))
+            if (canReuseIndex && selectedCache.TryGet(snapshot.Fingerprint, out var cachedIndex, out var hitCount))
             {
                 index = cachedIndex;
                 disposition = ReverseDependencyCacheDisposition.Hit;
@@ -121,9 +122,10 @@ internal static class ReverseDependencyTestImpactReader
                 return ReverseDependencyTestSelection.Unreadable(parseFailure!, failedReceipt, headroom);
             }
 
-            var retainedSnapshotCount = build is null
-                ? selectedCache.Count
-                : selectedCache.Retain(snapshot.Fingerprint, index, build);
+            // Parsed files are content-addressed and safe to share; only a stable identity may retain the snapshot index.
+            var retainedSnapshotCount = build is not null && canReuseIndex
+                ? selectedCache.Retain(snapshot.Fingerprint, index, build)
+                : selectedCache.Count;
             var receipt = CreateReceipt(snapshot, disposition, reparsedFileCount, retainedSnapshotCount);
             return Select(index, changedSourcePaths, repositoryRoot, receipt, headroom, propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
         }
@@ -594,15 +596,16 @@ internal static class ReverseDependencyTestImpactReader
             }
         }
 
-        var repositoryIdentity = ReadRepositoryIdentity(repositoryRoot);
+        var repositoryIdentity = ReadRepositoryIdentity(repositoryRoot, out var hasStableRepositoryIdentity);
         var fingerprint = BuildFingerprint(
             repositoryRoot,
             repositoryIdentity,
+            hasStableRepositoryIdentity,
             projects,
             sources);
         return new SourceSnapshot(
             fingerprint,
-            repositoryIdentity,
+            hasStableRepositoryIdentity,
             projects,
             sources,
             sourceBytes);
@@ -682,6 +685,7 @@ internal static class ReverseDependencyTestImpactReader
     private static string BuildFingerprint(
         string repositoryRoot,
         string repositoryIdentity,
+        bool hasStableRepositoryIdentity,
         IReadOnlyList<ProjectSnapshot> projects,
         IReadOnlyList<SourceFileSnapshot> sources)
     {
@@ -689,6 +693,12 @@ internal static class ReverseDependencyTestImpactReader
         AppendIdentity(builder, CacheSchema);
         AppendIdentity(builder, Path.GetFullPath(repositoryRoot));
         AppendIdentity(builder, repositoryIdentity);
+        if (!hasStableRepositoryIdentity)
+        {
+            // The symbolic HEAD text can stay the same across commits. Give each unresolved read its own fingerprint.
+            AppendIdentity(builder, Guid.NewGuid().ToString("N"));
+        }
+
         foreach (var project in projects)
         {
             AppendIdentity(builder, ToRepositoryPath(repositoryRoot, project.Path));
@@ -718,28 +728,16 @@ internal static class ReverseDependencyTestImpactReader
         return new FileVersion(info.Length, info.LastWriteTimeUtc.Ticks);
     }
 
-    private static string ReadRepositoryIdentity(string repositoryRoot)
+    internal static string ReadRepositoryIdentity(string repositoryRoot) =>
+        ReadRepositoryIdentity(repositoryRoot, out _);
+
+    private static string ReadRepositoryIdentity(string repositoryRoot, out bool hasStableRepositoryIdentity)
     {
+        hasStableRepositoryIdentity = true;
         var markerPath = Path.Combine(repositoryRoot, ".git");
-        if (!Directory.Exists(markerPath) && !File.Exists(markerPath))
+        if (!TryReadGitDirectory(out var gitDirectory, out var markerIdentity))
         {
-            return "git:none";
-        }
-
-        var gitDirectory = markerPath;
-        var markerIdentity = "git:directory";
-        if (File.Exists(markerPath))
-        {
-            var marker = SelectionFileReadProbe.ReadAllText(markerPath).Trim();
-            markerIdentity = $"git:file:{HashText(marker)}";
-            const string prefix = "gitdir:";
-            if (!marker.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            {
-                return markerIdentity;
-            }
-
-            var declaredDirectory = marker[prefix.Length..].Trim();
-            gitDirectory = Path.GetFullPath(Path.Combine(repositoryRoot, declaredDirectory));
+            return markerIdentity;
         }
 
         var headPath = Path.Combine(gitDirectory, "HEAD");
@@ -750,60 +748,51 @@ internal static class ReverseDependencyTestImpactReader
 
         var head = SelectionFileReadProbe.ReadAllText(headPath).Trim();
         var resolved = head;
-        const string refPrefix = "ref:";
-        if (head.StartsWith(refPrefix, StringComparison.OrdinalIgnoreCase))
+        if (head.StartsWith("ref:", StringComparison.OrdinalIgnoreCase))
         {
-            var reference = head[refPrefix.Length..].Trim().Replace('/', Path.DirectorySeparatorChar);
-            resolved = TryReadGitReference(gitDirectory, reference) ?? head;
+            var commonDirectory = ReadCommonDirectory(gitDirectory);
+            hasStableRepositoryIdentity = GitRefStoreReader.TryResolve(gitDirectory, commonDirectory, "HEAD", GitRefReadPolicy.LiteralRef,
+                () => TryReadGitDirectory(out var finalGit, out var finalMarker) &&
+                    finalGit == gitDirectory && finalMarker == markerIdentity &&
+                    ReadCommonDirectory(finalGit) == commonDirectory &&
+                    GitRefStoreReader.ReadBranchMetadataLine(headPath)?.Trim() == head, out var id);
+            if (hasStableRepositoryIdentity)
+            {
+                resolved = id;
+            }
         }
 
         return $"{markerIdentity};head={head};resolved={resolved}";
+
+        bool TryReadGitDirectory(out string directory, out string identity)
+        {
+            directory = markerPath;
+            if (File.Exists(markerPath))
+            {
+                var marker = SelectionFileReadProbe.ReadAllText(markerPath).Trim();
+                identity = $"git:file:{HashText(marker)}";
+                const string prefix = "gitdir:";
+                if (!marker.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                directory = Path.GetFullPath(Path.Combine(repositoryRoot, marker[prefix.Length..].Trim()));
+                return true;
+            }
+
+            var exists = Directory.Exists(markerPath);
+            identity = exists ? "git:directory" : "git:none";
+            return exists;
+        }
     }
 
-    private static string? TryReadGitReference(string gitDirectory, string reference)
+    private static string ReadCommonDirectory(string gitDirectory)
     {
-        var directPath = Path.Combine(gitDirectory, reference);
-        if (File.Exists(directPath))
-        {
-            return SelectionFileReadProbe.ReadAllText(directPath).Trim();
-        }
-
-        var commonDirectory = gitDirectory;
         var commonDirectoryPath = Path.Combine(gitDirectory, "commondir");
-        if (File.Exists(commonDirectoryPath))
-        {
-            commonDirectory = Path.GetFullPath(Path.Combine(
-                gitDirectory,
-                SelectionFileReadProbe.ReadAllText(commonDirectoryPath).Trim()));
-            var commonRefPath = Path.Combine(commonDirectory, reference);
-            if (File.Exists(commonRefPath))
-            {
-                return SelectionFileReadProbe.ReadAllText(commonRefPath).Trim();
-            }
-        }
-
-        var packedRefsPath = Path.Combine(commonDirectory, "packed-refs");
-        if (!File.Exists(packedRefsPath))
-        {
-            return null;
-        }
-
-        var normalizedReference = reference.Replace(Path.DirectorySeparatorChar, '/');
-        foreach (var line in SelectionFileReadProbe.ReadLines(packedRefsPath))
-        {
-            if (line.Length == 0 || line[0] is '#' or '^')
-            {
-                continue;
-            }
-
-            var separator = line.IndexOf(' ');
-            if (separator > 0 && line[(separator + 1)..].Equals(normalizedReference, StringComparison.Ordinal))
-            {
-                return line[..separator];
-            }
-        }
-
-        return null;
+        return File.Exists(commonDirectoryPath)
+            ? Path.GetFullPath(Path.Combine(gitDirectory, SelectionFileReadProbe.ReadAllText(commonDirectoryPath).Trim()))
+            : gitDirectory;
     }
 
     private static string NormalizeRepositoryPath(string path) =>
@@ -841,7 +830,7 @@ internal static class ReverseDependencyTestImpactReader
 
     private sealed record SourceSnapshot(
         string Fingerprint,
-        string RepositoryIdentity,
+        bool HasStableRepositoryIdentity,
         IReadOnlyList<ProjectSnapshot> Projects,
         IReadOnlyList<SourceFileSnapshot> Sources,
         long SourceBytes);
