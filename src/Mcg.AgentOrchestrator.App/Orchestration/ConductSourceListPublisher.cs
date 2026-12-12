@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -27,7 +28,8 @@ internal static class ConductSourceListPublisher
             {
                 // Load the current registry under the publication mutex, including when a save triggered this call.
                 homeRoot ??= OrchestratorHome.ResolveForProcess().SourceRootDirectory;
-                WriteFile(path, ReadSources(registry, path, homeRoot));
+                var sources = ReadSources(registry, path, homeRoot);
+                AtomicFile.WriteAllText(path, JsonSerializer.Serialize(sources, JsonOptions));
             }
             finally { gate.ReleaseMutex(); }
         }
@@ -80,21 +82,6 @@ internal static class ConductSourceListPublisher
             return home with { Path = Path.GetFullPath(home.Path) };
 
         throw new InvalidOperationException("The home conduct log could not be resolved. Start a conductor from the orchestrator home.");
-    }
-
-    private static void WriteFile(string path, SourceList sources)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(sources, JsonOptions));
-            File.Move(temporaryPath, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
-        }
     }
 
     private sealed record Source(string Label, string Path);

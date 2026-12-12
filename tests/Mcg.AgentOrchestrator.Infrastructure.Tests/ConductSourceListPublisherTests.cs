@@ -36,7 +36,7 @@ public sealed class ConductSourceListPublisherTests
 
             var gamma = Register(registry, "gamma");
             Assert.Equal([.. initial, ("gamma", gamma)], ReadSources());
-            Assert.Empty(Directory.EnumerateFiles(root, "conduct-sources.json.*.tmp"));
+            Assert.Empty(Directory.EnumerateFiles(root, "*.tmp"));
 
             string Register(OrchestratorProjectRegistry target, string name)
             {

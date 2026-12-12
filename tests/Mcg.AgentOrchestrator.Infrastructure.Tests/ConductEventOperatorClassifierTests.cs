@@ -100,8 +100,8 @@ public sealed class ConductEventOperatorClassifierTests
     }
 
     [Theory]
-    // Home .orchestrator/logs/conduct-events-20261207044407.log:436, 2026-12-07T03:48:57.4011531+00:00
-    [InlineData("loop-handoff", """LOOP_HANDOFF_FAILED attempt=11 phase=build reason=ConductorSelfRelaunchPreparationException:root checkout C:\\Users\\miles\\vcs\\mcg-agent-orchestrator must be on main with no tracked changes before building the successor; found refs/heads/main; first changed path: src/Mcg.AgentOrchestrator.Core/Application/ReverseDependencyTestImpactReader.cs""", "decision")]
+    // Home .orchestrator/logs/conduct-events-20261207044407.log:436, 2026-12-07T03:48:57.4011531+00:00 (checkout path redacted)
+    [InlineData("loop-handoff", "LOOP_HANDOFF_FAILED attempt=11 phase=build reason=ConductorSelfRelaunchPreparationException:root checkout <repo-root> must be on main with no tracked changes before building the successor; found refs/heads/main; first changed path: src/Mcg.AgentOrchestrator.Core/Application/ReverseDependencyTestImpactReader.cs", "decision")]
     // Home .orchestrator/logs/conduct-events-20261211232313.log:150, 2026-12-11T22:36:22.7312248+00:00
     [InlineData("goal", "GOAL goal=a8b7b6d4 result=held state=Failed reason=Finding_batch_closure_was_already_applied;_waiting_for_the_routed_owner. decision=failed-goal-recovery/8/structured-finding-routing", "decision")]
     // Home .orchestrator/logs/conduct-events-20261212135811.log:804-805, 2026-12-12T13:47:02.1862062+00:00 and 13:47:06.3960653+00:00
