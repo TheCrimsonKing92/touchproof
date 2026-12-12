@@ -2,7 +2,8 @@ using System.Text.Json;
 using System.Xml.Linq;
 using Xunit;
 
-// Parallel-safe: only reads candidate source and the runtimeconfig copied by this project's App reference.
+// Parallel-safe: reads the candidate manifest and project files, plus the App runtimeconfig beside the test assembly.
+[LiveTreeStructural]
 public sealed class RuntimeConfigurationTieredPgoTests
 {
     private const string AppProject = "Mcg.AgentOrchestrator.App";
