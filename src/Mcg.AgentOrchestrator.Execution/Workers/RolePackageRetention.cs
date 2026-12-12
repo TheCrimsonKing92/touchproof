@@ -160,16 +160,7 @@ internal static class RolePackageRetention
 
     private static void WriteManifest(string goalDirectory, Manifest manifest)
     {
-        var temporaryPath = Path.Combine(goalDirectory, $".{Guid.NewGuid():N}.manifest.tmp");
-        try
-        {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(manifest, JsonOptions));
-            File.Move(temporaryPath, Path.Combine(goalDirectory, ManifestFileName), overwrite: true);
-        }
-        finally
-        {
-            File.Delete(temporaryPath);
-        }
+        AtomicFile.WriteAllText(Path.Combine(goalDirectory, ManifestFileName), JsonSerializer.Serialize(manifest, JsonOptions));
     }
 
     private sealed record Manifest(int Version, string GoalId, long ByteBudget, long NextSequence,
