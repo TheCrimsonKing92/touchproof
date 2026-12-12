@@ -53,24 +53,12 @@ internal sealed class PreTesterGuardReferenceStore(string directory)
 
     internal void Write(string hash, GuardReference[] references)
     {
-        string? temporary = null;
         try
         {
             var destination = EntryPath(hash);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(new Envelope(ReaderVersion, hash, references)));
-            File.Move(temporary, destination, overwrite: true);
+            AtomicFile.WriteAllText(destination, JsonSerializer.Serialize(new Envelope(ReaderVersion, hash, references)));
         }
         catch (Exception error) when (error is not OutOfMemoryException) { }
-        finally
-        {
-            if (temporary is not null)
-            {
-                try { File.Delete(temporary); }
-                catch (Exception error) when (error is not OutOfMemoryException) { }
-            }
-        }
     }
 
     private static bool IsUsable(GuardReference? reference) =>

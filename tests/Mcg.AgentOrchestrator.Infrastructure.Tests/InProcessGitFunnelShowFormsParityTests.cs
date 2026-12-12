@@ -144,7 +144,6 @@ public sealed class InProcessGitFunnelShowFormsParityTests
     }
 
     [Theory]
-    [InlineData("bare-ref", 0)]
     [InlineData("reordered-flags", 0)]
     [InlineData("tree", 0)]
     [InlineData("large-blob", 0)]

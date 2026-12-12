@@ -82,7 +82,6 @@ internal static class CompletionBuildPlacement
         string receiptPath, RemoteWorkerBuildCheckOutcome outcome, TimeProvider clock)
     {
         var written = false;
-        var temporary = receiptPath + "." + operation.Id + ".tmp";
         byte[]? previous = null;
         try
         {
@@ -117,9 +116,7 @@ internal static class CompletionBuildPlacement
                 receipt["scopeMetadataDigest"] = scope.MetadataDigest;
                 receipt["scopeStableDigest"] = scope.StableMetadataDigest;
             }
-            Directory.CreateDirectory(Path.GetDirectoryName(receiptPath)!);
-            File.WriteAllText(temporary, receipt.ToJsonString());
-            File.Move(temporary, receiptPath, overwrite: true);
+            AtomicFile.WriteAllText(receiptPath, receipt.ToJsonString());
             written = true;
             var verdict = WorkerBuildReceipt.Evaluate(receiptPath, operation.WorktreeRoot);
             if (verdict.Matches && WorkerBuildReceiptCoverage.FindMissingProjects(operation.Projects, verdict.Projects).Count == 0)
@@ -128,7 +125,6 @@ internal static class CompletionBuildPlacement
                     VerificationTextBounds.BoundText(output, path: operation.ResultPath + ".stdout"), output, "");
         }
         catch (Exception) { /* A translation fault must fall back to the local verdict. */ }
-        finally { try { File.Delete(temporary); } catch (Exception) { } }
         if (written)
         {
             File.Delete(receiptPath);

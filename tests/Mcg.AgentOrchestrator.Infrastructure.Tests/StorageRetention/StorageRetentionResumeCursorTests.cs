@@ -120,7 +120,7 @@ public sealed class StorageRetentionResumeCursorTests
         Assert.True(cursor.ShouldSkip(Acceptance, "b"));
         Assert.True(cursor.ShouldSkip(PreReview, "z"));
         Assert.False(File.Exists(path));
-        Assert.Empty(Directory.GetFiles(fixture.OrchestratorDirectory, StorageRetentionResumeCursor.FileName + ".*.tmp"));
+        Assert.Empty(Directory.GetFiles(fixture.OrchestratorDirectory, "*.tmp"));
     }
 
     private static StorageRetentionResumeCursor Open(RetentionReclaimFixture fixture, DateTimeOffset? now = null) =>

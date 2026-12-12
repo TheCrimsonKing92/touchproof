@@ -23,6 +23,15 @@
     <Compile Include="..\InProcessGitShowReadForms.cs" Link="InProcessGitShowReadForms.cs" />
     <Compile Include="..\InProcessGitMergeRevertForms.cs" Link="InProcessGitMergeRevertForms.cs" />
     <Compile Include="..\InProcessGitRankedRemainderForms.cs" Link="InProcessGitRankedRemainderForms.cs" />
+    <Compile Include="..\InProcessGitConfigReadForms.cs" Link="InProcessGitConfigReadForms.cs" />
+    <Compile Include="..\InProcessGitEmptyStashForms.cs" Link="InProcessGitEmptyStashForms.cs" />
+    <Compile Include="..\InProcessGitHistoryReadForms.cs" Link="InProcessGitHistoryReadForms.cs" />
+    <Compile Include="..\InProcessGitRefListingForms.cs" Link="InProcessGitRefListingForms.cs" />
+    <Compile Include="..\InProcessGitRemoteConfigForms.cs" Link="InProcessGitRemoteConfigForms.cs" />
+    <Compile Include="..\InProcessGitRevParseOptionForms.cs" Link="InProcessGitRevParseOptionForms.cs" />
+    <Compile Include="..\InProcessGitSymbolicHeadQuietForms.cs" Link="InProcessGitSymbolicHeadQuietForms.cs" />
+    <Compile Include="..\InProcessGitTreeListingForms.cs" Link="InProcessGitTreeListingForms.cs" />
+    <Compile Include="..\InProcessGitWorktreeDoubleForceForms.cs" Link="InProcessGitWorktreeDoubleForceForms.cs" />
     <Compile Include="..\ConsoleCapture.cs" Link="ConsoleCapture.cs" />
     <Compile Include="..\WorkerDispatchTestsSeededRepositoryFactory.cs" Link="WorkerDispatchTestsSeededRepositoryFactory.cs" />
     <Compile Include="..\WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs" Link="WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs" />
