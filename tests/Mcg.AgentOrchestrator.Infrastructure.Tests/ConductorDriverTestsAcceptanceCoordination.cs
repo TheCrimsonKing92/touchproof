@@ -301,13 +301,12 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
         var before = JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id));
         var persistAttempts = 0;
         var successfulCheckpointNotifications = 0;
-        var profiles = WorkerProfileCatalog.Default();
         var driver = new ConductorDriver(
             kernel,
             workspace,
             new FakeAcceptanceVerifier(),
             DefaultAgents(),
-            profiles,
+            ConductorDriverTestHelpers.CheckpointWorkerProfiles(),
             persistCriticalDispatchStart: (_, _) =>
             {
                 persistAttempts++;
@@ -367,7 +366,7 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
             workspace,
             new FakeAcceptanceVerifier(),
             DefaultAgents(),
-            WorkerProfileCatalog.Default(),
+            ConductorDriverTestHelpers.CheckpointWorkerProfiles(),
             persistCriticalDispatchStart: (checkpoint, _) =>
             {
                 checkpoint.ReplaceGoalWithSnapshot(authoritative);
@@ -413,7 +412,7 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
             workspace,
             new FakeAcceptanceVerifier(),
             DefaultAgents(),
-            WorkerProfileCatalog.Default(),
+            ConductorDriverTestHelpers.CheckpointWorkerProfiles(),
             persistCriticalDispatchStart: (checkpoint, _) =>
             {
                 checkpoint.ReplaceGoalWithSnapshot(authoritative);

@@ -1108,7 +1108,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         // The runtime cache adds a digest and nested paths. The test host's TEMP can
         // already be deep enough to exceed Windows PowerShell's path limit.
         var tempDirectory = Directory.CreateDirectory(
-            Path.Combine(FindCurrentSourceRoot(), ".scratch", "rp-" + Path.GetRandomFileName())).FullName;
+            Path.Combine(FindCurrentSourceRoot(), ".scratch", Path.GetRandomFileName())).FullName;
         var appOutput = Path.Combine(tempDirectory, "app");
         try
         {
@@ -1144,34 +1144,54 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
 
     private static void CopyAppOutput(string source, string destination)
     {
-        try
+        const string appName = "Mcg.AgentOrchestrator.App";
+        var depsFileName = appName + ".deps.json";
+        using var deps = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(source, depsFileName)));
+        var targetName = deps.RootElement.GetProperty("runtimeTarget").GetProperty("name").GetString()!;
+        var target = deps.RootElement.GetProperty("targets").GetProperty(targetName);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            Directory.CreateDirectory(destination);
-            foreach (var sourceDirectory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
-            {
-                Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, sourceDirectory)));
-            }
+            appName + ".dll",
+            appName + ".runtimeconfig.json",
+            depsFileName
+        };
 
-            foreach (var sourceFile in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        // The test host output can contain test dependencies and files from older builds.
+        // Stage the App's declared runtime assets for the repo helpers.
+        foreach (var library in target.EnumerateObject())
+        {
+            foreach (var group in library.Value.EnumerateObject())
             {
-                if (Path.GetFileName(sourceFile).Equals(
-                    "Mcg.AgentOrchestrator.App.dll.git-head",
-                    StringComparison.OrdinalIgnoreCase))
-                {
+                if (group.Name is not ("runtime" or "native" or "resources" or "runtimeTargets"))
                     continue;
-                }
 
-                var destinationFile = Path.Combine(destination, Path.GetRelativePath(source, sourceFile));
-                File.Copy(sourceFile, destinationFile);
+                foreach (var asset in group.Value.EnumerateObject())
+                {
+                    var name = Path.GetFileName(asset.Name);
+                    if (name == "_._")
+                        continue;
+
+                    var path = group.Name switch
+                    {
+                        "runtimeTargets" => asset.Name,
+                        "resources" => Path.Combine(asset.Value.GetProperty("locale").GetString()!, name),
+                        _ => name
+                    };
+                    if (asset.Value.TryGetProperty("localPath", out var localPath))
+                        path = localPath.GetString()!;
+
+                    // A portable manifest may list assets for RIDs absent from this output.
+                    if (group.Name != "runtimeTargets" || File.Exists(Path.Combine(source, path)))
+                        paths.Add(path);
+                }
             }
         }
-        catch
+
+        foreach (var path in paths)
         {
-            if (Directory.Exists(destination))
-            {
-                _ = GoalWorktrees.DeleteDirectoryWithRetry(destination);
-            }
-            throw;
+            var destinationFile = Path.Combine(destination, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(destinationFile)!);
+            File.Copy(Path.Combine(source, path), destinationFile);
         }
     }
 

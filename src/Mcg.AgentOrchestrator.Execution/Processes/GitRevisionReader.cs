@@ -5,8 +5,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
-
-using ConfigSetting = Mcg.AgentOrchestrator.Infrastructure.GitScanConfigRelevance.Setting;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -68,40 +67,7 @@ internal sealed class GitRevisionReader : IDisposable
             var gitDirectory = ResolveBranchGitDirectory(root);
             if (gitDirectory is null) return false;
 
-            var headPath = Path.Combine(gitDirectory, "HEAD");
-            // A legacy symlink HEAD points at the branch ref, not a detached object ID.
-            if (new FileInfo(headPath).LinkTarget is not null) return false;
-            var head = ReadBranchMetadataLine(headPath);
-            if (head is null) return false;
-            if (IsBranchObjectId(head)) return true;
-
-            const string prefix = "ref: refs/heads/";
-            if (!head.StartsWith(prefix, StringComparison.Ordinal)) return false;
-            var nameSuffix = head[prefix.Length..];
-            if (!IsBranchRefName(nameSuffix)) return false;
-
-            // Git follows symbolic refs. Let it resolve chains rather than returning their first name.
-            var commonDirectory = gitDirectory;
-            var commonPath = Path.Combine(gitDirectory, "commondir");
-            if (File.Exists(commonPath))
-            {
-                var common = ReadBranchMetadataLine(commonPath);
-                if (common is null) return false;
-                commonDirectory = Path.GetFullPath(common, gitDirectory);
-                if (!Directory.Exists(commonDirectory)) return false;
-            }
-            var refPath = Path.Combine(commonDirectory, "refs", "heads", nameSuffix);
-            if (Directory.Exists(refPath)) return false;
-            if (File.Exists(refPath))
-            {
-                if (new FileInfo(refPath).LinkTarget is not null) return false;
-                var reference = ReadBranchMetadataLine(refPath);
-                if (reference is null || !IsBranchObjectId(reference)) return false;
-            }
-
-            // A missing loose ref is ordinary for both packed refs and unborn branches.
-            branch = nameSuffix;
-            return true;
+            return GitRefStoreReader.TryReadCurrentBranch(gitDirectory, out branch);
         }
         catch (Exception)
         {
@@ -312,8 +278,8 @@ internal sealed class GitRevisionReader : IDisposable
         {
             if (!TryConfirmWorkTree(directory, environment) || !IsBranchRefName(branch)) return false;
             // rev-parse can resolve a describe-style name from its object suffix without any ref.
-            if (HasDescribeObjectSuffix(branch)) return false;
-            if (OperatingSystem.IsWindows() && branch.Split('/').Any(IsAmbiguousWindowsRefComponent)) return false;
+            if (GitRefStoreReader.HasDescribeObjectSuffix(branch)) return false;
+            if (OperatingSystem.IsWindows() && branch.Split('/').Any(GitRefStoreReader.IsAmbiguousWindowsRefComponent)) return false;
 
             if (!TryLocateRefStore(directory, environment, out _, out var commonDirectory)) return false;
 
@@ -360,104 +326,13 @@ internal sealed class GitRevisionReader : IDisposable
     }
 
     internal static bool TryReadPackedRefs(string commonDirectory, out List<(string Id, string Name)> entries)
-    {
-        entries = new();
-        var packedPath = Path.Combine(commonDirectory, "packed-refs");
-        if (WorkTreeMetadataEntryExists(packedPath))
-        {
-            if ((File.GetAttributes(packedPath) & FileAttributes.ReparsePoint) != 0) return false;
-            using var stream = File.OpenRead(packedPath);
-            const int limit = 1024 * 1024;
-            var length = stream.Length;
-            if (length is <= 0 or > limit) return false;
-            var bytes = new byte[(int)length + 1];
-            var count = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
-            if (count != length || bytes[count - 1] != '\n') return false;
-            var text = new UTF8Encoding(false, true).GetString(bytes, 0, count);
-            if (text.Contains('\0') || text.Contains('\r')) return false;
-            var lines = text.Split('\n');
-            if (!lines[0].StartsWith("# pack-refs with:", StringComparison.Ordinal)) return false;
-            var sorted = lines[0].Split(' ').Contains("sorted");
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            var peelLength = 0;
-            for (var i = 1; i < lines.Length; i++)
-            {
-                var line = lines[i];
-                if (i == lines.Length - 1 && line.Length == 0) continue;
-                if (line.StartsWith('^'))
-                {
-                    if (line.Length != peelLength + 1 || peelLength == 0 || !IsBranchObjectId(line[1..])) return false;
-                    peelLength = 0;
-                    continue;
-                }
-                var separator = line.IndexOf(' ');
-                if (separator < 0 || !IsBranchObjectId(line[..separator])) return false;
-                var name = line[(separator + 1)..];
-                if (!name.StartsWith("refs/", StringComparison.Ordinal) || !IsBranchRefName(name) || !names.Add(name) ||
-                    sorted && entries.Count > 0 && string.CompareOrdinal(entries[^1].Name, name) >= 0) return false;
-                entries.Add((line[..separator], name));
-                peelLength = separator;
-            }
-        }
-        return true;
-    }
-
-    internal static bool HasDescribeObjectSuffix(string branch)
-    {
-        var suffixStart = branch.Length;
-        while (suffixStart > 0 && Uri.IsHexDigit(branch[suffixStart - 1])) suffixStart--;
-        return suffixStart < branch.Length && suffixStart >= 2 &&
-            branch[suffixStart - 2] == '-' && branch[suffixStart - 1] == 'g';
-    }
-
-    internal static bool IsAmbiguousWindowsRefComponent(string component)
-    {
-        if (component != component.TrimEnd(' ', '.')) return true;
-        var stem = component.Split('.')[0];
-        return stem.Equals("CON", StringComparison.OrdinalIgnoreCase) ||
-            stem.Equals("PRN", StringComparison.OrdinalIgnoreCase) ||
-            stem.Equals("AUX", StringComparison.OrdinalIgnoreCase) ||
-            stem.Equals("NUL", StringComparison.OrdinalIgnoreCase) ||
-            stem.Length == 4 && stem[3] is >= '1' and <= '9' &&
-            (stem.StartsWith("COM", StringComparison.OrdinalIgnoreCase) || stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase));
-    }
+        => GitRefStoreReader.TryReadPackedRefs(commonDirectory, out entries);
 
     private static bool IsLooseBranchRefAbsent(string commonDirectory, string candidate)
         => TryProbeLooseRef(commonDirectory, candidate, out var exists, out _) && !exists;
 
     internal static bool TryProbeLooseRef(string commonDirectory, string candidate, out bool exists, out string path)
-    {
-        exists = false;
-        path = Path.Combine(commonDirectory, candidate.Replace('/', Path.DirectorySeparatorChar));
-        var current = commonDirectory;
-        var components = candidate.Split('/');
-        for (var i = 0; i < components.Length; i++)
-        {
-            var next = Path.Combine(current, components[i]);
-            // Also decline case aliases in Windows directories with case sensitivity enabled.
-            if (OperatingSystem.IsWindows())
-            {
-                var inspected = 0;
-                foreach (var child in Directory.EnumerateFileSystemEntries(current))
-                {
-                    var name = Path.GetFileName(child);
-                    if (++inspected > 4096 || name.Equals(components[i], StringComparison.OrdinalIgnoreCase) &&
-                        !name.Equals(components[i], StringComparison.Ordinal)) return false;
-                }
-            }
-            if (!WorkTreeMetadataEntryExists(next)) return true;
-            var attributes = File.GetAttributes(next);
-            if (i == components.Length - 1)
-            {
-                exists = true;
-                return (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
-            }
-            if ((attributes & FileAttributes.Directory) == 0 ||
-                (attributes & FileAttributes.ReparsePoint) != 0) return false;
-            current = next;
-        }
-        return false;
-    }
+        => GitRefStoreReader.TryProbeLooseRef(commonDirectory, candidate, out exists, out path);
 
     private static string? ResolveBranchGitDirectory(string root)
     {
@@ -483,113 +358,16 @@ internal sealed class GitRevisionReader : IDisposable
 
     internal static bool HasConclusiveWorkTreeConfig(string path, out int objectIdLength,
         bool allowIdentityConfiguration = true, string? worktreeConfigPath = null)
-    {
-        objectIdLength = 40;
-        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
-        using var stream = File.OpenRead(path);
-        var bytes = new byte[65537];
-        var count = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
-        if (count > 65536) return false;
-        var text = new UTF8Encoding(false, true).GetString(bytes, 0, count);
-        if (text.Contains('\0') || !GitScanConfigRelevance.TryReadAssignments(text, out var assignments, out _))
-            return false;
+        => GitRefStoreReader.HasConclusiveWorkTreeConfig(path, out objectIdLength, allowIdentityConfiguration, worktreeConfigPath);
 
-        var repositoryFormatVersion = "0";
-        var hasObjectFormat = false;
-        var worktreeConfigEnabled = false;
-        foreach (var assignment in assignments)
-        {
-            if (!allowIdentityConfiguration && assignment.Section == "user") return false;
-            if (assignment.Kind == ConfigSetting.Irrelevant) continue;
-            if (!assignment.TryParseValue(out var value)) return false;
-            var boolean = GitScanConfigRelevance.ParseBoolean(value);
-            switch (assignment.Kind)
-            {
-                case ConfigSetting.RepositoryFormatVersion when value is "0" or "1":
-                    repositoryFormatVersion = value;
-                    break;
-                case ConfigSetting.Bare when string.Equals(value, "false", StringComparison.OrdinalIgnoreCase): break;
-                case ConfigSetting.FileMode or ConfigSetting.IgnoreCase or ConfigSetting.Boolean
-                    when value is not null && boolean.HasValue: break;
-                case ConfigSetting.AutoCrlf when value is not null && (boolean.HasValue || value == "input"): break;
-                case ConfigSetting.LogAllRefUpdates when value is not null && (boolean.HasValue ||
-                    value.Equals("always", StringComparison.OrdinalIgnoreCase)): break;
-                case ConfigSetting.ObjectFormat when value is "sha1" or "sha256":
-                    hasObjectFormat = true;
-                    objectIdLength = value == "sha256" ? 64 : 40;
-                    break;
-                case ConfigSetting.WorktreeConfig when boolean.HasValue:
-                    worktreeConfigEnabled = boolean.Value;
-                    break;
-                case ConfigSetting.Command or ConfigSetting.Text when value is not null: break;
-                default: return false;
-            }
-        }
-        if (hasObjectFormat && repositoryFormatVersion != "1") return false;
-        return !worktreeConfigEnabled || worktreeConfigPath is null ||
-            !WorkTreeMetadataEntryExists(worktreeConfigPath) ||
-            HasConclusiveWorkTreeConfig(worktreeConfigPath, out _, allowIdentityConfiguration);
-    }
+    internal static string? ReadBranchMetadataLine(string path) => GitRefStoreReader.ReadBranchMetadataLine(path);
 
-    // Subsections are opaque to these readers, but their quotes and escapes determine where the header ends.
-    internal static bool TryParseConfigSection(string line, out string section, out bool hasSubsection)
-    {
-        section = "";
-        hasSubsection = false;
-        if (line.Length == 0 || line[0] != '[') return false;
-        var end = 1;
-        while (end < line.Length && (char.IsAsciiLetterOrDigit(line[end]) || line[end] == '-')) end++;
-        if (end == 1 || end == line.Length) return false;
-        var sectionName = line[1..end];
+    internal static bool IsBranchObjectId(string line) => GitRefStoreReader.IsBranchObjectId(line);
 
-        if (line[end] is ' ' or '\t')
-        {
-            hasSubsection = true;
-            while (end < line.Length && line[end] is ' ' or '\t') end++;
-            if (end == line.Length || line[end++] != '"') return false;
+    internal static bool IsBranchRefName(string name) => GitRefStoreReader.IsBranchRefName(name);
 
-            while (end < line.Length && line[end] != '"')
-            {
-                // Git consumes the character after a backslash literally in a subsection.
-                if (line[end++] == '\\') end++;
-            }
-            if (end >= line.Length) return false;
-            end++;
-        }
-
-        if (end == line.Length || line[end++] != ']') return false;
-        while (end < line.Length && line[end] is ' ' or '\t') end++;
-        if (end < line.Length && line[end] is not ('#' or ';')) return false;
-        section = sectionName.ToLowerInvariant();
-        return true;
-    }
-
-    internal static string? ReadBranchMetadataLine(string path)
-    {
-        // Bound malformed files; larger or unsupported representations use the git fallback.
-        using var stream = File.OpenRead(path);
-        Span<byte> bytes = stackalloc byte[4097];
-        var count = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
-        if (count > 4096) return null;
-        var line = new UTF8Encoding(false, true).GetString(bytes[..count]);
-        if (line.EndsWith("\r\n", StringComparison.Ordinal)) line = line[..^2];
-        else if (line.EndsWith('\n')) line = line[..^1];
-        return line.Length == 0 || line[0] == '\uFEFF' || line.IndexOfAny(['\r', '\n']) >= 0 ? null : line;
-    }
-
-    internal static bool IsBranchObjectId(string line) =>
-        line.Length is 40 or 64 && line.All(Uri.IsHexDigit);
-
-    internal static bool IsBranchRefName(string name)
-    {
-        if (name.Length == 0 || name == "@" || name.StartsWith('/') || name.EndsWith('/') || name.EndsWith('.') ||
-            char.IsWhiteSpace(name[0]) || char.IsWhiteSpace(name[^1]) ||
-            name.Contains("//", StringComparison.Ordinal) || name.Contains("..", StringComparison.Ordinal) ||
-            name.Contains("@{", StringComparison.Ordinal) ||
-            name.Any(c => c <= ' ' || c == '\u007f' || "~^:?*[\\".Contains(c)))
-            return false;
-        return name.Split('/').All(part => !part.StartsWith('.') && !part.EndsWith(".lock", StringComparison.Ordinal));
-    }
+    internal static bool IsAmbiguousWindowsRefComponent(string component)
+        => GitRefStoreReader.IsAmbiguousWindowsRefComponent(component);
 
     internal bool TryResolve(string workingDirectory, string revision, out string objectId) =>
         TryResolve(workingDirectory, revision, GitCli.DefaultTimeoutMilliseconds, out objectId);
@@ -847,7 +625,7 @@ internal sealed class GitRevisionReader : IDisposable
             var commonDirectoryFile = Path.Combine(gitDirectory, "commondir");
             var commonDirectory = File.Exists(commonDirectoryFile)
                 ? Path.GetFullPath(File.ReadAllText(commonDirectoryFile).Trim(), gitDirectory) : gitDirectory;
-            var packedRefsPath = Path.Combine(commonDirectory, "packed-refs");
+            var packedRefsPath = GitRefStoreReader.PackedRefsPath(commonDirectory);
             var packedRefsVersion = ReadPackedRefsVersion(packedRefsPath);
             var info = new ProcessStartInfo("git")
             {

@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -152,7 +153,7 @@ internal static class GitScanConfigRelevance
             if (line[0] == '[')
             {
                 if (HasControlCharacter(line) ||
-                    !GitRevisionReader.TryParseConfigSection(line, out section, out var hasSubsection))
+                    !GitRefStoreReader.TryParseConfigSection(line, out section, out var hasSubsection))
                 {
                     error = "unsupported config section";
                     return false;

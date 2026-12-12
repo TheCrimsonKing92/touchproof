@@ -18,7 +18,7 @@ public sealed class MtpTestRunnerScriptTestsEnvironmentState(ITestOutputHelper o
         var input = "MCG_TEST_INPUT_ENV_" + suffix;
         var dotnet = "DOTNET_MTP_PUBLIC_" + suffix;
         var nuget = "NUGET_MTP_PUBLIC_" + suffix;
-        string[] names = [nonempty, empty, input, "TEMP", dotnet, nuget];
+        string[] names = [nonempty, empty, input, "TEMP", dotnet, nuget, "SystemDrive"];
         using var receipt = RunCase(sandbox, names, $$"""
             [Environment]::SetEnvironmentVariable('{{nonempty}}', 'inherited-public', 'Process')
             [Environment]::SetEnvironmentVariable('{{empty}}', '', 'Process')
@@ -34,6 +34,10 @@ public sealed class MtpTestRunnerScriptTestsEnvironmentState(ITestOutputHelper o
         AssertState(seeded, nonempty, "inherited-public");
         AssertState(seeded, empty, "");
         AssertState(seeded, input, "inherited-input");
+        AssertState(seeded, "SystemDrive", null);
+        var systemDrive = OperatingSystem.IsWindows()
+            ? Path.GetPathRoot(Environment.SystemDirectory)!.TrimEnd(Path.DirectorySeparatorChar)
+            : null;
         foreach (var observation in Observations(receipt))
         {
             AssertState(observation, nonempty, null);
@@ -42,6 +46,7 @@ public sealed class MtpTestRunnerScriptTestsEnvironmentState(ITestOutputHelper o
             AssertState(observation, "TEMP", sandbox.Root);
             AssertState(observation, dotnet, "allowed-dotnet");
             AssertState(observation, nuget, "allowed-nuget");
+            AssertState(observation, "SystemDrive", systemDrive);
         }
     }
 
