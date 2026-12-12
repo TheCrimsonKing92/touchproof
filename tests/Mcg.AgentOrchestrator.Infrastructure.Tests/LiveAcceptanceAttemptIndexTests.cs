@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -130,23 +132,167 @@ public sealed class LiveAcceptanceAttemptIndexTests
     }
 
     [Fact]
-    public void FailedIndexPublication_BlocksFirstMetadataAndKeepsFallbackAvailable()
+    public void FailedIndexPublication_PersistsMetadataAndAllowsRebuild()
     {
         using var fixture = new Fixture();
         var coordinator = fixture.CreateCoordinator();
         var live = coordinator.CreateAttemptForTests(NewCandidate());
         File.Delete(fixture.IndexPath);
         Directory.CreateDirectory(fixture.IndexPath);
-        var blockedCandidate = NewCandidate();
+        var published = coordinator.CreateAttemptForTests(NewCandidate());
+        var expected = new[] { live.AttemptId, published.AttemptId }.Order();
 
-        var error = Record.Exception(() => coordinator.CreateAttemptForTests(blockedCandidate));
-        Assert.True(error is IOException or UnauthorizedAccessException, $"Unexpected error: {error}");
-        Assert.Empty(Directory.EnumerateFiles(Path.Combine(fixture.Root, blockedCandidate.Goal.Id.Value), "*.attempt.json"));
-        Assert.Equal(live.AttemptId, Assert.Single(coordinator.GetAllCapacityReservingAttempts()).AttemptId);
+        Assert.True(File.Exists(published.MetadataPath));
+        Assert.Equal(expected, coordinator.GetAllCapacityReservingAttempts().Select(attempt => attempt.AttemptId).Order());
         Directory.Delete(fixture.IndexPath);
-        Assert.Equal(live.AttemptId, Assert.Single(coordinator.GetAllCapacityReservingAttempts()).AttemptId);
+        Assert.Equal(expected, coordinator.GetAllCapacityReservingAttempts().Select(attempt => attempt.AttemptId).Order());
         Assert.True(fixture.ReadIndex().Initialized);
-        Assert.Equal(live.AttemptId, Assert.Single(fixture.ReadIndex().Entries).AttemptId);
+        Assert.Equal(expected, fixture.ReadIndex().Entries.Select(entry => entry.AttemptId).Order());
+    }
+
+    [Theory]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(true, true, true, true, false)]
+    [InlineData(true, true, true, true, true)]
+    public void UnwritableIndex_PersistsMetadataAndForcesFreshCensus(
+        bool blockInvalidation, bool blockRecoveryDirectory, bool blockFallbackRecoveryDirectory,
+        bool blockRootRecoveryDirectory, bool blockParentDirectoryCreation)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows directory ACLs.");
+        if (!OperatingSystem.IsWindows()) return;
+
+        using var fixture = new Fixture();
+        var writer = fixture.CreateCoordinator();
+        Assert.Empty(writer.GetAllCapacityReservingAttempts());
+        var existing = writer.CreateAttemptForTests(NewCandidate());
+        var snapshot = fixture.ReadIndex();
+        Assert.True(snapshot.Initialized);
+        Assert.Equal(existing.AttemptId, Assert.Single(snapshot.Entries).AttemptId);
+
+        var root = new DirectoryInfo(fixture.Root);
+        using var identity = WindowsIdentity.GetCurrent();
+        var access = root.GetAccessControl(AccessControlSections.Access);
+        var originalAccess = access.GetSecurityDescriptorBinaryForm();
+        var parent = root.Parent!;
+        var parentAccess = parent.GetAccessControl(AccessControlSections.Access);
+        var originalParentAccess = parentAccess.GetSecurityDescriptorBinaryForm();
+        var originalAttributes = File.GetAttributes(fixture.IndexPath);
+        var recoveryDirectory = fixture.Root + ".live-index-recovery";
+        var fallbackRecoveryDirectory = fixture.Root + ".live-index-recovery-fallback";
+        var rootRecoveryDirectory = fixture.IndexPath + ".recovery";
+        if (blockRecoveryDirectory)
+            File.WriteAllText(recoveryDirectory, "Occupied recovery path");
+        if (blockFallbackRecoveryDirectory)
+            File.WriteAllText(fallbackRecoveryDirectory, "Occupied recovery path");
+        if (blockRootRecoveryDirectory)
+            File.WriteAllText(rootRecoveryDirectory, "Occupied recovery path");
+        string[] expected;
+        try
+        {
+            if (blockParentDirectoryCreation)
+            {
+                parentAccess.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateDirectories,
+                    AccessControlType.Deny));
+                parent.SetAccessControl(parentAccess);
+                Assert.Throws<UnauthorizedAccessException>(() =>
+                    Directory.CreateDirectory(Path.Combine(parent.FullName, "denied-probe")));
+            }
+
+            access.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles,
+                AccessControlType.Deny));
+            root.SetAccessControl(access);
+            Assert.Throws<UnauthorizedAccessException>(() => File.WriteAllText(Path.Combine(fixture.Root, "denied-probe"), ""));
+
+            if (blockInvalidation)
+            {
+                File.SetAttributes(fixture.IndexPath, originalAttributes | FileAttributes.ReadOnly);
+                Assert.Throws<UnauthorizedAccessException>(() => File.Delete(fixture.IndexPath));
+                Assert.Throws<UnauthorizedAccessException>(() => File.OpenWrite(fixture.IndexPath).Dispose());
+            }
+
+            var published = writer.CreateAttemptForTests(NewCandidate());
+            Assert.True(File.Exists(published.MetadataPath));
+            expected = new[] { existing.AttemptId, published.AttemptId }.Order().ToArray();
+
+            fixture.Enumerations.Clear();
+            var reader = fixture.CreateCoordinator();
+            Assert.Equal(expected, reader.GetAllCapacityReservingAttempts().Select(attempt => attempt.AttemptId).Order());
+            Assert.Contains(fixture.Root, fixture.Enumerations);
+            if (blockParentDirectoryCreation)
+            {
+                var goalDirectories = new[]
+                {
+                    Path.GetDirectoryName(existing.MetadataPath)!, Path.GetDirectoryName(published.MetadataPath)!
+                };
+                Assert.Equal(goalDirectories.Append(fixture.Root).Order(), fixture.Enumerations.Order());
+            }
+
+            if (blockRootRecoveryDirectory)
+            {
+                var staleSnapshot = fixture.ReadIndex();
+                Assert.Equal(snapshot.Revision, staleSnapshot.Revision);
+                Assert.Equal(existing.AttemptId, Assert.Single(staleSnapshot.Entries).AttemptId);
+                Assert.Equal("Occupied recovery path", File.ReadAllText(rootRecoveryDirectory));
+                File.Delete(rootRecoveryDirectory);
+            }
+            if (blockRecoveryDirectory)
+            {
+                Assert.Equal("Occupied recovery path", File.ReadAllText(recoveryDirectory));
+                // The recovery revision must still force enumeration after the obstruction is gone.
+                File.Delete(recoveryDirectory);
+            }
+            if (blockFallbackRecoveryDirectory)
+            {
+                Assert.Equal("Occupied recovery path", File.ReadAllText(fallbackRecoveryDirectory));
+                File.Delete(fallbackRecoveryDirectory);
+            }
+        }
+        finally
+        {
+            if (blockParentDirectoryCreation)
+            {
+                parentAccess.SetSecurityDescriptorBinaryForm(originalParentAccess, AccessControlSections.Access);
+                parent.SetAccessControl(parentAccess);
+            }
+            access.SetSecurityDescriptorBinaryForm(originalAccess, AccessControlSections.Access);
+            root.SetAccessControl(access);
+            if (blockInvalidation && File.Exists(fixture.IndexPath))
+                File.SetAttributes(fixture.IndexPath, originalAttributes);
+        }
+
+        var recovered = fixture.CreateCoordinator();
+        Assert.Equal(expected, recovered.GetAllCapacityReservingAttempts().Select(attempt => attempt.AttemptId).Order());
+        Assert.True(fixture.ReadIndex().Initialized);
+        Assert.Equal(expected, fixture.ReadIndex().Entries.Select(entry => entry.AttemptId).Order());
+        fixture.Enumerations.Clear();
+        Assert.Equal(expected, recovered.GetAllCapacityReservingAttempts().Select(attempt => attempt.AttemptId).Order());
+        Assert.Empty(fixture.Enumerations);
+    }
+
+    [Fact]
+    public void FailedPublicationDuringInitialScan_ForcesAnotherScan()
+    {
+        using var fixture = new Fixture();
+        fixture.WriteSettledAttempt("settled-goal");
+        Directory.CreateDirectory(fixture.IndexPath);
+        var writer = fixture.CreateCoordinator();
+        ConductorParallelAcceptanceAttempt? published = null;
+        var reader = fixture.CreateCoordinator(_ =>
+        {
+            if (published is not null) return;
+            published = writer.CreateAttemptForTests(NewCandidate());
+            Directory.Delete(fixture.IndexPath);
+        });
+
+        Assert.Empty(reader.GetAllCapacityReservingAttempts());
+        Assert.NotNull(published);
+        fixture.Enumerations.Clear();
+        Assert.Equal(published.AttemptId, Assert.Single(reader.GetAllCapacityReservingAttempts()).AttemptId);
+        Assert.Contains(fixture.Root, fixture.Enumerations);
+        Assert.Equal(published.AttemptId, Assert.Single(fixture.ReadIndex().Entries).AttemptId);
     }
 
     private static ConductorParallelAcceptanceCandidate NewCandidate() =>
@@ -156,9 +302,12 @@ public sealed class LiveAcceptanceAttemptIndexTests
     {
         internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
         private static readonly DateTimeOffset Now = new(2026, 12, 12, 12, 0, 0, TimeSpan.Zero);
-        internal string Root { get; } = Directory.CreateTempSubdirectory("mcg-live-census-").FullName;
+        private readonly string _directory = Directory.CreateTempSubdirectory("mcg-live-census-").FullName;
+        internal string Root => Path.Combine(_directory, "attempts");
         internal string IndexPath => Path.Combine(Root, LiveAcceptanceAttemptIndex.FileName);
         internal List<string> Enumerations { get; } = [];
+
+        internal Fixture() => Directory.CreateDirectory(Root);
 
         internal ConductorParallelAcceptanceAttemptCoordinator CreateCoordinator(Action<string>? observeMetadata = null) =>
             new(Root, TrunkBranchName.Default, utcNow: () => Now, runInline: true,
@@ -184,6 +333,6 @@ public sealed class LiveAcceptanceAttemptIndexTests
         internal void WriteIndex(LiveAcceptanceAttemptIndex.Snapshot snapshot) =>
             File.WriteAllText(IndexPath, JsonSerializer.Serialize(snapshot, Json));
 
-        public void Dispose() => Directory.Delete(Root, recursive: true);
+        public void Dispose() => Directory.Delete(_directory, recursive: true);
     }
 }
