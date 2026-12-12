@@ -2333,6 +2333,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
         {
             WorkerProcessJobs.ConfigureRegistry(dbPath);
             worker = StartLongRunningShell();
+            Assert.True(SpawnProcessIdentityReader.TryRead(worker, out var workerIdentity));
             var kernel = new AgentOrchestratorKernel();
             var goal = GoalLifecycleCommands.CreateAndActivateSimpleGoal(
                 kernel,
@@ -2360,7 +2361,8 @@ public sealed class WorkerProcessJobsTests : IDisposable
             kernel.RecordTaskProcessStarted(goal.Id, task.Id, processRecord);
 
             Assert.True(WorkerProcessJobs.TryHandOffToRuntimeOwnership(worker.Id, out var failure), failure);
-            Assert.True(WorkerProcessJobs.TryKillOrFallbackAndWait(worker.Id, TimeSpan.FromSeconds(5)));
+            Assert.True(IsRunning(worker.Id));
+            TestOwnedProcessStop.StopRootIfSame(worker, workerIdentity, TestHangGuard.Bound);
             var failedAt = DateTimeOffset.UtcNow;
             var syntheticFailure = processRecord with
             {
@@ -2731,28 +2733,36 @@ public sealed class WorkerProcessJobsTests : IDisposable
     }
 
     [Xunit.Fact(DisplayName = "WorkerProcessJobs_kill_or_fallback_and_wait_returns_after_wrapper_exit")]
-    public void WorkerProcessJobsKillOrFallbackAndWaitReturnsAfterWrapperExit()
+    public async Task WorkerProcessJobsKillOrFallbackAndWaitReturnsAfterWrapperExit()
     {
         if (!OperatingSystem.IsWindows())
         {
             return;
         }
 
-        Process? wrapper = null;
+        var command = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        using var wrapper = HandleListProcessLauncher.Start(new ProcessStartInfo(command, "/d /q /c echo ready&set /p release=")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        });
         try
         {
-            wrapper = StartLongRunningShell();
+            wrapper.BeginErrorReadLine();
+            Assert.Equal("ready", await TestHangGuard.WaitAsync(wrapper.StandardOutput.ReadLineAsync(), "wrapper readiness line"));
+            Assert.False(wrapper.HasExited);
+            Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
 
-            Assert.True(WorkerProcessJobs.TryKillOrFallbackAndWait(wrapper.Id, TimeSpan.FromSeconds(5)));
+            Assert.True(WorkerProcessJobs.TryKillOrFallbackAndWait(wrapper.Id, TestHangGuard.Bound),
+                $"Fallback stop did not confirm exit for ready wrapper {wrapper.Id}.");
             Assert.False(IsRunning(wrapper.Id));
         }
         finally
         {
-            if (wrapper is not null)
-            {
-                try { WorkerProcessJobs.TryKillOrFallback(wrapper.Id); } catch { }
-                wrapper.Dispose();
-            }
+            wrapper.Kill();
         }
     }
 
