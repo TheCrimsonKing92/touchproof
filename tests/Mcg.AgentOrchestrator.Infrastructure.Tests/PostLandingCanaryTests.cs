@@ -1568,14 +1568,13 @@ public sealed class PostLandingCanaryTests : CliCommandTestBase
             DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable);
         var clock = Stopwatch.StartNew();
         var foreignSlots = new List<DotnetBuildEnvironmentLease>();
-        PrivateOwnedRunRootBinding? binding = null;
         try
         {
             Environment.SetEnvironmentVariable(
                 DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable,
                 occupiedBuildRoot);
             var storageRoot = DotnetBuildEnvironmentManager.CaptureStorageRoot();
-            binding = PrivateOwnedRunRootBinding.Bind(
+            using var binding = PrivateOwnedRunRootBinding.Bind(
                 storageRoot, Path.Combine(occupiedBuildRoot, ".orchestrator"));
             for (var slot = 0; slot < DotnetBuildEnvironmentManager.StableSlotCount; slot++)
             {
@@ -1675,7 +1674,6 @@ public sealed class PostLandingCanaryTests : CliCommandTestBase
             }
             finally
             {
-                binding?.Dispose();
                 Environment.SetEnvironmentVariable(
                     DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable,
                     previousIsolatedRoot);
