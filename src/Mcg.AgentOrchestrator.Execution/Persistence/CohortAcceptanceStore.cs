@@ -570,21 +570,9 @@ public sealed partial class CohortAcceptanceStore
         command.ExecuteNonQuery();
     }
 
-    internal SqliteConnection Open()
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = _databasePath,
-            Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared,
-            Pooling = false
-        }.ConnectionString);
-        connection.Open();
-        using var pragma = connection.CreateCommand();
-        pragma.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
-        pragma.ExecuteNonQuery();
-        return connection;
-    }
+    internal SqliteConnection Open() => SqliteStoreConnectionPolicy.Open(
+        _databasePath, readOnly: false, SqliteStoreDurability.PreserveDefaults, foreignKeys: true,
+        operationTag: "CohortAcceptanceStore.Open", busyTimeoutMilliseconds: 5_000, cacheMode: SqliteCacheMode.Shared);
 
     private AcceptanceCohortReceipt CaptureGateEvidence(AcceptanceCohortReceipt receipt)
     {

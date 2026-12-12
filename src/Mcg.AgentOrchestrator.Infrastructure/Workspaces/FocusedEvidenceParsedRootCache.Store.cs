@@ -67,6 +67,12 @@ internal static partial class FocusedEvidenceParsedRootCache
             get { lock (_sync) return _residentSourceBytes; }
         }
 
+        internal bool HasPathUnder(string directory)
+        {
+            var prefix = DirectoryPrefix(directory);
+            lock (_sync) return _paths.Keys.Any(path => IsUnderPrefix(path, prefix));
+        }
+
         internal ParsedFile Get(string path, Func<string, CompilationUnitSyntax> loadRoot) =>
             Get(path, (sourcePath, _) => loadRoot(sourcePath));
 
@@ -78,6 +84,9 @@ internal static partial class FocusedEvidenceParsedRootCache
             {
                 return LoadUncached(path, parse, onParse);
             }
+
+            if (ContentKeyedRoot.Contains(fullPath))
+                return LoadContent(path, fullPath, null, parse, onParse);
 
             if (!TryFingerprint(fullPath, out var fingerprint))
             {
@@ -119,9 +128,7 @@ internal static partial class FocusedEvidenceParsedRootCache
         {
             try
             {
-                var bytes = ReadSourceBytes(path);
-                var hash = Convert.ToHexString(SHA256.HashData(bytes));
-                return LoadContent(path, fullPath, fingerprint, hash, bytes, parse, onParse);
+                return LoadContent(path, fullPath, fingerprint, parse, onParse);
             }
             finally
             {
@@ -135,9 +142,11 @@ internal static partial class FocusedEvidenceParsedRootCache
             }
         }
 
-        private ParsedFile LoadContent(string path, string fullPath, Fingerprint fingerprint, string hash,
-            byte[] bytes, Func<string, byte[], CompilationUnitSyntax> parse, Action? onParse)
+        private ParsedFile LoadContent(string path, string fullPath, Fingerprint? fingerprint,
+            Func<string, byte[], CompilationUnitSyntax> parse, Action? onParse)
         {
+            var bytes = ReadSourceBytes(path);
+            var hash = Convert.ToHexString(SHA256.HashData(bytes));
             PendingContent? pending = null;
             var ownsParse = false;
             ParsedContent? content;
@@ -170,14 +179,16 @@ internal static partial class FocusedEvidenceParsedRootCache
                 // Other paths can use the completed parse while this path's notification runs.
                 if (ownsParse) onParse?.Invoke();
                 if (bytes.LongLength > _sourceByteBudget || content.EstimatedBytes > _retainedByteBudget ||
-                    !TryFingerprint(fullPath, out var after) || after != fingerprint)
+                    (fingerprint is { } before && (!TryFingerprint(fullPath, out var after) || after != before)))
                     return Relabel(content.File, path);
 
                 lock (_sync)
                 {
                     var entry = RememberContent(hash, content, bytes.LongLength);
+                    if (fingerprint is not { } metadataFingerprint) return Relabel(entry.Content.File, path);
+
                     RemovePath(fullPath);
-                    var metadata = new PathEntry(fullPath, fingerprint, hash);
+                    var metadata = new PathEntry(fullPath, metadataFingerprint, hash);
                     _paths.Add(fullPath, _pathRecency.AddFirst(metadata));
                     if (_paths.Count > _capacity) RemovePath(_pathRecency.Last!.Value.Path);
                     return GetWrapper(metadata, entry, path);
