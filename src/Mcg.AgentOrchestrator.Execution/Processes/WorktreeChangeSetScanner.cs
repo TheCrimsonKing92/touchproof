@@ -10,10 +10,11 @@ using ConfigSetting = Mcg.AgentOrchestrator.Infrastructure.GitScanConfigRelevanc
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal static class WorktreeChangeSetScanner
+internal static partial class WorktreeChangeSetScanner
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly AsyncLocal<string?> ForcedDecline = new();
+    private const int MaxWorktreePathLength = 1024;
     private static long fallbackCount;
     [ThreadStatic] private static long threadFallbackCount;
     [ThreadStatic] private static string? lastDeclineReason;
@@ -255,7 +256,8 @@ internal static class WorktreeChangeSetScanner
         private readonly long scanStarted = deadline.Clock.GetTimestamp();
         private int entriesObserved;
         private const string UnsupportedGitlink = "unsupported gitlink worktree shape";
-        private readonly Dictionary<string, FileState> observed = new(StringComparer.Ordinal);
+        private DirectoryEntries? directoryEntries;
+        private readonly Dictionary<string, (FileState State, bool Enumerated)> observed = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> spellings = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> trackedDirectories = new(StringComparer.Ordinal);
         private readonly HashSet<string> trackedFiles = new(StringComparer.Ordinal);
@@ -316,6 +318,8 @@ internal static class WorktreeChangeSetScanner
                 !Path.IsPathFullyQualified(root) || root.StartsWith(@"\\", StringComparison.Ordinal) ||
                 root != Path.GetFullPath(root))
                 return Decline("worktree platform or root");
+            if (OperatingSystem.IsWindows() && !PerPathStateForced.Value)
+                directoryEntries = new(root);
             if (environment("GIT_CONFIG") is not null || environment("GIT_ATTR_SOURCE") is not null ||
                 environment("GIT_TEST_ASSUME_DIFFERENT_OWNER") is not null ||
                 !GitRevisionReader.TryLocateRefStore(root, environment, out var git, out var common))
@@ -384,7 +388,7 @@ internal static class WorktreeChangeSetScanner
             }
             foreach (var (path, entry) in headEntries)
                 if (!RegisterTracked(path, entry.Mode)) return false;
-            if (IsIndexedPath(".gitignore") && observed[Path.Combine(root, ".gitignore")].Kind == FileKind.Missing)
+            if (IsIndexedPath(".gitignore") && observed[Path.Combine(root, ".gitignore")].State.Kind == FileKind.Missing)
                 return Decline("missing tracked root ignore source");
 
             if (!Walk(rules, headEntries, head.Length)) return false;
@@ -448,10 +452,16 @@ internal static class WorktreeChangeSetScanner
                 return Decline("attribute sources or conversions");
             if (!string.Equals(head, resolveHeadTree(root, environment), StringComparison.OrdinalIgnoreCase))
                 return Decline("HEAD, index or filesystem changed during scan");
-            foreach (var (path, state) in observed)
+            BeforeRecheck.Value?.Invoke();
+            var recheck = directoryEntries is null ? null : new DirectoryEntries(root);
+            foreach (var (path, observation) in observed)
             {
                 if (!WithinDeadline()) return false;
-                if (ReadState(path) != state) return Decline("HEAD, index or filesystem changed during scan");
+                var current = observation.Enumerated
+                    ? recheck!.Read(path, out _)
+                    : recheck?.ReadPerPath(path) ?? ReadState(path);
+                if (current != observation.State || directoryEntries?.NamesChanged(path, recheck!) == true)
+                    return Decline("HEAD, index or filesystem changed during scan");
             }
             result = new(head, combined ? headEntries.ToFrozenDictionary(StringComparer.Ordinal) : headEntries,
                 combined ? new ReadOnlyDictionary<string, string?>(touched) : touched, fileMode)
@@ -520,9 +530,11 @@ internal static class WorktreeChangeSetScanner
                 if (gitlink)
                 {
                     if (current.Kind != FileKind.Directory) return Decline(UnsupportedGitlink);
-                    if (Directory.EnumerateFileSystemEntries(fullPath).Any())
+                    if ((directoryEntries?.WalkPaths(fullPath) ?? EnumeratePaths(fullPath)).Any())
                     {
-                        if (ReadState(Path.Combine(fullPath, ".git")).Kind != FileKind.Missing)
+                        var markerPath = Path.Combine(fullPath, ".git");
+                        var markerKind = directoryEntries?.ReadKind(markerPath) ?? ReadState(markerPath).Kind;
+                        if (markerKind != FileKind.Missing)
                             return Decline("populated repository at gitlink path: .git present, nested HEAD requires Git");
                         return Decline(UnsupportedGitlink);
                     }
@@ -739,7 +751,7 @@ internal static class WorktreeChangeSetScanner
 
         private bool RegisterPath(string path, string name)
         {
-            if (path.Length > 1024 || !WorktreeDirtyTreeHasher.ValidPath(name) || name.Contains('/') ||
+            if (path.Length > MaxWorktreePathLength || !WorktreeDirtyTreeHasher.ValidPath(name) || name.Contains('/') ||
                 name.Equals("git~1", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals(".gitignore", StringComparison.OrdinalIgnoreCase) && name != ".gitignore" ||
                 name.Equals(".gitattributes", StringComparison.OrdinalIgnoreCase) && name != ".gitattributes" ||
@@ -772,7 +784,7 @@ internal static class WorktreeChangeSetScanner
                     rules = [.. rules];
                     if (!ReadRules(Path.Combine(fullDirectory, ".gitignore"), directory.Relative + "/", rules)) return false;
                 }
-                foreach (var full in Directory.EnumerateFileSystemEntries(fullDirectory))
+                foreach (var full in directoryEntries?.WalkPaths(fullDirectory) ?? EnumeratePaths(fullDirectory))
                 {
                     if (!TryEnter()) return false;
                     var name = Path.GetFileName(full);
@@ -840,7 +852,7 @@ internal static class WorktreeChangeSetScanner
         {
             if (!ReadText(source, out var text)) return false;
             // A missing tracked .gitignore can be read from the index by Git.
-            if (observed[source].Kind == FileKind.Missing && Path.GetFileName(source) == ".gitignore" &&
+            if (observed[source].State.Kind == FileKind.Missing && Path.GetFileName(source) == ".gitignore" &&
                 IsIndexedPath(prefix + ".gitignore")) return Decline("missing tracked ignore source");
             if (text.StartsWith('\uFEFF')) text = text[1..];
             foreach (var raw in text.Split('\n'))
@@ -903,7 +915,7 @@ internal static class WorktreeChangeSetScanner
                 return Decline("ambiguous metadata location");
             for (var parent = Path.GetDirectoryName(path); parent is not null; parent = Path.GetDirectoryName(parent))
             {
-                var kind = ReadState(parent).Kind;
+                var kind = directoryEntries?.ReadKind(parent) ?? ReadState(parent).Kind;
                 if (kind is not (FileKind.Directory or FileKind.Missing)) return Decline("metadata parent shape");
             }
             if (!TryObserve(path, out var state)) return false;
@@ -921,12 +933,13 @@ internal static class WorktreeChangeSetScanner
 
         private bool TryObserve(string path, out FileState state, bool gitlink = false)
         {
-            state = ReadState(path);
+            var enumerated = false;
+            state = directoryEntries?.Read(path, out enumerated) ?? ReadState(path);
             if (state.Kind == FileKind.Unsupported)
                 return Decline(gitlink ? UnsupportedGitlink : "unsupported filesystem entry");
-            if (observed.TryGetValue(path, out var previous) && state != previous)
+            if (observed.TryGetValue(path, out var previous) && state != previous.State)
                 return Decline("filesystem entry changed");
-            observed[path] = state;
+            observed[path] = (state, enumerated);
             return true;
         }
     }
@@ -962,6 +975,7 @@ internal static class WorktreeChangeSetScanner
 
     private static FileState ReadState(string path)
     {
+        QueryObserver.Value?.StateQuery(path);
         if (OperatingSystem.IsLinux()) return ReadLinuxState(path);
         try
         {
