@@ -186,7 +186,7 @@ internal sealed class UnstoredGoalBuildRootRetention(
                 {
                     var size = BuildRootReclaimTarget.MeasureForRemoval(renamed);
                     measurement = size;
-                    Directory.Delete(renamed, recursive: true);
+                    RecursiveDirectoryRemoval.Delete(renamed);
                     bytes += size.Bytes;
                     var reason = checkLease ? "lease-aged" : "lease-absent";
                     if (size.Bytes > 0)

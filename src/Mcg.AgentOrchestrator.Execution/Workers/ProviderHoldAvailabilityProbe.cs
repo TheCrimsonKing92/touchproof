@@ -81,6 +81,6 @@ public sealed class ProviderHoldAvailabilityProbe(WorkerProfileCatalog profiles,
                 return new("available", "minimal-request-succeeded");
             return new("failed", $"{provider.ParseOutcome(outcome)}:exit={result.ExitCode}");
         }
-        finally { Directory.Delete(directory, recursive: true); }
+        finally { RecursiveDirectoryRemoval.Delete(directory); }
     }
 }

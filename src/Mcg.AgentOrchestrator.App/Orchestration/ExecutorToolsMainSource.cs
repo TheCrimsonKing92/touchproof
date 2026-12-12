@@ -58,7 +58,7 @@ internal static class ExecutorToolsMainSource
             if (digest is null) return null;
             var destination = Path.Combine(root, "tools-staging-" + digest[..12]);
             if (Directory.Exists(destination) && ExecutorToolsDigest.Compute(destination) != digest)
-                Directory.Delete(destination, recursive: true);
+                RecursiveDirectoryRemoval.Delete(destination);
             if (!Directory.Exists(destination)) Directory.Move(temporary, destination);
             var source = new ExecutorToolsSource(sha, destination, digest);
             var pending = record + ".tmp";
@@ -70,7 +70,7 @@ internal static class ExecutorToolsMainSource
         finally
         {
             try { if (zip is not null) File.Delete(zip); } catch (Exception) { }
-            try { if (temporary is not null && Directory.Exists(temporary)) Directory.Delete(temporary, true); }
+            try { if (temporary is not null && Directory.Exists(temporary)) RecursiveDirectoryRemoval.Delete(temporary); }
             catch (Exception) { }
         }
     }
