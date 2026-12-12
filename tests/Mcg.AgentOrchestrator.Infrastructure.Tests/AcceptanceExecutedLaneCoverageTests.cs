@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Infrastructure;
+using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 // Parallel-safe: immutable manifest, fixture and source reads; no history, git or test hosts.
 [LiveTreeStructural]
@@ -26,6 +27,13 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, root).Lanes;
         Assert.NotEmpty(classes);
         Assert.Empty(CoverageErrors(lanes, classes));
+
+        var hostHandoffLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ConductorBatchLoopTestsSelfHandoff).FullName!));
+        Assert.StartsWith("DotnetBuildSlotsHostOnly ", hostHandoffLane.Name, StringComparison.Ordinal);
+        var drainCapLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ConductorBatchLoopTestsSelfHandoffDrainCap).FullName!));
+        Assert.StartsWith("DotnetBuildSlots ", drainCapLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,

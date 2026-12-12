@@ -1,3 +1,4 @@
+using System.Text;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -37,7 +38,7 @@ internal sealed partial class ConductorBoardFillHost
         try { revision = await _revise(request, _shutdown.Token).ConfigureAwait(false); }
         catch (Exception) { return new(outcome, markdown, verification, RevisionAttempted: true); }
         if (!BoardFillVerdictRevision.Accept(request, revision) ||
-            !await ReplaceDraftAsync(outcome.DraftPath, revision.Markdown!).ConfigureAwait(false))
+            !TryReplaceDraft(outcome.DraftPath, revision.Markdown!))
             return new(outcome, markdown, verification, RevisionAttempted: true);
 
         // An accepted revision is final, even when its new checks or verification fail.
@@ -61,25 +62,19 @@ internal sealed partial class ConductorBoardFillHost
         return verification;
     }
 
-    private async Task<bool> ReplaceDraftAsync(string path, string markdown)
+    private bool TryReplaceDraft(string path, string markdown)
     {
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            await File.WriteAllTextAsync(temporary, markdown, _shutdown.Token).ConfigureAwait(false);
             _shutdown.Token.ThrowIfCancellationRequested();
-            File.Move(temporary, path, overwrite: true);
+            var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetBytes(markdown);
+            AtomicFile.WriteAllBytes(path, bytes,
+                validateTemporary: _ => _shutdown.Token.ThrowIfCancellationRequested());
             return true;
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
         catch (OperationCanceledException) { return false; }
-        finally
-        {
-            try { File.Delete(temporary); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        }
     }
 
     private void Assess(BoardFillDraftRound round, string? markdown, BoardFillPremiseVerification verification,

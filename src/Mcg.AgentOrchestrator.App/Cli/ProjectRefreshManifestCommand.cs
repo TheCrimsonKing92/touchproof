@@ -84,22 +84,16 @@ internal static class ProjectRefreshManifestCommand
             var stamp = ProjectInstallManifestCommand.UtcNow().UtcDateTime
                 .ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
             var backup = live + ".bak-" + stamp;
-            var temporary = Path.Combine(directory, $".acceptance-manifest.json-{Guid.NewGuid():N}.tmp");
             try
             {
                 if (File.Exists(backup) || Directory.Exists(backup))
                     return Refuse($"backup already exists {backup}");
                 File.Copy(live, backup, overwrite: false);
-                File.WriteAllBytes(temporary, new UTF8Encoding(false).GetBytes(result.Json!));
-                File.Move(temporary, live, overwrite: true);
+                AtomicFile.WriteAllBytes(live, new UTF8Encoding(false).GetBytes(result.Json!));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 return Refuse($"could not install {live}: {SingleLine(exception.Message)}");
-            }
-            finally
-            {
-                if (File.Exists(temporary)) File.Delete(temporary);
             }
             using var manifest = JsonDocument.Parse(result.Json!);
             output.WriteLine($"Installed manifest: {live} ({manifest.RootElement.GetProperty("checks").GetArrayLength()} checks; previous saved as {backup})");

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -16,14 +17,7 @@ internal sealed record HomeBuildAdoptionRecord(
 
     internal static void Write(string path, HomeBuildAdoptionRecord record)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporary = path + $".{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(record));
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        AtomicFile.WriteAllText(path, JsonSerializer.Serialize(record));
     }
 
     internal static bool SamePath(string left, string right) => string.Equals(
@@ -36,16 +30,9 @@ internal sealed record HomeBuildAdoptionRecord(
     internal static void WriteLauncherPointer(string recordPath, HomeBuildAdoptionRecord record)
     {
         var path = LauncherPointerPath(recordPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporary = path + $".{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(temporary,
-                $"{record.AdoptedCommit.ToLowerInvariant()}\r\n{Path.GetFullPath(record.AppDllPath)}\r\n",
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        AtomicFile.WriteAllText(path,
+            $"{record.AdoptedCommit.ToLowerInvariant()}\r\n{Path.GetFullPath(record.AppDllPath)}\r\n",
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
 
     internal static void DeleteLauncherPointer(string recordPath) => File.Delete(LauncherPointerPath(recordPath));

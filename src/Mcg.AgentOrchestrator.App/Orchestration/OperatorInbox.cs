@@ -1107,21 +1107,8 @@ internal static partial class OperatorInbox
 
     private static void SaveLandingEscalationsUnsafe(OrchestratorWorkspace workspace, IReadOnlyList<LandingEscalationRecord> items)
     {
-        Directory.CreateDirectory(workspace.OrchestratorDirectory);
         var path = Path.Combine(workspace.OrchestratorDirectory, LandingEscalationFileName);
-        var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(new LandingEscalationStore(items), JsonOptions));
-            File.Move(temporaryPath, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
+        AtomicFile.WriteAllText(path, JsonSerializer.Serialize(new LandingEscalationStore(items), JsonOptions));
     }
 
     private static FileStream AcquireLandingEscalationLock(OrchestratorWorkspace workspace)

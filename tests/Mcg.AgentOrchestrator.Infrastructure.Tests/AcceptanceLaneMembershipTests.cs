@@ -16,12 +16,28 @@ public sealed class AcceptanceLaneMembershipTests
                 (HasLocalHostTrait(type) || HasLocalHostTrait(method)))).ToArray();
 
         Assert.NotEmpty(classes);
+        var hostOnlyLane = Assert.Single(plan.Lanes, lane =>
+            lane.Name.StartsWith("DotnetBuildSlotsHostOnly ", StringComparison.Ordinal));
         Assert.All(classes, type =>
         {
             var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(plan.Lanes, type.FullName!));
-            Assert.StartsWith("DotnetBuildSlotsHostOnly ", lane.Name, StringComparison.Ordinal);
-            Assert.Contains("host:DotnetBuildSlotsHostOnly", lane.ExclusiveResourceKeys);
+            Assert.Equal(hostOnlyLane.Name, lane.Name);
         });
+
+        const string sharedKey = "xunit:DotnetBuildSlots";
+        const string hostKey = "host:DotnetBuildSlotsHostOnly";
+        var standardLane = Assert.Single(plan.Lanes, lane =>
+            lane.Name.StartsWith("DotnetBuildSlots ", StringComparison.Ordinal));
+        Assert.Contains(sharedKey, standardLane.ExclusiveResourceKeys);
+        Assert.Contains(sharedKey, hostOnlyLane.ExclusiveResourceKeys);
+        Assert.Contains(hostKey, hostOnlyLane.ExclusiveResourceKeys);
+
+        // Even an executor configured to accept the host key must keep this lane local.
+        string[] allowedKeys = [sharedKey, hostKey];
+        Assert.Null(RemoteLaneResourceEligibility.ExclusionReason(
+            standardLane.ExclusiveResourceKeys, standardLane.RequiresBuildSystemChange, allowedKeys));
+        Assert.Equal($"exclusive-key:{hostKey}", RemoteLaneResourceEligibility.ExclusionReason(
+            hostOnlyLane.ExclusiveResourceKeys, hostOnlyLane.RequiresBuildSystemChange, allowedKeys));
     }
 
     private static bool HasLocalHostTrait(MemberInfo member) =>

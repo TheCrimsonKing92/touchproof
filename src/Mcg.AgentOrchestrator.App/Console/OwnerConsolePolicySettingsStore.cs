@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
@@ -45,7 +46,6 @@ internal sealed class OwnerConsolePolicySettingsStore
 
     internal bool Save(string key, string token, out string? cleanupError)
     {
-        string? temporary = null;
         cleanupError = null;
         try
         {
@@ -56,19 +56,19 @@ internal sealed class OwnerConsolePolicySettingsStore
             if (candidate == _text) return false;
             var body = _encoding.GetBytes(candidate);
             var bytes = _hasPreamble ? _encoding.GetPreamble().Concat(body).ToArray() : body;
-            temporary = Path.Combine(Path.GetDirectoryName(_path)!, $".{Path.GetFileName(_path)}.{Guid.NewGuid():N}.tmp");
-            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            { output.Write(bytes); output.Flush(true); }
-            if (!File.ReadAllBytes(_path).AsSpan().SequenceEqual(_snapshot))
-                throw new IOException("Policy changed on disk; cancel and reload before saving.");
-            File.Move(temporary, _path, overwrite: true);
+            AtomicFile.WriteAllBytes(_path, bytes, flushToDisk: true, validateTemporary: _ =>
+            {
+                if (!File.ReadAllBytes(_path).AsSpan().SequenceEqual(_snapshot))
+                    throw new IOException("Policy changed on disk; cancel and reload before saving.");
+            });
             return true;
         }
-        finally
+        catch (Exception ex)
         {
-            if (temporary is not null)
-                try { File.Delete(temporary); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { cleanupError = ex.Message; }
+            if (ex.Data["AtomicFile.DeleteFailure"] is Exception cleanup &&
+                (cleanup is IOException or UnauthorizedAccessException))
+                cleanupError = cleanup.Message;
+            throw;
         }
     }
 

@@ -465,7 +465,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                         ResultSummary: $"remote-executor={entry.Id}", TestResultPaths: paths,
                         TestResultAttemptId: _cache.AttemptId, ExecutedTestCount: trx.ExecutedTestCount,
                         DiscoveredTestCount: trx.DiscoveredTestCount, CompletionDecision: decision, TestProjectPath: check.Project,
-                        FailureClassification: decision.FailedPredicate, FailingTestIdentities: decision.Passed ? null : failing);
+                        FailureClassification: decision.FailedPredicate, FailingTestIdentities: decision.Passed ? null : failing)
+                    { LaneToolResolution = result.LaneToolResolution };
                     foreach (var path in paths)
                         accepted = NormalizedGateResultStep.Apply(accepted, path, NormalizedGateResultStep.TrxSourceLabel);
                     inspectingTrx = false;

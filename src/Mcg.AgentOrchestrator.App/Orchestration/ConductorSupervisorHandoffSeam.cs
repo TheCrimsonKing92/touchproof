@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -286,9 +287,7 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
 
     private static void WriteAtomic<T>(string path, T value)
     {
-        var temporary = path + $".{Guid.NewGuid():N}.tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(value));
-        File.Move(temporary, path, overwrite: true);
+        AtomicFile.WriteAllText(path, JsonSerializer.Serialize(value));
     }
 
     private sealed record LeaseOwner(ConductorSupervisorProcessIdentity Process,

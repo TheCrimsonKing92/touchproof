@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static RemoteLaneTakeoverGateFixture;
 
@@ -35,7 +36,13 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTest
             await Event(handle.Polled.Task, "remote handle polled");
             clock.Advance(800);
             await Event(localReceipt.Task, "local takeover produced its TRX");
-            handle.Publish(scenario.RemoteResult(await executor.Submitted.Task, exit: 1));
+            var resolution = new AcceptanceLaneToolResolution
+            {
+                DotnetPath = @"C:\executor\tools\dotnet.exe",
+                GitPath = @"C:\executor\tools\git.exe",
+                PwshPath = @"C:\executor\tools\pwsh.exe"
+            };
+            handle.Publish(scenario.RemoteResult(await executor.Submitted.Task, exit: 1) with { LaneToolResolution = resolution });
             await Event(localCancelled.Task, "local loser cancelled");
             var verdict = await Gate(gate);
             Assert.False(verdict.Passed);
@@ -43,6 +50,17 @@ public sealed class GoalAcceptanceVerifierTestsRemoteLaneTakeoverArbitrationTest
             var failed = Assert.Single(verdict.Checks!, check => check.Name == Lane);
             Assert.NotEmpty(failed.FailingTestIdentities!);
             Assert.Contains(RemoteSelector, string.Join(" ", failed.FailingTestIdentities));
+            Assert.Equal(resolution, failed.LaneToolResolution);
+
+            var baseline = new FocusedEvidenceArmRunResult(FindingEvidenceArm.Baseline, "main",
+                FindingEvidenceArmDisposition.Green, Accepted: true, Passed: true, "green",
+                [new AcceptanceCheckResult(Lane, Passed: true, ExitCode: 0, OutputTail: null)]);
+            var identities = failed.FailingTestIdentities!;
+            var selectors = identities.Select(_ => RemoteSelector).ToArray();
+            var attributed = AcceptanceFailureAttributionPlanner.AttachBaselineFailures(failed,
+                new(identities, identities, []), selectors, new Dictionary<string, string> { [RemoteSelector] = Lane },
+                baseline, identities.Count);
+            Assert.All(attributed.FailingTestAttributions!, item => Assert.Equal(AcceptanceTestFailureOrigin.Introduced, item.Origin));
         }
         finally { await stop.CancelAsync(); await Drain(gate); }
     }
