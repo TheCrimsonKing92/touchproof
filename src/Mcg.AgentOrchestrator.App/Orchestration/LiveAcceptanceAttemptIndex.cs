@@ -17,16 +17,16 @@ internal sealed class LiveAcceptanceAttemptIndex
     private readonly string _root;
     private readonly string _path;
     private readonly string _recoveryDirectory;
-    private readonly string _recoveryPath;
+    private readonly string _fallbackRecoveryDirectory;
     private readonly string _mutexName;
 
     internal LiveAcceptanceAttemptIndex(string root)
     {
         _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         _path = Path.Combine(_root, FileName);
-        // Keep the marker outside the goal directories managed by attempt retention.
+        // Keep recovery markers outside the goal directories managed by attempt retention.
         _recoveryDirectory = _root + ".live-index-recovery";
-        _recoveryPath = Path.Combine(_recoveryDirectory, "revision");
+        _fallbackRecoveryDirectory = _root + ".live-index-recovery-fallback";
         var lockRoot = OperatingSystem.IsWindows() ? _root.ToUpperInvariant() : _root;
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(lockRoot)));
         _mutexName = $"Local\\mcg-live-attempt-index-{hash[..24]}";
@@ -38,7 +38,7 @@ internal sealed class LiveAcceptanceAttemptIndex
     // the coordinator evaluates holder state. A superseded scan cannot replace a newer snapshot.
     internal sealed record Snapshot(int Version, bool Initialized, Guid Revision, Entry[] Entries)
     {
-        internal Guid? RecoveryRevision { get; init; }
+        internal (Guid? Sibling, Guid? Fallback)? RecoveryRevisions { get; init; }
     }
 
     internal Snapshot? Read()
@@ -48,14 +48,15 @@ internal sealed class LiveAcceptanceAttemptIndex
             return UnderLock(() =>
             {
                 var snapshot = ReadSnapshot();
-                if (!Directory.Exists(_recoveryDirectory)) return snapshot;
+                if (!Directory.Exists(_recoveryDirectory) && !Directory.Exists(_fallbackRecoveryDirectory))
+                    return snapshot;
 
                 return UnderRecoveryLock(() =>
                 {
-                    if (ReadRecoveryRevision() is not { } revision) return snapshot;
+                    if (ReadRecoveryRevisions() is not { } revisions) return snapshot;
                     return new Snapshot(Version, false, snapshot?.Revision ?? Guid.Empty, [])
                     {
-                        RecoveryRevision = revision
+                        RecoveryRevisions = revisions
                     };
                 });
             });
@@ -97,15 +98,15 @@ internal sealed class LiveAcceptanceAttemptIndex
 
         TryUpdate(current =>
         {
-            if (observed?.RecoveryRevision is { } recoveryRevision)
+            if (observed?.RecoveryRevisions is { } recoveryRevisions)
             {
                 if ((current?.Revision ?? Guid.Empty) != observed.Revision) return;
                 UnderRecoveryLock(() =>
                 {
-                    if (ReadRecoveryRevision() != recoveryRevision) return false;
+                    if (ReadRecoveryRevisions() != recoveryRevisions) return false;
                     Publish(initialized: true, entries);
-                    File.Delete(_recoveryPath);
-                    Directory.Delete(_recoveryDirectory);
+                    if (recoveryRevisions.Sibling is not null) ClearRecoveryRevision(_recoveryDirectory);
+                    if (recoveryRevisions.Fallback is not null) ClearRecoveryRevision(_fallbackRecoveryDirectory);
                     return true;
                 });
             }
@@ -210,26 +211,52 @@ internal sealed class LiveAcceptanceAttemptIndex
     private bool PublishWithRecovery(Action publishMetadata) =>
         UnderRecoveryLock(() =>
         {
-            // A sibling directory needs directory creation rights. Its marker can be written
-            // when root file creation is denied and the existing index cannot be replaced,
-            // deleted, or opened for writing. Record a fresh revision before publishing
-            // metadata so it survives a process exit and fences out earlier scans.
-            AtomicFile.WriteAllBytes(_recoveryPath, Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N")),
-                flushToDisk: true);
+            // Both locations are sibling directories, so recovery needs no file creation
+            // rights in the attempts root or changes to the blocked index. If the first
+            // location is obstructed, the second still records a durable revision before
+            // metadata is written. The census compares both revisions to fence older scans.
+            var revision = Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N"));
+            try
+            {
+                WriteRecoveryRevision(_recoveryDirectory, revision);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+            {
+                WriteRecoveryRevision(_fallbackRecoveryDirectory, revision);
+            }
             publishMetadata();
             return true;
         });
 
-    private Guid? ReadRecoveryRevision()
+    private (Guid? Sibling, Guid? Fallback)? ReadRecoveryRevisions()
     {
+        var sibling = ReadRecoveryRevision(_recoveryDirectory);
+        var fallback = ReadRecoveryRevision(_fallbackRecoveryDirectory);
+        return sibling is null && fallback is null ? null : (sibling, fallback);
+    }
+
+    private static Guid? ReadRecoveryRevision(string directory)
+    {
+        if (!Directory.Exists(directory)) return null;
         try
         {
-            return Guid.TryParse(File.ReadAllText(_recoveryPath), out var revision) ? revision : Guid.Empty;
+            return Guid.TryParse(File.ReadAllText(Path.Combine(directory, "revision")), out var revision)
+                ? revision
+                : Guid.Empty;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
         }
+    }
+
+    private static void WriteRecoveryRevision(string directory, byte[] revision) =>
+        AtomicFile.WriteAllBytes(Path.Combine(directory, "revision"), revision, flushToDisk: true);
+
+    private static void ClearRecoveryRevision(string directory)
+    {
+        File.Delete(Path.Combine(directory, "revision"));
+        Directory.Delete(directory);
     }
 
     // A timed-out publisher can record recovery without the index lock. Readers and

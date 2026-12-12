@@ -151,9 +151,10 @@ public sealed class LiveAcceptanceAttemptIndexTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void UnwritableIndex_PersistsMetadataAndForcesFreshCensus(bool blockInvalidation)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void UnwritableIndex_PersistsMetadataAndForcesFreshCensus(bool blockInvalidation, bool blockRecoveryDirectory)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows directory ACLs.");
         if (!OperatingSystem.IsWindows()) return;
@@ -171,6 +172,9 @@ public sealed class LiveAcceptanceAttemptIndexTests
         var access = root.GetAccessControl(AccessControlSections.Access);
         var originalAccess = access.GetSecurityDescriptorBinaryForm();
         var originalAttributes = File.GetAttributes(fixture.IndexPath);
+        var recoveryDirectory = fixture.Root + ".live-index-recovery";
+        if (blockRecoveryDirectory)
+            File.WriteAllText(recoveryDirectory, "Occupied recovery path");
         string[] expected;
         try
         {
@@ -189,6 +193,12 @@ public sealed class LiveAcceptanceAttemptIndexTests
             var published = writer.CreateAttemptForTests(NewCandidate());
             Assert.True(File.Exists(published.MetadataPath));
             expected = new[] { existing.AttemptId, published.AttemptId }.Order().ToArray();
+            if (blockRecoveryDirectory)
+            {
+                Assert.Equal("Occupied recovery path", File.ReadAllText(recoveryDirectory));
+                // A durable fallback must still force enumeration after the obstruction is gone.
+                File.Delete(recoveryDirectory);
+            }
 
             fixture.Enumerations.Clear();
             var reader = fixture.CreateCoordinator();
