@@ -50,6 +50,31 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
         Assert.Equal("remote-executor=fixture-executor", evidence.RootElement.GetProperty("CandidateReceiptSource").GetString());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ExactRemoteFailureStaysUnresolvedWhenEitherArmDoesNotAttestTools(bool unattestedCandidate)
+    {
+        using var scenario = CreateScenario();
+        var candidate = CommitCandidate(scenario);
+        var (workspace, store) = OpenWorkspace(scenario);
+        var request = MakeRequest(scenario, candidate, runBaseline: true, observedRemotely: true);
+        var remote = InstallRemote(scenario, unattestedRevision: unattestedCandidate ? candidate : scenario.Head);
+        var local = new LocalRunner();
+        var verifier = new GoalAcceptanceVerifier(scenario.Overrides, local.Run);
+
+        var receipt = SoloRepairCheckRunner.Run(workspace, store, verifier, (_, token) => Lease(scenario, token), request);
+
+        AssertUnresolved(store, request, receipt);
+        Assert.Empty(local.Executions);
+        AssertOffer(remote, candidate, scenario.Goal);
+        AssertOffer(remote, scenario.Head, scenario.Goal);
+        var unattestedArtifacts = unattestedCandidate ? receipt.CandidateArtifacts! : receipt.Artifacts;
+        var attestedArtifacts = unattestedCandidate ? receipt.Artifacts : receipt.CandidateArtifacts!;
+        Assert.Empty(unattestedArtifacts);
+        Assert.Equal(unattestedCandidate ? scenario.Head : candidate, TrxRevision(Assert.Single(attestedArtifacts)));
+    }
+
     [Fact]
     public void ZeroExecutedRemoteReceiptsFallBackToSeparateLocalBuildsAndStayUnresolved()
     {
@@ -204,7 +229,7 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
             scenario.Goal.Value);
     }
 
-    private static FakeRemoteLaneExecutor InstallRemote(Scenario scenario, int executed = 1)
+    private static FakeRemoteLaneExecutor InstallRemote(Scenario scenario, int executed = 1, string? unattestedRevision = null)
     {
         var executor = new FakeRemoteLaneExecutor
         {
@@ -214,7 +239,15 @@ public sealed class SoloRepairRemoteFirstCheckTests : RemoteFirstFocusedEvidence
                 WriteTrx(path, request.VerifyingCommitSha, "Failed", [Identity], executed);
                 var handle = new FakeRemoteLaneExecutor.Handle(scenario.Clock.GetUtcNow());
                 handle.Publish(new(request.ExecutorId, request.Lane, request.FilterHash, request.VerifyingCommitSha,
-                    request.CandidateTreeSha, request.MainSha, request.ManifestIdentity, 1, [path]));
+                    request.CandidateTreeSha, request.MainSha, request.ManifestIdentity, 1, [path])
+                {
+                    LaneToolResolution = request.VerifyingCommitSha == unattestedRevision ? null : new()
+                    {
+                        DotnetPath = @"C:\executor\tools\dotnet.exe",
+                        GitPath = @"C:\executor\tools\git.exe",
+                        PwshPath = @"C:\executor\tools\pwsh.exe"
+                    }
+                });
                 return Task.FromResult(new RemoteLaneSubmission(handle));
             }
         };
