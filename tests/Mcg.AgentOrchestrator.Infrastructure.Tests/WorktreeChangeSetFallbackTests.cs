@@ -64,6 +64,7 @@ public sealed class WorktreeChangeSetFallbackTests
         Assert.StartsWith($"160000 commit {commit}", fixture.Git("ls-tree", "HEAD", "--", "special"));
 
         var special = Path.Combine(fixture.Repo, "special");
+        var marker = Path.Combine(special, ".git");
         if (shape == "gitlink-with-regular-file")
         {
             File.WriteAllText(special, "regular replacement\n");
@@ -77,13 +78,16 @@ public sealed class WorktreeChangeSetFallbackTests
             else
                 fixture.Git("init", "--template=", "special");
             fixture.Git("-C", "special", "commit", "--allow-empty", "-m", "nested HEAD");
-            var marker = Path.Combine(special, ".git");
             Assert.True(useGitfile ? File.Exists(marker) : Directory.Exists(marker));
             var nested = fixture.Git("-C", "special", "rev-parse", "HEAD").Trim();
             Assert.NotEqual(commit, nested);
             Assert.Contains("+Subproject commit " + nested, fixture.Git("diff", "--submodule=short", "--", "special"));
         }
+        var stateQueries = new List<string>();
+        using var observer = WorktreeChangeSetScanner.ObserveFileSystemQueries(stateQueries.Add, _ => { });
         AssertCountedGitFallback(fixture, reason, requireTreeBuild: true);
+        if (OperatingSystem.IsWindows())
+            Assert.DoesNotContain(marker, stateQueries);
     }
 
     [Theory]
