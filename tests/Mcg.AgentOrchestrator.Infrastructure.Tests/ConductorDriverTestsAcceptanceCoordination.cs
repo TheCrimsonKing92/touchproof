@@ -285,10 +285,7 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
     public void ConductorDriverRealDispatchCheckpointRollsBackThenNotifiesOnSuccess()
     {
         var root = CreateTempDirectory();
-        MainBranchGitRepositoryTemplate.CopyTo(root, includeSkillCatalog: true);
-
-        var workspace = OrchestratorWorkspace.ForDirectory(root);
-        _ = StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+        var workspace = ConductorDriverTestHelpers.CreateDispatchCheckpointWorkspace(root);
         var (kernel, goal) = SimpleGoal("Real dispatch checkpoint rollback");
         using var dispatchProcesses = new TestOwnedDispatchProcesses(kernel, () => kernel.GetGoal(goal.Id));
         kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(
@@ -301,13 +298,12 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
         var before = JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id));
         var persistAttempts = 0;
         var successfulCheckpointNotifications = 0;
-        var profiles = WorkerProfileCatalog.Default();
         var driver = new ConductorDriver(
             kernel,
             workspace,
             new FakeAcceptanceVerifier(),
             DefaultAgents(),
-            profiles,
+            ConductorDriverTestHelpers.CheckpointWorkerProfiles(),
             persistCriticalDispatchStart: (_, _) =>
             {
                 persistAttempts++;
@@ -316,8 +312,11 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
             });
         driver.DispatchRecordWriteSucceededSink = _ => successfulCheckpointNotifications++;
 
-        var ex = Assert.Throws<DispatchRecordWriteException>(() =>
-            driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative));
+        ConductorAdvanceResult? advance = null;
+        var error = Record.Exception(() => { advance = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative); });
+        if (advance?.Outcome is ConductorAdvanceOutcome.Held unexpectedHold)
+            Assert.Fail(unexpectedHold.Reason);
+        var ex = Assert.IsType<DispatchRecordWriteException>(error);
 
         Assert.False(ex.ProcessMayHaveStarted);
         Assert.Equal(before, JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id)));
@@ -336,10 +335,7 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
     public void ConductorDriverCriticalCheckpointConflictHoldsWithoutStartingStaleWorker()
     {
         var root = CreateTempDirectory();
-        MainBranchGitRepositoryTemplate.CopyTo(root, includeSkillCatalog: true);
-
-        var workspace = OrchestratorWorkspace.ForDirectory(root);
-        _ = StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+        var workspace = ConductorDriverTestHelpers.CreateDispatchCheckpointWorkspace(root);
         var (kernel, goal) = SimpleGoal("Reject stale critical dispatch checkpoint");
         kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(
             "Critical checkpoint conflict fixture is already refined.",
@@ -367,7 +363,7 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
             workspace,
             new FakeAcceptanceVerifier(),
             DefaultAgents(),
-            WorkerProfileCatalog.Default(),
+            ConductorDriverTestHelpers.CheckpointWorkerProfiles(),
             persistCriticalDispatchStart: (checkpoint, _) =>
             {
                 checkpoint.ReplaceGoalWithSnapshot(authoritative);
@@ -379,7 +375,7 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
         var result = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative);
 
         var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
-        Assert.Contains("worker start was aborted", held.Reason, StringComparison.Ordinal);
+        Assert.True(held.Reason.Contains("worker start was aborted", StringComparison.Ordinal), held.Reason);
         var liveTask = kernel.GetTask(goal.Id, task.Id);
         Assert.Equal(WorkTaskStatus.Completed, liveTask.Status);
         Assert.NotNull(liveTask.LastVerification);
@@ -392,10 +388,7 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
     public void ConductorDriverTerminalCriticalCheckpointConflictHoldsAfterAuthoritativeEviction()
     {
         var root = CreateTempDirectory();
-        MainBranchGitRepositoryTemplate.CopyTo(root, includeSkillCatalog: true);
-
-        var workspace = OrchestratorWorkspace.ForDirectory(root);
-        _ = StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+        var workspace = ConductorDriverTestHelpers.CreateDispatchCheckpointWorkspace(root);
         var (kernel, goal) = SimpleGoal("Honor terminal state during dispatch checkpoint");
         kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(
             "Terminal checkpoint conflict fixture is already refined.",
@@ -413,7 +406,7 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
             workspace,
             new FakeAcceptanceVerifier(),
             DefaultAgents(),
-            WorkerProfileCatalog.Default(),
+            ConductorDriverTestHelpers.CheckpointWorkerProfiles(),
             persistCriticalDispatchStart: (checkpoint, _) =>
             {
                 checkpoint.ReplaceGoalWithSnapshot(authoritative);
@@ -425,7 +418,7 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
         var result = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative);
 
         var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
-        Assert.Contains("worker start was aborted", held.Reason, StringComparison.Ordinal);
+        Assert.True(held.Reason.Contains("worker start was aborted", StringComparison.Ordinal), held.Reason);
         Assert.DoesNotContain(kernel.Goals, candidate => candidate.Id == goal.Id);
     }
 

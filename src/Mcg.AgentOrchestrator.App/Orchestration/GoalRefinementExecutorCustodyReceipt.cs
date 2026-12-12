@@ -120,7 +120,6 @@ internal static class GoalRefinementExecutorCustodyReceipt
 
     private static void TryUpdate(string path, Func<Document, Document> update)
     {
-        string? temporary = null;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -130,17 +129,9 @@ internal static class GoalRefinementExecutorCustodyReceipt
             catch (FileNotFoundException) { document = new Document(); }
             // A malformed or unreadable existing document is preserved, never replaced by guessed contents.
             document = update(document);
-            temporary = path + $".{Guid.NewGuid():N}.tmp";
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                JsonSerializer.Serialize(stream, document, JsonOptions);
-            File.Move(temporary, path, overwrite: true);
+            AtomicFile.Write(path, stream => JsonSerializer.Serialize(stream, document, JsonOptions));
         }
         catch (Exception) { /* Custody recording cannot affect work, output, exceptions or exit codes. */ }
-        finally
-        {
-            try { if (temporary is not null) File.Delete(temporary); }
-            catch (Exception) { /* Cleanup is best effort too. */ }
-        }
     }
 
     private static FileStream AcquireLock(string path)

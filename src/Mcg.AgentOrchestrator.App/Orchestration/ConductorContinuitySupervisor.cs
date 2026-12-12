@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.App.Cli;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -46,10 +47,7 @@ internal sealed record ConductorContinuityExitArtifact(
 {
     public static void Write(string path, ConductorContinuityExitArtifact artifact)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path) ?? ".");
-        var temporaryPath = path + $".{Guid.NewGuid():N}.tmp";
-        File.WriteAllText(temporaryPath, JsonSerializer.Serialize(artifact));
-        File.Move(temporaryPath, path, overwrite: true);
+        AtomicFile.WriteAllText(path, JsonSerializer.Serialize(artifact));
     }
 
     public static ConductorContinuityExitArtifact? TryRead(string path)

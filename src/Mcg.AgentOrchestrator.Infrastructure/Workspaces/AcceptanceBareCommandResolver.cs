@@ -2,7 +2,12 @@ using System.Text.Json.Serialization;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-public sealed record AcceptanceLaneToolResolution(string? MissingTool = null);
+public sealed record AcceptanceLaneToolResolution(string? MissingTool = null)
+{
+    public string? DotnetPath { get; init; }
+    public string? GitPath { get; init; }
+    public string? PwshPath { get; init; }
+}
 
 public sealed partial record AcceptanceCheckResult
 {

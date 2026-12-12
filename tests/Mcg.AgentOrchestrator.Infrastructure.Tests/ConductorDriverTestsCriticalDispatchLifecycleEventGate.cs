@@ -35,13 +35,14 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
         foreach (var entry in goal.Timeline)
             writer.AppendTimelineEvent(entry);
         repository.SaveAsync(kernel).GetAwaiter().GetResult();
+        ConductorDriverTestHelpers.SeedCheckpointCodexSignIn(repository);
         var baselines = kernel.ExportSnapshot().Goals.ToDictionary(snapshot => snapshot.Id, StringComparer.Ordinal);
         var checkpointCalls = 0;
         var conflicts = 0;
         var savedCheckpoints = 0;
         const string operatorNote = "operator update after tick baseline";
         var driver = new ConductorDriver(
-            kernel, workspace, new FakeAcceptanceVerifier(), DefaultAgents(), WorkerProfileCatalog.Default(),
+            kernel, workspace, new FakeAcceptanceVerifier(), DefaultAgents(), ConductorDriverTestHelpers.CheckpointWorkerProfiles(),
             persistCriticalDispatchStart: (checkpoint, ids) =>
             {
                 checkpointCalls++;
@@ -82,8 +83,8 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
             });
 
         var first = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative);
-        Assert.IsType<ConductorAdvanceOutcome.Held>(first.Outcome);
-        Assert.Equal(1, conflicts);
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(first.Outcome);
+        Assert.True(conflicts == 1, $"Expected one checkpoint conflict, observed {conflicts}. {held.Reason}");
         Assert.Equal(0, savedCheckpoints);
         Assert.Null(kernel.GetTask(goal.Id, taskId).LastDispatch);
         Assert.Null(kernel.GetTask(goal.Id, taskId).LastProcess);
@@ -91,8 +92,6 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
         Assert.Contains(kernel.GetGoal(goal.Id).Timeline, entry => entry.Message == operatorNote);
 
         clock.Advance();
-        // The assembly's worker-command guard substitutes the subscription launcher with
-        // a harmless local command; this never invokes a real model worker.
         var second = driver.AdvanceOnce(kernel.GetGoal(goal.Id), ConductorAutonomyPolicy.Conservative);
         Assert.IsType<ConductorAdvanceOutcome.Executed>(second.Outcome);
         Assert.True(savedCheckpoints > 0);

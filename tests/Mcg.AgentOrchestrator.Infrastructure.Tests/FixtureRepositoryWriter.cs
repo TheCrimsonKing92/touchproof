@@ -700,6 +700,12 @@ internal sealed class FixtureRepositoryWriter
 
     internal static void AtomicWrite(string path, byte[] bytes) => AtomicWrite(path, bytes, expected: null);
 
+    internal void AppendConfig(byte[] expected, byte[] suffix)
+    {
+        byte[] bytes = [.. expected, .. suffix];
+        AtomicWrite(Path.Combine(CommonDirectory, "config"), bytes, expected);
+    }
+
     private static void AtomicWrite(string path, byte[] bytes, byte[]? expected)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -711,7 +717,9 @@ internal sealed class FixtureRepositoryWriter
             using (stream)
             {
                 if (expected is not null && !File.ReadAllBytes(path).AsSpan().SequenceEqual(expected))
-                    throw new IOException("Fixture index changed before refresh.");
+                    throw new IOException(Path.GetFileName(path) == "index"
+                        ? "Fixture index changed before refresh."
+                        : "Fixture config changed before update.");
                 stream.Write(bytes);
             }
             File.Move(lockPath, path, overwrite: true);

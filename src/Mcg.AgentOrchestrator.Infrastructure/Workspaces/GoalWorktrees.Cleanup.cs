@@ -673,7 +673,7 @@ public static partial class GoalWorktrees
                 }
                 else if (Directory.Exists(fullPath))
                 {
-                    Directory.Delete(fullPath, recursive: true);
+                    RecursiveDirectoryRemoval.Delete(fullPath);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

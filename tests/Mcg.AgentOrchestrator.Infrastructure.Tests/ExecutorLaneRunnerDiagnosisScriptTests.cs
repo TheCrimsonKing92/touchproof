@@ -159,11 +159,11 @@ public sealed class ExecutorLaneRunnerDiagnosisScriptTests : IDisposable
         Assert.Empty(completion.Names);
     }
 
-    private static void AssertExistingRecord(JsonElement status, string sha, int exitCode, string[] trx)
+    private void AssertExistingRecord(JsonElement status, string sha, int exitCode, string[] trx)
     {
         string[] fields = ["sha", "lane", "project", "filter", "state", "host", "utc", "attemptId", "executorId",
             "filterHash", "mainSha", "manifestIdentity", "commitSha", "treeSha", "testSettings",
-            "exitCode", "seconds", "trx", "phases"];
+            "exitCode", "seconds", "trx", "phases", "toolResolution"];
         Assert.Equal(fields.Order(StringComparer.Ordinal),
             status.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
         Assert.Equal("completed", status.GetProperty("state").GetString());
@@ -174,6 +174,10 @@ public sealed class ExecutorLaneRunnerDiagnosisScriptTests : IDisposable
         Assert.Equal("FullyQualifiedName~Fixture", status.GetProperty("filter").GetString());
         Assert.Equal(exitCode, status.GetProperty("exitCode").GetInt32());
         Assert.Equal(trx, status.GetProperty("trx").EnumerateArray().Select(name => name.GetString()));
+        var resolution = Assert.IsType<AcceptanceLaneToolResolution>(new SshRemoteLaneStatus(status).Result(exitCode, []).LaneToolResolution);
+        Assert.Null(resolution.MissingTool);
+        Assert.Equal(Path.Combine(_root, "tools", "bin", "pwsh.cmd"), resolution.PwshPath, ignoreCase: true);
+        Assert.Equal(Path.Combine(_root, "tools", "bin", "dotnet.cmd"), resolution.DotnetPath, ignoreCase: true);
         Assert.True(status.GetProperty("seconds").GetDouble() >= 0);
         var phases = status.GetProperty("phases");
         string[] durations = ["worktreeSeconds", "buildWaitSeconds", "buildSeconds", "testSeconds"];
@@ -212,6 +216,7 @@ public sealed class ExecutorLaneRunnerDiagnosisScriptTests : IDisposable
         File.WriteAllText(Path.Combine(tools, "Measure-LaneResources.ps1"), "exit 0");
         File.WriteAllText(Path.Combine(tools, "bin", "pwsh.cmd"),
             $"@echo off\r\n\"{TestPowerShell.Executable}\" %*\r\nexit /b %errorlevel%\r\n");
+        File.WriteAllText(Path.Combine(tools, "bin", "dotnet.cmd"), "@exit /b 0\r\n");
         var seed = Path.Combine(_root, "seed");
         Directory.CreateDirectory(Path.Combine(seed, "scripts"));
         Git(seed, "init", "-q");

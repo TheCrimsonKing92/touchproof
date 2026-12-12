@@ -344,20 +344,7 @@ public sealed class OrchestratorProjectRegistry
 
     private void SaveFile(RegistryFile file)
     {
-        Directory.CreateDirectory(RegistryDirectory);
-        var temporaryPath = RegistryPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(file, JsonOptions));
-            File.Move(temporaryPath, RegistryPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
+        AtomicFile.WriteAllText(RegistryPath, JsonSerializer.Serialize(file, JsonOptions));
     }
 
     private static bool PathsEqual(string left, string right) =>

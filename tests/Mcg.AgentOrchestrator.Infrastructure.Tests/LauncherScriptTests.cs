@@ -317,6 +317,7 @@ public sealed class LauncherScriptTests
             var sourceRoot = FindLauncherSourceRoot();
             var helperPath = Path.Combine(scriptsPath, "Invoke-OrchestratorSqliteTool.ps1");
             File.Copy(Path.Combine(sourceRoot, "scripts", "Invoke-OrchestratorSqliteTool.ps1"), helperPath);
+            WorkerBuildAnalyzerPropertiesTests.CopyAnalyzerArgumentSource(sourceRoot, repositoryRoot);
             File.Copy(
                 Path.Combine(sourceRoot, "scripts", "Test-OrchestratorArtifactFreshness.ps1"),
                 Path.Combine(scriptsPath, "Test-OrchestratorArtifactFreshness.ps1"));

@@ -56,14 +56,7 @@ public static class WorkerBuildProjectScope
         var metadata = new Metadata(1, root, common, branch, goalId, taskId, Guid.NewGuid().ToString("N"),
             baseline, head, integrationBranch);
         ValidateMetadata(root, branch, common, head, metadata);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(metadata), new UTF8Encoding(false));
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        AtomicFile.WriteAllText(path, JsonSerializer.Serialize(metadata), new UTF8Encoding(false));
 
         static bool DispatchBaseSquashedOff(string root, string common, string head, Metadata previous)
         {

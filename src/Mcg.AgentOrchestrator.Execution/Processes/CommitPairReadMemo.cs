@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -166,8 +167,8 @@ internal sealed class CommitPairReadMemo
                 GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "info", "grafts")) ||
                 GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "refs", "replace")) ||
                 GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "reftable")) ||
-                GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "packed-refs.lock")) ||
-                !GitRevisionReader.TryReadPackedRefs(common, out var packed) ||
+                GitRefStoreReader.IsPackedRefsLocked(common) ||
+                !GitRefStoreReader.TryReadPackedRefs(common, out var packed) ||
                 packed.Any(entry => entry.Name.StartsWith("refs/replace/", StringComparison.Ordinal)) ||
                 !GitRevisionReader.HasConclusiveWorkTreeConfig(Path.Combine(common, "config"), out objectIdLength) ||
                 operation == Operation.ChangedFiles && !HasStableDiffConfiguration(directory, common))

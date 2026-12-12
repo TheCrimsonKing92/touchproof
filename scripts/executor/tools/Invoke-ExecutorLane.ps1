@@ -67,6 +67,7 @@ function Write-Status([string]$state, [hashtable]$extra = @{}) {
     $record = [ordered]@{ sha = $Sha; lane = $Lane; project = $Project; filter = $Filter; state = $state; host = $env:COMPUTERNAME; utc = [DateTime]::UtcNow.ToString('o')
         attemptId = $AttemptId; executorId = $ExecutorId; filterHash = $FilterHash; mainSha = $MainSha; manifestIdentity = $ManifestIdentity
         commitSha = $script:observedCommit; treeSha = $script:observedTree; testSettings = $TestSettings }
+    if ($null -ne $toolResolution) { $record['toolResolution'] = $toolResolution }
     if ($state -in 'preparing', 'building', 'running') {
         $record['elapsedSeconds'] = Get-PhaseSeconds $started
     }
@@ -82,7 +83,18 @@ $started = [DateTime]::UtcNow
 # Per-phase seconds reported in status.json so the host can say where laptop lane time went (goal e4b96116).
 $phases = [ordered]@{}
 function Get-PhaseSeconds([DateTime]$since) { [math]::Round(([DateTime]::UtcNow - $since).TotalSeconds, 1) }
+$toolResolution = $null
 try {
+    $resolvedTools = [ordered]@{}
+    foreach ($tool in 'dotnet', 'git', 'pwsh') {
+        $application = Get-Command -Name $tool -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        $resolvedTools[$tool] = if ($application) { $application.Path } else { $null }
+        if ($null -eq $resolvedTools[$tool] -and -not $resolvedTools.Contains('missingTool')) {
+            $resolvedTools['missingTool'] = $tool
+        }
+    }
+    $toolResolution = $resolvedTools
     Write-Status 'preparing'
     # Concurrent lanes share the bare repository; serialize the existence check and worktree add machine-wide.
     $phaseStart = [DateTime]::UtcNow
@@ -118,7 +130,7 @@ try {
             Push-Location $work
             try {
                 & pwsh -NoProfile -File (Join-Path $work 'scripts\Invoke-WorkerBuildDiagnostic.ps1') -TimeoutSeconds 1800 `
-                    build (Join-Path $work $Project) "/p:McgIsolatedArtifactsPath=$work" "/p:Configuration=Debug" "/p:RunAnalyzers=false" "/p:EnforceCodeStyleInBuild=false" *>&1 |
+                    build (Join-Path $work $Project) "/p:McgIsolatedArtifactsPath=$work" "/p:Configuration=Debug" *>&1 |
                     Tee-Object -FilePath (Join-Path $out 'prebuild.log') | Out-Null
                 $prebuildExit = $LASTEXITCODE
             }
