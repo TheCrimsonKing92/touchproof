@@ -14,9 +14,9 @@ internal sealed class OwnerActivityEvidenceReader(string databasePath)
         if (id is null || !File.Exists(databasePath)) return null;
         try
         {
-            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-                { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 1 }.ToString());
-            connection.Open();
+            using var connection = SqliteStoreConnectionPolicy.Open(
+                databasePath, readOnly: true, SqliteStoreDurability.PreserveDefaults, foreignKeys: false,
+                operationTag: "OwnerActivityEvidenceReader.Read", busyTimeoutMilliseconds: 0, defaultTimeoutSeconds: 1);
             using var command = connection.CreateCommand();
             command.CommandText = """
                 SELECT failed_checks_json, gate_test_result_paths_json, attributed_members_json

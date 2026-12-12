@@ -641,7 +641,7 @@ internal static class SourceSizeRatchet
             // Measured 11024 lines across the existing 30 partials, with no extra headroom.
             // Goal a1a4aff1 adds three loop lifetime wiring lines. Notice processing lives in ProcessErrorModeEventObserver.
             // Goal cdc5322a: the loop host distinguishes a supervised relaunch with an unavailable upgrade plan.
-            new SourceClassCeiling("CliCommandHandlers", 10713, 30),
+            new SourceClassCeiling("CliCommandHandlers", 10711, 30),
             // Goal ae77554f extracts bounded remote offer history parsing into RemoteLaneOfferHistoryReader.
             // Measured 9053 total lines across the existing 32 partial files; no extra headroom.
             // Goal 03580ad1 extracts source-mutation edits to AcceptanceSourceMutation; measured 8938 lines in 31 partials.

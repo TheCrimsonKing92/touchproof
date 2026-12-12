@@ -27,7 +27,8 @@ internal static class WorkerContextHelpers
         AgentCatalog.OpenAiGpt61TerraSubscriptionModelAlias,
         AgentCatalog.OpenAiGpt6LunaSubscriptionModelAlias,
         AgentCatalog.OpenAiGpt6AstraSubscriptionModelAlias,
-        AgentCatalog.OpenAiGpt62AstraSubscriptionModelAlias
+        AgentCatalog.OpenAiGpt62AstraSubscriptionModelAlias,
+        AgentCatalog.OpenAiGpt63AstraSubscriptionModelAlias
     };
 
     public static string TrimArtifactBlock(string value, int maxChars)

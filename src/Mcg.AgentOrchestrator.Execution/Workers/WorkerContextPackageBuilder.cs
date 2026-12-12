@@ -261,24 +261,13 @@ public sealed class WorkerContextPackageBuilder
 
             if (!File.Exists(path) || !InventoryMatches(path, bytes))
             {
-                var temporaryPath = Path.Combine(directory, Path.GetRandomFileName());
-                var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 try
                 {
-                    using (stream)
-                        stream.Write(bytes);
-                    try
-                    {
-                        File.Move(temporaryPath, path, overwrite: true);
-                    }
-                    catch (IOException) when (File.Exists(path) && InventoryMatches(path, bytes))
-                    {
-                        // Another publisher materialized these same bytes.
-                    }
+                    AtomicFile.WriteAllBytes(path, bytes);
                 }
-                finally
+                catch (IOException) when (File.Exists(path) && InventoryMatches(path, bytes))
                 {
-                    File.Delete(temporaryPath);
+                    // Another publisher materialized these same bytes.
                 }
             }
             return $".orchestrator-context/{inventoryDirectory}/{fileName}";

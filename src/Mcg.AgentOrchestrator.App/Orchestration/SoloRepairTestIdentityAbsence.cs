@@ -127,6 +127,7 @@ internal sealed class SoloRepairTestIdentityAbsence(string candidate, string mai
                 if (roots.Length == 0)
                     return SoloRepairTestSourceScan.Unknown("test-source-roots-unavailable");
 
+                using var contentCache = FocusedEvidenceParsedRootCache.UseContentKeyedRoot(checkout);
                 return ReadSourceCoverage(checkout, roots);
             }
             finally
