@@ -117,10 +117,7 @@ internal static class HermesAcpCliCommand
             if (!string.IsNullOrWhiteSpace(receiptValue))
             {
                 var receiptPath = Path.GetFullPath(receiptValue);
-                Directory.CreateDirectory(Path.GetDirectoryName(receiptPath)!);
-                var temporaryPath = receiptPath + $".{Guid.NewGuid():N}.tmp";
-                File.WriteAllText(temporaryPath, json + Environment.NewLine);
-                File.Move(temporaryPath, receiptPath, overwrite: true);
+                AtomicFile.WriteAllText(receiptPath, json + Environment.NewLine);
             }
 
             await output.WriteLineAsync(json).ConfigureAwait(false);

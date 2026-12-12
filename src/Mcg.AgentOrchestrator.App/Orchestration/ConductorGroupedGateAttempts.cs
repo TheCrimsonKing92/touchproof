@@ -262,17 +262,8 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
         // A coordinator settlement can prove release without a finished child result. Other
         // callers retain the marker until the identity/lease probes prove release in ReadOpen.
         if (!finished) EnsureOpenAttemptMarker(attempt);
-        var temp = attempt.MetadataPath + $".{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(temp, JsonSerializer.Serialize(attempt));
-            File.Move(temp, attempt.MetadataPath, overwrite: true);
-            if (finished) TryRemoveOpenMarker(OpenAttemptMarkerPath(attempt));
-        }
-        finally
-        {
-            if (File.Exists(temp)) File.Delete(temp);
-        }
+        AtomicFile.WriteAllText(attempt.MetadataPath, JsonSerializer.Serialize(attempt));
+        if (finished) TryRemoveOpenMarker(OpenAttemptMarkerPath(attempt));
     }
 
     private static T WithMetadataLock<T>(string metadataPath, Func<T> action)

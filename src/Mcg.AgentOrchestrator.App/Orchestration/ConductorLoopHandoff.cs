@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -750,11 +751,8 @@ internal static partial class ConductorLoopHandoff
                 "Incomplete conductor handoff environment; ready path, activation path, token, incumbent pid, and wait timeout are all required.");
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(readyPath) ?? ".");
         var readyContent = $"LOOP_HANDOFF_READY token={token} pid={Environment.ProcessId}";
-        var temporaryReadyPath = readyPath + $".{Environment.ProcessId}.tmp";
-        File.WriteAllText(temporaryReadyPath, readyContent);
-        File.Move(temporaryReadyPath, readyPath, overwrite: true);
+        AtomicFile.WriteAllText(readyPath, readyContent);
         Console.WriteLine(readyContent);
         Console.Out.Flush();
 

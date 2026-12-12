@@ -1,5 +1,6 @@
 using System.Security;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
@@ -72,18 +73,7 @@ internal sealed class OwnerConsoleNewsRecord
 
     private void Write(int id)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_recordPath)!);
-        var temporaryPath = _recordPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(id));
-            File.Move(temporaryPath, _recordPath, overwrite: true);
-        }
-        finally
-        {
-            try { File.Delete(temporaryPath); }
-            catch (Exception error) when (FileUnavailable(error)) { }
-        }
+        AtomicFile.WriteAllText(_recordPath, JsonSerializer.Serialize(id));
     }
 
     private static bool FileUnavailable(Exception error) =>

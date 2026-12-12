@@ -234,17 +234,35 @@ internal static class InProcessGitFunnel
             args[0] is "worktree" or "status" or "diff" || detached && args[0] == "add";
         var censusWrite = SeparatedAddOffset(args) != 0 || args is
             ["checkout", _] or ["checkout", "-b", _, _] or ["branch", "-M", _];
-        if ((censusCommand || censusWrite) && !censusShapeEligible)
+        var historyLog = InProcessGitHistoryReadForms.MatchesLog(args);
+        var historyParents = InProcessGitHistoryReadForms.IsParentsLimited(args);
+        var treeListing = InProcessGitTreeListingForms.Matches(args);
+        var quietHead = args is ["symbolic-ref", "-q", "HEAD"];
+        if ((censusCommand || censusWrite || InProcessGitConfigReadForms.Matches(args) ||
+            historyLog || args is ["rev-parse", "--abbrev-ref", "HEAD"] ||
+            InProcessGitRemoteConfigForms.Matches(args) || treeListing || args is ["stash", "list"]) &&
+            !censusShapeEligible)
         {
             if (preserveCensusLaunches) decline = DeclineReason.LaunchCounter;
             return false;
         }
-        if (writer.IsLinkedWorktree && !showRead &&
+        if (writer.IsLinkedWorktree && !showRead && !historyLog && !historyParents && !treeListing && !quietHead &&
             args[0] is not ("add" or "commit" or "rev-parse" or "worktree" or "status" or "diff")) return false;
         var allowAutoMergeTree = args[0] is "add" or "status" or "diff";
-        if (!SafeRepository(writer, out var config, allowDetached: censusCommand, allowAutoMergeTree: allowAutoMergeTree,
+        if (!SafeRepository(writer, out var config, allowDetached: censusCommand || historyLog || treeListing ||
+                args is ["rev-parse", "--abbrev-ref", "HEAD"], allowAutoMergeTree: allowAutoMergeTree,
                 allowDisabledReflogs: args[0] == "symbolic-ref"))
             return false;
+        if (historyParents)
+        {
+            shape = "rev-list-parents-n";
+            return InProcessGitHistoryReadForms.TryPlanParents(writer, args, config, out action, out output, out exit);
+        }
+        if (quietHead)
+        {
+            action = () => { }; shape = "symbolic-ref-head-quiet";
+            return InProcessGitSymbolicHeadQuietForms.TryRead(writer, out output, out exit);
+        }
         if (rankedRemainder)
             return InProcessGitRankedRemainderForms.TryPlan(writer, args, config, out action, out output, out shape, out exit);
         if (showRead)
@@ -254,10 +272,52 @@ internal static class InProcessGitFunnel
                 GitRevisionReader.WorkTreeMetadataEntryExists(packedRefs + ".lock"))
                 return false;
             action = () => { };
+            if (args is ["show-ref"])
+            {
+                shape = "show-ref-list";
+                return InProcessGitRefListingForms.TryRead(writer, out output, out exit);
+            }
             return InProcessGitShowReadForms.TryPlan(writer, args, out output, out error, out shape, out exit);
+        }
+        if (InProcessGitWorktreeDoubleForceForms.Matches(args))
+        {
+            var served = PlanWorktree(writer, InProcessGitWorktreeDoubleForceForms.Normalize(args), environment, config,
+                out action, out output, out error, out shape, out exit);
+            shape = "worktree-remove-double-force";
+            return served;
         }
         if (args[0] == "worktree")
             return PlanWorktree(writer, args, environment, config, out action, out output, out error, out shape, out exit);
+        if (InProcessGitConfigReadForms.Matches(args))
+        {
+            action = () => { }; shape = "config-get";
+            return InProcessGitConfigReadForms.TryRead(args, config, environment, out output);
+        }
+        if (historyLog)
+        {
+            action = () => { }; shape = IdentifyShape(args)!;
+            return InProcessGitHistoryReadForms.TryReadLog(writer, args, out output);
+        }
+        if (args is ["rev-parse", "--abbrev-ref", "HEAD"])
+        {
+            action = () => { }; shape = "rev-parse-abbrev-head";
+            return InProcessGitRevParseOptionForms.TryRead(writer, out output);
+        }
+        if (InProcessGitRemoteConfigForms.Matches(args))
+        {
+            shape = "remote-add";
+            return InProcessGitRemoteConfigForms.TryPlan(writer, args, environment, out action);
+        }
+        if (treeListing)
+        {
+            action = () => { }; shape = "ls-tree-recursive";
+            return InProcessGitTreeListingForms.TryRead(writer, args, out output);
+        }
+        if (args is ["stash", "list"])
+        {
+            action = () => { }; shape = "stash-list-empty";
+            return InProcessGitEmptyStashForms.CanList(writer);
+        }
         if (args[0] == "config")
         {
             var offset = args.Count > 1 && args[1] == "--local" ? 2 : 1;
@@ -1275,6 +1335,18 @@ internal static class InProcessGitFunnel
 
     private static string? IdentifyShape(IReadOnlyList<string> args) => args switch
     {
+        _ when InProcessGitWorktreeDoubleForceForms.Matches(args) => "worktree-remove-double-force",
+        ["show-ref"] => "show-ref-list",
+        _ when InProcessGitConfigReadForms.Matches(args) => "config-get",
+        _ when InProcessGitHistoryReadForms.IsParentsLimited(args) => "rev-list-parents-n",
+        ["log", _] when InProcessGitHistoryReadForms.MatchesLog(args) => "log-format",
+        ["log", _, _] when InProcessGitHistoryReadForms.MatchesLog(args) => "log-operand-format",
+        ["log", _, _, _] when InProcessGitHistoryReadForms.MatchesLog(args) => "log-revision-limited-format",
+        ["rev-parse", "--abbrev-ref", "HEAD"] => "rev-parse-abbrev-head",
+        _ when InProcessGitRemoteConfigForms.Matches(args) => "remote-add",
+        _ when InProcessGitTreeListingForms.Matches(args) => "ls-tree-recursive",
+        ["stash", "list"] => "stash-list-empty",
+        ["symbolic-ref", "-q", "HEAD"] => "symbolic-ref-head-quiet",
         ["init", ..] when TryReadInitArguments(args, out _, out _, out _) => "init",
         ["config", "--local", var localKey, _] when IsConfigKey(localKey) => "config-set",
         ["config", var key, _] when IsConfigKey(key) => "config-set",
