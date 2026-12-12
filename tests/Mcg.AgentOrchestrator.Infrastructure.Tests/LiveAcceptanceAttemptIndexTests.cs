@@ -151,10 +151,12 @@ public sealed class LiveAcceptanceAttemptIndexTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void UnwritableIndex_PersistsMetadataAndForcesFreshCensus(bool blockInvalidation, bool blockRecoveryDirectory)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public void UnwritableIndex_PersistsMetadataAndForcesFreshCensus(
+        bool blockInvalidation, bool blockRecoveryDirectory, bool blockFallbackRecoveryDirectory)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows directory ACLs.");
         if (!OperatingSystem.IsWindows()) return;
@@ -173,8 +175,11 @@ public sealed class LiveAcceptanceAttemptIndexTests
         var originalAccess = access.GetSecurityDescriptorBinaryForm();
         var originalAttributes = File.GetAttributes(fixture.IndexPath);
         var recoveryDirectory = fixture.Root + ".live-index-recovery";
+        var fallbackRecoveryDirectory = fixture.Root + ".live-index-recovery-fallback";
         if (blockRecoveryDirectory)
             File.WriteAllText(recoveryDirectory, "Occupied recovery path");
+        if (blockFallbackRecoveryDirectory)
+            File.WriteAllText(fallbackRecoveryDirectory, "Occupied recovery path");
         string[] expected;
         try
         {
@@ -196,8 +201,13 @@ public sealed class LiveAcceptanceAttemptIndexTests
             if (blockRecoveryDirectory)
             {
                 Assert.Equal("Occupied recovery path", File.ReadAllText(recoveryDirectory));
-                // A durable fallback must still force enumeration after the obstruction is gone.
+                // The recovery revision must still force enumeration after the obstruction is gone.
                 File.Delete(recoveryDirectory);
+            }
+            if (blockFallbackRecoveryDirectory)
+            {
+                Assert.Equal("Occupied recovery path", File.ReadAllText(fallbackRecoveryDirectory));
+                File.Delete(fallbackRecoveryDirectory);
             }
 
             fixture.Enumerations.Clear();
