@@ -15,6 +15,7 @@ internal static partial class FocusedEvidenceParsedRootCache
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     internal static Store Shared { get; } = new(Capacity, SourceByteBudget);
+    private static readonly AsyncLocal<ContentKeyedRoot?> ContentKeyedRoots = new();
     private static readonly object ObserverSync = new();
     private static ImmutableList<ParseObservation> _observers = [];
     private static long _parseCount;
@@ -35,6 +36,42 @@ internal static partial class FocusedEvidenceParsedRootCache
         var observation = new ParseObservation(rootDirectory);
         lock (ObserverSync) _observers = _observers.Add(observation);
         return observation;
+    }
+
+    internal static IDisposable UseContentKeyedRoot(string rootDirectory)
+    {
+        var scope = new ContentKeyedRoot(DirectoryPrefix(rootDirectory), ContentKeyedRoots.Value);
+        ContentKeyedRoots.Value = scope;
+        return scope;
+    }
+
+    private static string DirectoryPrefix(string directory)
+    {
+        var fullPath = Path.GetFullPath(directory);
+        return Path.EndsInDirectorySeparator(fullPath) ? fullPath : fullPath + Path.DirectorySeparatorChar;
+    }
+
+    private static bool IsUnderPrefix(string fullPath, string prefix) =>
+        fullPath.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private sealed class ContentKeyedRoot(string prefix, ContentKeyedRoot? parent) : IDisposable
+    {
+        private string Prefix { get; } = prefix;
+        private ContentKeyedRoot? Parent { get; } = parent;
+
+        internal static bool Contains(string fullPath)
+        {
+            for (var scope = ContentKeyedRoots.Value; scope is not null; scope = scope.Parent)
+                if (IsUnderPrefix(fullPath, scope.Prefix)) return true;
+            return false;
+        }
+
+        public void Dispose()
+        {
+            if (ContentKeyedRoots.Value != this)
+                throw new InvalidOperationException("Content-keyed root scopes must be disposed in reverse order.");
+            ContentKeyedRoots.Value = Parent;
+        }
     }
 
     internal sealed class ParseObservation(string rootDirectory) : IDisposable
