@@ -21,31 +21,14 @@ public sealed class AttributedCohortFailureMessageRouteTests
         "cohort-partition=" + IncidentPartition + " reproduced=" + DeveloperName + "," + PlannerName;
     private static readonly string[] IncidentNames = [DeveloperName, PlannerName];
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Eec2502c_SpacedRoleCases_RouteDeveloperInsteadOfEscalating(bool literalRecord)
+    [Fact]
+    public void Eec2502c_SpacedRoleCases_RouteDeveloperInsteadOfEscalating()
     {
-        using var files = new FixtureFiles();
         var (kernel, first, second) = CohortGoals();
-        if (literalRecord)
-        {
-            RecordCohortFailure(kernel, second, evidence: IncidentEvidence);
-            Assert.All(second.LatestAcceptanceFailure!.CheckAttributions!,
-                attribution => Assert.Equal(IncidentEvidence, attribution.Evidence));
-        }
-        else
-        {
-            var trx = files.WriteTrx();
-            var verdict = ApplyMember(kernel, first, second, [trx]);
-            Assert.True(verdict.ShouldRecord);
-            Assert.Equal(IncidentPartition, verdict.PartitionReceiptId);
-            Assert.Equal("cohort-attribution=" + CreateIdentity(first, second).Value +
-                " cohort-partition=" + IncidentPartition + " reproduced=" + string.Join(',', IncidentNames),
-                verdict.Detail.Split('\n')[0]);
-            Assert.Null(first.LatestAcceptanceFailure);
-            Assert.True(kernel.RouteRecordedAcceptanceFailure(second.Id, "Attributed cohort failure recorded."));
-        }
+        RecordCohortFailure(kernel, second, evidence: IncidentEvidence);
+        Assert.All(second.LatestAcceptanceFailure!.CheckAttributions!,
+            attribution => Assert.Equal(IncidentEvidence, attribution.Evidence));
+        Assert.Null(first.LatestAcceptanceFailure);
 
         Assert.Equal(GoalStatus.AcceptanceFailed, second.Status);
         var failure = Assert.IsType<AttributedFailure>(
@@ -66,13 +49,9 @@ public sealed class AttributedCohortFailureMessageRouteTests
     }
 
     [Fact]
-    public void UnreproducedMember_SkipsRecordingAndEmptyRecordEscalates()
+    public void EmptyRecordedReproductionEscalates()
     {
-        var (kernel, first, second) = CohortGoals();
-        var verdict = ApplyMember(kernel, first, second, [], reproduced: false);
-        Assert.False(verdict.ShouldRecord);
-        Assert.Equal("not-attributed", verdict.Reason);
-        Assert.Null(second.LatestAcceptanceFailure);
+        var (kernel, _, second) = CohortGoals();
         RecordCohortFailure(kernel, second, evidence: IncidentEvidence[..IncidentEvidence.IndexOf("reproduced=", StringComparison.Ordinal)] +
             "reproduced=");
         var failure = Assert.IsType<AttributedFailure>(
@@ -168,16 +147,15 @@ public sealed class AttributedCohortFailureMessageRouteTests
     public async Task RecordedRerun_SqliteRestartWithoutTrx_RebuildsIdenticalFeedback()
     {
         using var files = new FixtureFiles();
-        var (kernel, first, second) = CohortGoals();
+        var (kernel, _, second) = CohortGoals();
         var trx = files.WriteTrx();
-        Assert.True(File.Exists(trx));
-        var verdict = ApplyMember(kernel, first, second, [trx]);
-        Assert.True(verdict.ShouldRecord);
+        var expectedLines = new[] { "reproduced " + DeveloperName + ": developer failure",
+            "reproduced " + PlannerName + ": planner failure" };
+        var evidence = IncidentEvidence + "\n" + string.Join('\n', expectedLines);
+        RecordLegacyCohortFailure(kernel, second, evidence);
         Assert.True(kernel.RouteRecordedAcceptanceFailure(second.Id, "Attributed cohort failure recorded."));
         var before = Assert.IsType<AttributedFailure>(
             AttributedFailureDeveloperRoute.ReadAcceptanceFailure(second.LatestAcceptanceFailure));
-        var expectedLines = new[] { "reproduced " + DeveloperName + ": developer failure",
-            "reproduced " + PlannerName + ": planner failure" };
         Assert.Equal(string.Join('\n', expectedLines), before.ReproductionDetail);
         var beforeDecision = AttributedFailureDeveloperRoute.Decide(second, before, Candidate);
         Assert.True(beforeDecision.IsRoute);
@@ -190,7 +168,7 @@ public sealed class AttributedCohortFailureMessageRouteTests
         var resumed = await new SqliteOrchestratorStateRepository(db).LoadAsync();
         var restored = resumed.GetGoal(second.Id);
         Assert.Equal(GoalStatus.AcceptanceFailed, restored.Status);
-        Assert.Equal(verdict.Detail, Assert.Single(restored.LatestAcceptanceFailure!.CheckAttributions!).Evidence);
+        Assert.Equal(evidence, Assert.Single(restored.LatestAcceptanceFailure!.CheckAttributions!).Evidence);
         var after = Assert.IsType<AttributedFailure>(
             AttributedFailureDeveloperRoute.ReadAcceptanceFailure(restored.LatestAcceptanceFailure));
         Assert.Equal(before.ReproductionDetail, after.ReproductionDetail);
@@ -226,33 +204,6 @@ public sealed class AttributedCohortFailureMessageRouteTests
         Assert.Empty(MarkerRetries(goal));
         Assert.Empty(harness.Dispatches);
         AssertNoOperatorIntent(goal);
-    }
-
-    private static AcceptanceCohortIdentity CreateIdentity(Goal first, Goal second) =>
-        AcceptanceCohortIdentity.Create([Binding(first, Main), Binding(second, Candidate)],
-            Main, new string('e', 40), "manifest-v1");
-
-    private static AcceptanceCohortMemberBinding Binding(Goal goal, string candidate) =>
-        new(goal.Id, candidate, candidate, ["docs/" + goal.Id.Value + ".md"], ["resource:" + goal.Id.Value],
-            ChangeRiskTier.DocsOnly, ConductorTransitionDecision.Auto, "Clean", "NoConflictsDetected");
-
-    private static ConductorAcceptanceCohortAttributionVerdict ApplyMember(
-        AgentOrchestratorKernel kernel, Goal first, Goal second, string[] paths, bool reproduced = true)
-    {
-        var cohort = new AcceptanceCohortReceipt("combined-red", CreateIdentity(first, second),
-            AcceptanceCohortGateOutcome.Failed, DateTimeOffset.UtcNow, 1, ["combined"], 1, [],
-            AcceptanceCohortAttributionOutcome.SecondMemberFailed)
-        {
-            AttributedMembers = [new(second.Id, 1, Candidate, reproduced ? IncidentNames.Reverse().ToArray() : [])]
-        };
-        var partition = new AcceptanceCohortPartitionReceipt(IncidentPartition, second.Id, 1, Candidate, Main,
-            new string('d', 40), "manifest-v1", AcceptanceCohortGateOutcome.Failed, 1, paths)
-        {
-            FailedChecks = ["Infrastructure.Tests Remainder"], FailingTestIdentities = IncidentNames
-        };
-        return ConductorAcceptanceCohortAttributionVerdicts.Apply(cohort, second, partition, Candidate, Main, false,
-            (goal, checks, branch, main, attributions) =>
-                kernel.RecordAcceptanceFailure(goal.Id, checks, branch, main, attributions), _ => { });
     }
 
     private sealed class FixtureFiles : IDisposable

@@ -42,11 +42,6 @@ public sealed class MergeTrainUnattributedFailureReplayTests(CohortCandidateTemp
                 Assert.Equal([first.GoalId, d.GoalId], next.Members.Select(member => member.GoalId));
                 Assert.Equal((second.GoalId, ConductorMergeTrainSkipReason.SuppressedPair), Assert.Single(skipped));
             }
-
-            var cohort = ConductorAcceptanceCohortSelector.Select([a, b], suppressedPairFingerprints: pairs);
-            Assert.Null(cohort.Selection);
-            Assert.Contains(cohort.Exclusions, exclusion =>
-                exclusion.Reason == ConductorAcceptanceCohortPairExclusionReason.SuppressedInteraction);
         });
     }
 

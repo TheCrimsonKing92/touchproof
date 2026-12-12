@@ -230,8 +230,8 @@ public sealed class GateReadyProjectionCacheTests(ITestOutputHelper output) : Co
         Assert.Equal(baseline.Select(Render), cached.Select(Render));
         Assert.Equal(ConductorSpeculativeAcceptanceCohortPlanner.Plan(baseline).FormatReceipt(1),
             ConductorSpeculativeAcceptanceCohortPlanner.Plan(cached).FormatReceipt(1));
-        Assert.Equal(ConductorAcceptanceCohortSelector.Select(baseline).Selection!.Members.Select(member => member.GoalId),
-            ConductorAcceptanceCohortSelector.Select(cached).Selection!.Members.Select(member => member.GoalId));
+        Assert.Equal(ConductorMergeTrainSelector.Select(baseline)!.Members.Select(member => member.GoalId),
+            ConductorMergeTrainSelector.Select(cached)!.Members.Select(member => member.GoalId));
         Assert.Contains("prep_projection_cache=hits:4,misses:0", ledger.FormatAdmission(TimeSpan.Zero));
 
         static string Render(ConductorSpeculativeAcceptanceCandidate candidate) =>

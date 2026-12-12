@@ -94,7 +94,7 @@ public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatc
         var members = fixture.WaitingGoals.Select(goal =>
             Assert.IsType<GateReadyCandidateProjectionResult.Ready>(
                 fixture.Driver.ProjectGateReadyCandidate(goal, fixture.Policy)).Projection).ToArray();
-        var selection = new ConductorAcceptanceCohortSelection(members, []);
+        var selection = new ConductorAcceptanceCohortSelection(members);
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Assert.True(fixture.Driver.TryRegisterCohortGateRunForTests(selection, completion));
         var record = fixture.GroupedAttempts.Create("cohort", members, AdmissionFixture.MainRevision,
@@ -219,9 +219,9 @@ public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatc
             Assert.Empty(GroupedAttempts.ReadAll());
             if (grouped)
             {
-                Assert.NotNull(ConductorAcceptanceCohortSelector.Select(WaitingGoals.Select(goal =>
+                Assert.NotNull(ConductorMergeTrainSelector.Select(WaitingGoals.Select(goal =>
                     new ConductorSpeculativeAcceptanceCandidate(goal.Id,
-                        Driver.ProjectGateReadyCandidate(goal, Policy))).ToArray()).Selection);
+                        Driver.ProjectGateReadyCandidate(goal, Policy))).ToArray()));
             }
         }
 

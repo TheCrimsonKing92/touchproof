@@ -40,14 +40,6 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
             var train = ConductorMergeTrainSelector.Select([Candidate(ejected), a, b, c],
                 trainImplicatedMemberKeys: keys);
             Assert.Equal([a.GoalId, b.GoalId, c.GoalId], train!.Members.Select(member => member.GoalId));
-            foreach (var pair in new[] { new[] { Candidate(ejected), a }, new[] { a, Candidate(ejected) } })
-            {
-                Assert.NotNull(ConductorAcceptanceCohortSelector.Select(pair).Selection);
-                var decision = ConductorAcceptanceCohortSelector.Select(pair, trainImplicatedMemberKeys: keys);
-                Assert.Null(decision.Selection);
-                Assert.Contains(decision.Exclusions, exclusion => exclusion.FirstGoalId == ejected.GoalId &&
-                    exclusion.Reason == ConductorAcceptanceCohortPairExclusionReason.TrainImplicatedMember);
-            }
         }, gateOnly: gateOnly);
     }
 
@@ -70,9 +62,6 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
             var train = ConductorMergeTrainSelector.Select([Candidate(changed), a, b],
                 trainImplicatedMemberKeys: keys);
             Assert.Equal(changed.GoalId, train!.Members[0].GoalId);
-            foreach (var pair in new[] { new[] { Candidate(changed), a }, new[] { a, Candidate(changed) } })
-                Assert.Contains(ConductorAcceptanceCohortSelector.Select(pair, trainImplicatedMemberKeys: keys)
-                    .Selection!.Members, member => member.GoalId == changed.GoalId);
         });
     }
 
@@ -100,17 +89,11 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
                 return;
             }
             Assert.Equal(2, pairs.Count);
-            Assert.Empty(scenario.Driver.ReadSuppressedCohortPairs());
             var first = Candidate(scenario.Selection.Members[0]);
             var second = Candidate(scenario.Selection.Members[1]);
             var third = Partner('1', scenario.Selection.Members[0].MainRevision);
             foreach (var pair in new[] { new[] { first, second }, new[] { second, first } })
             {
-                Assert.NotNull(ConductorAcceptanceCohortSelector.Select(pair).Selection);
-                var cohort = ConductorAcceptanceCohortSelector.Select(pair, suppressedPairFingerprints: pairs);
-                Assert.Null(cohort.Selection);
-                Assert.Contains(cohort.Exclusions, exclusion =>
-                    exclusion.Reason == ConductorAcceptanceCohortPairExclusionReason.SuppressedInteraction);
                 Assert.NotNull(ConductorMergeTrainSelector.Select([pair[0], pair[1], third]));
                 var train = Assert.IsType<ConductorMergeTrainSelection>(
                     ConductorMergeTrainSelector.Select([pair[0], pair[1], third], pairs));
@@ -120,21 +103,21 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
             // Suppression is specific to these candidates at this main, not an individual exclusion.
             var other = Partner('2', scenario.Selection.Members[0].MainRevision);
             Assert.NotNull(ConductorMergeTrainSelector.Select([first, third, other], pairs));
-            Assert.NotNull(ConductorAcceptanceCohortSelector.Select([second, third],
-                suppressedPairFingerprints: pairs).Selection);
+            Assert.NotNull(ConductorMergeTrainSelector.Select([second, third],
+                suppressedPairFingerprints: pairs));
             if (memberCount == 3)
             {
                 var ejected = Candidate(scenario.Selection.Members[2]);
                 Assert.Contains(ConductorMergeTrainSelector.Select([ejected, third, other], pairs)!.Members,
                     member => member.GoalId == ejected.GoalId);
-                Assert.NotNull(ConductorAcceptanceCohortSelector.Select([ejected, third],
-                    suppressedPairFingerprints: pairs).Selection);
+                Assert.NotNull(ConductorMergeTrainSelector.Select([ejected, third],
+                    suppressedPairFingerprints: pairs));
             }
             var movedMain = new string('f', 40);
-            Assert.NotNull(ConductorAcceptanceCohortSelector.Select(
+            Assert.NotNull(ConductorMergeTrainSelector.Select(
                 [Candidate(AtMain(scenario.Selection.Members[0], movedMain)),
                  Candidate(AtMain(scenario.Selection.Members[1], movedMain))],
-                suppressedPairFingerprints: pairs).Selection);
+                suppressedPairFingerprints: pairs));
         }, memberCount: memberCount);
     }
 
@@ -160,9 +143,9 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
                 [candidates[^1], candidates[0], a], pairs,
                 trainImplicatedMemberKeys: scenario.Driver.ReadTrainImplicatedMemberKeys()));
             Assert.Equal([candidates[^1].GoalId, a.GoalId], train.Members.Select(member => member.GoalId));
-            Assert.Null(ConductorAcceptanceCohortSelector.Select([candidates[0], candidates[1]],
+            Assert.Null(ConductorMergeTrainSelector.Select([candidates[0], candidates[1]],
                 suppressedPairFingerprints: pairs,
-                trainImplicatedMemberKeys: scenario.Driver.ReadTrainImplicatedMemberKeys()).Selection);
+                trainImplicatedMemberKeys: scenario.Driver.ReadTrainImplicatedMemberKeys()));
         }, memberCount: memberCount);
     }
 
@@ -179,10 +162,10 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
             var pairs = scenario.Driver.ReadSuppressedGroupedPairs();
             MergeTrainUnattributedFailureSuppressionTests.AssertAllPairs(scenario.Selection.Members, pairs);
             var pair = scenario.Selection.Members.Select(Candidate).ToArray();
-            Assert.Null(ConductorAcceptanceCohortSelector.Select(pair, suppressedPairFingerprints: pairs).Selection);
+            Assert.Null(ConductorMergeTrainSelector.Select(pair, suppressedPairFingerprints: pairs));
             var movedMain = new string('f', 40);
             var movedPair = scenario.Selection.Members.Select(member => Candidate(AtMain(member, movedMain))).ToArray();
-            Assert.NotNull(ConductorAcceptanceCohortSelector.Select(movedPair, suppressedPairFingerprints: pairs).Selection);
+            Assert.NotNull(ConductorMergeTrainSelector.Select(movedPair, suppressedPairFingerprints: pairs));
             Assert.NotNull(ConductorMergeTrainSelector.Select(
                 [pair[0], pair[1], Partner('1', scenario.Selection.Members[0].MainRevision)],
                 trainImplicatedMemberKeys: scenario.Driver.ReadTrainImplicatedMemberKeys()));
@@ -217,9 +200,9 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImplicatedExclusion(Cohort
             // The Dec 4 repeat failures reversed cce21ce4's contract for the same main revision.
             var pairs = scenario.Driver.ReadSuppressedGroupedPairs();
             MergeTrainUnattributedFailureSuppressionTests.AssertAllPairs(scenario.Selection.Members, pairs);
-            Assert.Null(ConductorAcceptanceCohortSelector.Select(
+            Assert.Null(ConductorMergeTrainSelector.Select(
                 scenario.Selection.Members.Select(Candidate).ToArray(),
-                suppressedPairFingerprints: pairs).Selection);
+                suppressedPairFingerprints: pairs));
         }, memberCount: 2);
     }
 

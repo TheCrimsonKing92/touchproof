@@ -141,7 +141,7 @@ public abstract class AcceptanceCohortWorkflowTests : GoalWorktreeTestBase
                 return ready.Projection;
             })
             .ToArray();
-        return new ConductorAcceptanceCohortSelection(members, []);
+        return new ConductorAcceptanceCohortSelection(members);
     }
 
     private protected static ConductorMergeTrainSelection ProjectTrainSelection(
