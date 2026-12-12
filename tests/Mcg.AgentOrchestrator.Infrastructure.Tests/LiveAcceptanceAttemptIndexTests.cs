@@ -203,9 +203,17 @@ public sealed class LiveAcceptanceAttemptIndexTests
             var published = writer.CreateAttemptForTests(NewCandidate());
             Assert.True(File.Exists(published.MetadataPath));
             expected = new[] { existing.AttemptId, published.AttemptId }.Order().ToArray();
+
+            fixture.Enumerations.Clear();
+            var reader = fixture.CreateCoordinator();
+            Assert.Equal(expected, reader.GetAllCapacityReservingAttempts().Select(attempt => attempt.AttemptId).Order());
+            Assert.Contains(fixture.Root, fixture.Enumerations);
+
             if (blockRootRecoveryDirectory)
             {
-                Assert.Equal(snapshot.Revision, fixture.ReadIndex().Revision);
+                var staleSnapshot = fixture.ReadIndex();
+                Assert.Equal(snapshot.Revision, staleSnapshot.Revision);
+                Assert.Equal(existing.AttemptId, Assert.Single(staleSnapshot.Entries).AttemptId);
                 Assert.Equal("Occupied recovery path", File.ReadAllText(rootRecoveryDirectory));
                 File.Delete(rootRecoveryDirectory);
             }
@@ -220,11 +228,6 @@ public sealed class LiveAcceptanceAttemptIndexTests
                 Assert.Equal("Occupied recovery path", File.ReadAllText(fallbackRecoveryDirectory));
                 File.Delete(fallbackRecoveryDirectory);
             }
-
-            fixture.Enumerations.Clear();
-            var reader = fixture.CreateCoordinator();
-            Assert.Equal(expected, reader.GetAllCapacityReservingAttempts().Select(attempt => attempt.AttemptId).Order());
-            Assert.Contains(fixture.Root, fixture.Enumerations);
         }
         finally
         {

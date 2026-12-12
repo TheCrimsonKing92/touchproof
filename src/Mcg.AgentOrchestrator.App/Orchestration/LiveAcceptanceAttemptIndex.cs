@@ -238,9 +238,9 @@ internal sealed class LiveAcceptanceAttemptIndex
                 !TryWriteRecoveryRevision(_rootRecoveryDirectory, revision))
             {
                 // If the index and all fixed recovery paths are blocked, the name of a
-                // fresh sibling directory carries the revision. It requires directory
-                // creation only, and a census checks this namespace without listing
-                // attempt directories until it sees a recovery marker.
+                // fresh sibling directory carries the revision. Creating it uses only
+                // directory creation rights in the parent of the attempts root. The
+                // census checks for this marker before trusting index membership.
                 try
                 {
                     Directory.CreateDirectory(Path.Combine(_recoveryParent, _recoveryDirectoryPrefix + generation));
