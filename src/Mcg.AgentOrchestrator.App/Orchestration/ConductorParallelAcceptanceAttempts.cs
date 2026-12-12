@@ -598,7 +598,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     private readonly Func<TimeSpan, CancellationToken, Task>? _cohortStableSlotRoundDelay;
     private readonly Func<ConductorParallelAcceptanceAttempt, SpawnTrackedProcessStatus> _classifyHolder;
     private readonly SettledAttemptCensusMemo _settledCensusMemo = new();
+    private readonly LiveAcceptanceAttemptIndex _liveAttemptIndex;
     private readonly Action<string>? _attemptMetadataReadObserver;
+    private readonly Action<string>? _attemptEnumerationObserver;
     private readonly Func<GoalId, WorkerBuildCapacitySnapshot>? _readPreReviewEvidenceCapacity;
     private readonly GateBuildSlotWait? _gateBuildSlotWait;
     private readonly (Assembly App, Assembly Infrastructure)? _verifierAssembliesForTests;
@@ -647,7 +649,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         GateBuildSlotWait? gateBuildSlotWait = null,
         (Assembly App, Assembly Infrastructure)? verifierAssembliesForTests = null,
         Func<string, string[], GitCli.GitResult>? candidateIdentityGitForTests = null,
-        Action<string, PassedReceiptReplayVerdict>? replayVerdictObservedForTests = null)
+        Action<string, PassedReceiptReplayVerdict>? replayVerdictObservedForTests = null,
+        Action<string>? attemptEnumerationObserver = null)
     {
         if (runInline && attemptCompletionGateForTests is not null)
         {
@@ -657,7 +660,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         }
 
         _rootDirectory = rootDirectory;
+        _liveAttemptIndex = new(rootDirectory);
         _attemptMetadataReadObserver = attemptMetadataReadObserver;
+        _attemptEnumerationObserver = attemptEnumerationObserver;
         _readPreReviewEvidenceCapacity = readPreReviewEvidenceCapacity;
         _createGateToolEnvironmentForTests = createGateToolEnvironmentForTests;
         _verifierAssembliesForTests = verifierAssembliesForTests;
@@ -748,6 +753,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 
             // Materialize a complete enumeration before pruning. FileInfo metadata is
             // supplied by directory enumeration; keep that stamp even if evaluation rewrites it.
+            _attemptEnumerationObserver?.Invoke(Path.GetFullPath(directory));
             var entries = new DirectoryInfo(directory).EnumerateFiles("*.attempt.json")
                 .Select(file => (Path: file.FullName, LastWriteUtc: file.LastWriteTimeUtc, file.Length)).ToArray();
             _settledCensusMemo.DropMissing(directory, entries.Select(entry => entry.Path));
@@ -777,6 +783,65 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             .ThenBy(attempt => attempt.StartedAt)
             .ThenBy(attempt => attempt.AttemptId, StringComparer.Ordinal)
             .ToArray();
+    }
+
+    private IReadOnlyList<ConductorParallelAcceptanceAttempt> GetIndexedUnreconciledAttempts()
+    {
+        if (!Directory.Exists(_rootDirectory)) return [];
+
+        var snapshot = _liveAttemptIndex.Read();
+        if (snapshot is not { Initialized: true }) return RebuildLiveAttemptIndex(snapshot);
+
+        var attempts = new List<ConductorParallelAcceptanceAttempt>();
+        var stale = new Dictionary<LiveAcceptanceAttemptIndex.Entry, LiveAcceptanceAttemptIndex.MetadataStamp?>();
+        // Capacity checks can acquire the attempt writer lease and write metadata.
+        // Run them outside the index mutex, which is innermost on metadata publication.
+        foreach (var entry in snapshot.Entries)
+        {
+            var path = _liveAttemptIndex.GetMetadataPath(entry);
+            var stamp = LiveAcceptanceAttemptIndex.ReadMetadataStamp(path);
+            if (stamp is null)
+            {
+                stale.Add(entry, null);
+                continue;
+            }
+
+            _attemptMetadataReadObserver?.Invoke(path);
+            var attempt = TryReadAttemptFile(path);
+            if (attempt is null)
+            {
+                if (LiveAcceptanceAttemptIndex.ReadMetadataStamp(path) is not null)
+                    throw new InvalidDataException($"Acceptance attempt metadata '{path}' is unreadable.");
+                stale.Add(entry, null);
+                continue;
+            }
+            if (!string.Equals(attempt.GoalId, entry.GoalId, StringComparison.Ordinal) ||
+                !string.Equals(attempt.AttemptId, entry.AttemptId, StringComparison.Ordinal))
+                return RebuildLiveAttemptIndex(snapshot);
+
+            if (!IsReconciled(attempt) || IsCapacityReservingAttempt(attempt))
+                attempts.Add(attempt);
+            else
+                stale.Add(entry, stamp);
+        }
+
+        if (stale.Count > 0) _liveAttemptIndex.TryPrune(snapshot, stale);
+        return attempts
+            .OrderBy(attempt => attempt.GoalId, StringComparer.Ordinal)
+            .ThenBy(attempt => attempt.StartedAt)
+            .ThenBy(attempt => attempt.AttemptId, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private IReadOnlyList<ConductorParallelAcceptanceAttempt> RebuildLiveAttemptIndex(
+        LiveAcceptanceAttemptIndex.Snapshot? observed)
+    {
+        _attemptEnumerationObserver?.Invoke(Path.GetFullPath(_rootDirectory));
+        var attempts = GetUnreconciledAttempts(Directory.EnumerateDirectories(_rootDirectory)
+            .Select(Path.GetFileName).OfType<string>());
+        _liveAttemptIndex.TryRebuild(observed, attempts.Select(attempt =>
+            new LiveAcceptanceAttemptIndex.Entry(attempt.GoalId, attempt.AttemptId)).ToArray());
+        return attempts;
     }
 
     internal ConductorParallelAcceptanceAttemptDecision ObserveExistingAttempt(
@@ -1492,9 +1557,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     internal IReadOnlyList<ConductorParallelAcceptanceAttempt> GetAllCapacityReservingAttempts()
     {
         _gateBuildSlotWait?.ReconcileEligibility();
-        return GetCapacityReservingAttempts(Directory.Exists(_rootDirectory)
-            ? Directory.EnumerateDirectories(_rootDirectory).Select(Path.GetFileName).OfType<string>()
-            : []);
+        return GetIndexedUnreconciledAttempts().Where(IsCapacityReservingAttempt).ToArray();
     }
 
     internal IReadOnlySet<string> GetLiveAttemptGoalIds(IEnumerable<string> goalIds) =>
@@ -2366,7 +2429,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             });
     }
 
-    internal static void PersistLaneWaits(ConductorParallelAcceptanceAttempt attempt,
+    internal void PersistLaneWaits(ConductorParallelAcceptanceAttempt attempt,
         IReadOnlyList<AcceptanceLaneWaitOccurrence> observations)
     {
         // Includes cancelled/faulted lanes without a result/TRX. Same metadata and write lock
@@ -3946,7 +4009,19 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         }
     }
 
-    private static void WriteAttemptFile(ConductorParallelAcceptanceAttempt attempt)
+    private void WriteAttemptFile(ConductorParallelAcceptanceAttempt attempt)
+    {
+        if (File.Exists(attempt.MetadataPath))
+        {
+            WriteAttemptMetadata(attempt);
+            return;
+        }
+
+        _liveAttemptIndex.PublishBeforeFirstMetadata(new(attempt.GoalId, attempt.AttemptId), attempt.MetadataPath,
+            () => WriteAttemptMetadata(attempt));
+    }
+
+    private static void WriteAttemptMetadata(ConductorParallelAcceptanceAttempt attempt)
     {
         var payload = JsonSerializer.Serialize(attempt, JsonOptions);
         for (var retry = 0; ; retry++)

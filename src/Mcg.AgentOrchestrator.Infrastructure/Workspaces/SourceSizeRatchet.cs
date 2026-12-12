@@ -430,7 +430,7 @@ internal static class SourceSizeRatchet
             // guarded is exactly the pair coming apart; splitting them would lose the contract they compare.
             // Reconciled again for goal cf64014b on 2026-09-22, which adds one lease-recovery assertion at
             // this acceptance seam; ceiling re-measured at the integrated head.
-            new SourceSizeCeiling("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorDriverTestsAcceptanceCoordination.cs", 1242),
+            new SourceSizeCeiling("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorDriverTestsAcceptanceCoordination.cs", 1241),
             // Raised for goal 13630c9f: lifecycle coverage keeps unchanged-candidate holds, bounded
             // operator release, and main/candidate HEAD regating in one state-transition decision table.
             // Raised for goal d5fcf981: acceptance attribution controls prove worker retry versus held
