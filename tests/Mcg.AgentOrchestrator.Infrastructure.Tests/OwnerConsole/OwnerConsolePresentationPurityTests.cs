@@ -108,6 +108,8 @@ public sealed class OwnerConsolePresentationPurityTests
 
     [Theory]
     [InlineData("using IO = System.IO; class View { object Read() => IO.File.ReadAllText(\"x\"); }", "file-system use File")]
+    [InlineData("class View { void Save() => Mcg.AgentOrchestrator.Core.AtomicFile.WriteAllText(\"x\", \"y\"); }", "file-system use AtomicFile")]
+    [InlineData("using Core = Mcg.AgentOrchestrator.Core; class View { void Save() => Core.AtomicFile.WriteAllText(\"x\", \"y\"); }", "file-system use AtomicFile")]
     [InlineData("class View { void Read() => Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); }", "storage use SqliteConnection")]
     [InlineData("using Db = Microsoft.Data.Sqlite; class View { void Read() => Db.SqliteConnection.ClearAllPools(); }", "storage use SqliteConnection")]
     public void QualifiedAndNamespaceAliasedTypes_AreRejected(string source, string finding)
@@ -130,7 +132,7 @@ public sealed class OwnerConsolePresentationPurityTests
         var source = File.ReadAllText(Path.Combine(VerifiedRepositoryRoot.Find(), commandPath));
         Assert.Contains(commandPath, Exemptions);
         var sources = new Dictionary<string, string> { [commandPath] = source, ["View.cs"] = source };
-        Assert.Equal(["View.cs: file-system use Directory", "View.cs: file-system use File"],
+        Assert.Equal(["View.cs: file-system use AtomicFile", "View.cs: file-system use File"],
             Violations(sources, [commandPath]).Order(StringComparer.Ordinal));
     }
 
@@ -178,7 +180,7 @@ public sealed class OwnerConsolePresentationPurityTests
             if (identifier.Parent is NameColonSyntax or NameEqualsSyntax) continue;
             var rule = identifier.Identifier.ValueText switch
             {
-                "File" or "Directory" or "FileInfo" or "FileStream" or "StreamReader" => "file-system",
+                "File" or "Directory" or "FileInfo" or "FileStream" or "StreamReader" or "AtomicFile" => "file-system",
                 "SqliteConnection" or "SqliteOperatorIntentStore" or "PortfolioStore" => "storage",
                 _ => null
             };
@@ -188,8 +190,13 @@ public sealed class OwnerConsolePresentationPurityTests
             {
                 var qualifier = member.Expression.ToString().Replace("global::", "");
                 qualifier = aliases.GetValueOrDefault(qualifier, qualifier);
-                var expected = rule == "file-system" ? "System.IO" : identifier.Identifier.ValueText == "SqliteConnection"
-                    ? "Microsoft.Data.Sqlite" : "Mcg.AgentOrchestrator.Infrastructure";
+                var expected = identifier.Identifier.ValueText switch
+                {
+                    "AtomicFile" => "Mcg.AgentOrchestrator.Core",
+                    "SqliteConnection" => "Microsoft.Data.Sqlite",
+                    _ when rule == "file-system" => "System.IO",
+                    _ => "Mcg.AgentOrchestrator.Infrastructure"
+                };
                 if (qualifier != expected) continue;
             }
             yield return $"{rule} use {identifier.Identifier.ValueText}";

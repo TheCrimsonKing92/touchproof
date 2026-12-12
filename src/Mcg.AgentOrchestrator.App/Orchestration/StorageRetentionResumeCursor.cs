@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -69,24 +70,13 @@ internal sealed class StorageRetentionResumeCursor
     private void Save()
     {
         if (_persistenceDisabled) return;
-        var temporaryPath = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(_state, JsonOptions));
-            File.Move(temporaryPath, _path, overwrite: true);
+            AtomicFile.WriteAllText(_path, JsonSerializer.Serialize(_state, JsonOptions));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _persistenceDisabled = true;
-        }
-        finally
-        {
-            try { File.Delete(temporaryPath); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _persistenceDisabled = true;
-            }
         }
     }
 

@@ -71,7 +71,8 @@ internal static class DecisionSnapshotWriter
 
         var artifact = new DecisionSnapshot(DecisionSnapshot.CurrentSchemaVersion, context,
             ids.Select(id => outcomes[id]).ToArray());
-        await PublishAsync(outputPath, artifact);
+        AtomicFile.WriteAllBytes(outputPath, JsonSerializer.SerializeToUtf8Bytes(artifact, DecisionSnapshot.JsonOptions),
+            flushToDisk: true);
     }
 
     private static DecisionSnapshotGoal CaptureException(string id, Exception ex) =>
@@ -90,26 +91,5 @@ internal static class DecisionSnapshotWriter
             hash.AppendData(SHA256.HashData(file));
         }
         return Convert.ToHexStringLower(hash.GetHashAndReset());
-    }
-
-    private static async Task PublishAsync(string outputPath, DecisionSnapshot artifact)
-    {
-        var staging = Path.Combine(Path.GetDirectoryName(outputPath)!, $".decision-snapshot-{Guid.NewGuid():N}.tmp");
-        var created = false;
-        try
-        {
-            await using (var stream = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                created = true;
-                await JsonSerializer.SerializeAsync(stream, artifact, DecisionSnapshot.JsonOptions);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(staging, outputPath, overwrite: true);
-            created = false;
-        }
-        finally
-        {
-            if (created) File.Delete(staging);
-        }
     }
 }

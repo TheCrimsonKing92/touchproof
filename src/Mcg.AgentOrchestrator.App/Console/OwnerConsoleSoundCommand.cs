@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
@@ -181,24 +182,14 @@ internal sealed class OwnerConsoleSoundCommand(string settingsPath,
         foreach (var name in document.Select(field => field.Key).Where(name => name.Equals(key, StringComparison.OrdinalIgnoreCase)).ToArray())
             document.Remove(name);
         if (value is not null) document[key] = value;
-        var directory = Path.GetDirectoryName(_settingsPath)!;
-        var temporary = Path.Combine(directory, $".{Path.GetFileName(_settingsPath)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(temporary, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-            if (File.Exists(_settingsPath)) File.Replace(temporary, _settingsPath, null);
-            else File.Move(temporary, _settingsPath);
+            AtomicFile.WriteAllText(_settingsPath, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception ex)
         {
             output.WriteLine($"{failurePrefix}: {ex.Message}");
             return false;
-        }
-        finally
-        {
-            try { if (File.Exists(temporary)) File.Delete(temporary); }
-            catch { /* A cleanup failure must not hide the save result. */ }
         }
         return true;
     }
