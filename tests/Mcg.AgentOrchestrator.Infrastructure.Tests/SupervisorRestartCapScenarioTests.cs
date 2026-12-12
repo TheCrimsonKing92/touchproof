@@ -155,6 +155,23 @@ public sealed class SupervisorRestartCapScenarioTests
 
     private static bool IsRestartEscalation(string line) => line.StartsWith("SUPERVISOR_ESCALATED ", StringComparison.Ordinal);
 
+    internal static async Task WriteOperatorClassificationFixture(ConductEventLogWriter writer, bool abandoned)
+    {
+        using var fixture = abandoned ? new Fixture(children: 0) : new Fixture(children: 4, crashes: 4);
+        void Append(string kind, string? goal, string detail) => writer.Append(kind, goal, detail);
+        if (abandoned)
+        {
+            fixture.Seam.PrepareInbound(incumbentAlive: false);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.RunAsync(Append)
+                .WaitAsync(TimeSpan.FromSeconds(30), Xunit.TestContext.Current.CancellationToken));
+        }
+        else
+        {
+            Assert.Equal(1, await fixture.RunAsync(Append)
+                .WaitAsync(TimeSpan.FromSeconds(30), Xunit.TestContext.Current.CancellationToken));
+        }
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), $"r-{Guid.NewGuid():N}");
@@ -175,7 +192,7 @@ public sealed class SupervisorRestartCapScenarioTests
             _handoffEnabled = children != crashes || children == 0;
         }
 
-        internal Task<int> RunAsync()
+        internal Task<int> RunAsync(Action<string, string?, string>? append = null)
         {
             var supervisor = new ConductorContinuitySupervisor(Host, Events, Clock,
                 delay: (duration, _) => { Clock.Advance(duration); return Task.CompletedTask; },
@@ -190,7 +207,7 @@ public sealed class SupervisorRestartCapScenarioTests
                 inspectStores: () => [new("fixture-store", "fixture.db", 1, 1)],
                 readinessTimeout: TimeSpan.FromSeconds(5),
                 activationHealthyTicks: 3,
-                appendConductEvent: (_, _, detail) => ConductEvents.Add(detail),
+                appendConductEvent: append ?? ((_, _, detail) => ConductEvents.Add(detail)),
                 supervisorHandoff: _handoffEnabled ? new ConductorSupervisorHandoffOptions(Seam,
                     new ConductorSupervisorBuildIdentity("commit-a", "C:\\run-a"),
                     TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1)) : null,

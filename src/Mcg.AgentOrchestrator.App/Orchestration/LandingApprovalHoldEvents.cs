@@ -13,7 +13,7 @@ internal sealed record LandingApprovalEventFields(string HoldId, string GoalId, 
 internal sealed record LandingApprovalMatch(string Rule, string Path);
 internal sealed record LandingApprovalObservation(string GoalId, string Candidate, LandingDenylistOwnerGate.Result Result);
 
-// One tracker observes the authoritative grouped projections under the conductor loop lease.
+// Grouped admission and landing report authoritative denylist observations to the workspace log.
 internal sealed class LandingApprovalHoldEvents(ConductEventLogWriter writer)
 {
     internal const string HeldKind = "landing-approval-held";
@@ -26,6 +26,16 @@ internal sealed class LandingApprovalHoldEvents(ConductEventLogWriter writer)
     private Transition? _pending;
     private bool _restored;
     private bool _recordingFailureReported;
+
+    internal static LandingApprovalHoldEvents ForLanding(OrchestratorWorkspace workspace)
+    {
+        var current = ConductorBatchLoop.CurrentConductEventLogWriter.Value;
+        var path = workspace.ConductEventsLogPath;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return current is not null && Path.GetFullPath(current.CurrentPath).Equals(Path.GetFullPath(path), comparison)
+            ? current.ApprovalHolds
+            : new ConductEventLogWriter(path).ApprovalHolds;
+    }
 
     internal void Observe(IEnumerable<LandingApprovalObservation> observations)
     {
