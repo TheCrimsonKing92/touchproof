@@ -5,6 +5,9 @@ param(
     [ValidateRange(1, 3600)]
     [int]$TimeoutSeconds = 900,
 
+    # Opt into analyzers for a deliberate diagnostic build.
+    [switch]$AnalyzersOn,
+
     [Parameter(Mandatory = $true, Position = 0, ValueFromRemainingArguments = $true)]
     [string[]]$Arguments
 )
@@ -36,6 +39,17 @@ if ($Arguments.Count -eq 0 -or
     -not [string]::Equals($Arguments[0], "build", [System.StringComparison]::OrdinalIgnoreCase)) {
     Write-Output "DIAGNOSTIC build: exit=2 errors=1 warnings=0 chars=0 log=unavailable"
     Write-Output "error: Invoke-WorkerBuildDiagnostic accepts a dotnet build argument array beginning with 'build'."
+    exit 2
+}
+
+try {
+    Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1')
+    $mode = if ($AnalyzersOn) { 'On' } else { 'Off' }
+    $Arguments = @(Add-BuildAnalyzerArguments -Arguments $Arguments -Mode $mode)
+}
+catch {
+    Write-Output "DIAGNOSTIC build: exit=2 errors=1 warnings=0 chars=0 log=unavailable"
+    Write-Output "error: $($_.Exception.Message) Use -AnalyzersOn for an analyzer-enabled diagnostic build."
     exit 2
 }
 

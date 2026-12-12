@@ -74,6 +74,7 @@ public sealed class WorkerBuildInvocationPlanTests
         Assert.Contains("-p:BuildInParallel=false", arguments);
         Assert.Contains("-clp:ErrorsOnly", arguments);
         Assert.Contains("-tl:off", arguments);
+        Assert.All(BuildAnalyzerArguments.Off, property => Assert.Single(arguments, argument => argument == property));
     }
 
     private static void WithPlan(bool single, string? maxCpuCount,

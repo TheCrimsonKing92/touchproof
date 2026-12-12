@@ -2579,6 +2579,7 @@ public sealed class MtpTestRunnerScriptTests
             {
                 File.Copy(Path.Combine(repositoryRoot, "scripts", fileName), Path.Combine(scripts, fileName));
             }
+            WorkerBuildAnalyzerPropertiesTests.CopyAnalyzerArgumentSource(repositoryRoot, root);
             File.WriteAllText(Path.Combine(projectDirectory, "Mcg.AgentOrchestrator.Infrastructure.Tests.csproj"),
                 "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
             File.WriteAllText(Path.Combine(config, "acceptance-manifest.json"), """
