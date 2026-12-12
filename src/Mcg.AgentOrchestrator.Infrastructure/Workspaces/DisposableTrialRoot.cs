@@ -461,7 +461,7 @@ internal sealed class DisposableTrialRoot
             File.SetAttributes(file, FileAttributes.Normal);
         }
 
-        Directory.Delete(root, recursive: true);
+        RecursiveDirectoryRemoval.Delete(root);
     }
 
     private static class NativeFileLinks

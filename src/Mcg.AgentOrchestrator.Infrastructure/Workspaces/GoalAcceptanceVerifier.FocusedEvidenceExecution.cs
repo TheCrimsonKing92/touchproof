@@ -748,7 +748,7 @@ internal static class FocusedEvidenceExecution
             var resolvedPath = Path.GetFullPath(baselinePath);
             if (resolvedPath.StartsWith(resolvedRoot, StringComparison.OrdinalIgnoreCase) && Directory.Exists(resolvedPath))
             {
-                Directory.Delete(resolvedPath, recursive: true);
+                RecursiveDirectoryRemoval.Delete(resolvedPath);
             }
         }
         catch (IOException)
