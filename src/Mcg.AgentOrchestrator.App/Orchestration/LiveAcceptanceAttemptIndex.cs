@@ -13,6 +13,7 @@ internal sealed class LiveAcceptanceAttemptIndex
     private const int Version = 1;
     private const string MetadataSuffix = ".attempt.json";
     private const string RecoveryRevisionFileName = "revision";
+    private const string GoalRecoveryRevisionFileName = FileName + ".recovery-revision";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly char[] InvalidNameCharacters = Path.GetInvalidFileNameChars();
 
@@ -52,7 +53,9 @@ internal sealed class LiveAcceptanceAttemptIndex
     }
 
     internal sealed record RecoveryState(
-        (Guid? Sibling, Guid? Fallback, Guid? Root) Revisions, string[] Directories);
+        (Guid? Sibling, Guid? Fallback, Guid? Root) Revisions,
+        string[] Directories,
+        (string Directory, Guid Revision)[] GoalRevisions);
 
     internal Snapshot? Read()
     {
@@ -62,7 +65,8 @@ internal sealed class LiveAcceptanceAttemptIndex
             {
                 var snapshot = ReadSnapshot();
                 if (!Directory.Exists(_recoveryDirectory) && !Directory.Exists(_fallbackRecoveryDirectory) &&
-                    !File.Exists(_rootRecoveryRevisionPath) && !FindRecoveryDirectories().Any())
+                    !File.Exists(_rootRecoveryRevisionPath) && !FindRecoveryDirectories().Any() &&
+                    !FindGoalRecoveryDirectories().Any())
                     return snapshot;
 
                 return UnderRecoveryLock(() =>
@@ -100,11 +104,11 @@ internal sealed class LiveAcceptanceAttemptIndex
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
             {
-                return PublishWithRecovery(publishMetadata);
+                return PublishWithRecovery(path, publishMetadata);
             }
             publishMetadata();
             return true;
-        }, onTimeout: () => PublishWithRecovery(publishMetadata));
+        }, onTimeout: () => PublishWithRecovery(path, publishMetadata));
     }
 
     internal void TryRebuild(Snapshot? observed, Entry[] entries)
@@ -120,13 +124,16 @@ internal sealed class LiveAcceptanceAttemptIndex
                 {
                     var latest = ReadRecoveryState();
                     if (latest is null || latest.Revisions != recovery.Revisions ||
-                        !latest.Directories.SequenceEqual(recovery.Directories)) return false;
+                        !latest.Directories.SequenceEqual(recovery.Directories) ||
+                        !latest.GoalRevisions.SequenceEqual(recovery.GoalRevisions)) return false;
                     Publish(initialized: true, entries);
                     if (recovery.Revisions.Sibling is not null) ClearRecoveryRevision(_recoveryDirectory);
                     if (recovery.Revisions.Fallback is not null) ClearRecoveryRevision(_fallbackRecoveryDirectory);
                     // Another census may have already listed this subdirectory.
                     if (recovery.Revisions.Root is not null) File.Delete(_rootRecoveryRevisionPath);
                     foreach (var directory in recovery.Directories) Directory.Delete(directory);
+                    foreach (var (directory, _) in recovery.GoalRevisions)
+                        File.Delete(Path.Combine(directory, GoalRecoveryRevisionFileName));
                     return true;
                 });
             }
@@ -228,7 +235,7 @@ internal sealed class LiveAcceptanceAttemptIndex
         AtomicFile.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes(snapshot, Json), flushToDisk: true);
     }
 
-    private bool PublishWithRecovery(Action publishMetadata) =>
+    private bool PublishWithRecovery(string metadataPath, Action publishMetadata) =>
         UnderRecoveryLock(() =>
         {
             var generation = Guid.NewGuid().ToString("N");
@@ -247,7 +254,11 @@ internal sealed class LiveAcceptanceAttemptIndex
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
                 {
-                    Trace.TraceWarning($"Could not record recovery for acceptance attempt index '{_path}': {ex.Message}");
+                    // A pre-existing goal directory can still accept metadata when both shared
+                    // directories deny creation. Record the revision beside that metadata so
+                    // other processes see it even after the shared obstructions are removed.
+                    if (!TryWriteRecoveryRevision(Path.GetDirectoryName(metadataPath)!, revision, GoalRecoveryRevisionFileName))
+                        Trace.TraceWarning($"Could not record recovery for acceptance attempt index '{_path}': {ex.Message}");
                 }
             }
 
@@ -261,9 +272,15 @@ internal sealed class LiveAcceptanceAttemptIndex
         var fallback = ReadRecoveryRevision(_fallbackRecoveryDirectory);
         var root = ReadRecoveryRevision(_rootRecoveryDirectory);
         var directories = FindRecoveryDirectories().Order(StringComparer.Ordinal).ToArray();
-        return sibling is null && fallback is null && root is null && directories.Length == 0
+        var goalRevisions = new List<(string Directory, Guid Revision)>();
+        foreach (var directory in FindGoalRecoveryDirectories().Order(StringComparer.Ordinal))
+        {
+            if (ReadRecoveryRevision(directory, GoalRecoveryRevisionFileName) is { } revision)
+                goalRevisions.Add((directory, revision));
+        }
+        return sibling is null && fallback is null && root is null && directories.Length == 0 && goalRevisions.Count == 0
             ? null
-            : new RecoveryState((sibling, fallback, root), directories);
+            : new RecoveryState((sibling, fallback, root), directories, goalRevisions.ToArray());
     }
 
     private void CreateRecoveryDirectory(string generation)
@@ -289,6 +306,10 @@ internal sealed class LiveAcceptanceAttemptIndex
         return directories.Where(IsRecoveryDirectory);
     }
 
+    private IEnumerable<string> FindGoalRecoveryDirectories() =>
+        Directory.EnumerateDirectories(_root)
+            .Where(directory => File.Exists(Path.Combine(directory, GoalRecoveryRevisionFileName)));
+
     internal bool IsRecoveryDirectory(string path)
     {
         var name = Path.GetFileName(path);
@@ -297,12 +318,12 @@ internal sealed class LiveAcceptanceAttemptIndex
                Guid.TryParseExact(name.AsSpan(_recoveryDirectoryPrefix.Length), "N", out _);
     }
 
-    private static Guid? ReadRecoveryRevision(string directory)
+    private static Guid? ReadRecoveryRevision(string directory, string fileName = RecoveryRevisionFileName)
     {
         if (!Directory.Exists(directory)) return null;
         try
         {
-            return Guid.TryParse(File.ReadAllText(Path.Combine(directory, RecoveryRevisionFileName)), out var revision)
+            return Guid.TryParse(File.ReadAllText(Path.Combine(directory, fileName)), out var revision)
                 ? revision
                 : Guid.Empty;
         }
@@ -312,11 +333,12 @@ internal sealed class LiveAcceptanceAttemptIndex
         }
     }
 
-    private static bool TryWriteRecoveryRevision(string directory, byte[] revision)
+    private static bool TryWriteRecoveryRevision(
+        string directory, byte[] revision, string fileName = RecoveryRevisionFileName)
     {
         try
         {
-            AtomicFile.WriteAllBytes(Path.Combine(directory, RecoveryRevisionFileName), revision, flushToDisk: true);
+            AtomicFile.WriteAllBytes(Path.Combine(directory, fileName), revision, flushToDisk: true);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
