@@ -14,8 +14,8 @@ public sealed class ConductorBatchLoopTestsGatePermitQueueScenario : ConductorBa
         var (_, goal) = SimpleGoal("Update src/QueueScenario.cs");
         using var scenario = new Scenario(goal);
         using var worker = scenario.Hold(0, "worker-build:incumbent", BuildPermitClaimantKind.WorkerBuild);
-        using var focused = scenario.Hold(1, "pre-review-evidence:incumbent", BuildPermitClaimantKind.FocusedEvidence);
         var releasedSlot = worker.Environment.BuildPermitIndex!.Value;
+        scenario.HoldOtherSlots(releasedSlot, "pre-review-evidence:incumbent", BuildPermitClaimantKind.FocusedEvidence);
         var yielded = scenario.Gate();
         Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot, yielded.Outcome);
         Assert.Equal(0, scenario.RunCount);
@@ -50,7 +50,7 @@ public sealed class ConductorBatchLoopTestsGatePermitQueueScenario : ConductorBa
         var (_, goal) = SimpleGoal("Update src/PrecedenceScenario.cs");
         using var scenario = new Scenario(goal);
         using var first = scenario.Hold(0, "first", BuildPermitClaimantKind.WorkerBuild);
-        using var second = scenario.Hold(1, "second", BuildPermitClaimantKind.FocusedEvidence);
+        scenario.HoldOtherSlots(0, "focused", BuildPermitClaimantKind.FocusedEvidence);
         var w1 = scenario.Worker("w1");
         var original = scenario.Queue.Register(w1);
         foreach (var minute in new[] { 1, 3, 5 })
@@ -75,7 +75,7 @@ public sealed class ConductorBatchLoopTestsGatePermitQueueScenario : ConductorBa
         var (_, goal) = SimpleGoal("Update src/YoungerScenario.cs");
         using var scenario = new Scenario(goal);
         using var first = scenario.Hold(0, "first", BuildPermitClaimantKind.WorkerBuild);
-        using var second = scenario.Hold(1, "second", BuildPermitClaimantKind.FocusedEvidence);
+        scenario.HoldOtherSlots(0, "focused", BuildPermitClaimantKind.FocusedEvidence);
         var w1 = scenario.Worker("w1");
         scenario.Queue.Register(w1);
         scenario.AtMinute(1);
@@ -97,7 +97,7 @@ public sealed class ConductorBatchLoopTestsGatePermitQueueScenario : ConductorBa
         var (_, goal) = SimpleGoal("Update src/StaleScenario.cs");
         using var scenario = new Scenario(goal);
         using var first = scenario.Hold(0, "first", BuildPermitClaimantKind.WorkerBuild);
-        using var second = scenario.Hold(1, "second", BuildPermitClaimantKind.FocusedEvidence);
+        scenario.HoldOtherSlots(0, "focused", BuildPermitClaimantKind.FocusedEvidence);
         Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot, scenario.Gate().Outcome);
         Assert.True(File.Exists(scenario.Queue.TicketPath(scenario.GateKey)));
         scenario.Clock.Advance(BuildPermitWaitQueue.TicketStaleAfter);
@@ -115,7 +115,7 @@ public sealed class ConductorBatchLoopTestsGatePermitQueueScenario : ConductorBa
         using var scenario = new Scenario(goal);
         var environment = DotnetBuildEnvironmentManager.CreateAttempt(goal.Id, "dead-holder", storageRoot: scenario.Storage);
         var permit = environment.BuildPermitIndex!.Value;
-        using var live = scenario.Hold(1 - permit, "live", BuildPermitClaimantKind.WorkerBuild);
+        scenario.HoldOtherSlots(permit, "live", BuildPermitClaimantKind.WorkerBuild);
         Directory.CreateDirectory(Path.GetDirectoryName(environment.ExecutionLockPath)!);
         File.WriteAllText(environment.ExecutionLockPath, "999999");
         scenario.Queue.Register(new BuildPermitClaimant(scenario.GateKey, BuildPermitClaimantKind.Gate, 999999, false));
@@ -134,6 +134,7 @@ public sealed class ConductorBatchLoopTestsGatePermitQueueScenario : ConductorBa
         private readonly ConductorParallelAcceptanceAttemptCoordinator _coordinator;
         private readonly ConductorParallelAcceptanceCandidate _candidate;
         private readonly DateTimeOffset _start;
+        private readonly List<DotnetBuildEnvironmentLease> _otherSlots = [];
         public RecordingTimeProvider Clock { get; } = new();
         public DotnetBuildStorageRoot Storage { get; }
         public BuildPermitWaitQueue Queue { get; }
@@ -160,6 +161,15 @@ public sealed class ConductorBatchLoopTestsGatePermitQueueScenario : ConductorBa
         public BuildPermitClaimant Worker(string key) => new("worker-build:" + key,
             BuildPermitClaimantKind.WorkerBuild, Environment.ProcessId, true);
         public bool IsFree(int slot) => DotnetBuildEnvironmentManager.IsStableSlotExecutionLeaseAvailable(slot, Storage);
+
+        public void HoldOtherSlots(int excludedSlot, string label, BuildPermitClaimantKind kind)
+        {
+            for (var slot = 0; slot < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount; slot++)
+            {
+                if (slot != excludedSlot)
+                    _otherSlots.Add(Hold(slot, $"{label}-{slot}", kind));
+            }
+        }
 
         public DotnetBuildEnvironmentLease Hold(int slot, string label, BuildPermitClaimantKind kind)
         {
@@ -194,6 +204,8 @@ public sealed class ConductorBatchLoopTestsGatePermitQueueScenario : ConductorBa
 
         public void Dispose()
         {
+            foreach (var lease in _otherSlots)
+                lease.Dispose();
             _snapshotScope.Dispose();
             SharedTestSupport.RemoveTempDirectory(_root);
         }

@@ -288,12 +288,27 @@ public sealed class DotnetBuildEnvironmentManagerTestsLeasePermitsStaleRecovery 
     [Xunit.Fact(DisplayName = "DotnetBuildEnvironmentManager_first_available_stable_slot_skips_leased_slot_zero")]
     public void DotnetBuildEnvironmentManagerFirstAvailableStableSlotSkipsLeasedSlotZero()
     {
-        var slot0 = RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, 0);
-        using var slot0Lock = DotnetBuildEnvironmentManager.AcquireLeaseExecutionLock(slot0);
+        const int freeSlot = 1;
+        var heldSlots = new List<FileStream>();
+        try
+        {
+            for (var slot = 0; slot < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount; slot++)
+            {
+                if (slot == freeSlot)
+                    continue;
+                var environment = RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, slot);
+                heldSlots.Add(DotnetBuildEnvironmentManager.AcquireLeaseExecutionLock(environment, TimeSpan.Zero));
+            }
 
-        using var selected = RootedDotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(StorageRoot, TimeSpan.FromSeconds(1));
+            using var selected = RootedDotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(StorageRoot, TimeSpan.Zero);
 
-        Assert.Equal("build-1", selected.Environment.SlotOwnerToken);
+            Assert.Equal("build-1", selected.Environment.SlotOwnerToken);
+        }
+        finally
+        {
+            foreach (var stream in heldSlots)
+                stream.Dispose();
+        }
     }
 
     [Xunit.Fact(DisplayName = "DotnetBuildEnvironmentManager_goal_gate_skips_worker_held_slot_zero")]

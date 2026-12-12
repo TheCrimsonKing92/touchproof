@@ -15,7 +15,7 @@ public sealed class ConductorBatchLoopTestsEvidencePermitQueueScenario : Conduct
         var (_, gateGoal) = SimpleGoal("Update src/GateQueue.cs");
         using var scenario = new Scenario(evidenceGoal, gateGoal);
         using var gateA = scenario.Hold(0, "gate:A", BuildPermitClaimantKind.Gate);
-        using var worker = scenario.Hold(1, "worker-build:incumbent", BuildPermitClaimantKind.WorkerBuild);
+        scenario.HoldWorkerSlotsAfter(0);
         var first = scenario.Evidence();
         Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot, first.Decision.Attempt.Outcome);
         var original = Assert.Single(scenario.Queue.Snapshot());
@@ -136,6 +136,7 @@ public sealed class ConductorBatchLoopTestsEvidencePermitQueueScenario : Conduct
         private readonly ConductorParallelAcceptanceAttemptCoordinator _evidenceCoordinator;
         private readonly ConductorParallelAcceptanceCandidate _gateCandidate;
         private readonly ConductorParallelAcceptanceCandidate _evidenceCandidate;
+        private readonly List<DotnetBuildEnvironmentLease> _workerSlots = [];
         public RecordingTimeProvider Clock { get; } = new();
         public DateTimeOffset Start { get; }
         public DotnetBuildStorageRoot Storage { get; }
@@ -166,6 +167,12 @@ public sealed class ConductorBatchLoopTestsEvidencePermitQueueScenario : Conduct
 
         public void AtMinute(double minute) => Clock.Advance(Start.AddMinutes(minute) - Clock.GetUtcNow());
         public bool IsFree(int slot) => DotnetBuildEnvironmentManager.IsStableSlotExecutionLeaseAvailable(slot, Storage);
+
+        public void HoldWorkerSlotsAfter(int gateSlot)
+        {
+            for (var slot = gateSlot + 1; slot < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount; slot++)
+                _workerSlots.Add(Hold(slot, $"worker-build:incumbent-{slot}", BuildPermitClaimantKind.WorkerBuild));
+        }
 
         public DotnetBuildEnvironmentLease Hold(int slot, string label, BuildPermitClaimantKind kind)
         {
@@ -214,6 +221,8 @@ public sealed class ConductorBatchLoopTestsEvidencePermitQueueScenario : Conduct
 
         public void Dispose()
         {
+            foreach (var lease in _workerSlots)
+                lease.Dispose();
             _snapshotScope.Dispose();
             SharedTestSupport.RemoveTempDirectory(Root);
         }
