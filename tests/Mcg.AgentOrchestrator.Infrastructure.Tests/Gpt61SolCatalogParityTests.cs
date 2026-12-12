@@ -79,6 +79,14 @@ public sealed class Gpt61SolCatalogParityTests
         Assert.Null(AgentCatalog.DefaultSubscriptionReasoningEffort("Anthropic", "gpt-6.2-astra"));
     }
 
+    [Fact]
+    public void Gpt63AstraUsesTheMediumReasoningDefault()
+    {
+        Assert.Equal("gpt-6.3-astra", AgentCatalog.OpenAiGpt63AstraSubscriptionModelAlias);
+        Assert.Equal("medium", AgentCatalog.DefaultSubscriptionReasoningEffort("OpenAI", "gpt-6.3-astra"));
+        Assert.Null(AgentCatalog.DefaultSubscriptionReasoningEffort("Anthropic", "gpt-6.3-astra"));
+    }
+
     [Theory]
     [InlineData("gpt-6.2-sol", AgentRole.Developer, "OpenAI", true)]
     [InlineData("gpt-6.2-sol", AgentRole.Tester, "OpenAI", true)]
@@ -94,6 +102,13 @@ public sealed class Gpt61SolCatalogParityTests
     [InlineData("gpt-6.2-astra", AgentRole.Researcher, "OpenAI", true)]
     [InlineData("gpt-6.2-astra", AgentRole.Ideation, "OpenAI", false)]
     [InlineData("gpt-6.2-astra", AgentRole.Developer, "Anthropic", false)]
+    [InlineData("gpt-6.3-astra", AgentRole.Developer, "OpenAI", true)]
+    [InlineData("gpt-6.3-astra", AgentRole.Tester, "OpenAI", true)]
+    [InlineData("gpt-6.3-astra", AgentRole.Reviewer, "OpenAI", true)]
+    [InlineData("gpt-6.3-astra", AgentRole.Planner, "OpenAI", true)]
+    [InlineData("gpt-6.3-astra", AgentRole.Researcher, "OpenAI", true)]
+    [InlineData("gpt-6.3-astra", AgentRole.Ideation, "OpenAI", false)]
+    [InlineData("gpt-6.3-astra", AgentRole.Developer, "Anthropic", false)]
     public void Gpt62AliasesMatchGpt61SolTypedContextRules(string alias, AgentRole role, string provider, bool expected)
     {
         Assert.Equal(expected, WorkerContextHelpers.UsesTypedContextPackage(role, provider, alias));
@@ -103,6 +118,7 @@ public sealed class Gpt61SolCatalogParityTests
     [Theory]
     [InlineData("gpt-6.2-sol")]
     [InlineData("gpt-6.2-astra")]
+    [InlineData("gpt-6.3-astra")]
     public void LoadKeepsExplicitGpt62AliasesWithMediumReasoning(string storedAlias)
     {
         var path = Path.Combine(CreateTempDirectory(), "agents.json");
