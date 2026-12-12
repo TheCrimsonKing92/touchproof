@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Infrastructure;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class WholeDirectoryRemoval
@@ -20,7 +22,7 @@ internal static class WholeDirectoryRemoval
             ?? throw new InvalidOperationException($"Temporary directory has no parent: {path}");
         var retired = Path.Combine(parent, $".trash-{Environment.ProcessId}-{Guid.NewGuid():N}");
         Directory.Move(path, retired);
-        Directory.Delete(retired, recursive: true);
+        RecursiveDirectoryRemoval.Delete(retired);
     }
 
     internal static void TryRemoveEmptyDirectory(string path)

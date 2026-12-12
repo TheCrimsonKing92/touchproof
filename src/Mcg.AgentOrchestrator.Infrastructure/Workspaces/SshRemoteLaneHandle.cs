@@ -280,7 +280,7 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                     catch (Exception ex) { lock (_sync) _fault = ex; return; }
                     finally
                     {
-                        try { Directory.Delete(folder, recursive: true); }
+                        try { RecursiveDirectoryRemoval.Delete(folder); }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                         onPollCompleted?.Invoke(new(index, folder));
                         // Pacing has no bearing on the lease; only the injected coordinator clock does.

@@ -39,7 +39,7 @@ internal static class RolePackageRetention
             goalDirectory = GoalDirectory(storeRoot, goalId);
             Directory.CreateDirectory(goalDirectory);
             foreach (var leftover in Directory.EnumerateDirectories(goalDirectory, $".{taskId.Value}.*.staging"))
-                Directory.Delete(leftover, recursive: true);
+                RecursiveDirectoryRemoval.Delete(leftover);
 
             var manifest = ReadManifest(goalDirectory, goalId, byteBudget);
             var retained = ReadRetainedPackages(goalDirectory, manifest);
@@ -61,7 +61,7 @@ internal static class RolePackageRetention
             if (bytes > byteBudget)
             {
                 if (Directory.Exists(destination))
-                    Directory.Delete(destination, recursive: true);
+                    RecursiveDirectoryRemoval.Delete(destination);
                 retained.RemoveAll(item => item.TaskId == taskId.Value);
                 skipped.Add(new SkippedPackage(taskId.Value, bytes, "package-exceeds-budget", now));
             }
@@ -87,7 +87,7 @@ internal static class RolePackageRetention
                 {
                     if (total <= byteBudget)
                         break;
-                    Directory.Delete(Path.Combine(goalDirectory, older.TaskId), recursive: true);
+                    RecursiveDirectoryRemoval.Delete(Path.Combine(goalDirectory, older.TaskId));
                     retained.Remove(older);
                     skipped.RemoveAll(item => item.TaskId == older.TaskId);
                     skipped.Add(new SkippedPackage(older.TaskId, older.Bytes, "evicted-for-newer-package", now));
@@ -95,7 +95,7 @@ internal static class RolePackageRetention
                 }
 
                 if (Directory.Exists(destination))
-                    Directory.Delete(destination, recursive: true);
+                    RecursiveDirectoryRemoval.Delete(destination);
                 Directory.Move(stagingDirectory, destination);
                 stagingDirectory = null;
                 retained.Add(new RetainedPackage(taskId.Value, bytes, sequence, now));
@@ -120,7 +120,7 @@ internal static class RolePackageRetention
         {
             if (stagingDirectory is not null)
             {
-                try { Directory.Delete(stagingDirectory, recursive: true); }
+                try { RecursiveDirectoryRemoval.Delete(stagingDirectory); }
                 catch (Exception cleanupException) when (cleanupException is not OperationCanceledException) { }
             }
         }

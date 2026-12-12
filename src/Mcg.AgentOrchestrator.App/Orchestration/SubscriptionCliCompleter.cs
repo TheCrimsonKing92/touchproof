@@ -143,7 +143,7 @@ internal sealed class SubscriptionCliCompleter
         }
         finally
         {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
+            try { RecursiveDirectoryRemoval.Delete(tempDir); } catch { }
         }
     }
 

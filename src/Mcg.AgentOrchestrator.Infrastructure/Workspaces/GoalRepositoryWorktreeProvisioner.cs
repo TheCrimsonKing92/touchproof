@@ -127,7 +127,7 @@ public static class GoalRepositoryWorktreeProvisioner
                     {
                         errors.Add(Detail(remove));
                         // The exact layout destination was absent before add. Do not prune other registrations.
-                        if (Directory.Exists(target.Path)) Directory.Delete(target.Path, recursive: true);
+                        if (Directory.Exists(target.Path)) RecursiveDirectoryRemoval.Delete(target.Path);
                         else if (File.Exists(target.Path)) File.Delete(target.Path);
                         if (RegisteredBranch(target.Checkout, target.Path) is not null)
                         {
