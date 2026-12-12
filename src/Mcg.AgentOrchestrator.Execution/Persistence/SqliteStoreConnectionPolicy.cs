@@ -6,7 +6,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal enum SqliteStoreDurability
 {
     Strict,
-    Relaxed
+    Relaxed,
+    PreserveDefaults
 }
 
 internal static class SqliteStoreConnectionPolicy
@@ -14,6 +15,7 @@ internal static class SqliteStoreConnectionPolicy
     internal const int DefaultBusyTimeoutMilliseconds = 30_000;
     internal const long JournalSizeLimitBytes = 67_108_864;
     internal static event Action<string, string>? ConnectionOpenedForDiagnostics;
+    internal static event Action<SqliteConnection, string, string>? ConnectionConfiguredForDiagnostics;
 
     // The caller owns the returned connection; initialization failures release it here.
     internal static SqliteConnection Open(
@@ -23,39 +25,49 @@ internal static class SqliteStoreConnectionPolicy
         bool foreignKeys,
         string operationTag,
         int busyTimeoutMilliseconds = DefaultBusyTimeoutMilliseconds,
-        Action<SqliteConnection>? observe = null)
+        Action<SqliteConnection>? observe = null,
+        SqliteCacheMode cacheMode = SqliteCacheMode.Default,
+        bool createIfMissing = true,
+        int? defaultTimeoutSeconds = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(operationTag);
         ArgumentOutOfRangeException.ThrowIfNegative(busyTimeoutMilliseconds);
-        var synchronous = durability switch
+        string? synchronous = durability switch
         {
             SqliteStoreDurability.Strict => "FULL",
             SqliteStoreDurability.Relaxed => "NORMAL",
+            SqliteStoreDurability.PreserveDefaults => null,
             _ => throw new ArgumentOutOfRangeException(nameof(durability))
         };
 
+        var writableMode = createIfMissing ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite;
         var builder = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
-            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
+            Mode = readOnly ? SqliteOpenMode.ReadOnly : writableMode,
             Pooling = false
         };
+        if (cacheMode != SqliteCacheMode.Default)
+            builder.Cache = cacheMode;
+        if (defaultTimeoutSeconds is int timeout)
+            builder.DefaultTimeout = timeout;
         var connection = new SqliteConnection(builder.ConnectionString);
         try
         {
             connection.Open();
             observe?.Invoke(connection);
             ExecuteNonQuery(connection, "PRAGMA busy_timeout=" + busyTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture));
-            if (!readOnly)
+            if (!readOnly && synchronous is not null)
             {
                 ExecuteNonQuery(connection, "PRAGMA synchronous=" + synchronous);
                 ExecuteNonQuery(connection, "PRAGMA journal_size_limit=" + JournalSizeLimitBytes.ToString(CultureInfo.InvariantCulture));
-                if (foreignKeys)
-                    ExecuteNonQuery(connection, "PRAGMA foreign_keys=ON");
             }
+            if (foreignKeys)
+                ExecuteNonQuery(connection, "PRAGMA foreign_keys=ON");
 
             ConnectionOpenedForDiagnostics?.Invoke(operationTag, Path.GetFullPath(databasePath));
+            ConnectionConfiguredForDiagnostics?.Invoke(connection, operationTag, Path.GetFullPath(databasePath));
             return connection;
         }
         catch

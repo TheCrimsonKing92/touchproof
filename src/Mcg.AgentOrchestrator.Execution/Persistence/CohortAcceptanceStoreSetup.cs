@@ -16,15 +16,10 @@ public static class CohortAcceptanceStoreSetup
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = dbPath,
-            Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared,
-            Pooling = false
-        }.ToString());
-        connection.Open();
-        RunNonQuery(connection, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+        using var connection = SqliteStoreConnectionPolicy.Open(
+            dbPath, readOnly: false, SqliteStoreDurability.PreserveDefaults, foreignKeys: true,
+            operationTag: "CohortAcceptanceStoreSetup.Setup", busyTimeoutMilliseconds: 5_000,
+            cacheMode: SqliteCacheMode.Shared);
         if (Entries.All(entry => IsCurrentOrNewer(connection, entry)))
             return;
 
