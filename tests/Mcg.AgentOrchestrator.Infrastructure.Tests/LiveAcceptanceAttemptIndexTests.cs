@@ -151,14 +151,15 @@ public sealed class LiveAcceptanceAttemptIndexTests
     }
 
     [Theory]
-    [InlineData(false, false, false, false)]
-    [InlineData(true, false, false, false)]
-    [InlineData(true, true, false, false)]
-    [InlineData(true, true, true, false)]
-    [InlineData(true, true, true, true)]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(true, true, true, true, false)]
+    [InlineData(true, true, true, true, true)]
     public void UnwritableIndex_PersistsMetadataAndForcesFreshCensus(
         bool blockInvalidation, bool blockRecoveryDirectory, bool blockFallbackRecoveryDirectory,
-        bool blockRootRecoveryDirectory)
+        bool blockRootRecoveryDirectory, bool blockParentDirectoryCreation)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows directory ACLs.");
         if (!OperatingSystem.IsWindows()) return;
@@ -175,6 +176,9 @@ public sealed class LiveAcceptanceAttemptIndexTests
         using var identity = WindowsIdentity.GetCurrent();
         var access = root.GetAccessControl(AccessControlSections.Access);
         var originalAccess = access.GetSecurityDescriptorBinaryForm();
+        var parent = root.Parent!;
+        var parentAccess = parent.GetAccessControl(AccessControlSections.Access);
+        var originalParentAccess = parentAccess.GetSecurityDescriptorBinaryForm();
         var originalAttributes = File.GetAttributes(fixture.IndexPath);
         var recoveryDirectory = fixture.Root + ".live-index-recovery";
         var fallbackRecoveryDirectory = fixture.Root + ".live-index-recovery-fallback";
@@ -188,6 +192,15 @@ public sealed class LiveAcceptanceAttemptIndexTests
         string[] expected;
         try
         {
+            if (blockParentDirectoryCreation)
+            {
+                parentAccess.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateDirectories,
+                    AccessControlType.Deny));
+                parent.SetAccessControl(parentAccess);
+                Assert.Throws<UnauthorizedAccessException>(() =>
+                    Directory.CreateDirectory(Path.Combine(parent.FullName, "denied-probe")));
+            }
+
             access.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles,
                 AccessControlType.Deny));
             root.SetAccessControl(access);
@@ -208,6 +221,14 @@ public sealed class LiveAcceptanceAttemptIndexTests
             var reader = fixture.CreateCoordinator();
             Assert.Equal(expected, reader.GetAllCapacityReservingAttempts().Select(attempt => attempt.AttemptId).Order());
             Assert.Contains(fixture.Root, fixture.Enumerations);
+            if (blockParentDirectoryCreation)
+            {
+                var goalDirectories = new[]
+                {
+                    Path.GetDirectoryName(existing.MetadataPath)!, Path.GetDirectoryName(published.MetadataPath)!
+                };
+                Assert.Equal(goalDirectories.Append(fixture.Root).Order(), fixture.Enumerations.Order());
+            }
 
             if (blockRootRecoveryDirectory)
             {
@@ -231,6 +252,11 @@ public sealed class LiveAcceptanceAttemptIndexTests
         }
         finally
         {
+            if (blockParentDirectoryCreation)
+            {
+                parentAccess.SetSecurityDescriptorBinaryForm(originalParentAccess, AccessControlSections.Access);
+                parent.SetAccessControl(parentAccess);
+            }
             access.SetSecurityDescriptorBinaryForm(originalAccess, AccessControlSections.Access);
             root.SetAccessControl(access);
             if (blockInvalidation && File.Exists(fixture.IndexPath))

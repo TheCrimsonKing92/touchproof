@@ -237,13 +237,13 @@ internal sealed class LiveAcceptanceAttemptIndex
                 !TryWriteRecoveryRevision(_fallbackRecoveryDirectory, revision) &&
                 !TryWriteRecoveryRevision(_rootRecoveryDirectory, revision))
             {
-                // If the index and all fixed recovery paths are blocked, the name of a
-                // fresh sibling directory carries the revision. Creating it uses only
-                // directory creation rights in the parent of the attempts root. The
-                // census checks for this marker before trusting index membership.
+                // If the index and all fixed recovery paths are blocked, a fresh directory
+                // name carries the revision without creating a file. Prefer a sibling, then
+                // use the attempts root if its parent denies directory creation. The census
+                // checks both locations before trusting index membership.
                 try
                 {
-                    Directory.CreateDirectory(Path.Combine(_recoveryParent, _recoveryDirectoryPrefix + generation));
+                    CreateRecoveryDirectory(generation);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
                 {
@@ -266,10 +266,36 @@ internal sealed class LiveAcceptanceAttemptIndex
             : new RecoveryState((sibling, fallback, root), directories);
     }
 
-    private IEnumerable<string> FindRecoveryDirectories() =>
-        Directory.EnumerateDirectories(_recoveryParent, _recoveryDirectoryPrefix + "*")
-            .Where(directory => Guid.TryParseExact(Path.GetFileName(directory).AsSpan(_recoveryDirectoryPrefix.Length),
-                "N", out _));
+    private void CreateRecoveryDirectory(string generation)
+    {
+        var name = _recoveryDirectoryPrefix + generation;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(_recoveryParent, name));
+        }
+        catch (Exception ex) when (_recoveryParent != _root &&
+                                   ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            Directory.CreateDirectory(Path.Combine(_root, name));
+        }
+    }
+
+    private IEnumerable<string> FindRecoveryDirectories()
+    {
+        var pattern = _recoveryDirectoryPrefix + "*";
+        var directories = Directory.EnumerateDirectories(_recoveryParent, pattern);
+        if (_recoveryParent != _root)
+            directories = directories.Concat(Directory.EnumerateDirectories(_root, pattern));
+        return directories.Where(IsRecoveryDirectory);
+    }
+
+    internal bool IsRecoveryDirectory(string path)
+    {
+        var name = Path.GetFileName(path);
+        return name.StartsWith(_recoveryDirectoryPrefix, OperatingSystem.IsWindows()
+                   ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) &&
+               Guid.TryParseExact(name.AsSpan(_recoveryDirectoryPrefix.Length), "N", out _);
+    }
 
     private static Guid? ReadRecoveryRevision(string directory)
     {
