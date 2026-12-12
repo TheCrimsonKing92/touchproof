@@ -39,7 +39,7 @@ internal static class RemoteBuildCandidateCommit
         catch (Exception ex) when (ex is not OutOfMemoryException) { reason = ex.Message; return false; }
         finally
         {
-            try { if (Directory.Exists(temporary)) Directory.Delete(temporary, recursive: true); }
+            try { if (Directory.Exists(temporary)) RecursiveDirectoryRemoval.Delete(temporary); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }

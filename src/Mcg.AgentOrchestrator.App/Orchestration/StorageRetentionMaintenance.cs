@@ -3084,7 +3084,8 @@ internal static partial class StorageRetentionMaintenance
             long bytes = 0;
             foreach (var file in directory.EnumerateFiles("*", SearchOption.AllDirectories))
                 bytes = checked(bytes + file.Length);
-            Directory.Delete(path, recursive: true);
+            RecursiveDirectoryRemoval.Delete(path, out _, out _,
+                new DirectoryRemovalRetry(1, TimeSpan.Zero));
             return (true, bytes, null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OverflowException)

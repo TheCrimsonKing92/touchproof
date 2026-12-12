@@ -267,7 +267,7 @@ internal sealed class DefaultStateMover
             }
             finally
             {
-                if (Directory.Exists(probe)) Directory.Delete(probe, recursive: true);
+                if (Directory.Exists(probe)) RecursiveDirectoryRemoval.Delete(probe);
             }
         }
         return (count, activeGoals, activeDispatches);
@@ -335,7 +335,7 @@ internal sealed class DefaultStateMover
     {
         try
         {
-            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+            if (Directory.Exists(path)) RecursiveDirectoryRemoval.Delete(path);
         }
         catch (Exception error) { refusals.Add($"Temporary copy cleanup failed: {path}: {error.Message}"); }
     }

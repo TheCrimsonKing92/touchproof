@@ -235,7 +235,7 @@ internal sealed class SystemOwnedRunRootFileSystem : IOwnedRunRootFileSystem
         }
     }
 
-    public void DeleteDirectory(string path) => Directory.Delete(path, recursive: true);
+    public void DeleteDirectory(string path) => RecursiveDirectoryRemoval.Delete(path);
 }
 
 internal sealed class SystemOwnedRunRootDirectoryEnumerator : IOwnedRunRootDirectoryEnumerator

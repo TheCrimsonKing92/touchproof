@@ -341,7 +341,7 @@ internal static class ProjectCliCommand
             {
                 try
                 {
-                    Directory.Delete(stagingDirectory, recursive: true);
+                    RecursiveDirectoryRemoval.Delete(stagingDirectory);
                 }
                 catch
                 {
@@ -433,7 +433,7 @@ internal static class ProjectCliCommand
             if (Directory.Exists(destination))
                 Directory.Delete(destination); // Only the empty destination validated above.
             Directory.Move(staging, destination);
-            Directory.Delete(source, recursive: true);
+            RecursiveDirectoryRemoval.Delete(source);
             var projectsDirectory = Path.GetDirectoryName(source)!;
             RemoveDirectoryIfEmpty(projectsDirectory);
             RemoveDirectoryIfEmpty(Path.GetDirectoryName(projectsDirectory)!);
@@ -441,7 +441,7 @@ internal static class ProjectCliCommand
         finally
         {
             if (Directory.Exists(staging))
-                Directory.Delete(staging, recursive: true);
+                RecursiveDirectoryRemoval.Delete(staging);
         }
     }
 

@@ -248,7 +248,7 @@ internal sealed class WorkerBuildNuGetPrefetch(IReadOnlyList<string>? hostSource
             }
             finally
             {
-                Directory.Delete(scratch, recursive: true);
+                RecursiveDirectoryRemoval.Delete(scratch);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException

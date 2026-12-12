@@ -71,7 +71,8 @@ internal sealed class PostLandingCanaryFixture : IDisposable
                 if (Directory.Exists(path))
                 {
                     ClearReadOnlyAttributes(path);
-                    Directory.Delete(path, recursive: true);
+                    RecursiveDirectoryRemoval.Delete(path, out _, out _,
+                        new DirectoryRemovalRetry(1, TimeSpan.Zero));
                 }
 
                 return;

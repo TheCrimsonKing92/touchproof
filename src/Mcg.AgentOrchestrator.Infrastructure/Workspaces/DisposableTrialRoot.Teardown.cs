@@ -121,7 +121,8 @@ internal sealed partial class TrialRootLease
                     File.SetAttributes(file, FileAttributes.Normal);
                 }
 
-                Directory.Delete(RootPath, recursive: true);
+                RecursiveDirectoryRemoval.Delete(RootPath, out _, out _,
+                    new DirectoryRemovalRetry(1, TimeSpan.Zero));
                 return !Directory.Exists(RootPath);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

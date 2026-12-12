@@ -14,6 +14,6 @@ internal sealed class MergeTrainReproductionBuildScope : IDisposable
     public void Dispose()
     {
         // _root is the exact, fresh GUID child created by this scope, never the lease root.
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        if (Directory.Exists(_root)) RecursiveDirectoryRemoval.Delete(_root);
     }
 }
