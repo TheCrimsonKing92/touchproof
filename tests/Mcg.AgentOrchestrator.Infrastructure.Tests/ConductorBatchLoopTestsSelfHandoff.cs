@@ -8,7 +8,11 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
+namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
+
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+// The operator-host conductor needs its successor to outlive the incumbent's job; executor test hosts run in a non-breakaway job.
+[Xunit.Trait("Category", "LocalHostOnly")]
 public sealed class ConductorBatchLoopTestsSelfHandoff : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsSelfHandoff(ITestOutputHelper output)
