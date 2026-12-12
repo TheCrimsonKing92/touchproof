@@ -24,7 +24,6 @@ internal sealed class LandingApprovalHoldEvents(ConductEventLogWriter writer)
     private readonly Dictionary<string, Hold> _active = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _nextEpisode = new(StringComparer.Ordinal);
     private Transition? _pending;
-    private bool _restored;
     private bool _recordingFailureReported;
 
     internal static LandingApprovalHoldEvents ForLanding(OrchestratorWorkspace workspace)
@@ -39,7 +38,20 @@ internal sealed class LandingApprovalHoldEvents(ConductEventLogWriter writer)
 
     internal void Observe(IEnumerable<LandingApprovalObservation> observations)
     {
-        if (!Restore() || !Flush()) return;
+        try
+        {
+            writer.WithLandingApprovalEventGate(() => ObserveUnderGate(observations));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ReportRecordingFailure(ex.Message);
+        }
+    }
+
+    private void ObserveUnderGate(IEnumerable<LandingApprovalObservation> observations)
+    {
+        Refresh();
+        if (!Flush()) return;
 
         foreach (var observation in observations)
         {
@@ -64,6 +76,7 @@ internal sealed class LandingApprovalHoldEvents(ConductEventLogWriter writer)
                     $"fingerprint={fields.Fingerprint} holdId={fields.HoldId} approve: {fields.ApproveCommand}")))
                 return;
         }
+        _recordingFailureReported = false;
     }
 
     private static LandingApprovalEventFields CreateFields(string goalId, string candidate, LandingDenylistOwnerGate.Result result)
@@ -94,6 +107,17 @@ internal sealed class LandingApprovalHoldEvents(ConductEventLogWriter writer)
     {
         if (_pending is not { } transition) return true;
         var fields = transition.Hold.Fields;
+        var active = _active.GetValueOrDefault(fields.GoalId);
+        // A different writer may have completed or superseded this pending transition.
+        var stillCurrent = transition.EventKind == HeldKind
+            ? active is null && _nextEpisode.GetValueOrDefault(fields.HoldId) == transition.Hold.Episode
+            : active is not null && active.Fields.HoldId == fields.HoldId && active.Episode == transition.Hold.Episode;
+        if (!stillCurrent)
+        {
+            _pending = null;
+            return true;
+        }
+
         var eventId = EventIdPrefix(transition.EventKind, fields.HoldId) + transition.Hold.Episode.ToString(CultureInfo.InvariantCulture);
         var payload = transition.EventKind == HeldKind ? fields : fields with { ApproveCommand = null };
         if (!writer.AppendLandingApproval(transition.EventKind, fields.GoalId, transition.Detail, payload, eventId))
@@ -107,28 +131,16 @@ internal sealed class LandingApprovalHoldEvents(ConductEventLogWriter writer)
         return true;
     }
 
-    private bool Restore()
+    private void Refresh()
     {
-        if (_restored) return true;
-        try
+        foreach (var record in writer.ReadLandingApprovalEvents())
         {
-            foreach (var record in writer.ReadLandingApprovalEvents())
-            {
-                if (record.EventKind is not (HeldKind or ReleasedKind) || record.LandingApproval is not { } fields)
-                    continue;
-                var prefix = EventIdPrefix(record.EventKind, fields.HoldId);
-                if (record.EventId is { } id && id.StartsWith(prefix, StringComparison.Ordinal)
-                    && int.TryParse(id.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var episode))
-                    Apply(record.EventKind, new Hold(fields, episode));
-            }
-            _restored = true;
-            _recordingFailureReported = false;
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            ReportRecordingFailure(ex.Message);
-            return false;
+            if (record.EventKind is not (HeldKind or ReleasedKind) || record.LandingApproval is not { } fields)
+                continue;
+            var prefix = EventIdPrefix(record.EventKind, fields.HoldId);
+            if (record.EventId is { } id && id.StartsWith(prefix, StringComparison.Ordinal)
+                && int.TryParse(id.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var episode))
+                Apply(record.EventKind, new Hold(fields, episode));
         }
     }
 
@@ -137,7 +149,9 @@ internal sealed class LandingApprovalHoldEvents(ConductEventLogWriter writer)
         var fields = hold.Fields;
         if (eventKind == HeldKind)
         {
-            _active[fields.GoalId] = hold;
+            // A rotation replay can include holds whose releases were already observed.
+            if (hold.Episode >= _nextEpisode.GetValueOrDefault(fields.HoldId))
+                _active[fields.GoalId] = hold;
             return;
         }
         if (_active.TryGetValue(fields.GoalId, out var active) && active.Fields.HoldId == fields.HoldId

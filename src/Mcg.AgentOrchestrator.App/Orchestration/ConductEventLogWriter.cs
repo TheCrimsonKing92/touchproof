@@ -30,6 +30,8 @@ internal sealed class ConductEventLogWriter
     private readonly object _lock = new();
     private int _recordingLossReported;
     private LandingApprovalHoldEvents? _landingApprovalHoldEvents;
+    private string[]? _landingApprovalArchives;
+    private long _landingApprovalOffset;
 
     public ConductEventLogWriter(
         string path,
@@ -52,7 +54,14 @@ internal sealed class ConductEventLogWriter
     }
 
     public string CurrentPath => _path;
-    internal LandingApprovalHoldEvents ApprovalHolds => _landingApprovalHoldEvents ??= new(this);
+    internal LandingApprovalHoldEvents ApprovalHolds
+    {
+        get
+        {
+            lock (_lock)
+                return _landingApprovalHoldEvents ??= new(this);
+        }
+    }
 
     internal void AppendRecord(ConductorLoopFirstTickRecord record)
     {
@@ -126,28 +135,57 @@ internal sealed class ConductEventLogWriter
         AppendRequired(eventId, () => Serialize(eventKind, goalId, detail, timestamp: null,
             eventId: eventId, landingApproval: fields));
 
-    internal IReadOnlyList<ConductEventRecord> ReadLandingApprovalEvents()
+    internal void WithLandingApprovalEventGate(Action observe)
     {
         lock (_lock)
+            WithRequiredEventGate(observe);
+    }
+
+    // The caller holds the gate across refresh and publication of any resulting transitions.
+    internal IReadOnlyList<ConductEventRecord> ReadLandingApprovalEvents()
+    {
+        DrainRequiredEventsUnderGate();
+        RepairExistingActiveLogTail();
+        var archives = ConductEventLogGenerations.RequiredEventFiles(_path, _rotatedGenerationCount)
+            .Skip(1).Reverse().ToArray();
+        var events = new List<ConductEventRecord>();
+        var offset = _landingApprovalOffset;
+        if (_landingApprovalArchives is null || !_landingApprovalArchives.SequenceEqual(archives, StringComparer.Ordinal))
         {
-            return WithRequiredEventGate(() =>
+            // Rotation moves any unread part of the active log into an archive.
+            foreach (var path in archives)
+                ReadLandingApprovalFile(path, 0, events);
+            offset = 0;
+        }
+
+        _landingApprovalOffset = ReadLandingApprovalFile(_path, offset, events);
+        _landingApprovalArchives = archives;
+        return events;
+    }
+
+    private static long ReadLandingApprovalFile(string path, long offset, List<ConductEventRecord> events)
+    {
+        FileStream stream;
+        try { stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
+        catch (FileNotFoundException) { return 0; }
+        catch (DirectoryNotFoundException) { return 0; }
+        using (stream)
+        using (var reader = new StreamReader(stream))
+        {
+            if (offset <= stream.Length)
+                stream.Position = offset;
+            while (reader.ReadLine() is { } line)
             {
-                DrainRequiredEventsUnderGate();
-                var events = new List<ConductEventRecord>();
-                foreach (var path in ConductEventLogGenerations.RequiredEventFiles(_path, _rotatedGenerationCount).Reverse())
-                foreach (var line in ConductEventLogGenerations.ReadFileLines(path))
+                if (!line.Contains("\"landingApproval\"", StringComparison.Ordinal)) continue;
+                try
                 {
-                    if (!line.Contains("\"landingApproval\"", StringComparison.Ordinal)) continue;
-                    try
-                    {
-                        if (JsonSerializer.Deserialize<ConductEventRecord>(line, JsonOptions) is
-                            { LandingApproval: not null, EventId: not null } record)
-                            events.Add(record);
-                    }
-                    catch (JsonException) { /* Ignore an incomplete log line. */ }
+                    if (JsonSerializer.Deserialize<ConductEventRecord>(line, JsonOptions) is
+                        { LandingApproval: not null, EventId: not null } record)
+                        events.Add(record);
                 }
-                return events;
-            });
+                catch (JsonException) { /* Ignore an incomplete log line. */ }
+            }
+            return stream.Position;
         }
     }
 

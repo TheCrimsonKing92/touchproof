@@ -63,6 +63,46 @@ public sealed class LandingApprovalHoldEventTests : Xunit.IClassFixture<Isolated
         finally { TryDeleteDirectory(repo); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Execute_ConductorReleasesHoldRecordedByStandaloneLanding(bool rotateBeforeApproval)
+    {
+        var repo = CreateGitRepository();
+        var previousWriter = ConductorBatchLoop.CurrentConductEventLogWriter.Value;
+        try
+        {
+            var (workspace, kernel, goal) = CreateAcceptedCandidate(repo, Protected);
+            var candidate = ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var path = workspace.ConductEventsLogPath;
+            var conductor = new ConductEventLogWriter(path);
+            conductor.Append("gate-progress", goal.Id.Value, "initial tick");
+            conductor.ApprovalHolds.Observe([]);
+
+            ConductorBatchLoop.CurrentConductEventLogWriter.Value = null;
+            var held = LandingExecutor.Execute(kernel, goal, workspace, policy: ConductorAutonomyPolicy.Permissive);
+            Assert.False(held.MainAdvanced);
+            AssertHeld(Assert.Single(ReadEpisode(path)), goal, candidate);
+
+            if (rotateBeforeApproval)
+            {
+                new ConductEventLogWriter(path, maxBytes: 1).Append("gate-progress", goal.Id.Value, "next tick");
+                var archive = Assert.Single(ConductEventLogGenerations.ListRotated(path, writerNamesOnly: true));
+                AssertHeld(Assert.Single(ReadEpisode(archive)), goal, candidate);
+            }
+
+            Approve(workspace, goal, candidate);
+            ConductorBatchLoop.CurrentConductEventLogWriter.Value = conductor;
+            Assert.True(LandingExecutor.Execute(kernel, goal, workspace, policy: ConductorAutonomyPolicy.Permissive).MainAdvanced);
+            AssertEpisode(path, goal, candidate);
+        }
+        finally
+        {
+            ConductorBatchLoop.CurrentConductEventLogWriter.Value = previousWriter;
+            TryDeleteDirectory(repo);
+        }
+    }
+
     private static void AssertHeld(JsonElement held, Goal goal, string candidate)
     {
         Assert.Equal("landing-approval-held", held.GetProperty("eventKind").GetString());
@@ -82,7 +122,8 @@ public sealed class LandingApprovalHoldEventTests : Xunit.IClassFixture<Isolated
 
     private static void AssertEpisode(string path, Goal goal, string candidate)
     {
-        var episode = ReadEpisode(path);
+        var episode = ConductEventLogGenerations.RequiredEventFiles(path, ConductEventLogWriter.DefaultRotatedGenerationCount)
+            .Reverse().SelectMany(ReadEpisode).ToArray();
         Assert.Collection(episode, held => AssertHeld(held, goal, candidate), released =>
         {
             Assert.Equal("landing-approval-released", released.GetProperty("eventKind").GetString());
