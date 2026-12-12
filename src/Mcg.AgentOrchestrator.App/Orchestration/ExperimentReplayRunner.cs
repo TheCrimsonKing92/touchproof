@@ -136,6 +136,9 @@ internal sealed class ExperimentReplayRunner
     internal sealed class LocalHost(string repository, string dotnet, string runtimeAssembly,
         IReadOnlyList<ExperimentReplaySource>? patches = null, string? toolchainIdentity = null) : IHost
     {
+        internal static string[] CreatePrerequisiteBuildArguments(string project, string artifacts) =>
+            ["build", project, "--artifacts-path", artifacts, "--nologo", "-v:q", .. BuildAnalyzerArguments.Off];
+
         private readonly Dictionary<string, ExperimentReplayCheckoutLease> _leases = new(StringComparer.OrdinalIgnoreCase);
         private readonly string _checkoutRoot = OrchestratorTempRoot.GetPurposeDirectory("experiment-replay");
 
@@ -167,7 +170,7 @@ internal sealed class ExperimentReplayRunner
                     var relative = Path.GetRelativePath(checkout, project.Path);
                     // The actual prerequisite boundary is separate and retained, including restore/build descendants.
                     var result = await ExperimentReplayProcess.RunAsync(dotnet,
-                        ["build", relative, "--artifacts-path", prepared.BuildArtifacts, "--nologo", "-v:q", "-p:RunAnalyzers=false"],
+                        CreatePrerequisiteBuildArguments(relative, prepared.BuildArtifacts),
                         checkout, Path.Combine(artifacts, "prerequisites", ExperimentReplayStore.Hash(relative)[..12]), TimeSpan.FromMinutes(20), token);
                     Retain(result, Path.Combine(artifacts, "prerequisites"));
                     RequirePreparationSuccess(result, sources, $"Historical build unavailable: {relative}; {result.Reason}");

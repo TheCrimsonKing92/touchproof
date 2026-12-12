@@ -123,8 +123,15 @@ if not exist "%CORE_ASSETS%" goto missing_build_assets
 if not exist "%INFRASTRUCTURE_ASSETS%" goto missing_build_assets
 if not exist "%PROVIDERS_ASSETS%" goto missing_build_assets
 
+set "ANALYZER_ARGS="
+for /f "delims=" %%a in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; Import-Module (Join-Path $env:ROOT 'scripts/BuildAnalyzerArguments.psm1'); (Get-BuildAnalyzerArguments) -join ' '"') do set "ANALYZER_ARGS=%%a"
+if not defined ANALYZER_ARGS (
+    rmdir /s /q "%LOCK_DIR%" 2>nul
+    echo ERROR: could not read build analyzer arguments from "%ROOT%scripts\BuildAnalyzerArguments.psm1" >&2
+    exit /b 1
+)
 set "BUILD_LOG=%TEMP%\mcg-build-%RANDOM%.log"
-call "%DOTNET_HOST%" build "%APP_PROJECT%" --no-restore --nologo -v quiet -clp:ErrorsOnly -p:UseSharedCompilation=false -p:McgIsolatedArtifactsPath= >"%BUILD_LOG%" 2>&1
+call "%DOTNET_HOST%" build "%APP_PROJECT%" --no-restore --nologo -v quiet -clp:ErrorsOnly -p:UseSharedCompilation=false -p:McgIsolatedArtifactsPath= %ANALYZER_ARGS% >"%BUILD_LOG%" 2>&1
 set BUILD_EXIT=%ERRORLEVEL%
 rmdir /s /q "%LOCK_DIR%" 2>nul
 

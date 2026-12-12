@@ -5,14 +5,16 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class WorkerBuildAnalyzerPropertiesTests
 {
     [Xunit.Fact]
-    public void ExecutorLanePrebuild_ContainsQuotedAnalyzerProperties()
+    public void ExecutorLanePrebuild_InheritsCandidateDiagnosticDefault()
     {
         var lines = File.ReadAllLines(Path.Combine(VerifiedRepositoryRoot.Find(),
             "scripts", "executor", "tools", "Invoke-ExecutorLane.ps1"));
         var line = Assert.Single(lines, line => line.Contains("McgIsolatedArtifactsPath=", StringComparison.Ordinal));
 
-        foreach (var property in AcceptanceCheckCommandBuilder.AnalyzersOffBuildProperties)
-            Assert.Contains($"\"{property.Replace("-p:", "/p:", StringComparison.Ordinal)}\"", line, StringComparison.Ordinal);
+        Assert.Contains(lines, line => line.Contains("Invoke-WorkerBuildDiagnostic.ps1", StringComparison.Ordinal));
+        Assert.DoesNotContain("-AnalyzersOn", line, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("RunAnalyzers", line, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("EnforceCodeStyleInBuild", line, StringComparison.OrdinalIgnoreCase);
     }
 
     [Xunit.Fact]
@@ -38,7 +40,7 @@ public sealed class WorkerBuildAnalyzerPropertiesTests
     }
 
     [Xunit.Fact]
-    public void DirectScript_IsolatedArgumentsContainQuotedAnalyzerProperties()
+    public void DirectScript_IsolatedArgumentsUseSharedAnalyzerProperties()
     {
         var script = File.ReadAllText(Path.Combine(VerifiedRepositoryRoot.Find(),
             "scripts", "Invoke-WorkerBuildCheck.ps1"));
@@ -46,11 +48,22 @@ public sealed class WorkerBuildAnalyzerPropertiesTests
         var start = script.IndexOf(opener, StringComparison.Ordinal);
         Assert.True(start >= 0, "The direct build isolated-arguments block is missing.");
         var lines = script[(start + opener.Length)..].Split('\n');
-        var end = Array.FindIndex(lines, line => line.Trim() == ")");
+        var end = Array.FindIndex(lines, line => line.TrimStart().StartsWith(')'));
         Assert.True(end >= 0, "The isolated-arguments block is not closed.");
-        var block = string.Join('\n', lines.Take(end));
+        Assert.Contains("Get-BuildAnalyzerArguments", lines[end], StringComparison.Ordinal);
+    }
 
-        foreach (var property in AcceptanceCheckCommandBuilder.AnalyzersOffBuildProperties)
-            Assert.Contains($"\"{property}\"", block, StringComparison.Ordinal);
+    internal static void CopyAnalyzerArgumentSource(string sourceRoot, string targetRoot)
+    {
+        foreach (var relativePath in new[]
+        {
+            "scripts/BuildAnalyzerArguments.psm1",
+            "src/Mcg.AgentOrchestrator.Execution/Processes/BuildAnalyzerArguments.cs"
+        })
+        {
+            var destination = Path.Combine(targetRoot, relativePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(Path.Combine(sourceRoot, relativePath), destination);
+        }
     }
 }

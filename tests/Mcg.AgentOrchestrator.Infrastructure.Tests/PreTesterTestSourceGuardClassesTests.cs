@@ -93,6 +93,7 @@ public sealed class PreTesterTestSourceGuardClassesTests(ITestOutputHelper outpu
                 .Select(selection => selection.TestClass).OrderBy(name => name, StringComparer.Ordinal));
             Assert.All(SharedNames, name => Assert.Single(selected, selection => selection.TestClass == name));
             Assert.Single(selected, selection => selection.TestClass == nameof(ProductionMemberReflectionGuardTests));
+            Assert.Single(selected, selection => selection.TestClass == nameof(GitRefLiteralGuardTests));
         }
         catch
         {

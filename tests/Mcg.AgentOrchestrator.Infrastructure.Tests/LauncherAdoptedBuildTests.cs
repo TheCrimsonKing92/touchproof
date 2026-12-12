@@ -183,6 +183,7 @@ public sealed class LauncherAdoptedBuildTests
             Directory.CreateDirectory(Path.Combine(Root, "scripts"));
             var sourceRoot = LauncherScriptTests.FindLauncherSourceRoot();
             File.Copy(Path.Combine(sourceRoot, "mcg-orchestrator.cmd"), Path.Combine(Root, "mcg-orchestrator.cmd"));
+            WorkerBuildAnalyzerPropertiesTests.CopyAnalyzerArgumentSource(sourceRoot, Root);
             foreach (var script in new[] { "Test-OrchestratorArtifactFreshness.ps1", "resolve-run-dir.ps1", "Update-AppDllGitHeadMarker.ps1" })
                 File.Copy(Path.Combine(sourceRoot, "scripts", script), Path.Combine(Root, "scripts", script));
             File.WriteAllText(SourceFile, "Console.WriteLine(\"fixture\");\n");

@@ -146,6 +146,7 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge : IClassFix
             _bindings = new WorkerBuildBridgeCandidateBindings(candidate);
             foreach (var file in new[] { "Invoke-WorkerBuildCheck.ps1", "WorkerBuildScopeToolCache.ps1", "WorkerBuildReceipt.psm1", "MtpTestRunner.psm1", "Invoke-TestSummary.ps1" })
                 File.Copy(Path.Combine(candidate, "scripts", file), Path.Combine(Root, "scripts", file));
+            WorkerBuildAnalyzerPropertiesTests.CopyAnalyzerArgumentSource(candidate, Root);
             var omitted = omitDependency ? typeof(WorkerBuildProjectScope).Assembly.GetName().Name : null;
             _bindings.WriteFixture(Root, omitted, invalidSource);
             var manager = "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/DotnetBuildEnvironmentManager.cs";

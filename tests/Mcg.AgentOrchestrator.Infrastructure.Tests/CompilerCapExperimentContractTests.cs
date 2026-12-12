@@ -46,7 +46,9 @@ public sealed class CompilerCapExperimentContractTests
             var args = p["Arguments"]!.AsArray().Select(a => a!.GetValue<string>()).ToArray();
             Assert.Contains(fixture.Project, args); // One array entry despite spaces and '&' in the path.
             Assert.Contains("-p:UseSharedCompilation=false", args);
-            Assert.DoesNotContain(args, a => a.Contains("RunAnalyzers=false", StringComparison.Ordinal));
+            Assert.DoesNotContain(args, argument => BuildAnalyzerArguments.Off.Contains(argument));
+            if (p["Phase"]!.GetValue<string>() == "build")
+                Assert.All(BuildAnalyzerArguments.On, property => Assert.Single(args, argument => argument == property));
             Assert.DoesNotContain(args, a => a.Contains("DOTNET_PROCESSOR_COUNT", StringComparison.Ordinal));
         });
         var arms = report["Arms"]!.AsArray();

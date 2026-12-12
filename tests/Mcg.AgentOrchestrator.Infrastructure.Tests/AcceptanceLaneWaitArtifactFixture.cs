@@ -23,9 +23,11 @@ internal sealed class AcceptanceLaneWaitArtifactFixture : IAsyncDisposable
             Prefix + ".out.log", Prefix + ".err.log", Prefix + ".exit.txt", Prefix + ".heartbeat.json",
             Prefix + ".result.json", Prefix + ".attempt.json");
         File.WriteAllText(Attempt.MetadataPath, JsonSerializer.Serialize(Attempt, Json));
+        var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
+            Path.Combine(DirectoryPath, "acceptance-gate-attempts"), TrunkBranchName.Default);
         Owner = new(new(Id, "goal", Root, "tree", "main", "commit", Prefix, 0, Environment.ProcessId, null),
             new AcceptanceGateEngineSettings(), options: new(LaneWaitSink: rows =>
-                ConductorParallelAcceptanceAttemptCoordinator.PersistLaneWaits(Attempt, rows)));
+                coordinator.PersistLaneWaits(Attempt, rows)));
     }
 
     internal void Write(params AcceptanceLaneWaitOccurrence[] rows) => File.WriteAllText(Attempt.MetadataPath,

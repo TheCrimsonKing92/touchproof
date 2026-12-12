@@ -1138,6 +1138,13 @@ function Set-MtpHermeticEnvironment {
     foreach ($name in @('PATH', 'PATHEXT', 'SystemRoot', 'WINDIR', 'COMSPEC', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'LOCALAPPDATA', 'TEMP', 'TMP', 'TMPDIR')) {
         [void]$allowedNames.Add($name)
     }
+    if (Test-MtpWindows) {
+        [void]$allowedNames.Add('SystemDrive')
+        if ([string]::IsNullOrWhiteSpace($env:SystemDrive)) {
+            # Windows components expand this path when writing caches.
+            $env:SystemDrive = [IO.Path]::GetPathRoot([Environment]::SystemDirectory).TrimEnd('\')
+        }
+    }
     foreach ($item in @(Get-ChildItem Env:)) {
         if (-not $allowedNames.Contains($item.Name) -and
             -not $item.Name.StartsWith('DOTNET_', [System.StringComparison]::OrdinalIgnoreCase) -and
@@ -2114,6 +2121,8 @@ function Invoke-MtpBuild {
         [switch]$RequireManagedClosure
     )
 
+    Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1') -ErrorAction Stop
+    $analyzerArguments = @(Get-BuildAnalyzerArguments)
     try {
         $fullRoot = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RepositoryRoot))
         $pathRoot = [IO.Path]::GetPathRoot($fullRoot)
@@ -2172,6 +2181,7 @@ function Invoke-MtpBuild {
             '-nodeReuse:false',
             "-p:McgBuildReceiptProject=$buildTarget"
         )
+        $arguments += $analyzerArguments
         $worktreeLock = $null
         $lockOwned = $false
         $lockWait = $null

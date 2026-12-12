@@ -28,7 +28,7 @@ public sealed class SettledAttemptCensusMemoTests
         fixture.ClearObservations();
         Assert.Equal(live.AttemptId, Assert.Single(Census()).AttemptId);
         AssertPaths([live.MetadataPath], fixture.Reads);
-        Assert.Equal(10, fixture.Coordinator.SettledCensusSkipCount);
+        Assert.Equal(singleGoal ? 10 : 0, fixture.Coordinator.SettledCensusSkipCount);
         Assert.All(settled, attempt => Assert.Equal(0, fixture.Classifications.GetValueOrDefault(attempt.AttemptId)));
 
         var rewritten = settled[3];
@@ -38,9 +38,9 @@ public sealed class SettledAttemptCensusMemoTests
         Assert.True(File.GetLastWriteTimeUtc(rewritten.MetadataPath) > oldStamp);
         fixture.ClearObservations();
         Assert.Equal(live.AttemptId, Assert.Single(Census()).AttemptId);
-        AssertPaths([rewritten.MetadataPath, live.MetadataPath], fixture.Reads);
-        Assert.Equal(19, fixture.Coordinator.SettledCensusSkipCount);
-        Assert.True(fixture.Classifications.GetValueOrDefault(rewritten.AttemptId) > 0);
+        AssertPaths(singleGoal ? [rewritten.MetadataPath, live.MetadataPath] : [live.MetadataPath], fixture.Reads);
+        Assert.Equal(singleGoal ? 19 : 0, fixture.Coordinator.SettledCensusSkipCount);
+        Assert.Equal(singleGoal, fixture.Classifications.GetValueOrDefault(rewritten.AttemptId) > 0);
     }
 
     [Fact]
@@ -66,7 +66,7 @@ public sealed class SettledAttemptCensusMemoTests
         Assert.Empty(fixture.Coordinator.GetAllCapacityReservingAttempts());
         Assert.Empty(fixture.Reads);
         Assert.Empty(fixture.Classifications);
-        Assert.Equal(1, fixture.Coordinator.SettledCensusSkipCount);
+        Assert.Equal(0, fixture.Coordinator.SettledCensusSkipCount);
     }
 
     [Theory]
@@ -89,7 +89,7 @@ public sealed class SettledAttemptCensusMemoTests
             if (running) Assert.Equal(attempt.AttemptId, Assert.Single(census).AttemptId);
             else Assert.Empty(census);
             AssertPaths(running || call == 0 ? [attempt.MetadataPath] : [], fixture.Reads);
-            Assert.Equal(!running && call == 1 ? 1 : 0, fixture.Coordinator.SettledCensusSkipCount);
+            Assert.Equal(0, fixture.Coordinator.SettledCensusSkipCount);
         }
     }
 
