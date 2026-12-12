@@ -838,6 +838,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     {
         _attemptEnumerationObserver?.Invoke(Path.GetFullPath(_rootDirectory));
         var attempts = GetUnreconciledAttempts(Directory.EnumerateDirectories(_rootDirectory)
+            .Where(directory => !_liveAttemptIndex.IsRecoveryDirectory(directory))
             .Select(Path.GetFileName).OfType<string>());
         _liveAttemptIndex.TryRebuild(observed, attempts.Select(attempt =>
             new LiveAcceptanceAttemptIndex.Entry(attempt.GoalId, attempt.AttemptId)).ToArray());
