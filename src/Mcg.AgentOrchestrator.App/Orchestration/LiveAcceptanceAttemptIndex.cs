@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -21,6 +22,8 @@ internal sealed class LiveAcceptanceAttemptIndex
     private readonly string _fallbackRecoveryDirectory;
     private readonly string _rootRecoveryDirectory;
     private readonly string _rootRecoveryRevisionPath;
+    private readonly string _recoveryParent;
+    private readonly string _recoveryDirectoryPrefix;
     private readonly string _mutexName;
 
     internal LiveAcceptanceAttemptIndex(string root)
@@ -34,6 +37,8 @@ internal sealed class LiveAcceptanceAttemptIndex
         _rootRecoveryRevisionPath = Path.Combine(_rootRecoveryDirectory, RecoveryRevisionFileName);
         var lockRoot = OperatingSystem.IsWindows() ? _root.ToUpperInvariant() : _root;
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(lockRoot)));
+        _recoveryParent = Path.GetDirectoryName(_root) ?? _root;
+        _recoveryDirectoryPrefix = $".live-index-recovery-{hash[..24]}-";
         _mutexName = $"Local\\mcg-live-attempt-index-{hash[..24]}";
     }
 
@@ -43,8 +48,11 @@ internal sealed class LiveAcceptanceAttemptIndex
     // the coordinator evaluates holder state. A superseded scan cannot replace a newer snapshot.
     internal sealed record Snapshot(int Version, bool Initialized, Guid Revision, Entry[] Entries)
     {
-        internal (Guid? Sibling, Guid? Fallback, Guid? Root)? RecoveryRevisions { get; init; }
+        internal RecoveryState? Recovery { get; init; }
     }
+
+    internal sealed record RecoveryState(
+        (Guid? Sibling, Guid? Fallback, Guid? Root) Revisions, string[] Directories);
 
     internal Snapshot? Read()
     {
@@ -54,15 +62,16 @@ internal sealed class LiveAcceptanceAttemptIndex
             {
                 var snapshot = ReadSnapshot();
                 if (!Directory.Exists(_recoveryDirectory) && !Directory.Exists(_fallbackRecoveryDirectory) &&
-                    !File.Exists(_rootRecoveryRevisionPath))
+                    !File.Exists(_rootRecoveryRevisionPath) && !FindRecoveryDirectories().Any())
                     return snapshot;
 
                 return UnderRecoveryLock(() =>
                 {
-                    if (ReadRecoveryRevisions() is not { } revisions) return snapshot;
+                    var recovery = ReadRecoveryState();
+                    if (recovery is null) return snapshot;
                     return new Snapshot(Version, false, snapshot?.Revision ?? Guid.Empty, [])
                     {
-                        RecoveryRevisions = revisions
+                        Recovery = recovery
                     };
                 });
             });
@@ -104,17 +113,20 @@ internal sealed class LiveAcceptanceAttemptIndex
 
         TryUpdate(current =>
         {
-            if (observed?.RecoveryRevisions is { } recoveryRevisions)
+            if (observed?.Recovery is { } recovery)
             {
                 if ((current?.Revision ?? Guid.Empty) != observed.Revision) return;
                 UnderRecoveryLock(() =>
                 {
-                    if (ReadRecoveryRevisions() != recoveryRevisions) return false;
+                    var latest = ReadRecoveryState();
+                    if (latest is null || latest.Revisions != recovery.Revisions ||
+                        !latest.Directories.SequenceEqual(recovery.Directories)) return false;
                     Publish(initialized: true, entries);
-                    if (recoveryRevisions.Sibling is not null) ClearRecoveryRevision(_recoveryDirectory);
-                    if (recoveryRevisions.Fallback is not null) ClearRecoveryRevision(_fallbackRecoveryDirectory);
+                    if (recovery.Revisions.Sibling is not null) ClearRecoveryRevision(_recoveryDirectory);
+                    if (recovery.Revisions.Fallback is not null) ClearRecoveryRevision(_fallbackRecoveryDirectory);
                     // Another census may have already listed this subdirectory.
-                    if (recoveryRevisions.Root is not null) File.Delete(_rootRecoveryRevisionPath);
+                    if (recovery.Revisions.Root is not null) File.Delete(_rootRecoveryRevisionPath);
+                    foreach (var directory in recovery.Directories) Directory.Delete(directory);
                     return true;
                 });
             }
@@ -219,26 +231,45 @@ internal sealed class LiveAcceptanceAttemptIndex
     private bool PublishWithRecovery(Action publishMetadata) =>
         UnderRecoveryLock(() =>
         {
-            // If both sibling paths are obstructed, a subdirectory can still be created
-            // under the attempts root when its ACL denies only file creation. Its revision
-            // is written inside that subdirectory and invalidates the census without
-            // modifying the blocked index. The census compares revisions to fence older scans.
-            var revision = Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N"));
+            var generation = Guid.NewGuid().ToString("N");
+            var revision = Encoding.UTF8.GetBytes(generation);
             if (!TryWriteRecoveryRevision(_recoveryDirectory, revision) &&
-                !TryWriteRecoveryRevision(_fallbackRecoveryDirectory, revision))
-                TryWriteRecoveryRevision(_rootRecoveryDirectory, revision);
+                !TryWriteRecoveryRevision(_fallbackRecoveryDirectory, revision) &&
+                !TryWriteRecoveryRevision(_rootRecoveryDirectory, revision))
+            {
+                // If the index and all fixed recovery paths are blocked, the name of a
+                // fresh sibling directory carries the revision. It requires directory
+                // creation only, and a census checks this namespace without listing
+                // attempt directories until it sees a recovery marker.
+                try
+                {
+                    Directory.CreateDirectory(Path.Combine(_recoveryParent, _recoveryDirectoryPrefix + generation));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+                {
+                    Trace.TraceWarning($"Could not record recovery for acceptance attempt index '{_path}': {ex.Message}");
+                }
+            }
 
             publishMetadata();
             return true;
         });
 
-    private (Guid? Sibling, Guid? Fallback, Guid? Root)? ReadRecoveryRevisions()
+    private RecoveryState? ReadRecoveryState()
     {
         var sibling = ReadRecoveryRevision(_recoveryDirectory);
         var fallback = ReadRecoveryRevision(_fallbackRecoveryDirectory);
         var root = ReadRecoveryRevision(_rootRecoveryDirectory);
-        return sibling is null && fallback is null && root is null ? null : (sibling, fallback, root);
+        var directories = FindRecoveryDirectories().Order(StringComparer.Ordinal).ToArray();
+        return sibling is null && fallback is null && root is null && directories.Length == 0
+            ? null
+            : new RecoveryState((sibling, fallback, root), directories);
     }
+
+    private IEnumerable<string> FindRecoveryDirectories() =>
+        Directory.EnumerateDirectories(_recoveryParent, _recoveryDirectoryPrefix + "*")
+            .Where(directory => Guid.TryParseExact(Path.GetFileName(directory).AsSpan(_recoveryDirectoryPrefix.Length),
+                "N", out _));
 
     private static Guid? ReadRecoveryRevision(string directory)
     {

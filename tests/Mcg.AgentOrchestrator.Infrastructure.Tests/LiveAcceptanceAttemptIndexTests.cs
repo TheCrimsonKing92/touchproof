@@ -151,12 +151,14 @@ public sealed class LiveAcceptanceAttemptIndexTests
     }
 
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(true, false, false)]
-    [InlineData(true, true, false)]
-    [InlineData(true, true, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, true, true)]
     public void UnwritableIndex_PersistsMetadataAndForcesFreshCensus(
-        bool blockInvalidation, bool blockRecoveryDirectory, bool blockFallbackRecoveryDirectory)
+        bool blockInvalidation, bool blockRecoveryDirectory, bool blockFallbackRecoveryDirectory,
+        bool blockRootRecoveryDirectory)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows directory ACLs.");
         if (!OperatingSystem.IsWindows()) return;
@@ -176,10 +178,13 @@ public sealed class LiveAcceptanceAttemptIndexTests
         var originalAttributes = File.GetAttributes(fixture.IndexPath);
         var recoveryDirectory = fixture.Root + ".live-index-recovery";
         var fallbackRecoveryDirectory = fixture.Root + ".live-index-recovery-fallback";
+        var rootRecoveryDirectory = fixture.IndexPath + ".recovery";
         if (blockRecoveryDirectory)
             File.WriteAllText(recoveryDirectory, "Occupied recovery path");
         if (blockFallbackRecoveryDirectory)
             File.WriteAllText(fallbackRecoveryDirectory, "Occupied recovery path");
+        if (blockRootRecoveryDirectory)
+            File.WriteAllText(rootRecoveryDirectory, "Occupied recovery path");
         string[] expected;
         try
         {
@@ -198,6 +203,12 @@ public sealed class LiveAcceptanceAttemptIndexTests
             var published = writer.CreateAttemptForTests(NewCandidate());
             Assert.True(File.Exists(published.MetadataPath));
             expected = new[] { existing.AttemptId, published.AttemptId }.Order().ToArray();
+            if (blockRootRecoveryDirectory)
+            {
+                Assert.Equal(snapshot.Revision, fixture.ReadIndex().Revision);
+                Assert.Equal("Occupied recovery path", File.ReadAllText(rootRecoveryDirectory));
+                File.Delete(rootRecoveryDirectory);
+            }
             if (blockRecoveryDirectory)
             {
                 Assert.Equal("Occupied recovery path", File.ReadAllText(recoveryDirectory));
