@@ -353,6 +353,8 @@ public sealed class ConductorBatchLoopTestsLegacyHolderAdmission(ITestOutputHelp
             if (receiptCase == "unreconciled") legacy = legacy with { ReconciledAt = null };
             File.WriteAllText(legacy.MetadataPath, JsonSerializer.Serialize(legacy, json));
             var originalReceipt = File.ReadAllText(receiptPath);
+            // Reseed from the fixture's rewritten artifacts so the successor validates the receipt.
+            File.Delete(Path.Combine(root, LiveAcceptanceAttemptIndex.FileName));
             var successor = CreateCoordinator();
             for (var census = 0; census < 2; census++)
             {
