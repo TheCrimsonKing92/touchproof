@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Security.Cryptography;
 using System.Text;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -53,12 +54,6 @@ internal sealed record AcceptanceSelectedExecutionSessionSuspension(string MissI
         var content = JsonSerializer.Serialize(value);
         if (File.Exists(path) && File.ReadAllText(path) == content) return;
         Directory.CreateDirectory(home);
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporary, content);
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally { File.Delete(temporary); }
+        AtomicFile.WriteAllText(path, content);
     }
 }

@@ -27,14 +27,7 @@ public sealed class MultiRepositoryAcceptanceReceiptStore(string orchestratorDir
     public void Write(MultiRepositoryAcceptanceReceipt receipt, GoalRepositorySet repositories)
     {
         if (!receipt.IsComplete(repositories)) throw new ArgumentException("Incomplete repository receipt.", nameof(receipt));
-        Directory.CreateDirectory(DirectoryPath);
-        var temporary = Path.Combine(DirectoryPath, Guid.NewGuid().ToString("N") + ".tmp");
-        try
-        {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(receipt));
-            File.Move(temporary, ReceiptPath(receipt.GoalId), overwrite: true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        AtomicFile.WriteAllText(ReceiptPath(receipt.GoalId), JsonSerializer.Serialize(receipt));
     }
 
     public void MarkStale(GoalId goalId)
