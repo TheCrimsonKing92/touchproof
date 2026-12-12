@@ -20,6 +20,12 @@ internal static class ConductorDriverTestHelpers
             new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus,
                 ProviderConnectionResult.SignedIn, ObservedAt: DateTimeOffset.UtcNow)).GetAwaiter().GetResult();
 
+    // Exercise dispatch checkpoints without probing the host's Codex login or launching a model.
+    internal static WorkerProfileCatalog CheckpointWorkerProfiles() =>
+        WorkerProfileCatalog.Default().Upsert(new WorkerProfile(
+            WorkerProfileDispatcher.OpenAiSubscriptionProfileName,
+            "Write-Output 'Checkpoint worker' {subscriptionModelName} {subscriptionReasoningEffort} --sandbox {sandboxMode} --cd {workingDirectory}"));
+
     internal static ConductorParallelAcceptanceAttemptCoordinator SeedLiveAcceptanceAttempt(
         string root,
         Goal goal)

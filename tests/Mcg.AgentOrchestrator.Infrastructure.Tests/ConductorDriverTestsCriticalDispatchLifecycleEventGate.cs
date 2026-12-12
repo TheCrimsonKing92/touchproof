@@ -42,7 +42,7 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
         var savedCheckpoints = 0;
         const string operatorNote = "operator update after tick baseline";
         var driver = new ConductorDriver(
-            kernel, workspace, new FakeAcceptanceVerifier(), DefaultAgents(), WorkerProfileCatalog.Default(),
+            kernel, workspace, new FakeAcceptanceVerifier(), DefaultAgents(), ConductorDriverTestHelpers.CheckpointWorkerProfiles(),
             persistCriticalDispatchStart: (checkpoint, ids) =>
             {
                 checkpointCalls++;
@@ -92,8 +92,6 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
         Assert.Contains(kernel.GetGoal(goal.Id).Timeline, entry => entry.Message == operatorNote);
 
         clock.Advance();
-        // The assembly's worker-command guard substitutes the subscription launcher with
-        // a harmless local command; this never invokes a real model worker.
         var second = driver.AdvanceOnce(kernel.GetGoal(goal.Id), ConductorAutonomyPolicy.Conservative);
         Assert.IsType<ConductorAdvanceOutcome.Executed>(second.Outcome);
         Assert.True(savedCheckpoints > 0);
