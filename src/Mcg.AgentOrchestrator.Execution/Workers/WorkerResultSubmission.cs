@@ -147,20 +147,16 @@ public static class WorkerResultSubmission
             foreach (var message in verdict.Errors) error.WriteLine($"REJECTED: {message}");
             return 1;
         }
-        string? temporaryPath = null;
         try
         {
             var path = Path.GetFullPath(options["--path"]);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(new
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(new
             {
                 role = "Tester",
                 task_id = options["--task"],
                 submitted_at_utc = utcNow().ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
                 canonical_block = verdict.CanonicalBlock
             }));
-            File.Move(temporaryPath, path, overwrite: true);
             output.WriteLine($"ACCEPTED {options["--path"]}");
             return 0;
         }
@@ -168,10 +164,6 @@ public static class WorkerResultSubmission
         {
             error.WriteLine($"REJECTED: submission file not writable: {options["--path"]}");
             return 2;
-        }
-        finally
-        {
-            if (temporaryPath is not null && File.Exists(temporaryPath)) File.Delete(temporaryPath);
         }
     }
 

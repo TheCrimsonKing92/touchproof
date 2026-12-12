@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis;
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Owns file-local extracts for a bounded set of worktrees, never resolved cross-file membership.
-internal sealed class AcceptanceTestClassSourceCache
+internal sealed partial class AcceptanceTestClassSourceCache
 {
     // Retain enough active goal trees to avoid evicting each goal before the next conductor tick.
     internal const int MaxWorktrees = 16;
@@ -106,11 +106,13 @@ internal sealed class AcceptanceTestClassSourceCache
                 // Publish exactly the enumerated paths, dropping removed files even on cache hits.
                 // Forget or another root's eviction may have removed the entry during parsing.
                 if (_worktrees.TryGetValue(root, out var published)) _recency.Remove(published.Recency);
+                AccountFileReplacement(published?.Files, files);
                 _worktrees[root] = new WorktreeEntry(files, _recency.AddLast(root));
                 while (_worktrees.Count > MaxWorktrees)
                 {
                     _gates.Remove(_recency.First!.Value);
-                    _worktrees.Remove(_recency.First!.Value);
+                    _worktrees.Remove(_recency.First!.Value, out var expired);
+                    AccountFileReplacement(expired!.Files, null);
                     _recency.RemoveFirst();
                 }
                 if (retainValidatedExtracts) RetainValidatedFiles(root, files);
@@ -132,10 +134,12 @@ internal sealed class AcceptanceTestClassSourceCache
     {
         if (_retainedValidatedWorktrees.TryGetValue(root, out var published))
             _validatedRecency.Remove(published.Recency);
+        AccountFileReplacement(published?.Files, files);
         _retainedValidatedWorktrees[root] = new WorktreeEntry(files, _validatedRecency.AddLast(root));
         if (_retainedValidatedWorktrees.Count > MaxRetainedValidatedWorktrees)
         {
-            _retainedValidatedWorktrees.Remove(_validatedRecency.First!.Value);
+            _retainedValidatedWorktrees.Remove(_validatedRecency.First!.Value, out var expired);
+            AccountFileReplacement(expired!.Files, null);
             _validatedRecency.RemoveFirst();
         }
     }
@@ -168,17 +172,18 @@ internal sealed class AcceptanceTestClassSourceCache
         bool? hasSyntaxErrors = null;
         AcceptanceTestClassSourceScanner.FileExtract extract;
         if (extractFile is not null)
-            extract = extractFile(path);
+            extract = AcceptanceSourceExtractIdentifiers.Canonicalize(extractFile(path));
         else
         {
             var text = sourceTexts is null ? SelectionFileReadProbe.ReadAllText(path)
                 : sourceTexts.Read(path, out length, out lastWriteUtc);
             var hash = store is null ? null : AcceptanceTestClassSourceExtractStore.HashText(text);
             if (hash is not null && store!.TryRead(hash, out extract))
-                return new CachedFile(length, lastWriteUtc, extract, parses, HasSyntaxErrors: null);
+                return new CachedFile(length, lastWriteUtc, AcceptanceSourceExtractIdentifiers.Canonicalize(extract),
+                    parses, HasSyntaxErrors: null);
             // Hash and parse the same decoded string, even if the file changes during extraction.
             if (parsedSources is null && extractText is not null)
-                extract = extractText(text);
+                extract = AcceptanceSourceExtractIdentifiers.Canonicalize(extractText(text));
             else
             {
                 var syntax = parsedSources?.Parse(path, text, length, lastWriteUtc) ??
@@ -200,7 +205,10 @@ internal sealed class AcceptanceTestClassSourceCache
             var root = Path.GetFullPath(worktreePath);
             _gates.Remove(root);
             if (_worktrees.Remove(root, out var entry))
+            {
                 _recency.Remove(entry.Recency);
+                AccountFileReplacement(entry.Files, null);
+            }
         }
     }
 
@@ -225,7 +233,10 @@ internal sealed class AcceptanceTestClassSourceCache
     }
 
     private sealed record CachedFile(long Length, DateTime LastWriteUtc,
-        AcceptanceTestClassSourceScanner.FileExtract Extract, int Parses, bool? HasSyntaxErrors);
+        AcceptanceTestClassSourceScanner.FileExtract Extract, int Parses, bool? HasSyntaxErrors)
+    {
+        internal long EstimatedBytes { get; } = EstimateExtract(Extract);
+    }
     private sealed record WorktreeEntry(Dictionary<string, CachedFile> Files, LinkedListNode<string> Recency);
 
     private sealed class Scope(Action restore) : IDisposable

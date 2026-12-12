@@ -1,0 +1,637 @@
+{
+  "BaseCommit": "fc1544632ada552ffc23ea7a7102df109c6d7bc8",
+  "Before": {
+    "ChangedPaths": [
+      "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/ChangedSource.cs"
+    ],
+    "Outcome": "Resolved",
+    "TestClassNames": [
+      "ChangedSourceTests"
+    ],
+    "Reason": null,
+    "FocusedMethods": [
+      "Before"
+    ],
+    "Declarations": [
+      {
+        "Path": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ChangedSourceTests.cs",
+        "Symbols": {
+          "DeclaredTypes": [
+            {
+              "Name": "ChangedSourceTests",
+              "IsPartial": false,
+              "ReferencedIdentifiers": [
+                "public",
+                "class",
+                "Fact",
+                "void",
+                "Before",
+                "_",
+                "new",
+                "ChangedSource"
+              ],
+              "StartLine": 3,
+              "EndLine": 3,
+              "Members": [
+                {
+                  "Name": "Before",
+                  "StartLine": 3,
+                  "EndLine": 3,
+                  "ReferencedIdentifiers": [
+                    "Fact",
+                    "public",
+                    "void",
+                    "Before",
+                    "_",
+                    "new",
+                    "ChangedSource"
+                  ]
+                }
+              ],
+              "NestedTypes": [],
+              "UnattributedIdentifiers": [
+                "public",
+                "class"
+              ],
+              "UnattributedLines": [
+                3
+              ]
+            }
+          ],
+          "TestClassNames": [
+            "ChangedSourceTests"
+          ]
+        },
+        "FocusedFacts": {
+          "Types": [
+            {
+              "SimpleName": "ChangedSourceTests",
+              "QualifiedName": "Fixture.ChangedSourceTests",
+              "IsClassOrNonStructRecord": true,
+              "TestMethodNames": [
+                "Before"
+              ],
+              "HasBaseList": false,
+              "MethodAttributeNames": [
+                "Fact"
+              ],
+              "Shape": {
+                "IsAbstract": false,
+                "IsPublic": true,
+                "IsStatic": false,
+                "IsRecord": false,
+                "HasTypeParameters": false,
+                "IsStructOrInterface": false,
+                "IsNested": false,
+                "BaseTypeNames": [],
+                "Attributes": [],
+                "Methods": [
+                  {
+                    "Name": "Before",
+                    "Attributes": [
+                      {
+                        "Name": "Fact",
+                        "HasTwoStringLiteralArguments": false,
+                        "FirstArgument": null,
+                        "SecondArgument": null
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "ContainsDiagnostics": false,
+          "ContainsErrorDiagnostics": false,
+          "ContainsDirectives": false,
+          "Usings": [
+            {
+              "Name": "Xunit",
+              "HasAlias": false,
+              "IsGlobal": false
+            }
+          ]
+        }
+      },
+      {
+        "Path": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/UnrelatedTests.cs",
+        "Symbols": {
+          "DeclaredTypes": [
+            {
+              "Name": "UnrelatedTests",
+              "IsPartial": false,
+              "ReferencedIdentifiers": [
+                "public",
+                "class",
+                "Fact",
+                "void",
+                "Runs"
+              ],
+              "StartLine": 1,
+              "EndLine": 1,
+              "Members": [
+                {
+                  "Name": "Runs",
+                  "StartLine": 1,
+                  "EndLine": 1,
+                  "ReferencedIdentifiers": [
+                    "Fact",
+                    "public",
+                    "void",
+                    "Runs"
+                  ]
+                }
+              ],
+              "NestedTypes": [],
+              "UnattributedIdentifiers": [
+                "public",
+                "class"
+              ],
+              "UnattributedLines": [
+                1
+              ]
+            }
+          ],
+          "TestClassNames": [
+            "UnrelatedTests"
+          ]
+        },
+        "FocusedFacts": {
+          "Types": [
+            {
+              "SimpleName": "UnrelatedTests",
+              "QualifiedName": "Fixture.UnrelatedTests",
+              "IsClassOrNonStructRecord": true,
+              "TestMethodNames": [
+                "Runs"
+              ],
+              "HasBaseList": false,
+              "MethodAttributeNames": [
+                "Fact"
+              ],
+              "Shape": {
+                "IsAbstract": false,
+                "IsPublic": true,
+                "IsStatic": false,
+                "IsRecord": false,
+                "HasTypeParameters": false,
+                "IsStructOrInterface": false,
+                "IsNested": false,
+                "BaseTypeNames": [],
+                "Attributes": [],
+                "Methods": [
+                  {
+                    "Name": "Runs",
+                    "Attributes": [
+                      {
+                        "Name": "Fact",
+                        "HasTwoStringLiteralArguments": false,
+                        "FirstArgument": null,
+                        "SecondArgument": null
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "ContainsDiagnostics": false,
+          "ContainsErrorDiagnostics": false,
+          "ContainsDirectives": false,
+          "Usings": []
+        }
+      }
+    ],
+    "AcceptanceExtracts": [
+      {
+        "Constants": [],
+        "Classes": [
+          {
+            "FullName": "Fixture.ChangedSourceTests",
+            "ShortName": "ChangedSourceTests",
+            "Abstract": false,
+            "BaseName": null,
+            "HasFacts": true,
+            "Collection": {
+              "Kind": 0,
+              "Value": null
+            },
+            "IsolationTraits": []
+          }
+        ],
+        "Ancestry": {
+          "Classes": [
+            {
+              "FullName": "Fixture.ChangedSourceTests",
+              "LookupName": "Fixture.ChangedSourceTests",
+              "BaseName": null,
+              "Attributes": [
+                "Fact"
+              ],
+              "Scopes": [
+                {
+                  "Prefix": "Fixture.ChangedSourceTests",
+                  "Usings": []
+                },
+                {
+                  "Prefix": "Fixture",
+                  "Usings": []
+                },
+                {
+                  "Prefix": "",
+                  "Usings": [
+                    {
+                      "Target": "Xunit",
+                      "Alias": null
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "GlobalUsings": []
+        }
+      },
+      {
+        "Constants": [],
+        "Classes": [
+          {
+            "FullName": "Fixture.UnrelatedTests",
+            "ShortName": "UnrelatedTests",
+            "Abstract": false,
+            "BaseName": null,
+            "HasFacts": true,
+            "Collection": {
+              "Kind": 0,
+              "Value": null
+            },
+            "IsolationTraits": []
+          }
+        ],
+        "Ancestry": {
+          "Classes": [
+            {
+              "FullName": "Fixture.UnrelatedTests",
+              "LookupName": "Fixture.UnrelatedTests",
+              "BaseName": null,
+              "Attributes": [
+                "Fact"
+              ],
+              "Scopes": [
+                {
+                  "Prefix": "Fixture.UnrelatedTests",
+                  "Usings": []
+                },
+                {
+                  "Prefix": "Fixture",
+                  "Usings": []
+                },
+                {
+                  "Prefix": "",
+                  "Usings": []
+                }
+              ]
+            }
+          ],
+          "GlobalUsings": []
+        }
+      }
+    ],
+    "AcceptanceClasses": [
+      {
+        "FullName": "Fixture.ChangedSourceTests",
+        "Collection": null,
+        "Constraint": null,
+        "CollectionUnknown": false
+      },
+      {
+        "FullName": "Fixture.UnrelatedTests",
+        "Collection": null,
+        "Constraint": null,
+        "CollectionUnknown": false
+      }
+    ]
+  },
+  "After": {
+    "ChangedPaths": [
+      "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/ChangedSource.cs"
+    ],
+    "Outcome": "Resolved",
+    "TestClassNames": [],
+    "Reason": null,
+    "FocusedMethods": [
+      "AfterRewrite"
+    ],
+    "Declarations": [
+      {
+        "Path": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ChangedSourceTests.cs",
+        "Symbols": {
+          "DeclaredTypes": [
+            {
+              "Name": "ChangedSourceTests",
+              "IsPartial": true,
+              "ReferencedIdentifiers": [
+                "public",
+                "partial",
+                "class",
+                "Theory",
+                "InlineData",
+                "void",
+                "AfterRewrite",
+                "int",
+                "value"
+              ],
+              "StartLine": 3,
+              "EndLine": 6,
+              "Members": [
+                {
+                  "Name": "AfterRewrite",
+                  "StartLine": 5,
+                  "EndLine": 5,
+                  "ReferencedIdentifiers": [
+                    "Theory",
+                    "InlineData",
+                    "public",
+                    "void",
+                    "AfterRewrite",
+                    "int",
+                    "value"
+                  ]
+                }
+              ],
+              "NestedTypes": [],
+              "UnattributedIdentifiers": [
+                "public",
+                "partial",
+                "class"
+              ],
+              "UnattributedLines": [
+                3,
+                4,
+                6
+              ]
+            }
+          ],
+          "TestClassNames": [
+            "ChangedSourceTests"
+          ]
+        },
+        "FocusedFacts": {
+          "Types": [
+            {
+              "SimpleName": "ChangedSourceTests",
+              "QualifiedName": "Fixture.ChangedSourceTests",
+              "IsClassOrNonStructRecord": true,
+              "TestMethodNames": [
+                "AfterRewrite"
+              ],
+              "HasBaseList": false,
+              "MethodAttributeNames": [
+                "Theory",
+                "InlineData"
+              ],
+              "Shape": {
+                "IsAbstract": false,
+                "IsPublic": true,
+                "IsStatic": false,
+                "IsRecord": false,
+                "HasTypeParameters": false,
+                "IsStructOrInterface": false,
+                "IsNested": false,
+                "BaseTypeNames": [],
+                "Attributes": [],
+                "Methods": [
+                  {
+                    "Name": "AfterRewrite",
+                    "Attributes": [
+                      {
+                        "Name": "Theory",
+                        "HasTwoStringLiteralArguments": false,
+                        "FirstArgument": null,
+                        "SecondArgument": null
+                      },
+                      {
+                        "Name": "InlineData",
+                        "HasTwoStringLiteralArguments": false,
+                        "FirstArgument": null,
+                        "SecondArgument": null
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "ContainsDiagnostics": false,
+          "ContainsErrorDiagnostics": false,
+          "ContainsDirectives": false,
+          "Usings": [
+            {
+              "Name": "Xunit",
+              "HasAlias": false,
+              "IsGlobal": false
+            }
+          ]
+        }
+      },
+      {
+        "Path": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/UnrelatedTests.cs",
+        "Symbols": {
+          "DeclaredTypes": [
+            {
+              "Name": "UnrelatedTests",
+              "IsPartial": false,
+              "ReferencedIdentifiers": [
+                "public",
+                "class",
+                "Fact",
+                "void",
+                "Runs"
+              ],
+              "StartLine": 1,
+              "EndLine": 1,
+              "Members": [
+                {
+                  "Name": "Runs",
+                  "StartLine": 1,
+                  "EndLine": 1,
+                  "ReferencedIdentifiers": [
+                    "Fact",
+                    "public",
+                    "void",
+                    "Runs"
+                  ]
+                }
+              ],
+              "NestedTypes": [],
+              "UnattributedIdentifiers": [
+                "public",
+                "class"
+              ],
+              "UnattributedLines": [
+                1
+              ]
+            }
+          ],
+          "TestClassNames": [
+            "UnrelatedTests"
+          ]
+        },
+        "FocusedFacts": {
+          "Types": [
+            {
+              "SimpleName": "UnrelatedTests",
+              "QualifiedName": "Fixture.UnrelatedTests",
+              "IsClassOrNonStructRecord": true,
+              "TestMethodNames": [
+                "Runs"
+              ],
+              "HasBaseList": false,
+              "MethodAttributeNames": [
+                "Fact"
+              ],
+              "Shape": {
+                "IsAbstract": false,
+                "IsPublic": true,
+                "IsStatic": false,
+                "IsRecord": false,
+                "HasTypeParameters": false,
+                "IsStructOrInterface": false,
+                "IsNested": false,
+                "BaseTypeNames": [],
+                "Attributes": [],
+                "Methods": [
+                  {
+                    "Name": "Runs",
+                    "Attributes": [
+                      {
+                        "Name": "Fact",
+                        "HasTwoStringLiteralArguments": false,
+                        "FirstArgument": null,
+                        "SecondArgument": null
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "ContainsDiagnostics": false,
+          "ContainsErrorDiagnostics": false,
+          "ContainsDirectives": false,
+          "Usings": []
+        }
+      }
+    ],
+    "AcceptanceExtracts": [
+      {
+        "Constants": [],
+        "Classes": [
+          {
+            "FullName": "Fixture.ChangedSourceTests",
+            "ShortName": "ChangedSourceTests",
+            "Abstract": false,
+            "BaseName": null,
+            "HasFacts": true,
+            "Collection": {
+              "Kind": 0,
+              "Value": null
+            },
+            "IsolationTraits": []
+          }
+        ],
+        "Ancestry": {
+          "Classes": [
+            {
+              "FullName": "Fixture.ChangedSourceTests",
+              "LookupName": "Fixture.ChangedSourceTests",
+              "BaseName": null,
+              "Attributes": [
+                "Theory",
+                "InlineData"
+              ],
+              "Scopes": [
+                {
+                  "Prefix": "Fixture.ChangedSourceTests",
+                  "Usings": []
+                },
+                {
+                  "Prefix": "Fixture",
+                  "Usings": []
+                },
+                {
+                  "Prefix": "",
+                  "Usings": [
+                    {
+                      "Target": "Xunit",
+                      "Alias": null
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "GlobalUsings": []
+        }
+      },
+      {
+        "Constants": [],
+        "Classes": [
+          {
+            "FullName": "Fixture.UnrelatedTests",
+            "ShortName": "UnrelatedTests",
+            "Abstract": false,
+            "BaseName": null,
+            "HasFacts": true,
+            "Collection": {
+              "Kind": 0,
+              "Value": null
+            },
+            "IsolationTraits": []
+          }
+        ],
+        "Ancestry": {
+          "Classes": [
+            {
+              "FullName": "Fixture.UnrelatedTests",
+              "LookupName": "Fixture.UnrelatedTests",
+              "BaseName": null,
+              "Attributes": [
+                "Fact"
+              ],
+              "Scopes": [
+                {
+                  "Prefix": "Fixture.UnrelatedTests",
+                  "Usings": []
+                },
+                {
+                  "Prefix": "Fixture",
+                  "Usings": []
+                },
+                {
+                  "Prefix": "",
+                  "Usings": []
+                }
+              ]
+            }
+          ],
+          "GlobalUsings": []
+        }
+      }
+    ],
+    "AcceptanceClasses": [
+      {
+        "FullName": "Fixture.ChangedSourceTests",
+        "Collection": null,
+        "Constraint": null,
+        "CollectionUnknown": false
+      },
+      {
+        "FullName": "Fixture.UnrelatedTests",
+        "Collection": null,
+        "Constraint": null,
+        "CollectionUnknown": false
+      }
+    ]
+  }
+}

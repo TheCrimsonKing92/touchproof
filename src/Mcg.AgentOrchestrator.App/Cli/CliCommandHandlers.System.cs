@@ -51,19 +51,6 @@ internal static partial class CliCommandHandlers
             .ToList();
     }
 
-    private static (IReadOnlyList<CollaborationItem> Remaining, bool PrintedCrossGoal) PrintCrossGoalAttentionItems(
-        AgentOrchestratorKernel kernel, CollaborationItemStore store, IReadOnlySet<string>? parkedGoalIds = null)
-    {
-        var queue = CollaborationItemsForAttention(store.GetAttentionQueueAsync().GetAwaiter().GetResult(),
-            kernel, null, includeHistory: false);
-        if (parkedGoalIds is { Count: > 0 })
-            queue = queue.Where(item => item.GoalId is null || !parkedGoalIds.Contains(item.GoalId)).ToList();
-        var crossGoalItems = queue.Where(item => item.GoalId is null).ToList();
-        if (crossGoalItems.Count == 0) return (queue, false);
-        CollaborationItemsTextView.PrintAttentionQueue(crossGoalItems);
-        return (queue.Where(item => item.GoalId is not null).ToList(), true);
-    }
-
     private static CollaborationItem ResolveClarificationByShortId(
         IReadOnlyList<CollaborationItem> clarifications,
         IReadOnlyList<CollaborationItem> identityUniverse,
@@ -260,7 +247,11 @@ internal static partial class CliCommandHandlers
                     if (goalPrefix is null)
                     {
                         (IReadOnlyList<CollaborationItem> remainingShowQueue, bool printedShowCrossGoal) = includeHistory
-                            ? ([], false) : PrintCrossGoalAttentionItems(context.Kernel, store, parkedGoalIds);
+                            ? ([], false)
+                            : UnscopedAttentionQueueTextView.PrintCrossGoalItems(
+                                CollaborationItemsForAttention(store.GetAttentionQueueAsync().GetAwaiter().GetResult(),
+                                    context.Kernel, null, includeHistory: false),
+                                parkedGoalIds);
                         AttentionShowParkedState.PrintDecisions(context.Workspace, context.Kernel.Goals, store, parkedResolutions, showNow);
                         var environmentHeld = EnvironmentHoldAttentionView.Print(context.Kernel.Goals);
                         environmentHeld |= PlannerBriefAmendmentHoldAttentionView.Print(context.Kernel,
@@ -292,7 +283,11 @@ internal static partial class CliCommandHandlers
                             return false;
                         }
 
-                        if (showWaits.Count > 0) return false;
+                        if (showWaits.Count > 0)
+                        {
+                            UnscopedAttentionQueueTextView.PrintLandingEscalations(remainingShowQueue);
+                            return false;
+                        }
 
                         if ((environmentHeld || printedShowCrossGoal) && remainingShowQueue.Count == 0) return false;
                         var allClarifications = AllClarifications(store);
@@ -399,7 +394,10 @@ internal static partial class CliCommandHandlers
                 var retainedWaitCount = HumanWaitsTextView.Print(waits, listNow, goals: context.Kernel.Goals, compact: true);
                 PlannerBriefAmendmentHoldAttentionView.PrintWaits(amendmentWaits, Console.Out);
                 if (retainedWaitCount > 0 || (amendmentWaits.Length > 0 && goalItemIds.Length == 0))
+                {
+                    UnscopedAttentionQueueTextView.PrintLandingEscalations(queue, store);
                     return migratedHumanWaits > 0 || migratedCollaborationItems > 0;
+                }
 
                 if ((crossGoalItems.Count == 0 && !ownerQuestionHeld) || goalItemIds.Length > 0)
                     CollaborationItemsTextView.PrintAttentionQueue(

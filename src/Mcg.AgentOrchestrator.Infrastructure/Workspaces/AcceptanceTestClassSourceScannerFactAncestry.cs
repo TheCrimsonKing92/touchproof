@@ -38,13 +38,14 @@ internal static class AcceptanceTestClassSourceScannerFactAncestry
                     _ => default
                 }).Where(item => !item.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword))
                 .Select(ExtractUsing).ToArray(), StringComparer.Ordinal);
-            var lookupName = fullName.Replace('+', '.');
-            var scopes = Prefixes(lookupName).Select(prefix => new AncestryScope(prefix,
+            var lookupName = AcceptanceSourceExtractIdentifiers.Pool(fullName.Replace('+', '.'));
+            var scopes = Prefixes(lookupName).Select(prefix => new AncestryScope(AcceptanceSourceExtractIdentifiers.Pool(prefix),
                 directives.GetValueOrDefault(prefix) ?? [])).ToArray();
-            return new AncestryClass(fullName, lookupName, node.BaseList?.Types.FirstOrDefault()?.Type.ToString(),
+            return new AncestryClass(fullName, lookupName,
+                AcceptanceSourceExtractIdentifiers.PoolOptional(node.BaseList?.Types.FirstOrDefault()?.Type.ToString()),
                 node.Members.OfType<MethodDeclarationSyntax>()
                     .SelectMany(method => method.AttributeLists.SelectMany(list => list.Attributes))
-                    .Select(attribute => attribute.Name.ToString()).ToArray(), scopes);
+                    .Select(attribute => AcceptanceSourceExtractIdentifiers.Pool(attribute.Name.ToString())).ToArray(), scopes);
         }).ToArray();
         return new(classes, globals);
     }
@@ -134,7 +135,8 @@ internal static class AcceptanceTestClassSourceScannerFactAncestry
     }
 
     private static AncestryUsing ExtractUsing(UsingDirectiveSyntax node) =>
-        new(node.Name?.ToString() ?? "", node.Alias?.Name.Identifier.ValueText);
+        new(AcceptanceSourceExtractIdentifiers.Pool(node.Name?.ToString() ?? ""),
+            AcceptanceSourceExtractIdentifiers.PoolOptional(node.Alias?.Name.Identifier.ValueText));
 
     private static string NamespaceOf(SyntaxNode node) => string.Join(".", node.AncestorsAndSelf()
         .OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(item => item.Name.ToString()));

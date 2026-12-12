@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using Mcg.AgentOrchestrator.Core;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -11,6 +12,7 @@ internal static partial class FocusedEvidenceParsedRootCache
     {
         private readonly int _capacity;
         private readonly long _sourceByteBudget;
+        private readonly long _retainedByteBudget;
         private readonly Func<string, Stream> _openRead;
         private readonly object _sync = new();
         private readonly Dictionary<string, LinkedListNode<PathEntry>> _paths = new(PathComparer);
@@ -19,6 +21,7 @@ internal static partial class FocusedEvidenceParsedRootCache
         private readonly LinkedList<ContentEntry> _contentRecency = new();
         private long _contentVersion;
         private long _residentSourceBytes;
+        private long _estimatedRetainedBytes;
         private readonly Dictionary<string, Dictionary<Fingerprint, Lazy<ParsedFile>>> _loads = new(PathComparer);
         private readonly Dictionary<string, PendingContent> _contentLoads = new(StringComparer.Ordinal);
         // A caller may hold only ParsedFile.Root. Keep its wrapper available for as long as that root is live.
@@ -30,15 +33,29 @@ internal static partial class FocusedEvidenceParsedRootCache
         }
 
         internal Store(int capacity, long sourceByteBudget, Func<string, Stream>? openRead = null)
+            : this(capacity, sourceByteBudget, FocusedEvidenceParsedRootCache.RetainedByteBudget, openRead)
+        {
+        }
+
+        internal Store(int capacity, long sourceByteBudget, long retainedByteBudget, Func<string, Stream>? openRead = null)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourceByteBudget);
+            ArgumentOutOfRangeException.ThrowIfNegative(retainedByteBudget);
             _capacity = capacity;
             _sourceByteBudget = sourceByteBudget;
+            _retainedByteBudget = retainedByteBudget;
             _openRead = openRead ?? File.OpenRead;
         }
 
         internal long SourceByteBudget => _sourceByteBudget;
+        internal long RetainedByteBudget => _retainedByteBudget;
+        internal long EstimatedRetainedBytes => MeasureSize().EstimatedBytes;
+
+        internal SourceCacheSizeEstimate MeasureSize()
+        {
+            lock (_sync) return new(_contents.Count, _estimatedRetainedBytes);
+        }
 
         internal int Count
         {
@@ -48,6 +65,12 @@ internal static partial class FocusedEvidenceParsedRootCache
         internal long ResidentSourceBytes
         {
             get { lock (_sync) return _residentSourceBytes; }
+        }
+
+        internal bool HasPathUnder(string directory)
+        {
+            var prefix = DirectoryPrefix(directory);
+            lock (_sync) return _paths.Keys.Any(path => IsUnderPrefix(path, prefix));
         }
 
         internal ParsedFile Get(string path, Func<string, CompilationUnitSyntax> loadRoot) =>
@@ -61,6 +84,9 @@ internal static partial class FocusedEvidenceParsedRootCache
             {
                 return LoadUncached(path, parse, onParse);
             }
+
+            if (ContentKeyedRoot.Contains(fullPath))
+                return LoadContent(path, fullPath, null, parse, onParse);
 
             if (!TryFingerprint(fullPath, out var fingerprint))
             {
@@ -102,9 +128,7 @@ internal static partial class FocusedEvidenceParsedRootCache
         {
             try
             {
-                var bytes = ReadSourceBytes(path);
-                var hash = Convert.ToHexString(SHA256.HashData(bytes));
-                return LoadContent(path, fullPath, fingerprint, hash, bytes, parse, onParse);
+                return LoadContent(path, fullPath, fingerprint, parse, onParse);
             }
             finally
             {
@@ -118,20 +142,30 @@ internal static partial class FocusedEvidenceParsedRootCache
             }
         }
 
-        private ParsedFile LoadContent(string path, string fullPath, Fingerprint fingerprint, string hash,
-            byte[] bytes, Func<string, byte[], CompilationUnitSyntax> parse, Action? onParse)
+        private ParsedFile LoadContent(string path, string fullPath, Fingerprint? fingerprint,
+            Func<string, byte[], CompilationUnitSyntax> parse, Action? onParse)
         {
+            var bytes = ReadSourceBytes(path);
+            var hash = Convert.ToHexString(SHA256.HashData(bytes));
             PendingContent? pending = null;
             var ownsParse = false;
-            ParsedFile? content;
+            ParsedContent? content;
             lock (_sync)
             {
-                content = FindContent(hash)?.File;
+                content = FindContent(hash)?.Content;
                 if (content is null)
                 {
                     if (!_contentLoads.TryGetValue(hash, out pending))
                     {
-                        pending = new(() => Parse(path, bytes, parse));
+                        pending = new(() =>
+                        {
+                            var tree = parse(path, bytes).SyntaxTree;
+                            // Traverse a path-specific root so the retained pathless root keeps
+                            // the shared green tree without the materialized red descendants.
+                            var file = Create(tree.WithFilePath(path).GetCompilationUnitRoot());
+                            var pathlessRoot = tree.WithFilePath(string.Empty).GetCompilationUnitRoot();
+                            return new ParsedContent(file with { Root = pathlessRoot }, EstimateRetainedBytes(file));
+                        });
                         _contentLoads.Add(hash, pending);
                         ownsParse = true;
                     }
@@ -141,18 +175,20 @@ internal static partial class FocusedEvidenceParsedRootCache
 
             try
             {
-                content ??= pending!.File.Value;
+                content ??= pending!.Content.Value;
                 // Other paths can use the completed parse while this path's notification runs.
                 if (ownsParse) onParse?.Invoke();
-                if (bytes.LongLength > _sourceByteBudget ||
-                    !TryFingerprint(fullPath, out var after) || after != fingerprint)
-                    return Relabel(content, path);
+                if (bytes.LongLength > _sourceByteBudget || content.EstimatedBytes > _retainedByteBudget ||
+                    (fingerprint is { } before && (!TryFingerprint(fullPath, out var after) || after != before)))
+                    return Relabel(content.File, path);
 
                 lock (_sync)
                 {
                     var entry = RememberContent(hash, content, bytes.LongLength);
+                    if (fingerprint is not { } metadataFingerprint) return Relabel(entry.Content.File, path);
+
                     RemovePath(fullPath);
-                    var metadata = new PathEntry(fullPath, fingerprint, hash);
+                    var metadata = new PathEntry(fullPath, metadataFingerprint, hash);
                     _paths.Add(fullPath, _pathRecency.AddFirst(metadata));
                     if (_paths.Count > _capacity) RemovePath(_pathRecency.Last!.Value.Path);
                     return GetWrapper(metadata, entry, path);
@@ -178,20 +214,23 @@ internal static partial class FocusedEvidenceParsedRootCache
             return resident.Value;
         }
 
-        private ContentEntry RememberContent(string hash, ParsedFile content, long sourceBytes)
+        private ContentEntry RememberContent(string hash, ParsedContent content, long sourceBytes)
         {
             if (FindContent(hash) is { } resident) return resident;
-            while (_contents.Count >= _capacity || _residentSourceBytes > _sourceByteBudget - sourceBytes)
+            while (_contents.Count >= _capacity || _residentSourceBytes > _sourceByteBudget - sourceBytes ||
+                _estimatedRetainedBytes > _retainedByteBudget - content.EstimatedBytes)
             {
                 var oldest = _contentRecency.Last!.Value;
                 _contents.Remove(oldest.Hash);
                 _contentRecency.RemoveLast();
                 _residentSourceBytes -= oldest.SourceBytes;
+                _estimatedRetainedBytes -= oldest.Content.EstimatedBytes;
             }
 
             var entry = new ContentEntry(hash, content, ++_contentVersion, sourceBytes);
             _contents.Add(hash, _contentRecency.AddFirst(entry));
             _residentSourceBytes += sourceBytes;
+            _estimatedRetainedBytes += content.EstimatedBytes;
             return entry;
         }
 
@@ -207,7 +246,7 @@ internal static partial class FocusedEvidenceParsedRootCache
                 root.SyntaxTree.FilePath == path && _wrappers.TryGetValue(root, out var wrapper))
                 return wrapper;
 
-            var file = Relabel(content.File, path);
+            var file = Relabel(content.Content.File, path);
             metadata.ContentVersion = content.Version;
             metadata.Root = new(file.Root);
             _wrappers.Add(file.Root, file);
@@ -250,11 +289,12 @@ internal static partial class FocusedEvidenceParsedRootCache
             internal WeakReference<CompilationUnitSyntax>? Root { get; set; }
         }
 
-        private sealed record ContentEntry(string Hash, ParsedFile File, long Version, long SourceBytes);
+        private sealed record ParsedContent(ParsedFile File, long EstimatedBytes);
+        private sealed record ContentEntry(string Hash, ParsedContent Content, long Version, long SourceBytes);
 
-        private sealed class PendingContent(Func<ParsedFile> parse)
+        private sealed class PendingContent(Func<ParsedContent> parse)
         {
-            internal Lazy<ParsedFile> File { get; } = new(parse, LazyThreadSafetyMode.ExecutionAndPublication);
+            internal Lazy<ParsedContent> Content { get; } = new(parse, LazyThreadSafetyMode.ExecutionAndPublication);
             internal int Users { get; set; }
         }
     }

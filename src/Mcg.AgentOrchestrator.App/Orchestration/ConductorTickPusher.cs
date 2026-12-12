@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -15,6 +16,9 @@ public static class ConductorTickPusher
         var (deserialized, serialized) = snapshotBytes.Seal(pendingReadWork);
         ConductorBatchLoop.EmitProgress(FormattableString.Invariant(
             $"TICK_LOAD_COUNTERS tick={summary.Tick} {ConductorTickStepLedger.FormatSnapshotByteCounters(deserialized, serialized)}"));
+        ConductorBatchLoop.EmitProgress(SourceCacheSizeDiagnostics.Format(summary.Tick,
+            ReverseDependencyIndexCache.Default, FocusedEvidenceParsedRootCache.Shared,
+            AcceptanceTestClassSourceCache.Current, FocusedEvidenceDeclarationFactStore.Current));
         onTick?.Invoke(summary with
         {
             GoalSnapshotDeserializedUtf8Bytes = deserialized,
