@@ -10,6 +10,7 @@ internal static class TestCollectionGuardRules
     internal const string ExemptionsRelativePath = "config/isolated-collection-exemptions.json";
     internal const string DotnetBuildSlotsLaneName = "Dotnet build slots";
     internal const string DotnetBuildSlotsConstraint = "DotnetBuildSlots";
+    private const string DotnetBuildSlotsHostOnlyConstraint = "DotnetBuildSlotsHostOnly";
     internal const string DotnetBuildSlotsCollection = "DotnetBuildSlots";
 
     private const string ExplicitPlacementHint =
@@ -68,6 +69,15 @@ internal static class TestCollectionGuardRules
                 $"Add [Xunit.Collection(\"{isolatedCollection}\")] or a named exemption with a reason in {ExemptionsRelativePath}."))
             .ToArray();
     }
+
+    internal static IReadOnlyList<TestCollectionGuardViolation> FindDotnetBuildSlotMembershipViolations(
+        IReadOnlyList<AcceptanceTestClassDescriptor> descriptors) =>
+        descriptors.Where(item => item.Collection == DotnetBuildSlotsCollection &&
+                item.Constraint is not (DotnetBuildSlotsConstraint or DotnetBuildSlotsHostOnlyConstraint))
+            .Select(item => new TestCollectionGuardViolation(LaneMembershipRule, item.FullName, item.Collection,
+                item.Constraint is { } constraint ? [constraint] : [], [DotnetBuildSlotsConstraint],
+                $"Use [Xunit.Trait(\"Isolation\", \"{DotnetBuildSlotsConstraint}\")] for the '{DotnetBuildSlotsCollection}' collection."))
+            .ToArray();
 
     internal static IReadOnlyList<TestCollectionGuardViolation> FindUnisolatedDotnetBuildSlotClasses(
         IReadOnlyList<AcceptanceTestClassDescriptor> descriptors, IEnumerable<string> exemptClassNames) =>

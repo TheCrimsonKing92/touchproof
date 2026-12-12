@@ -103,8 +103,20 @@ internal static class DeveloperCompletionStructuralPreflight
         var descriptors = timings.Measure("test-class-scan", () => hasBuildSlotsConstraint
             ? AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, worktreePath)
             : AcceptanceTestClassSourceScanner.Scan(worktreePath));
+        string? partitionDiagnostic = null;
         if (hasBuildSlotsConstraint)
-            timings.Measure("lane-membership", () => AcceptanceBalancedLaneExpander.Partition(lanes, descriptors, settings.BalancedLanePool!));
+        {
+            violations.AddRange(TestCollectionGuardRules.FindDotnetBuildSlotMembershipViolations(descriptors));
+            try
+            {
+                timings.Measure("lane-membership", () => AcceptanceBalancedLaneExpander.Partition(lanes, descriptors, settings.BalancedLanePool!));
+            }
+            catch (InvalidDataException exception)
+            {
+                evaluationComplete = false;
+                partitionDiagnostic = exception.Message;
+            }
+        }
         else
             violations.AddRange(timings.Measure("lane-membership", () => TestCollectionGuardRules.FindLaneViolations(lanes, descriptors)));
         if (lanes.Count > 0 && readBase is not null && string.Equals(
@@ -138,7 +150,7 @@ internal static class DeveloperCompletionStructuralPreflight
                 : TestCollectionGuardRules.FindUnisolatedLaneClasses(lanes, descriptors,
                     TestCollectionGuardRules.DotnetBuildSlotsLaneName, TestCollectionGuardRules.DotnetBuildSlotsCollection,
                     exemptions.Keys)));
-        if (violations.Count == 0) return null;
+        if (violations.Count == 0 && partitionDiagnostic is null) return null;
 
         // ScanSources reparses the source tree; only pay that cost when feedback needs file paths.
         var sources = violations.Any(item => item.ClassFullName.Length > 0)
@@ -153,8 +165,11 @@ internal static class DeveloperCompletionStructuralPreflight
         }).OrderBy(item => item.Violation.Rule, StringComparer.Ordinal)
             .ThenBy(item => item.Path, StringComparer.Ordinal)
             .ThenBy(item => item.Violation.ClassFullName, StringComparer.Ordinal);
-        return "test collection guard violations: " + string.Join("; ", entries.Select(item =>
-            $"{item.Path}: {item.Violation.ClassFullName} [{item.Violation.Rule}] {item.Violation.RepairHint}"));
+        var messages = entries.Select(item =>
+            $"{item.Path}: {item.Violation.ClassFullName} [{item.Violation.Rule}] {item.Violation.RepairHint}");
+        if (partitionDiagnostic is not null)
+            messages = messages.Append(partitionDiagnostic);
+        return "test collection guard violations: " + string.Join("; ", messages);
     }
 }
 
