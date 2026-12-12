@@ -159,7 +159,7 @@ public sealed class BacklogStoreTests
 
         Assert.NotEqual(67_108_864L, journalSizeLimit);
         using var connection = SqliteStoreConnectionPolicy.Open(
-            path, readOnly: true, SqliteStoreDurability.Relaxed, foreignKeys: true,
+            path, readOnly: true, SqliteStoreDurability.Relaxed, foreignKeys: false,
             operationTag: "read-only-test");
 
         Assert.Equal(30_000L, ReadPragma(connection, "busy_timeout"));
@@ -169,6 +169,12 @@ public sealed class BacklogStoreTests
         var error = Assert.Throws<SqliteException>(() =>
             RunSetupSql(connection, "INSERT INTO policy_probe VALUES(1)"));
         Assert.Equal(8, error.SqliteErrorCode); // SQLITE_READONLY
+
+        using var enforcementEnabled = SqliteStoreConnectionPolicy.Open(
+            path, readOnly: true, SqliteStoreDurability.Relaxed, foreignKeys: true,
+            operationTag: "read-only-foreign-keys",
+            observe: opened => RunSetupSql(opened, "PRAGMA foreign_keys=OFF"));
+        Assert.Equal(1L, ReadPragma(enforcementEnabled, "foreign_keys"));
     }
 
     [Xunit.Theory]

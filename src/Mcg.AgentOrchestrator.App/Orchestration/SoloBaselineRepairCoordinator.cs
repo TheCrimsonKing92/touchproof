@@ -41,6 +41,7 @@ internal sealed class SoloBaselineRepairCoordinator(
     private readonly SoloRepairRecheckBaseDiffMemo _recheckBaseDiff = recheckBaseDiff ?? new();
     private readonly SoloRepairCandidateCleanlinessMemo _candidateCleanliness = candidateCleanliness ?? new();
     private readonly SoloRepairMainMergeBaseMemo _mainMergeBase = new();
+    private readonly SoloRepairTestSourceScanMemo _testSourceScans = new();
     private SoloRepairBypassSeniority? _bypassSeniority;
 
     private ISoloBaselineRepairIntake RepairIntake => repairIntake
@@ -326,7 +327,8 @@ internal sealed class SoloBaselineRepairCoordinator(
         var mainIsMergeBase = new Lazy<bool>(() => _mainMergeBase.Read(goal.Id, candidate, main,
             () => (checkMainMergeBase ?? SoloRepairMainMergeBaseMemo.CheckWithGit)(workspace.ExecutionDirectory, candidate, main)));
         var testAbsence = new SoloRepairTestIdentityAbsence(candidate, main,
-            revision => readTestSources?.Invoke(goal, revision) ?? SoloRepairTestIdentityAbsence.ReadScan(workspace, revision));
+            revision => _testSourceScans.Read(revision,
+                () => readTestSources?.Invoke(goal, revision) ?? SoloRepairTestIdentityAbsence.ReadScan(workspace, revision)));
         static bool Escalated(SoloRepairAttributionTransitionOutcome outcome) =>
             outcome.State == SoloRepairAttributionState.AttributionEscalated;
 
