@@ -29,6 +29,7 @@ internal sealed class ConductEventLogWriter
     private readonly ChangeStreamWriter _changes;
     private readonly object _lock = new();
     private int _recordingLossReported;
+    private LandingApprovalHoldEvents? _landingApprovalHoldEvents;
 
     public ConductEventLogWriter(
         string path,
@@ -51,6 +52,7 @@ internal sealed class ConductEventLogWriter
     }
 
     public string CurrentPath => _path;
+    internal LandingApprovalHoldEvents ApprovalHolds => _landingApprovalHoldEvents ??= new(this);
 
     internal void AppendRecord(ConductorLoopFirstTickRecord record)
     {
@@ -119,6 +121,36 @@ internal sealed class ConductEventLogWriter
         string? eventId = null) =>
         AppendRequired(eventId, () => Serialize(eventKind, goalId, detail, timestamp, eventId));
 
+    internal bool AppendLandingApproval(string eventKind, string goalId, string detail,
+        LandingApprovalEventFields fields, string eventId) =>
+        AppendRequired(eventId, () => Serialize(eventKind, goalId, detail, timestamp: null,
+            eventId: eventId, landingApproval: fields));
+
+    internal IReadOnlyList<ConductEventRecord> ReadLandingApprovalEvents()
+    {
+        lock (_lock)
+        {
+            return WithRequiredEventGate(() =>
+            {
+                DrainRequiredEventsUnderGate();
+                var events = new List<ConductEventRecord>();
+                foreach (var path in ConductEventLogGenerations.RequiredEventFiles(_path, _rotatedGenerationCount).Reverse())
+                foreach (var line in ConductEventLogGenerations.ReadFileLines(path))
+                {
+                    if (!line.Contains("\"landingApproval\"", StringComparison.Ordinal)) continue;
+                    try
+                    {
+                        if (JsonSerializer.Deserialize<ConductEventRecord>(line, JsonOptions) is
+                            { LandingApproval: not null, EventId: not null } record)
+                            events.Add(record);
+                    }
+                    catch (JsonException) { /* Ignore an incomplete log line. */ }
+                }
+                return events;
+            });
+        }
+    }
+
     internal bool AppendRequired(ConductEvidenceLifecycleEvent record)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -184,14 +216,15 @@ internal sealed class ConductEventLogWriter
     }
 
     private string Serialize(string eventKind, string? goalId, string detail, DateTimeOffset? timestamp,
-        string? eventId = null, GoalProgressEventFields? goalProgress = null)
+        string? eventId = null, GoalProgressEventFields? goalProgress = null,
+        LandingApprovalEventFields? landingApproval = null)
     {
         var record = new ConductEventRecord(
             timestamp ?? _utcNow(),
             eventKind,
             string.IsNullOrWhiteSpace(goalId) ? null : goalId,
             detail,
-            ConductEventOperatorClassifier.Classify(eventKind, detail), eventId, goalProgress);
+            ConductEventOperatorClassifier.Classify(eventKind, detail), eventId, goalProgress, landingApproval);
         return ConductEventLineCeiling.Serialize(record, JsonOptions);
     }
 
@@ -455,7 +488,8 @@ internal sealed record ConductEventRecord(
     string Detail,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Operator = null,
     [property: JsonPropertyName("event_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EventId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GoalProgressEventFields? GoalProgress = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GoalProgressEventFields? GoalProgress = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LandingApprovalEventFields? LandingApproval = null);
 
 internal sealed record ConductEvidenceLifecycleEvent(
     DateTimeOffset Timestamp,

@@ -12,16 +12,29 @@ internal static class GroupedAdmissionCandidateProjection
         GroupedAdmissionOwnerApprovalHold.Apply(
             GroupedAdmissionLandingHold.Apply(projection, pending, goal), goal, executionDirectory);
 
+    internal static GateReadyCandidateProjectionResult Project(
+        GateReadyCandidateProjectionResult projection, Goal goal, AgentOrchestratorKernel? kernel,
+        string? executionDirectory, AdmissionFactsDriverState facts, Action<LandingApprovalObservation>? observeApproval)
+    {
+        var pending = kernel?.GetPendingHumanInput(goal.Id) ?? [];
+        var landingProjection = GroupedAdmissionLandingHold.Apply(projection, pending, goal);
+        return facts.ApplyApproval(goal, landingProjection, executionDirectory, observeApproval);
+    }
+
     internal static ConductorSpeculativeAcceptanceCandidate[] ProjectAll(
         IEnumerable<Goal> goals, ConductorDriver driver, ConductorAutonomyPolicy policy,
-        AgentOrchestratorKernel kernel, int tick, Action<string> recordProgress, IEnumerable<Goal>? additionalFactsGoals = null)
+        AgentOrchestratorKernel kernel, int tick, Action<string> recordProgress, IEnumerable<Goal>? additionalFactsGoals = null,
+        LandingApprovalHoldEvents? approvalEvents = null)
     {
         var observed = goals.ToArray();
         driver.BeginAdmissionFacts(observed.Concat(additionalFactsGoals ?? []).DistinctBy(goal => goal.Id), kernel);
         foreach (var line in driver.AdmissionFacts.Reader?.DrainReports() ?? []) recordProgress(line);
+        var approvals = approvalEvents is null ? null : new List<LandingApprovalObservation>();
+        Action<LandingApprovalObservation>? observeApproval = approvals is null ? null : approvals.Add;
         var candidates = ConductorTickStepLedger.ObserveProjections(observed).Select(goal => new ConductorSpeculativeAcceptanceCandidate(
-            goal.Id, driver.ProjectGroupedAdmissionCandidate(goal, policy, kernel))).ToArray();
+            goal.Id, driver.ProjectGroupedAdmissionCandidate(goal, policy, kernel, observeApproval))).ToArray();
         GroupedAdmissionOwnerApprovalHold.ReportExclusions(candidates, tick, recordProgress);
+        approvalEvents?.Observe(approvals!);
         return candidates;
     }
 }
