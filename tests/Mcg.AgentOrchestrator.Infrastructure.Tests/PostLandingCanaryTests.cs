@@ -1567,25 +1567,25 @@ public sealed class PostLandingCanaryTests : CliCommandTestBase
         var previousIsolatedRoot = Environment.GetEnvironmentVariable(
             DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable);
         var clock = Stopwatch.StartNew();
+        var foreignSlots = new List<DotnetBuildEnvironmentLease>();
+        PrivateOwnedRunRootBinding? binding = null;
         try
         {
             Environment.SetEnvironmentVariable(
                 DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable,
                 occupiedBuildRoot);
             var storageRoot = DotnetBuildEnvironmentManager.CaptureStorageRoot();
-            using var binding = PrivateOwnedRunRootBinding.Bind(
+            binding = PrivateOwnedRunRootBinding.Bind(
                 storageRoot, Path.Combine(occupiedBuildRoot, ".orchestrator"));
-            using var firstForeignSlot = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
-                TimeSpan.Zero, storageRoot: storageRoot);
-            using var secondForeignSlot = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
-                TimeSpan.Zero, storageRoot: storageRoot);
+            for (var slot = 0; slot < DotnetBuildEnvironmentManager.StableSlotCount; slot++)
+            {
+                foreignSlots.Add(DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
+                    TimeSpan.Zero, storageRoot: storageRoot));
+            }
+
             Assert.Equal(
                 DotnetBuildEnvironmentManager.StableSlotCount,
-                new[]
-                {
-                    firstForeignSlot.Environment.BuildPermitIndex,
-                    secondForeignSlot.Environment.BuildPermitIndex
-                }.Distinct().Count());
+                foreignSlots.Select(lease => lease.Environment.BuildPermitIndex).Distinct().Count());
             File.WriteAllText(dirtySentinel, "operator-owned uncommitted content");
             var statusBefore = ReadGitStatus(repositoryRoot);
             Assert.Contains(
@@ -1668,11 +1668,20 @@ public sealed class PostLandingCanaryTests : CliCommandTestBase
         }
         finally
         {
-            Environment.SetEnvironmentVariable(
-                DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable,
-                previousIsolatedRoot);
-            DeleteDirectoryLoudly(testRoot);
-            Assert.False(Directory.Exists(testRoot), $"Disposable canary repository cleanup failed: {testRoot}");
+            try
+            {
+                foreach (var lease in foreignSlots)
+                    lease.Dispose();
+            }
+            finally
+            {
+                binding?.Dispose();
+                Environment.SetEnvironmentVariable(
+                    DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable,
+                    previousIsolatedRoot);
+                DeleteDirectoryLoudly(testRoot);
+                Assert.False(Directory.Exists(testRoot), $"Disposable canary repository cleanup failed: {testRoot}");
+            }
         }
     }
 
