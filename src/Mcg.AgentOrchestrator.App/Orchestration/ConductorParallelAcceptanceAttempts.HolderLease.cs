@@ -250,8 +250,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     internal void PrepareHolderDetach()
     {
         if (!_usesDurableHolderLease || !Directory.Exists(_rootDirectory)) return;
-        foreach (var attempt in GetUnreconciledAttempts(Directory.EnumerateDirectories(_rootDirectory)
-            .Select(Path.GetFileName).OfType<string>()))
+        foreach (var attempt in GetIndexedUnreconciledAttempts())
         {
             if (!IsCapacityReservingAttempt(attempt)) continue;
             if (attempt.HolderContractVersion != 1)

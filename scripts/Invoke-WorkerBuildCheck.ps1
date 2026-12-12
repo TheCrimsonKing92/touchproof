@@ -17,6 +17,7 @@ if (Test-Path -LiteralPath (Join-Path (Get-Location).Path '.orchestrator-context
     exit $LASTEXITCODE
 }
 Import-Module (Join-Path $PSScriptRoot "WorkerBuildReceipt.psm1") -Force
+Import-Module (Join-Path $PSScriptRoot "BuildAnalyzerArguments.psm1")
 $buildReceiptModuleLoaded = $false
 try {
     Import-Module (Join-Path $PSScriptRoot "BuildReceiptLedger.psm1") -Force -ErrorAction Stop
@@ -532,10 +533,8 @@ try {
         "-maxcpucount:$(Get-BuildMaxCpuCount)",
         "-p:BuildInParallel=false",
         "-clp:ErrorsOnly",
-        "-tl:off",
-        "-p:RunAnalyzers=false",
-        "-p:EnforceCodeStyleInBuild=false"
-    )
+        "-tl:off"
+    ) + @(Get-BuildAnalyzerArguments)
 
     $treeDigest = Get-WorktreeTreeDigest -Root $repositoryRoot -TemporaryRoot $processTempPath
     $headCommit = Get-WorktreeHeadCommit -Root $repositoryRoot

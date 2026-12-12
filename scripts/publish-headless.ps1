@@ -14,8 +14,10 @@ if ([string]::IsNullOrWhiteSpace($Output)) {
 }
 $selfContainedValue = if ($SelfContained.IsPresent) { "true" } else { "false" }
 
+Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1')
+$analyzerArguments = @(Get-BuildAnalyzerArguments)
 dotnet publish $project -c $Configuration -r $Runtime --self-contained $selfContainedValue `
-    -p:PublishSingleFile=false -o $Output
+    -p:PublishSingleFile=false -o $Output @analyzerArguments
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $runtimeConfig = Join-Path $Output "Mcg.AgentOrchestrator.App.runtimeconfig.json"

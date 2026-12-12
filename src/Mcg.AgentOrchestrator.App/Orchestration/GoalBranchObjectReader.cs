@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -319,14 +320,8 @@ internal sealed class GoalBranchObjectReader(string executionDirectory, Func<str
             catch (InvalidDataException) { return false; }
         }
 
-        var packed = Path.Combine(commonDirectory, "packed-refs");
-        return !GitRevisionReader.WorkTreeMetadataEntryExists(packed) ||
-            !File.ReadLines(packed).Any(line =>
-            {
-                var separator = line.IndexOf(' ');
-                return separator >= 0 &&
-                    line.AsSpan(separator + 1).StartsWith("refs/replace/", StringComparison.OrdinalIgnoreCase);
-            });
+        return GitRefStoreReader.TryReadPackedRefs(commonDirectory, out var packed) &&
+            !packed.Any(entry => entry.Name.StartsWith("refs/replace/", StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool HasHistoryOverrides(string directory) =>
