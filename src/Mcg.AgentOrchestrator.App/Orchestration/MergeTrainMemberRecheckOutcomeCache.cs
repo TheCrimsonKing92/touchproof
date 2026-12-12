@@ -42,16 +42,9 @@ internal sealed class MergeTrainMemberRecheckOutcomeCache(string databasePath) :
         // Schema creation and upgrades belong to the versioned train-store setup.
         MergeTrainAcceptanceStore.Setup(databasePath);
         _ = MergeTrainAcceptanceStore.OpenReadOnly(databasePath);
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-            { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString());
-        try
-        {
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA busy_timeout=5000;";
-            command.ExecuteNonQuery();
-            return connection;
-        }
-        catch { connection.Dispose(); throw; }
+        return SqliteStoreConnectionPolicy.Open(
+            databasePath, readOnly: false, SqliteStoreDurability.PreserveDefaults, foreignKeys: false,
+            operationTag: "MergeTrainMemberRecheckOutcomeCache.Open", busyTimeoutMilliseconds: 5_000,
+            createIfMissing: false);
     }
 }

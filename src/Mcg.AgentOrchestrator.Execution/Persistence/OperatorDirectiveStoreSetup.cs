@@ -8,8 +8,9 @@ public static class OperatorDirectiveStoreSetup
     {
         var path = Path.GetFullPath(databasePath);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        using var connection = SqliteOperatorDirectiveStore.OpenConnection(path, SqliteOpenMode.ReadWriteCreate);
-        Run(connection, "PRAGMA busy_timeout=30000");
+        using var connection = SqliteStoreConnectionPolicy.Open(
+            path, readOnly: false, SqliteStoreDurability.PreserveDefaults, foreignKeys: false,
+            operationTag: "OperatorDirectiveStoreSetup.Setup", busyTimeoutMilliseconds: 30_000);
         var state = StoreSchemaVersions.Verify(connection, StoreSchemaRegistry.OperatorDirectives);
         if (state is StoreSchemaState.Current or StoreSchemaState.Newer) return;
 
