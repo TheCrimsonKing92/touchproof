@@ -36,4 +36,10 @@
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Mcg.AgentOrchestrator.App' or '$(MSBuildProjectName)' == 'Mcg.AgentOrchestrator.RealProcessShardProbe' or ($(MSBuildProjectName.StartsWith('Mcg.AgentOrchestrator.')) and $(MSBuildProjectName.EndsWith('.Tests')))">
     <TieredPGO>false</TieredPGO>
   </PropertyGroup>
+  <ItemGroup Condition="'$(IsTestProject)' == 'true' and $([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectFullPath)').Replace('\', '/').StartsWith('tests/'))">
+    <!-- Keep the source visible to the infrastructure lane inventory. Its own project includes it by default. -->
+    <Compile Include="$(MSBuildThisFileDirectory)tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TieredPgoRuntimeConfigurationTests.cs"
+             Exclude="$(MSBuildProjectDirectory)/TieredPgoRuntimeConfigurationTests.cs"
+             Link="TieredPgoRuntimeConfigurationTests.cs" />
+  </ItemGroup>
 </Project>

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -63,7 +64,6 @@ internal sealed class GitIdleGapHistory
     // Called under the instance lock; the named mutex serializes read-merge-publish across processes.
     private void Save()
     {
-        string? temporary = null;
         Mutex? mutex = null;
         var acquired = false;
         try
@@ -75,15 +75,11 @@ internal sealed class GitIdleGapHistory
             catch (AbandonedMutexException) { acquired = true; }
             if (!acquired) return;
             Merge(Read(path!));
-            Directory.CreateDirectory(Path.GetDirectoryName(path!)!);
-            temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(new Store(1, longestAny, longest), JsonOptions));
-            File.Move(temporary, path!, overwrite: true);
+            AtomicFile.WriteAllText(path!, JsonSerializer.Serialize(new Store(1, longestAny, longest), JsonOptions));
         }
         catch (Exception) { /* Keep in-memory evidence when synchronization or storage fails. */ }
         finally
         {
-            try { if (temporary is not null) File.Delete(temporary); } catch (Exception) { }
             try { if (acquired) mutex!.ReleaseMutex(); } catch (Exception) { }
             mutex?.Dispose();
         }

@@ -103,17 +103,13 @@ public static class TrxCoherenceVerdictStore
 
     private static void TryCompact(string logPath, IEnumerable<string> lines)
     {
-        var temporaryPath = logPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllLines(temporaryPath, lines);
-            File.Move(temporaryPath, logPath, overwrite: true);
+            AtomicFile.WriteAllText(logPath, string.Concat(lines.Select(line => line + Environment.NewLine)));
         }
         catch (Exception exception) when (IsNonFatalStoreFailure(exception))
         {
             // The original log remains usable when writing or replacing its compacted copy fails.
-            try { File.Delete(temporaryPath); }
-            catch (Exception cleanupException) when (IsNonFatalStoreFailure(cleanupException)) { }
         }
     }
 

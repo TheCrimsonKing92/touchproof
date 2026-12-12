@@ -145,13 +145,10 @@ internal sealed class HermesAcpAdapter
                 "Hermes ACP terminal receipt must be inside the assigned worktree or per-run sandbox state.");
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-        var temporaryPath = fullPath + $".{Guid.NewGuid():N}.tmp";
         var json = JsonSerializer.Serialize(
             receipt,
             new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true });
-        File.WriteAllText(temporaryPath, json + Environment.NewLine);
-        File.Move(temporaryPath, fullPath, overwrite: true);
+        AtomicFile.WriteAllText(fullPath, json + Environment.NewLine);
     }
 
     private static string RequireDirectory(string path, string name)
