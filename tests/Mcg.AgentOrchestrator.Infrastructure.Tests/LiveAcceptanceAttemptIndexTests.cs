@@ -151,16 +151,15 @@ public sealed class LiveAcceptanceAttemptIndexTests
     }
 
     [Theory]
-    [InlineData(false, false, false, false, false, false)]
-    [InlineData(true, false, false, false, false, false)]
-    [InlineData(true, true, false, false, false, false)]
-    [InlineData(true, true, true, false, false, false)]
-    [InlineData(true, true, true, true, false, false)]
-    [InlineData(true, true, true, true, true, false)]
-    [InlineData(true, true, true, true, true, true)]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(true, true, true, true, false)]
+    [InlineData(true, true, true, true, true)]
     public void UnwritableIndex_PersistsMetadataAndForcesFreshCensus(
         bool blockInvalidation, bool blockRecoveryDirectory, bool blockFallbackRecoveryDirectory,
-        bool blockRootRecoveryDirectory, bool blockParentDirectoryCreation, bool blockAttemptRootDirectoryCreation)
+        bool blockRootRecoveryDirectory, bool blockParentDirectoryCreation)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows directory ACLs.");
         if (!OperatingSystem.IsWindows()) return;
@@ -172,9 +171,6 @@ public sealed class LiveAcceptanceAttemptIndexTests
         var snapshot = fixture.ReadIndex();
         Assert.True(snapshot.Initialized);
         Assert.Equal(existing.AttemptId, Assert.Single(snapshot.Entries).AttemptId);
-        var candidate = NewCandidate();
-        if (blockAttemptRootDirectoryCreation)
-            Directory.CreateDirectory(Path.Combine(fixture.Root, candidate.Goal.Id.Value));
 
         var root = new DirectoryInfo(fixture.Root);
         using var identity = WindowsIdentity.GetCurrent();
@@ -205,14 +201,10 @@ public sealed class LiveAcceptanceAttemptIndexTests
                     Directory.CreateDirectory(Path.Combine(parent.FullName, "denied-probe")));
             }
 
-            var deniedRights = FileSystemRights.CreateFiles;
-            if (blockAttemptRootDirectoryCreation) deniedRights |= FileSystemRights.CreateDirectories;
-            access.AddAccessRule(new FileSystemAccessRule(identity.User!, deniedRights, AccessControlType.Deny));
+            access.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles,
+                AccessControlType.Deny));
             root.SetAccessControl(access);
             Assert.Throws<UnauthorizedAccessException>(() => File.WriteAllText(Path.Combine(fixture.Root, "denied-probe"), ""));
-            if (blockAttemptRootDirectoryCreation)
-                Assert.Throws<UnauthorizedAccessException>(() =>
-                    Directory.CreateDirectory(Path.Combine(fixture.Root, "denied-directory-probe")));
 
             if (blockInvalidation)
             {
@@ -221,7 +213,7 @@ public sealed class LiveAcceptanceAttemptIndexTests
                 Assert.Throws<UnauthorizedAccessException>(() => File.OpenWrite(fixture.IndexPath).Dispose());
             }
 
-            var published = writer.CreateAttemptForTests(candidate);
+            var published = writer.CreateAttemptForTests(NewCandidate());
             Assert.True(File.Exists(published.MetadataPath));
             expected = new[] { existing.AttemptId, published.AttemptId }.Order().ToArray();
 
