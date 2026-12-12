@@ -250,11 +250,12 @@ internal sealed class AcceptanceFailingTestIndex
                 return;
             }
 
-            var temporaryPath = _path + ".prune-" + Guid.NewGuid().ToString("N")[..8];
-            File.WriteAllLines(
-                temporaryPath,
-                retained.Select(record => JsonSerializer.Serialize(record, JsonOptions)));
-            File.Move(temporaryPath, _path, overwrite: true);
+            AtomicFile.Write(_path, stream =>
+            {
+                using var writer = new StreamWriter(stream, leaveOpen: true);
+                foreach (var record in retained)
+                    writer.WriteLine(JsonSerializer.Serialize(record, JsonOptions));
+            });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {

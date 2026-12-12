@@ -150,10 +150,8 @@ internal sealed class ExecutorSettingIntentHandler(string executorsPath, string 
         ExecutorSetSlotsOperatorIntentPayload? slots, FocusedEvidenceSetOperatorIntentPayload? focused,
         ExecutorSetEnabledOperatorIntentPayload? enabled)
     {
-        var temporary = executorsPath + "." + Guid.NewGuid().ToString("n") + ".tmp";
-        try
+        AtomicFile.WriteAllBytes(executorsPath, candidate, flushToDisk: true, validateTemporary: temporary =>
         {
-            WriteNew(temporary, candidate);
             var after = RemoteLaneExecutorConfiguration.LoadForFocusedEvidence(temporary);
             RequireValid(after);
             var expectedExecutors = before.Executors.Select(e => slots is not null && e.Id == slots.ExecutorId ? e with { Slots = slots.Slots } :
@@ -175,9 +173,7 @@ internal sealed class ExecutorSettingIntentHandler(string executorsPath, string 
                 !after.Screening.KnownDivergentTests.SequenceEqual(before.Screening.KnownDivergentTests))
                 throw Failure("executors-file-invalid");
             WriteNew(Path.Combine(Path.GetDirectoryName(executorsPath)!, backup), original);
-            File.Move(temporary, executorsPath, overwrite: true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        });
     }
 
     private static void WriteNew(string path, byte[] bytes)

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -196,17 +197,7 @@ internal sealed class ConductorHostHealthMonitor(
 
     private void Save(MonitorState state)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(statePath))!);
-        var temporaryPath = statePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(state, JsonOptions));
-            File.Move(temporaryPath, statePath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
-        }
+        AtomicFile.WriteAllText(statePath, JsonSerializer.Serialize(state, JsonOptions));
     }
 
     private static string FormatDetail(HostHealthAssessment assessment)

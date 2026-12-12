@@ -129,7 +129,7 @@ internal static class WorktreeTreeDigest
         }
         finally
         {
-            try { if (temporaryRoot is not null) Directory.Delete(temporaryRoot, recursive: true); }
+            try { if (temporaryRoot is not null) RecursiveDirectoryRemoval.Delete(temporaryRoot); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
