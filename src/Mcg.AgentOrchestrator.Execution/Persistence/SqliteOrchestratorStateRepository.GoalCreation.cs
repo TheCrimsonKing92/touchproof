@@ -19,6 +19,7 @@ public sealed partial class SqliteOrchestratorStateRepository
             ResolveOperationTag(nameof(TransactGoalCreationWithOutboxAsync)), cancellationToken, allowUriAttachments: true);
         await using var conn = write.Connection;
         var telemetry = write.Telemetry;
+        var terminalGoals = new Dictionary<string, GoalStatus>(StringComparer.Ordinal);
         T result = default!;
         StateDbCommitBeforeRethrowException? commitBeforeRethrow = null;
         try
@@ -43,7 +44,7 @@ public sealed partial class SqliteOrchestratorStateRepository
                 commitBeforeRethrow = ex;
             }
             if (shouldSave)
-                await WriteGoalCreationChangesAsync(conn, kernel, baseline, telemetry, cancellationToken);
+                await WriteGoalCreationChangesAsync(conn, kernel, baseline, telemetry, terminalGoals, cancellationToken);
             foreach (var message in outboxMessages)
                 await InsertOutboxMessageAsync(conn, message, cancellationToken);
             _beforeOutboxCommit?.Invoke();
@@ -56,6 +57,7 @@ public sealed partial class SqliteOrchestratorStateRepository
             telemetry.Emit("rollback", ex);
             throw;
         }
+        await CloseTerminalGoalAttentionAsync(terminalGoals, cancellationToken);
         if (commitBeforeRethrow is not null)
             throw commitBeforeRethrow.CreatePostCommitException();
         return result;
@@ -140,6 +142,7 @@ public sealed partial class SqliteOrchestratorStateRepository
         AgentOrchestratorKernel kernel,
         IReadOnlyDictionary<string, string> baseline,
         SqliteWriteTelemetry.WriteTelemetryScope telemetry,
+        Dictionary<string, GoalStatus> terminalGoals,
         CancellationToken cancellationToken)
     {
         var snapshot = kernel.ExportSnapshot();
@@ -152,7 +155,7 @@ public sealed partial class SqliteOrchestratorStateRepository
                 continue;
             changedGoalIds.Add(goal.Id);
             var goalWrite = await UpsertGoalRowAsync(
-                conn, goal, updatedAt, versionSql: "goals.version + 1", cancellationToken, skipUnchanged: true);
+                conn, goal, updatedAt, versionSql: "goals.version + 1", terminalGoals, cancellationToken, skipUnchanged: true);
             telemetry.AddWrite(goalWrite);
             if (goalWrite.RowsWritten > 0)
                 telemetry.AddWrite(await UpsertModelFitHistoryRowsAsync(conn, goal, cancellationToken));

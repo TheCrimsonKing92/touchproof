@@ -704,8 +704,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
             JournalAutoCloseSourceBacklogItem(context, landedGoal);
 
             var resolvedAttentionItems = CollaborationItemStore.ForDirectory(context.Workspace.OrchestratorDirectory)
-                .ResolveOpenForGoalAsync(
-                    landedId.Value,
+                .ResolveOpenForTerminalGoalAsync(
+                    landedId.Value, landedGoal.Status,
                     $"goal terminalized from merge evidence at {landedMergeSha}")
                 .GetAwaiter()
                 .GetResult();
@@ -1494,9 +1494,9 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     IReadOnlySet<string> checkpointHeldGoalIds,
                     bool admitRemedies)
                 {
-                    firstTickEvent.Observe();
-                    agentRoster.Refresh();
-                    loopReaper.BeginRefreshCycle();
+                    ConductorTickStepLedger.Measure("first-tick-event", () => firstTickEvent.Observe());
+                    ConductorTickStepLedger.Measure("agent-roster-refresh", () => agentRoster.Refresh());
+                    ConductorTickStepLedger.Measure("reaper-refresh-cycle", () => loopReaper.BeginRefreshCycle());
                     intentGoalReloadObservations.Clear();
                     // Refresh tracked goals from persisted state before every tick, then ingest newly
                     // submitted goals. This keeps role handoff decisions tied to durable task status
@@ -1508,65 +1508,50 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                         var trackedGoalIds = loopKernel.Goals.Select(goal => goal.Id.Value)
                             .ToArray();
                         var trackedGoalIdSet = trackedGoalIds.ToHashSet(StringComparer.Ordinal);
-                        var actionableGoalIds = operatorIntents.ListActionableGoalIds()
-                            .ToHashSet(StringComparer.Ordinal);
+                        var actionableGoalIds = ConductorTickStepLedger.Measure("actionable-goal-list", () =>
+                            operatorIntents.ListActionableGoalIds().ToHashSet(StringComparer.Ordinal));
                         var requestedGoalIds = trackedGoalIds.Concat(actionableGoalIds).Distinct(StringComparer.Ordinal).ToArray();
-                        if (CliPersistentStateRunner.TryReloadConductLoopKernel(
+                        AgentOrchestratorKernel? reloadedKernel = null;
+                        if (ConductorTickStepLedger.Measure("kernel-reload-boundary", () => CliPersistentStateRunner.TryReloadConductLoopKernel(
                                 () => ConductorTickStepLedger.Measure("kernel-reload", () => context.ReloadKernel(requestedGoalIds)),
                                 context.Workspace,
                                 conductEventLogWriter,
                                 ref scheduledLoadHold,
-                                out var reloadedKernel))
+                                out reloadedKernel)))
                         {
                             // The later inbox query may see arrivals newer than this reload. Absence
                             // only proves a missing goal for ids actually requested by a successful load.
-                            foreach (var goalId in requestedGoalIds)
-                            {
-                                intentGoalReloadObservations[goalId] =
-                                    reloadedKernel!.TryGetKnownDependencyGoalStatus(new GoalId(goalId), out var loadedStatus)
-                                        ? Enum.TryParse<GoalStatus>(loadedStatus, ignoreCase: true, out var parsedStatus) &&
-                                          (parsedStatus == GoalStatus.Completed || GoalStatusSemantics.ExcludesFromConductorWorkingSet(parsedStatus))
-                                            ? new ConductorGoalReloadObservation.Terminal(parsedStatus)
-                                            : new ConductorGoalReloadObservation.NotObserved()
-                                        : new ConductorGoalReloadObservation.Missing();
-                            }
-                            loopKernel.MarkKnownDependencyGoalStatuses(
-                                reloadedKernel!.KnownDependencyGoalStatuses.Where(pair =>
-                                    !checkpointHeldGoalIds.Contains(pair.Key.Value)));
-                            loopKernel.MarkKnownCompletedDependencyGoals(
-                                reloadedKernel.KnownCompletedDependencyGoals.Where(goalId =>
-                                    !checkpointHeldGoalIds.Contains(goalId.Value)));
-                            var snapshot = OrchestratorSnapshot.Capture(reloadedKernel, includeDeferredRows: false);
-                            foreach (var persistedGoal in snapshot.Goals.Where(goal =>
-                                         trackedGoalIdSet.Contains(goal.Id) &&
-                                         !checkpointHeldGoalIds.Contains(goal.Id) &&
-                                         GoalStatusSemantics.ExcludesFromConductorWorkingSet(goal.Status)))
-                            {
-                                evictedGoalStatuses[persistedGoal.Id] = persistedGoal.Status;
-                            }
+                            ConductorTickStepLedger.Measure("reload-observations", () => ConductLoopTargetLoader.RecordReloadObservations(
+                                loopKernel, reloadedKernel!, requestedGoalIds, checkpointHeldGoalIds, intentGoalReloadObservations));
+                            var snapshot = ConductorTickStepLedger.Measure("reload-snapshot-capture", () =>
+                                OrchestratorSnapshot.Capture(reloadedKernel!, includeDeferredRows: false));
+                            ConductorTickStepLedger.Measure("eviction-status-selection", () => ConductLoopTargetLoader.RecordEvictionStatuses(
+                                snapshot, trackedGoalIdSet, checkpointHeldGoalIds, evictedGoalStatuses));
 
-                            RefreshTrackedGoalsPreservingCheckpointHolds(
-                                loopKernel,
-                                snapshot,
-                                checkpointHeldGoalIds);
-                            loopKernel.IngestNewGoals(snapshot with
+                            ConductorTickStepLedger.Measure("tracked-goal-refresh", () =>
+                                RefreshTrackedGoalsPreservingCheckpointHolds(loopKernel, snapshot, checkpointHeldGoalIds));
+                            ConductorTickStepLedger.Measure("goal-ingest", () => loopKernel.IngestNewGoals(snapshot with
                             {
-                                Goals = snapshot.Goals
-                                    .Where(goal => !checkpointHeldGoalIds.Contains(goal.Id))
-                                    .ToArray(),
+                                Goals = snapshot.Goals.Where(goal => !checkpointHeldGoalIds.Contains(goal.Id)).ToArray(),
                                 HumanInputRequests = snapshot.HumanInputRequests
-                                    .Where(request => !checkpointHeldGoalIds.Contains(request.GoalId))
-                                    .ToArray()
-                            });
-                            reloadBaseline = GoalKernelChange.CaptureAll(loopKernel);
-                            foreach (var (goalId, status) in evictedGoalStatuses)
+                                    .Where(request => !checkpointHeldGoalIds.Contains(request.GoalId)).ToArray()
+                            }));
+                            reloadBaseline = ConductorTickStepLedger.Measure("reload-baseline-capture", () =>
+                                GoalKernelChange.CaptureAll(loopKernel));
+                            if (evictedGoalStatuses.Count > 0)
                             {
-                                context.EventWriter.AppendGoalEvictedFromConductor(
-                                    new GoalId(goalId),
-                                    status,
-                                    actionableGoalIds.Contains(goalId)
-                                        ? "operator-intent-forced-reload"
-                                        : "scheduled-reload");
+                                ConductorTickStepLedger.Measure("eviction-events", () =>
+                                {
+                                    foreach (var (goalId, status) in evictedGoalStatuses)
+                                    {
+                                        context.EventWriter.AppendGoalEvictedFromConductor(
+                                            new GoalId(goalId),
+                                            status,
+                                            actionableGoalIds.Contains(goalId)
+                                                ? "operator-intent-forced-reload"
+                                                : "scheduled-reload");
+                                    }
+                                });
                             }
                         }
                     }
@@ -1582,7 +1567,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     catch { /* dynamic pickup is best-effort */ }
                     if (resolvedParkedHumanWaitKernel is not null)
                     {
-                        PersistResolvedParkedHumanWaitsForNextTick(context, resolvedParkedHumanWaitKernel);
+                        ConductorTickStepLedger.Measure("parked-wait-persist", () =>
+                            PersistResolvedParkedHumanWaitsForNextTick(context, resolvedParkedHumanWaitKernel));
                     }
                     AgentOrchestratorKernel? parkedGoalSafetyNetKernel = null;
                     parkedGoalSafetyNetTick++;
@@ -1597,23 +1583,30 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
 
                     if (parkedGoalSafetyNetKernel is not null)
                     {
-                        PersistResolvedParkedHumanWaitsForNextTick(context, parkedGoalSafetyNetKernel);
+                        ConductorTickStepLedger.Measure("parked-wait-persist", () =>
+                            PersistResolvedParkedHumanWaitsForNextTick(context, parkedGoalSafetyNetKernel));
                     }
 
-                    foreach (var resolved in loopKernel.SweepStaleHumanWaits(TimeSpan.FromHours(24)))
+                    ConductorTickStepLedger.Measure("stale-human-wait-sweep", () =>
                     {
-                        Console.WriteLine($"[conduct --loop] Resolved stale human wait {resolved.RequestId.Value[..8]} ({resolved.Kind}) via {resolved.Resolution}.");
-                    }
+                        foreach (var resolved in loopKernel.SweepStaleHumanWaits(TimeSpan.FromHours(24)))
+                            Console.WriteLine($"[conduct --loop] Resolved stale human wait {resolved.RequestId.Value[..8]} ({resolved.Kind}) via {resolved.Resolution}.");
+                    });
 
-                    var (terminalSweep, remediation) = TerminalGoalSweep.RunForConductor(loopKernel, context.Workspace,
-                        terminalSweepCache, context.CleanupContext.Hooks, reconcileSweepCoordinator, admitRemedies,
-                        activePolicy.BuildRootReapIntervalSeconds, intentGoalReloadObservations, evictedGoalStatuses, checkpointHeldGoalIds,
-                        loopReaper, new SweepReceiptDigestMetrics(TimeProvider.System));
-                    terminalSweep = terminalSweep.AppendProgressEvents(remediation.Events,
-                        unappliedExitWatch.Observe(loopKernel), consoleCodePageWatch.Observe()) with { ReloadBaseline = reloadBaseline };
-                    TerminalGoalSweepTextView.PrintTerminalGoalSweep(terminalSweep, includeBlockers: false);
-                    TerminalGoalSweepAttention.Surface(loopKernel, terminalSweep, context.Workspace.OrchestratorDirectory);
-                    context.CleanupContext.Scheduler.SweepIfDue(context.Workspace.ExecutionDirectory, loopKernel, "conductor-tick");
+                    var (terminalSweep, remediation) = ConductorTickStepLedger.Measure("terminal-sweep-conductor", () =>
+                        TerminalGoalSweep.RunForConductor(loopKernel, context.Workspace,
+                            terminalSweepCache, context.CleanupContext.Hooks, reconcileSweepCoordinator, admitRemedies,
+                            activePolicy.BuildRootReapIntervalSeconds, intentGoalReloadObservations, evictedGoalStatuses, checkpointHeldGoalIds,
+                            loopReaper, new SweepReceiptDigestMetrics(TimeProvider.System)));
+                    terminalSweep = ConductorTickStepLedger.Measure("sweep-progress-watches", () =>
+                        terminalSweep.AppendProgressEvents(remediation.Events,
+                            unappliedExitWatch.Observe(loopKernel), consoleCodePageWatch.Observe()) with { ReloadBaseline = reloadBaseline });
+                    ConductorTickStepLedger.Measure("terminal-sweep-print", () =>
+                        TerminalGoalSweepTextView.PrintTerminalGoalSweep(terminalSweep, includeBlockers: false));
+                    ConductorTickStepLedger.Measure("terminal-sweep-attention", () =>
+                        TerminalGoalSweepAttention.Surface(loopKernel, terminalSweep, context.Workspace.OrchestratorDirectory));
+                    ConductorTickStepLedger.Measure("cleanup-scheduler-sweep", () =>
+                        context.CleanupContext.Scheduler.SweepIfDue(context.Workspace.ExecutionDirectory, loopKernel, "conductor-tick"));
                     if (!suppressGoalRefinementForMaxDurationDeferral)
                     {
                         ConductorTickStepLedger.Measure("goal-refinement", () => GoalRefinementWorkCoordinator.TryLaunchFirstPending(

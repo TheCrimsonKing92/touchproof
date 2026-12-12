@@ -1,9 +1,11 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorBatchLoop
 {
+    private const string WakeSweepPhase = "wake-sweep";
     private ConductorTickStepLedger? _stepLedger;
     private Action<string>? _stepProbe;
     private GitLaunchWindowCensus? _gitCensus;
@@ -24,22 +26,32 @@ internal sealed partial class ConductorBatchLoop
         return this;
     }
 
-    private IDisposable BeginTickCpuAndStepLedger()
+    private IDisposable BeginTickCpuAndStepLedger(AgentOrchestratorKernel kernel, int tick)
     {
         BeginTickCpuAccounting();
-        _stepLedger = new(ReadProcessCpu, _stepProbe);
+        _stepLedger = new(ReadProcessCpu, _stepProbe, root => ConductorTickGitScope.HasRunningDispatch(kernel, root));
+        _stepLedger.LeavePhase();
         var scope = ActivateDiagnosticTime(_stepLedger.Activate());
         _tickGitWindow = _gitCensus?.OpenWindow("tick");
         _tickGitTimer = _gitCensus is null ? null : StartDiagnosticTimer();
-        return new TickGitScope(scope, _tickGitWindow);
+        _stepLedger.StartWorktreeScanTiming();
+        return new ConductorTickGitScope(scope, _tickGitWindow, _stepLedger, tick);
+    }
+    private string FormatWalkSteps(TimeSpan elapsed, TimeSpan cpu) =>
+        $"{_stepLedger!.FormatWalk(elapsed, cpu, "walk")}{_stepLedger.FormatWalkSubsteps()} walk_root_wall={_stepLedger.FormatPhaseRootWall("walk", elapsed).Steps}";
+
+    private string FormatWakeSweepTiming(TimeSpan? elapsed)
+    {
+        if (elapsed is not { } wakeElapsed) return string.Empty;
+        var ledger = _stepLedger!;
+        var steps = ledger.FormatPhaseSteps(WakeSweepPhase, ConductorTickStepLedger.SweepNames,
+            ownedRootStepsField: "wake_sweep_owned_root_reap_steps");
+        var rootWall = ledger.FormatPhaseRootWall(WakeSweepPhase, wakeElapsed);
+        return FormattableString.Invariant(
+            $" wake_sweep_elapsed_ms={wakeElapsed.Ticks / TimeSpan.TicksPerMillisecond} wake_sweep_steps={steps} wake_sweep_root_wall={rootWall.Steps}");
     }
 
-    private sealed class TickGitScope(IDisposable scope, GitLaunchWindowCensus.Window? window) : IDisposable
-    {
-        public void Dispose() { window?.Dispose(); scope.Dispose(); }
-    }
-    private string FormatWalkSteps(TimeSpan elapsed, TimeSpan cpu) => _stepLedger!.FormatWalk(elapsed, cpu) + _stepLedger.FormatWalkSubsteps();
-    private void AddLedgerPhaseTimings(List<string> lines, int tick, string phase, TimeSpan elapsed, string detail, long cpuMs)
+    private void AddLedgerPhaseTimings(List<string> lines, int tick, TimeSpan sweepElapsed, TimeSpan elapsed, string detail, long cpuMs)
     {
         var ledger = _stepLedger!;
         // Sweep precedes BoardFill. Complete its buffered detail only after prewalk,
@@ -49,10 +61,11 @@ internal sealed partial class ConductorBatchLoop
         {
             var line = lines[sweepIndex];
             var suffix = line.LastIndexOf(" cpu_ms=", StringComparison.Ordinal);
+            var sweepWall = ledger.FormatPhaseRootWall("sweep", sweepElapsed);
             lines[sweepIndex] = line.Insert(suffix,
-                $" sweep_steps={ledger.FormatSteps(ConductorTickStepLedger.SweepNames)} load_counters={ledger.FormatCounters()} kernel_reload_steps={ledger.FormatKernelReload()}");
+                $" sweep_root_wall={sweepWall.Steps} sweep_remainder_ms={sweepWall.RemainderMs} sweep_steps={ledger.FormatPhaseSteps("sweep", ConductorTickStepLedger.SweepNames)} load_counters={ledger.FormatCounters()} kernel_reload_steps={ledger.FormatKernelReload()}");
         }
-        lines.Add(FormatPhaseTiming(tick, phase, elapsed,
-            $"{detail} prewalk_steps={ledger.FormatSteps(ConductorTickStepLedger.PrewalkNames)} board_fill_steps={ledger.FormatBoardFill()}", cpuMs));
+        lines.Add(FormatPhaseTiming(tick, "prewalk", elapsed,
+            $"{detail} prewalk_steps={ledger.FormatPhaseSteps("prewalk", ConductorTickStepLedger.PrewalkNames)} board_fill_steps={ledger.FormatBoardFill()} prewalk_root_wall={ledger.FormatPhaseRootWall("prewalk", elapsed).Steps}", cpuMs));
     }
 }

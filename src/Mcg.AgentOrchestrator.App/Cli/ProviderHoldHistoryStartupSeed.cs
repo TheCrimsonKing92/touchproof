@@ -119,6 +119,17 @@ internal static class ProviderHoldHistoryStartupSeed
 
 internal static class ConductStartupSweepSnapshots
 {
+    internal static AgentOrchestratorKernel LoadAfterAttentionReconciliation(
+        ITransactionalOrchestratorStateRepository stateRepository, AgentOrchestratorKernel workingSetKernel,
+        OrchestratorWorkspace workspace, GoalId? onlyGoalId,
+        GoalWorktreeCleanupHooks cleanupHooks, Lazy<IReadOnlyList<GoalId>> openWorkGoalIds)
+    {
+        TerminalGoalAttentionReconciliation.Run(stateRepository, workspace.OrchestratorDirectory,
+            new ConductEventLogWriter(workspace.ConductEventsLogPath));
+        return Load(stateRepository, workingSetKernel, workspace.ExecutionDirectory, workspace.IntegrationBranch,
+            onlyGoalId, cleanupHooks, openWorkGoalIds);
+    }
+
     internal static AgentOrchestratorKernel Load(
         ITransactionalOrchestratorStateRepository stateRepository,
         AgentOrchestratorKernel workingSetKernel,
