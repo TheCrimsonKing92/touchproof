@@ -18,13 +18,15 @@ public sealed class MtpTestRunnerScriptTestsEnvironmentState(ITestOutputHelper o
         var input = "MCG_TEST_INPUT_ENV_" + suffix;
         var dotnet = "DOTNET_MTP_PUBLIC_" + suffix;
         var nuget = "NUGET_MTP_PUBLIC_" + suffix;
-        string[] names = [nonempty, empty, input, "TEMP", dotnet, nuget, "SystemDrive"];
+        const string executionPolicyPreference = "PSExecutionPolicyPreference";
+        string[] names = [nonempty, empty, input, "TEMP", dotnet, nuget, "SystemDrive", executionPolicyPreference];
         using var receipt = RunCase(sandbox, names, $$"""
             [Environment]::SetEnvironmentVariable('{{nonempty}}', 'inherited-public', 'Process')
             [Environment]::SetEnvironmentVariable('{{empty}}', '', 'Process')
             [Environment]::SetEnvironmentVariable('{{input}}', 'inherited-input', 'Process')
             [Environment]::SetEnvironmentVariable('{{dotnet}}', 'allowed-dotnet', 'Process')
             [Environment]::SetEnvironmentVariable('{{nuget}}', 'allowed-nuget', 'Process')
+            [Environment]::SetEnvironmentVariable('{{executionPolicyPreference}}', 'Bypass', 'Process')
             $seeded = Read-PublicEnvironment $names
             $inputs = Assert-MtpTestInputEnvironment -TestInput @('{{input}}= explicit=public ')
             Set-MtpHermeticEnvironment -RepositoryRoot $root -WritableRoot $root -TestInputEnvironment $inputs
@@ -35,6 +37,8 @@ public sealed class MtpTestRunnerScriptTestsEnvironmentState(ITestOutputHelper o
         AssertState(seeded, empty, "");
         AssertState(seeded, input, "inherited-input");
         AssertState(seeded, "SystemDrive", null);
+        AssertState(seeded, executionPolicyPreference, "Bypass");
+        AssertState(receipt.RootElement.GetProperty("local"), executionPolicyPreference, "Bypass");
         var systemDrive = OperatingSystem.IsWindows()
             ? Path.GetPathRoot(Environment.SystemDirectory)!.TrimEnd(Path.DirectorySeparatorChar)
             : null;
