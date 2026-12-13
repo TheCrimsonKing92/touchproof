@@ -11,15 +11,27 @@ public sealed class ConductorExecutorToolsDeployTests
         using var fixture = new Fixture();
         var conductor = fixture.Create();
         await Run(conductor);
-        Assert.Equal(new[] { "read", "copy", "script", "swap", "cleanup" }, fixture.Calls);
-        Assert.Equal(new[] { $"EXECUTOR_TOOLS_DEPLOY executor=one outcome=deployed old={Fixture.A} new={Fixture.B} main={Fixture.S[..12]} backup=tools.bak-20261006T000000Z" }, fixture.Events());
+        string[] expectedCalls = ["read", "copy", "script", "swap", "cleanup", "keepalive-script", "keepalive-run"];
+        Assert.Equal(expectedCalls, fixture.Calls);
+        Assert.Equal(new[] { $"EXECUTOR_TOOLS_DEPLOY executor=one outcome=deployed old={Fixture.A} new={Fixture.B} main={Fixture.S[..12]} backup=tools.bak-20261006T000000Z sshd_keepalive=applied" }, fixture.Events());
         var script = Assert.IsType<string>(fixture.Script);
         foreach (var text in new[] { "Get-ExecutorToolsDigest.ps1", "runner-state.json", "tools.bak-20261006T000000Z" }) Assert.Contains(text, script);
         fixture.AssertFree();
         fixture.Clock.Advance(TimeSpan.FromMinutes(2));
         await Run(conductor);
-        Assert.Equal(new[] { "read", "copy", "script", "swap", "cleanup" }, fixture.Calls);
+        Assert.Equal(expectedCalls, fixture.Calls);
         Assert.Single(fixture.Events());
+    }
+
+    [Fact]
+    public async Task KeepAliveFailureAddsReasonToDeployedEvent()
+    {
+        using var fixture = new Fixture { KeepAliveFailure = "validation_failed" };
+        await Run(fixture.Create());
+        Assert.Equal(new[] { "read", "copy", "script", "swap", "cleanup", "keepalive-script", "keepalive-run" }, fixture.Calls);
+        Assert.Equal($"EXECUTOR_TOOLS_DEPLOY executor=one outcome=deployed old={Fixture.A} new={Fixture.B} main={Fixture.S[..12]} backup=tools.bak-20261006T000000Z sshd_keepalive=failed sshd_keepalive_reason=validation_failed",
+            Assert.Single(fixture.Events()));
+        fixture.AssertFree();
     }
 
     [Fact]
@@ -198,7 +210,8 @@ public sealed class ConductorExecutorToolsDeployTests
     public void DeployEventsAreClassifiedAndArtifactsRegistered()
     {
         Assert.Equal("decision", ConductEventOperatorClassifier.Classify("executor-tools-deploy", "EXECUTOR_TOOLS_DEPLOY executor=one outcome=failed reason=unreachable"));
-        Assert.Equal("outcome", ConductEventOperatorClassifier.Classify("executor-tools-deploy", "EXECUTOR_TOOLS_DEPLOY executor=one outcome=deployed"));
+        Assert.Equal("outcome", ConductEventOperatorClassifier.Classify("executor-tools-deploy",
+            "EXECUTOR_TOOLS_DEPLOY executor=one outcome=deployed sshd_keepalive=failed sshd_keepalive_reason=validation_failed"));
         Assert.Null(ConductEventOperatorClassifier.Classify("executor-tools-deploy", "EXECUTOR_TOOLS_DEPLOY executor=one"));
         Assert.Contains(OrchestratorArtifactRegistry.Entries, entry => entry.Pattern == "executor-tools-deploy");
     }
@@ -252,6 +265,8 @@ public sealed class ConductorExecutorToolsDeployTests
         internal List<string> Calls { get; } = [];
         internal string? Script { get; private set; }
         internal string? Failure { get; init; }
+        internal string? KeepAliveFailure { get; init; }
+        private string? KeepAliveScriptName { get; set; }
         internal string? Deployed { get; init; } = A;
         internal ExecutorToolsSource? Source { get; set; }
         internal int SourceReads { get; private set; }
@@ -300,6 +315,13 @@ public sealed class ConductorExecutorToolsDeployTests
                         Assert.StartsWith("admin-one:D:/runner/tools-deploy-", args[^1]);
                         Assert.EndsWith(".staging", args[^1]);
                     }
+                    else if (args[^2].StartsWith("sshd-keepalive-", StringComparison.Ordinal))
+                    {
+                        Calls.Add("keepalive-script");
+                        KeepAliveScriptName = args[^2];
+                        Assert.Equal("admin-one:D:/runner/" + KeepAliveScriptName, args[^1]);
+                        Assert.True(File.Exists(Path.Combine(directory, KeepAliveScriptName)));
+                    }
                     else
                     {
                         Calls.Add("script");
@@ -308,6 +330,16 @@ public sealed class ConductorExecutorToolsDeployTests
                     }
                 }
                 else if (args.Contains("-EncodedCommand")) Calls.Add("cleanup");
+                else if (args[^1].StartsWith("\"D:/runner/sshd-keepalive-", StringComparison.Ordinal))
+                {
+                    Calls.Add("keepalive-run");
+                    Assert.Equal("admin-one", args[5]);
+                    Assert.Equal("-File", args[^2]);
+                    Assert.Equal($"\"D:/runner/{KeepAliveScriptName}\"", args[^1]);
+                    var response = KeepAliveFailure is null ? "{\"outcome\":\"applied\"}" :
+                        JsonSerializer.Serialize(new { outcome = "failed", reason = KeepAliveFailure });
+                    return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, response));
+                }
                 else
                 {
                     Calls.Add("swap");
