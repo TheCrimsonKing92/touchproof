@@ -41,7 +41,7 @@ public sealed class ExecutionWorkspacesReferenceGuardTests
             .ToArray();
         Assert.NotEmpty(pairs);
         Assert.Contains(pairs, pair => pair.Source == typeof(CohortAcceptanceStore).FullName &&
-            pair.Target == typeof(AcceptanceCohortMaterializationFailureKind).FullName);
+            pair.Target == typeof(CohortAcceptanceStoreSetup).FullName);
 
         var violations = EvaluateBoundary(declarations, pairs);
 

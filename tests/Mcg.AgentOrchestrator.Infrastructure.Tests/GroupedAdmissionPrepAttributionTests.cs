@@ -8,14 +8,13 @@ public sealed class GroupedAdmissionPrepAttributionTests(ITestOutputHelper outpu
 {
     private static readonly string[] ExpectedNames =
     [
-        "prep-cohort-receipts", "prep-train-reconcile", "prep-projection", "prep-census", "prep-plan-receipt",
+        "prep-train-reconcile", "prep-projection", "prep-census", "prep-plan-receipt",
         "prep-cohort-members", "prep-obligation-filter", "prep-merge-conflict",
         "prep-train-receipts", "prep-oldest-waiter", "prep-retry-priority",
-        "prep-interaction-keys", "prep-probe-backoff"
+        "prep-probe-backoff"
     ];
 
     [Theory]
-    [InlineData("prep-cohort-receipts")]
     [InlineData("prep-train-reconcile")]
     [InlineData("prep-projection")]
     [InlineData("prep-census")]
@@ -26,7 +25,6 @@ public sealed class GroupedAdmissionPrepAttributionTests(ITestOutputHelper outpu
     [InlineData("prep-train-receipts")]
     [InlineData("prep-oldest-waiter")]
     [InlineData("prep-retry-priority")]
-    [InlineData("prep-interaction-keys")]
     [InlineData("prep-probe-backoff")]
     public void Substep_ThreeSecondWait_ReportsWallWithoutCpu(string step)
     {

@@ -157,11 +157,6 @@ public sealed class AcceptanceCohortWorkflowTestsTrainRedAttribution(CohortCandi
             var remainder = Assert.IsType<ConductorMergeTrainSelection>(
                 ConductorMergeTrainSelector.Select(candidates, trainImplicatedMemberKeys: keys));
             Assert.Equal(scenario.Goals.Skip(1).Select(goal => goal.Id), remainder.Members.Select(member => member.GoalId));
-            foreach (var pair in new[] { candidates.Take(2).ToArray(), candidates.Take(2).Reverse().ToArray() })
-            {
-                Assert.NotNull(ConductorAcceptanceCohortSelector.Select(pair).Selection);
-                Assert.Null(ConductorAcceptanceCohortSelector.Select(pair, trainImplicatedMemberKeys: keys).Selection);
-            }
 
             var attribution = Assert.Single(AttributionEvents(scenario));
             Assert.Equal(scenario.Goals[0].Id.Value, attribution.GoalId);
@@ -184,8 +179,6 @@ public sealed class AcceptanceCohortWorkflowTestsTrainRedAttribution(CohortCandi
             candidates[0] = Candidate(moved);
             Assert.Equal(moved.GoalId, ConductorMergeTrainSelector.Select(candidates,
                 trainImplicatedMemberKeys: keys)!.Members[0].GoalId);
-            Assert.Contains(ConductorAcceptanceCohortSelector.Select(candidates.Take(2).ToArray(),
-                trainImplicatedMemberKeys: keys).Selection!.Members, member => member.GoalId == moved.GoalId);
         });
     }
 

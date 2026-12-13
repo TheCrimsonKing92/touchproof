@@ -63,7 +63,6 @@ internal sealed partial class ConductorBatchLoop
 
         var suppressedPairs = driver.ReadSuppressedGroupedPairs();
         var ineligibleGoalIds = TrainIneligibleCriterionEvidenceGoalIds([ready]);
-        var attributedMemberKeys = driver.ReadCohortAttributedMemberKeys();
         var trainImplicatedKeys = driver.ReadTrainImplicatedMemberKeys();
         var partners = inReview
             .Where(goal => ConductorMergeTrainSelector.Select(
@@ -71,7 +70,6 @@ internal sealed partial class ConductorBatchLoop
                     goal.Id, driver.ProjectInReviewCohortPartner(goal, policy))],
                 suppressedPairFingerprints: suppressedPairs,
                 ineligibleGoalIds: ineligibleGoalIds,
-                attributedMemberKeys: attributedMemberKeys,
                 trainImplicatedMemberKeys: trainImplicatedKeys) is not null)
             .Select(goal => goal.Id.Value)
             .Order(StringComparer.Ordinal)

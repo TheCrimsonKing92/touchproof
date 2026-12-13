@@ -183,9 +183,6 @@ public sealed class ConductorBatchLoopTestsPriorityScheduling : ConductorBatchLo
             var candidates = goals.Select(goal => new ConductorSpeculativeAcceptanceCandidate(
                 goal.Id, driver.ProjectGroupedAdmissionCandidate(goal, policy, kernel))).ToArray();
             Assert.All(candidates, candidate => Assert.IsType<GateReadyCandidateProjectionResult.Ready>(candidate.ProjectionResult));
-            var pairSelection = Assert.IsType<ConductorAcceptanceCohortSelection>(
-                ConductorAcceptanceCohortSelector.Select(candidates).Selection);
-            Assert.Equal(new[] { s.Id, t.Id }, pairSelection.Members.Select(member => member.GoalId));
             if (train)
             {
                 var ineligible = ConductorBatchLoop.TrainIneligibleCriterionEvidenceGoalIds(goals);

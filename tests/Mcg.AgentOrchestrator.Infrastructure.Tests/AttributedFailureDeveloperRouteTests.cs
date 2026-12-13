@@ -37,11 +37,10 @@ public sealed class AttributedFailureDeveloperRouteTests
     }
 
     [Fact]
-    public void CohortProducerParsesPartitionAndReproducedTests()
+    public void RecordedCohortFailureParsesPartitionAndReproducedTests()
     {
-        var (kernel, first, second) = CohortGoals();
-        var verdict = ApplyCohort(kernel, first, second);
-        Assert.True(verdict.ShouldRecord);
+        var (kernel, _, second) = CohortGoals();
+        RecordLegacyCohortFailure(kernel, second);
         var failure = Assert.IsType<AttributedFailure>(AttributedFailureDeveloperRoute.ReadAcceptanceFailure(second.LatestAcceptanceFailure));
         Assert.Equal("cohort", failure.Source);
         Assert.Equal("partition-1", failure.ReceiptId);
@@ -200,27 +199,13 @@ public sealed class AttributedFailureDeveloperRouteTests
         return (kernel, CompletedGoal(kernel), CompletedGoal(kernel));
     }
 
-    internal static ConductorAcceptanceCohortAttributionVerdict ApplyCohort(
-        AgentOrchestratorKernel kernel, Goal first, Goal second, bool interactionOnly = false)
+    internal static void RecordLegacyCohortFailure(AgentOrchestratorKernel kernel, Goal goal, string? evidence = null)
     {
-        var bindings = new[] { Binding(first, Main), Binding(second, Candidate) };
-        var identity = AcceptanceCohortIdentity.Create(bindings, Main, new string('e', 40), "manifest-v1");
-        var cohort = new AcceptanceCohortReceipt("combined-red", identity, AcceptanceCohortGateOutcome.Failed,
-            DateTimeOffset.UtcNow, 1, ["combined"], 1, [], interactionOnly
-                ? AcceptanceCohortAttributionOutcome.InteractionOnly : AcceptanceCohortAttributionOutcome.SecondMemberFailed)
-        {
-            AttributedMembers = interactionOnly ? [] : [new(second.Id, 1, Candidate, CohortTests.Reverse().ToArray())]
-        };
-        var partition = new AcceptanceCohortPartitionReceipt("partition-1", second.Id, 1, Candidate, Main,
-            new string('d', 40), "manifest-v1", AcceptanceCohortGateOutcome.Failed, 1, [])
-        { FailedChecks = CohortTests, FailingTestIdentities = CohortTests };
-        return ConductorAcceptanceCohortAttributionVerdicts.Apply(cohort, second, partition, Candidate, Main, false,
-            (goal, checks, branch, main, attributions) => kernel.RecordAcceptanceFailure(goal.Id, checks, branch, main, attributions), _ => { });
+        const string check = "Infrastructure.Tests Remainder";
+        evidence ??= $"cohort-attribution=combined-red cohort-partition=partition-1 reproduced={string.Join(',', CohortTests)}";
+        kernel.RecordAcceptanceFailure(goal.Id, [check], Candidate, Main,
+            [new AcceptanceCheckAttribution(check, AcceptanceFailureOrigin.Introduced, evidence)]);
     }
-
-    private static AcceptanceCohortMemberBinding Binding(Goal goal, string candidate) =>
-        new(goal.Id, candidate, candidate, ["docs/" + goal.Id.Value + ".md"], ["resource:" + goal.Id.Value],
-            ChangeRiskTier.DocsOnly, ConductorTransitionDecision.Auto, "Clean", "NoConflictsDetected");
 
     internal static void ApplyTrain(AgentOrchestratorKernel kernel, Goal goal, string root, string source)
     {
