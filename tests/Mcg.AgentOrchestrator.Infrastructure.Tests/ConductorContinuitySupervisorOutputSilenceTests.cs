@@ -53,6 +53,24 @@ public sealed class ConductorContinuitySupervisorOutputSilenceTests
         Assert.Equal(new ConductorActivationSilenceWindow(floor, floor, TimeSpan.FromMinutes(1), 19), window);
     }
 
+    [Xunit.Fact]
+    public async Task LateInsertedOlderTickDoesNotDisplaceRecentTickHistory()
+    {
+        using var workspace = new FirstTickWorkspace();
+        var recentTicks = TickTimes([.. Enumerable.Repeat(60, 9), 720, .. Enumerable.Repeat(60, 9)]);
+        var lateTick = recentTicks[0].AddMinutes(-12).ToOffset(TimeSpan.FromHours(1));
+        await workspace.SeedAsync(recentTicks.Append(lateTick));
+
+        var (startedAt, events) = await RunFirstTickAsync(workspace, 60, []);
+
+        var reverted = Assert.Single(events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(startedAt.AddMinutes(10), reverted.OccurredAt);
+        Assert.Contains("sampleCount=19 p90Seconds=60 floorSeconds=600 windowSeconds=600 ",
+            reverted.Detail, StringComparison.Ordinal);
+        Assert.Contains("reason=TickStall detail=lastHealthyTick=0 silence=600s ceiling=3600s first-tick result=expired expired-limit=silence",
+            reverted.Detail, StringComparison.Ordinal);
+    }
+
     [Xunit.Theory]
     [Xunit.InlineData(true)]
     [Xunit.InlineData(false)]
@@ -430,11 +448,11 @@ public sealed class ConductorContinuitySupervisorOutputSilenceTests
         internal string Path => _directory.FullName;
         internal string StorePath => System.IO.Path.Combine(Path, "run-events.db");
 
-        internal async Task SeedAsync()
+        internal async Task SeedAsync(IEnumerable<DateTimeOffset>? tickTimes = null)
         {
             var store = new SqliteRunEventStore(StorePath);
             var token = TestContext.Current.CancellationToken;
-            foreach (var at in TickTimes(720, 720, 720, 720, 720))
+            foreach (var at in tickTimes ?? TickTimes(720, 720, 720, 720, 720))
                 await store.AppendAsync(new(RunEventTypes.ConductorTick, null, "conduct:tick", "Active", "tick",
                     PayloadJson: null, OccurredAt: at), token);
 

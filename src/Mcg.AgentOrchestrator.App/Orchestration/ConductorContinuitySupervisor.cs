@@ -981,12 +981,15 @@ internal sealed partial class ConductorContinuitySupervisor(
         using var connection = SqliteStoreConnectionPolicy.Open(path, readOnly: true,
             SqliteStoreDurability.PreserveDefaults, foreignKeys: false,
             "ConductorContinuitySupervisor.ReadRecentConductorTickTimes", busyTimeoutMilliseconds: 0, defaultTimeoutSeconds: 1);
+        // Compare occurrence times as UTC instants at full timestamp precision before limiting the history.
+        connection.CreateFunction<string, long>("to_utc_ticks",
+            value => DateTimeOffset.Parse(value, CultureInfo.InvariantCulture).UtcTicks, isDeterministic: true);
         using var command = connection.CreateCommand();
         // LOOP_HANDOFF journal entries share the event type but do not mark tick boundaries.
         command.CommandText = """
-            SELECT occurred_at FROM run_events
+            SELECT to_utc_ticks(occurred_at) AS occurrence_utc_ticks FROM run_events
             WHERE event_type = $type AND operation = $operation
-            ORDER BY seq DESC LIMIT $limit
+            ORDER BY occurrence_utc_ticks DESC LIMIT $limit
             """;
         command.Parameters.AddWithValue("$type", RunEventTypes.ConductorTick);
         command.Parameters.AddWithValue("$operation", "conduct:tick");
@@ -994,7 +997,7 @@ internal sealed partial class ConductorContinuitySupervisor(
         using var reader = command.ExecuteReader();
         var ticks = new List<DateTimeOffset>();
         while (reader.Read())
-            ticks.Add(DateTimeOffset.Parse(reader.GetString(0), CultureInfo.InvariantCulture));
+            ticks.Add(new DateTimeOffset(reader.GetInt64(0), TimeSpan.Zero));
         return ticks;
     }
 
