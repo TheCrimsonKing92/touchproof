@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -59,23 +60,15 @@ internal static class AcceptanceMtpFilterResponseFile
         var bytes = Encoding.UTF8.GetBytes(spill.ResponseFileText!);
         if (HasSameBytes(path, bytes)) return spill.Arguments;
 
-        var temporary = Path.Combine(directory, $".{Path.GetFileNameWithoutExtension(path)}.{Guid.NewGuid():N}.tmp");
+        var readyToPublish = false;
         try
         {
-            File.WriteAllBytes(temporary, bytes);
-            try
-            {
-                File.Move(temporary, path, overwrite: true);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                // A concurrent writer of the same content may have won the move.
-                if (!HasSameBytes(path, bytes)) throw;
-            }
+            AtomicFile.WriteAllBytes(path, bytes, validateTemporary: _ => readyToPublish = true);
         }
-        finally
+        catch (Exception error) when (readyToPublish && (error is IOException or UnauthorizedAccessException))
         {
-            File.Delete(temporary);
+            // A concurrent writer of the same content may have won the move.
+            if (!HasSameBytes(path, bytes)) throw;
         }
         return spill.Arguments;
     }
