@@ -1387,6 +1387,7 @@ internal sealed partial class ConductorDriver
             return DispatchStartResult(goal, goalPrefix, policy, fromState, preparationFailure);
         using var retainedWorkspaceOwnership = workspaceOwnership;
         if (EnvironmentGate?.Check(goal, policy, fromState) is { } environmentHold) return environmentHold;
+        DeveloperBranchIntegrationResult? developerIntegration = null;
         if (fromState == GoalLifecycleState.WorkspaceReady &&
             HasAssignedDeveloperReadyForDispatch(goal))
         {
@@ -1401,19 +1402,18 @@ internal sealed partial class ConductorDriver
                 integrationEvidenceMutationLease ?? workspaceOwnership,
                 _integrateMainBeforeDeveloperDispatch,
                 _recordPreDispatchIntegrationReceipt);
-            startFacts = integrationExecution.RefusalKind switch
-            {
-                DeveloperDispatchIntegrationRefusalKind.OperationHeld => startFacts with
-                    { LeaseRecoveryStatus = integrationExecution.LeaseRecoveryStatus! },
-                DeveloperDispatchIntegrationRefusalKind.LeaseRefused => startFacts with
-                    { ConcurrentLeaseRefusal = "refused" },
-                DeveloperDispatchIntegrationRefusalKind.IntegrationRefused or
-                    DeveloperDispatchIntegrationRefusalKind.None =>
-                    WithIntegrationFacts(startFacts, integrationExecution.Integration!),
-                _ => throw new InvalidOperationException("Unknown Developer integration refusal kind.")
-            };
+            startFacts = PostIntegrationFindingRerun.ApplyIntegrationFacts(startFacts, integrationExecution);
             if (integrationExecution.RefusalKind != DeveloperDispatchIntegrationRefusalKind.None)
                 return DispatchStartResult(goal, goalPrefix, policy, fromState, startFacts);
+            developerIntegration = integrationExecution.Integration;
+        }
+
+        if (developerIntegration is not null && (_cohortKernel ?? _conductorTickKernel) is { } kernel)
+        {
+            var rerun = PostIntegrationFindingRerun.Reconcile(this, kernel, goal, developerIntegration,
+                policy, fromState, ResolveFindingEvidenceRequiredTestClasses, CaptureReceiptVerifierIdentity);
+            if (rerun is not null) return MakeResult(goal.Id.Value, goalPrefix, policy, rerun);
+            goal = GetCurrentGoal(goal);
         }
 
         if (fromState == GoalLifecycleState.WorkspaceReady &&

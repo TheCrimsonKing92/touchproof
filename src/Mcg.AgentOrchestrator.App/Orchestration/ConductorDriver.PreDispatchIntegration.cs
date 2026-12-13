@@ -259,13 +259,6 @@ internal sealed partial class ConductorDriver
         return result with { Outcome = escalated with { Decision = decision.ToRecord() } };
     }
 
-    private static DispatchStartFacts WithIntegrationFacts(
-        DispatchStartFacts facts, DeveloperBranchIntegrationResult integration) => facts with
-    {
-        IntegrationCanDispatch = integration.CanDispatch ? "allowed" : "refused",
-        IntegrationMessage = integration.Message
-    };
-
     private static DispatchStartFacts WithReadinessFacts(
         DispatchStartFacts facts, DispatchReadinessVerdict readiness) => facts with
     {
