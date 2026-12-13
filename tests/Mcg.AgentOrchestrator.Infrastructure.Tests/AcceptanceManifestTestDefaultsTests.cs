@@ -7,40 +7,17 @@ public sealed class AcceptanceManifestTestDefaultsTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "manifest-defaults-" + Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void DefaultEngine_PreservesHandWrittenPartitionNamesAndFilters()
+    public void DefaultEngine_UsesOneBroadFixtureLane()
     {
-        var manifest = AcceptanceManifestTestDefaults.WithEngine("""{"version":1,"checks":[]}""");
-        var settings = AcceptanceGateEngineSettings.Parse(manifest);
-        var tracked = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot());
-
-        Assert.NotNull(tracked.BalancedLanePool);
+        var settings = AcceptanceGateEngineSettings.Parse(AcceptanceManifestTestDefaults.WithEngine("""
+            {"version":1,"checks":[]}
+            """));
         Assert.Null(settings.BalancedLanePool);
-        Assert.NotEmpty(settings.InfrastructureTestLanes);
-        var expected = tracked.InfrastructureTestLanes.Select(lane => (lane.Name, lane.Filter)).ToArray();
-        Assert.Equal(expected, settings.InfrastructureTestLanes.Select(lane => (lane.Name, lane.Filter)));
-
-        // Collection owners need distinct discovered members while the default engine
-        // still preserves hand-written partitions without a balanced-pool residual.
-        Directory.CreateDirectory(Path.Combine(_root, "config"));
-        File.WriteAllText(Path.Combine(_root, "config", "acceptance-manifest.json"), manifest);
-        var source = Directory.CreateDirectory(Path.Combine(_root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests"));
-        File.WriteAllText(Path.Combine(source.FullName, "CollectionMembers.cs"), """
-            [Xunit.Collection("ProcessSpawningHostBound")]
-            public class DisposableTrialRootTests { [Xunit.Fact] public void Executes() { } }
-            [Xunit.Collection("ProcessSpawningProcessLocal")]
-            public class PipeDrainThreadPoolSaturationTests { [Xunit.Fact] public void Executes() { } }
-            """);
-        Assert.Equal(["DisposableTrialRootTests", "PipeDrainThreadPoolSaturationTests"],
-            AcceptanceTestClassSourceScanner.Scan(_root).Select(item => item.FullName));
-        expected = expected.Select(lane => (lane.Name, Filter: lane.Name switch
-        {
-            "Process spawning host-bound" => "FullyQualifiedName=DisposableTrialRootTests",
-            "Process spawning process-local" => "FullyQualifiedName=PipeDrainThreadPoolSaturationTests",
-            _ => lane.Filter
-        })).ToArray();
         var execution = AcceptanceInfrastructureLaneResolver.ResolveExecution(settings, _root);
         Assert.Null(execution.Layout);
-        Assert.Equal(expected, execution.Lanes.Select(lane => (lane.Name, lane.Filter)));
+        var lane = Assert.Single(execution.Lanes);
+        Assert.Equal("Remainder", lane.Name);
+        Assert.Equal("Category!=HostIntegration", lane.Filter);
     }
 
     [Fact]

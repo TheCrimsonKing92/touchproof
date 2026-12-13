@@ -89,15 +89,12 @@ public sealed class TestCollectionGuardRulesTests
     public void Real_repository_satisfies_both_shared_rules()
     {
         var root = VerifiedRepositoryRoot.Find();
-        var lanes = AcceptanceGateEngineSettings.Load(root).InfrastructureTestLanes;
-        var descriptors = AcceptanceTestClassSourceScanner.Scan(root);
+        var settings = AcceptanceGateEngineSettings.Load(root);
+        var descriptors = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root);
         var exemptions = TestCollectionGuardRules.LoadIsolatedCollectionExemptions(root);
 
-        Assert.NotEmpty(descriptors);
-        Assert.Contains(lanes, lane => lane.Name == "Dotnet build slots");
-        Assert.Empty(TestCollectionGuardRules.FindLaneMembershipViolations(lanes, descriptors));
-        Assert.Empty(TestCollectionGuardRules.FindUnisolatedLaneClasses(
-            lanes, descriptors, "Dotnet build slots", "DotnetBuildSlots", exemptions.Keys));
+        Assert.Contains(descriptors, item => item.Constraint == TestCollectionGuardRules.DotnetBuildSlotsConstraint);
+        Assert.Empty(TestCollectionGuardRules.FindUnisolatedDotnetBuildSlotClasses(descriptors, exemptions.Keys));
     }
 
     [Fact]
@@ -159,18 +156,6 @@ public sealed class TestCollectionGuardRulesTests
         Assert.Equal(legacy.BaselineLanes, shared.BaselineLanes);
         Assert.Equal(legacy.ResolvedLanes, shared.ResolvedLanes);
         Assert.Equal(legacy.RepairHint, shared.RepairHint);
-    }
-
-    [Fact]
-    public void Real_repository_assigns_every_runnable_class_to_exactly_one_lane()
-    {
-        var root = VerifiedRepositoryRoot.Find();
-        var lanes = AcceptanceGateEngineSettings.Load(root).InfrastructureTestLanes;
-        var descriptors = AcceptanceTestClassSourceScanner.Scan(root);
-
-        Assert.NotEmpty(descriptors);
-        Assert.DoesNotContain(TestCollectionGuardRules.FindLaneViolations(lanes, descriptors),
-            item => item.Rule == TestCollectionGuardRules.LanePartitionRule);
     }
 
     [Theory]

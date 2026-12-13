@@ -6,6 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // The live census probe is scoped to this collection; no real gate process is launched.
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsPassedReceiptAdmissionOrder : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsPassedReceiptAdmissionOrder(ITestOutputHelper output) : base(output) { }

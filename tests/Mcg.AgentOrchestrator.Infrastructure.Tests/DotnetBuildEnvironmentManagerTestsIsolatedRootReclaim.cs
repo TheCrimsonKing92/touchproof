@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsIsolatedRootReclaim
 {
     [Xunit.Fact]

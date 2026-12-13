@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Xml.Linq;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Xunit.Fact(DisplayName = "GoalAcceptanceVerifier_selects_infrastructure_tests_from_default_plan")]
@@ -16,6 +17,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
         var calls = new List<string[]>();
         var root = CreatePartitionedInfrastructureManifestWorkspace();
         var splitCollectionMembers = AddProcessSpawningSplitCollectionMembers(root);
+        AcceptanceBalancedLaneTestWorkspace.EnableShippedPool(root);
         var verifier = new GoalAcceptanceVerifier((args, _, _) =>
         {
             calls.Add(args);
@@ -54,8 +56,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
             Assert.Contains("--report-trx", call);
         }
 
-        Assert.Contains(result.Checks!, check => check.Name == "infrastructure tests: Worker profiles");
-        Assert.Contains(result.Checks!, check => check.Name == "infrastructure tests: Remainder");
+        Assert.Contains(result.Checks!, check => check.Name == "infrastructure tests: ProcessSpawningHostBound 1");
+        Assert.Contains(result.Checks!, check => check.Name == "infrastructure tests: Infrastructure residual");
         var infrastructureRollup = Assert.Single(result.Checks!, check => check.Name == "infrastructure tests");
         Assert.True(infrastructureRollup.Passed);
         Assert.Equal(
@@ -77,7 +79,10 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
     public async Task GoalAcceptanceVerifierFailedPartitionRollupRecordsStructuredCovererWithoutChangingSummary()
     {
         var root = CreatePartitionedInfrastructureManifestWorkspace();
-        var failingLaneName = "Worker profiles";
+        var splitCollectionMembers = AddProcessSpawningSplitCollectionMembers(root);
+        var lanes = AcceptanceBalancedLaneTestWorkspace.EnableShippedPool(root);
+        var failingClass = splitCollectionMembers[0];
+        var failingLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, failingClass));
         string[] changedFiles = ["src/Mcg.AgentOrchestrator.Infrastructure/Workers/WorkerProfileDispatcher.cs"];
         var policyShardPlan = AcceptancePolicyShardPlanner.BuildPolicyShardPlan(changedFiles);
         try
@@ -86,10 +91,10 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
             {
                 if (IsMtpExecutableCall(args, "Mcg.AgentOrchestrator.Infrastructure.Tests"))
                 {
-                    var fails = HasArgumentPair(args, "--filter-class", "*WorkerProfileTests*");
+                    var fails = HasArgumentPair(args, "--filter-class", failingClass);
                     WriteMtpTrx(args, fails ? MtpFailureFixturePath() : null);
                     return Task.FromResult(fails
-                        ? new GoalAcceptanceVerifier.CommandResult(1, "Worker profiles partition failed.")
+                        ? new GoalAcceptanceVerifier.CommandResult(1, $"{failingLane.Name} partition failed.")
                         : new GoalAcceptanceVerifier.CommandResult(0, "Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1."));
                 }
 
@@ -101,7 +106,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
                 changedFiles: changedFiles);
 
             Assert.False(result.Passed);
-            var failedShard = Assert.Single(result.Checks!, check => check.Name == $"infrastructure tests: {failingLaneName}");
+            var failedShard = Assert.Single(result.Checks!, check => check.Name == $"infrastructure tests: {failingLane.Name}");
             Assert.False(failedShard.Passed);
             var rollup = Assert.Single(result.Checks, check => check.Name == "infrastructure tests");
             Assert.False(rollup.Passed);
@@ -798,6 +803,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
     {
         var root = CreateStandardManifestWorkspace();
         var splitCollectionMembers = AddProcessSpawningSplitCollectionMembers(root);
+        AcceptanceBalancedLaneTestWorkspace.EnableShippedPool(root);
         var calls = new List<string[]>();
         var verifier = new GoalAcceptanceVerifier((args, _, _) =>
         {
@@ -833,8 +839,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
             Assert.True(
                 call.Contains("--filter-class") || call.Contains("--filter-not-class"),
                 "Each infrastructure shard must carry a translated MTP class filter.");
-        Assert.Contains(result.Checks!, check => check.Name == "infrastructure tests: Goal acceptance verifier");
-        Assert.Contains(result.Checks!, check => check.Name == "infrastructure tests: Remainder");
+        Assert.Contains(result.Checks!, check => check.Name == "infrastructure tests: ProcessSpawningProcessLocal 1");
+        Assert.Contains(result.Checks!, check => check.Name == "infrastructure tests: Infrastructure residual");
         Assert.Contains(result.Checks!, check =>
             check.Name == "infrastructure tests" &&
             check.Passed &&
@@ -848,6 +854,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope :
     {
         var root = CreateStandardManifestWorkspace();
         var splitCollectionMembers = AddProcessSpawningSplitCollectionMembers(root);
+        AcceptanceBalancedLaneTestWorkspace.EnableShippedPool(root);
         var calls = new List<string[]>();
         var verifier = new GoalAcceptanceVerifier((args, _, _) =>
         {

@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 
 [Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsMachineShardBudget : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Fact]

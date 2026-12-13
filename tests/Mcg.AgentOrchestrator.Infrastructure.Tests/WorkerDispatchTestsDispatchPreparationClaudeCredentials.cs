@@ -13,6 +13,7 @@ using System.Security.Cryptography;
 /// presence only and are never proof of authentication. Real subscription round-trip verification
 /// remains operator-owned.
 /// </summary>
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerDispatchTestsDispatchPreparationClaudeCredentials
 {
     private const string ValidSyntheticCredentials =

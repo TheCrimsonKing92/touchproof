@@ -12,7 +12,8 @@ internal static class LaneIsolatedRootScanner
     {
         Assert.True(File.Exists(Path.Combine(repository, "config", "acceptance-manifest.json")),
             $"Acceptance manifest missing under '{repository}'.");
-        var lanes = AcceptanceGateEngineSettings.Load(repository).InfrastructureTestLanes;
+        var settings = AcceptanceGateEngineSettings.Load(repository);
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, repository).Lanes;
         var lane = Assert.Single(lanes,
             item => item.Name == laneName);
         var testTypes = assembly.GetTypes()
@@ -21,9 +22,8 @@ internal static class LaneIsolatedRootScanner
                 .Any(attribute => attribute is Xunit.FactAttribute or Xunit.TheoryAttribute)))
             .ToArray();
         ValidateFilter(lane.Filter, testTypes);
-        var resolvedLanes = new[] { Assert.Single(AcceptanceLaneMembership.ResolveOwnedCollections(lanes,
-            AcceptanceTestClassSourceScanner.Scan(repository)), item => item.Name == laneName) };
-        var classes = testTypes.Where(type => AcceptanceLaneMembership.LanesIncluding(resolvedLanes, type.FullName!).Count > 0)
+        var matches = AcceptanceLaneMembership.CreateClassMatcher(lane);
+        var classes = testTypes.Where(type => matches(type.FullName!))
             .ToArray();
         Assert.NotEmpty(classes);
         return classes;

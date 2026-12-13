@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
 [Xunit.Collection("EnvMutation")]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class GoalBacklogLinkTests
 {
     // ── Intake: create with link ──────────────────────────────────────────────

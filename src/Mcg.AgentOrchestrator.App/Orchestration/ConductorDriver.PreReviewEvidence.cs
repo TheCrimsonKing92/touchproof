@@ -65,7 +65,8 @@ internal sealed partial class ConductorDriver
         if (reviewerTask is null)
             return planningHold is not null;
 
-        var context = _getPreReviewEvidenceContext(goal);
+        var context = ConductorTickStepLedger.MeasureWalkSubstep("candidate-evidence-launch-context-read",
+            () => _getPreReviewEvidenceContext(goal));
         var (failingIdentities, laneClasses) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-failed-gate-classes",
             () => FailedGateFocusedClasses.ReadSets(goal, _parallelAcceptanceAttemptCoordinator.TryReadLatest, _executionDirectory));
         context = PreReviewEvidenceContextBuilder.WithFailedGateClasses(
@@ -183,25 +184,15 @@ internal sealed partial class ConductorDriver
             return true;
         }
 
-        var (candidate, requestContext) = FocusedEvidenceAttemptDeadline.CreatePreReviewRequest(
-            goal, context, policy, _getFindingEvidenceEngineSettings);
-        ConductorParallelAcceptanceAttemptDecision attemptDecision;
-        try
+        var (launchDecision, launchHold) = _focusedEvidenceAttemptCoordinator.EvaluatePreReviewLaunch(
+            goal, context, policy, fromState, _getFindingEvidenceEngineSettings, _runFocusedEvidence,
+            (condition, reason) => PreReviewEvidenceHold(fromState, goal.Id.Value, condition, "", "", reason));
+        if (launchHold is not null)
         {
-            attemptDecision = _focusedEvidenceAttemptCoordinator.EvaluateFocusedEvidence(
-                candidate, policy, context.FocusedRequest, _runFocusedEvidence, requestContext);
-        }
-        catch (Exception ex) when (ex is AcceptanceArtifactWriterLeaseBusyException or PreReviewEvidenceBuildSlotsBusyException)
-        {
-            result = MakeResult(
-                goal.Id.Value,
-                goalPrefix,
-                policy,
-                PreReviewEvidenceHold(
-                    fromState, goal.Id.Value, ex is PreReviewEvidenceBuildSlotsBusyException ? "build-slots-busy" : "writer-busy", "", "",
-                    FocusedEvidenceLaunchRefusal.Describe(ex, "pre-review evidence")));
+            result = MakeResult(goal.Id.Value, goalPrefix, policy, launchHold);
             return true;
         }
+        var attemptDecision = launchDecision!;
         if (attemptDecision.Kind is
             ConductorParallelAcceptanceAttemptDecisionKind.Started or
             ConductorParallelAcceptanceAttemptDecisionKind.Running)

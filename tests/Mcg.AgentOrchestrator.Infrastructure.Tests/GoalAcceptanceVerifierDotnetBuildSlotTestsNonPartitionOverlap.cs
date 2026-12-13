@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Stable build slots and their process accounting are isolated by this collection.
 [Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsNonPartitionOverlap
     : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

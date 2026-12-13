@@ -6,8 +6,15 @@ internal static class AcceptanceBalancedLanePacker
 {
     internal const double SelectedTargetSeconds = 360;
 
-    internal static string CollectionGroup(AcceptanceTestClassDescriptor item) =>
-        item.Collection is null ? "class:" + item.FullName : "collection:" + item.Collection;
+    internal static (string? Project, string? Collection, string? ClassName) CollectionGroup(
+        AcceptanceTestClassDescriptor item)
+    {
+        if (item.Collection is null) return (null, null, item.FullName);
+
+        // xUnit collections are scoped to their test assembly.
+        var project = OperatingSystem.IsWindows() ? item.TestProjectPath?.ToUpperInvariant() : item.TestProjectPath;
+        return (project, item.Collection, null);
+    }
 
     internal static AcceptanceBalancedLaneLayout Pack(IReadOnlyList<AcceptanceTestClassDescriptor> classes,
         IReadOnlyDictionary<string, double> medians, AcceptanceBalancedLanePoolSettings settings,
@@ -23,7 +30,7 @@ internal static class AcceptanceBalancedLanePacker
         var model = new AcceptanceLaneWallModel(slots);
         var units = classes.DistinctBy(item => item.FullName)
             .OrderBy(item => item.FullName, StringComparer.Ordinal)
-            .GroupBy(CollectionGroup, StringComparer.Ordinal)
+            .GroupBy(CollectionGroup)
             .Select(group => new
             {
                 Name = group.First().Collection ?? group.First().FullName,
@@ -73,7 +80,7 @@ internal static class AcceptanceBalancedLanePacker
         int minimumLanes, IReadOnlySet<string> fallbackClasses)
     {
         var groups = costs.OrderBy(item => item.Key, StringComparer.Ordinal)
-            .GroupBy(item => CollectionGroup(classes[item.Key]), StringComparer.Ordinal)
+            .GroupBy(item => CollectionGroup(classes[item.Key]))
             .Select(group => (Members: group.ToArray(), Seconds: group.Sum(item => item.Value)))
             .OrderByDescending(group => group.Seconds).ThenBy(group => group.Members[0].Key, StringComparer.Ordinal);
         var bins = Enumerable.Range(0, minimumLanes)

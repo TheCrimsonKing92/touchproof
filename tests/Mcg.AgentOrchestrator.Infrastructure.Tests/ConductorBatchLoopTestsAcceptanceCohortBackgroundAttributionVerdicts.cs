@@ -8,6 +8,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
 [Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsAcceptanceCohortBackgroundAttributionVerdicts : AcceptanceCohortWorkflowTests
 {
     private const string FailingTest = "Tests.BackgroundAttributedFailure";

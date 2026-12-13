@@ -156,8 +156,8 @@ public sealed class FocusedEvidenceRemoteEligibilityTests : GoalAcceptanceVerifi
     {
         using var fixture = new ScreeningFixture();
         var root = InfrastructureTestSupport.FindRepositoryRoot();
-        var lanes = AcceptanceLaneMembership.ResolveOwnedCollections(
-            AcceptanceGateEngineSettings.Load(root).InfrastructureTestLanes, AcceptanceTestClassSourceScanner.Scan(root));
+        var settings = AcceptanceGateEngineSettings.Load(root);
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, root).Lanes;
         Assert.NotEmpty(lanes);
         Assert.All(lanes, lane => Assert.False(string.IsNullOrWhiteSpace(lane.Filter)));
         var config = (fixture.Configuration with { MachineLocalResourceKeys = ShippedMachineLocalKeys })
@@ -181,8 +181,9 @@ public sealed class FocusedEvidenceRemoteEligibilityTests : GoalAcceptanceVerifi
     public void EverySinglyOwnedClassAgreesWithItsShippedLaneScreening()
     {
         var root = InfrastructureTestSupport.FindRepositoryRoot();
-        var classes = AcceptanceTestClassSourceScanner.Scan(root);
-        var lanes = AcceptanceLaneMembership.ResolveOwnedCollections(AcceptanceGateEngineSettings.Load(root).InfrastructureTestLanes, classes);
+        var settings = AcceptanceGateEngineSettings.Load(root);
+        var classes = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root);
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, root).Lanes;
         using var fixture = new ScreeningFixture();
         var config = fixture.Configuration with { MachineLocalResourceKeys = ShippedMachineLocalKeys };
         var eligibility = FocusedEvidenceRemoteEligibility.Create(root, ShippedMachineLocalKeys);
@@ -197,8 +198,8 @@ public sealed class FocusedEvidenceRemoteEligibilityTests : GoalAcceptanceVerifi
             Assert.True(expected == actual.Eligible, $"{entry.FullName} in {lane.Name}: {actual.Reason}");
             exercised.Add(lane.Name);
         }
-        Assert.Contains("Dotnet build slots local-only", exercised);
-        Assert.Contains("Process spawning host-bound", exercised);
+        Assert.Contains("DotnetBuildSlotsHostOnly 1", exercised);
+        Assert.Contains("ProcessSpawningHostBound 1", exercised);
     }
 
     [Fact]
@@ -208,7 +209,7 @@ public sealed class FocusedEvidenceRemoteEligibilityTests : GoalAcceptanceVerifi
         var eligibility = FocusedEvidenceRemoteEligibility.Create(InfrastructureTestSupport.FindRepositoryRoot(), ShippedMachineLocalKeys);
         var decision = eligibility.Decide(Focused(filter));
         Assert.False(decision.Eligible);
-        Assert.Contains("Dotnet build slots local-only", decision.ExcludedLanes);
+        Assert.Contains("DotnetBuildSlotsHostOnly 1", decision.ExcludedLanes);
     }
 
     internal static Check Focused(string filter) => new()

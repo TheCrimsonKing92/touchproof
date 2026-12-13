@@ -184,7 +184,9 @@ internal static class ImpactReplay
             var testSources = new ImpactReplayTestSourceIndex(testFiles, routing.TestProjects, checkout, parsedSources);
             var guards = SourceReadingGuardTestClasses.Read(testSources, classes);
             context.GuardClasses = guards?.Classes.ToArray();
-            var lanes = AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, classes);
+            var lanes = settings.InfrastructureTestLanes.Count == 0
+                ? AcceptanceInfrastructureLaneResolver.ResolveExecution(settings, checkout).Lanes
+                : AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, classes);
             var poolNames = ImpactReplayBalancedPool.LaneNames(settings.BalancedLanePool);
             sink.Phase(ImpactReplayPhase.EvidenceReading);
             cancellationToken.ThrowIfCancellationRequested();

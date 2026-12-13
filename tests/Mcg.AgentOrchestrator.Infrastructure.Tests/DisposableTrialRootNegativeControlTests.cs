@@ -7,6 +7,7 @@ using Microsoft.Win32.SafeHandles;
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 [Xunit.Collection("ProcessSpawningHostBound")]
+[Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
 public sealed class DisposableTrialRootNegativeControlTests
 {
     private const string DisableLowIntegrityMutation = "MCG_TRIAL_TEST_DISABLE_LOW_INTEGRITY";

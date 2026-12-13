@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Real git repositories are isolated per fixture; shared verifier overrides use JobAccounting.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSourceRevertedPolicyFile : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private const string Policy = ".gitattributes";

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierCancellationTests : GoalAcceptanceVerifierTestBase
 {
     private const string InfrastructureProject =

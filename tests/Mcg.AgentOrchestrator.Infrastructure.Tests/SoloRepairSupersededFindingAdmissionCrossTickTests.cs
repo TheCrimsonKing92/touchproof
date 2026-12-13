@@ -10,6 +10,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorCrossTickTests;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
 [Xunit.Trait("Category", "CrossTick")]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class SoloRepairSupersededFindingAdmissionCrossTickTests
 {
     private const string SupersedingAttempt = "later-passing-gate";

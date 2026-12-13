@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 
 [Xunit.Collection("EnvMutation")]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerProfileTests
 {
     [Xunit.Fact]

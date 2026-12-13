@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Owns a release-file worker and serializes the static heartbeat publication hook.
 [Xunit.Collection("ProcessSpawning")]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class DispatchProcessHostTestsLaunchedHeartbeat
 {
     [Xunit.Fact]

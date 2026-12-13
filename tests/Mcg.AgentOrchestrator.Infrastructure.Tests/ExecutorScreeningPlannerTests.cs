@@ -31,7 +31,8 @@ public sealed class ExecutorScreeningPlannerTests
     public void SelectionAgreesWithCoordinatorForEveryRealManifestLane()
     {
         using var fixture = new Fixture();
-        var lanes = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot()).InfrastructureTestLanes;
+        var root = InfrastructureTestSupport.FindRepositoryRoot();
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveExecution(AcceptanceGateEngineSettings.Load(root), root).Lanes;
         Assert.NotEmpty(lanes);
         var config = fixture.Configuration with
         { MachineLocalResourceKeys = ["xunit:ProcessSpawning", "xunit:EnvMutation", "xunit:ProcessSpawningProcessLocal", "xunit:DotnetBuildSlots"] };

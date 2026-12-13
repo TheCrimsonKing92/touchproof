@@ -7,7 +7,10 @@ using Mcg.AgentOrchestrator.Core;
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed record AcceptanceTestClassDescriptor(string FullName, string? Collection, string? Constraint = null,
-    bool CollectionUnknown = false);
+    bool CollectionUnknown = false)
+{
+    internal string? TestProjectPath { get; init; }
+}
 internal sealed record AcceptanceTestClassSource(string FullName, IReadOnlyList<string> SourcePaths, string SourceText);
 
 internal static class AcceptanceTestClassSourceScanner
@@ -210,7 +213,8 @@ internal static class AcceptanceTestClassSourceScanner
 
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> ScanWithLaneConstants(
         string worktreePath, string[] files, SelectionSourceTexts? sourceTexts,
-        IReadOnlySet<string>? excludedProjectDirectories = null, IReadOnlySet<string>? testProjectSources = null)
+        IReadOnlySet<string>? excludedProjectDirectories = null, IReadOnlySet<string>? testProjectSources = null,
+        string? testProjectPath = null)
     {
         if (files.Length == 0)
             return sourceTexts is null ? Scan(worktreePath, files) : [];
@@ -222,7 +226,8 @@ internal static class AcceptanceTestClassSourceScanner
             var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
             var laneOnlyExtracts = laneFiles.Except(files.Select(Path.GetFullPath), pathComparer)
                 .Select(file => ExtractText(sourceTexts.Read(file)));
-            return ScanExtracts(files.Select(file => ExtractText(sourceTexts.Read(file))).ToArray(), laneOnlyExtracts);
+            return ScanExtracts(files.Select(file => ExtractText(sourceTexts.Read(file))).ToArray(), laneOnlyExtracts,
+                testProjectPath: testProjectPath);
         }
 
         // Read the lane set first so a warm lane cache also serves the matched files.
@@ -239,7 +244,7 @@ internal static class AcceptanceTestClassSourceScanner
                 .Select(TryExtractLinkedLaneSource).OfType<FileExtract>();
             laneExtracts = laneExtracts.Concat(linkedExtracts);
         }
-        return ScanExtracts(projectExtracts, laneExtracts);
+        return ScanExtracts(projectExtracts, laneExtracts, testProjectPath: testProjectPath);
     }
 
     private static FileExtract? TryExtractLinkedLaneSource(string file)
@@ -259,7 +264,7 @@ internal static class AcceptanceTestClassSourceScanner
 
     private static IReadOnlyList<AcceptanceTestClassDescriptor> ScanExtracts(
         IReadOnlyList<FileExtract> extracts, IEnumerable<FileExtract>? constantSources = null,
-        Lazy<IReadOnlyDictionary<string, string[]>>? referencedConstants = null)
+        Lazy<IReadOnlyDictionary<string, string[]>>? referencedConstants = null, string? testProjectPath = null)
     {
         var derivedFacts = AcceptanceTestClassSourceScannerFactAncestry.Resolve(
             extracts.Select(extract => extract.Ancestry));
@@ -269,8 +274,7 @@ internal static class AcceptanceTestClassSourceScanner
             .Select(item => new SourceClass(item.FullName, item.ShortName, item.Abstract, item.BaseName,
                 item.HasFacts || derivedFacts.Contains(item.FullName),
                 ResolveCollection(item.FullName, item.Collection, constants, referencedConstants),
-                item.IsolationTraits.Select(trait => ResolveIsolationTrait(item.FullName, trait, constants))
-                    .Aggregate((string?)null, (left, right) => MergeConstraints(item.FullName, left, right))))
+                ResolveDeclaredIsolation(item, constants)))
             .GroupBy(item => item.FullName, StringComparer.Ordinal)
             .Select(group => group.Aggregate((left, right) => left with
             {
@@ -288,8 +292,8 @@ internal static class AcceptanceTestClassSourceScanner
             {
                 var collection = InheritedValue(item, byName, source => source.Collection, []);
                 return new AcceptanceTestClassDescriptor(item.FullName, collection?.Name,
-                    InheritedValue(item, byName, source => source.Constraint, []),
-                    CollectionUnknown: collection is { Name: null });
+                    ResolveInheritedIsolation(item, byName, [], item.FullName),
+                    CollectionUnknown: collection is { Name: null }) { TestProjectPath = testProjectPath };
             })
             .OrderBy(item => item.FullName, StringComparer.Ordinal)
             .ToArray();
@@ -333,7 +337,9 @@ internal static class AcceptanceTestClassSourceScanner
                 AcceptanceSourceExtractIdentifiers.PoolOptional(node.BaseList?.Types.FirstOrDefault()?.Type.ToString().Split('.').Last()),
                 HasFacts(node),
                 AcceptanceSourceExtractIdentifiers.Canonicalize(ExtractCollection(node)),
-                ExtractIsolationTraits(node).Select(AcceptanceSourceExtractIdentifiers.Canonicalize).ToArray()))
+                ExtractTraits(node.AttributeLists, null).Concat(node.Members.OfType<MethodDeclarationSyntax>()
+                    .SelectMany(method => ExtractTraits(method.AttributeLists, method.Identifier.ValueText)))
+                    .Select(AcceptanceSourceExtractIdentifiers.Canonicalize).ToArray()))
             .ToArray();
         return new FileExtract(constants, classes, AcceptanceTestClassSourceScannerFactAncestry.Extract(declarations, classNodes));
     }
@@ -365,13 +371,12 @@ internal static class AcceptanceTestClassSourceScanner
         return ExtractExpression(attribute.ArgumentList?.Arguments.FirstOrDefault()?.Expression);
     }
 
-    private static CollectionExpression[] ExtractIsolationTraits(ClassDeclarationSyntax node) =>
-        node.AttributeLists.SelectMany(list => list.Attributes)
+    private static IEnumerable<TraitExtract> ExtractTraits(SyntaxList<AttributeListSyntax> lists, string? method) =>
+        lists.SelectMany(list => list.Attributes)
             .Where(item => item.Name.ToString().Split('.').Last() is "Trait" or "TraitAttribute")
-            .Where(item => item.ArgumentList?.Arguments.FirstOrDefault()?.Expression is LiteralExpressionSyntax key &&
-                key.IsKind(SyntaxKind.StringLiteralExpression) && key.Token.ValueText == "Isolation")
-            .Select(item => ExtractExpression(item.ArgumentList?.Arguments.ElementAtOrDefault(1)?.Expression))
-            .ToArray();
+            .Select(item => new TraitExtract(
+                ExtractExpression(item.ArgumentList?.Arguments.FirstOrDefault()?.Expression),
+                ExtractExpression(item.ArgumentList?.Arguments.ElementAtOrDefault(1)?.Expression), method));
 
     private static CollectionExpression ExtractExpression(ExpressionSyntax? expression) =>
         expression switch
@@ -386,11 +391,24 @@ internal static class AcceptanceTestClassSourceScanner
             _ => new(CollectionExpressionKind.Unresolvable, null)
         };
 
+    private static string? ResolveDeclaredIsolation(ClassExtract item, IReadOnlyDictionary<string, string[]> constants)
+    {
+        string? constraint = null;
+        foreach (var trait in item.Traits.Where(trait => ResolveExpression(trait.Key, constants) == "Isolation"))
+        {
+            if (trait.Method is { } method)
+                throw new InvalidDataException(
+                    $"Test class '{item.FullName}' declares an Isolation trait on method '{method}'. Move Isolation to the test class.");
+            constraint = MergeConstraints(item.FullName, constraint, ResolveIsolationTrait(item.FullName, trait.Value, constants));
+        }
+        return constraint;
+    }
+
     private static string ResolveIsolationTrait(string fullName, CollectionExpression expression,
         IReadOnlyDictionary<string, string[]> constants)
     {
         var value = ResolveExpression(expression, constants);
-        return !string.IsNullOrWhiteSpace(value) ? value :
+        return value is not null ? value :
             throw new InvalidDataException($"Cannot resolve Isolation trait on '{fullName}'.");
     }
 
@@ -468,6 +486,17 @@ internal static class AcceptanceTestClassSourceScanner
             : null;
     }
 
+    private static string? ResolveInheritedIsolation(SourceClass item, IReadOnlyDictionary<string, SourceClass[]> byName,
+        HashSet<string> visited, string fullName)
+    {
+        if (!visited.Add(item.FullName)) return null;
+        var inherited = item.BaseName is not null && byName.TryGetValue(item.BaseName, out var bases)
+            ? bases.Select(parent => ResolveInheritedIsolation(parent, byName, visited, fullName))
+                .FirstOrDefault(value => value is not null)
+            : null;
+        return MergeConstraints(fullName, item.Constraint, inherited);
+    }
+
     private sealed record SourceClass(string FullName, string ShortName, bool Abstract, string? BaseName,
         bool HasFacts, ResolvedCollection? Collection, string? Constraint);
     private sealed record ResolvedCollection(string? Name);
@@ -477,7 +506,8 @@ internal static class AcceptanceTestClassSourceScanner
         AcceptanceTestClassSourceScannerFactAncestry.AncestryFile? Ancestry = null);
     internal sealed record ConstantExtract(string Key, string Value);
     internal sealed record ClassExtract(string FullName, string ShortName, bool Abstract, string? BaseName,
-        bool HasFacts, CollectionExpression Collection, IReadOnlyList<CollectionExpression> IsolationTraits);
+        bool HasFacts, CollectionExpression Collection, IReadOnlyList<TraitExtract> Traits);
+    internal sealed record TraitExtract(CollectionExpression Key, CollectionExpression Value, string? Method);
     internal sealed record CollectionExpression(CollectionExpressionKind Kind, string? Value);
     internal enum CollectionExpressionKind { None, Literal, NameOf, Member, Identifier, Unresolvable }
 }

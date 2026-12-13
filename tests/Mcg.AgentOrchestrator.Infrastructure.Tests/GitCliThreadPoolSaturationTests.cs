@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Serialized: this test deliberately starves the thread pool for a few seconds, which would stall
 // wall-clock-bounded siblings if it ran in a parallel collection.
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class GitCliThreadPoolSaturationTests
 {
     // Under 24-way parallel test execution the gate recorded git children exiting 0 (or 128) with NOTHING

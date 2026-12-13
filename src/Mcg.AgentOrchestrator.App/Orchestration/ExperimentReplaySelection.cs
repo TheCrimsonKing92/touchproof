@@ -59,7 +59,7 @@ internal static class ExperimentReplaySelectionReader
                 if (matches.Length != 1) { fallback = true; diagnostics.Add($"Ambiguous/unavailable selector: {selector}"); }
                 foreach (var match in matches) selected.Add(match.FullName);
             }
-            var lanes = AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, descriptors);
+            var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, checkout).Lanes;
             foreach (var lane in lanes.Where(l => IsFloor(l.Name)))
                 foreach (var item in descriptors.Where(c => AcceptanceLaneMembership.LanesIncluding(lanes, c.FullName).Any(l => l.Name == lane.Name)))
                     selected.Add(item.FullName);
@@ -74,6 +74,5 @@ internal static class ExperimentReplaySelectionReader
             fallback ? "fallback" : "resolved", diagnostics);
     }
 
-    private static bool IsFloor(string name) => name.StartsWith("Process spawning", StringComparison.Ordinal) ||
-        name.StartsWith("Isolated process spawning", StringComparison.Ordinal) || name is "Chaos gate" or "Remainder merge train and ratchet";
+    private static bool IsFloor(string name) => AcceptanceSelectedExecutionPlan.IsDefaultFloor(name);
 }

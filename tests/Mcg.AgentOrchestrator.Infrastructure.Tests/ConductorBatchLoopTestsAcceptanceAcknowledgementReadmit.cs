@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Private SQLite/attempt roots; the collection also isolates shared acceptance fairness state.
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsAcceptanceAcknowledgementReadmit : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsAcceptanceAcknowledgementReadmit(ITestOutputHelper output) : base(output) { }

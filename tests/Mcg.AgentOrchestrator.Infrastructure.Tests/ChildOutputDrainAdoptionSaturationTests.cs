@@ -9,6 +9,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Serialized: every fact deliberately occupies the thread pool while a production child-output path runs.
 [Xunit.Collection("ProcessSpawningProcessLocal")]
+[Xunit.Trait("Isolation", "ProcessSpawningProcessLocal")]
 public sealed class ChildOutputDrainAdoptionSaturationTests
 {
     [Xunit.Fact]

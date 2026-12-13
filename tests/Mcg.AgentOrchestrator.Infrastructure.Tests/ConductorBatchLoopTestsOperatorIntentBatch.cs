@@ -7,6 +7,7 @@ using Xunit;
 
 // Parallel-safe: isolated SQLite state, no real workers or shared build resources.
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsOperatorIntentBatch(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

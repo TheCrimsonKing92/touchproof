@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Collections.Concurrent;
 
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerDispatchTestsDispatchPreparationHostCommandProbe : WorkerDispatchTestSupport
 {
     private static readonly WorkerSandboxOptions DisabledSandbox = new(

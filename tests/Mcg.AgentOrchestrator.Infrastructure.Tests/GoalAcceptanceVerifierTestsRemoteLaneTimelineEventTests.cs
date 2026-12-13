@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static RemoteLaneTakeoverGateFixture;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierTestsRemoteLaneTimelineEventTests
 {
     [Theory]
