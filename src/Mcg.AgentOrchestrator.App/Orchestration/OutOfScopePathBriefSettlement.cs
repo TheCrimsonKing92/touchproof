@@ -9,11 +9,13 @@ internal static class OutOfScopePathBriefSettlement
     {
         settlement = null!;
         if (!string.Equals(forkKind?.Trim(), ForkKind, StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(objective) ||
-            BriefScopeReferenceClassifier.ReadQuestionPath(question, BriefGapCheck.ScopeQuestion) is not { } path)
+            string.IsNullOrWhiteSpace(objective))
             return false;
 
         var brief = BriefScopeReferenceClassifier.ReadBrief(objective);
+        if (BriefScopeReferenceClassifier.ReadQuestionPath(question, BriefGapCheck.ScopeQuestion, brief) is not { } path)
+            return false;
+
         var explanation = BriefScopeReferenceClassifier.Classify(brief, path) switch
         {
             BriefScopeReference.DirectoryHoldingScopeEntry => "The referenced directory contains declared Scope entries.",

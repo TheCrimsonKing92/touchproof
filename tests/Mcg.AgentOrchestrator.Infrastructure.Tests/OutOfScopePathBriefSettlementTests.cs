@@ -5,18 +5,19 @@ public sealed class OutOfScopePathBriefSettlementTests
 {
     private const string ProposedAnswer = "No Scope change is needed.";
     private const string CriterionCitation = "- The result from `src/Other.cs` is returned.";
+    private const string BuildDirectoryCitation = "- Update the scoped files in `src/`.";
 
     [Theory]
-    [InlineData("- `src/Service.cs`\n- `src/Other.cs`")]
-    [InlineData("- `src/**/*.cs`")]
-    public void DirectoryContainingScopeEntriesSettlesFromBuildLine(string scope)
+    [InlineData("- `src/Service.cs`\n- `src/Other.cs`", null)]
+    [InlineData("- `src/**/*.cs`", null)]
+    [InlineData("- `src/Service.cs`", "Does src need a Scope entry?")]
+    public void DirectoryContainingScopeEntriesSettlesFromBuildLine(string scope, string? question)
     {
-        const string citation = "- Update the scoped files in `src/`.";
-        var brief = $"## What to build\n{citation}\n\n## Scope\n{scope}";
+        var brief = $"## What to build\n{BuildDirectoryCitation}\n\n## Scope\n{scope}";
 
-        var route = Decide(QuestionFor("src"), brief);
+        var route = Decide(question ?? QuestionFor("src"), brief);
 
-        AssertGrounded(route, citation);
+        AssertGrounded(route, BuildDirectoryCitation);
     }
 
     [Theory]
@@ -61,6 +62,19 @@ public sealed class OutOfScopePathBriefSettlementTests
         var brief = $"## Acceptance criteria\n{CriterionCitation}\n\n## Scope\n- `src/Service.cs`";
 
         var route = Decide("Which path needs Scope coverage, `src/Other.cs` or src/Service.cs?", brief);
+
+        AssertUnsettled(route);
+    }
+
+    [Theory]
+    [InlineData("`src`")]
+    [InlineData("src")]
+    public void RootDirectoryCompetingWithFileTargetStillEscalates(string directory)
+    {
+        var brief = $"## What to build\n{BuildDirectoryCitation}\n\n" +
+            $"## Acceptance criteria\n{CriterionCitation}\n\n## Scope\n- `src/Service.cs`";
+
+        var route = Decide($"Which path needs Scope coverage, {directory} or `src/Other.cs`?", brief);
 
         AssertUnsettled(route);
     }

@@ -91,7 +91,7 @@ internal static class BriefScopeReferenceClassifier
     internal static IEnumerable<string> LinesMentioning(BriefReferences brief, string path) =>
         brief.PathLines.Where(line => line.Paths.Any(reference => reference.Path == path)).Select(line => line.Line);
 
-    internal static string? ReadQuestionPath(string? question, string template)
+    internal static string? ReadQuestionPath(string? question, string template, BriefReferences brief)
     {
         if (string.IsNullOrWhiteSpace(question))
             return null;
@@ -111,10 +111,14 @@ internal static class BriefScopeReferenceClassifier
 
         var paths = question.Split([' ', '\t', '\r', '\n', '`', '\'', '"', '(', ')', '[', ']', ',', ';'],
                 StringSplitOptions.RemoveEmptyEntries)
-            .Select(token => ReadPath(token.TrimEnd('.', '?', ':', '!'), isNew: false, scope: true))
+            .Select(token => ReadPath(token.TrimEnd('.', '?', ':', '!'), isNew: false, scope: true,
+                isRootDirectory: IsBriefDirectory))
             .Where(reference => reference is { IsPattern: false })
             .Select(reference => reference!.Path).Distinct(StringComparer.Ordinal).Take(2).ToArray();
         return paths.Length == 1 ? paths[0] : null;
+
+        bool IsBriefDirectory(string path) => brief.PathLines.Any(line => line.Paths.Any(reference =>
+            IsUnder(reference.Path, path) || (reference.IsDirectory && reference.Path == path)));
     }
 
     internal static bool Covers(PathReference scope, string path, HashSet<string> newPaths,
@@ -171,14 +175,15 @@ internal static class BriefScopeReferenceClassifier
         return paths;
     }
 
-    private static PathReference? ReadPath(string token, bool isNew, bool scope)
+    private static PathReference? ReadPath(string token, bool isNew, bool scope,
+        Func<string, bool>? isRootDirectory = null)
     {
         var path = NormalizePath(token);
         var pattern = scope && path.IndexOfAny(['*', '?']) >= 0;
         var probe = pattern ? path.Replace('*', 'w').Replace('?', 'w') : path;
         var directory = path.EndsWith('/');
         if (!IsSafePath(probe) || probe.Contains("//", StringComparison.Ordinal) ||
-            (!path.Contains('/') && (!scope || !RootFile.IsMatch(probe))) ||
+            (!path.Contains('/') && (!scope || (!RootFile.IsMatch(probe) && isRootDirectory?.Invoke(path) != true))) ||
             (!scope && !directory && !Path.HasExtension(path) && !RootFile.IsMatch(path)))
             return null;
 
