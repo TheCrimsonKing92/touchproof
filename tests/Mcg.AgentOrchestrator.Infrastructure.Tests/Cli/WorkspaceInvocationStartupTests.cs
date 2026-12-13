@@ -263,6 +263,8 @@ public sealed class WorkspaceInvocationStartupTests
         using var fixture = new Fixture();
         Directory.CreateDirectory(fixture.State);
         StateDbMigrations.EnsureUpToDate(Path.Combine(fixture.State, "state.db"));
+        var workspace = OrchestratorWorkspace.ForDirectory(fixture.Intended);
+        Assert.True(AgentCatalogStore.TryCreateNew(workspace.AgentCatalogPath, AgentCatalog.Default()));
 
         // epic-suggest needs the kernel, is absent from SkipsKernelState and reaches TransactWithOutboxAsync.
         var result = fixture.Run(fixture.Bound("epic-suggest"),

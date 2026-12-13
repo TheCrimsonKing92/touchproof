@@ -80,7 +80,8 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
                     conflicts++;
                     throw;
                 }
-            });
+            },
+            providerStatusAdapters: ConductorDriverTestHelpers.SignedInProviderStatus(root));
 
         var first = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative);
         var held = Assert.IsType<ConductorAdvanceOutcome.Held>(first.Outcome);

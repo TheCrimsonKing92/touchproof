@@ -41,7 +41,7 @@ public sealed class FirstRunAgentRosterCompositionTests : IDisposable
         var secondStart = new StatusProbe(codexInstalled: true, claudeSignedIn: false);
 
         var discovery = await FirstRunAgentRoster.EnsureAsync(RosterPath, true, WorkerProfileCatalog.Default(),
-            secondStart.CreateAdapter(), AgentCatalog.LlamaCppDefault());
+            secondStart.CreateAdapter(_root), AgentCatalog.LlamaCppDefault());
 
         Assert.Null(discovery);
         Assert.Empty(secondStart.Located);
@@ -73,7 +73,7 @@ public sealed class FirstRunAgentRosterCompositionTests : IDisposable
         var probe = new StatusProbe(codexInstalled: false, claudeSignedIn: false);
 
         var discovery = await FirstRunAgentRoster.EnsureAsync(RosterPath, true, WorkerProfileCatalog.Default(),
-            probe.CreateAdapter(), null);
+            probe.CreateAdapter(_root), null);
 
         var observed = Assert.IsType<FirstRunAgentRoster.Discovery>(discovery);
         Assert.Equal(ProviderConnectionResult.ToolMissing, observed.Codex.Result);
@@ -87,7 +87,7 @@ public sealed class FirstRunAgentRosterCompositionTests : IDisposable
         var probe = new StatusProbe(codexInstalled: true, claudeSignedIn: true);
 
         var discovery = await FirstRunAgentRoster.EnsureAsync(RosterPath, false, WorkerProfileCatalog.Default(),
-            probe.CreateAdapter(), null);
+            probe.CreateAdapter(_root), null);
 
         Assert.Null(discovery);
         Assert.Empty(probe.Located);
@@ -99,7 +99,7 @@ public sealed class FirstRunAgentRosterCompositionTests : IDisposable
     {
         Assert.False(File.Exists(RosterPath));
         var discovery = await FirstRunAgentRoster.EnsureAsync(RosterPath, true, WorkerProfileCatalog.Default(),
-            probe.CreateAdapter(), llamaCpp);
+            probe.CreateAdapter(_root), llamaCpp);
         Assert.NotNull(discovery);
     }
 
@@ -125,18 +125,20 @@ public sealed class FirstRunAgentRosterCompositionTests : IDisposable
         internal List<string> Located { get; } = [];
         internal List<string> Invoked { get; } = [];
 
-        internal ProviderConnectionStatusAdapters CreateAdapter() => new("fixture", (request, _) =>
-        {
-            Invoked.Add(request.FileName);
-            return Task.FromResult(request.FileName == "codex"
-                ? new WorkerProcessRunResult(0, "Logged in using ChatGPT", "")
-                : claudeSignedIn
-                    ? new WorkerProcessRunResult(0, """{"loggedIn":true,"authMethod":"claude.ai"}""", "")
-                    : new WorkerProcessRunResult(1, """{"loggedIn":false}""", ""));
-        }, executable =>
-        {
-            Located.Add(executable);
-            return executable == "codex" && !codexInstalled ? null : executable;
-        });
+        internal ProviderConnectionStatusAdapters CreateAdapter(string directory) =>
+            ProviderConnectionAdapterTests.CreateAdapterWithDiscovery(directory, request =>
+            {
+                var executable = Path.GetFileNameWithoutExtension(request.FileName);
+                Invoked.Add(executable);
+                return executable == "codex"
+                    ? new WorkerProcessRunResult(0, "Logged in using ChatGPT", "")
+                    : claudeSignedIn
+                        ? new WorkerProcessRunResult(0, """{"loggedIn":true,"authMethod":"claude.ai"}""", "")
+                        : new WorkerProcessRunResult(1, """{"loggedIn":false}""", "");
+            }, executable =>
+            {
+                Located.Add(executable);
+                return executable != "codex" || codexInstalled;
+            });
     }
 }

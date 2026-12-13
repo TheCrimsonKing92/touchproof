@@ -99,6 +99,15 @@ public sealed class CliCommandTestsPersistentRunnerCommandsRegistrationFailure :
                 ],
                 _ => throw new InvalidOperationException($"Unsupported fixture command '{command}'.")
             };
+
+            // The child can check either provider when refreshing the Planner's dispatch.
+            var observedAt = DateTimeOffset.UtcNow;
+            await repository.SaveProviderConnectionObservationAsync(
+                "codex-cli", new(ProviderConnectionContext.Host, ProviderConnectionSource.CodexLoginStatus,
+                    ProviderConnectionResult.SignedIn, ObservedAt: observedAt));
+            await repository.SaveProviderConnectionObservationAsync(
+                "claude-cli", new(ProviderConnectionContext.Host, ProviderConnectionSource.ClaudeAuthStatus,
+                    ProviderConnectionResult.SignedIn, ObservedAt: observedAt));
             var result = RunAppCommand(root, arguments);
 
             Xunit.Assert.Equal(1, result.ExitCode);

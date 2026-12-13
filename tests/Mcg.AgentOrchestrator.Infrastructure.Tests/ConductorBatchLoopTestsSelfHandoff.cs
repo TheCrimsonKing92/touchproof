@@ -1015,6 +1015,8 @@ public sealed class ConductorBatchLoopTestsSelfHandoff : ConductorBatchLoopTests
         ConductorSupervisorProcessIdentity? successorIdentity = null;
         try
         {
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            AgentCatalogStore.Save(workspace.AgentCatalogPath, AgentCatalog.Default());
             var startInfo = new ProcessStartInfo("dotnet")
             {
                 UseShellExecute = false,

@@ -768,7 +768,9 @@ public sealed class ProgressiveReviewSteeringTests
             var coordinator = NewCoordinator(root, store, currentHead: head,
                 cancelProcess: CancelWithTerminalProof(now),
                 startProcess: (_, _, _) => throw new InvalidOperationException("Signed-out steering must not reach the launcher."),
-                createProviderAvailability: () => ProviderAvailabilityResolver.ForWorkspace(workspace,
+                createProviderAvailability: () => new ProviderAvailabilityResolver(evidence,
+                    new ProviderConnectionStatusAdapters(root, (_, _) =>
+                        throw new InvalidOperationException("Fresh provider evidence should avoid a status probe.")),
                     WorkerProfileCatalog.Default(), () => now));
 
             var result = coordinator.ExecutePending(kernel, refinedGoal);

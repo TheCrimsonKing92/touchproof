@@ -1,6 +1,8 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -47,27 +49,67 @@ public sealed class ProviderConnectionStatusAdapters(
 
         if (cli is null || !TryGetHostExecutable(profile, cli, out var executable))
             return Observation(ProviderConnectionResult.Unsupported);
+        if (run is null) ProviderCliTestHostGuard.ThrowIfTestHost(cli);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        Task<WorkerProcessRunResult> Execute(WorkerProcessDirectRunRequest request) =>
+            run is null ? RunAsync(request, kind, cancellationToken) : run(request, cancellationToken);
+
         try
         {
             string[] arguments = cli == "codex" ? ["login", "status"] : ["auth", "status", "--json"];
-            var resolveInShell = OperatingSystem.IsWindows() && locate is null;
-            WorkerProcessDirectRunRequest request;
-            if (resolveInShell)
+            var timeout = Deadline;
+            string? path;
+            string? nodeOnPath = null;
+            if (OperatingSystem.IsWindows() && locate is null)
             {
-                request = CreateWindowsProbeRequest(executable, arguments, workingDirectory);
+                var started = Stopwatch.GetTimestamp();
+                var discovery = await Execute(CreateWindowsDiscoveryRequest(executable, workingDirectory));
+                if (ProbeFailure(discovery) is { } failure) return Observation(failure);
+                if (discovery.ExitCode != 0) return Observation(ProviderConnectionResult.Unknown);
+
+                using var lines = new StringReader(discovery.StandardOutput);
+                switch (lines.ReadLine())
+                {
+                    case "missing": return Observation(ProviderConnectionResult.ToolMissing);
+                    case "unsupported": return Observation(ReportUnsupportedLauncher(cli));
+                    case "native":
+                    case "script":
+                        path = lines.ReadLine();
+                        if (path is null || !Path.IsPathFullyQualified(path))
+                            return Observation(ProviderConnectionResult.Unknown);
+                        nodeOnPath = lines.ReadLine();
+                        break;
+                    default: return Observation(ProviderConnectionResult.Unknown);
+                }
+                timeout -= Stopwatch.GetElapsedTime(started);
             }
             else
             {
-                var path = (locate ?? LocateOnPath)(executable);
-                if (path is null) return Observation(ProviderConnectionResult.ToolMissing);
-                request = CreateRequest(path, arguments, workingDirectory);
+                path = (locate ?? LocateOnPath)(executable);
             }
-            var result = run is null
-                ? await RunAsync(request, kind, cancellationToken)
-                : await run(request, cancellationToken);
-            if (result.TimedOut) return Observation(ProviderConnectionResult.TimedOut);
-            if (result.CaptureLimited) return Observation(ProviderConnectionResult.OutputLimited);
-            var parsed = resolveInShell ? ParseWindowsProbe(cli, result) : Parse(cli, result);
+
+            if (path is null) return Observation(ProviderConnectionResult.ToolMissing);
+            var launcherResolutionStarted = Stopwatch.GetTimestamp();
+            if (OperatingSystem.IsWindows() &&
+                !Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                if (cli != "codex" || !Path.GetFileName(path).Equals("codex.ps1", StringComparison.OrdinalIgnoreCase) ||
+                    ReadNpmCodexEntryPoint(path) is not { } entryPoint)
+                    return Observation(ReportUnsupportedLauncher(cli));
+
+                var localNode = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "node.exe");
+                path = File.Exists(localNode) ? localNode : nodeOnPath ?? (locate is null ? null : locate("node.exe"));
+                if (path is null) return Observation(ProviderConnectionResult.ToolMissing);
+                if (!Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+                    return Observation(ReportUnsupportedLauncher(cli));
+                arguments = [entryPoint, .. arguments];
+                timeout -= Stopwatch.GetElapsedTime(launcherResolutionStarted);
+            }
+            if (timeout <= TimeSpan.Zero) return Observation(ProviderConnectionResult.TimedOut);
+            var result = await Execute(CreateRequest(path, arguments, workingDirectory, timeout));
+            if (ProbeFailure(result) is { } launchFailure) return Observation(launchFailure);
+            var parsed = Parse(cli, result);
             return Observation(parsed.Result, parsed.Mode);
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
@@ -128,47 +170,42 @@ public sealed class ProviderConnectionStatusAdapters(
         WorkerProcessRunner.RunBoundedDirectAsync(request, MaximumCaptureBytes, token, TimeProvider.System, null, null,
             OperatingSystem.IsWindows() ? start => WorkerProviderHomeEnvironment.ApplyDesktopCredentialSource(start.Environment, kind) : null);
 
-    internal static WorkerProcessDirectRunRequest CreateRequest(string path, string[] arguments, string directory)
-    {
-        if (OperatingSystem.IsWindows() && Path.GetExtension(path).Equals(".cmd", StringComparison.OrdinalIgnoreCase))
-        {
-            // Only a discovered application path and fixed literal status arguments enter this script.
-            var command = "& '" + path.Replace("'", "''") + "' " + string.Join(' ', arguments) + "; exit $LASTEXITCODE";
-            return new(WorkerShell.Executable, [.. WorkerShell.BaseArguments(), command], directory, Deadline,
-                RequireOwnedProcessGroup: true);
-        }
-        return new(path, arguments, directory, Deadline, RequireOwnedProcessGroup: true);
-    }
+    private static WorkerProcessDirectRunRequest CreateRequest(string path, string[] arguments, string directory,
+        TimeSpan timeout) =>
+        new(path, arguments, directory, timeout, RequireOwnedProcessGroup: true, RequireWindowlessConsole: true);
 
-    private static WorkerProcessDirectRunRequest CreateWindowsProbeRequest(string executable, string[] arguments, string directory)
+    private static WorkerProcessDirectRunRequest CreateWindowsDiscoveryRequest(string executable, string directory)
     {
-        // Resolve as dispatch does, then invoke that exact application within the same bounded shell.
-        // Disable module autoload only during discovery. The resolved script uses the normal shell settings.
+        // Resolve in the same command table as dispatch. The discovery shell never invokes a launcher.
         var command = $$"""
+            $PSModuleAutoLoadingPreference = 'None'
             try {
-                $launcher = & {
-                    $PSModuleAutoLoadingPreference = 'None'
-                    Get-Command -Name '{{executable}}' -ErrorAction Stop
-                }
+                $launcher = Get-Command -Name '{{executable}}' -ErrorAction Stop
             }
             catch [System.Management.Automation.CommandNotFoundException] {
                 [Console]::WriteLine('missing')
                 exit 0
             }
-            if (-not ({{WindowsNativeLauncherCondition(executable)}})) {
-                [Console]::WriteLine('unsupported')
+            if ($launcher.CommandType -eq 'Application' -and [IO.Path]::GetExtension($launcher.Path) -eq '.exe') {
+                [Console]::WriteLine('native')
+                [Console]::WriteLine($launcher.Path)
                 exit 0
             }
-            [Console]::WriteLine('application')
-            & $launcher {{string.Join(' ', arguments)}}
-            exit $LASTEXITCODE
+            if ('{{executable}}' -eq 'codex' -and $launcher.CommandType -eq 'ExternalScript' -and
+                [IO.Path]::GetFileName($launcher.Path) -eq 'codex.ps1') {
+                [Console]::WriteLine('script')
+                [Console]::WriteLine($launcher.Path)
+                $node = Get-Command -Name 'node.exe' -ErrorAction SilentlyContinue
+                if ($node.CommandType -eq 'Application') { [Console]::WriteLine($node.Path) }
+                exit 0
+            }
+            [Console]::WriteLine('unsupported')
             """;
-        return new(WorkerShell.Executable, [.. WorkerShell.BaseArguments(), command], directory, Deadline,
-            RequireOwnedProcessGroup: true);
+        return CreateRequest(WorkerShell.Executable, [.. WorkerShell.BaseArguments(), command], directory, Deadline);
     }
 
-    // npm's installed Codex command can resolve to its PowerShell shim. Explicit script
-    // templates are still outside the host probe's closed launcher contract.
+    // The interactive sign-in launcher also accepts shell wrappers. Status probes use
+    // discovery above because they must control the flags at native process creation.
     internal static string WindowsNativeLauncherCondition(string executable)
     {
         const string application = "($launcher.CommandType -eq 'Application' -and [IO.Path]::GetExtension($launcher.Path) -in @('.exe', '.cmd'))";
@@ -177,19 +214,57 @@ public sealed class ProviderConnectionStatusAdapters(
             : application;
     }
 
-    private static (ProviderConnectionResult Result, ProviderConnectionAuthMode Mode) ParseWindowsProbe(string cli, WorkerProcessRunResult response)
+    private static string? ReadNpmCodexEntryPoint(string shim)
     {
-        // The shell writes the resolution header before any application output.
-        var newline = response.StandardOutput.IndexOf('\n');
-        if (newline < 0) return (ProviderConnectionResult.Unknown, ProviderConnectionAuthMode.Unknown);
-        return response.StandardOutput[..newline].TrimEnd('\r') switch
+        try
         {
-            "missing" => (ProviderConnectionResult.ToolMissing, ProviderConnectionAuthMode.Unknown),
-            "unsupported" => (ProviderConnectionResult.Unsupported, ProviderConnectionAuthMode.Unknown),
-            "application" => Parse(cli, response with { StandardOutput = response.StandardOutput[(newline + 1)..] }),
-            _ => (ProviderConnectionResult.Unknown, ProviderConnectionAuthMode.Unknown)
-        };
+            if (new FileInfo(shim).Length > MaximumCaptureBytes) return null;
+            var lines = File.ReadLines(shim).Select(line => line.Trim())
+                .Where(line => line.Length != 0 && !line.StartsWith('#')).ToArray();
+            // Accept npm's generated cmd-shim body. Comparing both branches avoids interpreting
+            // arbitrary PowerShell or substituting a different command for a customized wrapper.
+            var entry = lines.Select(line => Regex.Match(line,
+                    """^& "\$basedir/node\$exe"\s+"\$basedir/(?<entry>[A-Za-z0-9_@./ -]+\.js)" \$args$"""))
+                .FirstOrDefault(match => match.Success)?.Groups["entry"].Value;
+            if (entry is null || Path.IsPathRooted(entry)) return null;
+            string[] npmShim =
+            [
+                """$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent""",
+                "$exe=\"\"",
+                """if ($PSVersionTable.PSVersion -lt "6.0" -or $IsWindows) {""",
+                "$exe=\".exe\"", "}", "$ret=0",
+                """if (Test-Path "$basedir/node$exe") {""",
+                "if ($MyInvocation.ExpectingInput) {",
+                $$"""$input | & "$basedir/node$exe" "$basedir/{{entry}}" $args""", "} else {",
+                $$"""& "$basedir/node$exe" "$basedir/{{entry}}" $args""", "}", "$ret=$LASTEXITCODE",
+                "} else {", "if ($MyInvocation.ExpectingInput) {",
+                $$"""$input | & "node$exe" "$basedir/{{entry}}" $args""", "} else {",
+                $$"""& "node$exe" "$basedir/{{entry}}" $args""", "}", "$ret=$LASTEXITCODE", "}", "exit $ret"
+            ];
+            if (lines.Length != npmShim.Length) return null;
+            for (var i = 0; i < lines.Length; i++)
+            {
+                // npm emits two spaces between arguments in some versions. Keep spaces within paths.
+                if (!lines[i].Replace("\"  \"", "\" \"", StringComparison.Ordinal).Equals(npmShim[i], StringComparison.Ordinal))
+                    return null;
+            }
+            return Path.GetFullPath(entry, Path.GetDirectoryName(Path.GetFullPath(shim))!);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
+
+    private static ProviderConnectionResult ReportUnsupportedLauncher(string cli)
+    {
+        Console.Error.WriteLine($"Unsupported {cli} status launcher. Use a native executable or, for Codex, a supported npm PowerShell shim.");
+        return ProviderConnectionResult.Unsupported;
+    }
+
+    private static ProviderConnectionResult? ProbeFailure(WorkerProcessRunResult result) =>
+        result.TimedOut ? ProviderConnectionResult.TimedOut :
+        result.CaptureLimited ? ProviderConnectionResult.OutputLimited : null;
 
     private static string? LocateOnPath(string executable)
     {

@@ -26,7 +26,9 @@ public sealed record WorkerProcessDirectRunRequest(
     TimeSpan? Timeout = null,
     string? StandardInput = null,
     ProcessOutputDrainPolicy? OutputDrainPolicy = null,
-    bool RequireOwnedProcessGroup = false)
+    bool RequireOwnedProcessGroup = false,
+    bool CreateNoWindow = true,
+    bool RequireWindowlessConsole = false)
 {
     public string[] ToArgumentVector() => [FileName, .. Arguments];
 }
@@ -67,14 +69,14 @@ public static partial class WorkerProcessRunner
 
     public static ProcessStartInfo BuildDirectStartInfo(
         string fileName, IReadOnlyList<string> arguments, string workingDirectory,
-        bool redirectStandardInput = true)
+        bool redirectStandardInput = true, bool createNoWindow = true)
     {
         var startInfo = new ProcessStartInfo
         {
             FileName = fileName,
             WorkingDirectory = workingDirectory,
             UseShellExecute = false,
-            CreateNoWindow = true,
+            CreateNoWindow = createNoWindow,
             RedirectStandardInput = redirectStandardInput,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -97,7 +99,8 @@ public static partial class WorkerProcessRunner
 
     public static Task<WorkerProcessRunResult> RunBufferedDirectAsync(
         WorkerProcessDirectRunRequest request, CancellationToken cancellationToken)
-        => RunBufferedCoreAsync(BuildDirectStartInfo(request.FileName, request.Arguments, request.WorkingDirectory),
+        => RunBufferedCoreAsync(BuildDirectStartInfo(request.FileName, request.Arguments, request.WorkingDirectory,
+                createNoWindow: request.CreateNoWindow || request.RequireWindowlessConsole),
             request.Timeout, request.StandardInput, request.OutputDrainPolicy, request.RequireOwnedProcessGroup, cancellationToken);
 
     private static async Task<WorkerProcessRunResult> RunBufferedCoreAsync(
