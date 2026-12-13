@@ -190,6 +190,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateLaneReceiptLedger",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/LaneSchedulingSummary",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/LocalAdmissionOrder",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/PriorFailureLaneResolver",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateLaneSlowdownDiff",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateLoadContextProbe",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateReplayReceipt",
