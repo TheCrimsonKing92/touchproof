@@ -1,6 +1,9 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
-// Parallel-safe: the classifier is pure and these cases use no shared resources.
+// Parallel-safe: the classifier is pure and generated logs and stores belong to each test.
 public sealed class ConductEventOperatorClassifierTests
 {
     [Theory]
@@ -94,5 +97,130 @@ public sealed class ConductEventOperatorClassifierTests
     public void Classify_WholeToken_ReturnsOperatorClass(string eventKind, string detail, string expected)
     {
         Assert.Equal(expected, ConductEventOperatorClassifier.Classify(eventKind, detail));
+    }
+
+    [Theory]
+    // Home .orchestrator/logs/conduct-events-20261207044407.log:436, 2026-12-07T03:48:57.4011531+00:00 (checkout path redacted)
+    [InlineData("loop-handoff", "LOOP_HANDOFF_FAILED attempt=11 phase=build reason=ConductorSelfRelaunchPreparationException:root checkout <repo-root> must be on main with no tracked changes before building the successor; found refs/heads/main; first changed path: src/Mcg.AgentOrchestrator.Core/Application/ReverseDependencyTestImpactReader.cs", "decision")]
+    // Home .orchestrator/logs/conduct-events-20261211232313.log:150, 2026-12-11T22:36:22.7312248+00:00
+    [InlineData("goal", "GOAL goal=a8b7b6d4 result=held state=Failed reason=Finding_batch_closure_was_already_applied;_waiting_for_the_routed_owner. decision=failed-goal-recovery/8/structured-finding-routing", "decision")]
+    // Home .orchestrator/logs/conduct-events-20261212135811.log:804-805, 2026-12-12T13:47:02.1862062+00:00 and 13:47:06.3960653+00:00
+    [InlineData("loop-handoff", "FLEET_BUILD_ADOPTED commit=73fa032c634a6d2326f962272e874766800286d5 adopted= pending= failed= stopped=conduct-tail elapsedSeconds=75", "outcome")]
+    [InlineData("loop-handoff", "ADOPTED_BUILD_PUSHED commit=73fa032c634a6d2326f962272e874766800286d5 remote=origin added_lines=647 stopped=conduct-tail pending=", "outcome")]
+    // Home .orchestrator/logs/conduct-events-20261211042544.log:267, 2026-12-11T03:26:13.2824801+00:00
+    [InlineData("loop-relaunch", "LOOP_RELAUNCH_NOT_REQUIRED tick=32 goal=0940c5186f8840bb9bc4bc197884262e changedFiles=1 classification=outside-conductor-sources", "outcome")]
+    // Home .orchestrator/logs/conduct-events-20261212005645.log:253, 2026-12-12T00:22:26.017866+00:00
+    [InlineData("steward", "trigger=8cf04f5cf0c74e0da287db57e485e450:82857ccc14ce468c9ea24ea48e11a033:2b5c977519ab5eaaccbd58bf0852e577b97c5226:PlannerOutputContractRejected kind=route case=B reason=route-submitted intent=b96727c8abd54fdc9c0a1e376c5fdf3d claimed_goal_version=10 harvest_goal_version=11", "outcome")]
+    public void Classify_CapturedConductLogLine_ReturnsOperatorClass(string kind, string detail, string expected)
+    {
+        Assert.Equal(expected, ConductEventOperatorClassifier.Classify(kind, detail));
+    }
+
+    [Fact]
+    public void Append_CapturedGateProgressHeartbeat_OmitsOperator()
+    {
+        // Home .orchestrator/logs/conduct-events.log:1, 2026-12-12T14:30:55.2950945+00:00.
+        const string detail = """PHASE_PROGRESS goal=c9dfc79c phase=lane-slowdown elapsed_ms=816496 target="infrastructure tests: Balanced selected 9" child_pid=unknown output_bytes=0 heartbeat=none ratio=8.76 median_wall_ms=93227 grown=2 top=+2 new_above_floor=12 tree=cce2784582a539ddff5a3f602632157bd814906b evidence_kind=candidate execution=c9dfc79c-0-20261212140645892-2f58a9b4cf404696a7815a3ea73c041d""";
+        Assert.Null(ConductEventOperatorClassifier.Classify("gate-progress", detail));
+        using var log = new TestLog();
+        log.Writer.Append("gate-progress", "c9dfc79c", detail);
+        var row = Assert.Single(ReadRows(log.Writer.CurrentPath));
+        Assert.Equal(detail, row.GetProperty("detail").GetString());
+        Assert.False(row.TryGetProperty("operator", out _));
+    }
+
+    [Fact]
+    public void Classify_PushHoldFromAdoptedBuildPushTrigger_IsDecision()
+    {
+        using var log = new TestLog();
+        var trigger = new AdoptedBuildPushTrigger(
+            () => ConductorAutonomyPolicy.Conservative with { AdoptedBuildPushEnabled = true },
+            _ => Assert.Fail("A failed adoption must hold the push."),
+            line => log.Writer.Append("loop-handoff", null, line), _ => { });
+        trigger.OnFinalized(new string('c', 40), "", "failed-project");
+        AssertLoggedClass(log.Writer.CurrentPath, "loop-handoff", "ADOPTED_BUILD_PUSH_HELD ", "decision");
+    }
+
+    [Theory]
+    [InlineData(false, "loop-handoff", "SUPERVISOR_ESCALATED ")]
+    [InlineData(true, "supervisor-handoff", "SUPERVISOR_HANDOFF_ABANDONED ")]
+    public async Task Classify_ContinuitySupervisorDecisionLog_IsDecision(bool abandoned, string kind, string prefix)
+    {
+        using var log = new TestLog();
+        await SupervisorRestartCapScenarioTests.WriteOperatorClassificationFixture(log.Writer, abandoned);
+        AssertLoggedClass(log.Writer.CurrentPath, kind, prefix, "decision");
+    }
+
+    [Theory]
+    [InlineData(false, "kind=ask-owner")]
+    [InlineData(true, "kind=model-failure")]
+    public async Task Classify_StewardHostDecisionLog_IsDecision(bool modelFailure, string token)
+    {
+        using var harness = new StewardHarness("A");
+        harness.Seed("A");
+        if (modelFailure)
+            harness.Model.Fail(new InvalidOperationException("model fixture failure"));
+        else
+            harness.Model.Reply("""{"kind":"ask-owner","question":"Which repair?","evidenceReferences":["worker-output=receipt-1"]}""");
+        try
+        {
+            harness.Host.ServiceTick(harness.Kernel);
+            Assert.NotNull(harness.Host.CurrentRound);
+            await harness.Model.Started.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            // ServiceTick harvests a completed fault as a model-failure event.
+            var round = harness.Host.CurrentRound!;
+            await Task.WhenAny(round).WaitAsync(TimeSpan.FromSeconds(30));
+            harness.Host.ServiceTick(harness.Kernel);
+            AssertLoggedClass(harness.ConductPath, "steward", $" {token} ", "decision");
+        }
+        finally { harness.Host.Stop(); }
+    }
+
+    [Fact]
+    public async Task Classify_StewardHostCloseLog_IsOutcome()
+    {
+        using var harness = new StewardCaseDHarness();
+        harness.Seed(rejection: false);
+        ConductorBatchLoopTestsStewardCaseDClose.ReplyClose(harness);
+        await ConductorBatchLoopTestsStewardCaseDClose.Harvest(harness);
+        AssertLoggedClass(harness.ConductPath, "steward", " kind=close ", "outcome");
+    }
+
+    [Fact]
+    public void Classify_LandingApprovalTrackerLog_ClassifiesHeldAndReleased()
+    {
+        using var log = new TestLog();
+        var goal = new string('a', 32);
+        var candidate = new string('b', 40);
+        var result = new LandingDenylistOwnerGate.Result([new("landing-policy", "config/landing-denylist.json")],
+            "v1:fixture", false, "fixture hold");
+        log.Writer.ApprovalHolds.Observe([new(goal, candidate, result)]);
+        log.Writer.ApprovalHolds.Observe([new(goal, candidate, result with { Approved = true })]);
+        AssertLoggedClass(log.Writer.CurrentPath, "landing-approval-held", "LANDING_APPROVAL_HELD ", "decision");
+        AssertLoggedClass(log.Writer.CurrentPath, "landing-approval-released", "LANDING_APPROVAL_RELEASED ", "outcome");
+    }
+
+    private static void AssertLoggedClass(string path, string kind, string selection, string expected)
+    {
+        var row = Assert.Single(ReadRows(path), row =>
+            row.GetProperty("eventKind").GetString() == kind &&
+            row.GetProperty("detail").GetString()!.Contains(selection, StringComparison.Ordinal));
+        Assert.Equal(expected, ConductEventOperatorClassifier.Classify(kind, row.GetProperty("detail").GetString()!));
+        Assert.Equal(expected, row.GetProperty("operator").GetString());
+    }
+
+    private static IEnumerable<JsonElement> ReadRows(string path) => File.ReadLines(path).Select(line =>
+    {
+        using var document = JsonDocument.Parse(line);
+        return document.RootElement.Clone();
+    });
+
+    private sealed class TestLog : IDisposable
+    {
+        private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("conduct-classification-");
+        internal ConductEventLogWriter Writer { get; }
+
+        internal TestLog() => Writer = new(Path.Combine(_root.FullName, "conduct-events.log"));
+        public void Dispose() => _root.Delete(recursive: true);
     }
 }

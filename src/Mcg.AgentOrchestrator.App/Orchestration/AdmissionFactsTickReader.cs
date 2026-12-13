@@ -56,11 +56,12 @@ internal sealed class AdmissionFactsTickReader(string directory, string integrat
             goal, policy, getFacts, gateSatisfied, _ => facts.Risk, facts.Projector()));
     }
 
-    internal GateReadyCandidateProjectionResult ApplyApproval(GoalId id, GateReadyCandidateProjectionResult projection) =>
+    internal GateReadyCandidateProjectionResult ApplyApproval(GoalId id, GateReadyCandidateProjectionResult projection,
+        Action<LandingApprovalObservation>? observe = null) =>
         ConductorTickStepLedger.Measure("approval-facts-lookup", () =>
         {
             var facts = Facts(id);
-            return facts?.ApplyApproval(projection) ?? projection;
+            return facts?.ApplyApproval(projection, observe) ?? projection;
         });
 
     internal IEnumerable<string> DrainReports() => Derivation.DrainReports().Concat(_repository.DrainReports());
