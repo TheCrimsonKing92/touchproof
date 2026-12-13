@@ -134,7 +134,9 @@ public sealed class PostIntegrationFindingRerunTests
             _goal = _kernel.CreateGoal("Post-integration finding rerun", [Developer, Tester]);
             _kernel.ActivateGoal(_goal.Id, DefaultAgents());
             _worktree = GoalWorktrees.Ensure(_repository, _goal.Id);
-            CommitFile(_worktree, "implementation.txt", "candidate implementation");
+            // A source change keeps the Tester applicable after the Developer completes.
+            Directory.CreateDirectory(Path.Combine(_worktree, "src"));
+            CommitFile(_worktree, "src/CandidateImplementation.cs", "internal static class CandidateImplementation { }");
             _originalSha = Git(_worktree, "rev-parse", "HEAD");
 
             _driver = new ConductorDriver(
