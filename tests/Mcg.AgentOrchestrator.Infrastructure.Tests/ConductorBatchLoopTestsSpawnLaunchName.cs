@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsSpawnLaunchName
 {
     [Xunit.Theory]

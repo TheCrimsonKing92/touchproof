@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsLaneEarlyStop : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Xunit.Fact]

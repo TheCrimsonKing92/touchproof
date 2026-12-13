@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 [Xunit.Collection(TestCollections.EnvMutation)]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class SqliteOrchestratorStateRepositoryTests
 {
     [Xunit.Fact]

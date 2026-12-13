@@ -37,11 +37,8 @@ public sealed class AcceptanceTestClassSourceScannerDuplicateConstantTests
         tree.Write("Helper.cs", Helper("SAME"));
         tree.Write("SampleTests.cs", Consumer("Helper.Name"));
 
-        var lanes = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot())
-            .InfrastructureTestLanes.Select(lane => lane with
-            {
-                OwnedCollections = lane.Name == "Process spawning" ? ["SAME"] : lane.OwnedCollections
-            }).ToArray();
+        var ownedLane = new AcceptanceTestLane("Owned fixture collection", "") { OwnedCollections = ["SAME"] };
+        AcceptanceTestLane[] lanes = [ownedLane];
         var singleLanes = AcceptanceLaneMembership.ResolveOwnedCollections(lanes, tree.Root);
         var singleInventory = AcceptanceTestInventorySource.Read(tree.Root, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default, EmptyMainMetadata);
 
@@ -49,7 +46,7 @@ public sealed class AcceptanceTestClassSourceScannerDuplicateConstantTests
         var duplicateLanes = AcceptanceLaneMembership.ResolveOwnedCollections(lanes, tree.Root);
         var duplicateInventory = AcceptanceTestInventorySource.Read(tree.Root, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default, EmptyMainMetadata);
 
-        Xunit.Assert.Equal("Process spawning", Xunit.Assert.Single(
+        Xunit.Assert.Equal(ownedLane.Name, Xunit.Assert.Single(
             AcceptanceLaneMembership.LanesIncluding(singleLanes, "SampleTests")).Name);
         Xunit.Assert.Equal(singleLanes.Select(lane => (lane.Name, lane.Filter)),
             duplicateLanes.Select(lane => (lane.Name, lane.Filter)));

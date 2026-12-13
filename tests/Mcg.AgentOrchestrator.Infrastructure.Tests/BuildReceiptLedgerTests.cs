@@ -122,17 +122,19 @@ public sealed class BuildReceiptLedgerTests : IDisposable
         Assert.Equal("", _errors.ToString());
     }
 
-    [Fact]
-    public void ManagedRebuild_UsesLaneAccountingAndSkipsExplicitReuse()
+    [Theory]
+    [InlineData("infrastructure tests: MtpManagedProjectRebuild 1")]
+    [InlineData("Mtp managed project rebuild")]
+    public void ManagedRebuild_UsesLaneAccountingAndSkipsExplicitReuse(string lane)
     {
         var ledger = new BuildReceiptLedger(error: _errors);
         var result = new AcceptanceCheckResult("lane", true, 0, null,
             ResultSummary: "RESOURCE phase=gate cpu_ms=99 accounting_source=job");
-        ManagedRebuildReceipt.Record(ledger, _root, "goal", "Mtp managed project rebuild", result,
+        ManagedRebuildReceipt.Record(ledger, _root, "goal", lane, result,
             TimeSpan.FromMilliseconds(100), DateTimeOffset.UtcNow, "a");
         ManagedRebuildReceipt.Record(ledger, _root, "goal", "another lane", result,
             TimeSpan.FromMilliseconds(100), DateTimeOffset.UtcNow, "a");
-        ManagedRebuildReceipt.Record(ledger, _root, "goal", "Mtp managed project rebuild",
+        ManagedRebuildReceipt.Record(ledger, _root, "goal", lane,
             result with { TestResultIsExplicitCrossAttemptReuse = true }, TimeSpan.FromMilliseconds(100), DateTimeOffset.UtcNow, "a");
         var line = Assert.Single(File.ReadAllLines(BuildReceiptLedger.ResolveStorePath(_root)));
         Assert.True(BuildReceipt.TryParse(line, out var receipt));

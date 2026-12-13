@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 
 internal static partial class InfrastructureTestSupport
 {
@@ -787,6 +788,11 @@ public static int GetAvailablePort()
 
 public static string FindRepositoryRoot()
     => SharedTestSupport.FindRepositoryRoot();
+
+internal static JsonElement FindLocalResidualPartition(JsonElement partitions) =>
+    Assert.Single(partitions.EnumerateArray(), partition =>
+        partition.TryGetProperty("additionalFilters", out var filters) && filters.EnumerateArray().Any(filter =>
+            filter.GetString()!.Split('&').Any(term => term.StartsWith("Isolation!=", StringComparison.Ordinal))));
 
 }
 

@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsResolvedOwnerQuestionHold : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsResolvedOwnerQuestionHold(ITestOutputHelper output) : base(output) { }

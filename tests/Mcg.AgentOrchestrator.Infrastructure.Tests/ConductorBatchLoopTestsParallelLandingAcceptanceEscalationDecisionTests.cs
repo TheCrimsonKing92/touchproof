@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using AdmissionKind = Mcg.AgentOrchestrator.App.Orchestration.ConductorBatchLoop.SoloAcceptanceAdmissionKind;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsParallelLandingAcceptanceEscalationDecisionTests(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

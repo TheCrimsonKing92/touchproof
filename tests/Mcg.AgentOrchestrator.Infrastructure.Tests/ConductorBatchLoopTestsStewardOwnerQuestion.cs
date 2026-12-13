@@ -2,6 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsStewardOwnerQuestion
 {
     [Xunit.Theory]

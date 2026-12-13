@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Xml.Linq;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRunnerInvocationAndTrx : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [OptInRealAcceptanceVerifierFact(DisplayName = "GoalAcceptanceVerifier_real_runner_smoke_is_opt_in")]
@@ -609,13 +610,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRunnerInvocationAn
             """);
         try
         {
-            var source = Directory.CreateDirectory(Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests"));
-            File.WriteAllText(Path.Combine(source.FullName, "CollectionMembers.cs"), """
-                [Xunit.Collection("ProcessSpawningHostBound")]
-                public class DisposableTrialRootTests { [Xunit.Fact] public void Executes() { } }
-                [Xunit.Collection("ProcessSpawningProcessLocal")]
-                public class PipeDrainThreadPoolSaturationTests { [Xunit.Fact] public void Executes() { } }
-                """);
+            AddProcessSpawningSplitCollectionMembers(root);
             var lanes = AcceptanceBalancedLaneTestWorkspace.EnableShippedPool(root);
             var verifier = VstestCompleteOutputFixture.Verifier((args, _, _) =>
             {

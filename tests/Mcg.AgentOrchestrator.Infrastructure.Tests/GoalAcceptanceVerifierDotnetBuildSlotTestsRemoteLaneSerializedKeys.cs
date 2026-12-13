@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // The collection owns the isolated dotnet root; each scenario also owns its host state.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneSerializedKeys : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private const string Key = "xunit:JobAccounting";

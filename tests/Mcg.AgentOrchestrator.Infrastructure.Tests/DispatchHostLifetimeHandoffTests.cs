@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection("EnvMutation")]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class DispatchHostLifetimeHandoffTests : CliCommandTestBase
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };

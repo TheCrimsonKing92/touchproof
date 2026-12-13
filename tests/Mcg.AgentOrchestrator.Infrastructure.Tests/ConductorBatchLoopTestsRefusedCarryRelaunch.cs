@@ -6,6 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static LandingExecutorTests;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsRefusedCarryRelaunch : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsRefusedCarryRelaunch(ITestOutputHelper output) : base(output) { }

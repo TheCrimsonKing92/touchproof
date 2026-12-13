@@ -5,7 +5,8 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static DotnetBuildEnvironmentManagerTests;
 
-[Xunit.Collection(TestCollections.DotnetBuildEnvironmentManagerFocusedRunner)]
+[Xunit.Collection("DotnetBuildSlotsHostOnly")]
+[Xunit.Trait("Isolation", "DotnetBuildSlotsHostOnly")]
 public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyFocusedRunner : DotnetBuildEnvironmentManagerRootedTestBase
 {
     [Xunit.Trait("Category", "LocalHostOnly")]

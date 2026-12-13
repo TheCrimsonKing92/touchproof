@@ -6,6 +6,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.EnvMutation)]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class ConductLoopLockTests
 {
     [Fact(DisplayName = "ConductLoopLock_no_existing_lock_acquires_and_orderly_dispose_removes_file")]

@@ -3,6 +3,7 @@ using System.Diagnostics;
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 [Xunit.Collection("ProcessSpawningHostBound")]
+[Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
 public sealed class DisposableTrialRootTests(Xunit.ITestOutputHelper output)
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Isolated for the verifier compatibility API's attempt-prefix environment variable.
 [Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierTestsGoTestJsonReceipt : GoalAcceptanceVerifierTestBase
 {
     [Theory]

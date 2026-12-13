@@ -9,6 +9,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 [Xunit.Collection(TestCollections.EnvMutation)]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class GoalLifecycleEventWriterTests
 {
     [Xunit.Theory]

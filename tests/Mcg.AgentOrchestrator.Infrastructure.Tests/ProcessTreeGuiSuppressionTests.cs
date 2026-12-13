@@ -6,6 +6,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class ProcessTreeGuiSuppressionTests
 {
     [Fact(DisplayName = "Error_mode_only_spawn_suppresses_child_error_dialogs_without_hidden_console_attachment")]

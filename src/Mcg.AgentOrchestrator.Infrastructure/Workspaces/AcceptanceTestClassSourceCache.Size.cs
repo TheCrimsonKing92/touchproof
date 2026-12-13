@@ -67,7 +67,8 @@ internal sealed partial class AcceptanceTestClassSourceCache
     {
         var bytes = 160 + extract.Constants.Sum(item => 40 + SourceCacheSizeEstimate.StringBytes(item.Value)) +
             extract.Classes.Sum(item => 104 + EstimateExpression(item.Collection) +
-                item.IsolationTraits.Sum(EstimateExpression));
+                item.Traits.Sum(trait => 40 + EstimateExpression(trait.Key) + EstimateExpression(trait.Value) +
+                    (trait.Method is null ? 0 : SourceCacheSizeEstimate.StringBytes(trait.Method))));
         if (extract.Ancestry is { } ancestry)
         {
             bytes += 80 + 40L * ancestry.GlobalUsings.Count + ancestry.Classes.Sum(item =>

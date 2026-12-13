@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSshRemoteLaneNoTrx : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private const string Lane = "infrastructure tests: Lane 0";

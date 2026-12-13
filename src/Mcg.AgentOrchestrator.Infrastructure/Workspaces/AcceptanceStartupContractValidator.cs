@@ -38,10 +38,11 @@ internal static class AcceptanceStartupContractValidator
             }
         }
 
-        var laneNames = AcceptanceGateEngineSettings.Load(repositoryRoot, projectHomeDirectory)
-            .InfrastructureTestLanes
-            .Select(lane => lane.Name)
-            .ToArray();
+        var settings = AcceptanceGateEngineSettings.Load(repositoryRoot, projectHomeDirectory);
+        var lanes = settings.InfrastructureTestLanes.Count == 0
+            ? AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, repositoryRoot).Lanes
+            : settings.InfrastructureTestLanes;
+        var laneNames = lanes.Select(lane => lane.Name).ToArray();
         if (laneNames.Length == 0 || laneNames.Any(string.IsNullOrWhiteSpace))
         {
             throw new InvalidOperationException("Acceptance infrastructure lanes could not be enumerated.");

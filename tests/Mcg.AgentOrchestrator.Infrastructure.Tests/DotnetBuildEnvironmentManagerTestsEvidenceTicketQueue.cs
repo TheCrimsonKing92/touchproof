@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsEvidenceTicketQueue : DotnetBuildEnvironmentManagerRootedTestBase
 {
     private static BuildPermitClaimant Claim(string key, BuildPermitClaimantKind kind,

@@ -6,6 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Every artifact and process boundary belongs to this fixture; no real holder is launched.
 [Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsLegacyHolderAdmission(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

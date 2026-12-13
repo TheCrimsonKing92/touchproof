@@ -85,19 +85,15 @@ public sealed class StorageRetentionTestsProjectIsolationTests
         foreach (var required in new[] { "--report-trx", "--report-trx-filename", "{trxFileName}", "--minimum-expected-tests" })
             Assert.Contains(required, arguments);
         Assert.DoesNotContain(arguments, argument => argument.StartsWith("--filter", StringComparison.OrdinalIgnoreCase));
-        var resolved = AcceptanceLaneMembership.ResolveOwnedCollections(
-            AcceptanceGateEngineSettings.Load(Root).InfrastructureTestLanes, AcceptanceTestClassSourceScanner.Scan(Root));
-        foreach (var lane in engine.GetProperty("infrastructureTestLanes").EnumerateArray())
-        {
-            Assert.NotEqual("Storage retention", lane.GetProperty("name").GetString());
-            var filter = lane.TryGetProperty("filter", out var raw) ? raw.GetString() :
-                Assert.Single(resolved, item => item.Name == lane.GetProperty("name").GetString()).Filter;
-            Assert.False(string.IsNullOrWhiteSpace(filter));
-            Assert.DoesNotContain("StorageRetention", filter!, StringComparison.Ordinal);
-        }
+        var settings = AcceptanceGateEngineSettings.Load(Root);
+        var shardedClasses = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, Root)
+            .Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
+        var wholeProjectClasses = AcceptanceTestClassSourceScanner.ScanProject(Root, NewProject);
+        Assert.NotEmpty(shardedClasses);
+        Assert.All(wholeProjectClasses, item => Assert.DoesNotContain(item.FullName, shardedClasses));
         foreach (var partition in engine.GetProperty("localTestPartitions").EnumerateArray())
             Assert.DoesNotContain("Storage retention", Strings(partition.GetProperty("laneNames")));
-        var inventory = DeclaredTestProjectInventory.DeclaredProjects(AcceptanceGateEngineSettings.Load(Root));
+        var inventory = DeclaredTestProjectInventory.DeclaredProjects(settings);
         Assert.Contains(NewProject, inventory);
         Assert.Contains(AcceptancePolicyShardPlanner.ExecutionTestsProject, inventory);
     }

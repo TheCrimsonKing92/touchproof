@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static WorkerBuildNoBuildTestSupport;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge : IClassFixture<WorkerBuildBridgeSharedScopeToolCache>
 {
     private readonly Xunit.ITestOutputHelper _output;

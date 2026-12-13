@@ -10,7 +10,7 @@ using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using System.Text.Json;
 
-[Xunit.Collection("EnvMutation")]
+[Xunit.Collection("EnvMutation"), Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerDispatchTestsWorkerResultClassification : WorkerDispatchTestSupport
 {
     internal static string CommitDispatchSetup(string worktree, string path, string message, DateTimeOffset time) =>
