@@ -1,0 +1,131 @@
+using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
+
+namespace Mcg.AgentOrchestrator.App.Orchestration;
+
+internal sealed class FocusedEvidenceDeadlineCaptureStep(
+    Func<FocusedEvidenceDeadlineCaptureStep.Request, CancellationToken, FocusedEvidenceDeadlineCaptureStep.Values>? compute = null)
+{
+    internal sealed record RequestKey(
+        GoalId GoalId,
+        string CandidateKey,
+        int BriefVersion,
+        string FocusedRequest,
+        string? FindingRound,
+        string? BatchId,
+        string? SupersededAttemptId,
+        string? Repository,
+        string? Worktree,
+        string? ExecutionDirectory,
+        string? ProjectHomeDirectory);
+
+    internal sealed record Request(RequestKey Key, AcceptanceGateEngineSettings? Settings);
+
+    internal sealed record Values(double CheckTimeoutSeconds, double GraceSeconds, double CleanupMarginSeconds);
+
+    private sealed record Pending(RequestKey Key, CancellationTokenSource Cancellation, Task<Values> Capture);
+
+    private readonly object _gate = new();
+    private readonly Dictionary<GoalId, Pending> _pending = [];
+
+    internal Values? TryTake(Request request)
+    {
+        lock (_gate)
+        {
+            if (_pending.TryGetValue(request.Key.GoalId, out var pending))
+            {
+                if (pending.Key == request.Key)
+                {
+                    if (!pending.Capture.IsCompleted)
+                        return null;
+
+                    _pending.Remove(request.Key.GoalId);
+                    pending.Cancellation.Dispose();
+                    return pending.Capture.GetAwaiter().GetResult();
+                }
+
+                _pending.Remove(request.Key.GoalId);
+                Cancel(pending);
+            }
+
+            var cancellation = new CancellationTokenSource();
+            var token = cancellation.Token;
+            var capture = Task.Run(() => (compute ?? Compute)(request, token), token);
+            // A goal may stop requesting evidence before the tick can observe a fault.
+            _ = capture.ContinueWith(static faulted => { _ = faulted.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            _pending.Add(request.Key.GoalId, new(request.Key, cancellation, capture));
+            return null;
+        }
+    }
+
+    internal void Discard(GoalId goalId)
+    {
+        lock (_gate)
+        {
+            if (!_pending.Remove(goalId, out var pending))
+                return;
+
+            Cancel(pending);
+        }
+    }
+
+    private static void Cancel(Pending pending)
+    {
+        pending.Cancellation.Cancel();
+        _ = pending.Capture.ContinueWith(_ => pending.Cancellation.Dispose(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    internal Task<Values> CaptureForTests(GoalId goalId)
+    {
+        lock (_gate)
+            return _pending[goalId].Capture;
+    }
+
+    internal static Values Compute(Request capture, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var key = capture.Key;
+        var worktree = key.Worktree ?? (key.ExecutionDirectory is { } executionDirectory
+            ? GoalWorktrees.TryResolve(executionDirectory, key.GoalId) ?? executionDirectory
+            : null);
+        var settings = capture.Settings;
+        TimeSpan? selectedTimeout = null;
+        var grace = FocusedEvidenceAttemptDeadline.DefaultGraceSeconds;
+        if (worktree is not null)
+        {
+            grace = RemoteLaneExecutorConfiguration.LoadForFocusedEvidence(
+                RemoteLaneExecutorConfiguration.ResolveStorePath(worktree)).FocusedEvidence.GraceSeconds;
+            try
+            {
+                settings ??= AcceptanceGateEngineSettings.Load(worktree, key.ProjectHomeDirectory);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(
+                        key.FocusedRequest, settings, worktree, out var checks, out _, out _) && checks.Count > 0)
+                    selectedTimeout = checks.Max(check => settings.ResolveCheckTimeout(check.TimeoutMinutes));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                JsonException or InvalidDataException or InvalidOperationException or ArgumentException)
+            {
+                // Selection planning can be unavailable at launch. The holder owns execution
+                // diagnostics, while the configured timeout bounds its custody.
+            }
+        }
+
+        var checkTimeout = selectedTimeout ?? (settings is null
+            ? AcceptanceCheckTimeouts.DefaultTimeout
+            : settings.DeclaredDotnetTestChecks.Select(check => check.TimeoutMinutes)
+                .Concat([settings.DeclaredGoTestCheck?.TimeoutMinutes, settings.DeclaredCrosswalkTestCheck?.TimeoutMinutes,
+                    settings.DeclaredRustNextestCheck?.TimeoutMinutes, null])
+                .Distinct().Max(settings.ResolveCheckTimeout));
+        return new(checkTimeout.TotalSeconds, grace, RemoteFirstFocusedEvidence.PhaseCleanupMargin.TotalSeconds);
+    }
+}
+
+internal sealed class FocusedEvidenceDeadlineCapturePendingException()
+    : Exception($"{ReasonCode}: waiting for the focused-evidence launch deadline.")
+{
+    internal const string ReasonCode = "FOCUSED_EVIDENCE_LAUNCH_PENDING";
+}
