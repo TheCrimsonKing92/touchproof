@@ -145,9 +145,9 @@ internal sealed partial class ConductorDriver
             {
                 manifest = _cohortAcceptanceVerifier.ComputeEffectivePlanIdentity(workspace.Path, changedFiles);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException || MergeTrainPlanValidationContainment.IsDeterministic(ex))
             {
-                return Fallback($"manifest fallback: {ex.GetType().Name}: {GroupedGateDetail.Bound(ex.Message)}");
+                return Fallback(MergeTrainPlanValidationContainment.IsDeterministic(ex) ? MergeTrainPlanValidationContainment.Contain(ex, workspace.Path, members, id => GetCurrentGoal(goalsById[id]), selection.Members[0].MainRevision, _recordAcceptanceFailure, _cohortKernel.RouteRecordedAcceptanceFailure) : $"manifest fallback: {ex.GetType().Name}: {GroupedGateDetail.Bound(ex.Message)}");
             }
             var identity = MergeTrainIdentity.Create(
                 members,
