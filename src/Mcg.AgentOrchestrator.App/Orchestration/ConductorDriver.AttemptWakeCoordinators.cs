@@ -58,6 +58,12 @@ internal sealed partial class ConductorDriver
                 SelectFindingEvidenceRunner(requestContext?.NegativeControl, runBaselineArm: true, requestContext?.RevertPaths, requestContext?.Mutation, requestContext?.RepositoryTarget),
                 requestContext);
         }
+        catch (FocusedEvidenceDeadlineCapturePendingException ex)
+        {
+            decision = FailedGoalFindingObservation.Observed(
+                FailedGoalFindingObservationKind.FindingEvidencePending, $"{source}: {ex.Message}");
+            return false;
+        }
         catch (Exception ex) when (ex is AcceptanceArtifactWriterLeaseBusyException or PreReviewEvidenceBuildSlotsBusyException)
         {
             decision = FailedGoalFindingObservation.Observed(

@@ -357,9 +357,10 @@ internal sealed partial class ConductorContinuitySupervisor(
             ConductorSupervisorProcessResult result;
             string? launchFailure = null;
             string? stallFailure = null;
+            var silenceWindow = successor is not null || restoring ? ResolveActivationSilenceWindow(args) : null;
             var activationMonitor = new ActivationMonitor(_timeProvider.GetUtcNow, successor is null ? null :
                 ResolveAdmissionProbe(workingDirectory, currentBuild.CommitSha, successor.RepositoryHead),
-                firstTickLimits: successor is not null || restoring ? (_activationStallTimeout, _tickStallBudget) : null);
+                firstTickLimits: silenceWindow is null ? null : (silenceWindow, _tickStallBudget));
             var liveProcessId = 0;
             var readiness = successor is null
                 ? null
@@ -438,7 +439,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                             cancellationToken.ThrowIfCancellationRequested();
                             RecordActivation("failed-both", attempt, failedActivationBuild!, currentBuild,
                                 ConductorActivationRevertReason.SuccessorExited,
-                                $"restored-build-launch-failed {ex.GetType().Name}:{ex.Message}");
+                                $"restored-build-launch-failed {ex.GetType().Name}:{ex.Message}", silenceWindow);
                             RaiseFailedBothAttention(workingDirectory, failedActivationBuild!, currentBuild,
                                 $"restored-build-launch-failed {ex.GetType().Name}:{ex.Message}");
                             Record("restart", "escalated", attempt, "activation-failed-both", 0, stdoutPath, stderrPath);
@@ -454,14 +455,14 @@ internal sealed partial class ConductorContinuitySupervisor(
                             if (!restore.TerminationConfirmed)
                             {
                                 RecordActivation("failed-both", attempt, failedActivationBuild!, currentBuild,
-                                    restore.Reason, restore.Detail + " terminationConfirmed=false");
+                                    restore.Reason, restore.Detail + " terminationConfirmed=false", silenceWindow);
                                 RaiseFailedBothAttention(workingDirectory, failedActivationBuild!, currentBuild,
                                     restore.Detail + " terminationConfirmed=false");
                                 return 1;
                             }
 
                             RecordActivation("failed-both", attempt, failedActivationBuild!, currentBuild,
-                                restore.Reason, restore.Detail);
+                                restore.Reason, restore.Detail, silenceWindow);
                             RaiseFailedBothAttention(workingDirectory, failedActivationBuild!, currentBuild,
                                 restore.Detail);
                             Record("restart", "escalated", attempt, "activation-failed-both", 0, stdoutPath, stderrPath);
@@ -472,7 +473,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                         restoring = false;
                         if (restore.Adopted)
                         {
-                            RecordActivation("restored", attempt, failedActivationBuild!, currentBuild, null, restore.Detail);
+                            RecordActivation("restored", attempt, failedActivationBuild!, currentBuild,
+                                null, restore.Detail, silenceWindow);
                         }
                         failedActivationBuild = null;
                         if (restore.ProcessResult is not null)
@@ -529,7 +531,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                         failedActivationBuild = failed;
                         restoring = true;
                         RecordActivation("reverted", attempt, failed, currentBuild,
-                            ConductorActivationRevertReason.SuccessorExited, DescribeFirstTick(ex.Message));
+                            ConductorActivationRevertReason.SuccessorExited,
+                            DescribeFirstTick(ex.Message, silenceWindow), silenceWindow);
                         EmitHandoff(
                             "failed",
                             attempt,
@@ -586,7 +589,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                             restoring = true;
                             candidateBuild.Lease?.Dispose();
                             RecordActivation("reverted", attempt, candidateBuild, currentBuild,
-                                activation.Reason, activation.Detail);
+                                activation.Reason, activation.Detail, silenceWindow);
                             TryDeleteArtifact(artifactPath);
                             if (activation.ProcessResult is { } terminated) ConductorGenerationTerminationRecorder.Record(eventStore, _timeProvider, terminated, "activation-reverted", activation.Reason.ToString(), candidateBuild.CommitSha);
                             continue;
@@ -601,7 +604,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                             appliedUpgrade = null;
                             if (activation.ProbeSkippedReason is { } skipReason)
                                 RecordProbeSkipped(skipReason, candidateBuild, previousBuild);
-                            RecordActivation("adopted", attempt, candidateBuild, previousBuild, null, activation.Detail);
+                            RecordActivation("adopted", attempt, candidateBuild, previousBuild,
+                                null, activation.Detail, silenceWindow);
                             NoteAdoptedBuild(candidateBuild);
                             ConductorSupervisorActiveChild? handoffChild = null;
                             if (!runTask.IsCompleted && supervisorHandoff is not null)
@@ -712,7 +716,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                         restoring = true;
                         RecordActivation("reverted", attempt, failed, currentBuild,
                             completed == runTask ? ConductorActivationRevertReason.SuccessorExited :
-                                ConductorActivationRevertReason.ReadinessNeverReported, DescribeFirstTick(failureReason));
+                                ConductorActivationRevertReason.ReadinessNeverReported,
+                            DescribeFirstTick(failureReason, silenceWindow), silenceWindow);
                         EmitHandoff(
                             "failed",
                             attempt,
@@ -950,6 +955,50 @@ internal sealed partial class ConductorContinuitySupervisor(
             pendingSuccessor?.RunDirectoryLease?.Dispose();
             currentBuild.Lease?.Dispose();
         }
+    }
+
+    private ConductorActivationSilenceWindow ResolveActivationSilenceWindow(IReadOnlyList<string> args)
+    {
+        try
+        {
+            var stateDirectory = WorkspaceInvocationBinding.Parse(args).ExpectedStateDirectory;
+            if (stateDirectory is not null)
+            {
+                var path = Path.Combine(stateDirectory, "run-events.db");
+                if (File.Exists(path))
+                    return ConductorActivationSilenceWindow.Derive(ReadRecentConductorTickTimes(path), _activationStallTimeout);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Tick history is optional. A failed binding, read or decode leaves the configured floor in effect.
+        }
+        return ConductorActivationSilenceWindow.AtFloor(_activationStallTimeout);
+    }
+
+    private static IReadOnlyList<DateTimeOffset> ReadRecentConductorTickTimes(string path)
+    {
+        using var connection = SqliteStoreConnectionPolicy.Open(path, readOnly: true,
+            SqliteStoreDurability.PreserveDefaults, foreignKeys: false,
+            "ConductorContinuitySupervisor.ReadRecentConductorTickTimes", busyTimeoutMilliseconds: 0, defaultTimeoutSeconds: 1);
+        // Compare occurrence times as UTC instants at full timestamp precision before limiting the history.
+        connection.CreateFunction<string, long>("to_utc_ticks",
+            value => DateTimeOffset.Parse(value, CultureInfo.InvariantCulture).UtcTicks, isDeterministic: true);
+        using var command = connection.CreateCommand();
+        // LOOP_HANDOFF journal entries share the event type but do not mark tick boundaries.
+        command.CommandText = """
+            SELECT to_utc_ticks(occurred_at) AS occurrence_utc_ticks FROM run_events
+            WHERE event_type = $type AND operation = $operation
+            ORDER BY occurrence_utc_ticks DESC LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$type", RunEventTypes.ConductorTick);
+        command.Parameters.AddWithValue("$operation", "conduct:tick");
+        command.Parameters.AddWithValue("$limit", ConductorActivationSilenceWindow.TickHistoryLimit);
+        using var reader = command.ExecuteReader();
+        var ticks = new List<DateTimeOffset>();
+        while (reader.Read())
+            ticks.Add(new DateTimeOffset(reader.GetInt64(0), TimeSpan.Zero));
+        return ticks;
     }
 
     internal static string[] ComposeChildArguments(IReadOnlyList<string> args, string projectName,
