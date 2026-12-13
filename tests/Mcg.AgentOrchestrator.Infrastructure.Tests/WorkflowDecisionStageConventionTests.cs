@@ -23,10 +23,14 @@ public sealed class WorkflowDecisionStageConventionTests
     ];
 
     // Member keys alone cannot detect another undecided branch in an allowed member.
+    // ExecuteDispatchAndStart: failed dispatch recovery, plus the call to
+    // PostIntegrationFindingRerun.ReconcilePostIntegrationFindings. That helper's holds carry a
+    // decision through HoldPostIntegrationFindingRerun, but the scanner classifies helpers by
+    // their own body only, so it counts the call as undecided.
     private static readonly IReadOnlyDictionary<string, int> StageSiteCounts =
         new Dictionary<string, int>(StringComparer.Ordinal)
         {
-            ["ConductorDriver.cs : ExecuteDispatchAndStart"] = 1
+            ["ConductorDriver.cs : ExecuteDispatchAndStart"] = 2
         };
 
     [Fact]
