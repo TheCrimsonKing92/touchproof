@@ -58,7 +58,7 @@ internal sealed partial class ConductorDriver
         if (GoalLifecycle.ResolveState(goal, facts) is not (GoalLifecycleState.Verified or GoalLifecycleState.Verifying) ||
             !AcceptancePrecheck.HasCompletedPassedVerificationForAllTasks(goal) ||
             ((_cohortKernel ?? _conductorTickKernel)?.BuildVerificationGate(goal.Id).IsSatisfied == false) ||
-            HasPendingDeferredNoChangeEvidence(goal) || HasRoutableRecordedCohortAttributionFailure(goal))
+            HasPendingDeferredNoChangeEvidence(goal))
             return null;
         var circuitHold = PassedAcceptanceReceiptReplay.CircuitHold(goal, policy, _readAcceptanceEngineHealth());
         if (circuitHold is not null)
@@ -130,15 +130,6 @@ internal sealed partial class ConductorDriver
                     }));
             facts = facts with { OwnerReviewHold = false };
 
-            if (HasRoutableRecordedCohortAttributionFailure(goal))
-            {
-                return RouteRecordedCohortAttributionFailure(goal, goalPrefix, policy,
-                    VerifiedAdmissionPolicy.Evaluate(facts with
-                    {
-                        CohortAttribution = true,
-                        CohortAttributionEvidence = goal.LatestAcceptanceFailure!.CheckAttributions![0].Evidence
-                    }));
-            }
             facts = facts with { CohortAttribution = false };
             if (HasActiveApparatusHold(goal, out _))
             {

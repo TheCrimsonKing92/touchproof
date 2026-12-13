@@ -67,7 +67,6 @@ public sealed class MergeTrainPairSuppressionOwnChangeTests(CohortCandidateTempl
             Assert.Equal(1, verifier.RunCount);
             var originallySuppressed = driver.ReadSuppressedGroupedPairs();
             Assert.Equal(2, originallySuppressed.Count);
-            Assert.Empty(driver.ReadSuppressedCohortPairs());
             Assert.Empty(driver.ReadTrainImplicatedMemberKeys());
 
             foreach (var goal in goals)
@@ -159,9 +158,6 @@ public sealed class MergeTrainPairSuppressionOwnChangeTests(CohortCandidateTempl
         ConductorSpeculativeAcceptanceCandidate[] pair = [Candidate(first), Candidate(second)];
         var train = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select(pair, suppressed));
         Assert.Equal([first.GoalId, second.GoalId], train.Members.Select(member => member.GoalId));
-        var cohort = Assert.IsType<ConductorAcceptanceCohortSelection>(
-            ConductorAcceptanceCohortSelector.Select(pair, suppressedPairFingerprints: suppressed).Selection);
-        Assert.Equal([first.GoalId, second.GoalId], cohort.Members.Select(member => member.GoalId));
     }
 
     private static void AssertPairSuppressed(
@@ -172,13 +168,6 @@ public sealed class MergeTrainPairSuppressionOwnChangeTests(CohortCandidateTempl
         Assert.Null(ConductorMergeTrainSelector.Select(pair, suppressed,
             onSkipped: (goalId, reason) => skipped.Add((goalId, reason))));
         Assert.Equal((second.GoalId, ConductorMergeTrainSkipReason.SuppressedPair), Assert.Single(skipped));
-
-        var cohort = ConductorAcceptanceCohortSelector.Select(pair, suppressedPairFingerprints: suppressed);
-        Assert.Null(cohort.Selection);
-        var exclusion = Assert.Single(cohort.Exclusions);
-        Assert.Equal(first.GoalId, exclusion.FirstGoalId);
-        Assert.Equal(second.GoalId, exclusion.SecondGoalId);
-        Assert.Equal(ConductorAcceptanceCohortPairExclusionReason.SuppressedInteraction, exclusion.Reason);
     }
 
     private static ConductorSpeculativeAcceptanceCandidate Candidate(GateReadyCandidateProjection projection) =>

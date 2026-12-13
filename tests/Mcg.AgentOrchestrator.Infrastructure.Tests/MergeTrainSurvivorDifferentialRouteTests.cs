@@ -109,7 +109,6 @@ public sealed class MergeTrainSurvivorDifferentialRouteTests(CohortCandidateTemp
                     scenario.Driver.ProjectGateReadyCandidate(goal, ConductorAutonomyPolicy.Permissive))).ToArray();
                 Assert.IsNotType<GateReadyCandidateProjectionResult.Ready>(candidates[2].ProjectionResult);
                 Assert.DoesNotContain(ConductorMergeTrainSelector.Select(candidates)?.Members ?? [], member => member.GoalId == scenario.Dropped.Id);
-                Assert.DoesNotContain(ConductorAcceptanceCohortSelector.Select(candidates).Selection?.Members ?? [], member => member.GoalId == scenario.Dropped.Id);
                 routing.AdvanceOnce(scenario.Dropped, ConductorAutonomyPolicy.Permissive with
                 {
                     AutomaticRetryOperatorRoutingHoldSeconds = 0

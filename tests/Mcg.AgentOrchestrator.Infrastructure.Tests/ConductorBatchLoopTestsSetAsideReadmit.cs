@@ -20,7 +20,7 @@ public sealed class ConductorBatchLoopTestsSetAsideReadmit : ConductorBatchLoopT
         var second = CreateVerifiedSimpleGoal(harness.Kernel, "In-flight second member");
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Assert.True(harness.Driver.TryRegisterCohortGateRunForTests(
-            new ConductorAcceptanceCohortSelection([PlannerReady(first.Id), PlannerReady(second.Id)], []), completion));
+            new ConductorAcceptanceCohortSelection([PlannerReady(first.Id), PlannerReady(second.Id)]), completion));
         Assert.Equal(1, harness.Driver.GetActiveAcceptanceCohortCapacity().ActiveRootCount);
         using var occupancy = PlannerOccupiedWidth();
 
@@ -106,7 +106,7 @@ public sealed class ConductorBatchLoopTestsSetAsideReadmit : ConductorBatchLoopT
         var other = CreateVerifiedSimpleGoal(harness.Kernel, "Other in-flight member");
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Assert.True(harness.Driver.TryRegisterCohortGateRunForTests(
-            new ConductorAcceptanceCohortSelection([PlannerReady(harness.Goal.Id), PlannerReady(other.Id)], []), completion));
+            new ConductorAcceptanceCohortSelection([PlannerReady(harness.Goal.Id), PlannerReady(other.Id)]), completion));
         using var occupancy = PlannerOccupiedWidth();
 
         harness.Run(1);

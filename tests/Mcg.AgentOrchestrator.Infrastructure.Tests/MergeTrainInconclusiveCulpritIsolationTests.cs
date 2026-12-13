@@ -250,11 +250,6 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             Assert.Equal((shared.GoalId, ConductorMergeTrainSkipReason.TrainImplicatedMember), Assert.Single(skipped));
             Assert.Equal(scenario.Goals.Skip(1).Take(3).Select(goal => goal.Id), selection.Members.Select(member => member.GoalId));
 
-            var pair = ConductorAcceptanceCohortSelector.Select(candidates.Take(2).ToArray(), trainImplicatedMemberKeys: keys);
-            Assert.Null(pair.Selection);
-            Assert.Contains(pair.Exclusions, exclusion => exclusion.FirstGoalId == shared.GoalId &&
-                exclusion.Reason == ConductorAcceptanceCohortPairExclusionReason.TrainImplicatedMember);
-
             var replayed = RunInconclusive(scenario.Driver, scenario.Goals, scenario.Projections, [0, 3, 4]);
             Assert.Equal(scenario.Second.ReceiptId, replayed.ReceiptId);
             Assert.Single(IsolationEvents(scenario.Workspace));

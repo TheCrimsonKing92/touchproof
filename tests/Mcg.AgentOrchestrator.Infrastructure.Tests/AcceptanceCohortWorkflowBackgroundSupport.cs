@@ -101,10 +101,6 @@ public abstract class AcceptanceCohortWorkflowBackgroundSupport : AcceptanceCoho
                 cleanupHooks: cleanupContext.Hooks);
             Task? backgroundGate = null;
             driver.SetCohortGateBackgroundStartForTests(action => backgroundGate = Task.Run(action));
-            var fairnessStore = new CohortAcceptanceStore(
-                Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
-            fairnessStore.RecordOvertake(firstGoal.Id);
-            fairnessStore.RecordOvertake(secondGoal.Id);
             var trainStore = new MergeTrainAcceptanceStore(
                 Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
             var stopPath = Path.Combine(repo, "stop-does-not-exist");
@@ -162,8 +158,6 @@ public abstract class AcceptanceCohortWorkflowBackgroundSupport : AcceptanceCoho
             Assert.Empty(driver.ParallelAcceptanceAttemptCoordinator.GetUnreconciledAttempts(
                 [firstGoal.Id.Value, secondGoal.Id.Value]));
             Assert.Equal(0, heldSummary.Advanced);
-            Assert.Equal(0, fairnessStore.ReadOvertakeCount(firstGoal.Id));
-            Assert.Equal(0, fairnessStore.ReadOvertakeCount(secondGoal.Id));
             Assert.Contains(ticks[0].ProgressLines!, line =>
                 line.StartsWith("ACCEPTANCE_TRAIN ", StringComparison.Ordinal) &&
                 line.Contains($"members={firstGoal.Id.Value[..8]},{secondGoal.Id.Value[..8]}", StringComparison.Ordinal) &&
@@ -228,8 +222,6 @@ public abstract class AcceptanceCohortWorkflowBackgroundSupport : AcceptanceCoho
                 maxIterations: 1,
                 onTick: tick => landingTick = tick);
 
-            Assert.Equal(0, fairnessStore.ReadOvertakeCount(firstGoal.Id));
-            Assert.Equal(0, fairnessStore.ReadOvertakeCount(secondGoal.Id));
             Assert.True(landedSummary.Advanced == 2,
                 $"Iteration {iteration}: expected 2 landed goals, advanced={landedSummary.Advanced}; " +
                 $"before tick: {readiness.Detail}; after tick: {ObserveLandingReadiness().Detail}; " +

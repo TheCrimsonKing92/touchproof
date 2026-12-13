@@ -128,11 +128,11 @@ public sealed class AttributedFailureRoutingHoldTests
 
         internal CohortRoute(int? holdSeconds = null)
         {
-            // Reuse the existing cohort producer and the routing scenario's intent/store setup.
-            var (kernel, first, second) = CohortGoals();
+            // Start from a historical cohort failure before exercising the routing hold.
+            var (kernel, _, second) = CohortGoals();
             _kernel = kernel;
             Goal = second;
-            Assert.True(ApplyCohort(kernel, first, second).ShouldRecord);
+            RecordLegacyCohortFailure(kernel, second);
             Assert.True(kernel.RouteRecordedAcceptanceFailure(Goal.Id, "Attributed cohort failure recorded."));
             Assert.Equal(GoalStatus.AcceptanceFailed, Goal.Status);
             Now = DateTimeOffset.UtcNow;

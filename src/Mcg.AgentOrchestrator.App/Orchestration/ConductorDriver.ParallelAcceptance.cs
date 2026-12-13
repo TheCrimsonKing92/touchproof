@@ -48,7 +48,6 @@ internal sealed partial class ConductorDriver
         }
     }
 
-    internal const string CandidateDeclineCohortAttributionFailure = "cohort-attribution-failure";
     internal const string CandidateDeclineVerifiedTransitionRequiresOperator = "verified-transition-requires-operator";
     internal const string CandidateDeclineLifecycleNotVerified = "lifecycle-not-verified";
     internal const string CandidateDeclineVerificationIncomplete = "verification-incomplete";
@@ -61,7 +60,7 @@ internal sealed partial class ConductorDriver
         out string? reason)
     {
         reason = ParallelAcceptanceEligibility.GetDeclineReason(goal, policy.GetTransitionDecision(GoalLifecycleState.Verified),
-            HasRoutableRecordedCohortAttributionFailure, GetFacts,
+            GetFacts,
             subject => HasActiveApparatusHold(subject, out _) || HasActiveOwnerReviewHold(subject, out _, out _));
         if (reason is not null) return null;
         var acceptanceHeads = _resolveAcceptanceHeads(goal);
@@ -100,12 +99,6 @@ internal sealed partial class ConductorDriver
     private static GateReadyCandidateProjectionResult.Excluded ExcludedGateReadyCandidate(
         GateReadyCandidateExclusionReason reason) => new(reason);
 
-    internal IReadOnlySet<string> ReadSuppressedCohortPairs() =>
-        _cohortAcceptanceStore?.ReadSuppressedPairs() ?? new HashSet<string>(StringComparer.Ordinal);
-
-    internal void ResetCohortFairness(GoalId goalId) =>
-        _cohortAcceptanceStore?.ResetOvertake(goalId);
-
     internal bool TryGetCohortGateHold(GoalId goalId, out string detail, bool sweep = true)
     {
         if (sweep) SweepCompletedCohortGateRuns();
@@ -122,15 +115,6 @@ internal sealed partial class ConductorDriver
 
         detail = string.Empty;
         return false;
-    }
-
-    internal void RecordMergeTrainAdmissionFairness(ConductorMergeTrainSelection selection)
-    {
-        if (_cohortAcceptanceStore is null) return;
-        foreach (var member in selection.Members)
-        {
-            _cohortAcceptanceStore.ResetOvertake(member.GoalId);
-        }
     }
 
     internal ConductorParallelAcceptanceRunResult RunPreReviewFocusedEvidence(
