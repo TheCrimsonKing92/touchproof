@@ -158,7 +158,6 @@ internal sealed class AcceptanceTestReuseShadow
 
     internal void Complete()
     {
-        string? temporaryPath = null;
         try
         {
             var plan = _plan.Value;
@@ -182,23 +181,12 @@ internal sealed class AcceptanceTestReuseShadow
                     failed.Select(row => row.Class).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()));
             var directory = Path.Combine(AcceptancePartitionVerdictCache.ResolveHostStateRoot(_worktreePath),
                 ".orchestrator", "test-reuse-shadow", SafeFileName(_goalId));
-            Directory.CreateDirectory(directory);
             var path = Path.Combine(directory, $"{SafeFileName(_attemptId)}.json");
-            temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(record, JsonOptions));
-            File.Move(temporaryPath, path, overwrite: true);
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(record, JsonOptions));
         }
         catch (Exception ex)
         {
             Log($"TEST_REUSE_SHADOW_WRITE_FAILED {ex.GetType().Name}");
-        }
-        finally
-        {
-            if (temporaryPath is not null)
-            {
-                try { File.Delete(temporaryPath); }
-                catch (Exception ex) { Log($"TEST_REUSE_SHADOW_WRITE_FAILED cleanup:{ex.GetType().Name}"); }
-            }
         }
     }
 

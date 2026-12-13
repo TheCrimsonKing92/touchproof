@@ -14,9 +14,9 @@ internal sealed partial class ConductorDriver
     internal void BeginAdmissionFacts(IEnumerable<Goal> goals, AgentOrchestratorKernel kernel) =>
         AdmissionFacts.Begin(goals, kernel, ExecutionDirectory, _integrationBranch, _cohortWorkspace);
 
-    internal GateReadyCandidateProjectionResult ProjectGroupedAdmissionCandidate(Goal goal, ConductorAutonomyPolicy policy, AgentOrchestratorKernel? kernelArgument) =>
-        AdmissionFacts.ApplyApproval(goal, GroupedAdmissionLandingHold.Apply(ProjectCachedGateReadyCandidate(goal, policy),
-            (_cohortKernel ?? kernelArgument ?? _conductorTickKernel)?.GetPendingHumanInput(goal.Id) ?? [], goal), ExecutionDirectory);
+    internal GateReadyCandidateProjectionResult ProjectGroupedAdmissionCandidate(Goal goal, ConductorAutonomyPolicy policy,
+        AgentOrchestratorKernel? kernelArgument, Action<LandingApprovalObservation>? observeApproval = null) =>
+        GroupedAdmissionCandidateProjection.Project(ProjectCachedGateReadyCandidate(goal, policy), goal, _cohortKernel ?? kernelArgument ?? _conductorTickKernel, ExecutionDirectory, AdmissionFacts, observeApproval);
 
     internal GateReadyCandidateProjectionResult ProjectCachedGateReadyCandidate(Goal goal, ConductorAutonomyPolicy policy)
     {

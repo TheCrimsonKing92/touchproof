@@ -306,6 +306,7 @@ internal static partial class LandingExecutor
         var denylistApproval = LandingDenylistOwnerGate.Evaluate(executionDirectory, landingDenylist.Denylist,
             CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), goal.Id.Value,
             boundMainRevision, evidenceCandidateSha, changedFiles);
+        LandingApprovalHoldEvents.ForLanding(workspace).Observe([new(goal.Id.Value, evidenceCandidateSha, denylistApproval)]);
         if (!denylistApproval.Approved)
         {
             OperatorInbox.RecordLandingEscalation(workspace, goal, denylistApproval.HoldReason, IntegrationBranchName);

@@ -16,6 +16,8 @@ internal static class ConductEventOperatorClassifier
         bool HasToken(string token) => tokens.Contains(token, StringComparer.Ordinal);
         bool StartsWithToken(string token) => detail.StartsWith(token, StringComparison.Ordinal)
             && (detail.Length == token.Length || char.IsWhiteSpace(detail[token.Length]));
+        var stewardKind = tokens.Length >= 3 && tokens[0].StartsWith("trigger=", StringComparison.Ordinal)
+            && tokens[2].StartsWith("case=", StringComparison.Ordinal) ? tokens[1] : null;
 
         return eventKind switch
         {
@@ -51,14 +53,29 @@ internal static class ConductEventOperatorClassifier
             "sweep-blocker" => HasToken(ReconcileSweepRemediationCoordinator.AcceptanceQueueOwnerField)
                 ? null : Decision,
             "loop-handoff" when StartsWithToken("ACTIVATION_REVERTED")
-                || StartsWithToken("ACTIVATION_FAILED_BOTH") => Decision,
+                || StartsWithToken("ACTIVATION_FAILED_BOTH")
+                || StartsWithToken("LOOP_HANDOFF_FAILED")
+                || StartsWithToken("SUPERVISOR_ESCALATED") => Decision,
+            "loop-handoff" when StartsWithToken("SUPERVISOR_CRASHED") && tokens.Length >= 2
+                && tokens[1] == "source=unhandled" => Decision,
+            "supervisor-handoff" when StartsWithToken("SUPERVISOR_HANDOFF_ABANDONED") => Decision,
+            "loop-handoff" or "adopted-build-push" when StartsWithToken("ADOPTED_BUILD_PUSH_HELD") => Decision,
+            "goal" or "goal-landing" when StartsWithToken("GOAL") && tokens.Length >= 4
+                && tokens[1].StartsWith("goal=", StringComparison.Ordinal)
+                && tokens[2].StartsWith("result=", StringComparison.Ordinal) && tokens[3] == "state=Failed" => Decision,
+            "steward" when stewardKind is "kind=ask-owner" or "kind=model-failure" => Decision,
+            "steward" when stewardKind is "kind=route" or "kind=close" => Outcome,
+            LandingApprovalHoldEvents.HeldKind when StartsWithToken(LandingApprovalHoldEvents.HeldDetail) => Decision,
+            LandingApprovalHoldEvents.ReleasedKind when StartsWithToken(LandingApprovalHoldEvents.ReleasedDetail) => Outcome,
             "author" when HasToken("kind=ask-owner") || HasToken("kind=model-failure") => Decision,
             "acceptance" when HasToken("result=failed") || HasToken("result=blocked") => Decision,
             "canary-gate" when HasToken("result=failed") => Decision,
             "acceptance-cohort" when detail.StartsWith("ACCEPTANCE_COHORT ", StringComparison.Ordinal)
                 && HasToken("outcome=failed") => Decision,
-            "loop-handoff" when StartsWithToken("ACTIVATION_ADOPTED") => Outcome,
-            "loop-relaunch" when StartsWithToken("LOOP_RELAUNCH_SCHEDULED") => Outcome,
+            "loop-handoff" when StartsWithToken("ACTIVATION_ADOPTED") || StartsWithToken("FLEET_BUILD_ADOPTED") => Outcome,
+            "loop-handoff" or "adopted-build-push" when StartsWithToken("ADOPTED_BUILD_PUSHED") => Outcome,
+            "loop-relaunch" when (StartsWithToken("LOOP_RELAUNCH_SCHEDULED") && !HasToken("reason=home-build-adopted"))
+                || StartsWithToken("LOOP_RELAUNCH_NOT_REQUIRED") => Outcome,
             ConductProgressEventClassifier.UpgradeDrainKind when HasToken("state=Escalated") => Decision,
             "judge-panel" when StartsWithToken("PANEL_CASE") => Outcome,
             "failure-clusters" when StartsWithToken("FAILURE_CLUSTERS_DAILY") => Outcome,

@@ -104,7 +104,32 @@ internal sealed record SshRemoteLaneStatus(JsonElement Fields)
     };
     internal RemoteLaneResult Result(int code, string[] paths) => new(String("executorId"), String("lane"),
         String("filterHash"), String("commitSha"), String("treeSha"), String("mainSha"), String("manifestIdentity"), code, paths,
-        TestSettings: ReadTestSettings());
+        TestSettings: ReadTestSettings()) { LaneToolResolution = ReadToolResolution() };
+
+    private AcceptanceLaneToolResolution? ReadToolResolution()
+    {
+        if (!Fields.TryGetProperty("toolResolution", out var resolution) || resolution.ValueKind != JsonValueKind.Object ||
+            !TryReadPath("dotnet", out var dotnet) || !TryReadPath("git", out var git) || !TryReadPath("pwsh", out var pwsh))
+            return null;
+
+        var firstMissing = dotnet is null ? "dotnet" : git is null ? "git" : pwsh is null ? "pwsh" : null;
+        if (resolution.TryGetProperty("missingTool", out var missingTool)
+            ? firstMissing is null || missingTool.ValueKind != JsonValueKind.String || missingTool.GetString() != firstMissing
+            : firstMissing is not null)
+            return null;
+
+        return new(firstMissing) { DotnetPath = dotnet, GitPath = git, PwshPath = pwsh };
+
+        bool TryReadPath(string name, out string? path)
+        {
+            path = null;
+            if (!resolution.TryGetProperty(name, out var value)) return false;
+            if (value.ValueKind == JsonValueKind.Null) return true;
+            if (value.ValueKind != JsonValueKind.String) return false;
+            path = value.GetString();
+            return !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path) && !path.Any(char.IsControl);
+        }
+    }
 
     private IReadOnlyDictionary<string, string>? ReadTestSettings()
     {
