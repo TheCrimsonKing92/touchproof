@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 // Parallel-safe: immutable manifest, fixture and source reads; no history, git or test hosts.
 [LiveTreeStructural]
@@ -86,7 +87,14 @@ public sealed class AcceptanceExecutedLaneCoverageTests
             Assert.Equal("Process spawning parallel", Assert.Single(AcceptanceLaneMembership.LanesIncluding(currentLanes, name)).Name);
         }
 
-        foreach (var item in classes.Where(item => !beforePool.Contains(item.FullName) && !moved.Contains(item.FullName)))
+        var selfHandoffClass = typeof(ConductorBatchLoopTestsSelfHandoff).FullName!;
+        Assert.Equal("Dotnet build slots",
+            Assert.Single(AcceptanceLaneMembership.LanesIncluding(before.Lanes, selfHandoffClass)).Name);
+        Assert.Equal("Dotnet build slots local-only",
+            Assert.Single(AcceptanceLaneMembership.LanesIncluding(after.Lanes, selfHandoffClass)).Name);
+
+        foreach (var item in classes.Where(item => !beforePool.Contains(item.FullName) &&
+                     !moved.Contains(item.FullName) && item.FullName != selfHandoffClass))
             Assert.Equal(Assert.Single(AcceptanceLaneMembership.LanesIncluding(before.Lanes, item.FullName)).Name,
                 Assert.Single(AcceptanceLaneMembership.LanesIncluding(after.Lanes, item.FullName)).Name);
 
