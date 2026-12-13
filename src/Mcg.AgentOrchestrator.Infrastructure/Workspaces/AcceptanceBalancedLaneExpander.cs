@@ -64,8 +64,15 @@ internal static class AcceptanceBalancedLaneExpander
             if (!collection.Any(item => item.Constraint is not null) ||
                 collection.Select(item => item.Constraint).Distinct(StringComparer.Ordinal).Count() == 1) continue;
             var placements = collection.Select(item => $"'{item.FullName}' → '{item.Constraint ?? settings.LaneNamePrefix}'");
-            throw new InvalidDataException(
+            var exception = new InvalidDataException(
                 $"Collection '{collection.Key.Collection}' has conflicting isolation destinations: {string.Join(", ", placements)}.");
+            var constrainedDestinations = collection.Select(item => item.Constraint).OfType<string>()
+                .Distinct(StringComparer.Ordinal).ToArray();
+            var offendingClasses = constrainedDestinations.Length == 1
+                ? collection.Where(item => item.Constraint != constrainedDestinations[0])
+                : collection;
+            throw AcceptanceIsolationConflictData.Attach(exception, collection.Key.Collection!,
+                offendingClasses.Select(item => item.FullName));
         }
         return (constrained, pool, constraints);
     }

@@ -43,6 +43,7 @@ internal sealed class WorkerBuildReceiptObservation(BuildReceiptLedger ledger)
 internal static class WorkerBuildOutputPublication
 {
     internal const string Published = "published";
+    internal const string DeferredToConsumer = "deferred-to-consumer";
     internal const string SkippedCompilerFailed = "skipped-compiler-failed";
     internal const string SkippedCandidateChanged = "skipped-candidate-changed";
     internal const string SkippedIdentityIncomplete = "skipped-identity-incomplete";

@@ -51,6 +51,6 @@ internal static class CliOperatorIntentCoverageQueryCommand
             Console.WriteLine(FormattableString.Invariant($"class\t{Cell(row.ClassKey)}\ttotal={row.Total}\tagreed={row.Agreed}\tdisagreed={row.Disagreed}\tsilent={row.Silent}\tuncovered={row.Uncovered}\tcoverage={row.Coverage:P1}\trejected={row.Rejected}\tdistinct_goals={row.DistinctGoals}\tstructural={row.Structural.ToString().ToLowerInvariant()}\tautomatable_candidate={row.AutomatableCandidate.ToString().ToLowerInvariant()}"));
     }
 
-    private static string Cell(string value) => value.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+    private static string Cell(string value) => OneLineText.Flatten(value);
     private static void Invalid() => Console.Error.WriteLine(CliCommandHelp.IntentCoverageUsage);
 }

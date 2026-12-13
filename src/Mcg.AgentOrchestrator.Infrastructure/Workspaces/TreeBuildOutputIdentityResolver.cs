@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 using static Mcg.AgentOrchestrator.Infrastructure.TreeBuildOutputNotAttemptedReason;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -157,7 +158,7 @@ internal static class TreeBuildOutputIdentityResolver
     {
         const int limit = 300;
         stderr ??= string.Empty;
-        return stderr[..Math.Min(stderr.Length, limit)].Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
+        return OneLineText.Flatten(stderr[..Math.Min(stderr.Length, limit)]);
     }
 
     internal static bool MatchesCompilerProperties(string evaluated, TreeBuildOutputIdentity identity, out string? targetPath)

@@ -205,7 +205,8 @@ internal sealed partial class ConductorDriver
         Action<GoalSnapshot>? recordDurableGoalBaseline = null,
         GoalWorktreeCleanupHooks? cleanupHooks = null, Func<DateTimeOffset>? utcNow = null,
         ConductorParallelAcceptanceAttemptCoordinator? parallelAcceptanceAttemptCoordinator = null,
-        ISoloBaselineRepairIntake? repairIntake = null)
+        ISoloBaselineRepairIntake? repairIntake = null,
+        ProviderConnectionStatusAdapters? providerStatusAdapters = null)
     {
         var dir = workspace.ExecutionDirectory;
         _executionDirectory = dir;
@@ -265,9 +266,8 @@ internal sealed partial class ConductorDriver
             GoalRefinementGate.TryBuildAwaitingClarificationEscalationReason(workspace, goal, eventWriter, out var reason)
                 ? reason
                 : null;
-        var factGoalIds = kernel.Goals.Select(goal => goal.Id).ToArray();
         var journalFacts = new ConcurrentDictionary<GoalId, JournalLifecycleFacts>();
-        var worktreeSnapshot = GoalWorktrees.ResolveAll(dir, factGoalIds)
+        var worktreeSnapshot = GoalWorktrees.ResolveAll(dir, kernel.Goals.Select(goal => goal.Id).ToArray())
             .ToDictionary(pair => pair.Key, pair => pair.Value);
         static JournalLifecycleFacts ProjectJournalFacts(GoalOperationJournalSummary journal) => new(
             GoalOperationJournal.HasCompletedLandingEvidence(journal),
@@ -360,7 +360,7 @@ internal sealed partial class ConductorDriver
                     conductorPolicy: policy,
                     recordDurableGoalBaseline: RecordDurableGoalBaseline,
                     excludedTaskIds: GetUnchangedCandidateExclusions(goal), admitProviderBudgetProbe: true, utcNow: _utcNow,
-                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles, _utcNow));
+                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles, _utcNow, providerStatusAdapters));
             }
             catch (DispatchRecordWriteException ex)
             {
@@ -375,7 +375,7 @@ internal sealed partial class ConductorDriver
                     kernel.ReplaceGoalWithSnapshot(goalSnapshotBeforeDispatch);
                 throw;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not ProviderCliTestHostLaunchException)
             {
                 var mapped = DispatchStartOutcome.FromDispatchException(
                     ex,
@@ -426,7 +426,7 @@ internal sealed partial class ConductorDriver
                     readCurrentInterruptedDispatchState: readCurrentInterruptedDispatchState,
                     conductorPolicy: policy,
                     recordDurableGoalBaseline: RecordDurableGoalBaseline,
-                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles, _utcNow));
+                    providerAvailability: ProviderAvailabilityResolver.ForWorkspace(workspace, profiles, _utcNow, providerStatusAdapters));
             }
             catch (DispatchRecordWriteException ex) when (ex.PreservesAuthoritativeState)
             {
@@ -434,7 +434,7 @@ internal sealed partial class ConductorDriver
                 GoalOperationJournal.Failed(dir, goal, "conductor:dispatch-start", reason);
                 return DispatchStartOutcome.Deferred(reason);
             }
-            catch (Exception ex) when (ex is not DispatchRecordWriteException)
+            catch (Exception ex) when (ex is not (DispatchRecordWriteException or ProviderCliTestHostLaunchException))
             {
                 var mapped = DispatchStartOutcome.FromDispatchException(
                     ex,

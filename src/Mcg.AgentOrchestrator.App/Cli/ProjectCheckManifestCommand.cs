@@ -117,7 +117,7 @@ internal static class ProjectCheckManifestCommand
         return (false, difference);
     }
 
-    private static string SingleLine(string text) => text.Replace('\r', ' ').Replace('\n', ' ');
+    private static string SingleLine(string text) => OneLineText.Flatten(text, new(CollapseCrLf: false));
 
     private static string Names(IReadOnlyList<string> names) => names.Count == 0 ? "-" : SingleLine(string.Join(",", names));
 

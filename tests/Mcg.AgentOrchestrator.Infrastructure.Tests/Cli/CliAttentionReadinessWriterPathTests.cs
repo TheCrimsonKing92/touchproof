@@ -85,6 +85,7 @@ public sealed class CliAttentionReadinessWriterPathTests : CliTaskQueryTestSuppo
         try
         {
             var workspace = OrchestratorWorkspace.ForDirectory(root);
+            Xunit.Assert.True(AgentCatalogStore.TryCreateNew(workspace.AgentCatalogPath, AgentCatalog.Default()));
             StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
             var kernel = new AgentOrchestratorKernel();
             kernel.CreateGoal(new GoalId("abc10000aaaaaaaaaaaaaaaaaaaaaaaa"), "Writer path probe");

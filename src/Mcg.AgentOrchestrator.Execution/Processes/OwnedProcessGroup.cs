@@ -76,7 +76,15 @@ internal sealed class OwnedProcessGroup : IDisposable
     }
 
     internal HandleListLaunchedProcess StartRedirected(ProcessStartInfo info, bool requestOwnConsole = false,
-        Action<HandleListLaunchedProcess>? createdObserver = null)
+        Action<HandleListLaunchedProcess>? createdObserver = null) =>
+        StartRedirectedCore(info, requestOwnConsole, createdObserver, createNoWindow: true);
+
+    internal HandleListLaunchedProcess StartRedirectedDirect(ProcessStartInfo info, bool requireWindowlessConsole) =>
+        StartRedirectedCore(info, requestOwnConsole: false, createdObserver: null,
+            createNoWindow: info.CreateNoWindow, requireWindowlessConsole);
+
+    private HandleListLaunchedProcess StartRedirectedCore(ProcessStartInfo info, bool requestOwnConsole,
+        Action<HandleListLaunchedProcess>? createdObserver, bool createNoWindow, bool requireWindowlessConsole = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!OperatingSystem.IsWindows())
@@ -89,7 +97,8 @@ internal sealed class OwnedProcessGroup : IDisposable
         var original = info.CreateNoWindow;
         try
         {
-            info.CreateNoWindow = ChildConsoleLaunchPolicy.Prepare(requestOwnConsole).ChildCreateNoWindow;
+            info.CreateNoWindow = requireWindowlessConsole ||
+                (createNoWindow && ChildConsoleLaunchPolicy.Prepare(requestOwnConsole).ChildCreateNoWindow);
             var process = HandleListProcessLauncher.Start(info, job: _jobHandle, createdObserver: createdObserver);
             _processIds.Add(process.Id);
             return process;

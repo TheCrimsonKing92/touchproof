@@ -121,8 +121,7 @@ internal sealed partial class ConductorDriver
             case true:
                 return true;
             case null:
-                decision = FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
-                    $"Failure-source attribution for candidate {candidateSha} is pending a current changed-file read.");
+                decision = FindingEvidencePendingObservation.AttributionPendingChangedFileRead(candidateSha);
                 return false;
         }
 
@@ -389,9 +388,7 @@ internal sealed partial class ConductorDriver
         string receiptId) =>
         requestContext.RequestDispositions.Any(disposition =>
             disposition.Disposition.StartsWith("pending-", StringComparison.Ordinal))
-            ? FailedGoalFindingObservation.Observed(
-                FailedGoalFindingObservationKind.FindingEvidencePending,
-                "The candidate re-run was GREEN; another distinct request from the same finding round remains pending.")
+            ? FindingEvidencePendingObservation.CandidateRerunRequestPending()
             : BuildCappedFindingEvidenceDeliveryRetry(
                 goal, requestingTask, candidateSha, batch.Findings, [receiptId],
                 "The candidate re-run was GREEN after baseline execution failed.");

@@ -1,8 +1,15 @@
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 // Launch refusals have no attempt identity; both driver paths retry through their normal next tick.
 internal static class FocusedEvidenceLaunchRefusal
 {
+    internal static FailedGoalFindingObservation Observe(Exception exception, string subject) =>
+        FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
+            Describe(exception, subject)) with { HoldOwner = ConductorHoldOwner.WorkerCapacity };
+
     internal static string Describe(Exception exception, string subject) => exception switch
     {
         AcceptanceArtifactWriterLeaseBusyException =>

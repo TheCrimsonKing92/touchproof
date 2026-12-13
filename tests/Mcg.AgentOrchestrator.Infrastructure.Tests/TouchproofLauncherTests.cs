@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
@@ -71,7 +72,7 @@ public sealed class TouchproofLauncherTests
         var git = sandbox.Run("git", "init");
         Assert.True(git.ExitCode == 0, git.StandardError);
 
-        var result = sandbox.Run("dotnet", "exec", AppAssemblyPath);
+        var result = sandbox.RunAppStartup();
 
         Assert.True(result.ExitCode == 0, result.StandardError);
         Assert.Equal("Touchproof", new StringReader(result.StandardOutput).ReadLine());
@@ -112,6 +113,20 @@ public sealed class TouchproofLauncherTests
         {
             var info = CreateStartInfo(executable);
             foreach (var argument in arguments) info.ArgumentList.Add(argument);
+            return CliChildProcessRunner.Run(info);
+        }
+
+        internal CliChildProcessResult RunAppStartup()
+        {
+            var registry = new OrchestratorProjectRegistry(Path.Combine(_root, "registry"), Path.Combine(_root, "data"));
+            var workspace = OrchestratorWorkspace.ForDirectory(_root, null, null, registry);
+            Assert.True(AgentCatalogStore.TryCreateNew(workspace.AgentCatalogPath, AgentCatalog.Default()));
+
+            var info = CreateStartInfo("dotnet");
+            info.Environment[OrchestratorProjectRegistry.RegistryHomeEnvironmentVariable] = registry.RegistryDirectory;
+            info.Environment[OrchestratorDataRoot.EnvironmentVariable] = registry.DataRootDirectory;
+            info.ArgumentList.Add("exec");
+            info.ArgumentList.Add(AppAssemblyPath);
             return CliChildProcessRunner.Run(info);
         }
 

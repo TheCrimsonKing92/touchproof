@@ -13,9 +13,10 @@ internal sealed class ProviderAvailabilityResolver(
         new(StringComparer.OrdinalIgnoreCase);
 
     internal static ProviderAvailabilityResolver ForWorkspace(
-        OrchestratorWorkspace workspace, WorkerProfileCatalog profiles, Func<DateTimeOffset>? utcNow = null) =>
+        OrchestratorWorkspace workspace, WorkerProfileCatalog profiles, Func<DateTimeOffset>? utcNow = null,
+        ProviderConnectionStatusAdapters? adapters = null) =>
         new(new SqliteOrchestratorStateRepository(workspace.SqliteStatePath),
-            new ProviderConnectionStatusAdapters(workspace.RootDirectory), profiles, utcNow ?? (() => DateTimeOffset.UtcNow));
+            adapters ?? new ProviderConnectionStatusAdapters(workspace.RootDirectory), profiles, utcNow ?? (() => DateTimeOffset.UtcNow));
 
     internal ProviderUnavailableHold? GetUnavailable(AgentDefinition agent, string? overrideProfileName = null) =>
         GetUnavailableForProfile(overrideProfileName ?? agent.Subscription?.WorkerProfileName,

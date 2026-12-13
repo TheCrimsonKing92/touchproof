@@ -611,7 +611,7 @@ public static partial class WorkerProcessJobs
     }
 
     private static string SanitizeDiagnostic(string value) =>
-        value.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        OneLineText.Flatten(value).Trim();
 
     private static bool TryKillMatchedProcess(Process? process)
     {

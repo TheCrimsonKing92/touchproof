@@ -186,7 +186,7 @@ internal sealed partial class ConductorDriver
 
         var (launchDecision, launchHold) = _focusedEvidenceAttemptCoordinator.EvaluatePreReviewLaunch(
             goal, context, policy, fromState, _getFindingEvidenceEngineSettings, _runFocusedEvidence,
-            (condition, reason) => PreReviewEvidenceHold(fromState, goal.Id.Value, condition, "", "", reason));
+            (condition, reason) => PreReviewEvidenceHold(fromState, goal.Id.Value, condition, "", "", reason, owner: ConductorHoldOwner.WorkerCapacity));
         if (launchHold is not null)
         {
             result = MakeResult(goal.Id.Value, goalPrefix, policy, launchHold);

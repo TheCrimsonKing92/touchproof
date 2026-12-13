@@ -33,23 +33,21 @@ public sealed class FindingEvidenceRecoveryHoldOwnerTests
     }
 
     [Fact]
-    public void Recovery_BuildSlotsBusyPastThreshold_KeepsOwnerlessEscalation()
+    public void Recovery_BuildSlotsBusyPastThreshold_DoesNotEscalate()
     {
         using var fixture = new EvidenceFixture(buildSlotsBusy: true);
         var held = fixture.Advance();
-        Assert.Equal(ConductorHoldOwner.None, held.Owner);
+        Assert.Equal(ConductorHoldOwner.WorkerCapacity, held.Owner);
         Assert.Contains("Background finding-requested focused evidence did not run", held.Reason, StringComparison.Ordinal);
         Assert.Equal(1, fixture.Runs);
         Assert.Equal(0, fixture.Launches);
         fixture.Observe(held, 0);
         fixture.Observe(held, 11);
         fixture.Observe(held, 22);
-        Assert.NotNull(fixture.Goal.CurrentHold?.StalledAt);
-        Assert.Contains("ownerless-hold-stalled", Assert.Single(fixture.Escalations()).GetProperty("reason").GetString()!,
-            StringComparison.Ordinal);
-        Assert.Contains("ownerless-hold-stalled", Assert.Single(fixture.ConductEscalations()).GetProperty("detail").GetString()!,
-            StringComparison.Ordinal);
-        Assert.Single(fixture.Lines, line => line.StartsWith("GOAL_STALLED ", StringComparison.Ordinal));
+        Assert.Null(fixture.Goal.CurrentHold);
+        Assert.Empty(fixture.Escalations());
+        Assert.Empty(fixture.ConductEscalations());
+        Assert.Empty(fixture.Lines);
     }
 
     private sealed class EvidenceFixture : IDisposable

@@ -186,7 +186,8 @@ public sealed class OwnerConsoleProviderSignInFlowTests
         var catalog = new WorkerProfileCatalog([configured, defaults.GetRequired("codex-cli")]);
         var gateway = new ProviderConnectionsConsoleGateway(() => catalog, new EmptyEvidence(),
             () => throw new InvalidOperationException("Sign-in must not open a readiness store."),
-            new ProviderConnectionStatusAdapters("fixture"), TimeProvider.System);
+            new ProviderConnectionStatusAdapters("fixture", (_, _) =>
+                throw new InvalidOperationException("The sign-in fixture does not check provider status.")), TimeProvider.System);
         using var fixture = new Fixture { ProfileGateway = gateway, Roster = [], Launch = new(new Session()) };
         await fixture.LoadAsync(initialChecks: 0);
         Assert.StartsWith("Not in use (2)", fixture.Tab.Lines[fixture.Tab.SelectedLine]);

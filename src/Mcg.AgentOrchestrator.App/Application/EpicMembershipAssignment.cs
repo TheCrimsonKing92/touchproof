@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Application;
@@ -64,7 +65,7 @@ internal static class EpicMembershipAssignment
 
     public static InvalidOperationException AssignmentFailure(string kind, string memberId, string epicId, Exception failure)
     {
-        var reason = failure.Message.Replace('\r', ' ').Replace('\n', ' ');
+        var reason = OneLineText.Flatten(failure.Message);
         return new InvalidOperationException($"EPIC_ASSIGN_FAILED {kind} {memberId} epic={epicId} reason={reason}", failure);
     }
 }
