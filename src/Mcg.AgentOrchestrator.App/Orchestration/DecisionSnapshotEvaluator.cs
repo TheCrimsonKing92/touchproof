@@ -20,7 +20,7 @@ internal sealed class DecisionSnapshotEvaluator(
     {
         var journal = new Lazy<GoalOperationJournalSummary>(() => GoalOperationJournal.ReadFromStateCopy(stateDirectory, goal.Id));
         var decline = ParallelAcceptanceEligibility.GetDeclineReason(goal, verifiedTransition,
-            HasRoutableCohortFailure, subject => ReadLifecycleFacts(subject, journal.Value),
+            subject => ReadLifecycleFacts(subject, journal.Value),
             subject => HasAcceptanceHold(subject, journal.Value));
         if (decline is null)
         {
@@ -71,14 +71,6 @@ internal sealed class DecisionSnapshotEvaluator(
             IsCleanedUp: GoalOperationJournal.HasCompletedCleanupEvidence(journal),
             HasOpenClarification: items.Any(item =>
                 GoalRefinementService.IsOpenClarification(item.Type, item.Status, item.CorrelationKey)));
-    }
-
-    private static bool HasRoutableCohortFailure(Goal goal)
-    {
-        if (goal.LatestAcceptanceFailure is not { } failure ||
-            !ConductorDriver.IsRecordedCohortAttributionFailure(failure)) return false;
-        if (string.IsNullOrWhiteSpace(failure.BranchHeadSha) || string.IsNullOrWhiteSpace(failure.MainHeadSha)) return false;
-        throw new InvalidOperationException("Cohort attribution requires current branch and integration revisions outside the copied state.");
     }
 
     private bool HasAcceptanceHold(Goal goal, GoalOperationJournalSummary journal)

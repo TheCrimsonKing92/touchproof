@@ -161,8 +161,7 @@ public sealed class AcceptanceCohortWorkflowTestsBackgroundGateMembership : Acce
             [
                 TestProjection(first.Id, new string('a', 40), mainRevision, $"src/{first.Id.Value[..8]}.cs"),
                 TestProjection(second.Id, new string('b', 40), mainRevision, $"tests/{second.Id.Value[..8]}.cs")
-            ],
-            []);
+            ]);
     }
 
     private static GateReadyCandidateProjection TestProjection(

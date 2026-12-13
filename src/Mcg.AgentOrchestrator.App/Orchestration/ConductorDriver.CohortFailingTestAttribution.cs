@@ -39,7 +39,4 @@ internal sealed partial class ConductorDriver
             .Order(StringComparer.Ordinal)
             .ToArray();
     }
-
-    internal IReadOnlySet<string> ReadCohortAttributedMemberKeys() =>
-        _cohortAcceptanceStore?.ReadAttributedMemberKeys() ?? new HashSet<string>(StringComparer.Ordinal);
 }

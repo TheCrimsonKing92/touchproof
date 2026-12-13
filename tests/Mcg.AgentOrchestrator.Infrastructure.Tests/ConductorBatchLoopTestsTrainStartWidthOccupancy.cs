@@ -70,7 +70,7 @@ public sealed class ConductorBatchLoopTestsTrainStartWidthOccupancy : Acceptance
                     Assert.IsType<GateReadyCandidateProjectionResult.Ready>(projection);
                     return new ConductorSpeculativeAcceptanceCandidate(goal.Id, projection);
                 }).ToArray();
-                Assert.NotNull(ConductorAcceptanceCohortSelector.Select(pairCandidates).Selection);
+                Assert.NotNull(ConductorMergeTrainSelector.Select(pairCandidates));
             }
             Assert.All(remaining, goal =>
             {
