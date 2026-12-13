@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -49,36 +50,27 @@ internal static class AcceptanceHermeticGitConfiguration
                 return destination;
             }
 
-            var temporary = Path.Combine(directory, "gate-gitconfig." + Guid.NewGuid().ToString("N") + ".tmp");
+            var readyToPublish = false;
             try
             {
-                File.WriteAllBytes(temporary, expected);
-                try
+                AtomicFile.WriteAllBytes(destination, expected, validateTemporary: _ =>
                 {
+                    readyToPublish = true;
                     if (File.Exists(destination))
                     {
                         File.SetAttributes(destination, File.GetAttributes(destination) & ~FileAttributes.ReadOnly);
                     }
-
-                    File.Move(temporary, destination, overwrite: true);
-                }
-                catch (IOException) when (File.Exists(destination) && File.ReadAllBytes(destination).AsSpan().SequenceEqual(expected))
-                {
-                    // A concurrent writer may have installed the same content first.
-                }
-                catch (UnauthorizedAccessException) when (File.Exists(destination) && File.ReadAllBytes(destination).AsSpan().SequenceEqual(expected))
-                {
-                    // A concurrent writer may have installed the same read-only content first.
-                }
-                File.SetAttributes(destination, File.GetAttributes(destination) | FileAttributes.ReadOnly);
+                });
             }
-            finally
+            catch (IOException) when (readyToPublish && File.Exists(destination) && File.ReadAllBytes(destination).AsSpan().SequenceEqual(expected))
             {
-                if (File.Exists(temporary))
-                {
-                    File.Delete(temporary);
-                }
+                // A concurrent writer may have installed the same content first.
             }
+            catch (UnauthorizedAccessException) when (readyToPublish && File.Exists(destination) && File.ReadAllBytes(destination).AsSpan().SequenceEqual(expected))
+            {
+                // A concurrent writer may have installed the same read-only content first.
+            }
+            File.SetAttributes(destination, File.GetAttributes(destination) | FileAttributes.ReadOnly);
 
             return destination;
         }

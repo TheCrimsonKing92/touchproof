@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Xml.Linq;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class RealProcessShardBetaSmokeTests : GoalAcceptanceVerifierTestBase
 {
     [Xunit.Fact]

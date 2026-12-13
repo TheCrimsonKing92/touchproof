@@ -80,12 +80,9 @@ public sealed class CohortAcceptanceEvidenceRetentionTests
     {
         using var fixture = new RetentionReclaimFixture();
         var receipt = Save(fixture);
-        var partitions = receipt.Identity.Members.Select((member, ordinal) =>
-            new AcceptanceCohortPartitionReceipt($"partition-{ordinal}", member.GoalId, ordinal,
-                member.CandidateRevision, receipt.Identity.ObservedMainRevision, new string('e', 40),
-                receipt.Identity.ManifestIdentity, AcceptanceCohortGateOutcome.Passed, 1, [])).ToArray();
-        receipt = new CohortAcceptanceStore(StorePath(fixture)).SaveAttribution(receipt.Identity.Value,
-            attribution, partitions, "retention-pair", null, attributionSource: source);
+        var store = new CohortAcceptanceStore(StorePath(fixture));
+        CohortLegacyRowSeedFixture.SetAttribution(store, receipt, attribution, source: source);
+        receipt = Assert.IsType<AcceptanceCohortReceipt>(store.TryReadReceipt(receipt.Identity.Value));
         Assert.Equal(attribution, receipt.Attribution);
         var lengths = Lengths(receipt);
 

@@ -1,4 +1,3 @@
-using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -11,11 +10,7 @@ internal sealed record AdmissionFacts(AdmissionFactsInputs Inputs, GateReadyLand
     internal GateReadyCandidateProjector Projector() => new(
         _ => new(Inputs.Branch, Inputs.Main), _ => Scope, (_, _, _) => Merge);
 
-    internal GateReadyCandidateProjectionResult ApplyApproval(GateReadyCandidateProjectionResult projection) =>
-        projection is GateReadyCandidateProjectionResult.Ready && !Approval.Approved
-            ? new GateReadyCandidateProjectionResult.Excluded(GateReadyCandidateExclusionReason.LandingHeld)
-            {
-                HoldRequestId = AcceptancePolicyChangeDecision.RequestId(Inputs.GoalId.Value, Inputs.Branch),
-                HoldReason = Approval.HoldReason
-            } : projection;
+    internal GateReadyCandidateProjectionResult ApplyApproval(GateReadyCandidateProjectionResult projection,
+        Action<LandingApprovalObservation>? observe = null) =>
+        GroupedAdmissionOwnerApprovalHold.ApplyEvaluation(projection, Inputs.GoalId, Approval, observe);
 }

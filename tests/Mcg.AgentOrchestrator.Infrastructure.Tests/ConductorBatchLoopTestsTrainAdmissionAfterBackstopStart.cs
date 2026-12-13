@@ -6,6 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Isolated repositories, stores and build leases; the collection protects the fairness reset.
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsTrainAdmissionAfterBackstopStart : AcceptanceCohortWorkflowTests
 {
     [Theory]

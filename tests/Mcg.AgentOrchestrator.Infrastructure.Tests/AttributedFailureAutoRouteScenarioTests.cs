@@ -15,7 +15,7 @@ public sealed class AttributedFailureAutoRouteScenarioTests : AcceptanceCohortWo
     public void CohortRoutesCulpritOnceAcrossThreeTicks()
     {
         var (kernel, first, second) = CohortGoals();
-        ApplyCohort(kernel, first, second);
+        RecordCohortFailure(kernel, second);
         var harness = new RouteHarness(kernel);
         var driver = harness.Configure();
         for (var tick = 1; tick <= 3; tick++)

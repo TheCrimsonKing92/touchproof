@@ -11,6 +11,7 @@ using System.Text.RegularExpressions;
 using System.Text.Json;
 
 [Xunit.Collection("EnvMutation")]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerDispatchTestsSandboxLowIntegrity : WorkerDispatchTestSupport
 {
     [Xunit.Fact(DisplayName = "CliStartup_sets_protected_pid_before_worker_dispatch")]

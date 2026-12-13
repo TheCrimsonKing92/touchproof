@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class PreReviewFocusedEvidenceVerifierTests : GoalAcceptanceVerifierTestBase
 {
     [Xunit.Fact(DisplayName = "PreReviewFocusedEvidenceVerifier_accepts_mapped_project_and_safe_exclusion")]

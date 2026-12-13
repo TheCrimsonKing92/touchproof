@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 
 // Parallel-safe: all stores and files belong to a unique StewardCaseDHarness root.
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsStewardCaseDClose
 {
     [Xunit.Fact]
@@ -116,14 +117,14 @@ public sealed class ConductorBatchLoopTestsStewardCaseDClose
         Assert.Equal(WorkTaskStatus.Failed, harness.Task.Status);
     }
 
-    private static void ReplyClose(StewardCaseDHarness harness) => harness.Model.Reply(JsonSerializer.Serialize(new
+    internal static void ReplyClose(StewardCaseDHarness harness) => harness.Model.Reply(JsonSerializer.Serialize(new
     {
         kind = "close", targetTaskId = harness.Task.Id.Value,
         text = "Candidate rerun passed; failure is outside changed paths.",
         evidenceReferences = new[] { $"failing-test={StewardCaseDHarness.TestIdentity}" }
     }));
 
-    private static async Task Harvest(StewardCaseDHarness harness)
+    internal static async Task Harvest(StewardCaseDHarness harness)
     {
         harness.Host.ServiceTick(harness.Kernel);
         Assert.NotNull(harness.Host.CurrentRound);

@@ -42,7 +42,6 @@ internal static class ConductorMergeTrainSelector
         IReadOnlyList<ConductorSpeculativeAcceptanceCandidate> orderedCandidates,
         IReadOnlySet<string>? suppressedPairFingerprints = null,
         IReadOnlySet<string>? ineligibleGoalIds = null,
-        IReadOnlySet<string>? attributedMemberKeys = null,
         IReadOnlySet<string>? trainImplicatedMemberKeys = null,
         Action<GoalId, ConductorMergeTrainSkipReason>? onSkipped = null)
     {
@@ -56,7 +55,7 @@ internal static class ConductorMergeTrainSelector
             }
             var projection = ready.Projection;
             if (SkipReason(candidate.GoalId, projection, selected, suppressedPairFingerprints,
-                    ineligibleGoalIds, attributedMemberKeys, trainImplicatedMemberKeys) is { } reason)
+                    ineligibleGoalIds, trainImplicatedMemberKeys) is { } reason)
             {
                 onSkipped?.Invoke(candidate.GoalId, reason);
                 continue;
@@ -76,12 +75,10 @@ internal static class ConductorMergeTrainSelector
         GoalId goalId, GateReadyCandidateProjection projection,
         IReadOnlyList<GateReadyCandidateProjection> selected,
         IReadOnlySet<string>? suppressedPairFingerprints, IReadOnlySet<string>? ineligibleGoalIds,
-        IReadOnlySet<string>? attributedMemberKeys, IReadOnlySet<string>? trainImplicatedMemberKeys)
+        IReadOnlySet<string>? trainImplicatedMemberKeys)
     {
         if (ineligibleGoalIds?.Contains(goalId.Value) == true)
             return ConductorMergeTrainSkipReason.IneligibleCriterionEvidence;
-        if (attributedMemberKeys?.Contains(ConductorAcceptanceCohortAttributedMembers.Key(goalId, projection.CandidateRevision)) == true)
-            return ConductorMergeTrainSkipReason.CohortAttributedMember;
         if (trainImplicatedMemberKeys is { Count: > 0 } implicated &&
             (implicated.Contains(ConductorAcceptanceCohortAttributedMembers.Key(goalId, projection.CandidateRevision)) ||
              (projection.OwnChangeIdentity is { } identity &&

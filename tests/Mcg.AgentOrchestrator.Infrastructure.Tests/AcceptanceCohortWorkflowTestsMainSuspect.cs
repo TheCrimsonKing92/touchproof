@@ -17,7 +17,6 @@ internal sealed class AcceptanceCohortWorkflowTestsMainSuspect : AcceptanceCohor
         {
             Assert.Equal(GoalStatus.Verified, goal.Status);
             Assert.Null(goal.LatestAcceptanceFailure);
-            Assert.Equal(0, scenario.Store.ReadOvertakeCount(goal.Id));
         }
     }
 

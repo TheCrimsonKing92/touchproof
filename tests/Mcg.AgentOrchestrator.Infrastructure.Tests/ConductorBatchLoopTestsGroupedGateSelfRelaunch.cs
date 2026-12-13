@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsGroupedGateSelfRelaunch : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsGroupedGateSelfRelaunch(ITestOutputHelper output) : base(output) { }
@@ -32,7 +33,7 @@ public sealed class ConductorBatchLoopTestsGroupedGateSelfRelaunch : ConductorBa
                     ConductorTransitionDecision.Auto, ["tests/Second.cs"], ["test:second"],
                     new GateReadyMergeEvidence(new string('b', 40), main,
                         GateReadyMergeStatus.Clean, GateReadyMergeReason.NoConflictsDetected))
-            ], []);
+            ]);
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var landed = false;
             var driver = MakeDriver(

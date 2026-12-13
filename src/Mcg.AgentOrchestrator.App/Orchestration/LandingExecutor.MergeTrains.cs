@@ -133,6 +133,8 @@ internal static partial class LandingExecutor
         var denylistApprovals = receipt.Identity.Members.ToDictionary(member => member.GoalId,
             member => LandingDenylistOwnerGate.Evaluate(executionDirectory, landingDenylist.Denylist,
                 decisions, member.GoalId.Value, liveMain, member.CandidateRevision, member.LandingPaths));
+        LandingApprovalHoldEvents.ForLanding(workspace).Observe(receipt.Identity.Members.Select(member =>
+            new LandingApprovalObservation(member.GoalId.Value, member.CandidateRevision, denylistApprovals[member.GoalId])));
         var denylistHolds = goals.Where(goal => !denylistApprovals[goal.Id].Approved).ToArray();
         foreach (var goal in denylistHolds)
             OperatorInbox.RecordLandingEscalation(workspace, goal, denylistApprovals[goal.Id].HoldReason, IntegrationBranchName);

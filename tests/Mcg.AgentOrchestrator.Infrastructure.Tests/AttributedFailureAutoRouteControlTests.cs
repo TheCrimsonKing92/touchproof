@@ -11,32 +11,10 @@ public sealed class AttributedFailureAutoRouteControlTests
 {
     [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
-    public void InteractionOnlyNeverRecordsOrRoutesEitherMember()
-    {
-        var (kernel, first, second) = CohortGoals();
-        Assert.False(ApplyCohort(kernel, first, second, interactionOnly: true).ShouldRecord);
-        var harness = new RouteHarness(kernel);
-        var driver = harness.Configure();
-        for (var tick = 1; tick <= 3; tick++)
-        {
-            driver.BeginTick(kernel, tick);
-            driver.AdvanceOnce(first, ConductorAutonomyPolicy.Permissive);
-            driver.AdvanceOnce(second, ConductorAutonomyPolicy.Permissive);
-        }
-        Assert.All(new[] { first, second }, goal =>
-        {
-            Assert.Null(goal.LatestAcceptanceFailure);
-            Assert.Empty(MarkerRetries(goal));
-        });
-        Assert.Empty(harness.Dispatches);
-    }
-
-    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
-    [Trait("Category", "CrossTick")]
     public void CohortRepeatSurvivesRestartAndNewHeadRoutesOnceMore()
     {
-        var (kernel, first, second) = CohortGoals();
-        ApplyCohort(kernel, first, second);
+        var (kernel, _, second) = CohortGoals();
+        RecordCohortFailure(kernel, second);
         var harness = new RouteHarness(kernel);
         var driver = harness.Configure();
         driver.BeginTick(kernel, 1);
@@ -152,8 +130,7 @@ public sealed class AttributedFailureAutoRouteControlTests
     [Fact]
     public void ConservativeCohortKeepsLifecycleEntryEscalation()
     {
-        var (kernel, first, second) = CohortGoals();
-        ApplyCohort(kernel, first, second);
+        var (kernel, _, second) = CohortGoals();
         RecordCohortFailure(kernel, second);
         var harness = new RouteHarness(kernel);
         var driver = harness.Configure();

@@ -60,7 +60,9 @@ internal class ImpactReplayExecutionSource
             LaneTestSourceRootResolver.Resolve(checkout)), routing.TestProjects, checkout);
         var guards = SourceReadingGuardTestClasses.Read(testSources, classes);
         context.GuardClasses = guards?.Classes.ToArray();
-        var lanes = AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, classes);
+        var lanes = settings.InfrastructureTestLanes.Count == 0
+            ? AcceptanceInfrastructureLaneResolver.ResolveExecution(settings, checkout).Lanes
+            : AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, classes);
         var poolNames = ImpactReplayBalancedPool.LaneNames(settings.BalancedLanePool);
         sink.Phase(ImpactReplayPhase.EvidenceReading);
         cancellationToken.ThrowIfCancellationRequested();
@@ -71,7 +73,7 @@ internal class ImpactReplayExecutionSource
         }
         sink.Phase(ImpactReplayPhase.ImpactAnalysis);
         cancellationToken.ThrowIfCancellationRequested();
-        var attemptFloor = lanes.Where(lane => configuration.Floor is null ? IsDefaultFloor(lane.Name) : configuration.Floor.Contains(lane.Name, StringComparer.Ordinal))
+        var attemptFloor = lanes.Where(lane => configuration.Floor is null ? AcceptanceSelectedExecutionPlan.IsDefaultFloor(lane.Name) : configuration.Floor.Contains(lane.Name, StringComparer.Ordinal))
             .Select(lane => lane.Name).Order(StringComparer.Ordinal).ToArray();
         context.FloorLanes = attemptFloor;
         var changedSources = changedFiles.Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
@@ -179,8 +181,4 @@ internal class ImpactReplayExecutionSource
             ? $"Impact replay checkout cleanup failed: exit={removed.ExitCode}; path={checkout}" : null;
     }
 
-    private static bool IsDefaultFloor(string name) =>
-        name.StartsWith("Process spawning", StringComparison.Ordinal) ||
-        name.StartsWith("Isolated process spawning", StringComparison.Ordinal) ||
-        name is "Chaos gate" or "Remainder merge train and ratchet";
 }

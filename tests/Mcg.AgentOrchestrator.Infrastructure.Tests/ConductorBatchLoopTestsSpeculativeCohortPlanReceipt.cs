@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsSpeculativeCohortPlanReceipt : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsSpeculativeCohortPlanReceipt(ITestOutputHelper output) : base(output) { }
@@ -25,7 +26,7 @@ public sealed class ConductorBatchLoopTestsSpeculativeCohortPlanReceipt : Conduc
         var driver = ReadyDriver(paths);
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var selection = new ConductorAcceptanceCohortSelection(
-            [ReadyProjection(first.Id, paths[first.Id][0]), ReadyProjection(second.Id, paths[second.Id][0])], []);
+            [ReadyProjection(first.Id, paths[first.Id][0]), ReadyProjection(second.Id, paths[second.Id][0])]);
         Assert.True(driver.TryRegisterCohortGateRunForTests(selection, completion));
 
         var receipt = TickReceipt(kernel, driver, ConductorAutonomyPolicy.Conservative);

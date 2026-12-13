@@ -36,7 +36,10 @@ internal sealed record RemoteLaneResult(
     string ExecutorId, string Lane, string FilterHash, string VerifyingCommitSha, string ObservedTreeSha,
     string MainSha, string ManifestIdentity, int ExitCode, IReadOnlyList<string> TestResultPaths,
     string? BuildOutputPath = null, string? BuildReceiptPath = null,
-    IReadOnlyDictionary<string, string>? TestSettings = null, string? TestSettingsHost = null);
+    IReadOnlyDictionary<string, string>? TestSettings = null, string? TestSettingsHost = null)
+{
+    internal AcceptanceLaneToolResolution? LaneToolResolution { get; init; }
+}
 
 internal sealed class UnavailableRemoteLaneExecutor : IRemoteLaneExecutor
 {

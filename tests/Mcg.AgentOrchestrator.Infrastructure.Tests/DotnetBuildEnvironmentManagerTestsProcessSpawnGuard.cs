@@ -8,6 +8,7 @@ using Microsoft.Win32.SafeHandles;
 using static DotnetBuildEnvironmentManagerTests;
 
 [Xunit.Collection(TestCollections.DotnetBuildEnvironmentManagerProcessSpawnGuard)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsProcessSpawnGuard : DotnetBuildEnvironmentManagerRootedTestBase
 {
     [Xunit.Fact(DisplayName = "ProcessSpawnGuard_clears_inheritable_state_db_file_handles")]

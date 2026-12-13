@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsPermitWaitQueue : DotnetBuildEnvironmentManagerRootedTestBase
 {
     private static BuildPermitClaimant Claim(string key, BuildPermitClaimantKind kind = BuildPermitClaimantKind.Gate,

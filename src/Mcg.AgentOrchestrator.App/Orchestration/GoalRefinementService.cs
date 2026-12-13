@@ -2014,8 +2014,7 @@ internal sealed partial class GoalRefinementService
         """ + BuildGoalObjectiveSuffix(objective);
 
     private static bool IsFeasibilityClarification(CollaborationItem item) =>
-        item.Type == CollaborationItemType.Clarification &&
-        string.Equals(ExtractForkKindFromBody(item.Body), AcceptanceCriterionFeasibility.ForkKind, StringComparison.OrdinalIgnoreCase);
+        FeasibilityAnswerForm.IsFeasibilityClarification(item);
 
     private static bool IsDismissedResolution(string? resolution) =>
         string.IsNullOrWhiteSpace(resolution) ||

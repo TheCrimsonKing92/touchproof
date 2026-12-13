@@ -37,8 +37,20 @@ public sealed class WorkerStructuralPreflightPhaseMeasurementTests(ITestOutputHe
         Assert.Contains("ratchet", timings.Elapsed.Keys);
         Assert.Contains("test-class-scan", timings.Elapsed.Keys);
         Assert.Contains("lane-membership", timings.Elapsed.Keys);
-        Assert.Contains("baseline-read", timings.Elapsed.Keys);
-        Assert.Contains("substring-check", timings.Elapsed.Keys);
+        var hasNamedLanes = AcceptanceGateEngineSettings.Load(root).InfrastructureTestLanes.Count > 0;
+        if (hasNamedLanes)
+        {
+            Assert.Contains("baseline-read", timings.Elapsed.Keys);
+            Assert.Contains("baseline-settings", timings.Elapsed.Keys);
+            Assert.Contains("substring-check", timings.Elapsed.Keys);
+        }
+        else
+        {
+            Assert.DoesNotContain("baseline-read", timings.Elapsed.Keys);
+            Assert.DoesNotContain("baseline-settings", timings.Elapsed.Keys);
+            Assert.DoesNotContain("substring-check", timings.Elapsed.Keys);
+        }
+
         Assert.Contains("lane-isolation", timings.Elapsed.Keys);
         Assert.True(cache.ParsedFileCount > 0, "The current repository test-source scan was not reached.");
     }

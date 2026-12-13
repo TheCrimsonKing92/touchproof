@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
 [Xunit.Collection(TestCollections.DotnetBuildEnvironmentManagerStaticHooks)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsOwnedRunRootRegistration : DotnetBuildEnvironmentManagerRootedTestBase
 {
     [Xunit.Theory]

@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -42,18 +44,11 @@ internal static class AttentionShowAgentReadView
                         .Select(item => new { goalId = goal.Id.Value, identity = item.PlannerIdentity,
                             owner = "acceptance-gate", availability = "post-implementation", item.Selectors,
                             payload = item.PlannerEvidence, nextAction = "Acceptance executes exact-candidate selectors" })).ToArray(),
-                ["items"] = items.Select(item => new
-                {
-                    id = item.Id,
-                    clarificationId = clarificationId(item),
-                    type = item.Type.ToString(),
-                    goalId = item.GoalId,
-                    status = item.Status.ToString(),
-                    subject = item.Subject,
-                    body = item.Body,
-                    correlationKey = item.CorrelationKey,
-                    raisedAt = item.RaisedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)
-                }).ToArray(),
+                ["items"] = items.Select(item => new ItemRow(
+                    item.Id, clarificationId(item), item.Type.ToString(), item.GoalId, item.Status.ToString(),
+                    item.Subject, item.Body, item.CorrelationKey,
+                    item.RaisedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                    FeasibilityAnswerForm.IsFeasibilityClarification(item) ? FeasibilityAnswerForm.Text : null)).ToArray(),
                 ["ownerQuestionHolds"] = selectedGoals
                     .Where(goal => goal.Status is not (GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded))
                     .Select(OwnerQuestionHoldBlocker.TryRead).OfType<OwnerQuestionHoldBlocker>()
@@ -77,6 +72,10 @@ internal static class AttentionShowAgentReadView
             WithRetryFeedbackDelivery(payload, selectedGoals),
             new JsonSerializerOptions(JsonSerializerDefaults.Web), renderTime);
     }
+
+    private sealed record ItemRow(string Id, string? ClarificationId, string Type, string? GoalId, string Status,
+        string Subject, string Body, string? CorrelationKey, string RaisedAt,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AnswerForm);
 
     private static Dictionary<string, object?> WithRetryFeedbackDelivery(Dictionary<string, object?> payload,
         IEnumerable<Goal> goals)

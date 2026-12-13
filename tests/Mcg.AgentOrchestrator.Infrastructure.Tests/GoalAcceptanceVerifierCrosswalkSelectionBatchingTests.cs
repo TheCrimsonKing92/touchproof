@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // The fixture changes the process-wide attempt prefix, so use the acceptance collection.
 [Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierCrosswalkSelectionBatchingTests
 {
     [Fact]

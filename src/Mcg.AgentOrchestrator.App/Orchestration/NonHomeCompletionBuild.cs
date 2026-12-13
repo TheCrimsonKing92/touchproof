@@ -110,13 +110,6 @@ internal static class NonHomeCompletionBuild
             receipt["scopeMetadataDigest"] = scope.MetadataDigest;
             receipt["scopeStableDigest"] = scope.StableMetadataDigest;
         }
-        Directory.CreateDirectory(Path.GetDirectoryName(receiptPath)!);
-        var temporary = receiptPath + "." + operation.Id + ".tmp";
-        try
-        {
-            File.WriteAllText(temporary, receipt.ToJsonString());
-            File.Move(temporary, receiptPath, overwrite: true);
-        }
-        finally { File.Delete(temporary); }
+        AtomicFile.WriteAllText(receiptPath, receipt.ToJsonString());
     }
 }

@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Xml.Linq;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsConcurrentShardScheduling : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Xunit.Fact(DisplayName = "GoalAcceptanceVerifier_partitions_checked_in_infrastructure_manifest_check")]
@@ -17,13 +18,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsConcurrentShardSch
         var root = CreateCheckedInManifestShapeWorkspace();
         try
         {
-            var source = Directory.CreateDirectory(Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests"));
-            File.WriteAllText(Path.Combine(source.FullName, "CollectionMembers.cs"), """
-                [Xunit.Collection("ProcessSpawningHostBound")]
-                public class DisposableTrialRootTests { [Xunit.Fact] public void Executes() { } }
-                [Xunit.Collection("ProcessSpawningProcessLocal")]
-                public class PipeDrainThreadPoolSaturationTests { [Xunit.Fact] public void Executes() { } }
-                """);
+            AddProcessSpawningSplitCollectionMembers(root);
             var lanes = AcceptanceBalancedLaneTestWorkspace.EnableShippedPool(root);
             var pool = AcceptanceGateEngineSettings.Load(root).BalancedLanePool!;
             Assert.Contains(lanes, lane => lane.Name.StartsWith(pool.LaneNamePrefix + " ", StringComparison.Ordinal));
@@ -74,7 +69,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsConcurrentShardSch
                 Assert.Contains("Category!=HostIntegration", call[Array.IndexOf(call, "--filter") + 1],
                     StringComparison.Ordinal);
             });
-            Assert.DoesNotContain(checks, check => check.Name == "infrastructure tests: Remainder");
+            Assert.Single(checks, check => check.Name == $"infrastructure tests: {pool.ResidualLaneName}");
             Assert.DoesNotContain(infrastructureCalls, call =>
                 call.Any(argument => argument.Contains("Dashboard", StringComparison.Ordinal)));
         }

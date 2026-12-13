@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -98,13 +99,7 @@ internal sealed record FleetRestartAdmissionHold(
 
     private static void WriteAtomic<T>(string path, T value)
     {
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(value));
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally { File.Delete(temporary); }
+        AtomicFile.WriteAllText(path, JsonSerializer.Serialize(value));
     }
 
     internal static bool HasLiveGate(OrchestratorProject project) => HasLiveGate(

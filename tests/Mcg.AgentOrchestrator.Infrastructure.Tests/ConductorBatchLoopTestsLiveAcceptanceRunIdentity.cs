@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsLiveAcceptanceRunIdentity : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsLiveAcceptanceRunIdentity(ITestOutputHelper output) : base(output) { }
@@ -150,7 +151,7 @@ public sealed class ConductorBatchLoopTestsLiveAcceptanceRunIdentity : Conductor
     {
         var first = new GoalId(new string('b', 32));
         var second = new GoalId(new string('a', 32));
-        var selection = new ConductorAcceptanceCohortSelection([Projection(first), Projection(second)], []);
+        var selection = new ConductorAcceptanceCohortSelection([Projection(first), Projection(second)]);
         var driver = MakeDriver();
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try

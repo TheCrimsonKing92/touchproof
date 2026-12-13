@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Win32.SafeHandles;
 
-[Xunit.Collection(TestCollections.DotnetBuildEnvironmentManagerStaticHooks)]
+[Xunit.Collection(TestCollections.DotnetBuildEnvironmentManagerStaticHooks), Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed partial class DotnetBuildEnvironmentManagerTests : DotnetBuildEnvironmentManagerRootedTestBase
 {
     [Xunit.Fact(DisplayName = "DotnetBuildEnvironmentManager_lease_defaults_use_system_time_and_thread_sleep")]

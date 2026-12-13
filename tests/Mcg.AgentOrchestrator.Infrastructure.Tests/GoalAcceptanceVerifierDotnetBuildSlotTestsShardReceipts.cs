@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Xml.Linq;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsShardReceipts : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Xunit.Fact(DisplayName = "GoalAcceptanceVerifier_trusted_manifest_git_read_drains_large_output")]

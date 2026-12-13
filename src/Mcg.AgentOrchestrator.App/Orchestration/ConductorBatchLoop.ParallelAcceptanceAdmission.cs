@@ -64,7 +64,6 @@ internal sealed partial class ConductorBatchLoop
     private static bool IsParallelAcceptanceInputEligible(Goal goal, ConductorDriver driver,
         AgentOrchestratorKernel kernel, HashSet<string> completedGoals, HashSet<string> escalatedGoals) =>
         ParallelAcceptanceLifecycleEligibility.IsParallelAcceptanceLifecycleEligible(goal, driver) &&
-        !driver.HasRoutableRecordedCohortAttributionFailure(goal) &&
         goal.Status is GoalStatus.Verified or GoalStatus.Verifying &&
         AcceptancePrecheck.HasCompletedPassedVerificationForAllTasks(goal) &&
         SliceBatchParentExecutionGuard.TryDescribeStreamCompleteHold(goal) is null &&
@@ -269,11 +268,11 @@ internal sealed partial class ConductorBatchLoop
         var heldGoal = PassedPairReservation.FindHeldGoal(state.OrderedEligible);
         if (!drainAdmissionOnly)
         {
-            state.OrderedEligible = ConductorTickStepLedger.Measure("prep-cohort-receipts", () => ConductorAcceptanceCohortTerminalReceiptConsumption.PrepareAdmission(driver, state.OrderedEligible, changedGoalIds, tick, changedGoalLines, state.Results));
+            state.OrderedEligible = PassedAcceptanceReceiptReplay.ExcludeRefusedCarryHolds(state.OrderedEligible, state.Results);
             state.OrderedEligible = ConductorTickStepLedger.Measure("prep-train-reconcile", () => MergeTrainAttributedFailureReconciliation.PrepareAdmission(driver, state.OrderedEligible, policy, changedGoalIds, changedGoalLines));
         }
         var speculativeCandidates = ConductorTickStepLedger.Measure("prep-projection", () => GroupedAdmissionCandidateProjection.ProjectAll(
-            driver.ProjectionCache.Retain(eligible, state.OrderedEligible), driver, policy, kernel, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines), scopedGoals.Where(goal => preWalkIntentChangedGoalIds.Contains(goal.Id))));
+            driver.ProjectionCache.Retain(eligible, state.OrderedEligible), driver, policy, kernel, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines), scopedGoals.Where(goal => preWalkIntentChangedGoalIds.Contains(goal.Id)), CurrentConductEventLogWriter.Value?.ApprovalHolds));
         state.OrderedEligible = AdmissionFactsPendingAdmission.Apply(state.OrderedEligible, speculativeCandidates, state.Results, policy, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines));
         state.ActiveCohortCapacity = driver.GetActiveAcceptanceCohortCapacity();
         state.AcceptanceCensus = ConductorTickStepLedger.Measure("prep-census", () => CaptureLiveAcceptanceCensus(
@@ -317,28 +316,19 @@ internal sealed partial class ConductorBatchLoop
                 state.AcceptanceCensus, state.ConfiguredAcceptanceWidth, state.ActiveAttemptSlotIndexes,
                 state.ActiveCandidates, state.LiveAttemptGoalIds, state.OldestWaiterObservation, state.Results, tick, changedGoalLines))
             : null;
-        var interactionOnlyKeys = ConductorTickStepLedger.Measure("prep-interaction-keys", () => driver.ReadInteractionOnlyMemberKeys());
-        var interactionOnlyGoalIds = speculativeCandidates
-            .Where(candidate => candidate.ProjectionResult is GateReadyCandidateProjectionResult.Ready ready &&
-                interactionOnlyKeys.Contains(ConductorAcceptanceCohortAttributedMembers.Key(
-                    candidate.GoalId, ready.Projection.CandidateRevision)))
-            .Select(candidate => candidate.GoalId.Value).ToHashSet(StringComparer.Ordinal);
         var workspaceProbeBackoffGoalIds = ConductorTickStepLedger.Measure("prep-probe-backoff", () => speculativeCandidates
             .Where(candidate => candidate.ProjectionResult is GateReadyCandidateProjectionResult.Ready ready &&
             driver.ParallelAcceptanceAttemptCoordinator.TryReadWorkspaceProbeBackoff(ConductorParallelAcceptanceCandidate.Create(
                 kernel.GetGoal(candidate.GoalId), 0, ready.Projection.LandingPaths, ready.Projection.BranchRevision, ready.Projection.MainRevision), out _))
             .Select(candidate => candidate.GoalId.Value).ToHashSet(StringComparer.Ordinal));
         state.CohortEligible = state.CohortEligible
-            .Where(goal => !interactionOnlyGoalIds.Contains(goal.Id.Value) && !workspaceProbeBackoffGoalIds.Contains(goal.Id.Value)).ToArray();
+            .Where(goal => !workspaceProbeBackoffGoalIds.Contains(goal.Id.Value)).ToArray();
         state.ProductionCandidates = state.ProductionCandidates
-            .Where(candidate => !interactionOnlyGoalIds.Contains(candidate.GoalId.Value) && !workspaceProbeBackoffGoalIds.Contains(candidate.GoalId.Value)).ToArray();
-        if (PassedPairReservation.GoalId is null && !BypassSeniority.BlocksGroupedAdmissionThisTick)
-            state.InteractionOnlyPriorityGoal = SelectInteractionOnlyPriorityGoal(state, interactionOnlyGoalIds, kernel, driver, policy,
-                tick, changedGoalLines, suppressNewAcceptanceAdmission);
-        else
+            .Where(candidate => !workspaceProbeBackoffGoalIds.Contains(candidate.GoalId.Value)).ToArray();
+        if (PassedPairReservation.GoalId is not null || BypassSeniority.BlocksGroupedAdmissionThisTick)
             state.ProductionCandidates = []; // A grouped gather hold must not take a protected solo turn.
         state.GroupedAdmissionOpen = PassedPairReservation.GoalId is null && !BypassSeniority.BlocksGroupedAdmissionThisTick && !suppressNewAcceptanceAdmission() &&
-            state.TransientRetryPriorityGoal is null && state.InteractionOnlyPriorityGoal is null &&
+            state.TransientRetryPriorityGoal is null &&
             trainAdmission.IsAdmitted &&
             driver.MergeTrainsEnabled &&
             state.CohortEligible.Length >= ConductorMergeTrainSelector.MinimumMembers &&
@@ -367,7 +357,6 @@ internal sealed partial class ConductorBatchLoop
                 TrainIneligibleCriterionEvidenceGoalIds(state.CohortEligible,
                     GateObligationSelectorPreAdmissionClassifier.HeldGoalIds(kernel, state.CohortEligible, state.ProductionCandidates,
                         _workspace, line => RecordParallelAcceptanceProgress(line, changedGoalLines), _declaredInventoryStore)),
-                driver.ReadCohortAttributedMemberKeys(),
                 driver.ReadTrainImplicatedMemberKeys(), tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines)) is { } trainSelection &&
             GoalSchedulingOrder.GroupKeepsHead(trainSelection.Members.Select(member => member.GoalId.Value), state.CohortEligible, state.LiveAttemptGoalIds) &&
             bound.AllowsTrain(state.OldestWaiterObservation.Waiter, trainSelection.Members.Select(member => member.GoalId).ToArray(),
@@ -378,7 +367,6 @@ internal sealed partial class ConductorBatchLoop
                 tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines)))
         {
             var trainRun = driver.RunMergeTrain(trainSelection, state.CohortEligible, policy,
-                onGateAdmitted: () => driver.RecordMergeTrainAdmissionFairness(trainSelection),
                 runGateInBackground: true, gateOnly: drainAdmissionOnly);
             state.GroupedAdmissionOpen = trainRun.MemberResults.Count > 0;
             PassedMergeTrainReceiptAdmission.RecordMergeTrainResult(
@@ -407,7 +395,6 @@ internal sealed partial class ConductorBatchLoop
         Func<bool> suppressNewAcceptanceAdmission,
         bool drainAdmissionOnly)
     {
-        state.ForcedCohortPriority = null;
         var cohortAdmission = DecideLiveAcceptanceAdmission(state.AcceptanceCensus, state.ConfiguredAcceptanceWidth);
         if (PairTrainAdmission.CanAdmitTrain(state.GroupedAdmissionOpen, suppressNewAcceptanceAdmission(), cohortAdmission.IsAdmitted))
             AdmitMergeTrain(state, driver, kernel, policy, tick, changedGoalLines, drainAdmissionOnly);
@@ -481,13 +468,6 @@ internal sealed partial class ConductorBatchLoop
             // Terminal outcomes need the normal goal walk and its policy checkpoints.
             if (drainAdmissionOnly && decision.Attempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Running)
                 continue;
-            if (state.ForcedCohortPriority?.GoalId == goal.Id &&
-                decision.Kind is ConductorParallelAcceptanceAttemptDecisionKind.Started or
-                    ConductorParallelAcceptanceAttemptDecisionKind.Running or
-                    ConductorParallelAcceptanceAttemptDecisionKind.Completed)
-            {
-                driver.ResetCohortFairness(goal.Id);
-            }
             ConductorAcceptanceLeaseReceipts.Replay(driver, decision.Attempt, changedGoalLines);
 
             switch (decision.Kind)

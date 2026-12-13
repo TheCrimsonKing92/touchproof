@@ -561,6 +561,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly object MetadataWriteGate = new();
     internal string? ProjectHomeDirectory { get; set; }
+    internal FocusedEvidenceDeadlineCaptureStep? DeadlineCapture { get; set; }
     private static readonly ConcurrentDictionary<int, HandleListLaunchedProcess> OwnedProcessDrains = new();
     internal const int RetainedAttemptCountPerGoal = 20;
     private static readonly TimeSpan DefaultHeartbeatInterval = TimeSpan.FromSeconds(15);
@@ -714,8 +715,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         _buildPermitSleep = buildPermitSleep;
         _conductorGenerationId = conductorGenerationId ?? Environment.ProcessId;
         _holderLease = holderLease;
-        _usesDurableHolderLease = holderLease is not null || (!_runInline && launchOwnedProcess is null &&
-            attemptCompletionGateForTests is null);
+        var usesOwnedChild = !_runInline && launchOwnedProcess is null && attemptCompletionGateForTests is null;
+        _usesDurableHolderLease = holderLease is not null || usesOwnedChild;
+        DeadlineCapture = usesOwnedChild ? new() : null;
         _generationIdentity = generationIdentity ?? AcceptanceHolderLease.CurrentGeneration();
         _tryAcquireAttemptWriterLease = tryAcquireAttemptWriterLease ??
             ((directory, wait) => StorageRetentionMaintenance.TryAcquireAttemptWriterLease(directory, wait));
@@ -1046,6 +1048,35 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             _buildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(), _timeProvider).Acquire(
             cohortId, token => _acquireCohortStableSlotRound(cohortId, holderLabel, token), cancellationToken);
 
+    internal (ConductorParallelAcceptanceAttemptDecision? Attempt, ConductorAdvanceOutcome.Held? Hold) EvaluatePreReviewLaunch(
+        Goal goal,
+        PreReviewEvidenceContext context,
+        ConductorAutonomyPolicy policy,
+        GoalLifecycleState fromState,
+        Func<Goal, AcceptanceGateEngineSettings> getSettings,
+        Func<Goal, string, DotnetBuildEnvironmentLease?, CancellationToken, FocusedEvidenceRunResult> runFocusedEvidence,
+        Func<string, string, ConductorAdvanceOutcome.Held> refusalHold)
+    {
+        var (candidate, requestContext) = ConductorTickStepLedger.MeasureWalkSubstep("candidate-evidence-launch-context-read",
+            () => FocusedEvidenceAttemptDeadline.CreatePreReviewRequest(goal, context, policy, getSettings));
+        try
+        {
+            return (EvaluateFocusedEvidence(candidate, policy, context.FocusedRequest!, runFocusedEvidence, requestContext), null);
+        }
+        catch (FocusedEvidenceDeadlineCapturePendingException ex)
+        {
+            var decision = new PolicyDecisionRecord("pre-review-evidence-launch", "Hold", 0,
+                FocusedEvidenceDeadlineCapturePendingException.ReasonCode, ex.Message,
+                [new("goalId", goal.Id.Value), new("candidateSha", context.CandidateSha!)]);
+            return (null, new ConductorAdvanceOutcome.Held(fromState, decision.Reason) { Decision = decision });
+        }
+        catch (Exception ex) when (ex is AcceptanceArtifactWriterLeaseBusyException or PreReviewEvidenceBuildSlotsBusyException)
+        {
+            var condition = ex is PreReviewEvidenceBuildSlotsBusyException ? "build-slots-busy" : "writer-busy";
+            return (null, refusalHold(condition, FocusedEvidenceLaunchRefusal.Describe(ex, "pre-review evidence")));
+        }
+    }
+
     internal ConductorParallelAcceptanceAttemptDecision EvaluateFocusedEvidence(
         ConductorParallelAcceptanceCandidate candidate,
         ConductorAutonomyPolicy policy,
@@ -1055,7 +1086,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(request);
         ArgumentNullException.ThrowIfNull(runFocusedEvidence);
-        return EvaluateCore(
+        var decision = EvaluateCore(
             candidate,
             policy,
             (attemptCandidate, _, lease, cancellationToken, _) => ConductorParallelAcceptanceRunResult.Focused(
@@ -1069,6 +1100,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             request,
             requestContext,
             AcceptanceStableSlotExhaustionPolicy.Fail);
+        DeadlineCapture?.Discard(candidate.Goal.Id);
+        return decision;
     }
 
     private ConductorParallelAcceptanceAttemptDecision EvaluateCore(
@@ -1303,15 +1336,13 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 stableSlotExhaustionPolicy);
         }
 
-        var successor = CreateAttempt(
-            candidate,
-            policy,
-            dispatchKind,
-            focusedEvidenceRequest,
-            requestContext,
-            stableSlotExhaustionPolicy,
-            provenance);
-        CompleteSupersession(attempt, successor);
+        ConductorParallelAcceptanceAttempt successor;
+        using (OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-attempt-create"))
+        {
+            successor = CreateAttempt(candidate, policy, dispatchKind, focusedEvidenceRequest, requestContext,
+                stableSlotExhaustionPolicy, provenance);
+            CompleteSupersession(attempt, successor);
+        }
         return Launch(
             candidate,
             policy,
@@ -1495,7 +1526,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         ArgumentException.ThrowIfNullOrWhiteSpace(goalId);
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
 
-        _gateBuildSlotWait?.Release(new GoalId(goalId));
+        var id = new GoalId(goalId);
+        DeadlineCapture?.Discard(id);
+        _gateBuildSlotWait?.Release(id);
         lock (MetadataWriteGate)
         {
             var current = TryReadLatest(goalId);
@@ -1698,11 +1731,33 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     {
         try
         {
+            FocusedEvidenceDeadlineCaptureStep.Values? deadline = null;
+            if (dispatchKind == PreReviewEvidenceDispatchKind && _usesDurableHolderLease && !_runInline)
+            {
+                using var captureTiming = OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-deadline-capture");
+                var target = requestContext?.RepositoryTarget;
+                var request = new FocusedEvidenceDeadlineCaptureStep.Request(
+                    new(candidate.Goal.Id, candidate.CandidateKey, candidate.Goal.AuthoritativeBrief.Version, focusedEvidenceRequest!,
+                        requestContext?.FindingRoundFingerprint, requestContext?.BatchId, supersededAttempt?.AttemptId,
+                        target?.Key, target?.WorktreePath, _executionDirectory, target?.ProjectHomeDirectory ?? ProjectHomeDirectory),
+                    target?.EngineSettings ?? requestContext?.DeadlineEngineSettings ?? requestContext?.ProjectResolutionSettings);
+                deadline = DeadlineCapture is { } step
+                    ? step.TryTake(request) ?? throw new FocusedEvidenceDeadlineCapturePendingException()
+                    : FocusedEvidenceDeadlineCaptureStep.Compute(request, CancellationToken.None);
+            }
+
+            using var createTiming = OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-attempt-create");
             var attempt = CreateAttempt(candidate, policy, dispatchKind, focusedEvidenceRequest, requestContext,
                 stableSlotExhaustionPolicy, relaunchProvenance);
-            if (dispatchKind == PreReviewEvidenceDispatchKind && attempt.HolderContractVersion == 1 &&
-                attempt.ExecutionProtocol == "out-of-process")
-                attempt = CaptureFocusedEvidenceDeadline(attempt, candidate.Goal.Id, requestContext);
+            if (deadline is not null)
+            {
+                attempt = attempt with
+                {
+                    FocusedEvidenceDeadlineCheckTimeoutSeconds = deadline.CheckTimeoutSeconds,
+                    FocusedEvidenceDeadlineGraceSeconds = deadline.GraceSeconds,
+                    FocusedEvidenceDeadlineCleanupMarginSeconds = deadline.CleanupMarginSeconds
+                };
+            }
             if (supersededAttempt is not null)
                 CompleteSupersession(supersededAttempt, attempt);
             return attempt;
@@ -1714,50 +1769,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         }
     }
 
-    private ConductorParallelAcceptanceAttempt CaptureFocusedEvidenceDeadline(
-        ConductorParallelAcceptanceAttempt attempt,
-        GoalId goalId,
-        ConductorFocusedEvidenceRequestContext? requestContext)
-    {
-        var target = requestContext?.RepositoryTarget;
-        var worktree = target?.WorktreePath ?? (_executionDirectory is null ? null :
-            GoalWorktrees.TryResolve(_executionDirectory, goalId) ?? _executionDirectory);
-        var settings = target?.EngineSettings ?? requestContext?.DeadlineEngineSettings ?? requestContext?.ProjectResolutionSettings;
-        TimeSpan? selectedTimeout = null;
-        var grace = FocusedEvidenceAttemptDeadline.DefaultGraceSeconds;
-        if (worktree is not null)
-        {
-            grace = RemoteLaneExecutorConfiguration.LoadForFocusedEvidence(
-                RemoteLaneExecutorConfiguration.ResolveStorePath(worktree)).FocusedEvidence.GraceSeconds;
-            try
-            {
-                settings ??= AcceptanceGateEngineSettings.Load(worktree,
-                    target?.ProjectHomeDirectory ?? ProjectHomeDirectory);
-                if (attempt.FocusedEvidenceRequest is { } request &&
-                    GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(request, settings, worktree, out var checks, out _, out _) &&
-                    checks.Count > 0)
-                    selectedTimeout = checks.Max(check => settings.ResolveCheckTimeout(check.TimeoutMinutes));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
-                JsonException or InvalidDataException or InvalidOperationException or ArgumentException)
-            {
-                // Selection planning can be unavailable at launch. The holder owns execution
-                // diagnostics, while the configured timeout bounds its custody.
-            }
-        }
-        var checkTimeout = selectedTimeout ?? (settings is null
-            ? AcceptanceCheckTimeouts.DefaultTimeout
-            : settings.DeclaredDotnetTestChecks.Select(check => check.TimeoutMinutes)
-                .Concat([settings.DeclaredGoTestCheck?.TimeoutMinutes, settings.DeclaredCrosswalkTestCheck?.TimeoutMinutes,
-                    settings.DeclaredRustNextestCheck?.TimeoutMinutes, null])
-                .Distinct().Max(settings.ResolveCheckTimeout));
-        return attempt with
-        {
-            FocusedEvidenceDeadlineCheckTimeoutSeconds = checkTimeout.TotalSeconds,
-            FocusedEvidenceDeadlineGraceSeconds = grace,
-            FocusedEvidenceDeadlineCleanupMarginSeconds = RemoteFirstFocusedEvidence.PhaseCleanupMargin.TotalSeconds
-        };
-    }
+    private static IDisposable? OpenEvidenceLaunchSubstep(string dispatchKind, string name) =>
+        dispatchKind == PreReviewEvidenceDispatchKind ? ConductorTickStepLedger.OpenWalkSubstep(name) : null;
 
     private ConductorParallelAcceptanceAttemptDecision Launch(
         ConductorParallelAcceptanceCandidate candidate,
@@ -1777,6 +1790,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         if (dispatchKind == PreReviewEvidenceDispatchKind && reservedAttempt is null &&
             _readPreReviewEvidenceCapacity is not null)
         {
+            using var capacityTiming = OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-capacity");
             var snapshot = _readPreReviewEvidenceCapacity(candidate.Goal.Id);
             if (!PreReviewEvidenceLaunchCapacity.MayStart(snapshot))
                 throw new PreReviewEvidenceBuildSlotsBusyException(candidate.Goal.Id, snapshot);
@@ -1795,34 +1809,44 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 
         try
         {
-            Persist(attempt);
-            if (attempt.HolderContractVersion == 1)
-                HolderLease.Reserve(AcceptanceHolderBinding.For(attempt), _generationIdentity, AttributionOwner(attempt.Kind));
-            if (attempt.Kind == GateDispatchKind)
-                ConductorBatchLoop.NoteActivationProbeAdmission(AcceptanceHolderBinding.For(attempt), attempt.ResultPath);
-            if (attempt.Kind == PreReviewEvidenceDispatchKind && OwnsEvidencePermitTicket)
+            using (OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-attempt-persist"))
+                Persist(attempt);
+            using (OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-holder-lease"))
             {
-                FocusedEvidencePermitTicket.Adopt(
-                    _buildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(),
-                    _timeProvider, candidate.Goal.Id, Environment.ProcessId);
+                if (attempt.HolderContractVersion == 1)
+                    HolderLease.Reserve(AcceptanceHolderBinding.For(attempt), _generationIdentity, AttributionOwner(attempt.Kind));
+                if (attempt.Kind == GateDispatchKind)
+                    ConductorBatchLoop.NoteActivationProbeAdmission(AcceptanceHolderBinding.For(attempt), attempt.ResultPath);
+                if (attempt.Kind == PreReviewEvidenceDispatchKind && OwnsEvidencePermitTicket)
+                {
+                    FocusedEvidencePermitTicket.Adopt(
+                        _buildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(),
+                        _timeProvider, candidate.Goal.Id, Environment.ProcessId);
+                }
             }
-            EmitEvidenceStart(attempt);
-            PreReviewEvidenceAttemptPileUp.WarnIfHigh(_conductEventLogWriter, attempt, _utcNow());
-            if (attempt.RelaunchProvenance is { } provenance)
-                _conductEventLogWriter?.AppendRequired(PreReviewEvidenceRelaunchProvenance.EventKind,
-                    attempt.GoalId, provenance.EventDetail(attempt), attempt.StartedAt,
-                    $"evidence:{attempt.AttemptId}:relaunch-provenance");
-            if (replayRejection is { } rejection)
-                _conductEventLogWriter?.AppendRequired("gate-receipt-replay-rejected", attempt.GoalId,
-                    JsonSerializer.Serialize(new
-                    {
-                        attempt = attempt.AttemptId, priorAttempt = rejection.PriorAttemptId,
-                        predicate = rejection.Failure.Predicate.ToString(), expected = rejection.Failure.Expected,
-                        actual = rejection.Failure.Actual, path = rejection.Failure.Path
-                    }),
-                    attempt.StartedAt, $"evidence:{attempt.AttemptId}:replay-rejection");
-            WriteHeartbeat(attempt, "starting");
-            File.AppendAllText(attempt.StdoutPath, $"{attempt.Kind} attempt {attempt.AttemptId} started for {attempt.GoalPrefix} slot-{attempt.SlotIndex}{Environment.NewLine}");
+            using (OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-events"))
+            {
+                EmitEvidenceStart(attempt);
+                PreReviewEvidenceAttemptPileUp.WarnIfHigh(_conductEventLogWriter, attempt, _utcNow());
+                if (attempt.RelaunchProvenance is { } provenance)
+                    _conductEventLogWriter?.AppendRequired(PreReviewEvidenceRelaunchProvenance.EventKind,
+                        attempt.GoalId, provenance.EventDetail(attempt), attempt.StartedAt,
+                        $"evidence:{attempt.AttemptId}:relaunch-provenance");
+                if (replayRejection is { } rejection)
+                    _conductEventLogWriter?.AppendRequired("gate-receipt-replay-rejected", attempt.GoalId,
+                        JsonSerializer.Serialize(new
+                        {
+                            attempt = attempt.AttemptId, priorAttempt = rejection.PriorAttemptId,
+                            predicate = rejection.Failure.Predicate.ToString(), expected = rejection.Failure.Expected,
+                            actual = rejection.Failure.Actual, path = rejection.Failure.Path
+                        }),
+                        attempt.StartedAt, $"evidence:{attempt.AttemptId}:replay-rejection");
+            }
+            using (OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-heartbeat"))
+            {
+                WriteHeartbeat(attempt, "starting");
+                File.AppendAllText(attempt.StdoutPath, $"{attempt.Kind} attempt {attempt.AttemptId} started for {attempt.GoalPrefix} slot-{attempt.SlotIndex}{Environment.NewLine}");
+            }
 
             if (_runInline)
             {
@@ -1846,25 +1870,34 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 return ConductorParallelAcceptanceAttemptDecision.Started(held);
             }
 
-            var launch = _launchOwnedProcess(new ConductorParallelAcceptanceOwnedProcessLaunch(
-                attempt,
-                childPid =>
-                {
-                    var activeAttempt = TryPersistOwnerProcess(attempt, childPid);
-                    if (activeAttempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Running)
+            ConductorParallelAcceptanceOwnedProcessLaunchResult launch;
+            using (OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-process-start"))
+            {
+                launch = _launchOwnedProcess(new ConductorParallelAcceptanceOwnedProcessLaunch(
+                    attempt,
+                    childPid =>
                     {
-                        return;
-                    }
+                        var activeAttempt = TryPersistOwnerProcess(attempt, childPid);
+                        if (activeAttempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Running)
+                        {
+                            return;
+                        }
 
-                    RunAttemptWithArtifactLease(activeAttempt, candidate, policy, runAcceptance);
-                },
-                _buildStorageRoot));
-            var launched = TryPersistOwnerProcess(attempt, launch.ProcessId,
-                launch.StartedAt is { } startedAt && launch.ExecutablePath is { } image
-                    ? new SpawnProcessIdentity(launch.ProcessId, startedAt, image) : null,
-                captureIdentity: false);
+                        RunAttemptWithArtifactLease(activeAttempt, candidate, policy, runAcceptance);
+                    },
+                    _buildStorageRoot));
+            }
+            ConductorParallelAcceptanceAttempt launched;
+            using (OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-attempt-persist"))
+            {
+                launched = TryPersistOwnerProcess(attempt, launch.ProcessId,
+                    launch.StartedAt is { } startedAt && launch.ExecutablePath is { } image
+                        ? new SpawnProcessIdentity(launch.ProcessId, startedAt, image) : null,
+                    captureIdentity: false);
+            }
             if (launched.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running)
             {
+                using var heartbeatTiming = OpenEvidenceLaunchSubstep(dispatchKind, "candidate-evidence-launch-heartbeat");
                 WriteHeartbeat(launched, "running");
             }
 

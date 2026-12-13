@@ -2174,6 +2174,7 @@ public sealed class GoalWorktreeTestsAcceptanceRetry : GoalWorktreeTestBase
 }
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class GoalWorktreeAcceptanceContentionTests : GoalWorktreeTestBase
 {
     [Xunit.Theory]

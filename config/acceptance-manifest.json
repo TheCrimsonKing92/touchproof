@@ -6,7 +6,6 @@
     "selectedExecutionMode": "Enforce",
     "enforceStructuralCoverage": true,
     "partitionVerdictFullRerunEveryN": 5,
-    "laneEstimateComment": "estimatedSerialSeconds values are one-decimal process-span means from acceptance receipts dated 2026-08-16 at or after 1f669450 (sample joined attempt 695e3554-0-20260816193157705-fcf6d38ae8bd4ef7b2e70518b04d80df), restricted to completed, exit-code-zero heartbeats joined by attempt id to completed TRX receipts. Full-result-count qualification is unobtainable from the recorded in-window receipts for Dotnet build slots (all 9 report 359 executed of 360 total); that estimate retains the otherwise-qualified process-span mean. Mtp managed project rebuild uses the 74.8-second elapsed time from focused receipt focused-20260828T043342070-5feea20d after conversion to managed assembly execution. Remainder merge train and ratchet 145 s = measured 352 s Remainder median x its fourteen carved classes' 41 percent share of summed test-seconds in the 2026-10-11 gate TRX. From TRX attempts d39a96cd-0-20261018143634873, 1bc6e2ba-0-20261018141003319, operator-gate-20261018132531546, 6a9b6a43-gate-20261018130319398 and 9ca89c71-0-20261018095002219, Isolated process spawning A and B estimates are their IsolatedProcessSpawning table sums plus a 10 s start allowance, and Remainder's estimate is the predicted post-move wall mean. Remainder balance B adds the AcceptanceExecutionCacheIsolatedBuildTests mean from attempts 2a2d3f9d-0-20261018212337585 and operator-gate-20261018214333085, while the Remainder estimate stays 653.0. Remainder balance C uses a 620.0 estimate, the mean of moved summed seconds over 24 plus 60 s, from attempts eb26c441-gate-20261022102306895, 56365d5a-0-20261022092250808, cab58d4b-0-20261022062728565, c7dfc6f8-gate-20261022055250107 and 5de2a38d-gate-20261022050111703. The five Remainder TRX attempts operator-gate-20261024174825019, 4a76bba2-gate-20261024172032572, 02e633ae-gate-20261024165320619, operator-gate-20261024161955167, and 3c0aeef5-gate-20261024153825300 attribute 36.4 percent of summed test-seconds to the 40 classes moved to Remainder balance A. Attempts 0fcce543-0-20261025005522330, 6ae72f57-0-20261025074651156 and merge train gate 90598328-gate-20261025082858304 are the evidence for the shared machine:GitHeavyLanes key. Remainder balance D uses a 555.8 estimate, the per-attempt mean of its five moved classes' summed held seconds (2,974.8 s over two attempts = 1,487.4 s) over the 3 host-capacity slots plus 60 s: MergeTrainFocusedRecheckReceiptAcceptanceTests 865.5 s (15.9 percent cumulative), MergeTrainReproductionAttributionTests 755.2 s (29.7 percent cumulative; replaced by MergeTrainPrefixBisectionTrainTests, which inherits this estimate pending measurement), PassedCohortReceiptApprovalHoldTests 534.4 s (39.5 percent cumulative), IntegrationMergeRatchetOnlyCleanTests 521.2 s (49.1 percent cumulative) and MergeTrainFocusedRecheckTests 298.5 s (54.6 percent cumulative) of 5,450 s held across Remainder slot-timing attempts 67ae3620-0-20261102135022677 and 892a4f8e-gate-20261102205239177 (rerun); it shares the machine:GitHeavyLanes key. machine:GitHeavyLanes was removed on 2026-11-03 for an owner-approved A/B against the 2026-10-25 overlap evidence; restoring it means adding it back to the Remainder, Remainder balance A, Remainder merge train and ratchet, and Remainder balance D lanes. Goal acceptance build slots A, B and C use 673.3, 587.3 and 570.6 s, the operator-computed per-class sums of test durations from attempt 892a4f8e-gate-20261102205239177 (1,831.2 s total). MergeTrainFocusedRecheckReceiptAcceptanceTests is now split into MergeTrainFocusedRecheckReceiptContractTests, MergeTrainFocusedRecheckRedReceiptRefusalTests, MergeTrainFocusedRecheckRedCheckEvidenceRefusalTests, MergeTrainFocusedRecheckAttemptRefusalTests, MergeTrainFocusedRecheckSelectionRefusalTests, MergeTrainFocusedRecheckCompositionRefusalTests; these successors retain its historical estimate pending measurement.",
     "timeouts": {
       "defaultMinutes": 40,
       "buildServerShutdownMinutes": 5,
@@ -18,12 +17,12 @@
     ],
     "exclusiveResourceDescriptions": {
       "xunit:EnvMutation": "Serialises process-wide environment variable and current-directory mutations in the EnvMutation collection; this state lives inside a single test-host process and its environment is inherited by children it starts.",
-      "xunit:ProcessSpawning": "Serialises shared configuration store mutations and nested child-process/build activity across the Process spawning, Process spawning host-bound and Mtp managed project rebuild lanes; their environment variable mutations live inside a single test-host process.",
+      "xunit:ProcessSpawning": "Serialises shared configuration store mutations and nested child-process/build activity across the ProcessSpawningSerialized, ProcessSpawningHostBound and MtpManagedProjectRebuild constraint lanes; their environment variable mutations live inside a single test-host process.",
       "host:ProcessSpawningHostBound": "Serialises the host-bound lane's breakaway Job Objects, console parents and capture files, which depend on the local host session.",
       "xunit:ProcessSpawningProcessLocal": "Serialises thread-pool saturation and test hooks that live inside a single test-host process, with child settings and temporary roots isolated per child.",
       "xunit:DotnetBuildSlots": "Serialises build-slot leases on the isolated dotnet root that each test-host process claims for itself; the root and its held-lease count live inside a single test-host process, so the key orders tests within a host and does not protect a resource shared between the Dotnet build slots lane and its local-only split.",
       "host:WallClockManifestOutputs": "Keeps the wall-clock enforcement check with the local build slot whose manifest project outputs it reads.",
-      "host:DotnetBuildSlotsHostOnly": "Serialises the local-only build-slot lane's access to the real local-host build environment used by DotnetBuildEnvironmentManagerTestsLocalHostOnly.",
+      "host:DotnetBuildSlotsHostOnly": "Keeps coverage that requires the real host build environment or operator-host conductor handoff jobs in the DotnetBuildSlotsHostOnly constraint.",
       "xunit:GoalAcceptanceVerifier": "Serialises nested acceptance and build activity under the IsolatedDotnetRootFixture root, whose ownership and lease state live inside a single test-host process with a separate root claimed per process.",
       "xunit:JobAccounting": "Serialises worker Job Object accounting registries that live inside a single test-host process and the fake worker and slot-pinned gate processes they account for."
     },
@@ -34,156 +33,53 @@
       "residualLaneName": "Infrastructure residual",
       "defaultClassSecondsWhenNoHistory": 1,
       "traitExclusions": ["Category!=HostIntegration"],
-      "poolEligibleLaneNames": ["Remainder"],
+      "poolEligibleLaneNames": [],
       "isolationConstraints": [
-        { "name": "ProcessSpawning", "laneCount": 3, "exclusiveResourceKeys": [] }
+        { "name": "ProcessSpawning", "laneCount": 3, "exclusiveResourceKeys": [] },
+        { "name": "EnvMutation", "laneCount": 4, "exclusiveResourceKeys": ["xunit:EnvMutation"] },
+        { "name": "ProcessSpawningSerialized", "laneCount": 1, "exclusiveResourceKeys": ["xunit:ProcessSpawning"] },
+        { "name": "ProcessSpawningHostBound", "laneCount": 1, "exclusiveResourceKeys": ["xunit:ProcessSpawning", "host:ProcessSpawningHostBound"] },
+        { "name": "ProcessSpawningProcessLocal", "laneCount": 1, "exclusiveResourceKeys": ["xunit:ProcessSpawningProcessLocal"] },
+        { "name": "MtpManagedProjectRebuild", "laneCount": 1, "exclusiveResourceKeys": ["xunit:ProcessSpawning"], "requiresBuildSystemChange": true },
+        { "name": "DotnetBuildSlots", "laneCount": 1, "exclusiveResourceKeys": ["xunit:DotnetBuildSlots"] },
+        { "name": "DotnetBuildSlotsHostOnly", "laneCount": 1, "exclusiveResourceKeys": ["xunit:DotnetBuildSlots", "host:DotnetBuildSlotsHostOnly"] },
+        { "name": "GoalAcceptanceVerifier", "laneCount": 1, "exclusiveResourceKeys": ["xunit:GoalAcceptanceVerifier", "xunit:JobAccounting"] }
       ]
     },
-    "infrastructureTestLanes": [
-      {
-        "name": "Worker profiles",
-        "filter": "FullyQualifiedName~AdvanceLoopTests|FullyQualifiedName~ConductLoopLockTests|FullyQualifiedName~ConductorLoopHandoffTests|FullyQualifiedName~GoalBacklogLinkTests|FullyQualifiedName~GoalLifecycleEventWriterTests|FullyQualifiedName~SqliteOrchestratorStateRepositoryTests|FullyQualifiedName~WorkerProfileTests|FullyQualifiedName~WorkspaceConsolidatorTests",
-        "estimatedSerialSeconds": 57.4,
-        "exclusiveResourceKeys": [ "xunit:EnvMutation" ]
-      },
-      {
-        "name": "Worker dispatch fixtures A",
-        "filter": "FullyQualifiedName~WorkerDispatchTestsWorkerResultClassification|FullyQualifiedName~WorkerDispatchTestsSubscriptionTerminalContract",
-        "estimatedSerialSeconds": 663.9,
-        "exclusiveResourceKeys": [ "xunit:EnvMutation" ]
-      },
-      {
-        "name": "Worker dispatch fixtures B",
-        "filter": "FullyQualifiedName~WorkerDispatchTestsSandboxLowIntegrity|FullyQualifiedName~WorkerDispatchTestsSubscriptionPreflight",
-        "estimatedSerialSeconds": 433.8,
-        "exclusiveResourceKeys": [ "xunit:EnvMutation" ]
-      },
-      {
-        "name": "Worker dispatch fixtures C",
-        "filter": "FullyQualifiedName~DispatchHostLifetimeHandoffTests|FullyQualifiedName~RealWorkerProcessGuardTests|FullyQualifiedName~WorkerDispatchTestsDispatchPreparation|FullyQualifiedName~WorkerDispatchTestsModelSelectionEnvMutation|FullyQualifiedName~WorkerProcessJobsTests",
-        "estimatedSerialSeconds": 416.7,
-        "exclusiveResourceKeys": [ "xunit:EnvMutation" ]
-      },
-      {
-        "name": "Process spawning",
-        "filter": "(FullyQualifiedName~GoalWorktreeIsolatedDotnetTests&FullyQualifiedName!~GoalWorktreeIsolatedDotnetTestsAcceptanceDiffSpec&FullyQualifiedName!~GoalWorktreeIsolatedDotnetTestsBranchObjectReaderShallowParity&FullyQualifiedName!~GoalWorktreeIsolatedDotnetTestsBranchTreeContent&FullyQualifiedName!~GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity)|(FullyQualifiedName~DispatchProcessHostTests&FullyQualifiedName!~DispatchProcessHostTestsConductorSupervisorRealHandoff&FullyQualifiedName!~DispatchProcessHostTestsConductorSupervisorWindowsLaunchAuthority&FullyQualifiedName!~DispatchProcessHostTestsDispatchJobQosOptOutTests&FullyQualifiedName!~DispatchProcessHostTestsGoToolCache&FullyQualifiedName!~DispatchProcessHostTestsHeartbeatRace)|(FullyQualifiedName~LauncherScriptTests&FullyQualifiedName!~LauncherScriptTestsTempRootIsolationTests&FullyQualifiedName!~PackageHelperHiddenLaunchTestsLauncherScriptTests)|(FullyQualifiedName~MtpTestRunnerScriptTests&FullyQualifiedName!~MtpTestRunnerScriptTestsAcceptanceAttributionReplay&FullyQualifiedName!~MtpTestRunnerScriptTestsAttributionReplayExecutionPolicy&FullyQualifiedName!~MtpTestRunnerScriptTestsCompilerBoundary&FullyQualifiedName!~MtpTestRunnerScriptTestsEnvironmentState&FullyQualifiedName!~MtpTestRunnerScriptTestsExactClassSelectors&FullyQualifiedName!~MtpTestRunnerScriptTestsLowIntegrityLabel&FullyQualifiedName!~MtpTestRunnerScriptTestsNestedClassFilters&FullyQualifiedName!~MtpTestRunnerScriptTestsRepairHintWrapper&FullyQualifiedName!~MtpTestRunnerScriptTestsSandboxCleanup&FullyQualifiedName!~MtpTestRunnerScriptTestsSilenceGuard&FullyQualifiedName!~MtpTestRunnerScriptTestsTestInputPassthrough&FullyQualifiedName!~MtpTestRunnerScriptTestsWorkerBuildNoBuildRejection&FullyQualifiedName!~MtpTestRunnerScriptTestsManagedProjectRebuild&FullyQualifiedName!~MtpTestRunnerScriptTestsTimeoutPolicy)|(FullyQualifiedName~OwnedProcessExitObservationTests&FullyQualifiedName!~OwnedProcessExitObservationTestsLongCapturePath&FullyQualifiedName!~OwnedProcessExitObservationTestsShortCapturePath)|(FullyQualifiedName~ProcessTreeGuiSuppressionTests&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsBelowNormalInheritance&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsChildConsoleLaunchPolicy&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsGitCliDedicatedDrain&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsGitCliStreamContract&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsGitDirectLaunchProcessTreeTests&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsGitDirectLaunchShellChildrenTests&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsHandleListExitCleanup&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsHandleListIsolation&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsHandleListParallelWindow&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsLaunchLockTiming&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsLaunchSiteCensus&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsOwnConsoleCodePage&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsSdkOwnConsole&FullyQualifiedName!~ProcessTreeGuiSuppressionTestsWindowlessConsoleGuard)|FullyQualifiedName~GitCliThreadPoolSaturationTests",
-        "ownedCollections": [ "ProcessSpawning" ],
-        "estimatedSerialSeconds": 379.0,
-        "exclusiveResourceKeys": [ "xunit:ProcessSpawning" ]
-      },
-      {
-        "name": "Process spawning host-bound",
-        "ownedCollections": [ "ProcessSpawningHostBound" ],
-        "estimatedSerialSeconds": 170,
-        "exclusiveResourceKeys": [ "xunit:ProcessSpawning", "host:ProcessSpawningHostBound" ]
-      },
-      {
-        "name": "Process spawning process-local",
-        "ownedCollections": [ "ProcessSpawningProcessLocal" ],
-        "estimatedSerialSeconds": 60.9,
-        "exclusiveResourceKeys": [ "xunit:ProcessSpawningProcessLocal" ]
-      },
-      {
-        "name": "Mtp managed project rebuild",
-        "filter": "FullyQualifiedName~MtpTestRunnerScriptTestsManagedProjectRebuild",
-        "estimatedSerialSeconds": 74.8,
-        "exclusiveResourceKeys": [ "xunit:ProcessSpawning" ],
-        "requiresBuildSystemChange": true
-      },
-      {
-        "name": "Process spawning parallel",
-        "filter": "FullyQualifiedName~AcceptanceFailureCensusScriptTests|FullyQualifiedName~AcceptanceLaneClosureHasherTests|FullyQualifiedName~AcceptancePartitionVerdictCacheContentReuseTests|FullyQualifiedName~AssemblyTempRedirectTests|FullyQualifiedName~AssemblyTempRedirectChildSmokeTests|FullyQualifiedName~CitedPriorEvidenceResolverTests|FullyQualifiedName~CliHelpTests|FullyQualifiedName~ConductorDriverTests|FullyQualifiedName~ConductorDriverTestsUnchangedCandidateFindingRoute|FullyQualifiedName~ConductorDriverTestsPreReviewEvidenceBuildSlotsBusy|FullyQualifiedName~ConductorDriverTestsPreReviewTesterInsertion|FullyQualifiedName~ConductorDriverTestsPreTesterDiffSelection|FullyQualifiedName~ExcessWorkerRoundAnalysisScriptTests|FullyQualifiedName~GitCliTests|FullyQualifiedName~LaneTimingMeasurementScriptTests|FullyQualifiedName~SemanticAcceptanceTests|FullyQualifiedName~WorkerContextArtifactsCharacterizationTests|(FullyQualifiedName~WorkerDispatchTestsModelSelection&FullyQualifiedName!~WorkerDispatchTestsModelSelectionEnvMutation)|FullyQualifiedName~MtpNoBuildReceiptIdentityTests|FullyQualifiedName~OrchestratorSnapshotStatusTimeoutTests|FullyQualifiedName~MtpManagedFilterDiscoveryTests|FullyQualifiedName~TestCostRankingScriptTests|FullyQualifiedName~ConsoleIoPreservationTests|FullyQualifiedName~DispatchProcessHostTestsConductorSupervisorRealHandoff|FullyQualifiedName~DispatchProcessHostTestsConductorSupervisorWindowsLaunchAuthority|FullyQualifiedName~DispatchProcessHostTestsDispatchJobQosOptOutTests|FullyQualifiedName~DispatchProcessHostTestsGoToolCache|FullyQualifiedName~DispatchProcessHostTestsHeartbeatRace|FullyQualifiedName~GoalWorktreeIsolatedDotnetTestsAcceptanceDiffSpec|FullyQualifiedName~GoalWorktreeIsolatedDotnetTestsBranchObjectReaderShallowParity|FullyQualifiedName~GoalWorktreeIsolatedDotnetTestsBranchTreeContent|FullyQualifiedName~GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity|FullyQualifiedName~HermesAcpTrialTests|FullyQualifiedName~HermesExecutableIdentityTests|FullyQualifiedName~IcaclsIntegrityLabelerTests|FullyQualifiedName~LauncherScriptTestsTempRootIsolationTests|FullyQualifiedName~MtpTestRunnerScriptTestsAcceptanceAttributionReplay|FullyQualifiedName~MtpTestRunnerScriptTestsAttributionReplayExecutionPolicy|FullyQualifiedName~MtpTestRunnerScriptTestsCompilerBoundary|FullyQualifiedName~MtpTestRunnerScriptTestsEnvironmentState|FullyQualifiedName~MtpTestRunnerScriptTestsExactClassSelectors|FullyQualifiedName~MtpTestRunnerScriptTestsLowIntegrityLabel|FullyQualifiedName~MtpTestRunnerScriptTestsNestedClassFilters|FullyQualifiedName~MtpTestRunnerScriptTestsRepairHintWrapper|FullyQualifiedName~MtpTestRunnerScriptTestsSandboxCleanup|FullyQualifiedName~MtpTestRunnerScriptTestsSilenceGuard|FullyQualifiedName~MtpTestRunnerScriptTestsTestInputPassthrough|FullyQualifiedName~MtpTestRunnerScriptTestsWorkerBuildNoBuildRejection|FullyQualifiedName~OwnedProcessExitObservationTestsLongCapturePath|FullyQualifiedName~OwnedProcessExitObservationTestsShortCapturePath|FullyQualifiedName~PackageHelperHiddenLaunchTestsLauncherScriptTests|FullyQualifiedName~ProcessTreeGuiSuppressionTestsBelowNormalInheritance|FullyQualifiedName~ProcessTreeGuiSuppressionTestsChildConsoleLaunchPolicy|FullyQualifiedName~ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion|FullyQualifiedName~ProcessTreeGuiSuppressionTestsGitCliDedicatedDrain|FullyQualifiedName~ProcessTreeGuiSuppressionTestsGitCliStreamContract|FullyQualifiedName~ProcessTreeGuiSuppressionTestsGitDirectLaunchProcessTreeTests|FullyQualifiedName~ProcessTreeGuiSuppressionTestsGitDirectLaunchShellChildrenTests|FullyQualifiedName~ProcessTreeGuiSuppressionTestsHandleListExitCleanup|FullyQualifiedName~ProcessTreeGuiSuppressionTestsHandleListIsolation|FullyQualifiedName~ProcessTreeGuiSuppressionTestsHandleListParallelWindow|FullyQualifiedName~ProcessTreeGuiSuppressionTestsLaunchLockTiming|FullyQualifiedName~ProcessTreeGuiSuppressionTestsLaunchSiteCensus|FullyQualifiedName~ProcessTreeGuiSuppressionTestsOwnConsoleCodePage|FullyQualifiedName~ProcessTreeGuiSuppressionTestsSdkOwnConsole|FullyQualifiedName~ProcessTreeGuiSuppressionTestsWindowlessConsoleGuard|FullyQualifiedName~RunGoalServiceProcessContractTests",
-        "estimatedSerialSeconds": 267.0
-      },
-      {
-        "name": "Chaos gate",
-        "filter": "(FullyQualifiedName~ChaosGate|FullyQualifiedName~AutoReviewRetryConvergenceBriefBuilderTests|FullyQualifiedName~InquiryDispatcherTests|FullyQualifiedName~ProgressiveReviewSteeringTests)&Category!=HostIntegration",
-        "estimatedSerialSeconds": 77.9
-      },
-      {
-        "name": "Dotnet build slots",
-        "filter": "(FullyQualifiedName~GoalWorktreeAcceptanceContentionTests|FullyQualifiedName~WorkerDispatchAcceptanceAdmissionTests|FullyQualifiedName~ConductorCrossTickTests|FullyQualifiedName~DependencyOrderingRegressionTests|FullyQualifiedName~ConductorBatchLoopTests|FullyQualifiedName~PassedReceiptReplayVerdictTests|FullyQualifiedName~OperatorIntentAdjudicationTests|FullyQualifiedName~DotnetBuildEnvironmentManagerTests|FullyQualifiedName~LocalProcessVerifierDotnetBuildSlotTests|FullyQualifiedName~LocalProcessVerifierStaticHookTests|FullyQualifiedName~StructuralCoveragePermitWaitTests)&FullyQualifiedName!~DotnetBuildEnvironmentManagerTestsLocalHostOnly&Category!=LocalHostOnly",
-        "ownedCollections": [ "DotnetBuildSlots" ],
-        "estimatedSerialSeconds": 225.1,
-        "exclusiveResourceKeys": [ "xunit:DotnetBuildSlots" ]
-      },
-      {
-        "name": "Dotnet build slots local-only",
-        "filter": "FullyQualifiedName~DotnetBuildEnvironmentManagerTestsLocalHostOnly",
-        "estimatedSerialSeconds": 20.0,
-        "exclusiveResourceKeys": [ "xunit:DotnetBuildSlots", "host:DotnetBuildSlotsHostOnly" ]
-      },
-      {
-        "name": "Goal acceptance verifier",
-        "filter": "FullyQualifiedName~PreReviewFocusedEvidenceVerifierTests|FullyQualifiedName~AcceptanceOutputCaptureTests|FullyQualifiedName~HermeticVerificationEnvironmentTests|FullyQualifiedName~AcceptanceGateEngineSettingsTests|FullyQualifiedName~AcceptanceOverlappedCheckSchedulingTests|FullyQualifiedName~GoalAcceptanceVerifierTests|FullyQualifiedName~GoalAcceptanceVerifierCrosswalk|FullyQualifiedName~GoalAcceptanceVerifierCancellationTests|FullyQualifiedName~RealProcessShardAlphaSmokeTests|FullyQualifiedName~RealProcessShardBetaSmokeTests|FullyQualifiedName~WorkerDispatchJobAccountingTests|FullyQualifiedName~ProcessOwnerRegistryTests|FullyQualifiedName~Mcg.AgentOrchestrator.Infrastructure.Tests.ProcessOwnerRegistryTestsExecutionScope",
-        "ownedCollections": [ "GoalAcceptanceVerifier" ],
-        "estimatedSerialSeconds": 41.0,
-        "exclusiveResourceKeys": [
-          "xunit:GoalAcceptanceVerifier",
-          "xunit:JobAccounting"
-        ]
-      },
-      {
-        "name": "Goal acceptance build slots A",
-        "filter": "(FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsSourceReverted|FullyQualifiedName~RemoteShardInvalidationStopTests|FullyQualifiedName~FocusedEvidenceOverflowContinuationTests)&Category!=HostIntegration",
-        "estimatedSerialSeconds": 673.3
-      },
-      {
-        "name": "Goal acceptance build slots B",
-        "filter": "(FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsIdenticalTreeReuse|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsMainBaselineDiscoveryCache|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsDefaultMainBaselineDiscoveryCache|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsShadowObservationPhase|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedEvidence|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsFindingBaselineAbsentSelections|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedUnionReceipts)&Category!=HostIntegration",
-        "estimatedSerialSeconds": 587.3
-      },
-      {
-        "name": "Goal acceptance build slots C",
-        "filter": "(FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsTestTamperGuard|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsFindingBaselineRouting|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsVerdictAndBuildCache|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteTypedSlotClaims|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecution|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsStructuralCoveragePermitHold|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsPolicyShardScope|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsAnalyzerAuthority|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsLaneReceipt|FullyQualifiedName~GateLanePlacementReceiptTests|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsConcurrentShardScheduling|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneResourceUsage|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRunnerInvocationAndTrx|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsBaselineIntegrity|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsSlotGateJobResources|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsStructuralCoverageOverlap|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteEarlyOffer|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsLaneEarlyStop|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemovedTestProject|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLanePolicy|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneMachineLocalKeys|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorClaim|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorClassClaim|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsSharedApparatusInvalidation|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteShadowPreemption|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsLaneSlowdown|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsShardReceipts|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsGateHeartbeat|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteOfferOrder|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsNonPartitionOverlap|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneSerializedKeys|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsMachineShardBudget|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorSlots|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsTrustedBaselineDiscovery|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneOccupancy|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneTiming|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdentity|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsCohortRemoteLane|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsLaneTestFailureRerun|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsGitHeavyLaneKeys|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsAdvisoryChecks|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsSshRemoteLane|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsTrustedBaselineCompletion|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrumentation|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrumentationSkippedLaneReoffer|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsDeletedTestFileDiff|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneBudget|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsShardPermitLaneClass|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunClass|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsCohortRerunCache|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsAttributionLaneScope|FullyQualifiedName~GoalAcceptanceVerifierDotnetBuildSlotTestsAttributedSlotUser|FullyQualifiedName~StructuralCoverageVerifierPermitWaitTests|FullyQualifiedName~RemoteLaneDeadlineTests)&Category!=HostIntegration",
-        "estimatedSerialSeconds": 570.6
-      },
-      {
-        "name": "Isolated process spawning A",
-        "filter": "(FullyQualifiedName~WorkerBuildCheckOutputBoundsTests|FullyQualifiedName~PatchEquivalenceIntegratedMainParentTests|FullyQualifiedName~WorkerBuildCheckFreeSlotTests|FullyQualifiedName~AcceptanceRevalidationPlannerTests|FullyQualifiedName~WorkerBuildCheckRunHoldTests)&Category!=HostIntegration",
-        "estimatedSerialSeconds": 382.1
-      },
-      {
-        "name": "Isolated process spawning B",
-        "filter": "(FullyQualifiedName~WorkerBuildProjectScopeProcessSpawningTests|FullyQualifiedName~FocusedEvidenceUnionManagedTests|FullyQualifiedName~PatchEquivalenceIntegrationMergeTests|FullyQualifiedName~RemoteFirstFocusedEvidenceTests|FullyQualifiedName~CriterionEvidencePatchCarryTests|FullyQualifiedName~WorkerBuildCheckRecoveryTests)&Category!=HostIntegration",
-        "estimatedSerialSeconds": 388.9
-      },
-      {
-        "name": "Remainder merge train and ratchet",
-        "filter": "(FullyQualifiedName~CliBacklogUpdateDescriptionRoundTripTests|FullyQualifiedName~SourceSizeRatchetRetightenerTests|FullyQualifiedName~BackgroundMergeTrainGateTests|FullyQualifiedName~GoalWorktreeTestsRebaseRatchetRetighten|FullyQualifiedName~AcceptanceCriterionEvidenceRecoveryTests|FullyQualifiedName~SatisfiedAcceptancePatchCarryTests|FullyQualifiedName~PassedMergeTrainReceiptHoldTests|FullyQualifiedName~MergeTrainBisectSlotLossTests|FullyQualifiedName~GoalWorktreeTestsRebaseRegistryAwareMerge|FullyQualifiedName~RuntimeAssemblyArchitectureTests|FullyQualifiedName~TesterCascadeDispatchTests)&Category!=HostIntegration",
-        "estimatedSerialSeconds": 132.9
-      },
-      {
-        "name": "Remainder",
-        "filter": "FullyQualifiedName!~TestCostRankingScriptTests&FullyQualifiedName!~AdvanceLoopTests&FullyQualifiedName!~ConductLoopLockTests&FullyQualifiedName!~ConductorLoopHandoffTests&FullyQualifiedName!~GoalBacklogLinkTests&FullyQualifiedName!~GoalLifecycleEventWriterTests&FullyQualifiedName!~DispatchHostLifetimeHandoffTests&FullyQualifiedName!~RealWorkerProcessGuardTests&FullyQualifiedName!~SqliteOrchestratorStateRepositoryTests&FullyQualifiedName!~WorkerDispatchTestsDispatchPreparation&FullyQualifiedName!~WorkerDispatchTestsModelSelection&FullyQualifiedName!~WorkerDispatchTestsSandboxLowIntegrity&FullyQualifiedName!~WorkerDispatchTestsSubscription&FullyQualifiedName!~WorkerDispatchTestsWorkerResultClassification&FullyQualifiedName!~WorkerProcessJobsTests&FullyQualifiedName!~WorkerProfileTests&FullyQualifiedName!~WorkspaceConsolidatorTests&FullyQualifiedName!~AcceptanceFailureCensusScriptTests&FullyQualifiedName!~AcceptanceLaneClosureHasherTests&FullyQualifiedName!~AcceptancePartitionVerdictCacheContentReuseTests&FullyQualifiedName!~AssemblyTempRedirectTests&FullyQualifiedName!~AssemblyTempRedirectChildSmokeTests&FullyQualifiedName!~LaneTimingMeasurementScriptTests&FullyQualifiedName!~CitedPriorEvidenceResolverTests&FullyQualifiedName!~CliHelpTests&FullyQualifiedName!~ConductorDriverTests&FullyQualifiedName!~ConductorSelfRelaunchTests&FullyQualifiedName!~ConductorSuccessorSelfCheckTests&FullyQualifiedName!~DispatchProcessHostTests&FullyQualifiedName!~DisposableTrialRoot&FullyQualifiedName!~ExcessWorkerRoundAnalysisScriptTests&FullyQualifiedName!~GitCliTests&FullyQualifiedName!~IcaclsIntegrityLabelerTests&FullyQualifiedName!~ConsoleIoPreservationTests&FullyQualifiedName!~LauncherScriptTests&FullyQualifiedName!~MtpTestRunnerScriptTests&FullyQualifiedName!~MtpNoBuildReceiptIdentityTests&FullyQualifiedName!~OwnedProcessExitObservationTests&FullyQualifiedName!~ProcessTreeGuiSuppressionTests&FullyQualifiedName!~ThreadPoolSaturationTests&FullyQualifiedName!~ChildOutputDrainAdoptionSaturationTests&FullyQualifiedName!~SemanticAcceptanceTests&FullyQualifiedName!~WorkerContextArtifactsCharacterizationTests&FullyQualifiedName!~ChaosGate&FullyQualifiedName!~AutoReviewRetryConvergenceBriefBuilderTests&FullyQualifiedName!~InquiryDispatcherTests&FullyQualifiedName!~ProgressiveReviewSteeringTests&FullyQualifiedName!~GoalWorktreeAcceptanceContentionTests&FullyQualifiedName!~WorkerDispatchAcceptanceAdmissionTests&FullyQualifiedName!~ConductorCrossTickTests&FullyQualifiedName!~DependencyOrderingRegressionTests&FullyQualifiedName!~ConductorBatchLoopTests&FullyQualifiedName!~PassedReceiptReplayVerdictTests&FullyQualifiedName!~OperatorIntentAdjudicationTests&FullyQualifiedName!~DotnetBuildEnvironmentManagerTests&FullyQualifiedName!~LocalProcessVerifierDotnetBuildSlotTests&FullyQualifiedName!~LocalProcessVerifierStaticHookTests&FullyQualifiedName!~PreReviewFocusedEvidenceVerifierTests&FullyQualifiedName!~AcceptanceOutputCaptureTests&FullyQualifiedName!~HermeticVerificationEnvironmentTests&FullyQualifiedName!~AcceptanceGateEngineSettingsTests&FullyQualifiedName!~AcceptanceOverlappedCheckSchedulingTests&FullyQualifiedName!~GoalAcceptanceVerifierTests&FullyQualifiedName!~GoalAcceptanceVerifierCrosswalk&FullyQualifiedName!~GoalAcceptanceVerifierCancellationTests&FullyQualifiedName!~GoalAcceptanceVerifierDotnetBuildSlotTests&FullyQualifiedName!~GateLanePlacementReceiptTests&FullyQualifiedName!~RemoteLaneDeadlineTests&FullyQualifiedName!~RemoteShardInvalidationStopTests&FullyQualifiedName!~FocusedEvidenceOverflowContinuationTests&FullyQualifiedName!~RealProcessShard&FullyQualifiedName!~WorkerDispatchJobAccountingTests&FullyQualifiedName!~ProcessOwnerRegistryTests&FullyQualifiedName!~Mcg.AgentOrchestrator.Infrastructure.Tests.ProcessOwnerRegistryTestsExecutionScope&FullyQualifiedName!~RunGoalServiceProcessContractTests&FullyQualifiedName!~GoalWorktreeIsolatedDotnetTests&FullyQualifiedName!~HermesAcpTrialTests&FullyQualifiedName!~HermesExecutableIdentityTests&FullyQualifiedName!~PostLandingCanaryCaptureAvailabilityTests&FullyQualifiedName!~PermitWaitTests&FullyQualifiedName!~OrchestratorSnapshotStatusTimeoutTests&FullyQualifiedName!~MtpManagedFilterDiscoveryTests&FullyQualifiedName!~CliBacklogUpdateDescriptionRoundTripTests&FullyQualifiedName!~SourceSizeRatchetRetightenerTests&FullyQualifiedName!~BackgroundMergeTrainGateTests&FullyQualifiedName!~GoalWorktreeTestsRebaseRatchetRetighten&FullyQualifiedName!~AcceptanceCriterionEvidenceRecoveryTests&FullyQualifiedName!~SatisfiedAcceptancePatchCarryTests&FullyQualifiedName!~PassedMergeTrainReceiptHoldTests&FullyQualifiedName!~MergeTrainBisectSlotLossTests&FullyQualifiedName!~GoalWorktreeTestsRebaseRegistryAwareMerge&FullyQualifiedName!~RuntimeAssemblyArchitectureTests&FullyQualifiedName!~TesterCascadeDispatchTests&FullyQualifiedName!~WorkerBuildCheckOutputBoundsTests&FullyQualifiedName!~PatchEquivalenceIntegrat&FullyQualifiedName!~WorkerBuildCheckFreeSlotTests&FullyQualifiedName!~AcceptanceRevalidationPlannerTests&FullyQualifiedName!~WorkerBuildCheckRunHoldTests&FullyQualifiedName!~WorkerBuildProjectScopeProcessSpawningTests&FullyQualifiedName!~FocusedEvidenceUnionManagedTests&FullyQualifiedName!~RemoteFirstFocusedEvidenceTests&FullyQualifiedName!~CriterionEvidencePatchCarryTests&FullyQualifiedName!~WorkerBuildCheckRecoveryTests&Category!=HostIntegration",
-        "estimatedSerialSeconds": 415.6
-      }
-    ],
+    "infrastructureTestLanes": [],
     "localTestPartitions": [
       {
         "name": "WorkerDispatch",
-        "description": "Worker shell, sandbox, profile, and dispatch coverage.",
-        "laneNames": [ "Worker profiles", "Worker dispatch fixtures A", "Worker dispatch fixtures B", "Worker dispatch fixtures C" ]
+        "description": "Coverage requiring serialized environment mutations.",
+        "laneNames": [],
+        "additionalFilters": ["Isolation=EnvMutation&Category!=HostIntegration"]
       },
       {
         "name": "GoalWorktree",
-        "description": "Goal worktree and acceptance-verifier coverage.",
-        "laneNames": [ "Goal acceptance verifier", "Goal acceptance build slots A", "Goal acceptance build slots B", "Goal acceptance build slots C" ]
+        "description": "Acceptance-verifier and job-accounting coverage.",
+        "laneNames": [],
+        "additionalFilters": ["Isolation=GoalAcceptanceVerifier&Category!=HostIntegration"]
       },
       {
         "name": "Conductor",
-        "description": "Conductor watch, build-slot, and process-spawning coverage.",
-        "laneNames": [ "Dotnet build slots", "Dotnet build slots local-only", "Process spawning", "Process spawning host-bound", "Process spawning process-local", "Mtp managed project rebuild", "Process spawning parallel" ]
-      },
-      {
-        "name": "ChaosGate",
-        "description": "Chaos-gate acceptance contract coverage.",
-        "laneNames": [ "Chaos gate" ]
+        "description": "Build-slot and exclusively scheduled process-spawning coverage.",
+        "laneNames": [],
+        "additionalFilters": [
+          "Isolation=DotnetBuildSlots&Category!=HostIntegration",
+          "Isolation=DotnetBuildSlotsHostOnly&Category!=HostIntegration",
+          "Isolation=ProcessSpawningSerialized&Category!=HostIntegration",
+          "Isolation=ProcessSpawningHostBound&Category!=HostIntegration",
+          "Isolation=ProcessSpawningProcessLocal&Category!=HostIntegration",
+          "Isolation=MtpManagedProjectRebuild&Category!=HostIntegration"
+        ]
       },
       {
         "name": "Remainder",
-        "description": "Infrastructure coverage outside the named focused partitions.",
-        "laneNames": [ "Isolated process spawning A", "Isolated process spawning B", "Remainder merge train and ratchet", "Remainder" ]
+        "description": "Infrastructure coverage outside the focused isolation partitions.",
+        "laneNames": [],
+        "additionalFilters": [
+          "Isolation!=EnvMutation&Isolation!=GoalAcceptanceVerifier&Isolation!=DotnetBuildSlots&Isolation!=DotnetBuildSlotsHostOnly&Isolation!=ProcessSpawningSerialized&Isolation!=ProcessSpawningHostBound&Isolation!=ProcessSpawningProcessLocal&Isolation!=MtpManagedProjectRebuild&Category!=HostIntegration"
+        ]
       }
     ],
     "mtpInvocations": [

@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -10,6 +11,12 @@ internal static class AttentionShowDecisionsTextView
     {
         var decisions = OwnerDecisionReader.ReadAsync(OwnerQuestionReadModelFactory.ForWorkspace(workspace))
             .GetAwaiter().GetResult();
+        var clarificationIds = decisions.Entries.Where(entry => entry.Kind == OwnerQuestionKind.Clarification)
+            .Select(entry => entry.ItemId).ToArray();
+        var feasibilityIds = clarificationIds.Length == 0 ? new HashSet<string>(StringComparer.Ordinal) :
+            CollaborationItemStore.OpenExisting(workspace.OrchestratorDirectory)
+                .ListOpenItemsForDisplayAsync(clarificationIds).GetAwaiter().GetResult()
+                .Where(FeasibilityAnswerForm.IsFeasibilityClarification).Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         var now = TimeProvider.System.GetUtcNow();
         Console.WriteLine($"Decisions ({decisions.Entries.Count}):");
         if (decisions.Entries.Count == 0) Console.WriteLine("  none");
@@ -19,6 +26,8 @@ internal static class AttentionShowDecisionsTextView
                 ? TimeSpan.FromTicks(Math.Max(0, (now - raisedAt).Ticks)) : null;
             var text = entry.Text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\n    ");
             Console.WriteLine($"  [{entry.Kind}] {entry.GoalPrefix} item={entry.ItemId} age={OwnerConsoleBoardRenderer.Age(age)}: {text}");
+            if (entry.Kind == OwnerQuestionKind.Clarification && feasibilityIds.Contains(entry.ItemId))
+                Console.WriteLine($"    answer form: {FeasibilityAnswerForm.Text}");
         }
         var reasons = decisions.HiddenByReason.Count == 0 ? "" :
             $" ({string.Join(", ", decisions.HiddenByReason.Select(pair => $"{pair.Key}={pair.Value}"))})";

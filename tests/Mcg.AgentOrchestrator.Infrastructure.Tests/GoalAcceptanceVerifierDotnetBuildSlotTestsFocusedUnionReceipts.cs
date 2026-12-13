@@ -5,6 +5,7 @@ using static FocusedEvidenceUnionPlanningSupport;
 using static Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedUnionReceipts : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Xunit.Fact]

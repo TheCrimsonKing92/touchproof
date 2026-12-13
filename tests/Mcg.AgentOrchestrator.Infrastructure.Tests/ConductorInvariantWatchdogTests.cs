@@ -31,6 +31,22 @@ public sealed class ConductorInvariantWatchdogTests
     }
 
     [Fact]
+    public void IdleWindow_LaterProgress_SetsSinceAndIdleSeconds()
+    {
+        var readyAt = DateTimeOffset.UnixEpoch;
+        var progressAt = readyAt.AddMinutes(20);
+        var observation = new ConductorInvariantObservation(progressAt.AddMinutes(10),
+            [new("goal", readyAt)], progressAt, []);
+        var result = ConductorInvariantWatchdog.Evaluate(observation, new Dictionary<string, DateTimeOffset>());
+        Assert.Empty(result.Raise);
+
+        result = ConductorInvariantWatchdog.Evaluate(observation with { Now = progressAt.AddMinutes(11) }, result.Active);
+        var breach = Assert.Single(result.Raise, item => item.Kind == ConductorInvariantThresholds.GateIdleWhileReadyKind);
+        Assert.Equal(progressAt, breach.Since);
+        Assert.Equal("ready:1,idleSeconds:660", breach.Evidence);
+    }
+
+    [Fact]
     public void RefusalRun_FourFiveAndNineteen_RaisesOnce()
     {
         var clock = new OwnerConsoleTestClock();

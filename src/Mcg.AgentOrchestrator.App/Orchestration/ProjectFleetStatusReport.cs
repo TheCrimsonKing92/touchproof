@@ -1,4 +1,5 @@
 using System.Globalization;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -27,13 +28,10 @@ internal static class ProjectFleetStatusReport
 
     internal static void WriteFile(string path, IReadOnlyList<ProjectFleetStatusRow> rows)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
+        AtomicFile.Write(path, stream =>
         {
-            using (var writer = new StreamWriter(temporary)) Write(writer, rows);
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally { File.Delete(temporary); }
+            using var writer = new StreamWriter(stream, leaveOpen: true);
+            Write(writer, rows);
+        });
     }
 }

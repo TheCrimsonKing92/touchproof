@@ -1,5 +1,6 @@
 // Parallel safe: scenario-owned roots, overrides, event sinks and leased build slots.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLanePolicyConductEvent
 {
     [Fact]

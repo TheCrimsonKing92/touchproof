@@ -276,12 +276,119 @@ public sealed class ConductorRemoteExecutorProbeTests
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData(4123456789L, 54)]
+    [Xunit.InlineData(false, 11279, 187)]
+    [Xunit.InlineData(true, 11279, 187)]
+    [Xunit.InlineData(false, -60, 0)]
+    public async Task SshdSessionLeak_AboveThreshold_NamesReasonCountAndOldestAge(
+        bool stalled, int secondsSinceStart, int expectedAgeMinutes)
+    {
+        using var fixture = new Fixture(slots: 2);
+        if (stalled) fixture.Outcome("executor-tools-unverified", 5, "digest unavailable");
+        var oldest = fixture.Clock.GetUtcNow().AddSeconds(-secondsSinceStart)
+            .ToOffset(TimeSpan.FromHours(stalled ? 2 : 0));
+        var probe = fixture.Probe((_, _, _, _) =>
+            Task.FromResult(Result("Ready", true, sshdSessionCount: 45, sshdOldestStartUtc: oldest)));
+
+        probe.Evaluate();
+        await Event(probe.CurrentProbe!, "sshd leak warning probe completed");
+
+        var row = Assert.Single(fixture.Rows());
+        var reasons = stalled ? new[] { "no-accepted-lane", "sshd-session-leak" } : new[] { "sshd-session-leak" };
+        Assert.Equal(reasons, row.Reasons);
+        Assert.Equal(45, row.SshdSessionCount);
+        var warning = Assert.Single(fixture.Events());
+        Assert.StartsWith("REMOTE_EXECUTOR_WARNING executor=one", warning);
+        Assert.Contains($" reasons={string.Join(",", reasons)} ", warning);
+        Assert.Contains($" sshd_sessions=45 sshd_oldest_age_minutes={expectedAgeMinutes}", warning);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(1, 13)]
+    [Xunit.InlineData(1, 14)]
+    [Xunit.InlineData(2, 18)]
+    [Xunit.InlineData(16, 74)]
+    [Xunit.InlineData(1, null)]
+    public async Task SshdSessionLeak_AtOrBelowThresholdOrUnknown_IsNotReported(int slots, int? sessions)
+    {
+        using var fixture = new Fixture(slots: slots);
+        var probe = fixture.Probe((_, _, _, _) =>
+            Task.FromResult(Result("Disabled", true, sshdSessionCount: sessions)));
+
+        probe.Evaluate();
+        await Event(probe.CurrentProbe!, "non-leaking sshd session probe completed");
+
+        var row = Assert.Single(fixture.Rows());
+        Assert.Equal(sessions, row.SshdSessionCount);
+        Assert.Equal(new[] { "task-not-ready" }, row.Reasons);
+        var warning = Assert.Single(fixture.Events());
+        Assert.Contains(" reasons=task-not-ready ", warning);
+        Assert.DoesNotContain("sshd-session-leak", warning);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task SshdSessionLeak_CountFallsBelowThreshold_Recovers(bool stalled)
+    {
+        using var fixture = new Fixture(slots: 2);
+        if (stalled) fixture.Outcome("executor-tools-unverified", 5, "digest unavailable");
+        var sessions = 19;
+        var probe = fixture.Probe((_, _, _, _) =>
+            Task.FromResult(Result("Ready", true, sshdSessionCount: sessions)));
+
+        probe.Evaluate();
+        await Event(probe.CurrentProbe!, "above-threshold sshd probe completed");
+        Assert.Contains("sshd-session-leak", Assert.Single(fixture.Rows()).Reasons);
+        Assert.Contains("sshd-session-leak", Assert.Single(fixture.Events()));
+
+        sessions = 17;
+        fixture.Clock.Advance(TimeSpan.FromMinutes(10));
+        probe.Evaluate();
+        await Event(probe.CurrentProbe!, "below-threshold sshd probe completed");
+
+        Assert.Equal(2, fixture.Rows().Count);
+        Assert.Equal(17, fixture.Rows()[1].SshdSessionCount);
+        Assert.Equal(stalled ? new[] { "no-accepted-lane" } : Array.Empty<string>(), fixture.Rows()[1].Reasons);
+        Assert.Equal(2, fixture.Events().Count);
+        var detail = fixture.Events()[1];
+        Assert.StartsWith(stalled ? "REMOTE_EXECUTOR_WARNING" : "REMOTE_EXECUTOR_RECOVERED", detail);
+        if (stalled) Assert.Contains(" reasons=no-accepted-lane ", detail);
+        Assert.DoesNotContain("sshd-session-leak", detail);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("")]
+    [Xunit.InlineData(",\"sshd_oldest_start_utc\":null")]
+    [Xunit.InlineData(",\"sshd_oldest_start_utc\":\"not-a-date\"")]
+    [Xunit.InlineData(",\"sshd_oldest_start_utc\":\"2026-10-05T20:53:00\"")]
+    [Xunit.InlineData(",\"sshd_oldest_start_utc\":12345")]
+    public async Task SshdSessionLeak_MissingOrMalformedOldestStart_KeepsCountAndReason(string oldestStartProperty)
+    {
+        using var fixture = new Fixture();
+        var output = $$"""{"task":"\"mcg-executor-lane\",\"N/A\",\"Ready\"","powerOnline":true,"sshdSessionCount":45{{oldestStartProperty}}}""";
+        var probe = fixture.Probe((_, _, _, _) => Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, output)));
+
+        probe.Evaluate();
+        await Event(probe.CurrentProbe!, "sshd probe with unavailable start completed");
+
+        var row = Assert.Single(fixture.Rows());
+        Assert.Equal(45, row.SshdSessionCount);
+        Assert.Equal(new[] { "sshd-session-leak" }, row.Reasons);
+        var warning = Assert.Single(fixture.Events());
+        Assert.StartsWith("REMOTE_EXECUTOR_WARNING", warning);
+        Assert.Contains(" reasons=sshd-session-leak ", warning);
+        Assert.EndsWith(" sshd_sessions=45", warning);
+        Assert.DoesNotContain("sshd_oldest_age_minutes=", warning);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(4123456789L, 14)]
     [Xunit.InlineData(0L, 0)]
     public async Task Telemetry_WarningAndRecovery_PersistsAndReportsMeasurements(long bytes, int sessions)
     {
         using var fixture = new Fixture();
-        var result = Result("Disabled", true, bytes, sessions);
+        var oldest = fixture.Clock.GetUtcNow().AddMinutes(-3);
+        var result = Result("Disabled", true, bytes, sessions, oldest);
         var probe = fixture.Probe((_, _, _, _) => Task.FromResult(result));
         probe.Evaluate();
         await Event(probe.CurrentProbe!, "telemetry warning completed");
@@ -291,11 +398,11 @@ public sealed class ConductorRemoteExecutorProbeTests
         var warning = Assert.Single(fixture.Events());
         Assert.StartsWith("REMOTE_EXECUTOR_WARNING", warning);
         Assert.Contains($"disk_free_bytes={bytes}", warning);
-        Assert.Contains($"sshd_sessions={sessions}", warning);
+        Assert.Contains($"sshd_sessions={sessions} sshd_oldest_age_minutes=3", warning);
         Assert.DoesNotContain("offers=", warning);
 
         fixture.Clock.Advance(TimeSpan.FromMinutes(10));
-        result = Result("Running", true, bytes, sessions);
+        result = Result("Running", true, bytes, sessions, oldest);
         probe.Evaluate();
         await Event(probe.CurrentProbe!, "telemetry recovery completed");
         Assert.Empty(fixture.Rows()[1].Reasons);
@@ -305,7 +412,7 @@ public sealed class ConductorRemoteExecutorProbeTests
         var recovery = fixture.Events()[1];
         Assert.StartsWith("REMOTE_EXECUTOR_RECOVERED", recovery);
         Assert.Contains($"disk_free_bytes={bytes}", recovery);
-        Assert.Contains($"sshd_sessions={sessions}", recovery);
+        Assert.Contains($"sshd_sessions={sessions} sshd_oldest_age_minutes=13", recovery);
     }
 
     [Xunit.Theory]
@@ -353,11 +460,12 @@ public sealed class ConductorRemoteExecutorProbeTests
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData("null", "54", null, 54)]
+    [Xunit.InlineData("null", "14", null, 14)]
     [Xunit.InlineData("4123456789", "null", 4123456789L, null)]
     [Xunit.InlineData("\"unavailable\"", "{}", null, null)]
     [Xunit.InlineData("9223372036854775808", "2147483648", null, null)]
     [Xunit.InlineData("1.5", "1.5", null, null)]
+    [Xunit.InlineData("0", "-1", 0L, null)]
     public async Task Telemetry_UnavailableOrMalformed_PreservesIndependentValues(
         string disk, string sessions, long? expectedDisk, int? expectedSessions)
     {
@@ -396,9 +504,9 @@ public sealed class ConductorRemoteExecutorProbeTests
     }
 
     private static GoalAcceptanceVerifier.CommandResult Result(string? state, bool? power,
-        long? diskFreeBytes = null, int? sshdSessionCount = null) => new(0,
+        long? diskFreeBytes = null, int? sshdSessionCount = null, DateTimeOffset? sshdOldestStartUtc = null) => new(0,
         JsonSerializer.Serialize(new { task = state is null ? null : $"\"mcg-executor-lane\",\"N/A\",\"{state}\"",
-            powerOnline = power, diskFreeBytes, sshdSessionCount }));
+            powerOnline = power, diskFreeBytes, sshdSessionCount, sshd_oldest_start_utc = sshdOldestStartUtc }));
     private static async Task Event(Task task, string name)
     {
         try { await task.WaitAsync(TimeSpan.FromSeconds(30)); }
@@ -412,12 +520,12 @@ public sealed class ConductorRemoteExecutorProbeTests
         internal string Configuration => Path.Combine(Root, "executors.json");
         internal string Ledger => Path.Combine(Root, ".orchestrator", RemoteExecutorProbeLedger.FileName);
         private string EventsPath => Path.Combine(Root, "events.log");
-        internal Fixture(bool two = false)
+        internal Fixture(bool two = false, int slots = 1)
         {
             var ids = two ? new[] { "one", "two" } : new[] { "one" };
             File.WriteAllText(Configuration, JsonSerializer.Serialize(new { executors = ids.Select(id => new {
                 id, transport = "ssh", runnerAlias = "runner-" + id, adminAlias = "admin-" + id,
-                remoteRepository = "C:/repo/bare.git" }), lanes = Array.Empty<string>() }));
+                remoteRepository = "C:/repo/bare.git", slots }), lanes = Array.Empty<string>() }));
         }
         internal ConductorRemoteExecutorProbe Probe(
             Func<string[], string, TimeSpan, CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>> transport) =>

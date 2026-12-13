@@ -208,16 +208,6 @@ internal sealed class ConductorProgramHealthMonitor(string statePath, Func<strin
 
     private void Save(JsonObject state)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(statePath))!);
-        var temporaryPath = statePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporaryPath, state.ToJsonString());
-            File.Move(temporaryPath, statePath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
-        }
+        AtomicFile.WriteAllText(statePath, state.ToJsonString());
     }
 }
