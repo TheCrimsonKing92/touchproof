@@ -19,9 +19,10 @@ internal static class WorktreeTreeDigest
         Action<string>? temporaryRootObserver = null,
         Func<string, string?>? environment = null,
         bool useCachedDigest = true,
-        bool isReceiptCandidate = true)
+        bool isReceiptCandidate = true,
+        string? orchestratorTempParent = null)
     {
-        var evaluation = gitRunner is null && temporaryRootObserver is null && environment is null
+        var evaluation = gitRunner is null && temporaryRootObserver is null && environment is null && orchestratorTempParent is null
             ? SweepReceiptDigestEvaluation.ForRoot(worktreeRoot) : null;
         if (isReceiptCandidate && useCachedDigest && evaluation?.CachedDigest is { } cached)
         {
@@ -31,7 +32,7 @@ internal static class WorktreeTreeDigest
         var started = isReceiptCandidate ? evaluation?.GetTimestamp() ?? 0 : 0;
         SweepReceiptDigestEvaluation.ComputationObserved.Value?.Invoke(worktreeRoot);
         var succeeded = Compute(worktreeRoot, out digest, out reason, out failure,
-            gitRunner, temporaryRootObserver, environment);
+            gitRunner, temporaryRootObserver, environment, orchestratorTempParent);
         evaluation?.Record(new(succeeded, digest, reason, failure), started, useCachedDigest, isReceiptCandidate);
         return succeeded;
     }
@@ -40,18 +41,18 @@ internal static class WorktreeTreeDigest
         out WorktreeTreeDigestFailure? failure,
         Func<string, Dictionary<string, string>?, string[], WorktreeTreeDigestGitStep>? gitRunner,
         Action<string>? temporaryRootObserver,
-        Func<string, string?>? environment)
+        Func<string, string?>? environment, string? orchestratorTempParent)
     {
         digest = string.Empty;
         reason = "digest-unavailable";
         failure = null;
         var run = gitRunner ?? Run;
         string? temporaryRoot = null;
+        TempArtifactOwnerLedger? artifactLedger = null;
         try
         {
-            temporaryRoot = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("worktree-digest"),
-                "mcg-worktree-digest-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(temporaryRoot);
+            artifactLedger = new(orchestratorTempParent ?? OrchestratorTempRoot.GetParent());
+            temporaryRoot = artifactLedger.CreateDigestDirectory();
             temporaryRootObserver?.Invoke(temporaryRoot);
             var objects = Path.Combine(temporaryRoot, "objects");
             Directory.CreateDirectory(objects);
@@ -129,7 +130,7 @@ internal static class WorktreeTreeDigest
         }
         finally
         {
-            try { if (temporaryRoot is not null) RecursiveDirectoryRemoval.Delete(temporaryRoot); }
+            try { if (temporaryRoot is not null) artifactLedger!.DeleteDigestDirectory(temporaryRoot); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
