@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-// Parallel-safe: private trees, kernels and SQLite stores; process launch is injected and forbidden.
+// Parallel-safe: private trees, kernels and SQLite stores. Conflict tests own temporary Git repositories.
 public sealed class BriefPlannedTestLaneReadinessTests
 {
     private const string Name = "BuildWidgetTests";
@@ -803,6 +803,79 @@ public sealed class BriefPlannedTestLaneReadinessTests
         Assert.False(report.AllowsStart(true));
         Assert.Equal(GoalReadinessSeverity.Blocker, Assert.Single(report.Findings,
             item => item.Kind == BriefPlannedTestLaneReadiness.ConfigurationKind).Severity);
+    }
+
+    [Fact]
+    public void UnmergedManifest_DefersPlannedLaneEvaluationAsInfo()
+    {
+        using var fixture = new Fixture("new test class " + Name);
+        ConflictManifest(fixture);
+
+        var finding = Assert.Single(BriefPlannedTestLaneReadiness.Evaluate(fixture.Goal, fixture.Root, null));
+        Assert.Equal(GoalReadinessSeverity.Info, finding.Severity);
+        Assert.Equal(BriefPlannedTestLaneReadiness.ManifestConflictDeferredKind, finding.Kind);
+        Assert.Equal("Planned-lane evaluation is deferred until the acceptance manifest conflict is resolved.", finding.Message);
+    }
+
+    [Fact]
+    public void UnmergedManifest_PreparedDeveloperDispatchHasNoTestLaneRefusal()
+    {
+        using var fixture = new Fixture("new test class " + Name);
+        ConflictManifest(fixture);
+
+        Assert.Null(GoalDispatchOperations.PreparedDeveloperTestLaneBlocker(fixture.Goal, fixture.Workspace, fixture.Developer));
+    }
+
+    [Fact]
+    public void CommittedConflictMarkedManifest_StillBlocksWithTestLaneConfiguration()
+    {
+        using var fixture = new Fixture("new test class " + Name);
+        ConflictManifest(fixture);
+        var conflictedText = File.ReadAllText(fixture.ManifestPath);
+        Assert.Equal(BriefPlannedTestLaneReadiness.ManifestConflictDeferredKind,
+            Assert.Single(BriefPlannedTestLaneReadiness.Evaluate(fixture.Goal, fixture.Root, null)).Kind);
+
+        RunManifestGit(fixture, 0, "add", "--", PlacementManifestPath);
+        RunManifestGit(fixture, 0, "commit", "-m", "Commit the conflict markers");
+        Assert.Empty(RunManifestGit(fixture, 0, "ls-files", "--unmerged", "--", PlacementManifestPath));
+        Assert.Equal(conflictedText, File.ReadAllText(fixture.ManifestPath));
+
+        var finding = Assert.Single(BriefPlannedTestLaneReadiness.Evaluate(fixture.Goal, fixture.Root, null));
+        Assert.Equal(BriefPlannedTestLaneReadiness.ConfigurationKind, finding.Kind);
+        Assert.Equal(GoalReadinessSeverity.Blocker, finding.Severity);
+        Assert.False(finding.CanOverride);
+    }
+
+    private static void ConflictManifest(Fixture fixture)
+    {
+        RunManifestGit(fixture, 0, "init");
+        RunManifestGit(fixture, 0, "add", "--", PlacementManifestPath);
+        RunManifestGit(fixture, 0, "commit", "-m", "Base manifest");
+        RunManifestGit(fixture, 0, "checkout", "-b", "manifest-side");
+        fixture.WriteManifest(Manifest.Replace("FullyQualifiedName~Build", "FullyQualifiedName~Side"));
+        RunManifestGit(fixture, 0, "commit", "-am", "Side manifest");
+        RunManifestGit(fixture, 0, "checkout", "-");
+        fixture.WriteManifest(Manifest.Replace("FullyQualifiedName~Build", "FullyQualifiedName~Target"));
+        RunManifestGit(fixture, 0, "commit", "-am", "Target manifest");
+        RunManifestGit(fixture, 1, "merge", "manifest-side");
+
+        var entries = RunManifestGit(fixture, 0, "ls-files", "--unmerged", "--", PlacementManifestPath)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Collection(entries,
+            entry => Assert.EndsWith(" 1\t" + PlacementManifestPath, entry),
+            entry => Assert.EndsWith(" 2\t" + PlacementManifestPath, entry),
+            entry => Assert.EndsWith(" 3\t" + PlacementManifestPath, entry));
+        Assert.Contains(File.ReadLines(fixture.ManifestPath), line => line.StartsWith("<<<<<<< ", StringComparison.Ordinal));
+    }
+
+    private static string RunManifestGit(Fixture fixture, int expectedExitCode, params string[] args)
+    {
+        var result = GitCli.RunForRepository(fixture.Root,
+            ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                "-c", "core.autocrlf=false", "-c", "core.hooksPath=.git/disabled-hooks", "-c", "rerere.enabled=false", ..args]);
+        Assert.True(result.ProcessStarted && !result.DrainTimedOut && result.ExitCode == expectedExitCode,
+            $"git {string.Join(' ', args)} returned {result.ExitCode}: {result.Error}\n{result.Output}");
+        return result.Output;
     }
 
     private sealed class Fixture : IDisposable
