@@ -150,9 +150,9 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge : IClassFix
             WorkerBuildAnalyzerPropertiesTests.CopyAnalyzerArgumentSource(candidate, Root);
             var omitted = omitDependency ? typeof(WorkerBuildProjectScope).Assembly.GetName().Name : null;
             _bindings.WriteFixture(Root, omitted, invalidSource);
-            var manager = "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/DotnetBuildEnvironmentManager.cs";
-            Directory.CreateDirectory(Path.Combine(Root, Path.GetDirectoryName(manager)!));
-            File.Copy(Path.Combine(candidate, manager), Path.Combine(Root, manager));
+            var buildCapacity = "src/Mcg.AgentOrchestrator.Core/Domain/DotnetBuildCapacity.cs";
+            Directory.CreateDirectory(Path.Combine(Root, Path.GetDirectoryName(buildCapacity)!));
+            File.Copy(Path.Combine(candidate, buildCapacity), Path.Combine(Root, buildCapacity));
             File.WriteAllText(Path.Combine(Root, Project), """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup><TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject><OutputType>Exe</OutputType><UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner></PropertyGroup>

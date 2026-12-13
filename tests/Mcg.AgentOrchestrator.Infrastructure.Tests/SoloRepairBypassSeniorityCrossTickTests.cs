@@ -21,7 +21,7 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
     public async Task SeniorRecheckLaunchesThroughReservedSlotByNextTick()
     {
         await using var scenario = new Scenario();
-        var limit = SoloBaselineRepairCoordinator.EffectiveCheckCapacity(ConductorAutonomyPolicy.Conservative);
+        var limit = ConductorAutonomyPolicy.Conservative.MaxConcurrentSoloRepairChecks;
         var (attempts, launches) = scenario.HoldSharedRepairChecks(limit);
         Assert.Equal(limit, attempts.CountLiveAttempts());
         Assert.Equal(limit, launches.Count);

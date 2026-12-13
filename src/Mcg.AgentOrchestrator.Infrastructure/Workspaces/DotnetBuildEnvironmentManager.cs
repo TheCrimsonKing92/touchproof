@@ -102,8 +102,7 @@ public static class DotnetBuildEnvironmentManager
     // Supported escape hatch for tests that need lease-root isolation.
     public const string IsolatedRootOverrideVariable = DotnetBuildStorageLayout.IsolatedRootOverrideVariable;
     public const string ForceCleanStaleLeaseArtifactsVariable = "MCG_DOTNET_FORCE_CLEAN_STALE_LEASE_ARTIFACTS";
-    // Invoke-WorkerBuildCheck.ps1 and Invoke-IsolatedDotnet.ps1 parse this literal.
-    public const int BuildConcurrencySlotCount = 3;
+    public const int BuildConcurrencySlotCount = DotnetBuildCapacity.BuildConcurrencySlotCount;
 
     // Share host cores across concurrent MSBuild invocations and bound their aggregate memory demand.
     public const int BuildThrottleLimit = BuildConcurrencySlotCount;

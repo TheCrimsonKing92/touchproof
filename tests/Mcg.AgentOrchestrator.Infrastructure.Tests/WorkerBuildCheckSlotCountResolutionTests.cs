@@ -35,7 +35,7 @@ public sealed class WorkerBuildCheckSlotCountResolutionTests
             }, $true))
             if ($definition.Count -ne 1) { throw 'Expected one slot-count resolver' }
             $probe = Join-Path ([System.IO.Path]::GetTempPath()) ('mcg-slot-count-' + [Guid]::NewGuid().ToString('N'))
-            $sourcePath = 'src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/DotnetBuildEnvironmentManager.cs'
+            $sourcePath = 'src/Mcg.AgentOrchestrator.Core/Domain/DotnetBuildCapacity.cs'
             try {
                 $resolver = Join-Path $probe 'scripts/probe.ps1'
                 $copy = Join-Path $probe $sourcePath

@@ -274,19 +274,15 @@ internal sealed class SoloBaselineRepairCoordinator(
 
         var batches = SoloRepairCheckBatch.Plan(goal.Id.Value, pending.Values.Where(request => request.LinkedBaseline is null),
             checkout => SoloRepairCheckBatch.ReadSettings(workspace, checkout)).ToArray();
-        var capacity = EffectiveCheckCapacity(policy);
         foreach (var batch in batches)
         {
-            checkAttempts.StartOrObserve(_store, batch, capacity, _bypassSeniority);
+            checkAttempts.StartOrObserve(_store, batch, policy.MaxConcurrentSoloRepairChecks, _bypassSeniority);
             foreach (var member in batch.Members) pending.Remove(member.Request.Key);
         }
         foreach (var request in pending.Values)
-            checkAttempts.StartOrObserve(_store, request, capacity, goal.Id, _bypassSeniority);
+            checkAttempts.StartOrObserve(_store, request, policy.MaxConcurrentSoloRepairChecks, goal.Id, _bypassSeniority);
         return result;
     }
-
-    internal static int EffectiveCheckCapacity(ConductorAutonomyPolicy policy) =>
-        Math.Min(policy.MaxConcurrentSoloRepairChecks, DotnetBuildEnvironmentManager.BuildThrottleLimit);
 
     private ConductorAdvanceResult? ReconcileSoloRepairFindings(Goal goal, string prefix, ConductorAutonomyPolicy policy,
         IReadOnlyList<SoloRepairFinding> findings, GateReadyCandidateRevisionPair? current,
