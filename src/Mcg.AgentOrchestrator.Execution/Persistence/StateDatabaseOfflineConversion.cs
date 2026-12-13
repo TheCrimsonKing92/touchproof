@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using Mcg.AgentOrchestrator.Core;
 using Microsoft.Data.Sqlite;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -61,7 +62,7 @@ public sealed record StateDatabaseOfflineConversionResult(
 
     private static string Sanitize(string? value) => string.IsNullOrWhiteSpace(value)
         ? "none"
-        : value.Replace('\r', ' ').Replace('\n', ' ');
+        : OneLineText.Flatten(value);
 }
 
 internal sealed record StateDatabaseOfflineConversionHooks(

@@ -76,7 +76,7 @@ internal static partial class CliCriterionEvidenceIntents
         string? targetLine = null;
         if (target is { } resolved)
         {
-            var text = resolved.Text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
+            var text = OneLineText.Flatten(resolved.Text);
             targetLine = $"Target: {CriterionEvidenceObligation.DescribeCriterion(resolved.Version, resolved.Index)} {text[..Math.Min(80, text.Length)]}";
         }
         OperatorIntentSubmissionOutput.PrintCriterionEvidence(persisted, workspace.OrchestratorDirectory,

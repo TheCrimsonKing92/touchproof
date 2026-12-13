@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
@@ -353,7 +354,7 @@ internal static class CliGateStatsLanePredictionCommand
         value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number) && number >= 0
             ? number : null;
     private static string Number(double? value, string missing = "-") => value?.ToString("0.###", CultureInfo.InvariantCulture) ?? missing;
-    private static string Cell(string value) => value.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+    private static string Cell(string value) => OneLineText.Flatten(value);
     private static string LaneNames(string[] names) => names.Length == 0 ? "-" : string.Join(",", names.Select(Cell));
 
     private sealed record Attempt(string GoalId, string Id, string Prefix, DateTimeOffset? Start, DateTimeOffset? NextStart,

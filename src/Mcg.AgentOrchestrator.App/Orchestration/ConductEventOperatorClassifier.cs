@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Core.Conductor;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class ConductEventOperatorClassifier
@@ -62,7 +64,8 @@ internal static class ConductEventOperatorClassifier
             "loop-handoff" or "adopted-build-push" when StartsWithToken("ADOPTED_BUILD_PUSH_HELD") => Decision,
             "goal" or "goal-landing" when StartsWithToken("GOAL") && tokens.Length >= 4
                 && tokens[1].StartsWith("goal=", StringComparison.Ordinal)
-                && tokens[2].StartsWith("result=", StringComparison.Ordinal) && tokens[3] == "state=Failed" => Decision,
+                && tokens[2].StartsWith("result=", StringComparison.Ordinal) && tokens[3] == "state=Failed" =>
+                tokens[2] == "result=held" && HasConductorOwnedHold(tokens) ? null : Decision,
             "steward" when stewardKind is "kind=ask-owner" or "kind=model-failure" => Decision,
             "steward" when stewardKind is "kind=route" or "kind=close" => Outcome,
             LandingApprovalHoldEvents.HeldKind when StartsWithToken(LandingApprovalHoldEvents.HeldDetail) => Decision,
@@ -91,6 +94,27 @@ internal static class ConductEventOperatorClassifier
             "board-fill-filed" when StartsWithToken("BOARD_FILL_FILED") => Decision,
             _ => null
         };
+    }
+
+    private static bool HasConductorOwnedHold(string[] tokens)
+    {
+        const string ownerPrefix = "owner=";
+        string? owner = null;
+        for (var index = 4; index < tokens.Length; index++)
+        {
+            var token = tokens[index];
+            if (token.StartsWith("reason=", StringComparison.Ordinal) ||
+                token.StartsWith("decision=", StringComparison.Ordinal))
+                break;
+            if (!token.StartsWith(ownerPrefix, StringComparison.Ordinal))
+                continue;
+            if (owner is not null)
+                return false;
+            owner = token[ownerPrefix.Length..];
+        }
+
+        return owner is nameof(ConductorHoldOwner.BackgroundAttempt) or nameof(ConductorHoldOwner.AcceptanceQueue)
+            or nameof(ConductorHoldOwner.DurableOutbox) or nameof(ConductorHoldOwner.WorkerCapacity);
     }
 
     private static string? ClassifyStateLogDivergence(string[] tokens)

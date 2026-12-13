@@ -116,6 +116,48 @@ public sealed class ConductEventOperatorClassifierTests
         Assert.Equal(expected, ConductEventOperatorClassifier.Classify(kind, detail));
     }
 
+    [Theory]
+    [InlineData("goal", "held", "owner=BackgroundAttempt reason=x", null)]
+    [InlineData("goal", "held", "owner=AcceptanceQueue reason=x", null)]
+    [InlineData("goal", "held", "owner=DurableOutbox reason=x", null)]
+    [InlineData("goal", "held", "owner=WorkerCapacity reason=x", null)]
+    [InlineData("goal-landing", "held", "slot=slot-0 owner=WorkerCapacity reason=x", null)]
+    [InlineData("goal", "held", "owner=Operator reason=x", "decision")]
+    [InlineData("goal", "held", "reason=x", "decision")]
+    [InlineData("goal", "held", "owner=None reason=x", "decision")]
+    [InlineData("goal", "held", "owner=Environment reason=x", "decision")]
+    [InlineData("goal", "held", "owner=PullRequestReview reason=x", "decision")]
+    [InlineData("goal", "held", "owner=backgroundattempt reason=x", "decision")]
+    [InlineData("goal", "held", "owner=BackgroundAttempt/WorkerCapacity reason=x", "decision")]
+    [InlineData("goal", "held", "owner= reason=x", "decision")]
+    [InlineData("goal", "held", "owner=BackgroundAttempt owner=BackgroundAttempt reason=x", "decision")]
+    [InlineData("goal", "held", "owner= owner=BackgroundAttempt reason=x", "decision")]
+    [InlineData("goal", "held", "reason=x_owner=BackgroundAttempt", "decision")]
+    [InlineData("goal", "held", "reason=x owner=BackgroundAttempt", "decision")]
+    [InlineData("goal", "held", "reason=x decision=stage/8/owner=BackgroundAttempt", "decision")]
+    [InlineData("goal", "escalated", "owner=BackgroundAttempt reason=x", "decision")]
+    public void Classify_FailedGoal_UsesOnlyStructuredHoldOwner(
+        string eventKind, string result, string fields, string? expected)
+    {
+        var detail = $"GOAL goal=a8b7b6d4 result={result} state=Failed {fields}";
+
+        Assert.Equal(expected, ConductEventOperatorClassifier.Classify(eventKind, detail));
+    }
+
+    [Theory]
+    [InlineData("BackgroundAttempt", "Background_finding-requested_focused_evidence_is_running_in_attempt_a1.")]
+    [InlineData("WorkerCapacity", "Background_finding-requested_focused-evidence_is_waiting_for_build_capacity;_retry_on_next_conduct_tick.")]
+    [InlineData("WorkerCapacity", "Background_finding-requested_focused-evidence_artifact_writer_is_busy;_retry_on_next_conduct_tick.")]
+    [InlineData("BackgroundAttempt", "Failure-source_attribution_for_candidate_abc_is_pending_a_current_changed-file_read.")]
+    [InlineData("BackgroundAttempt", "Focused_evidence_completed;_another_distinct_request_from_the_same_finding_round_remains_pending:_next_request=r2;_completed_receipt_id=r1.")]
+    public void Classify_FailedGoalRecoveryWithDecisionSuffix_OmitsOperator(string owner, string reason)
+    {
+        var detail = $"GOAL goal=a8b7b6d4 result=held state=Failed owner={owner} reason={reason}" +
+            " decision=failed-goal-recovery/8/structured-finding-routing";
+
+        Assert.Null(ConductEventOperatorClassifier.Classify("goal", detail));
+    }
+
     [Fact]
     public void Append_CapturedGateProgressHeartbeat_OmitsOperator()
     {

@@ -38,7 +38,7 @@ internal static class GoalCitedDefectAdvisory
         }
         catch (Exception exception)
         {
-            try { Console.Error.WriteLine($"Dependency suggestion advisory unavailable: {exception.Message.Replace('\r', ' ').Replace('\n', ' ')}"); }
+            try { Console.Error.WriteLine($"Dependency suggestion advisory unavailable: {OneLineText.Flatten(exception.Message, new(CollapseCrLf: false))}"); }
             catch (Exception) { /* The advisory must not prevent filing even when stderr is unavailable. */ }
         }
     }

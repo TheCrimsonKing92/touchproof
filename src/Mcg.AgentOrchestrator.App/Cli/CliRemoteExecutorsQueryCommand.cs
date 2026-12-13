@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
@@ -55,6 +56,6 @@ internal static class CliRemoteExecutorsQueryCommand
             Console.WriteLine(RemoteShadowAgreementSummary.Format(counts));
     }
     private static string Seconds(double? value) => value?.ToString("R", CultureInfo.InvariantCulture) ?? "null";
-    private static string Cell(string? value) => value?.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ') ?? "";
+    private static string Cell(string? value) => value is null ? "" : OneLineText.Flatten(value);
     private static void Invalid() => Console.Error.WriteLine(CliCommandHelp.RemoteExecutorsUsage);
 }

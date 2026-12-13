@@ -628,9 +628,9 @@ internal sealed partial class ConductorDriver
         ConductorParallelAcceptanceAttemptDecisionKind? kind) =>
         new(state, decision.Evidence)
         {
-            Owner = kind == ConductorParallelAcceptanceAttemptDecisionKind.Running
+            Owner = decision.HoldOwner == ConductorHoldOwner.None &&
+                kind == ConductorParallelAcceptanceAttemptDecisionKind.Running
                 ? ConductorHoldOwner.BackgroundAttempt
-                : ConductorHoldOwner.None
+                : decision.HoldOwner
         };
-
 }

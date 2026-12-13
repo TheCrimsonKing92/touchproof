@@ -80,7 +80,7 @@ public sealed class ConductorDriverTestsTimedOutRerunDecision
         var pendingReason = $"Background {Reason} focused evidence is running in attempt {attempt.AttemptId}.";
         Assert.Equal(pendingReason, started.Reason);
         AssertDecision(started.Decision, "Hold", 116, "timed-out-rerun-evidence-pending", pendingReason, scenario);
-        Assert.Equal(ConductorHoldOwner.None, started.Owner);
+        Assert.Equal(ConductorHoldOwner.BackgroundAttempt, started.Owner);
 
         var running = Assert.IsType<ConductorAdvanceOutcome.Held>(
             driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Permissive).Outcome);
