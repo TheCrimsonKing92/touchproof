@@ -17,8 +17,13 @@ internal sealed class ConductorRemoteExecutorProbe(
         "$power = $null; try { $battery = Get-CimInstance -Namespace root/wmi -ClassName BatteryStatus -ErrorAction Stop | Select-Object -First 1; " +
         "if ($null -ne $battery) { $power = [bool]$battery.PowerOnline } } catch {}; " +
         "$diskFree = $null; try { $diskFree = [long]([System.IO.DriveInfo]::new($env:SystemDrive).TotalFreeSpace) } catch {}; " +
-        "$sshdSessions = $null; try { $sshdSessions = @(Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -eq 'sshd' }).Count } catch {}; " +
-        "[pscustomobject]@{ task = $task; powerOnline = $power; diskFreeBytes = $diskFree; sshdSessionCount = $sshdSessions } | ConvertTo-Json -Compress";
+        "$sshdSessions = $null; $sshdOldest = $null; try { " +
+        "$sshd = @(Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -eq 'sshd' }); $sshdSessions = $sshd.Count; " +
+        "$oldest = $null; foreach ($process in $sshd) { $start = $process.StartTime; if ($null -eq $start) { throw 'sshd start time unavailable' }; " +
+        "$start = $start.ToUniversalTime(); if ($null -eq $oldest -or $start -lt $oldest) { $oldest = $start } }; " +
+        "if ($null -ne $oldest) { $sshdOldest = $oldest.ToString('o', [Globalization.CultureInfo]::InvariantCulture) } } catch {}; " +
+        "[pscustomobject]@{ task = $task; powerOnline = $power; diskFreeBytes = $diskFree; " +
+        "sshdSessionCount = $sshdSessions; sshd_oldest_start_utc = $sshdOldest } | ConvertTo-Json -Compress";
     private readonly Dictionary<string, DateTimeOffset> _starts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string[]> _reasons = new(StringComparer.Ordinal);
     private bool _seeded;
@@ -63,6 +68,7 @@ internal sealed class ConductorRemoteExecutorProbe(
             bool? power = null;
             long? diskFreeBytes = null;
             int? sshdSessionCount = null;
+            DateTimeOffset? sshdOldestStartUtc = null;
             if (!reachable) reasons.Add("unreachable");
             else if (result.ExitCode != 0) reasons.Add("probe-failed");
             else
@@ -86,12 +92,17 @@ internal sealed class ConductorRemoteExecutorProbe(
                         disk.TryGetInt64(out var bytes)) diskFreeBytes = bytes;
                     if (root.TryGetProperty("sshdSessionCount", out var sessions) && sessions.ValueKind == JsonValueKind.Number &&
                         sessions.TryGetInt32(out var count)) sshdSessionCount = count;
+                    if (root.TryGetProperty("sshd_oldest_start_utc", out var start) && start.ValueKind == JsonValueKind.String &&
+                        start.GetString() is { Length: > 10 } timestamp && timestamp.AsSpan(10).ContainsAny('Z', '+', '-') &&
+                        start.TryGetDateTimeOffset(out var oldestStart))
+                        sshdOldestStartUtc = oldestStart.ToUniversalTime();
                     if (state is not ("Ready" or "Running")) reasons.Add("task-not-ready");
                     if (power == false) reasons.Add("on-battery");
                 }
                 catch (Exception)
                 {
                     state = null; power = null; diskFreeBytes = null; sshdSessionCount = null;
+                    sshdOldestStartUtc = null;
                     reasons.Clear(); reasons.Add("probe-failed");
                 }
             }
@@ -100,10 +111,12 @@ internal sealed class ConductorRemoteExecutorProbe(
                 Path.Combine(hostStateRoot, ".orchestrator", RemoteExecutorHealthLedger.FileName), out _);
             var stall = RemoteExecutorAcceptanceStall.Evaluate(outcomes.Where(row => row.ExecutorId == entry.Id), now);
             if (stall.Stalled) reasons.Add("no-accepted-lane");
+            var leak = RemoteExecutorSshdLeak.Evaluate(sshdSessionCount, entry.Slots, sshdOldestStartUtc, now);
+            if (leak.IsLeak) reasons.Add("sshd-session-leak");
             var stderr = PowerShellClixmlStandardError.Readable(result.Stderr ?? "");
             var row = new RemoteExecutorProbeRow(now, entry.Id, reachable, result.ExitCode, result.TimedOut,
                 state, power, reasons.ToArray(), stderr.Length > 2048 ? stderr[^2048..] : stderr,
-                diskFreeBytes, sshdSessionCount);
+                diskFreeBytes, leak.SessionCount);
             RemoteExecutorProbeLedger.Append(Path.Combine(hostStateRoot, ".orchestrator", RemoteExecutorProbeLedger.FileName), row);
             var sorted = reasons.Order(StringComparer.Ordinal).ToArray();
             var previous = _reasons.GetValueOrDefault(entry.Id, []);
@@ -114,7 +127,9 @@ internal sealed class ConductorRemoteExecutorProbe(
                     ? $"REMOTE_EXECUTOR_RECOVERED executor={entry.Id} task_state={state ?? "unknown"} power_online={powerText}"
                     : $"REMOTE_EXECUTOR_WARNING executor={entry.Id} reachable={reachable.ToString().ToLowerInvariant()} task_state={state ?? "unknown"} power_online={powerText} reasons={string.Join(",", reasons)}";
                 detail += $" disk_free_bytes={diskFreeBytes?.ToString(CultureInfo.InvariantCulture) ?? "null"}" +
-                    $" sshd_sessions={sshdSessionCount?.ToString(CultureInfo.InvariantCulture) ?? "null"}";
+                    $" sshd_sessions={leak.SessionCount?.ToString(CultureInfo.InvariantCulture) ?? "null"}";
+                if (leak.OldestAge is { } age)
+                    detail += $" sshd_oldest_age_minutes={(age.Ticks / TimeSpan.TicksPerMinute).ToString(CultureInfo.InvariantCulture)}";
                 if (stall.Stalled)
                 {
                     var reason = (stall.LastOfferReason ?? "null").Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
