@@ -82,7 +82,6 @@ internal static class AcceptanceClassDurationHistoryStore
                 sample.AttemptId != attemptId || string.IsNullOrWhiteSpace(sample.ClassName) ||
                 string.IsNullOrWhiteSpace(sample.Lane) || !double.IsFinite(sample.Seconds) || sample.Seconds < 0 || !ValidModelFields(sample)))
             return "class-history-invalid-sample";
-        string? temporary = null;
         var acquired = false;
         Mutex? mutex = null;
         try
@@ -104,16 +103,12 @@ internal static class AcceptanceClassDurationHistoryStore
                 store.Classes[group.Key] = history.TakeLast(window).ToList();
             }
             foreach (var name in store.Classes.Keys.ToArray()) store.Classes[name] = store.Classes[name].TakeLast(window).ToList();
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(store, JsonOptions));
-            File.Move(temporary, path, overwrite: true);
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(store, JsonOptions));
             return null;
         }
         catch (Exception error) { return "class-history-write:" + error.GetType().Name; }
         finally
         {
-            try { if (temporary is not null) File.Delete(temporary); } catch (Exception) { }
             try { if (acquired) mutex!.ReleaseMutex(); } catch (Exception) { }
             mutex?.Dispose();
         }
