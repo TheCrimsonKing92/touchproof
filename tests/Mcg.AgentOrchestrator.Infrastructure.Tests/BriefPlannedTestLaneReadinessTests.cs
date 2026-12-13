@@ -870,12 +870,13 @@ public sealed class BriefPlannedTestLaneReadinessTests
 
     private static string RunManifestGit(Fixture fixture, int expectedExitCode, params string[] args)
     {
-        var result = GitCli.RunForRepository(fixture.Root,
+        var result = InfrastructureTestSupport.RunGitProbe(fixture.Root,
             ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
                 "-c", "core.autocrlf=false", "-c", "core.hooksPath=.git/disabled-hooks", "-c", "rerere.enabled=false", ..args]);
-        Assert.True(result.ProcessStarted && !result.DrainTimedOut && result.ExitCode == expectedExitCode,
-            $"git {string.Join(' ', args)} returned {result.ExitCode}: {result.Error}\n{result.Output}");
-        return result.Output;
+        Assert.True(result.ProcessStarted && !result.TimedOut && !result.DrainTimedOut && !result.DrainFailed &&
+            result.ExitCode == expectedExitCode,
+            $"git {string.Join(' ', args)} returned {result.ExitCode}: {result.StandardError}\n{result.StandardOutput}");
+        return result.StandardOutput;
     }
 
     private sealed class Fixture : IDisposable
