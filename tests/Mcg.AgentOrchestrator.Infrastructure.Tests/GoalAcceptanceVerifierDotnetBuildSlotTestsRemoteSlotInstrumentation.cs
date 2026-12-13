@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel safe: private roots and overrides; each execution acquires its own stable-slot lease.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrumentation
 {
     [Fact]

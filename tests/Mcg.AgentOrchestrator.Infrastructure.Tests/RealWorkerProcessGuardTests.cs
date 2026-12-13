@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.EnvMutation)]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class RealWorkerProcessGuardTests
 {
     [Xunit.Fact(DisplayName = "Real worker rewrite is inert when disabled")]

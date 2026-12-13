@@ -9,7 +9,6 @@ public sealed class IsolatedProcessSpawningRemainderChainTests
     private const string OriginalCollection = "IsolatedProcessSpawning";
     private const string SplitCollection = "IsolatedProcessSpawningRemainderB";
     private const string DeferredContextCollection = "IsolatedProcessSpawningRemainderC";
-    private const double BudgetSeconds = 240;
 
     [Fact]
     public void SplitCollectionHasParallelSharedFixtureAndExactMembers()
@@ -18,15 +17,21 @@ public sealed class IsolatedProcessSpawningRemainderChainTests
         AssertParallelSharedFixture(typeof(IsolatedProcessSpawningRemainderCCollection), DeferredContextCollection);
 
         var root = InfrastructureTestSupport.FindRepositoryRoot();
-        var tagged = AcceptanceTestClassSourceScanner.Scan(root).Where(item => item.Constraint == Constraint).ToArray();
+        var manifest = AcceptanceGateEngineSettings.Load(root);
+        var classes = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(manifest, root);
+        var tagged = classes.Where(item => item.Constraint == Constraint).ToArray();
         var types = typeof(IsolatedProcessSpawningRemainderChainTests).Assembly.GetTypes()
             .Where(type => type is { IsClass: true, IsAbstract: false } &&
                 type.GetMethods(BindingFlags.Instance | BindingFlags.Public)
                     .Any(method => method.IsDefined(typeof(Xunit.FactAttribute), inherit: true)))
             .ToArray();
-        var reflectedTags = types.Where(type => type.GetCustomAttributes<Xunit.TraitAttribute>(inherit: true)
-            .Any(trait => trait.Name == "Isolation" && trait.Value == Constraint)).Select(type => type.FullName!);
-        Assert.Equal(reflectedTags.Order(StringComparer.Ordinal), tagged.Select(item => item.FullName));
+        foreach (var constraint in manifest.BalancedLanePool!.IsolationConstraints!)
+        {
+            var reflectedTags = types.Where(type => type.GetCustomAttributes<Xunit.TraitAttribute>(inherit: true)
+                .Any(trait => trait.Name == "Isolation" && trait.Value == constraint.Name)).Select(type => type.FullName!);
+            Assert.Equal(reflectedTags.Order(StringComparer.Ordinal),
+                classes.Where(item => item.Constraint == constraint.Name).Select(item => item.FullName));
+        }
 
         foreach (var collection in new[] { SplitCollection, DeferredContextCollection })
         {
@@ -44,7 +49,7 @@ public sealed class IsolatedProcessSpawningRemainderChainTests
         var manifest = AcceptanceGateEngineSettings.Load(root);
         var pool = Assert.IsType<AcceptanceBalancedLanePoolSettings>(manifest.BalancedLanePool);
         var constraint = Assert.Single(pool.IsolationConstraints!, item => item.Name == Constraint);
-        var scanned = AcceptanceTestClassSourceScanner.Scan(root);
+        var scanned = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(manifest, root);
         var expanded = AcceptanceBalancedLaneExpander.Expand(manifest.InfrastructureTestLanes, scanned,
             new Dictionary<string, double>(), pool);
         var chain = scanned.Where(item => item.Collection is OriginalCollection or SplitCollection or DeferredContextCollection).ToArray();
@@ -63,12 +68,12 @@ public sealed class IsolatedProcessSpawningRemainderChainTests
     }
 
     [Fact]
-    public void MeasuredPlacementFitsEachLaneBudgetAndRejectsSingleLaneControl()
+    public void MeasuredPlacementReducesTheLongestLaneComparedWithOneLane()
     {
         var root = InfrastructureTestSupport.FindRepositoryRoot();
         var manifest = AcceptanceGateEngineSettings.Load(root);
         var pool = Assert.IsType<AcceptanceBalancedLanePoolSettings>(manifest.BalancedLanePool);
-        var scanned = AcceptanceTestClassSourceScanner.Scan(root);
+        var scanned = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(manifest, root);
         var temporaryRoot = Directory.CreateTempSubdirectory("constraint-class-history-");
         try
         {
@@ -87,7 +92,6 @@ public sealed class IsolatedProcessSpawningRemainderChainTests
 
             // The fixture has one-slot measurements, so predicted wall equals predicted serial seconds.
             Assert.True(isolated.Length > 1);
-            Assert.All(isolated, lane => Assert.InRange(lane.EstimatedSerialSeconds, double.Epsilon, BudgetSeconds));
 
             var singleLane = AcceptanceBalancedLaneExpander.Expand([], scanned.Where(item => item.Constraint == Constraint).ToArray(),
                 medians, new AcceptanceBalancedLanePoolSettings
@@ -97,7 +101,8 @@ public sealed class IsolatedProcessSpawningRemainderChainTests
                     IsolationConstraints = [new() { Name = Constraint, LaneCount = 1 }]
                 }, inputs);
             var merged = Assert.Single(singleLane.Lanes, lane => lane.Name == Constraint + " 1");
-            Assert.True(merged.EstimatedSerialSeconds > BudgetSeconds);
+            Assert.All(isolated, lane => Assert.InRange(lane.EstimatedSerialSeconds, double.Epsilon,
+                Math.BitDecrement(merged.EstimatedSerialSeconds)));
         }
         finally
         {

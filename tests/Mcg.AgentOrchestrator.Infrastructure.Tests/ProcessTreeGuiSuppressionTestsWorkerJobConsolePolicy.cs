@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Support = ProcessTreeGuiSuppressionTestsHandleListSupport;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class ProcessTreeGuiSuppressionTestsWorkerJobConsolePolicy
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

@@ -6,6 +6,7 @@ using Xunit;
 
 // Process-wide environment changes require the lane that owns EnvMutation.
 [Collection(TestCollections.EnvMutation)]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerDispatchTestsDispatchPreparationClaudeAuthProbeInjectionTests : WorkerDispatchTestSupport
 {
     private static readonly WorkerSandboxOptions EnabledSandbox = new(

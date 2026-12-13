@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // The loop's shared infrastructure uses the same isolation as its sibling tests.
 [Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsTickCpuLedger(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     [Fact]

@@ -442,7 +442,7 @@ internal static class CliExecutorScreenCommand
         var settings = AcceptanceGateEngineSettings.Load(worktree);
         var check = settings.DeclaredDotnetTestChecks.FirstOrDefault(check => check.Project is { } project &&
             Path.GetFileName(project.Replace('\\', '/')).Equals("Mcg.AgentOrchestrator.Infrastructure.Tests.csproj", StringComparison.OrdinalIgnoreCase));
-        return (AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, worktree),
+        return (AcceptanceInfrastructureLaneResolver.ResolveExecution(settings, worktree).Lanes,
             settings.ResolveCheckTimeout(check?.TimeoutMinutes));
     }
 

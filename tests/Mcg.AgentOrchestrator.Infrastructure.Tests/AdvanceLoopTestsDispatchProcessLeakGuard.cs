@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit.v3;
 
 [Collection("EnvMutation")]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class AdvanceLoopTestsDispatchProcessLeakGuard
 {
     [Fact]

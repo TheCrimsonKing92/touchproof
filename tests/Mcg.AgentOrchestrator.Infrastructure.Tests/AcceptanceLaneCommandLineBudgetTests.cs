@@ -13,8 +13,7 @@ public sealed class AcceptanceLaneCommandLineBudgetTests
         if (!OperatingSystem.IsWindows()) return;
         var root = InfrastructureTestSupport.FindRepositoryRoot();
         var settings = AcceptanceGateEngineSettings.Load(root);
-        // Use the verifier's collection ownership resolution, since it can add filter operands.
-        var lanes = AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, root);
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveExecution(settings, root).Lanes;
         Assert.NotEmpty(lanes);
         var artifacts = Path.Combine(Path.GetTempPath(), $"lane-budget-{Guid.NewGuid():N}");
         Directory.CreateDirectory(artifacts);
@@ -34,11 +33,7 @@ public sealed class AcceptanceLaneCommandLineBudgetTests
         var settings = AcceptanceGateEngineSettings.Load(root);
         var exclusions = Enumerable.Range(0, 600).Select(index => $"NoSuchLaneClass{index:D4}").ToArray();
         var filter = string.Join('&', exclusions.Select(name => "FullyQualifiedName!~" + name));
-        var synthetic = settings.InfrastructureTestLanes[0] with
-        {
-            Name = "Oversized synthetic lane",
-            Filter = filter + "&Category!=HostIntegration"
-        };
+        var synthetic = new AcceptanceTestLane("Oversized synthetic lane", filter + "&Category!=HostIntegration");
         var artifacts = Path.Combine(Path.GetTempPath(), $"lane-budget-{Guid.NewGuid():N}");
         Directory.CreateDirectory(artifacts);
         try

@@ -26,11 +26,17 @@ internal sealed class FocusedEvidenceRemoteEligibility
     {
         try
         {
-            var lanes = AcceptanceGateEngineSettings.Load(worktreePath).InfrastructureTestLanes;
-            if (!lanes.Any(lane => lane.ExclusiveResourceKeys.Count > 0 || lane.RequiresBuildSystemChange))
+            var settings = AcceptanceGateEngineSettings.Load(worktreePath);
+            var pool = settings.BalancedLanePool;
+            if (!settings.InfrastructureTestLanes.Any(lane => lane.ExclusiveResourceKeys.Count > 0 || lane.RequiresBuildSystemChange) &&
+                pool?.ExclusiveResourceKeys.Count is not > 0 &&
+                pool?.IsolationConstraints?.Any(constraint =>
+                    constraint.ExclusiveResourceKeys.Count > 0 || constraint.RequiresBuildSystemChange) != true)
                 return new([], [], machineLocalKeys);
-            var classes = AcceptanceTestClassSourceScanner.Scan(worktreePath);
-            return new(AcceptanceLaneMembership.ResolveOwnedCollections(lanes, classes), classes, machineLocalKeys);
+            var classes = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, worktreePath);
+            var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, worktreePath).Lanes;
+            return new(lanes.Where(lane => lane.ExclusiveResourceKeys.Count > 0 || lane.RequiresBuildSystemChange).ToArray(),
+                classes, machineLocalKeys);
         }
         catch (Exception) { return new([], [], machineLocalKeys, failed: true); }
     }

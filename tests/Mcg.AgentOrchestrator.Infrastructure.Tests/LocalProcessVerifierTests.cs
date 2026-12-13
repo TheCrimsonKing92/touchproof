@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class LocalProcessVerifierDotnetBuildSlotTests : LocalProcessVerifierTestBase
 {
     [Xunit.Fact(DisplayName = "LocalProcessVerifier_wraps_goal_dotnet_verification_with_isolated_artifacts")]
@@ -179,6 +180,7 @@ public sealed class LocalProcessVerifierDotnetBuildSlotTests : LocalProcessVerif
 }
 
 [Xunit.Collection(TestCollections.DotnetBuildEnvironmentManagerStaticHooks)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class LocalProcessVerifierStaticHookTests : DotnetBuildEnvironmentManagerRootedTestBase
 {
     [Xunit.Fact(DisplayName = "LocalProcessVerifier_retries_once_on_CS2012_and_returns_passed")]

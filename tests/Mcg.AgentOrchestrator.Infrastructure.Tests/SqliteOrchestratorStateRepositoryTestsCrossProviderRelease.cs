@@ -4,6 +4,7 @@ using Microsoft.Data.Sqlite;
 using System.Text.Json.Nodes;
 
 [Xunit.Collection(TestCollections.EnvMutation)]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class SqliteOrchestratorStateRepositoryTestsCrossProviderRelease : IDisposable
 {
     private readonly string _directory = CreateTempDirectory();

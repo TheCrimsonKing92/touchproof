@@ -16,6 +16,9 @@ public sealed class ChaosGateGitCollection;
 [Xunit.CollectionDefinition(TestCollections.DotnetBuildSlots, DisableParallelization = true)]
 public sealed class DotnetBuildSlotsCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
 
+[Xunit.CollectionDefinition("DotnetBuildSlotsHostOnly", DisableParallelization = true)]
+public sealed class DotnetBuildSlotsHostOnlyCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
+
 // Environment-manager facts own per-test storage roots. Static-hook facts also assert the
 // process-wide held-lease count, so they cannot overlap any collection that acquires a build lease.
 [Xunit.CollectionDefinition(TestCollections.DotnetBuildEnvironmentManagerStaticHooks, DisableParallelization = true)]
@@ -64,9 +67,12 @@ public sealed class JobAccountingCollection : Xunit.ICollectionFixture<IsolatedD
 [Xunit.CollectionDefinition(TestCollections.PostLandingCanary, DisableParallelization = true)]
 public sealed class PostLandingCanaryCollection;
 
-// ProcessSpawningExclusivityRecord documents the shared resources that require serialization.
+// ProcessSpawningSerialized classes declare the shared process-spawning resource through Isolation.
 [Xunit.CollectionDefinition(TestCollections.ProcessSpawning, DisableParallelization = true)]
 public sealed class ProcessSpawningCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
+
+[Xunit.CollectionDefinition("MtpManagedProjectRebuild", DisableParallelization = true)]
+public sealed class MtpManagedProjectRebuildCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
 
 // Breakaway jobs, console parents, and capture files require the local host context.
 [Xunit.CollectionDefinition("ProcessSpawningHostBound", DisableParallelization = true)]

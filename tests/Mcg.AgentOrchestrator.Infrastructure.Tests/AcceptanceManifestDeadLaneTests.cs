@@ -3,22 +3,14 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Parallel-safe: immutable manifest/source reads and in-memory mutations only.
 public sealed class AcceptanceManifestDeadLaneTests
 {
-    private static readonly string[] LiveReaderExemptions =
-    [
-        // TestCollectionGuardRules.FindLaneViolations needs the raw complement;
-        // AcceptanceBalancedLanePoolSettings.Validate requires the pool-eligible lane.
-        "Remainder",
-        // ImpactReplayExecutionSource.IsDefaultFloor and ExperimentReplaySelection.IsFloor
-        // use this lane's name and filter to preserve the process-spawning selection floor.
-        "Process spawning parallel"
-    ];
+    private static readonly string[] LiveReaderExemptions = [];
 
     [Fact]
     public void ShippedManifest_EveryDeclarationIsExecutedOrHasALiveReader()
     {
         var root = InfrastructureTestSupport.FindRepositoryRoot();
         var settings = AcceptanceGateEngineSettings.Load(root);
-        var classes = AcceptanceTestClassSourceScanner.Scan(root);
+        var classes = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root);
         Assert.NotEmpty(classes);
         var expanded = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, classes,
             new Dictionary<string, double>(), Assert.IsType<AcceptanceBalancedLanePoolSettings>(settings.BalancedLanePool));
@@ -34,7 +26,8 @@ public sealed class AcceptanceManifestDeadLaneTests
         const string name = "Unused hand partition";
         AcceptanceTestLane[] lanes = [.. settings.InfrastructureTestLanes,
             new(name, "FullyQualifiedName~SyntheticUnusedTests")];
-        var expanded = AcceptanceBalancedLaneExpander.Expand(lanes, AcceptanceTestClassSourceScanner.Scan(root),
+        var expanded = AcceptanceBalancedLaneExpander.Expand(lanes,
+            AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root),
             new Dictionary<string, double>(), Assert.IsType<AcceptanceBalancedLanePoolSettings>(settings.BalancedLanePool));
 
         Assert.Equal("Unused declaration: " + name,

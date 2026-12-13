@@ -9,17 +9,13 @@ public sealed class GoalAcceptanceLaneIsolatedRootGuardTests : GoalAcceptanceVer
     private static readonly IReadOnlyDictionary<(Type Class, string Method), string> ChildClearExceptions =
         new Dictionary<(Type, string), string>();
 
-    [Xunit.Theory]
-    [Xunit.InlineData("Goal acceptance verifier")]
-    [Xunit.InlineData("Goal acceptance build slots A")]
-    [Xunit.InlineData("Goal acceptance build slots B")]
-    [Xunit.InlineData("Goal acceptance build slots C")]
-    public void Lane_members_keep_isolated_roots_or_live_named_exceptions(string laneName)
+    [Xunit.Fact]
+    public void Lane_members_keep_isolated_roots_or_live_named_exceptions()
     {
         var collections = LaneIsolatedRootScanner.IsolatedCollections(GetType().Assembly);
         Assert.Contains(TestCollections.GoalAcceptanceVerifier, collections);
         Assert.Contains(TestCollections.JobAccounting, collections);
-        LaneIsolatedRootScanner.VerifyLane(VerifiedRepositoryRoot.Find(), laneName, GetType().Assembly,
+        LaneIsolatedRootScanner.VerifyLane(VerifiedRepositoryRoot.Find(), "GoalAcceptanceVerifier 1", GetType().Assembly,
             LaneIsolatedRootScanner.IsIsolatedCollection, CollectionExceptions, ChildClearExceptions,
             "a collection with IsolatedDotnetRootFixture");
     }

@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 
 // Parallel-safe: fingerprints and snapshot restores use only case-owned state.
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsAcceptanceReplayFingerprint : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsAcceptanceReplayFingerprint(ITestOutputHelper output) : base(output) { }

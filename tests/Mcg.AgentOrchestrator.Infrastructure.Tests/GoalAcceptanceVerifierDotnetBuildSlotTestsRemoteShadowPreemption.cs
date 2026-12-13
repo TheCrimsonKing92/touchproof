@@ -6,6 +6,7 @@ using static GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteTypedSlotClaims;
 
 // Parallel safe: manual clocks, private host roots, event-driven fake queue state.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteShadowPreemption
 {
     [Fact]

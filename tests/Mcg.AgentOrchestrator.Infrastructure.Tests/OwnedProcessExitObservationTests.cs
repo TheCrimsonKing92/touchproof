@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Serialized: the fast-exit test deliberately starves the thread pool while repeatedly launching
 // real child processes through the Windows owned-process path.
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class OwnedProcessExitObservationTests
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

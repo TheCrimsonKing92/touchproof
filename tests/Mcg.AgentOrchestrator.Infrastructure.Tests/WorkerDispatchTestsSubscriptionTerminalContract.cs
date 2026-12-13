@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerDispatchTestsSubscriptionTerminalContract : WorkerDispatchTestSupport
 {
     [Xunit.Fact(DisplayName = "BackgroundDispatchRunner_subscription_Reviewer_introduction_requires_terminal_contract")]

@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Serialized because BeforeMoveForTests is a shared static hook.
 [Xunit.Collection("ProcessSpawning")]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class DispatchProcessHostTestsHeartbeatPublishRetry : IDisposable
 {
     private readonly string _directory = Path.Combine(

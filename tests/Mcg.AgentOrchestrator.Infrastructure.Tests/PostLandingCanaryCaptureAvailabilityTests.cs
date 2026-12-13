@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // they must not overlap another class's process spawning in the same host. An unrelated concurrent
 // CreateProcess with inherited handles is exactly the condition two of them deliberately create.
 [Xunit.Collection("ProcessSpawningHostBound")]
+[Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
 public sealed class PostLandingCanaryCaptureAvailabilityTests
 {
     [Xunit.Fact]

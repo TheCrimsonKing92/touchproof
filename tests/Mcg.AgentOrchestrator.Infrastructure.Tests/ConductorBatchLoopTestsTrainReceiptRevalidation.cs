@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsTrainReceiptRevalidation : AcceptanceCohortWorkflowTests
 {
     private const string FirstPath = "tests/Mcg.AgentOrchestrator.Core.Tests/ReceiptFirst.cs";

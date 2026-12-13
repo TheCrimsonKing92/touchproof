@@ -60,7 +60,9 @@ public sealed class AcceptanceTestClassSourceExtractStoreTests
         Assert.Single(constants.Constants);
         Assert.Contains(constants.Classes, item => item.FullName == "Outer.Inner.Collected+Nested");
         var collected = Assert.Single(constants.Classes, item => item.FullName == "Outer.Inner.Collected");
-        Assert.Equal("ProcessSpawning", Assert.Single(collected.IsolationTraits).Value);
+        var trait = Assert.Single(collected.Traits, item => item.Key.Value == "Isolation");
+        Assert.Equal("ProcessSpawning", trait.Value.Value);
+        Assert.Null(trait.Method);
         Assert.Contains(fresh.ExtractForTests(tree.Root, paths[2]).Ancestry!.Classes,
             item => item.BaseName == "Parent");
         Assert.Empty(Directory.GetFiles(tree.PathOf("store"), "*.tmp", SearchOption.AllDirectories));
@@ -211,7 +213,7 @@ public sealed class AcceptanceTestClassSourceExtractStoreTests
             actual.Classes.Select(item => (item.FullName, item.ShortName, item.Abstract,
                 item.BaseName, item.HasFacts, item.Collection.Kind, item.Collection.Value)));
         foreach (var (left, right) in expected.Classes.Zip(actual.Classes))
-            Assert.Equal<AcceptanceTestClassSourceScanner.CollectionExpression>(left.IsolationTraits, right.IsolationTraits);
+            Assert.Equal<AcceptanceTestClassSourceScanner.TraitExtract>(left.Traits, right.Traits);
         if (expected.Ancestry is null) { Assert.Null(actual.Ancestry); return; }
         var ancestry = Assert.IsType<AcceptanceTestClassSourceScannerFactAncestry.AncestryFile>(actual.Ancestry);
         Assert.Equal(expected.Ancestry.GlobalUsings, ancestry.GlobalUsings);

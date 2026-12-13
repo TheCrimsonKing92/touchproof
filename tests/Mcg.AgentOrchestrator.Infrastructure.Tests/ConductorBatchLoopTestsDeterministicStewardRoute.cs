@@ -6,6 +6,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsDeterministicStewardRoute : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsDeterministicStewardRoute(ITestOutputHelper output) : base(output) { }

@@ -6,6 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static DotnetBuildEnvironmentManagerTests;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsFocusedCompactReceipt
 {
     private const string FixtureArmedVariable = "FOCUSED_COMPACT_RECEIPT_FIXTURE_ARMED";
@@ -185,6 +186,7 @@ public sealed class DotnetBuildEnvironmentManagerTestsFocusedCompactReceipt
     }
 
     [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+    [Xunit.Trait("Isolation", "DotnetBuildSlots")]
     public sealed class DotnetBuildEnvironmentManagerTestsReceiptFixture
     {
         [Xunit.Theory]
