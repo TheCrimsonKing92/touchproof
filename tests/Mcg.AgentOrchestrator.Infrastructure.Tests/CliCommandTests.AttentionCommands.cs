@@ -531,18 +531,17 @@ public sealed class CliCommandTestsAttentionCommands : CliCommandTestBase
             "Fork kind: feasibility",
             correlationKey);
 
-        var output = ExecuteCliAndCapture(
+        var error = Xunit.Assert.Throws<ArgumentException>(() => ExecuteCliAndCapture(
             ["attention", "answer", target.Id.Value[..8], "33333333", "Measure it with two conductor gates."],
             kernel,
-            workspace);
-        var coordinator = OperatorIntentCoordinator.CreateDefault(workspace);
-        coordinator.ExecutePending(kernel, target);
+            workspace));
         var item = Xunit.Assert.Single(await store.ListAsync(target.Id.Value));
 
-        Xunit.Assert.Contains("verb=answer", output);
-        var rejected = Xunit.Assert.Single(await SqliteOperatorIntentStore.ForDirectories(
+        Xunit.Assert.Contains("OPERATOR-OWNED", error.Message, StringComparison.Ordinal);
+        Xunit.Assert.Contains("re-scope: <replacement criterion>", error.Message, StringComparison.Ordinal);
+        Xunit.Assert.Contains("supply-reproducing-scenario: <worker-accessible scenario>", error.Message, StringComparison.Ordinal);
+        Xunit.Assert.Empty(await SqliteOperatorIntentStore.ForDirectories(
             workspace.OrchestratorDirectory, workspace.LogDirectory).ListForGoalAsync(target.Id.Value));
-        Xunit.Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
         Xunit.Assert.Equal(CollaborationItemStatus.Raised, item.Status);
         Xunit.Assert.Null(item.Resolution);
     }
