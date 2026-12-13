@@ -185,7 +185,7 @@ internal static class PostIntegrationFindingRerun
         {
             Owner = owner,
             Decision = new PolicyDecisionRecord(Source, "Hold", 1, evidence, reason,
-                [new("taskId", taskId.Value), new("candidateSha", candidateSha)])
+                [new PolicyDecisionFact("taskId", taskId.Value), new PolicyDecisionFact("candidateSha", candidateSha)])
         };
 
     private static void CheckpointRerun(ConductorDriver driver, Goal goal, ProgressEvent progress)
