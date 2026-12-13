@@ -703,8 +703,8 @@ internal sealed partial class ConductorDriver
             ? _recordFindingEvidenceRun
             : (goalId, taskId, message) => FindingRoundBatchAccounting.CheckpointRun(kernel.GetGoal(goalId), taskId,
                 message, _utcNow(), () => persistCriticalDispatchStart(kernel, [goalId]), dispatchLifecycleGate.AppendTimelineEvent);
-        if (persistCriticalDispatchStart is not null)
-            CheckpointFindingEvidenceCompletion = goalId => persistCriticalDispatchStart(kernel, [goalId]);
+        WritePostIntegrationFindingEvidenceEvent = dispatchLifecycleGate.AppendTimelineEvent;
+        CheckpointFindingEvidenceCompletion = persistCriticalDispatchStart is null ? null : goalId => persistCriticalDispatchStart(kernel, [goalId]);
         PreTesterRecorder = new((gid, tid, entry, message) => kernel.RecordFindingEvidenceRequest(gid, tid, entry, message),
             (gid, tid, entry, message) => kernel.RecordFindingEvidenceRun(gid, tid, entry, message));
         _recordFindingEvidenceSuppressed = (goalId, taskId, candidateSha, blockerIds, requestId, owner, reason, identity) =>
@@ -1387,6 +1387,7 @@ internal sealed partial class ConductorDriver
             return DispatchStartResult(goal, goalPrefix, policy, fromState, preparationFailure);
         using var retainedWorkspaceOwnership = workspaceOwnership;
         if (EnvironmentGate?.Check(goal, policy, fromState) is { } environmentHold) return environmentHold;
+        DeveloperBranchIntegrationResult? developerIntegration = null;
         if (fromState == GoalLifecycleState.WorkspaceReady &&
             HasAssignedDeveloperReadyForDispatch(goal))
         {
@@ -1401,19 +1402,18 @@ internal sealed partial class ConductorDriver
                 integrationEvidenceMutationLease ?? workspaceOwnership,
                 _integrateMainBeforeDeveloperDispatch,
                 _recordPreDispatchIntegrationReceipt);
-            startFacts = integrationExecution.RefusalKind switch
-            {
-                DeveloperDispatchIntegrationRefusalKind.OperationHeld => startFacts with
-                    { LeaseRecoveryStatus = integrationExecution.LeaseRecoveryStatus! },
-                DeveloperDispatchIntegrationRefusalKind.LeaseRefused => startFacts with
-                    { ConcurrentLeaseRefusal = "refused" },
-                DeveloperDispatchIntegrationRefusalKind.IntegrationRefused or
-                    DeveloperDispatchIntegrationRefusalKind.None =>
-                    WithIntegrationFacts(startFacts, integrationExecution.Integration!),
-                _ => throw new InvalidOperationException("Unknown Developer integration refusal kind.")
-            };
+            startFacts = PostIntegrationFindingRerun.ApplyIntegrationFacts(startFacts, integrationExecution);
             if (integrationExecution.RefusalKind != DeveloperDispatchIntegrationRefusalKind.None)
                 return DispatchStartResult(goal, goalPrefix, policy, fromState, startFacts);
+            developerIntegration = integrationExecution.Integration;
+        }
+
+        if (developerIntegration is not null && (_cohortKernel ?? _conductorTickKernel) is { } kernel)
+        {
+            var rerun = PostIntegrationFindingRerun.ReconcilePostIntegrationFindings(this, kernel, goal, developerIntegration,
+                policy, fromState, ResolveFindingEvidenceRequiredTestClasses, CaptureReceiptVerifierIdentity);
+            if (rerun is not null) return MakeResult(goal.Id.Value, goalPrefix, policy, rerun);
+            goal = GetCurrentGoal(goal);
         }
 
         if (fromState == GoalLifecycleState.WorkspaceReady &&
