@@ -2091,6 +2091,7 @@ protected sealed class FixtureIsolatedDotnetRootScope : IDisposable
 }
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class WorkerDispatchAcceptanceAdmissionTests : WorkerDispatchTestSupport
 {
     [Xunit.Fact(DisplayName = "Dispatch_admission_rejects_contending_gate_before_preflight_or_paid_start")]

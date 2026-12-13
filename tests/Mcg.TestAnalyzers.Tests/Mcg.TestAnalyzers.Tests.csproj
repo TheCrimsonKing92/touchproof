@@ -18,5 +18,6 @@
     <Compile Include="../Mcg.AgentOrchestrator.Core.Tests/AssemblyTempRootOwnership.cs" Link="AssemblyTempRootOwnership.cs" />
     <Compile Include="../Mcg.AgentOrchestrator.Core.Tests/ChildControlOutputFlood.cs" Link="ChildControlOutputFlood.cs" />
     <Compile Include="../Mcg.AgentOrchestrator.Infrastructure.Tests/VerifiedRepositoryRoot.cs" Link="VerifiedRepositoryRoot.cs" />
+    <Compile Include="../Mcg.AgentOrchestrator.TestSupport/LiveTreeStructuralAttribute.cs" Link="LiveTreeStructuralAttribute.cs" />
   </ItemGroup>
 </Project>

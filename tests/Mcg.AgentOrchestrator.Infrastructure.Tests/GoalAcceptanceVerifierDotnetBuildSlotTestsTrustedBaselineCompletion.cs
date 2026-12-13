@@ -5,6 +5,7 @@ using static GoalAcceptanceVerifierDotnetBuildSlotTestsTrustedBaselineDiscovery;
 
 // Isolated: JobAccounting owns shared build-slot state; commands and workspace roots are fixtures.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsTrustedBaselineCompletion : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Theory]

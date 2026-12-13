@@ -145,6 +145,11 @@ public sealed class WorkerToolsInstaller(string configurationPath, string cacheR
             : throw new IOException($"Git {args[0]} failed in '{source}': {result.Error.Trim()}");
     }
 
+    internal static string[] CreatePublishArguments(string project, string output) =>
+        ["publish", project, "--configuration", "Release", "--output", output,
+            "--self-contained", "false", "-p:UseAppHost=true", "-p:UseSharedCompilation=false", "--nologo",
+            .. BuildAnalyzerArguments.Off];
+
     private static void Publish(string source, string project, string output)
     {
         var start = new ProcessStartInfo("dotnet")
@@ -154,8 +159,7 @@ public sealed class WorkerToolsInstaller(string configurationPath, string cacheR
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        foreach (var argument in new[] { "publish", project, "--configuration", "Release", "--output", output,
-                     "--self-contained", "false", "-p:UseAppHost=true", "-p:UseSharedCompilation=false", "--nologo" })
+        foreach (var argument in CreatePublishArguments(project, output))
             start.ArgumentList.Add(argument);
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
         start.Environment["MSBUILDDISABLENODEREUSE"] = "1";

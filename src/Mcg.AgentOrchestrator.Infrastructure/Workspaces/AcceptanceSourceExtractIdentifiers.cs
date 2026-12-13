@@ -17,7 +17,7 @@ internal static class AcceptanceSourceExtractIdentifiers
             ShortName = Pool(item.ShortName),
             BaseName = PoolOptional(item.BaseName),
             Collection = Canonicalize(item.Collection),
-            IsolationTraits = item.IsolationTraits.Select(Canonicalize).ToArray()
+            Traits = item.Traits.Select(Canonicalize).ToArray()
         }).ToArray(),
         Ancestry = extract.Ancestry is { } ancestry ? ancestry with
         {
@@ -41,6 +41,9 @@ internal static class AcceptanceSourceExtractIdentifiers
         CollectionExpressionKind.NameOf or CollectionExpressionKind.Member or CollectionExpressionKind.Identifier
         ? item with { Value = PoolOptional(item.Value) }
         : item;
+
+    internal static TraitExtract Canonicalize(TraitExtract item) =>
+        item with { Key = Canonicalize(item.Key), Value = Canonicalize(item.Value), Method = PoolOptional(item.Method) };
 
     private static AncestryUsing Canonicalize(AncestryUsing item) =>
         item with { Target = Pool(item.Target), Alias = PoolOptional(item.Alias) };

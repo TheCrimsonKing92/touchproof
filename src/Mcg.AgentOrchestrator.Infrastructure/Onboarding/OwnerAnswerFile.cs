@@ -57,20 +57,11 @@ public static class OwnerAnswerFile
                 FactKey = answer.FactKey, Value = answer.Value, Reason = answer.Reason, RecordedUtc = answer.RecordedUtc
             }).ToArray();
         Directory.CreateDirectory(directory);
-        var temporaryPath = Path.Combine(directory, $".owner-answers-{Guid.NewGuid():N}.tmp");
-        try
+        var json = JsonSerializer.Serialize(new AnswerDocument
         {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(new AnswerDocument
-            {
-                SchemaVersion = 1, Answers = entries
-            }, JsonOptions));
-            File.Move(temporaryPath, Path.Combine(directory, FileName), overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-                File.Delete(temporaryPath);
-        }
+            SchemaVersion = 1, Answers = entries
+        }, JsonOptions);
+        AtomicFile.WriteAllText(Path.Combine(directory, FileName), json);
     }
 
     private sealed class AnswerDocument

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
@@ -89,7 +90,6 @@ internal sealed class AcceptanceLaneCarryShadow
     {
         long start = 0;
         string? path = null;
-        string? temporaryPath = null;
         try
         {
             start = _budgetTimestamp();
@@ -168,10 +168,9 @@ internal sealed class AcceptanceLaneCarryShadow
             CheckBudget(WritePhase, start);
             var record = new ShadowRecord(_goalId, _attemptId, _candidateTree, DateTimeOffset.UtcNow,
                 ElapsedMs(start), skipped, lanes, summary);
-            temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(record, JsonOptions));
-            CheckBudget(WritePhase, start);
-            File.Move(temporaryPath, path, overwrite: true);
+            var json = JsonSerializer.Serialize(record, JsonOptions);
+            AtomicFile.WriteAllBytes(path, new UTF8Encoding(false, true).GetBytes(json),
+                validateTemporary: _ => CheckBudget(WritePhase, start));
         }
         catch (BudgetExceededException ex)
         {
@@ -180,20 +179,11 @@ internal sealed class AcceptanceLaneCarryShadow
             {
                 var record = new BudgetExceededRecord(_goalId, _attemptId, _candidateTree,
                     DateTimeOffset.UtcNow, ElapsedMs(start), ex.Phase, []);
-                Directory.CreateDirectory(Path.GetDirectoryName(path!)!);
-                temporaryPath ??= $"{path}.{Guid.NewGuid():N}.tmp";
-                File.WriteAllText(temporaryPath, JsonSerializer.Serialize(record, JsonOptions));
-                File.Move(temporaryPath, path!, overwrite: true);
+                AtomicFile.WriteAllText(path!, JsonSerializer.Serialize(record, JsonOptions));
             }
             catch (Exception failure) { Log($"completion:{failure.GetType().Name}"); }
         }
         catch (Exception ex) { Log($"completion:{ex.GetType().Name}"); }
-        finally
-        {
-            if (temporaryPath is not null)
-                try { File.Delete(temporaryPath); }
-                catch (Exception ex) { Log($"cleanup:{ex.GetType().Name}"); }
-        }
     }
 
     private Dictionary<string, AcceptanceTestClassSource> ScanSources(bool needed)

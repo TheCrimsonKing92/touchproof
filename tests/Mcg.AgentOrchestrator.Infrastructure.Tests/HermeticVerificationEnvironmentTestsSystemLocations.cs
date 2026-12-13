@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class HermeticVerificationEnvironmentTestsSystemLocations : GoalAcceptanceVerifierTestBase
 {
     private static readonly string[] SystemLocations =

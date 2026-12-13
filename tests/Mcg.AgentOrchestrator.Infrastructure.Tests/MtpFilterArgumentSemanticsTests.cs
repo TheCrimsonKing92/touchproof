@@ -35,8 +35,8 @@ public sealed class MtpFilterArgumentSemanticsTests
     public void UnknownArgumentKindFailsLoudly()
     {
         var error = Assert.Throws<InvalidOperationException>(() =>
-            MtpFilterArgumentSemantics.KindSignature(["--filter-trait", "Category=CrossTick"]));
-        Assert.Contains("--filter-trait", error.Message, StringComparison.Ordinal);
+            MtpFilterArgumentSemantics.KindSignature(["--filter-unknown", "Category=CrossTick"]));
+        Assert.Contains("--filter-unknown", error.Message, StringComparison.Ordinal);
     }
 
     [Xunit.Fact]

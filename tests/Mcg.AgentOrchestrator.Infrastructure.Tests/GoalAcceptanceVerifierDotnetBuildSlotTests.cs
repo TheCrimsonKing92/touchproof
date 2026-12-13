@@ -300,13 +300,14 @@ public abstract class GoalAcceptanceVerifierDotnetBuildSlotTests : GoalAcceptanc
 
     private protected static string[] AddProcessSpawningSplitCollectionMembers(string root)
     {
-        // Default engines inherit collection-owned lanes from the manifest. Give each
-        // owner a member so these scheduling fixtures exercise distinct, non-empty lanes.
+        // Seed both isolation destinations so the shipped pool can plan distinct, non-empty lanes.
         var source = Directory.CreateDirectory(Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests"));
         File.WriteAllText(Path.Combine(source.FullName, "CollectionMembers.cs"), """
             [Xunit.Collection("ProcessSpawningHostBound")]
+            [Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
             public class DisposableTrialRootTests { [Xunit.Fact] public void Executes() { } }
             [Xunit.Collection("ProcessSpawningProcessLocal")]
+            [Xunit.Trait("Isolation", "ProcessSpawningProcessLocal")]
             public class PipeDrainThreadPoolSaturationTests { [Xunit.Fact] public void Executes() { } }
             """);
         return ["DisposableTrialRootTests", "PipeDrainThreadPoolSaturationTests"];

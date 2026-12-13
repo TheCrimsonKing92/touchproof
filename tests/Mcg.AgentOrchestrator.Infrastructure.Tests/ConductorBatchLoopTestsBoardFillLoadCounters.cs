@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsBoardFillLoadCounters(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     [Xunit.Fact(DisplayName = "Shadow BoardFill counts all backlog rows and only post-filter readiness evaluations")]

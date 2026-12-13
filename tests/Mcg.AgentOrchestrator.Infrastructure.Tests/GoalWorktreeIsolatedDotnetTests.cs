@@ -14,6 +14,7 @@ using Microsoft.Data.Sqlite;
 
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class GoalWorktreeIsolatedDotnetTests : GoalWorktreeTestBase
 {
     // Goal receipts after the minimal-probe conversion complete in 0.66-0.91s; this is a hang guard, not a performance bound.

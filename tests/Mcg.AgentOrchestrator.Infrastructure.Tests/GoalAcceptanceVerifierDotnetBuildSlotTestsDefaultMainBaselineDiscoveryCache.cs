@@ -8,6 +8,7 @@ using static GoalAcceptanceVerifierDotnetBuildSlotTestsTrustedBaselineDiscovery;
 
 // JobAccounting owns the build-slot environment; each fact owns all repositories and storage.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsDefaultMainBaselineDiscoveryCache : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private const string SampleProject = "tests/Sample.Tests/Sample.Tests.csproj";

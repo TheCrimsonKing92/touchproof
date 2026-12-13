@@ -125,8 +125,10 @@ try {
         [System.IO.Directory]::CreateDirectory($buildLogDirectory) | Out-Null
         $buildLog = Join-Path $buildLogDirectory "sqlite-helper-build.log"
         try {
+            Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1') -ErrorAction Stop
+            $analyzerArguments = @(Get-BuildAnalyzerArguments)
             & $dotnetHost build $projectPath --no-restore --nologo --verbosity quiet `
-                -clp:ErrorsOnly -p:UseSharedCompilation=false -p:McgIsolatedArtifactsPath= *> $buildLog
+                -clp:ErrorsOnly -p:UseSharedCompilation=false -p:McgIsolatedArtifactsPath= @analyzerArguments *> $buildLog
             $buildExit = $LASTEXITCODE
         }
         catch {

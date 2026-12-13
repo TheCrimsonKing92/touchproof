@@ -141,7 +141,6 @@ internal static class ProjectInstallManifestCommand
             return Refuse($"--from differs from the current learned manifest at byte offset {offset}");
 
         string? backup = null;
-        var temporary = Path.Combine(directory, $".acceptance-manifest.json-{Guid.NewGuid():N}.tmp");
         try
         {
             if (File.Exists(live))
@@ -153,17 +152,11 @@ internal static class ProjectInstallManifestCommand
                     return Refuse($"backup already exists {backup}");
                 File.Copy(live, backup, overwrite: false);
             }
-            File.WriteAllBytes(temporary, expected);
-            ReplaceFaultForTests?.Invoke();
-            File.Move(temporary, live, overwrite: true);
+            AtomicFile.WriteAllBytes(live, expected, validateTemporary: _ => ReplaceFaultForTests?.Invoke());
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return Refuse($"could not install {live}: {exception.Message}");
-        }
-        finally
-        {
-            if (File.Exists(temporary)) File.Delete(temporary);
         }
         var previous = backup is null ? "no previous manifest" : $"previous saved as {backup}";
         using var manifest = JsonDocument.Parse(result.Json!);

@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Collection("EnvMutation")]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class AdvanceLoopTestsBlockingWorkerRelease
 {
     [Fact]

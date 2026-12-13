@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // The JobAccounting collection isolates stable build-slot leases; runners never launch a process.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsLaneTestFailureRerun : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Xunit.Theory]

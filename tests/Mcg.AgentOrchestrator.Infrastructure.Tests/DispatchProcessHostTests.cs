@@ -12,6 +12,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection("ProcessSpawning")]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class DispatchProcessHostTests
 {
     [Xunit.Fact]

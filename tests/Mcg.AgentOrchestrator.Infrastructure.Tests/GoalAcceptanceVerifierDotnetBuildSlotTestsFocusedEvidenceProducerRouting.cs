@@ -8,6 +8,7 @@ using static ConductorDriverTests;
 
 // Unique repositories, databases and coordinator roots; JobAccounting isolates stable build-slot leases.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedEvidenceProducerRouting
     : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

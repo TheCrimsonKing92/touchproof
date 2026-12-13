@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsTrxVerdictStore : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsTrxVerdictStore(ITestOutputHelper output) : base(output)

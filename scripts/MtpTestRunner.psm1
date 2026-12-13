@@ -528,6 +528,14 @@ function Get-MtpLocalPartitions {
         else {
             @()
         }
+        foreach ($filter in $additionalFilters) {
+            foreach ($trait in [regex]::Matches($filter, '(?:^|[&|(])\s*Isolation\s*!?=\s*(?<value>[^\s&|()]+)')) {
+                $value = $trait.Groups['value'].Value
+                if ($value -cnotin $Manifest.engine.balancedLanePool.isolationConstraints.name) {
+                    throw "Local test partition '$($partition.name)' references unconfigured isolation constraint '$value'."
+                }
+            }
+        }
 
         [pscustomobject]@{
             Name = [string]$partition.name
@@ -557,7 +565,7 @@ function New-MtpFilterDiagnostic {
         [Parameter(Mandatory = $true)][string]$Detail
     )
 
-    return "MTP test filter '$Filter' is unsupported: $Detail Supported syntax: FullyQualifiedName~Class, FullyQualifiedName!~Class, FullyQualifiedName=Class, FullyQualifiedName!=Class, Name~Method, Name!~Method, and Category!=Trait; use '|' only for positive alternatives of one predicate kind and '&' between representable clauses. Parentheses may group expressions. See docs/operator-runbook.md#managed-test-filter-syntax."
+    return "MTP test filter '$Filter' is unsupported: $Detail Supported syntax: FullyQualifiedName~Class, FullyQualifiedName!~Class, FullyQualifiedName=Class, FullyQualifiedName!=Class, Name~Method, Name!~Method, Category!=Trait, Isolation=Constraint, and Isolation!=Constraint; use '|' only for positive alternatives of one predicate kind and '&' between representable clauses. Parentheses may group expressions. See docs/operator-runbook.md#managed-test-filter-syntax."
 }
 
 function Get-MtpFilterTokens {
@@ -638,6 +646,19 @@ function Get-MtpFilterTokens {
                     Kind = 'Category'
                     IsPositive = $false
                     Value = $categoryExclusion.Groups['value'].Value
+                    Text = $text
+                    Position = $start
+                })
+            continue
+        }
+
+        $isolation = [regex]::Match($text, '^Isolation\s*(?<op>!=|=)\s*(?<value>[^\s&|()]+)$')
+        if ($isolation.Success) {
+            $tokens.Add([pscustomobject]@{
+                    TokenType = 'Predicate'
+                    Kind = 'Isolation'
+                    IsPositive = $isolation.Groups['op'].Value -eq '='
+                    Value = $isolation.Groups['value'].Value
                     Text = $text
                     Position = $start
                 })
@@ -747,8 +768,8 @@ function Add-MtpPredicateArguments {
         $Arguments.Add("*$($Predicate.Value)*")
         return
     }
-    $Arguments.Add('--filter-not-trait')
-    $Arguments.Add("Category=$($Predicate.Value)")
+    $Arguments.Add($(if ($Predicate.IsPositive) { '--filter-trait' } else { '--filter-not-trait' }))
+    $Arguments.Add("$($Predicate.Kind)=$($Predicate.Value)")
 }
 
 function Convert-MtpOrClause {
@@ -2121,6 +2142,8 @@ function Invoke-MtpBuild {
         [switch]$RequireManagedClosure
     )
 
+    Import-Module (Join-Path $PSScriptRoot 'BuildAnalyzerArguments.psm1') -ErrorAction Stop
+    $analyzerArguments = @(Get-BuildAnalyzerArguments)
     try {
         $fullRoot = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RepositoryRoot))
         $pathRoot = [IO.Path]::GetPathRoot($fullRoot)
@@ -2179,6 +2202,7 @@ function Invoke-MtpBuild {
             '-nodeReuse:false',
             "-p:McgBuildReceiptProject=$buildTarget"
         )
+        $arguments += $analyzerArguments
         $worktreeLock = $null
         $lockOwned = $false
         $lockWait = $null
@@ -2658,7 +2682,7 @@ function New-MtpRunnerArguments {
         (@($arguments | ForEach-Object { $_.Length + 3 }) | Measure-Object -Sum).Sum -gt 4096) {
         $inline = [System.Collections.Generic.List[string]]::new()
         $spilled = [System.Collections.Generic.List[string]]::new()
-        $filterOptions = @('--filter-class', '--filter-not-class', '--filter-method', '--filter-not-method', '--filter-not-trait')
+        $filterOptions = @('--filter-class', '--filter-not-class', '--filter-method', '--filter-not-method', '--filter-trait', '--filter-not-trait')
         for ($index = 0; $index -lt $arguments.Count; $index++) {
             $value = $arguments[$index]
             if ($index -gt 0 -and $value -in $filterOptions -and $index + 1 -lt $arguments.Count) {

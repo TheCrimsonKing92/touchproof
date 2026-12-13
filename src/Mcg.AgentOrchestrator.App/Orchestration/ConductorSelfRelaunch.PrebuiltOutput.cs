@@ -38,7 +38,8 @@ internal static partial class ConductorSelfRelaunch
                 $"-p:McgIsolatedArtifactsPath={isolatedArtifactsRoot}",
                 "-v",
                 "quiet",
-                "-clp:ErrorsOnly"
+                "-clp:ErrorsOnly",
+                .. BuildAnalyzerArguments.Off
             ],
             isolatedArtifactsRoot);
     }

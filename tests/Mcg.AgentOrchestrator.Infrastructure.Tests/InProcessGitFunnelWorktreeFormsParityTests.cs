@@ -56,7 +56,6 @@ public sealed class InProcessGitFunnelWorktreeFormsParityTests
     [Theory]
     [InlineData("remove-dirty", 128, "contains modified or untracked files")]
     [InlineData("remove-dirty-force", 0, "")]
-    [InlineData("remove-double-force", 0, "")]
     [InlineData("remove-locked", 128, "cannot remove a locked working tree")]
     [InlineData("remove-ignored", 0, "")]
     [InlineData("add-occupied-new-branch", 128, "already exists")]

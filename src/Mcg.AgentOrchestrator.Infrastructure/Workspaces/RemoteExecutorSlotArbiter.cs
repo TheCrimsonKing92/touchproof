@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -35,17 +36,13 @@ internal sealed class RemoteExecutorSlotArbiter(string root, string attempt,
                 !Safe(executor) || !Safe(attempt) ||
                 RemoteExecutorOccupancy.DefaultStartTime(Environment.ProcessId) is not { } start) continue;
             var path = Path.Combine(Folder(root, executor), $"{attempt}.{claimClass}.demand");
-            var temporary = path + ".tmp";
             try
             {
-                Directory.CreateDirectory(Folder(root, executor));
-                File.WriteAllText(temporary, JsonSerializer.Serialize(new Demand(Environment.ProcessId,
+                AtomicFile.WriteAllText(path, JsonSerializer.Serialize(new Demand(Environment.ProcessId,
                     start, claimClass.ToString(), clock.GetUtcNow())));
-                File.Move(temporary, path, overwrite: true);
                 _demands.Add(executor);
             }
             catch (Exception ex) when (FileFault(ex)) { }
-            finally { Delete(temporary); }
         }
     }
 

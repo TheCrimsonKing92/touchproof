@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -51,7 +52,6 @@ public static class AcceptanceAttemptArtifactCustody
         ArgumentException.ThrowIfNullOrWhiteSpace(attemptId);
         ArgumentException.ThrowIfNullOrWhiteSpace(livenessCheckHint);
 
-        Directory.CreateDirectory(artifactsPath);
         var marker = new CustodyMarker(
             1,
             attemptId,
@@ -60,9 +60,7 @@ public static class AcceptanceAttemptArtifactCustody
             Environment.MachineName,
             DateTimeOffset.UtcNow);
         var path = MarkerPath(artifactsPath);
-        var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
-        File.WriteAllText(temporaryPath, JsonSerializer.Serialize(marker, JsonOptions));
-        File.Move(temporaryPath, path, overwrite: true);
+        AtomicFile.WriteAllText(path, JsonSerializer.Serialize(marker, JsonOptions));
     }
 
     public static void ThrowIfLiveCustodianBlocksTakeover(

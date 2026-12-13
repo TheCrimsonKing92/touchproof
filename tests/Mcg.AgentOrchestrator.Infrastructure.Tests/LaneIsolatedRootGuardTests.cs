@@ -6,9 +6,6 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 public sealed class LaneIsolatedRootGuardTests
 {
-    private const string ExplicitStorage =
-        "Owns a GUID DotnetBuildStorageRoot via DotnetBuildEnvironmentManagerRootedTestBase; its separate collection protects process-local hooks.";
-
     // Waivers are named, reviewable, and rejected when no longer needed. They do not waive the clear scan.
     private static IReadOnlyDictionary<Type, string> LoadCollectionExceptions()
     {
@@ -32,21 +29,15 @@ public sealed class LaneIsolatedRootGuardTests
 
     [Xunit.Fact]
     public void Effective_lane_classes_keep_isolated_roots_or_named_exceptions() =>
-        LaneIsolatedRootScanner.VerifyLane(VerifiedRepositoryRoot.Find(), "Dotnet build slots",
+        LaneIsolatedRootScanner.VerifyLane(VerifiedRepositoryRoot.Find(), "DotnetBuildSlots 1",
             typeof(LaneIsolatedRootGuardTests).Assembly, IsIsolatedCollection,
             LoadCollectionExceptions(), new Dictionary<(Type, string), string>(), TestCollections.DotnetBuildSlots);
 
     [Xunit.Fact]
-    public void Local_host_only_lane_keeps_isolated_roots_or_named_exceptions() =>
-        LaneIsolatedRootScanner.VerifyLane(VerifiedRepositoryRoot.Find(), "Dotnet build slots local-only",
-            typeof(LaneIsolatedRootGuardTests).Assembly, IsIsolatedCollection,
-            new Dictionary<Type, string>
-            {
-                [typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyFocusedRunner)] =
-                    "Owns explicit storage through the rooted base; its child uses a GUID LOCALAPPDATA fallback.",
-                [typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLockAttribution)] = ExplicitStorage,
-                [typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyHandleProbe)] = ExplicitStorage
-            }, LocalHostChildClearExceptions, TestCollections.DotnetBuildSlots);
+    public void Local_host_only_lane_keeps_isolated_roots() =>
+        LaneIsolatedRootScanner.VerifyLane(VerifiedRepositoryRoot.Find(), "DotnetBuildSlotsHostOnly 1",
+            typeof(LaneIsolatedRootGuardTests).Assembly, LaneIsolatedRootScanner.IsIsolatedCollection,
+            new Dictionary<Type, string>(), LocalHostChildClearExceptions, "DotnetBuildSlotsHostOnly");
 
     private static bool IsIsolatedCollection(Type type) =>
         type.GetCustomAttribute<Xunit.CollectionAttribute>(inherit: true)?.Name == TestCollections.DotnetBuildSlots;

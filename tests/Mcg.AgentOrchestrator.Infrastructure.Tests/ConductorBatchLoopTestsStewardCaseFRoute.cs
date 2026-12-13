@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: all stores are under the fixture's private root; driver and model are injected.
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsStewardCaseFRoute : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsStewardCaseFRoute(ITestOutputHelper output) : base(output) { }

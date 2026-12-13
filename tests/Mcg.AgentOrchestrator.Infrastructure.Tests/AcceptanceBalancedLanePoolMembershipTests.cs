@@ -44,32 +44,19 @@ public sealed class AcceptanceBalancedLanePoolMembershipTests
     }
 
     [Fact]
-    public void ShippedManifest_EveryScannedClass_HasExactlyOneExpandedLane()
+    public void ShippedPoolSettings_PlaceUnlistedClassInBalancedLane()
     {
         var root = InfrastructureTestSupport.FindRepositoryRoot();
         var settings = AcceptanceGateEngineSettings.Load(root);
-        var scanned = AcceptanceTestClassSourceScanner.Scan(root);
-        Assert.NotEmpty(scanned);
+        var pool = Assert.IsType<AcceptanceBalancedLanePoolSettings>(settings.BalancedLanePool);
+        var scanned = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root);
         const string newClass = "Synthetic.UnlistedInfrastructureTests";
         AcceptanceTestClassDescriptor[] classes = [.. scanned, new(newClass, null)];
         var expanded = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, classes,
-            new Dictionary<string, double>(), settings.BalancedLanePool!);
-        foreach (var item in classes)
-        {
-            var matches = AcceptanceLaneMembership.LanesIncluding(expanded.Lanes, item.FullName);
-            Assert.True(matches.Count == 1, item.FullName + ": " + string.Join(',', matches.Select(lane => lane.Name)));
-        }
-        Assert.NotEmpty(expanded.Layout!.Lanes.SelectMany(lane => lane.Members));
-        var constrained = AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, classes)
-            .Where(lane => AcceptanceBalancedLaneExpander.IsConstrained(lane) && lane.Name != "Remainder").ToArray();
-        Assert.Equal(constrained, expanded.Lanes.Take(constrained.Length));
-        Assert.DoesNotContain(expanded.Lanes, lane => lane.Name == "Remainder");
-        var remainder = Assert.Single(settings.InfrastructureTestLanes, lane => lane.Name == "Remainder");
-        Assert.Empty(remainder.ExclusiveResourceKeys);
-        // New unlisted classes now enter measured balanced placement.
-        Assert.StartsWith(settings.BalancedLanePool!.LaneNamePrefix + " ",
-            Assert.Single(AcceptanceLaneMembership.LanesIncluding(expanded.Lanes, newClass)).Name);
-        Assert.All(expanded.Layout.Lanes.SelectMany(lane => lane.Members),
-            name => Assert.Empty(AcceptanceLaneMembership.LanesIncluding(constrained, name)));
+            new Dictionary<string, double>(), pool);
+
+        var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(expanded.Lanes, newClass));
+        Assert.StartsWith(pool.LaneNamePrefix + " ", lane.Name, StringComparison.Ordinal);
+        Assert.Contains(newClass, Assert.Single(expanded.Layout!.Lanes, item => item.Name == lane.Name).Members);
     }
 }

@@ -7,6 +7,7 @@ using static ConductorDriverTests;
 using static ConductorDriverTestsGreenTesterReceiptClosure;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSourceReverted : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private const string Identity = "AddedProbeTests.AddedBehavior";

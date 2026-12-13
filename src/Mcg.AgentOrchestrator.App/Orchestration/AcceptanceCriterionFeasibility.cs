@@ -28,6 +28,7 @@ internal sealed record FeasibilityDisposition(
 {
     public const string ReScope = "re-scope";
     public const string OperatorOwned = "operator-owned";
+    public const string OperatorOwnedAnswer = "OPERATOR-OWNED";
     public const string ReproducingScenario = "supply-reproducing-scenario";
 }
 
@@ -190,7 +191,7 @@ internal static class AcceptanceCriterionFeasibility
 
         var trimmed = answer.Trim();
         if (trimmed.Equals(FeasibilityDisposition.OperatorOwned, StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Equals("OPERATOR-OWNED", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals(FeasibilityDisposition.OperatorOwnedAnswer, StringComparison.OrdinalIgnoreCase) ||
             trimmed.Equals("OPERATOR-OWNED/post-landing", StringComparison.OrdinalIgnoreCase) ||
             trimmed.Equals("mark OPERATOR-OWNED and post-landing", StringComparison.OrdinalIgnoreCase))
         {

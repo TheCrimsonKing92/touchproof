@@ -29,7 +29,7 @@ internal sealed record AttentionWorkspaceCatalog(IReadOnlyList<AttentionWorkspac
 
 internal static class OwnerConsoleWorkspaceCatalog
 {
-    internal static AttentionWorkspaceCatalog ReadWorkspaceCatalog(string repositoryRoot, string? tenant,
+    internal static AttentionWorkspaceCatalog ReadWorkspaceCatalog(string? repositoryRoot, string? tenant,
         OrchestratorProjectRegistry registry, OrchestratorWorkspace? launchWorkspace = null,
         CancellationToken cancellationToken = default)
     {
@@ -41,8 +41,11 @@ internal static class OwnerConsoleWorkspaceCatalog
         {
             // Registry.LoadFile's legacy File.Exists probe cannot distinguish access denial.
             // Preserve a supplied launch binding, but never guess a default state location.
-            if (launchWorkspace is { IsProjectScoped: false }) entries.Add(new("home", launchWorkspace));
-            else entries.Add(new("home", null, ex));
+            if (repositoryRoot is not null)
+            {
+                if (launchWorkspace is { IsProjectScoped: false }) entries.Add(new("home", launchWorkspace));
+                else entries.Add(new("home", null, ex));
+            }
             return new(entries, ex);
         }
         AttentionWorkspaceEntry Describe(string name, Func<OrchestratorWorkspace> resolve,
@@ -58,7 +61,8 @@ internal static class OwnerConsoleWorkspaceCatalog
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { return new(name, null, ex); }
         }
-        entries.Add(Describe("home", () => OrchestratorWorkspace.ForDirectory(repositoryRoot, null, tenant, registry)));
+        if (repositoryRoot is not null)
+            entries.Add(Describe("home", () => OrchestratorWorkspace.ForDirectory(repositoryRoot, null, tenant, registry)));
         Exception? inventoryError = null;
         try
         {

@@ -9,6 +9,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsPersistenceFailure : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsPersistenceFailure(ITestOutputHelper output)

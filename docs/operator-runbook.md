@@ -1192,9 +1192,24 @@ Durable state lives in stores, never in `.scratch`.
 | `.orchestrator/experiments.db` | pre-registered experiment specs and single-shot outcomes (`experiment-add`, `experiment-show`, `experiment-decide`). Use `experiment-extend` to record a longer target while the original pre-registered stop count stays recorded. Use `experiment-add-pair <experiment> --baseline <goal-prefix> --comparison <goal-prefix> --reason-file <path>` for an open `goal-cohort` with `incrementalMembers: true`; goals must be undispatched and absent from every open cohort (spec prefixes conservatively reserve matching ids), and optional `pairingRule: lower-brief-sha256-is-comparison` assigns the lower UTF-8 objective digest to comparison. |
 | `.orchestrator/agents.json` | the agent catalog (which model each role uses) — see the roster-change caveat below |
 | `.orchestrator/logs/conduct-events.log` | canonical structured conduct event stream (JSON lines with `eventKind`; stable path, rotated by size; listen from the current end) |
+| `%LOCALAPPDATA%\Mcg.AgentOrchestrator\conduct-sources.json` | labelled absolute conduct log paths for home and the registered projects |
 | `.orchestrator/logs/`, `.orchestrator/prompts/` | per-dispatch worker logs (`*.out.log`/`*.err.log`/`*.exit.txt`) and the rendered worker prompts |
 | `.orchestrator-worktrees/<goal-prefix>` | the goal's isolated git worktree on branch `goal/<prefix>` |
 | `.orchestrator-context/<goal-id>` | worker context artifacts for a goal |
+
+The conductor publishes `conduct-sources.json` at startup and the registry republishes it after a save. An explicit registry directory receives its own source list. The version 1 document lists home first, followed by the registered project sources in label order. Each path is the workspace's current `conduct-events.log` path, including when that file has yet to be created. Readers can reopen the file after a registry change to see the complete replacement. A failed publish leaves the previous document in place and reports `CONDUCT_SOURCES_PUBLISH_FAILED`.
+
+```json
+{
+  "schemaVersion": 1,
+  "sources": [
+    { "label": "home", "path": "C:\\src\\mcg-agent-orchestrator\\.orchestrator\\logs\\conduct-events.log" },
+    { "label": "tools", "path": "C:\\Users\\operator\\AppData\\Local\\Mcg.AgentOrchestrator\\projects\\tools\\logs\\conduct-events.log" }
+  ]
+}
+```
+
+`landing-approval-held` carries `operator: "decision"` and a `landingApproval` object with `holdId`, `goalId`, `candidate`, `fingerprint`, `matches` (an array of `rule` and `path` pairs), and the exact `approveCommand`. After the grouped admission gate confirms clearance, `landing-approval-released` carries `operator: "outcome"` and the same hold identity. The `event_id` suffix distinguishes recurrences of the same hold. A goal omitted from admission or a failed evaluation leaves an active hold open. A restart recovers holds from the active log and retained rotations. A hold whose event has aged out can be reported again after restart.
 
 `--text-file` is the uniform throwaway vehicle to pass long text past the command-length cap for `retry`, `note`, `progress`, `verify-manual`, `adjudicate`, `recover`, `answer`, and `add-task`. `goal --brief-file <path>` and `backlog-add --body-file <path>` are the preferred command-specific forms, with `--text-file` aliases still accepted by current CLI help. The durable copy becomes the goal objective, task note, verification receipt, answer, or backlog item, so **delete the scratch input** afterward.
 

@@ -67,9 +67,9 @@ internal sealed class LandingAppBuildStore
             var completed = Path.Combine(_root, sha);
             if (IsReusable(completed, sha)) return completed;
 
-            if (Directory.Exists(completed)) Directory.Delete(completed, recursive: true);
+            if (Directory.Exists(completed)) RecursiveDirectoryRemoval.Delete(completed);
             foreach (var stale in Directory.EnumerateDirectories(_root, sha + ".partial-*"))
-                Directory.Delete(stale, recursive: true);
+                RecursiveDirectoryRemoval.Delete(stale);
 
             partial = Path.Combine(_root, $"{sha}.partial-{Guid.NewGuid():N}");
             Directory.CreateDirectory(partial);
@@ -93,7 +93,7 @@ internal sealed class LandingAppBuildStore
         }
         finally
         {
-            if (partial is not null && Directory.Exists(partial)) Directory.Delete(partial, recursive: true);
+            if (partial is not null && Directory.Exists(partial)) RecursiveDirectoryRemoval.Delete(partial);
         }
     }
 

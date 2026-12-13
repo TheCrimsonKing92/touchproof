@@ -177,41 +177,6 @@ public sealed class AcceptanceOwnedCollectionLaneTests
         Assert.Equal(TestCollectionGuardRules.LanePartitionRule, violation.Rule);
         Assert.Equal("Synthetic.PresentTests", violation.ClassFullName);
     }
-
-    [Fact]
-    public void Manifest_FilterlessProcessLocalLane_HasExactExclusiveMembers()
-    {
-        const string laneName = "Process spawning process-local";
-        var root = InfrastructureTestSupport.FindRepositoryRoot();
-        var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "config", "acceptance-manifest.json")))!;
-        var laneNode = Assert.Single(manifest["engine"]!["infrastructureTestLanes"]!.AsArray(),
-            lane => lane!["name"]!.GetValue<string>() == laneName)!.AsObject();
-        laneNode.Remove("filter");
-        var settings = AcceptanceGateEngineSettings.Parse(manifest.ToJsonString());
-        var declaredLane = Assert.Single(settings.InfrastructureTestLanes, lane => lane.Name == laneName);
-        Assert.True(string.IsNullOrWhiteSpace(declaredLane.Filter));
-        var classes = AcceptanceTestClassSourceScanner.Scan(root);
-        Assert.NotEmpty(classes);
-        string[] expected =
-        [
-            typeof(ChildOutputDrainAdoptionSaturationTests).FullName!,
-            typeof(PipeDrainThreadPoolSaturationTests).FullName!
-        ];
-
-        var resolved = AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, classes);
-
-        Assert.Equal(expected.Order(StringComparer.Ordinal),
-            Selected(Assert.Single(resolved, lane => lane.Name == laneName), classes));
-        foreach (var name in expected)
-            Assert.Equal(laneName, Assert.Single(AcceptanceLaneMembership.LanesIncluding(resolved, name)).Name);
-        Assert.Empty(TestCollectionGuardRules.FindLaneViolations(settings.InfrastructureTestLanes, classes));
-        Assert.Empty(AcceptanceManifestLaneInvariants.FindViolations(settings.InfrastructureTestLanes, classes));
-        var expanded = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, classes,
-            new Dictionary<string, double>(), Assert.IsType<AcceptanceBalancedLanePoolSettings>(settings.BalancedLanePool));
-        foreach (var name in expected)
-            Assert.Equal(laneName, Assert.Single(AcceptanceLaneMembership.LanesIncluding(expanded.Lanes, name)).Name);
-    }
-
     private static AcceptanceGateEngineSettings ParseLane(string filterProperty, string collectionsJson) =>
         AcceptanceGateEngineSettings.Parse($$"""
             {

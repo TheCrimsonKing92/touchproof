@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: each harness owns its stores and clock; process execution is injected.
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsStewardCaseEClose
 {
     private const string Diagnosis = "The explanation answers the format finding; request another Reviewer judgment.";

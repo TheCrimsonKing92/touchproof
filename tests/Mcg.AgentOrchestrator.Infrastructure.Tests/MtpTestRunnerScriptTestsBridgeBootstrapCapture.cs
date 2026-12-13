@@ -1,6 +1,7 @@
 using System.ComponentModel;
 
 // Parallel-safe: diagnostic queries are injected; no process or shared filesystem state is used.
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class MtpTestRunnerScriptTestsBridgeBootstrapCapture
 {
     private static readonly DateTime StartedAt = new(2026, 10, 20, 10, 0, 0, DateTimeKind.Utc);

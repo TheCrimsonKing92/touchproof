@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 using Microsoft.Win32.SafeHandles;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -47,25 +48,16 @@ internal static class RemoteExecutorOccupancy
     internal static void Claim(string root, string executor, string attempt, int slotIndex,
         RemoteExecutorClaimClass? claimClass = null)
     {
-        string? temporary = null;
         try
         {
             if (slotIndex < 0 || !SafeName(executor) || !SafeName(attempt) ||
                 DefaultStartTime(Environment.ProcessId) is not { } start) return;
             var folder = Folder(root, executor);
-            Directory.CreateDirectory(folder);
-            temporary = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
             var marker = JsonSerializer.SerializeToNode(new Marker(Environment.ProcessId, start))!;
             if (claimClass is not null) marker["Class"] = claimClass.ToString();
-            File.WriteAllText(temporary, marker.ToJsonString());
-            File.Move(temporary, Path.Combine(folder, MarkerName(attempt, slotIndex)), overwrite: true);
+            AtomicFile.WriteAllText(Path.Combine(folder, MarkerName(attempt, slotIndex)), marker.ToJsonString());
         }
         catch (Exception) { }
-        finally
-        {
-            try { if (temporary is not null) File.Delete(temporary); }
-            catch (Exception) { }
-        }
     }
 
     internal static void Release(string root, string executor, string attempt)

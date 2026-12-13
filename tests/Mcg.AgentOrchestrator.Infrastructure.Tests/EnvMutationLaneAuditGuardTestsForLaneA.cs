@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 [LiveTreeStructural]
 public sealed class EnvMutationLaneAuditGuardTestsForLaneA
 {
-    private const string AuditedLane = "Worker dispatch fixtures A";
+    private const string AuditedConstraint = "EnvMutation";
     private const string TestPath = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/";
     private const string DispatchSupport = TestPath + "WorkerDispatchTests.cs";
     private const string InfrastructureSupport = TestPath + "InfrastructureTestSupport.cs";
@@ -115,26 +115,28 @@ public sealed class EnvMutationLaneAuditGuardTestsForLaneA
     public void Audit_agrees_with_lane_membership_collection_and_candidate_source()
     {
         var root = VerifiedRepositoryRoot.Find();
-        var lanes = AcceptanceGateEngineSettings.Load(root).InfrastructureTestLanes;
-        var inAuditedLane = LaneMatcher(lanes, AuditedLane);
+        var settings = AcceptanceGateEngineSettings.Load(root);
+        var census = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root);
+        var constrained = census.Where(item => item.Constraint == AuditedConstraint)
+            .Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
+        var audited = Audit.Select(row => row.ClassName).ToHashSet(StringComparer.Ordinal);
         var runnable = GetType().Assembly.GetTypes()
             .Where(type => type.IsClass && !type.IsAbstract && type.GetMethods().Any(method =>
                 method.GetCustomAttributes(inherit: true).OfType<Xunit.v3.IFactAttribute>().Any()))
             .ToDictionary(type => type.FullName!, StringComparer.Ordinal);
-        var selected = runnable.Where(entry => inAuditedLane(entry.Key)).ToDictionary(entry => entry.Key,
+        var selected = runnable.Where(entry => constrained.Contains(entry.Key) && audited.Contains(entry.Key.Split('.').Last())).ToDictionary(entry => entry.Key,
             entry => entry.Value.GetCustomAttributes(inherit: true).OfType<Xunit.v3.ICollectionAttribute>()
                 .Any(attribute => attribute.Name == TestCollections.EnvMutation ||
                     attribute.Type == typeof(EnvMutationCollection)), StringComparer.Ordinal);
 
         CheckAuditSources(root, selected);
-        foreach (var (lane, candidates) in UnauditedFollowUps)
+        foreach (var (_, candidates) in UnauditedFollowUps)
         {
-            var inLane = LaneMatcher(lanes, lane);
             foreach (var candidate in candidates)
             {
                 var name = candidate.FullName!;
-                Assert.True(runnable.ContainsKey(name) && inLane(name) && !selected.ContainsKey(name),
-                    $"{name} must be a runnable follow-up in {lane} outside {AuditedLane}.");
+                Assert.True(runnable.ContainsKey(name) && constrained.Contains(name) && !selected.ContainsKey(name),
+                    $"{name} must be a runnable unaudited follow-up in {AuditedConstraint}.");
             }
         }
     }
@@ -227,9 +229,6 @@ public sealed class EnvMutationLaneAuditGuardTestsForLaneA
         else
             Assert.Contains(expected, Assert.Single(failures), StringComparison.Ordinal);
     }
-
-    private static Func<string, bool> LaneMatcher(IReadOnlyList<AcceptanceTestLane> lanes, string name) =>
-        AcceptanceLaneMembership.CreateClassMatcher(Assert.Single(lanes, lane => lane.Name == name));
 
     private static void CheckAuditSources(string root, IReadOnlyDictionary<string, bool> selected)
     {

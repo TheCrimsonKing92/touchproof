@@ -575,6 +575,9 @@ if (!CliShadowStartCommand.IsNoDispatch(startupArgs) && ConductorContinuitySuper
     }
 }
 
+if (isConductLoop && !invocationBinding.DisposableFixture && !CliShadowStartCommand.IsNoDispatch(startupArgs))
+    projectRegistry.PublishConductSources();
+
 WorktreeCleanupContext cleanupContext;
 try
 {

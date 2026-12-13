@@ -89,7 +89,7 @@ internal static class ImpactReplayChangedTestSupportSelection
             if (temporary is not null)
             {
                 AcceptanceTestClassSourceCache.Current.Forget(temporary);
-                if (Directory.Exists(temporary)) Directory.Delete(temporary, recursive: true);
+                if (Directory.Exists(temporary)) RecursiveDirectoryRemoval.Delete(temporary);
             }
         }
     }

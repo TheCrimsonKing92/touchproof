@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 
 // Parallel-safe: each test uses unique SQLite/filesystem stores and an injected head and clock.
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class OperatorIntentAdjudicationTestsStewardCaseD
 {
     [Xunit.Theory]

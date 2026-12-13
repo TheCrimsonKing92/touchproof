@@ -153,23 +153,11 @@ internal sealed class FocusedEvidenceDeclarationFactStore(FocusedEvidenceParsedR
 
     private static void Write(string destination, string hash, FocusedEvidenceDeclarationFacts facts)
     {
-        string? temporary = null;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(new Envelope(ExtractorVersion, hash, facts)));
-            File.Move(temporary, destination, overwrite: true);
+            AtomicFile.WriteAllText(destination, JsonSerializer.Serialize(new Envelope(ExtractorVersion, hash, facts)));
         }
         catch (Exception error) when (error is not OutOfMemoryException) { }
-        finally
-        {
-            if (temporary is not null)
-            {
-                try { File.Delete(temporary); }
-                catch (Exception error) when (error is not OutOfMemoryException) { }
-            }
-        }
     }
 
     private sealed record Envelope(int ExtractorVersion, string ContentHash, FocusedEvidenceDeclarationFacts? Facts);

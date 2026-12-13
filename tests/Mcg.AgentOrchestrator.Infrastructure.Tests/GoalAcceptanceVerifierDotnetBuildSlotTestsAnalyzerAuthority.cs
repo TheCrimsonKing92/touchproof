@@ -6,6 +6,7 @@ using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 
 // Serialized with JobAccounting: the gate fact owns stable slot 0; focused roots are private.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsAnalyzerAuthority
     : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

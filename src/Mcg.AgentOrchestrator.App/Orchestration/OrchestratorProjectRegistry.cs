@@ -24,6 +24,14 @@ public sealed class OrchestratorProjectRegistry
     public string DataRootDirectory { get; }
     public string RegistryPath => Path.Combine(RegistryDirectory, RegistryFileName);
     public string CurrentProjectPath => Path.Combine(RegistryDirectory, CurrentProjectFileName);
+    internal string? ConductSourcesPath { get; init; }
+    internal string? ConductSourcesHomeRoot { get; init; }
+
+    internal void PublishConductSources()
+    {
+        if (ConductSourcesPath is not null)
+            ConductSourceListPublisher.Publish(this, ConductSourcesPath, ConductSourcesHomeRoot);
+    }
 
     public DefaultProjectStateLocation? GetDefaultStateLocation(string repositoryRoot) =>
         LoadFile().DefaultProjectStateLocations?.SingleOrDefault(location =>
@@ -58,13 +66,13 @@ public sealed class OrchestratorProjectRegistry
     {
         var configured = (readEnvironment ?? Environment.GetEnvironmentVariable)(RegistryHomeEnvironmentVariable);
         var dataRoot = OrchestratorDataRoot.Resolve(readEnvironment).RootDirectory;
-        if (!string.IsNullOrWhiteSpace(configured))
+        var defaultDirectory = OrchestratorDataRoot.ResolveDefaultDirectory();
+        var registryDirectory = string.IsNullOrWhiteSpace(configured) ? Path.Combine(defaultDirectory, "projects") : configured;
+        var sourcesDirectory = string.IsNullOrWhiteSpace(configured) ? defaultDirectory : registryDirectory;
+        return new OrchestratorProjectRegistry(registryDirectory, dataRoot)
         {
-            return new OrchestratorProjectRegistry(configured, dataRoot);
-        }
-
-        return new OrchestratorProjectRegistry(
-            Path.Combine(OrchestratorDataRoot.ResolveDefaultDirectory(), "projects"), dataRoot);
+            ConductSourcesPath = Path.Combine(sourcesDirectory, ConductSourceListPublisher.FileName)
+        };
     }
 
     public IReadOnlyList<OrchestratorProject> ListProjects()
@@ -344,20 +352,8 @@ public sealed class OrchestratorProjectRegistry
 
     private void SaveFile(RegistryFile file)
     {
-        Directory.CreateDirectory(RegistryDirectory);
-        var temporaryPath = RegistryPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(file, JsonOptions));
-            File.Move(temporaryPath, RegistryPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
+        AtomicFile.WriteAllText(RegistryPath, JsonSerializer.Serialize(file, JsonOptions));
+        PublishConductSources();
     }
 
     private static bool PathsEqual(string left, string right) =>

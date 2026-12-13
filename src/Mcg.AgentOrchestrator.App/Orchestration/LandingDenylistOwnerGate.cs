@@ -10,7 +10,13 @@ internal static class LandingDenylistOwnerGate
 {
     internal const string HoldReasonPrefix = "landing-denylist owner approval required:";
     internal sealed record Result(
-        IReadOnlyList<LandingDenylist.MatchResult> Matches, string Fingerprint, bool Approved, string HoldReason);
+        IReadOnlyList<LandingDenylist.MatchResult> Matches, string Fingerprint, bool Approved, string HoldReason)
+    {
+        internal bool EvaluationFailed { get; init; }
+    }
+
+    internal static string ApproveCommand(string goalId, string candidate) =>
+        $"approve-policy-change {goalId[..8]} {candidate} --text-file <reason-file>";
 
     internal static string ContentFingerprint(string executionDirectory, string revision, IEnumerable<string> paths)
     {
@@ -68,9 +74,9 @@ internal static class LandingDenylistOwnerGate
         var goalPrefix = goalId[..8];
         var reason = $"{HoldReasonPrefix} goal={goalPrefix} candidate={candidateHeadRevision}" +
             string.Concat(matches.Select(match => $" rule={match.RuleId} path={match.Path}")) +
-            $" fingerprint={fingerprint} approve: approve-policy-change {goalPrefix} {candidateHeadRevision} --text-file <reason-file>";
+            $" fingerprint={fingerprint} approve: {ApproveCommand(goalId, candidateHeadRevision)}";
         if (diagnostic is not null) reason += $" diagnostic={diagnostic}";
-        return new(matches, fingerprint, false, reason);
+        return new(matches, fingerprint, false, reason) { EvaluationFailed = diagnostic is not null };
     }
 
     private static bool RevisionExists(string directory, string revision)
