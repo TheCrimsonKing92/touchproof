@@ -3,6 +3,7 @@ using System.Text;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Collection("IsolatedProcessSpawningRemainderC")]
+[Xunit.Trait("Isolation", "ProcessSpawning")]
 public sealed class WorkerBuildCheckSlotCountResolutionTests
 {
     [Theory]
