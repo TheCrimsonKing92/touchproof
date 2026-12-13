@@ -305,7 +305,7 @@ internal sealed partial class ConductorBatchLoop
             (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-train-receipts", () => BypassSeniority.BlocksGroupedAdmissionThisTick ? (state.CohortEligible, state.ProductionCandidates) :
                 LandPassedMergeTrainReceiptsBeforeAdmission(driver, policy, state.CohortEligible, state.ProductionCandidates, scopedGoals, state.Results, tick, changedGoalLines, kernel));
         state.OrderedEligible = PassedAcceptanceReceiptReplay.ExcludeRefusedCarryHolds(state.OrderedEligible, state.Results);
-        state.OldestWaiterObservation = ObserveOldestWaiterForAdmission(state, suppressNewAcceptanceAdmission(), tick, changedGoalLines);
+        state.OldestWaiterObservation = ObserveOldestWaiterForAdmission(state, driver, policy, suppressNewAcceptanceAdmission(), tick, changedGoalLines);
         var selectorInventory = new GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass(
             _declaredInventoryStore, line => RecordParallelAcceptanceProgress(line, changedGoalLines));
         PassedPairReservation.Observe(driver, heldGoal, state.OrderedEligible,
@@ -375,7 +375,7 @@ internal sealed partial class ConductorBatchLoop
                 state.Results, tick, changedGoalLines, RecordParallelAcceptanceProgress);
             state.OrderedEligible = PassedAcceptanceReceiptReplay.ExcludeRefusedCarryHolds(state.OrderedEligible, state.Results);
             if (state.OldestWaiterObservation.Waiter is { } oldest && !state.OrderedEligible.Contains(oldest))
-                state.OldestWaiterObservation = ObserveOldestParallelAcceptanceWaiter(state.OrderedEligible, state.LiveAttemptGoalIds);
+                state.OldestWaiterObservation = ObserveCurrentOldestWaiter(state, driver, policy);
             state.ActiveCohortCapacity = driver.GetActiveAcceptanceCohortCapacity();
             state.AcceptanceCensus = CaptureLiveAcceptanceCensus(
                 state.LiveAttempts, state.ActiveAttemptIds, state.ActiveCohortCapacity, tick, changedGoalLines,
