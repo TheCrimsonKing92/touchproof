@@ -674,6 +674,131 @@ function Get-MtpFilterTokens {
     return $tokens.ToArray()
 }
 
+$script:MtpXunitAttributeName = '(?:(?:global::)?Xunit\s*\.\s*)?(?:Fact|Theory)'
+$script:MtpTypeDeclaration = '\b(?:class|record(?:\s+(?:class|struct))?|struct)\s+(?<type>\w+)'
+
+function Get-MtpTestSourceIndex {
+    param([Parameter(Mandatory = $true)][string]$ProjectDirectory)
+
+    $trivia = [regex]@'
+//[^\r\n]*|/\*[\s\S]*?\*/|(?<raw>"{3,})[\s\S]*?\k<raw>|@"(?:""|[^"])*"|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'
+'@
+    $typeName = [regex]$script:MtpTypeDeclaration
+    $testAttributeBase = [regex]"\bclass\s+(?<name>\w+)\s*:\s*${script:MtpXunitAttributeName}Attribute(?=\s*[,({])"
+    $testAttributeNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    [void]$testAttributeNames.Add("${script:MtpXunitAttributeName}(?:Attribute)?")
+    $sourcesByType = @{}
+    $directories = [System.Collections.Generic.Stack[string]]::new()
+    $directories.Push($ProjectDirectory)
+    while ($directories.Count -gt 0) {
+        $directory = $directories.Pop()
+        foreach ($child in Get-ChildItem -LiteralPath $directory -Directory -ErrorAction Stop) {
+            if ($child.Name -notin @('bin', 'obj', '.scratch', '.orchestrator-prototype', 'TestResults', 'playwright-report') -and
+                ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+                -not (Get-ChildItem -LiteralPath $child.FullName -Filter '*.csproj' -File -ErrorAction Stop)) {
+                $directories.Push($child.FullName)
+            }
+        }
+
+        foreach ($file in Get-ChildItem -LiteralPath $directory -Filter '*.cs' -File -ErrorAction Stop) {
+            $source = [IO.File]::ReadAllText($file.FullName)
+            if (-not $source.Contains('[') -and -not $testAttributeBase.IsMatch($source)) { continue }
+            $source = $trivia.Replace($source, ' ')
+            foreach ($match in $testAttributeBase.Matches($source)) {
+                $name = $match.Groups['name'].Value
+                if ($name.Length -gt 9 -and $name.EndsWith('Attribute', [StringComparison]::Ordinal)) {
+                    $name = $name.Substring(0, $name.Length - 9) + '(?:Attribute)?'
+                }
+                [void]$testAttributeNames.Add("(?:global\s*::\s*)?$name")
+            }
+
+            if (-not $source.Contains('[')) { continue }
+            $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($match in $typeName.Matches($source)) {
+                $name = $match.Groups['type'].Value
+                if (-not $seen.Add($name)) { continue }
+                if (-not $sourcesByType.ContainsKey($name)) {
+                    $sourcesByType[$name] = [System.Collections.Generic.List[string]]::new()
+                }
+                $sourcesByType[$name].Add($source)
+            }
+        }
+    }
+    $testAttribute = [regex]('(?:\[|,)\s*(?:method\s*:\s*)?(?:' + ($testAttributeNames -join '|') + ')\s*(?=[,\]])')
+    return @{ SourcesByType = $sourcesByType; TestAttribute = $testAttribute }
+}
+
+function Get-MtpDeclaringTestClasses {
+    param([string[]]$Sources, [string]$MethodName, [regex]$TestAttribute)
+
+    # Remove balanced argument lists before looking for attribute separators.
+    $attributeArguments = [regex]'\((?>[^()]+|\((?<paren>)|\)(?<-paren>))*(?(paren)(?!))\)'
+    # Track declaration scopes so a method on a sibling or nested class does not confirm the pair.
+    $declaration = [regex](@'
+(?x)
+  \bnamespace\s+(?<namespace>\w+(?:\s*\.\s*\w+)*)\s*(?<namespaceEnd>[;{{])
+| {0}\s*(?<generic><[^{{}};]+>)?[^{{}};]*\{{
+| (?<attributes>(?:\[(?>[^\[\]]+|\[(?<bracket>)|\](?<-bracket>))*(?(bracket)(?!))\]\s*)+)
+  (?:(?!class\b|record\b|struct\b|interface\b|enum\b)[\w.<>,?\[\]:]+\s+)+(?<method>(?i:{1}))\s*\(
+| (?<open>\{{) | (?<close>\}})
+'@ -f $script:MtpTypeDeclaration, [regex]::Escape($MethodName))
+
+    foreach ($source in $Sources) {
+        if ($source.IndexOf($MethodName, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+        $scopes = [System.Collections.Generic.Stack[object]]::new()
+        $scopes.Push(@{ Kind = 'Namespace'; Name = '' })
+        foreach ($match in $declaration.Matches($source)) {
+            $scope = $scopes.Peek()
+            if ($match.Groups['close'].Success) {
+                if ($scopes.Count -gt 1) { [void]$scopes.Pop() }
+            }
+            elseif ($match.Groups['namespace'].Success -and $scope.Kind -eq 'Namespace') {
+                $name = $match.Groups['namespace'].Value -replace '\s', ''
+                if ($scope.Name) { $name = "$($scope.Name).$name" }
+                if ($match.Groups['namespaceEnd'].Value -eq ';') { $scope.Name = $name }
+                else { $scopes.Push(@{ Kind = 'Namespace'; Name = $name }) }
+            }
+            elseif ($match.Groups['type'].Success -and -not $match.Groups['generic'].Success -and
+                $scope.Kind -in @('Namespace', 'Type')) {
+                $name = $match.Groups['type'].Value
+                if ($scope.Kind -eq 'Type') { $name = "$($scope.Name)+$name" }
+                elseif ($scope.Name) { $name = "$($scope.Name).$name" }
+                $scopes.Push(@{ Kind = 'Type'; Name = $name })
+            }
+            elseif ($match.Groups['method'].Success -and $scope.Kind -eq 'Type' -and
+                $TestAttribute.IsMatch($attributeArguments.Replace($match.Groups['attributes'].Value, ' '))) {
+                $scope.Name
+            }
+            elseif ($match.Groups['open'].Success -or $match.Groups['type'].Success) {
+                $scopes.Push(@{ Kind = 'Block'; Name = '' })
+            }
+        }
+    }
+}
+
+function Resolve-MtpClassMethodSelector {
+    param([pscustomobject]$Token, [hashtable]$TestSource)
+
+    $separator = $Token.Value.LastIndexOf('.')
+    if ($separator -lt 0) { return }
+    $className = $Token.Value.Substring(0, $separator)
+    $methodName = $Token.Value.Substring($separator + 1)
+    if ($null -eq $TestSource.Index) {
+        $TestSource.Index = Get-MtpTestSourceIndex -ProjectDirectory $TestSource.Directory
+    }
+    $typeName = $className.Substring($className.LastIndexOfAny([char[]]'.+') + 1)
+    $sources = $TestSource.Index.SourcesByType[$typeName]
+    if ($null -eq $sources) { return }
+
+    $matches = @(Get-MtpDeclaringTestClasses -Sources $sources -MethodName $methodName -TestAttribute $TestSource.Index.TestAttribute | Where-Object {
+        $_ -eq $className -or (-not $Token.IsExact -and
+            $_.EndsWith(".$className", [StringComparison]::OrdinalIgnoreCase))
+    } | Select-Object -Unique)
+    if ($matches.Count -eq 1) {
+        return [pscustomobject]@{ ClassName = $matches[0]; MethodName = $methodName }
+    }
+}
+
 function Read-MtpFilterAtom {
     param([Parameter(Mandatory = $true)][pscustomobject]$State)
 
@@ -758,6 +883,14 @@ function Add-MtpPredicateArguments {
         [Parameter(Mandatory = $true)][pscustomobject]$Predicate
     )
 
+    if ($Predicate.Kind -eq 'ClassMethod') {
+        $Arguments.Add('--filter-class')
+        $Arguments.Add($Predicate.Value.ClassName)
+        $Arguments.Add('--filter-method')
+        # xUnit matches the fully qualified method name. The exact class fixes its prefix.
+        $Arguments.Add("*.$($Predicate.Value.MethodName)")
+        return
+    }
     if ($Predicate.Kind -eq 'Class') {
         $Arguments.Add($(if ($Predicate.IsPositive) { '--filter-class' } else { '--filter-not-class' }))
         $Arguments.Add($(if ($Predicate.IsExact) { $Predicate.Value } else { "*$($Predicate.Value)*" }))
@@ -782,6 +915,9 @@ function Convert-MtpOrClause {
     $hoistedExclusions = [System.Collections.Generic.List[object]]::new()
     foreach ($alternative in @(Get-MtpFilterOperands -Node $Node -Operator Or)) {
         if ($alternative.NodeType -eq 'Predicate' -and $alternative.IsPositive) {
+            if ($alternative.Kind -eq 'ClassMethod') {
+                throw (New-MtpFilterDiagnostic -Filter $Filter -Detail "the '|' operator cannot combine Class.Method selectors; for alternatives within one class use FullyQualifiedName=Class&(Name~A|Name~B).")
+            }
             $positives.Add($alternative)
             continue
         }
@@ -840,9 +976,22 @@ function Convert-MtpOrClause {
 
 function ConvertTo-MtpFilterArguments {
     # Filter grammar and symbol/display-name guidance: docs/operator-runbook.md#managed-test-filter-syntax.
-    param([Parameter(Mandatory = $true)][string]$Filter)
+    param(
+        [Parameter(Mandatory = $true)][string]$Filter,
+        [hashtable]$TestSource
+    )
 
     $tokens = @(Get-MtpFilterTokens -Filter $Filter)
+    if ($null -ne $TestSource) {
+        foreach ($token in $tokens) {
+            if ($token.TokenType -ne 'Predicate' -or $token.Kind -ne 'Class' -or -not $token.IsPositive) { continue }
+            $selector = Resolve-MtpClassMethodSelector -Token $token -TestSource $TestSource
+            if ($null -ne $selector) {
+                $token.Kind = 'ClassMethod'
+                $token.Value = $selector
+            }
+        }
+    }
     $state = [pscustomobject]@{ Filter = $Filter; Tokens = $tokens; Index = 0 }
     $root = Read-MtpFilterOrExpression -State $state
     if ($state.Index -ne $tokens.Count) {
@@ -854,8 +1003,13 @@ function ConvertTo-MtpFilterArguments {
     $positiveKinds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($clause in @(Get-MtpFilterOperands -Node $root -Operator And)) {
         if ($clause.NodeType -eq 'Predicate') {
-            if ($clause.IsPositive -and -not $positiveKinds.Add($clause.Kind)) {
-                throw (New-MtpFilterDiagnostic -Filter $Filter -Detail "'&' joins two positive $($clause.Kind.ToLowerInvariant()) predicates, but repeated positive arguments of one kind are ORed by the managed runner.")
+            if ($clause.IsPositive) {
+                $kinds = if ($clause.Kind -eq 'ClassMethod') { 'Class', 'Method' } else { $clause.Kind }
+                foreach ($kind in $kinds) {
+                    if (-not $positiveKinds.Add($kind)) {
+                        throw (New-MtpFilterDiagnostic -Filter $Filter -Detail "'&' joins two positive $($kind.ToLowerInvariant()) predicates, but repeated positive arguments of one kind are ORed by the managed runner.")
+                    }
+                }
             }
             Add-MtpPredicateArguments -Arguments $arguments -Predicate $clause
             continue
@@ -2647,7 +2801,8 @@ function New-MtpRunnerArguments {
         [Parameter(Mandatory = $true)][string]$ResultsDirectory,
         [Parameter(Mandatory = $true)][string]$TrxFileName,
         [ValidateRange(1, 86400)][int]$TestHostTimeoutSeconds = 780,
-        [string]$Filter
+        [string]$Filter,
+        [string[]]$FilterArguments
     )
 
     $arguments = [System.Collections.Generic.List[string]]::new()
@@ -2661,7 +2816,10 @@ function New-MtpRunnerArguments {
     if ($arguments.Count -eq 0 -or -not $arguments[0].Equals($Executable, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Manifest MTP invocation for '$($Invocation.project)' must put {executable} first."
     }
-    if (-not [string]::IsNullOrWhiteSpace($Filter)) {
+    if ($null -ne $FilterArguments) {
+        $arguments.AddRange($FilterArguments)
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($Filter)) {
         $arguments.AddRange([string[]](ConvertTo-MtpFilterArguments -Filter $Filter))
     }
     $timeoutIndex = $arguments.IndexOf('--timeout')
@@ -3399,11 +3557,18 @@ function Invoke-MtpTestRun {
     if ($filterList.Count -eq 0) {
         $filterList = @('')
     }
+    $projectFilterArguments = @{}
     try {
-        foreach ($filter in $filterList) {
-            if (-not [string]::IsNullOrWhiteSpace($filter)) {
-                [void](ConvertTo-MtpFilterArguments -Filter $filter)
+        foreach ($project in $projects) {
+            $projectPath = [string]$project.project
+            $testSource = @{ Directory = Split-Path -Parent (Join-Path $RepositoryRoot $projectPath); Index = $null }
+            $resolved = [System.Collections.Generic.Dictionary[string, string[]]]::new([StringComparer]::Ordinal)
+            foreach ($filter in $filterList) {
+                if (-not [string]::IsNullOrWhiteSpace($filter) -and -not $resolved.ContainsKey($filter)) {
+                    $resolved.Add($filter, [string[]]@(ConvertTo-MtpFilterArguments -Filter $filter -TestSource $testSource))
+                }
             }
+            $projectFilterArguments[$projectPath] = $resolved
         }
         if (-not [string]::IsNullOrWhiteSpace($AcceptanceAttributionReplayInput)) {
             Assert-MtpAttributionReplayInvocation -Projects $projects -Filters $filterList -Repeat $Repeat -RunnerPath $RunnerPath
@@ -3537,7 +3702,10 @@ function Invoke-MtpTestRun {
                 $expectedTrxPaths.Add($trxPath)
                 try {
                     $argumentExecutable = if ($usesManagedAssembly) { $managedAssembly } else { $executable }
-                    $arguments = New-MtpRunnerArguments -Invocation $project -Executable $argumentExecutable -ResultsDirectory $runDirectory -TrxFileName $trxFileName -TestHostTimeoutSeconds $TestHostTimeoutSeconds -Filter $filter
+                    $filterArguments = if (-not [string]::IsNullOrWhiteSpace($filter)) {
+                        $projectFilterArguments[[string]$project.project][$filter]
+                    }
+                    $arguments = New-MtpRunnerArguments -Invocation $project -Executable $argumentExecutable -ResultsDirectory $runDirectory -TrxFileName $trxFileName -TestHostTimeoutSeconds $TestHostTimeoutSeconds -FilterArguments $filterArguments
                 }
                 catch {
                     Write-Host "RUNNER/TOOLING FAILURE - $($_.Exception.Message)"
@@ -3611,6 +3779,7 @@ function Invoke-MtpTestRun {
                 }
                 if ($summary.Total -le 0) {
                     Write-Host "ZERO TESTS - filter matched no tests. Managed runner exit: $($run.ExitCode). TRX: $trxPath"
+                    Write-Host 'Try FullyQualifiedName=Class for an exact class or FullyQualifiedName=Class&Name~Method to filter by method name. See docs/operator-runbook.md#managed-test-filter-syntax.'
                     Write-Host "Retained diagnostic directory: $runDirectory"
                     return New-MtpTerminalResult -TestInputNames $appliedTestInputNames -Outcome failed -ExitCode $script:ExitCodes.ZeroTests -RunnerExitCode $run.ExitCode -ResultsDirectory $runDirectory -RunnerLogPaths $runnerLogPaths.ToArray() -TrxPaths $trxPaths.ToArray() -ExpectedTrxPaths $expectedTrxPaths.ToArray() -OwnedProcessId $run.OwnedProcessId -ExitConfirmed $true -ArtifactsRetained $true -RequestedFilters $filterList -ExecutedTestNames $executedTestNames.ToArray()
                 }

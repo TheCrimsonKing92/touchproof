@@ -69,13 +69,13 @@ $workDirectory = Join-Path $temporaryRoot "work"
 $shimDirectory = Join-Path $temporaryRoot "shim"
 $isolatedRoot = Join-Path $temporaryRoot "isolated"
 $captureDirectory = Join-Path $temporaryRoot "capture"
-$slotZeroLockPath = Join-Path $isolatedRoot "build-slots\build-0.lock"
+$preferredSlotLockPath = Join-Path $isolatedRoot "build-slots\build-2.lock"
 $shellPath = (Get-Process -Id $PID).Path
 $busyLock = $null
 $busyLockHeld = $false
 
 try {
-    New-Item -ItemType Directory -Force -Path $workDirectory, $shimDirectory, $captureDirectory, (Split-Path -Parent $slotZeroLockPath) | Out-Null
+    New-Item -ItemType Directory -Force -Path $workDirectory, $shimDirectory, $captureDirectory, (Split-Path -Parent $preferredSlotLockPath) | Out-Null
     $project = Join-Path $workDirectory "One.csproj"
     Set-Content -LiteralPath $project -Value "<Project />"
     # Only this throwaway fixture repository is committed; the goal worktree is untouched.
@@ -121,7 +121,7 @@ exit /b %ERRORLEVEL%
 
     if ($Scenario -eq "HashedSlotBusy") {
         # The fixture is a separate process from the helper; its handle is not inherited.
-        $busyLock = [System.IO.File]::Open($slotZeroLockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)
+        $busyLock = [System.IO.File]::Open($preferredSlotLockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)
         $busyLock.Lock(0, 1)
         $busyLockHeld = $true
     }
@@ -137,14 +137,14 @@ exit /b %ERRORLEVEL%
     Write-Output $helper.Stdout
     if (-not [string]::IsNullOrWhiteSpace($helper.Stderr)) { Write-Output $helper.Stderr }
 
-    $slot = if ($Scenario -eq "HashedSlotBusy") { "build-1" } else { "build-0" }
+    $slot = if ($Scenario -eq "HashedSlotBusy") { "build-0" } else { "build-2" }
     $holderPath = Join-Path $isolatedRoot "build-slots\$slot.lock.owner.json"
     $capturedHolderPath = Join-Path $captureDirectory "$slot.lock.owner.json"
     $receiptPath = Join-Path $isolatedRoot "goals\manual\artifacts\worker-build-receipt.json"
     $artifactsCapturePath = Join-Path $captureDirectory "artifacts-path.txt"
     $lockReacquired = $false
     if ($Scenario -eq "HashedSlotFree") {
-        $probe = [System.IO.File]::Open($slotZeroLockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)
+        $probe = [System.IO.File]::Open($preferredSlotLockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)
         try {
             $probe.Lock(0, 1)
             $lockReacquired = $true

@@ -386,7 +386,7 @@ public sealed partial class GoalAcceptanceVerifier
 
     private void ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(DotnetBuildEnvironmentLease? lease)
     {
-        if (lease is null)
+        if (lease is null || lease.RetainExecutionLockDuringVerification)
             return;
         if (_executionContext is { } owner && CoverageLockHolds.TryGetValue(owner, out var hold))
             hold.RequestRelease(lease);

@@ -49,7 +49,7 @@ internal static class CliProviderConnectionsCommand
             await error.WriteLineAsync("Provider connection report was cancelled.");
             return 1;
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not ProviderCliTestHostLaunchException)
         {
             // Exception messages may contain provider output, paths or credential identities.
             await error.WriteLineAsync("Provider connection report could not be produced. Review local configuration and status tooling.");

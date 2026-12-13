@@ -32,3 +32,29 @@ internal static class FindingBaselineAttemptObservation
         return null;
     }
 }
+
+internal static class FindingEvidencePendingObservation
+{
+    internal static FailedGoalFindingObservation AttemptDidNotRun(
+        string source, ConductorParallelAcceptanceAttempt attempt) =>
+        FailedGoalFindingObservation.Observed(
+            FailedGoalFindingObservationKind.FindingEvidencePending,
+            $"Background {source} focused evidence did not run ({attempt.Outcome}); " +
+            $"retry on next conduct tick. attempt={attempt.AttemptId}: " +
+            (attempt.Detail ?? "no result artifact was produced")) with
+        {
+            HoldOwner = attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot
+                ? ConductorHoldOwner.WorkerCapacity
+                : ConductorHoldOwner.None
+        };
+
+    internal static FailedGoalFindingObservation AttributionPendingChangedFileRead(string candidateSha) =>
+        FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
+            $"Failure-source attribution for candidate {candidateSha} is pending a current changed-file read.")
+            with { HoldOwner = ConductorHoldOwner.BackgroundAttempt };
+
+    internal static FailedGoalFindingObservation CandidateRerunRequestPending() =>
+        FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
+            "The candidate re-run was GREEN; another distinct request from the same finding round remains pending.")
+            with { HoldOwner = ConductorHoldOwner.BackgroundAttempt };
+}

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
@@ -84,7 +85,7 @@ internal static class CliRemoteLaneSelfTestCommand
             {
                 if (exit != 0 || timedOut) Interlocked.CompareExchange(ref firstFailure, step, null);
                 var tail = stderr.Length > 300 ? stderr[^300..] : stderr;
-                output.WriteLine($"step={step} exit={exit} timed_out={timedOut.ToString().ToLowerInvariant()} stderr={tail.Replace('\r', ' ').Replace('\n', ' ')}");
+                output.WriteLine($"step={step} exit={exit} timed_out={timedOut.ToString().ToLowerInvariant()} stderr={OneLineText.Flatten(tail, new(CollapseCrLf: false))}");
             }
             var executor = new SshRemoteLaneExecutor(new([entry], [Lane], null), workspace.ExecutionDirectory,
                 prefix, clock, Transport, Git, pollInterval);

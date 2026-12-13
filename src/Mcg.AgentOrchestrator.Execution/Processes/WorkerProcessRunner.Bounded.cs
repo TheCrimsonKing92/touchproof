@@ -23,13 +23,14 @@ public static partial class WorkerProcessRunner
         using var deadline = new CancellationTokenSource(timeout, time);
         using var limit = new CancellationTokenSource();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token, limit.Token);
-        var startInfo = BuildDirectStartInfo(request.FileName, request.Arguments, request.WorkingDirectory);
+        var startInfo = BuildDirectStartInfo(request.FileName, request.Arguments, request.WorkingDirectory,
+            createNoWindow: request.CreateNoWindow || request.RequireWindowlessConsole);
         configureStart?.Invoke(startInfo);
         // Windows assigns the contained job in CreateProcess, before the probe can spawn children.
         using var windowsGroup = OperatingSystem.IsWindows() ? OwnedProcessGroup.CreateContained() : null;
         using var process = windowsGroup is null
             ? HandleListProcessLauncher.Start(startInfo)
-            : windowsGroup.StartRedirected(startInfo);
+            : windowsGroup.StartRedirectedDirect(startInfo, request.RequireWindowlessConsole);
         var group = windowsGroup;
         using var stdout = new MemoryStream();
         using var stderr = new MemoryStream();

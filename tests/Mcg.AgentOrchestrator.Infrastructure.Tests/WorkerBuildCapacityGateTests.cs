@@ -6,13 +6,14 @@ using static ConductorDriverTests;
 // Parallel safe: only private temporary files, injected locks and an in-memory kernel.
 public sealed class WorkerBuildCapacityGateTests : IDisposable
 {
+    private const int SlotCount = DotnetBuildEnvironmentManager.BuildConcurrencySlotCount;
     private readonly DotnetBuildStorageRoot _root = new(Path.Combine(Path.GetTempPath(), "capacity-gate-" + Guid.NewGuid().ToString("N")));
     private readonly RecordingTimeProvider _clock = new();
 
     [Theory]
-    [InlineData(2, 1, (int)WorkerBuildCapacityVerdict.Hold)]
-    [InlineData(1, 1, (int)WorkerBuildCapacityVerdict.Hold)]
-    [InlineData(1, 0, (int)WorkerBuildCapacityVerdict.Retry)]
+    [InlineData(SlotCount, 1, (int)WorkerBuildCapacityVerdict.Hold)]
+    [InlineData(SlotCount - 1, 1, (int)WorkerBuildCapacityVerdict.Hold)]
+    [InlineData(SlotCount - 1, 0, (int)WorkerBuildCapacityVerdict.Retry)]
     public void Snapshot_PermitsAndLiveTickets_DecidesAdmission(
         int heldCount, int waiting, int expected)
     {
@@ -23,10 +24,10 @@ public sealed class WorkerBuildCapacityGateTests : IDisposable
 
         var snapshot = WorkerBuildCapacityGate.ReadHostSnapshot(_root, _clock, held.Contains);
 
-        Assert.Equal(new WorkerBuildCapacitySnapshot(2 - heldCount, 2, waiting, true), snapshot);
+        Assert.Equal(new WorkerBuildCapacitySnapshot(SlotCount - heldCount, SlotCount, waiting, true), snapshot);
         Assert.Equal((WorkerBuildCapacityVerdict)expected, WorkerBuildCapacityGate.Decide(snapshot, 1));
-        if (heldCount == 2)
-            Assert.Equal("worker build capacity: waiting for a host build permit; unheld=0/2; waiting=1; capacity rounds=1/3",
+        if (heldCount == SlotCount)
+            Assert.Equal($"worker build capacity: waiting for a host build permit; unheld=0/{SlotCount}; waiting=1; capacity rounds=1/3",
                 WorkerBuildCheckRecoveryText.CapacityHeldReason(snapshot, 1));
     }
 
@@ -41,7 +42,7 @@ public sealed class WorkerBuildCapacityGateTests : IDisposable
 
         var snapshot = WorkerBuildCapacityGate.ReadHostSnapshot(_root, _clock, path => path == heldPath);
 
-        Assert.Equal(new WorkerBuildCapacitySnapshot(1, 2, 0, true), snapshot);
+        Assert.Equal(new WorkerBuildCapacitySnapshot(SlotCount - 1, SlotCount, 0, true), snapshot);
         Assert.Equal(WorkerBuildCapacityVerdict.Retry, WorkerBuildCapacityGate.Decide(snapshot, 1));
     }
 
@@ -49,7 +50,7 @@ public sealed class WorkerBuildCapacityGateTests : IDisposable
     public void Decide_FourCapacityDispatches_ExhaustsBeforeReadabilityOrAvailability()
     {
         var snapshot = WorkerBuildCapacityGate.ReadHostSnapshot(_root, _clock, _ => false);
-        Assert.Equal(new WorkerBuildCapacitySnapshot(2, 2, 0, true), snapshot);
+        Assert.Equal(new WorkerBuildCapacitySnapshot(SlotCount, SlotCount, 0, true), snapshot);
         Assert.Equal(WorkerBuildCapacityVerdict.Exhausted, WorkerBuildCapacityGate.Decide(snapshot, 4));
         Assert.Equal(WorkerBuildCapacityVerdict.Exhausted,
             WorkerBuildCapacityGate.Decide(WorkerBuildCapacitySnapshot.Unreadable, 4));

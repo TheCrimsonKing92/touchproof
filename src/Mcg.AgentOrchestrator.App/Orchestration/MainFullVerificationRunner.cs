@@ -19,7 +19,8 @@ internal sealed class MainFullVerificationRunner(
         try
         {
             var lease = acceptance.AcquireCohortStableSlotLease(runId, cancellationToken,
-                timeout: TimeSpan.Zero, holderLabel: $"main-full-verification:{commit[..Math.Min(12, commit.Length)]}");
+                timeout: TimeSpan.Zero, holderLabel: $"main-full-verification:{commit[..Math.Min(12, commit.Length)]}",
+                requesterKind: BuildSlotRequesterKind.MainFullVerification);
             return new((previous, token) => Execute(commit, previous, lease, token), lease);
         }
         catch (DotnetBuildSlotsBusyException) { return null; }
@@ -283,10 +284,13 @@ internal sealed class MainFullVerificationRunner(
 
             var reuse = PlanTreeReuse(checkout, commit, Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts"),
                 readTrainSources, error ?? Console.Error.WriteLine);
+            var slotRoot = DotnetBuildEnvironmentManager.StorageRootForExecutionLock(lease.Environment);
+            var events = new ConductEventLogWriter(workspace.ConductEventsLogPath);
             return ExecutePlan(reuse, exclusions => RunAttempt(verifier, checkout, commit, lease, cancellationToken, workspace, exclusions),
                 verification => ConcludeAndRecord(verification, tests => Attribute(landings, tests, checkout, commit, lastPassed),
-                    (test, token) => MainFullVerificationConfirmation.RunFocused(verifier, checkout, lease,
-                        workspace, verification.Checks ?? [], test, token),
+                    (test, token) => MainFullVerificationConfirmation.RunWithSlot(lease, $"confirmation-rerun:{RunId(commit)}:{test}",
+                        slotRoot, (rerunLease, waitToken) => MainFullVerificationConfirmation.RunFocused(verifier, checkout,
+                            rerunLease, workspace, verification.Checks ?? [], test, waitToken), token, events),
                     commit, landings, escapedFailures, () => DateTimeOffset.UtcNow, error ?? Console.Error.WriteLine,
                     cancellationToken));
         }

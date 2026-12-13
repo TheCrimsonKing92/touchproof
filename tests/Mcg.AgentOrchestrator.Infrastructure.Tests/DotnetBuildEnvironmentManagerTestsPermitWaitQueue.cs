@@ -148,6 +148,7 @@ public sealed class DotnetBuildEnvironmentManagerTestsPermitWaitQueue : DotnetBu
             File.WriteAllText(directory, "not a directory");
             using var first = Hold(0);
             using var second = Hold(1);
+            using var third = Hold(2);
             var environment = DotnetBuildEnvironmentManager.CreateAttempt(GoalId.New(), "fallback", storageRoot: StorageRoot);
             var baselineClock = new RecordingTimeProvider();
             var baselineStart = baselineClock.GetUtcNow();
@@ -348,6 +349,7 @@ public sealed class DotnetBuildEnvironmentManagerTestsPermitWaitQueue : DotnetBu
         {
             using var first = Hold(0);
             using var second = Hold(1);
+            using var third = Hold(2);
             var clock = new RecordingTimeProvider();
             var queue = new BuildPermitWaitQueue(StorageRoot, clock);
             var claimant = Claim("lifetime", kind, ownerBound: kind == BuildPermitClaimantKind.WorkerBuild);
@@ -371,6 +373,7 @@ public sealed class DotnetBuildEnvironmentManagerTestsPermitWaitQueue : DotnetBu
         using var processCommandLineSnapshotScope = DotnetBuildEnvironmentManager.UseProcessCommandLineSnapshot(() => new(new Dictionary<int, string>()));
         {
             using var held = Hold(1);
+            using var third = Hold(2);
             var clock = new RecordingTimeProvider();
             var queue = new BuildPermitWaitQueue(StorageRoot, clock);
             var worker = Claim("worker", BuildPermitClaimantKind.WorkerBuild, ownerBound: true);

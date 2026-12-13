@@ -68,8 +68,6 @@ public sealed record ConductorAutonomyPolicy(
     public const int MinimumAcceptanceWidth = 1;
     public const int MaximumAcceptanceWidth = 4;
 
-    // Mirrors DotnetBuildEnvironmentManager.BuildThrottleLimit, which is in Infrastructure.
-    internal const int SoloRepairCheckBuildSlotCapacity = 2;
     private static readonly int HostSoloRepairCheckLimit = DefaultMaxConcurrentSoloRepairChecks(Environment.ProcessorCount);
 
     public ConductorFeatureSwitches Features { get; init; } = ConductorFeatureSwitches.Default;
@@ -78,10 +76,11 @@ public sealed record ConductorAutonomyPolicy(
     // Default: min(BuildThrottleLimit, max(1, logical cores / 4)) using integer division.
     public int MaxConcurrentSoloRepairChecks { get; init; } = HostSoloRepairCheckLimit;
     public long? TreeOutputStoreMaxBytes { get; init; }
+    public bool DeferWorkerSolutionPublication { get; init; } = true;
     public Guid? PreTesterResolverObservationWindowId { get; init; }
 
     internal static int DefaultMaxConcurrentSoloRepairChecks(int logicalCores) =>
-        Math.Min(SoloRepairCheckBuildSlotCapacity, Math.Max(1, logicalCores / 4));
+        Math.Min(DotnetBuildCapacity.BuildConcurrencySlotCount, Math.Max(1, logicalCores / 4));
 
     private static readonly GoalLifecycleState[] AllStates =
         Enum.GetValues<GoalLifecycleState>();
@@ -287,6 +286,7 @@ public sealed record ConductorAutonomyPolicy(
         sb.AppendLine($"  \"terminalBuildRootMaxBytes\": {TerminalBuildRootMaxBytes?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"},");
         if (TreeOutputStoreMaxBytes is { } treeOutputStoreMaxBytes)
             sb.AppendLine(FormattableString.Invariant($"  \"treeOutputStoreMaxBytes\": {treeOutputStoreMaxBytes},"));
+        sb.AppendLine($"  \"deferWorkerSolutionPublication\": {DeferWorkerSolutionPublication.ToString().ToLowerInvariant()},");
         sb.AppendLine($"  \"boardFillMode\": {JsonStr(BoardFillMode.ToString())},");
         sb.AppendLine($"  \"boardFillTargetActiveGoals\": {BoardFillTargetActiveGoals},");
         sb.AppendLine($"  \"boardFillMaxDraftsPerDay\": {BoardFillMaxDraftsPerDay?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"},");
@@ -453,6 +453,14 @@ public sealed record ConductorAutonomyPolicy(
                 buildRootRetentionDays = RequireInt(root, "buildRootRetentionDays", src);
             }
             var terminalBuildRootMaxBytes = ReadOptionalInt64(root, "terminalBuildRootMaxBytes", src);
+            var deferWorkerSolutionPublication = true;
+            if (root.TryGetProperty("deferWorkerSolutionPublication", out var deferPublication) &&
+                deferPublication.ValueKind != JsonValueKind.Null)
+            {
+                if (deferPublication.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new FormatException($"conductor-policy.json{src}: deferWorkerSolutionPublication must be a boolean.");
+                deferWorkerSolutionPublication = deferPublication.GetBoolean();
+            }
             var cascadeTesterCheapFirst = true;
             if (root.TryGetProperty("cascadeTesterCheapFirst", out var cascadeSwitch) &&
                 cascadeSwitch.ValueKind != JsonValueKind.Null)
@@ -577,6 +585,7 @@ public sealed record ConductorAutonomyPolicy(
                 Features = ParseFeatures(root, src),
                 MaxConcurrentSoloRepairChecks = maxConcurrentSoloRepairChecks,
                 TreeOutputStoreMaxBytes = ReadOptionalInt64(root, "treeOutputStoreMaxBytes", src),
+                DeferWorkerSolutionPublication = deferWorkerSolutionPublication,
                 PreTesterResolverObservationWindowId = ParseObservationWindowId(root, src),
                 BuildRootReapIntervalSeconds = root.TryGetProperty("buildRootReapIntervalSeconds", out _)
                     ? RequireInt(root, "buildRootReapIntervalSeconds", src)

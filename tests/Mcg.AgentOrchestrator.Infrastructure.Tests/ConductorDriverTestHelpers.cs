@@ -6,6 +6,21 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Fixture construction only; all resources are supplied by the caller.
 internal static class ConductorDriverTestHelpers
 {
+    internal static ProviderConnectionStatusAdapters SignedInProviderStatus(string root) =>
+        new(root, run: (request, _) => Task.FromResult(request.Arguments[0] switch
+        {
+            "login" => new WorkerProcessRunResult(0, "Logged in using ChatGPT", ""),
+            "auth" => new WorkerProcessRunResult(0, """{"loggedIn":true,"authMethod":"claude.ai"}""", ""),
+            _ => throw new ArgumentException("Unexpected provider status command.", nameof(request))
+        }), locate: executable => executable + ".exe");
+
+    internal static void PrepareDispatchCheckpointGoal(
+        string root, AgentOrchestratorKernel kernel, GoalId goalId, string summary, string criterion)
+    {
+        kernel.SetGoalRefinedSpec(goalId, new RefinedSpec(summary, [criterion], VerificationClass.TestVerifiable, [], []));
+        GoalWorktrees.Ensure(root, goalId);
+    }
+
     internal static OrchestratorWorkspace CreateDispatchCheckpointWorkspace(string root)
     {
         MainBranchGitRepositoryTemplate.CopyTo(root, includeSkillCatalog: true);

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.App.Simulation;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -76,7 +77,7 @@ internal static class CliBoardSimulateQueryCommand
         foreach (var landing in result.Landings)
             output.WriteLine(FormattableString.Invariant($"LANDING goal={landing.GoalId} at={landing.LandedAt:O}"));
         foreach (var skipped in trace.Skipped)
-            output.WriteLine($"SKIPPED path={skipped.Path} reason={skipped.Reason.Replace('\r', ' ').Replace('\n', ' ')}");
+            output.WriteLine($"SKIPPED path={skipped.Path} reason={OneLineText.Flatten(skipped.Reason)}");
         output.WriteLine(FormattableString.Invariant($"CALIBRATION recorded={calibration.RecordedCount} simulated={calibration.SimulatedCount} count_delta={calibration.CountDelta} matched={calibration.Matched.Count} max_delta_min={calibration.MaxAbsDeltaMinutes:0.###} median_delta_min={calibration.MedianAbsDeltaMinutes:0.###} verdict={calibration.Verdict}"));
     }
 }

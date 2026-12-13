@@ -93,7 +93,7 @@ public sealed class RemoteLaneOccupancyHeartbeatTests
 
     [Xunit.Theory]
     [Xunit.InlineData(-1)]
-    [Xunit.InlineData(2)]
+    [Xunit.InlineData(DotnetBuildEnvironmentManager.StableSlotCount)]
     public void InvalidSlot_WritesNothing(int slot)
     {
         using var fixture = new RemoteRun();

@@ -54,7 +54,7 @@ internal static class GoalPriorityAdvisories
         try { action(); }
         catch (Exception exception)
         {
-            Console.Error.WriteLine($"Priority {kind} advisory unavailable: {exception.Message.Replace('\r', ' ').Replace('\n', ' ')}");
+            Console.Error.WriteLine($"Priority {kind} advisory unavailable: {OneLineText.Flatten(exception.Message)}");
         }
     }
 }

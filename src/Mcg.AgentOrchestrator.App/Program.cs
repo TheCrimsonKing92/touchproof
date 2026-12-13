@@ -755,6 +755,7 @@ try
     (currentGoal, stateHydrated) = await StartupSqliteRetry.RunAsync(workspace.SqliteStatePath, "state-hydration",
         () => CliReadOnlyStartupHydration.PrepareStartupAsync(startupArgs, stateRepository));
     if (initializesWorkerTracking && !CliReadOnlyCommandRunner.IsReadOnlyCommand(startupArgs) &&
+        !CliPersistentStateRunner.RequiresKernelBacklogState(startupArgs) &&
         !CliPersistentStateRunner.IsIntentOnlyAttentionCommand(startupArgs) &&
         !RecordControlReceiptCommand.IsCommand(startupArgs) &&
         stateRepository is IProviderConnectionEvidenceStore providerEvidence &&

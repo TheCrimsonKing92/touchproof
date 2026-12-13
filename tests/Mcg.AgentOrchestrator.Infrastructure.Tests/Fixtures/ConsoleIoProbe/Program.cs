@@ -24,6 +24,8 @@ if (args.Length > 0 && args[0] == "--hold-for-event")
 if (args.Length > 0 && args[0] == "--startup-launch") return StartupPipeProbe.Launch(args[1..]);
 if (args.Length > 0 && args[0] == "--conhost-experiment") return await ConsoleHostExperimentProbe.Run(args[1..]);
 if (args.Length > 0 && args[0] == "--git-direct-launch") return GitDirectLaunchProbe.Run(args[1..]);
+if (args.Length > 0 && args[0] == "--provider-status-console") return await ProviderStatusConsoleProbe.Run();
+if (args.Length == 2 && args[0] == "--observe-provider-console") return ProviderStatusConsoleProbe.ObserveNode(args[1]);
 if (args.Length > 0 && args[0] == "--fixture-git-replay") return FixtureGitReplay.Run(args[1..]);
 if (args.Length > 0 && args[0] == "--write-console-text")
 {

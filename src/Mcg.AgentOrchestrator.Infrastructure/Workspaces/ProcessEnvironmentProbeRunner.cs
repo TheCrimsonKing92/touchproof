@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -97,7 +98,7 @@ public sealed class ProcessEnvironmentProbeRunner : IEnvironmentProbeRunner
             catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         }
 
-        string ReadTail() { lock (tail) return tail.ToString().Replace('\r', ' ').Replace('\n', ' '); }
+        string ReadTail() { lock (tail) return OneLineText.Flatten(tail.ToString()); }
         async Task<bool> Drain(StreamReader reader)
         {
             var buffer = new char[512];

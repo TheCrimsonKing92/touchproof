@@ -1,4 +1,5 @@
 using System.Globalization;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -87,7 +88,7 @@ public sealed class AcceptanceGateEngineException : Exception
 
     private static string BoundSingleLine(string value)
     {
-        var singleLine = value.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var singleLine = OneLineText.Flatten(value, new(CollapseCrLf: false)).Trim();
         return singleLine.Length <= BoundedMessageLength
             ? singleLine
             : singleLine[..BoundedMessageLength];

@@ -19,7 +19,7 @@ internal static class CliProviderConnectionsCheckCommand
                 return new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
             }, new ProviderConnectionStatusAdapters(workspace.RootDirectory), Console.Out, Console.Error);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not ProviderCliTestHostLaunchException)
         {
             await Console.Error.WriteLineAsync("Provider connection configuration could not be read.");
             return 1;

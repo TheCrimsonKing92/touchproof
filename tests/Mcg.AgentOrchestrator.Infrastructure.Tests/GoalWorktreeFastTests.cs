@@ -230,6 +230,7 @@ public sealed class GoalWorktreeFastTests
         var lockPath = Path.Combine(leaseRoot, $"{Guid.NewGuid():N}.lock");
         var stream = new FileStream(lockPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         var environment = new DotnetBuildEnvironment(
+            // This fake lease holds a private lock and leaves the stable slot grid free.
             "fake-lifecycle-slot",
             leaseRoot,
             Path.Combine(leaseRoot, "artifacts"),

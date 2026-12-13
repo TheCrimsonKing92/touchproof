@@ -81,9 +81,7 @@ internal static class FindingRoundRedCoverage
         FailedGoalFindingObservation Route()
         {
             if (coverage.Remaining.Count > 0)
-                return FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
-                    "Focused evidence completed; another distinct request from the same finding round remains pending: " +
-                    $"next_request={coverage.Remaining[0].Identity}; completed_receipt_id={receipt.ReceiptId}.");
+                return AnotherRequestPending(coverage.Remaining[0].Identity, receipt.ReceiptId);
             if (settled.RequiredCap(goal, task) is { } unavailable)
                 return FindingRoundBatchSchedule.BuildRunCapDecision(goal, task, unavailable.Batch, unavailable.Count,
                     unavailable.ReceiptId, candidateSha, fingerprint, recordRequest);
@@ -95,6 +93,12 @@ internal static class FindingRoundRedCoverage
 
         return (Route, reusedRedDecision is null && (!receipt.Passed || completedGreen) ? delivery : null);
     }
+
+    internal static FailedGoalFindingObservation AnotherRequestPending(string nextIdentity, string receiptId) =>
+        FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
+            "Focused evidence completed; another distinct request from the same finding round remains pending: " +
+            $"next_request={nextIdentity}; completed_receipt_id={receiptId}.")
+            with { HoldOwner = ConductorHoldOwner.BackgroundAttempt };
 
     internal static Coverage Evaluate(
         IReadOnlyList<FindingEvidenceBatch> batches, TaskSpec task, IReadOnlyList<ProgressEvent> timeline,

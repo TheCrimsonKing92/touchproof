@@ -28,7 +28,7 @@ internal static class ReviewFindingParseRejectionNote
 
     private static string Bound(string value)
     {
-        var normalized = value.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var normalized = OneLineText.Flatten(value).Trim();
         return normalized.Length <= FragmentLimit
             ? normalized
             : normalized[..FragmentLimit] + "...";

@@ -442,14 +442,12 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
             Assert.DoesNotContain(tick!.ProgressLines!, line =>
                 line.Contains("reason=parallel-acceptance-slot-cap", StringComparison.Ordinal));
 
-            using var permit0 = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
-                DotnetBuildEnvironmentManager.TryAcquireLeaseExecutionLock(
-                    DotnetBuildEnvironmentManager.CreateStableSlotAttempt(0),
-                    TimeSpan.Zero)).Lease;
-            using var permit1 = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
-                DotnetBuildEnvironmentManager.TryAcquireLeaseExecutionLock(
-                    DotnetBuildEnvironmentManager.CreateStableSlotAttempt(1),
-                    TimeSpan.Zero)).Lease;
+            using var permit0 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
+                DotnetBuildEnvironmentManager.CreateStableSlotAttempt(0), timeout: TimeSpan.Zero);
+            using var permit1 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
+                DotnetBuildEnvironmentManager.CreateStableSlotAttempt(1), timeout: TimeSpan.Zero);
+            using var permit2 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
+                DotnetBuildEnvironmentManager.CreateStableSlotAttempt(2), timeout: TimeSpan.Zero);
             var probe = DotnetBuildEnvironmentManager.CreateAttempt(
                 new GoalId("abcdefabcdefabcdefabcdefabcdefab"),
                 "independent-width-probe");
@@ -457,7 +455,7 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
                 DotnetBuildEnvironmentManager.TryAcquireFirstAvailableBuildPermit(probe, TimeSpan.Zero));
 
             Assert.Equal(2, ConductorBatchLoop.DefaultParallelAcceptanceCapacity);
-            Assert.Equal(2, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount);
+            Assert.Equal(3, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount);
             Assert.Equal(DotnetBuildEnvironmentManager.BuildConcurrencySlotCount, busy.BusySlots.Count);
         }
         finally
@@ -871,32 +869,9 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
                 kernel,
                 $"Update src/Mcg.AgentOrchestrator.App/Orchestration/Slot{index}.cs"))
             .ToArray();
-        for (var attempt = 1;
-             attempt < 128 &&
-             goals
-                 .Take(DotnetBuildEnvironmentManager.BuildConcurrencySlotCount)
-                 .Select(BuildPermitIndex)
-                 .Distinct()
-                 .Count() < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount;
-             attempt++)
-        {
-            kernel = new AgentOrchestratorKernel();
-            goals = Enumerable.Range(0, ConductorBatchLoop.DefaultParallelAcceptanceCapacity + 1)
-                .Select(index => CreateVerifiedSimpleGoal(
-                    kernel,
-                    $"Update src/Mcg.AgentOrchestrator.App/Orchestration/Slot{index}.cs"))
-                .ToArray();
-        }
-        if (goals
-            .Take(ConductorBatchLoop.DefaultParallelAcceptanceCapacity)
-            .Select(BuildPermitIndex)
-            .Distinct()
-            .Count() < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount)
-        {
-            throw new InvalidOperationException(
-                $"Could not generate {ConductorBatchLoop.DefaultParallelAcceptanceCapacity} acceptance goals " +
-                $"covering {DotnetBuildEnvironmentManager.BuildConcurrencySlotCount} build permits after 128 attempts.");
-        }
+        var storageRoot = new DotnetBuildStorageRoot(isolatedRoot.Value);
+        var permitIndices = Enumerable.Range(0, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount).ToArray();
+        var otherBuilds = new List<DotnetBuildEnvironmentLease>();
 
         using var release = new ManualResetEventSlim(false);
         using var firstWaveStarted = new CountdownEvent(ConductorBatchLoop.DefaultParallelAcceptanceCapacity);
@@ -910,6 +885,13 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
 
         try
         {
+            foreach (var index in permitIndices.Skip(ConductorBatchLoop.DefaultParallelAcceptanceCapacity))
+            {
+                otherBuilds.Add(DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
+                    DotnetBuildEnvironmentManager.CreateStableSlotAttempt(index, storageRoot: storageRoot),
+                    timeout: TimeSpan.Zero));
+            }
+
             var coordinator = ThreadedAcceptanceAttemptCoordinator(attemptRoot, out waitForAttempts);
             var driver = MakeDriver(
                 getFacts: goal => landed.Contains(goal.Id.Value)
@@ -969,13 +951,10 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
             var heldPermits = inFlightAttempts
                 .Select(ReadAcquirePermit)
                 .ToArray();
-            var configuredPermits = Enumerable
-                .Range(0, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount)
-                .Select(index => $"build-{index}")
-                .ToHashSet(StringComparer.Ordinal);
+            var configuredPermits = permitIndices.Select(index => $"build-{index}");
+            var occupiedPermits = heldPermits.Concat(otherBuilds.Select(lease => lease.Environment.SlotOwnerToken));
             Assert.All(inFlightAttempts, attempt => Assert.True(coordinator.HasLiveAttempt(attempt.GoalId)));
-            Assert.Equal(DotnetBuildEnvironmentManager.BuildConcurrencySlotCount, heldPermits.Distinct(StringComparer.Ordinal).Count());
-            Assert.All(heldPermits, permit => Assert.Contains(permit, configuredPermits));
+            Assert.Equal(configuredPermits.Order(StringComparer.Ordinal), occupiedPermits.Order(StringComparer.Ordinal));
 
             BatchTickSummary? saturatedTick = null;
             var saturatedSummary = new ConductorBatchLoop().Run(
@@ -1042,6 +1021,8 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
         }
         finally
         {
+            foreach (var lease in otherBuilds) lease.Dispose();
+            release.Set();
             waitForAttempts();
             TryDeleteDirectory(attemptRoot);
         }
@@ -3764,12 +3745,12 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
         var (_, goal) = SimpleGoal("Update src/Mcg.AgentOrchestrator.App/Orchestration/AllBusy.cs");
         var attemptRoot = CreateTempDirectory("mcg-conductor-acceptance-attempts");
         var candidate = ConductorParallelAcceptanceCandidate.Create(goal, 0, ["src/AllBusy.cs"], "branch", "main");
-        var slot0 = DotnetBuildEnvironmentManager.CreateStableSlotAttempt(0);
-        var slot1 = DotnetBuildEnvironmentManager.CreateStableSlotAttempt(1);
-        using var lease0 = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
-            DotnetBuildEnvironmentManager.TryAcquireLeaseExecutionLock(slot0, TimeSpan.Zero)).Lease;
-        using var lease1 = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
-            DotnetBuildEnvironmentManager.TryAcquireLeaseExecutionLock(slot1, TimeSpan.Zero)).Lease;
+        using var lease0 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
+            DotnetBuildEnvironmentManager.CreateStableSlotAttempt(0), timeout: TimeSpan.Zero);
+        using var lease1 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
+            DotnetBuildEnvironmentManager.CreateStableSlotAttempt(1), timeout: TimeSpan.Zero);
+        using var lease2 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
+            DotnetBuildEnvironmentManager.CreateStableSlotAttempt(2), timeout: TimeSpan.Zero);
         var clock = new RecordingTimeProvider();
         var waitStartedAt = clock.GetUtcNow();
         var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
@@ -3801,9 +3782,9 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
 
             Assert.False(ran);
             Assert.Contains("waitReason=all-permits-busy", output, StringComparison.Ordinal);
-            Assert.Contains("permit=build-0|build-1", output, StringComparison.Ordinal);
+            Assert.Contains("permit=build-0|build-1|build-2", output, StringComparison.Ordinal);
             Assert.Contains(
-                $"holderPid={Environment.ProcessId}|{Environment.ProcessId}",
+                $"holderPid={Environment.ProcessId}|{Environment.ProcessId}|{Environment.ProcessId}",
                 output,
                 StringComparison.Ordinal);
             Assert.DoesNotContain("permit=acceptance-", output, StringComparison.Ordinal);

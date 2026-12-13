@@ -10,7 +10,7 @@ internal sealed partial class ConductorBatchLoop
         var line = outcome switch
         {
             ConductorAdvanceOutcome.Executed e  => $"GOAL goal={label} result=executed state={e.FromState}{slot}",
-            ConductorAdvanceOutcome.Held h      => $"GOAL goal={label} result=held state={h.State}{slot} reason={SanitizeReason(h.Reason)}",
+            ConductorAdvanceOutcome.Held h      => $"GOAL goal={label} result=held state={h.State}{slot}{(h.Owner == ConductorHoldOwner.None ? "" : $" owner={h.Owner}")} reason={SanitizeReason(h.Reason)}",
             ConductorAdvanceOutcome.Escalated e => $"GOAL goal={label} result=escalated state={e.State}{slot} reason={SanitizeReason(e.Reason)}",
             ConductorAdvanceOutcome.Done d      => $"GOAL goal={label} result=done state={d.State}{slot}",
             _                                   => $"GOAL goal={label} result=unknown{slot}"

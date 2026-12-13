@@ -2204,7 +2204,7 @@ internal sealed partial class ConductorBatchLoop
             result = null!;
             return false;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not ProviderCliTestHostLaunchException)
         {
             if (TrySkipGoalLeftWorkingSet(kernel, goal, totalTicks, "advance-fault", tickLines, finishGoalWalk, out result)) return false;
 

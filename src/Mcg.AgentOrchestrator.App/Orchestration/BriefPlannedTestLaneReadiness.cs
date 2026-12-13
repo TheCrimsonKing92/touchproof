@@ -10,6 +10,7 @@ internal static class BriefPlannedTestLaneReadiness
 {
     internal const string PendingKind = "test-lane-placement-pending";
     internal const string ConfigurationKind = "test-lane-configuration";
+    internal const string ManifestConflictDeferredKind = "planned-test-lane-manifest-conflict-deferred";
     private const string PlacementManifestPath = "config/acceptance-manifest.json";
     private const string PlacementCoveragePinPath = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceExecutedLaneCoverageTests.cs";
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
@@ -35,6 +36,10 @@ internal static class BriefPlannedTestLaneReadiness
             if (!File.Exists(manifestPath))
                 throw new MissingAcceptanceManifestException(
                     AcceptanceManifestLocator.SearchedLocations(repositoryRoot, projectHomeDirectory));
+            if (AcceptanceManifestUnmergedProbe.IsUnmerged(repositoryRoot, manifestPath))
+                return [new GoalReadinessFinding(GoalReadinessSeverity.Info, ManifestConflictDeferredKind,
+                    "Planned-lane evaluation is deferred until the acceptance manifest conflict is resolved.", CanOverride: false)];
+
             var settings = AcceptanceGateEngineSettings.Load(repositoryRoot, projectHomeDirectory);
             declarations = ResolveSiblingCollections(declarations, repositoryRoot, settings.LaneTestSourceRoots);
             var lanes = settings.InfrastructureTestLanes;

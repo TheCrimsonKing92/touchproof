@@ -56,6 +56,7 @@ public sealed class BuildPermitBackgroundRepairPrecedenceTests : DotnetBuildEnvi
         var wait = TimeSpan.FromSeconds(1);
 
         using var remainingHolder = Hold(1);
+        using var thirdHolder = Hold(2);
         using (Hold(0))
         {
             AssertBusy(AcquireSlot(wait, repair, holderLabel));

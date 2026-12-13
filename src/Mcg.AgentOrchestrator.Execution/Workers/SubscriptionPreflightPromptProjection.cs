@@ -105,7 +105,7 @@ internal static class SubscriptionPreflightPromptProjection
         if (unparsed > 0) summary.AppendLine($"{unparsed} unparsed records; read the full report");
         return summary.ToString();
 
-        static string OneLine(string value) => value.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+        static string OneLine(string value) => OneLineText.Flatten(value);
         static string ReadString(JsonElement entry, string name, string fallback) =>
             entry.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String
                 ? OneLine(property.GetString()!) : fallback;

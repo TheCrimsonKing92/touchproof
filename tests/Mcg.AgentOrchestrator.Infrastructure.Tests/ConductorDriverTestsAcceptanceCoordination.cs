@@ -288,13 +288,9 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
         var workspace = ConductorDriverTestHelpers.CreateDispatchCheckpointWorkspace(root);
         var (kernel, goal) = SimpleGoal("Real dispatch checkpoint rollback");
         using var dispatchProcesses = new TestOwnedDispatchProcesses(kernel, () => kernel.GetGoal(goal.Id));
-        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(
+        ConductorDriverTestHelpers.PrepareDispatchCheckpointGoal(root, kernel, goal.Id,
             "Dispatch checkpoint rollback fixture is already refined.",
-            ["The ready task reaches the real dispatch checkpoint."],
-            VerificationClass.TestVerifiable,
-            [],
-            []));
-        GoalWorktrees.Ensure(root, goal.Id);
+            "The ready task reaches the real dispatch checkpoint.");
         var before = JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id));
         var persistAttempts = 0;
         var successfulCheckpointNotifications = 0;
@@ -309,7 +305,8 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
                 persistAttempts++;
                 if (persistAttempts == 1)
                     throw new SqliteException("injected busy checkpoint", 5);
-            });
+            },
+            providerStatusAdapters: ConductorDriverTestHelpers.SignedInProviderStatus(root));
         driver.DispatchRecordWriteSucceededSink = _ => successfulCheckpointNotifications++;
 
         ConductorAdvanceResult? advance = null;
@@ -337,13 +334,9 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
         var root = CreateTempDirectory();
         var workspace = ConductorDriverTestHelpers.CreateDispatchCheckpointWorkspace(root);
         var (kernel, goal) = SimpleGoal("Reject stale critical dispatch checkpoint");
-        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(
+        ConductorDriverTestHelpers.PrepareDispatchCheckpointGoal(root, kernel, goal.Id,
             "Critical checkpoint conflict fixture is already refined.",
-            ["No stale paid worker starts after an operator advances the task."],
-            VerificationClass.TestVerifiable,
-            [],
-            []));
-        GoalWorktrees.Ensure(root, goal.Id);
+            "No stale paid worker starts after an operator advances the task.");
         var task = goal.Tasks.Single();
         var authoritativeKernel = AgentOrchestratorKernel.FromSnapshot(
             new OrchestratorSnapshot([kernel.ExportGoalSnapshot(goal.Id)], []));
@@ -369,7 +362,8 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
                 checkpoint.ReplaceGoalWithSnapshot(authoritative);
                 throw new DispatchCheckpointConflictException(
                     "Critical dispatch checkpoint rejected stale state; worker start was aborted.");
-            });
+            },
+            providerStatusAdapters: ConductorDriverTestHelpers.SignedInProviderStatus(root));
         driver.DispatchRecordWriteSucceededSink = _ => successfulCheckpointNotifications++;
 
         var result = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative);
@@ -390,13 +384,9 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
         var root = CreateTempDirectory();
         var workspace = ConductorDriverTestHelpers.CreateDispatchCheckpointWorkspace(root);
         var (kernel, goal) = SimpleGoal("Honor terminal state during dispatch checkpoint");
-        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(
+        ConductorDriverTestHelpers.PrepareDispatchCheckpointGoal(root, kernel, goal.Id,
             "Terminal checkpoint conflict fixture is already refined.",
-            ["A concurrently cancelled goal cannot crash the conductor."],
-            VerificationClass.TestVerifiable,
-            [],
-            []));
-        GoalWorktrees.Ensure(root, goal.Id);
+            "A concurrently cancelled goal cannot crash the conductor.");
         var authoritativeKernel = AgentOrchestratorKernel.FromSnapshot(
             new OrchestratorSnapshot([kernel.ExportGoalSnapshot(goal.Id)], []));
         authoritativeKernel.CancelGoal(goal.Id, "Operator cancelled obsolete work.");
@@ -413,7 +403,8 @@ public sealed partial class ConductorDriverTestsAcceptanceCoordination
                 checkpoint.EvictTerminalGoalAggregates([goal.Id]);
                 throw new DispatchCheckpointConflictException(
                     "Critical dispatch checkpoint rejected terminal authoritative state; worker start was aborted.");
-            });
+            },
+            providerStatusAdapters: ConductorDriverTestHelpers.SignedInProviderStatus(root));
 
         var result = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative);
 

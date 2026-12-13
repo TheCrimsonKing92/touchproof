@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: all samples and timestamps are values; no external resources.
 public sealed class ActivationAdmissionHealthTrackerTests
@@ -37,13 +38,16 @@ public sealed class ActivationAdmissionHealthTrackerTests
             tracker.Observe(new(tick, false, 5, 1, 0), DateTimeOffset.UnixEpoch.AddSeconds((tick - 1) * 22));
         for (var tick = 12; tick <= 24; tick++)
             Assert.Equal(ActivationAdmissionHealthState.Healthy,
-                tracker.Observe(new(tick, false, 5, 1, 0, 2), DateTimeOffset.UnixEpoch.AddSeconds((tick - 1) * 22)).State);
+                tracker.Observe(new(tick, false, 5, 1, 0, DotnetBuildEnvironmentManager.BuildThrottleLimit),
+                    DateTimeOffset.UnixEpoch.AddSeconds((tick - 1) * 22)).State);
         Assert.Equal(ActivationAdmissionHealthState.StreakOpen,
             tracker.Observe(new(25, false, 5, 1, 0), DateTimeOffset.UnixEpoch.AddSeconds(528)).State);
     }
 
-    [Xunit.Fact]
-    public void OneEvidenceHeldPermit_TripsExactlyLikeZero()
+    [Xunit.Theory]
+    [Xunit.InlineData(1)]
+    [Xunit.InlineData(DotnetBuildEnvironmentManager.BuildThrottleLimit - 1)]
+    public void PartialEvidenceHeldPermits_TripExactlyLikeZero(int heldPermits)
     {
         ActivationAdmissionHealthVerdict Replay(int held)
         {
@@ -52,7 +56,7 @@ public sealed class ActivationAdmissionHealthTrackerTests
                 tracker.Observe(new(tick, false, 5, 1, 0, held), DateTimeOffset.UnixEpoch.AddSeconds((tick - 1) * 22));
             return tracker.Verdict;
         }
-        var verdict = Replay(1);
+        var verdict = Replay(heldPermits);
         Assert.Equal(Replay(0), verdict);
         Assert.Equal(ActivationAdmissionHealthState.Tripped, verdict.State);
         Assert.Equal(ConductorActivationRevertReason.AdmissionStalled, verdict.Reason);
@@ -64,7 +68,8 @@ public sealed class ActivationAdmissionHealthTrackerTests
     {
         var tracker = new ActivationAdmissionHealthTracker();
         for (var tick = 1; tick <= 8; tick++)
-            tracker.Observe(new(tick, true, 5, 1, 0, 2), DateTimeOffset.UnixEpoch.AddSeconds((tick - 1) * 43));
+            tracker.Observe(new(tick, true, 5, 1, 0, DotnetBuildEnvironmentManager.BuildThrottleLimit),
+                DateTimeOffset.UnixEpoch.AddSeconds((tick - 1) * 43));
         Assert.Equal(ConductorActivationRevertReason.AdmissionCensusFailing, tracker.Verdict.Reason);
     }
 

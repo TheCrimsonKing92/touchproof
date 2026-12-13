@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Terminal.Gui.Input;
 using static Mcg.AgentOrchestrator.App.OwnerConsole.OwnerConsoleProviderConnectionRows;
 
@@ -174,7 +175,8 @@ internal sealed class OwnerConsoleProviderConnectionsTab : IOwnerConsoleSettings
             result = await _connections.CheckAsync(profile.Id, _lifetime);
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
-        catch (Exception) { /* The selected row retains its last observation. */ }
+        catch (Exception ex) when (ex is not ProviderCliTestHostLaunchException)
+        { /* The selected row retains its last observation. */ }
         Post(() =>
         {
             if (profile.CheckRevision != revision || !_profiles.Contains(profile)) return;
