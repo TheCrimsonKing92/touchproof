@@ -23,7 +23,7 @@ public sealed class OwnerAnswerFileTests
         Assert.Equal(1, json.RootElement.GetProperty("schemaVersion").GetInt32());
         Assert.Equal(new[] { "engine/timeouts/defaultMinutes", "engine/timeouts/discoveryMinutes", "environment/dotnet-sdk" },
             json.RootElement.GetProperty("answers").EnumerateArray().Select(entry => entry.GetProperty("factKey").GetString()));
-        Assert.Empty(Directory.GetFiles(fixture.Root, ".owner-answers-*.tmp"));
+        Assert.Empty(Directory.GetFiles(fixture.Root, "*.tmp"));
     }
 
     [Fact]
@@ -85,7 +85,7 @@ public sealed class OwnerAnswerFileTests
             [new("engine/timeouts/discoveryMinutes", "3", null, Recorded)]));
         Assert.NotNull(error);
         Assert.True(error is IOException or UnauthorizedAccessException, error.ToString());
-        Assert.Empty(Directory.GetFiles(fixture.Root, ".owner-answers-*.tmp"));
+        Assert.Empty(Directory.GetFiles(fixture.Root, "*.tmp"));
         Assert.Equal("preserve", File.ReadAllText(marker));
     }
 
