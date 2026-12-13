@@ -67,7 +67,7 @@ internal sealed partial class ConductorContinuitySupervisor
         private readonly object _gate = new();
         private readonly ActivationAdmissionHealthTracker _admissionHealth = new();
         private readonly ActivationAdmissionProbeTracker? _probe;
-        private readonly (TimeSpan Silence, TimeSpan Ceiling)? _firstTickLimits;
+        private readonly (ConductorActivationSilenceWindow Silence, TimeSpan Ceiling)? _firstTickLimits;
         private ConductorFirstTickProgressDeadline? _firstTick;
         private bool _admissionHealthyAtLastTick = true;
         private bool _started;
@@ -82,13 +82,15 @@ internal sealed partial class ConductorContinuitySupervisor
         private TaskCompletionSource _changed = NewSignal();
 
         internal ActivationMonitor(Func<DateTimeOffset> utcNow, ActivationAdmissionProbeTracker? probe = null,
-            (TimeSpan Silence, TimeSpan Ceiling)? firstTickLimits = null)
+            (ConductorActivationSilenceWindow Silence, TimeSpan Ceiling)? firstTickLimits = null)
         {
             _utcNow = utcNow;
             _probe = probe;
             _firstTickLimits = firstTickLimits;
             _launchedAt = _lastLineAt = utcNow();
         }
+
+        internal ConductorActivationSilenceWindow? SilenceWindow => _firstTickLimits?.Silence;
 
         internal void OnLine(string? line)
         {
@@ -127,7 +129,7 @@ internal sealed partial class ConductorContinuitySupervisor
                 {
                     _started = true;
                     if (_firstTickLimits is { } limits)
-                        _firstTick = new(_lastLineAt, limits.Silence, limits.Ceiling);
+                        _firstTick = new(_lastLineAt, limits.Silence.Window, limits.Ceiling);
                 }
                 else if (line.StartsWith("TICK_END ", StringComparison.Ordinal) &&
                     line.Contains(" activation=true", StringComparison.Ordinal) && _started)
@@ -259,7 +261,7 @@ internal sealed partial class ConductorContinuitySupervisor
         {
             cancellationToken.ThrowIfCancellationRequested();
             var snapshot = monitor.Snapshot();
-            string Detail(string detail) => DescribeFirstTick(detail,
+            string Detail(string detail) => DescribeFirstTick(detail, monitor.SilenceWindow,
                 started: snapshot.Started, completed: snapshot.Ticks > 0 && snapshot.FirstTick is null);
             var health = snapshot.AdmissionHealth;
             if (checkAdmissionHealth && health.State == ActivationAdmissionHealthState.Tripped)
@@ -384,20 +386,21 @@ internal sealed partial class ConductorContinuitySupervisor
             processCts.Cancel();
             var stopped = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);
             return new(false, ConductorActivationRevertReason.TickStall,
-                DescribeFirstTick("lastHealthyTick=0", started: true, expired: expired),
+                DescribeFirstTick("lastHealthyTick=0", monitor.SilenceWindow, started: true, expired: expired),
                 stopped, stopped?.TerminationConfirmed == true);
         }
     }
 
-    private string DescribeFirstTick(string detail, bool started = false, bool completed = false,
-        FirstTickLimit expired = FirstTickLimit.None)
+    private string DescribeFirstTick(string detail, ConductorActivationSilenceWindow? silenceWindow,
+        bool started = false, bool completed = false, FirstTickLimit expired = FirstTickLimit.None)
     {
         var result = expired != FirstTickLimit.None ? "expired" : completed ? "tick-completed" :
             started ? "interrupted" : "not-started";
         // The startup progress ceiling has its own diagnostic before LOOP_START.
         var ceilingField = started ? "ceiling" : "first-tick-hard-limit";
+        var silence = silenceWindow?.Window ?? _activationStallTimeout;
         return FormattableString.Invariant(
-            $"{detail} silence={_activationStallTimeout.TotalSeconds}s {ceilingField}={_tickStallBudget.TotalSeconds}s first-tick result={result} expired-limit={expired.ToString().ToLowerInvariant()}");
+            $"{detail} silence={silence.TotalSeconds}s {ceilingField}={_tickStallBudget.TotalSeconds}s first-tick result={result} expired-limit={expired.ToString().ToLowerInvariant()}");
     }
 
     private async Task<Task> WaitForSuccessorReadinessAsync(Task runTask, Task readiness, ActivationMonitor monitor,
@@ -428,13 +431,15 @@ internal sealed partial class ConductorContinuitySupervisor
         ConductorActivationBuild primaryBuild,
         ConductorActivationBuild? secondaryBuild,
         ConductorActivationRevertReason? reason,
-        string detail)
+        string detail,
+        ConductorActivationSilenceWindow? silenceWindow = null)
     {
         var (primaryRole, secondaryRole) = ActivationBuildRoles(status);
+        var derivation = silenceWindow is null ? "" : silenceWindow.Describe() + " ";
         var line = $"ACTIVATION_{status.ToUpperInvariant().Replace('-', '_')} " +
             $"{primaryRole}Commit={primaryBuild.CommitSha} {primaryRole}Build={primaryBuild.StagedBuildId} " +
             $"{secondaryRole}Commit={secondaryBuild?.CommitSha ?? "none"} {secondaryRole}Build={secondaryBuild?.StagedBuildId ?? "none"} " +
-            $"reason={reason?.ToString() ?? "none"} detail={Sanitize(detail)}";
+            $"{derivation}reason={reason?.ToString() ?? "none"} detail={Sanitize(detail)}";
         TryAppendConductEvent(line);
         var now = _timeProvider.GetUtcNow();
         eventStore.AppendAsync(new RunEventAppend(

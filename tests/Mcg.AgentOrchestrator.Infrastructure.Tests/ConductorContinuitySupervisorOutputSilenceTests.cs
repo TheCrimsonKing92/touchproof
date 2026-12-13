@@ -2,8 +2,132 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
+// Parallel-safe: scripted children, per-test clocks and private run event stores.
 public sealed class ConductorContinuitySupervisorOutputSilenceTests
 {
+    private const string TickEnd = "TICK_END tick=1 activation=true";
+    private const string DerivedDetail = "sampleCount=5 p90Seconds=720 floorSeconds=600 windowSeconds=1440 ";
+
+    [Xunit.Fact]
+    public void LongTickSpacingsChooseTwiceTheNearestRankP90()
+    {
+        var ticks = TickTimes(720, 840, 1800, 450);
+
+        var window = ConductorActivationSilenceWindow.Derive(ticks, TimeSpan.FromMinutes(10));
+
+        Assert.Equal(new ConductorActivationSilenceWindow(TimeSpan.FromHours(1), TimeSpan.FromMinutes(10),
+            TimeSpan.FromMinutes(30), 4), window);
+    }
+
+    [Xunit.Fact]
+    public void ShortTickSpacingsKeepTheConfiguredFloor()
+    {
+        var ticks = TickTimes(60, 70, 80, 90, 100, 110, 115, 120, 128, 191);
+        var floor = TimeSpan.FromMinutes(10);
+
+        var window = ConductorActivationSilenceWindow.Derive(ticks, floor);
+
+        Assert.Equal(new ConductorActivationSilenceWindow(floor, floor, TimeSpan.FromSeconds(128), 10), window);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(0)]
+    [Xunit.InlineData(1)]
+    public void FewerThanTwoTicksReportTheFloorWithNoSamples(int tickCount)
+    {
+        var floor = TimeSpan.FromMinutes(10);
+
+        var window = ConductorActivationSilenceWindow.Derive(TickTimes().Take(tickCount), floor);
+
+        Assert.Equal(new ConductorActivationSilenceWindow(floor, floor, TimeSpan.Zero, 0), window);
+    }
+
+    [Xunit.Fact]
+    public void OnlyTheLatestTwentyTicksContributeSpacings()
+    {
+        var ticks = TickTimes([.. Enumerable.Repeat(7200, 5), .. Enumerable.Repeat(60, 19)]);
+        var floor = TimeSpan.FromMinutes(10);
+
+        var window = ConductorActivationSilenceWindow.Derive(ticks.Reverse(), floor);
+
+        Assert.Equal(new ConductorActivationSilenceWindow(floor, floor, TimeSpan.FromMinutes(1), 19), window);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(true)]
+    [Xunit.InlineData(false)]
+    public async Task FifteenMinuteFirstTickIsAdoptedWithDerivedWindow(bool periodicOutput)
+    {
+        using var workspace = new FirstTickWorkspace();
+        await workspace.SeedAsync();
+        (int, string)[] output = periodicOutput ? [(5, "progress"), (10, "progress"), (15, TickEnd)] : [(15, TickEnd)];
+
+        var (startedAt, events) = await RunFirstTickAsync(workspace, 60, output);
+
+        var adopted = Assert.Single(events, evt => evt.Operation == "activation" && evt.Status == "adopted");
+        Assert.DoesNotContain(events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(startedAt.AddMinutes(15), adopted.OccurredAt);
+        Assert.Contains(DerivedDetail, adopted.Detail, StringComparison.Ordinal);
+        Assert.Contains("silence=1440s ceiling=3600s first-tick result=tick-completed", adopted.Detail,
+            StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public async Task FirstTickRevertsAtDerivedDeadlineMeasuredFromLastOutput()
+    {
+        using var workspace = new FirstTickWorkspace();
+        await workspace.SeedAsync();
+
+        var (startedAt, events) = await RunFirstTickAsync(workspace, 60, [(5, "progress")]);
+
+        var reverted = Assert.Single(events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(startedAt.AddMinutes(5 + 24), reverted.OccurredAt);
+        Assert.Contains(DerivedDetail, reverted.Detail, StringComparison.Ordinal);
+        Assert.Contains("reason=TickStall", reverted.Detail, StringComparison.Ordinal);
+        Assert.Contains("silence=1440s ceiling=3600s first-tick result=expired expired-limit=silence",
+            reverted.Detail, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public async Task FirstTickCeilingExpiresBeforeTheDerivedWindow()
+    {
+        using var workspace = new FirstTickWorkspace();
+        await workspace.SeedAsync();
+
+        var (startedAt, events) = await RunFirstTickAsync(workspace, 15,
+            [(5, "progress"), (10, "progress"), (20, TickEnd)]);
+
+        var reverted = Assert.Single(events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(startedAt.AddMinutes(15), reverted.OccurredAt);
+        Assert.Contains(DerivedDetail, reverted.Detail, StringComparison.Ordinal);
+        Assert.Contains("reason=TickStall", reverted.Detail, StringComparison.Ordinal);
+        Assert.Contains("silence=1440s ceiling=900s first-tick result=expired expired-limit=ceiling",
+            reverted.Detail, StringComparison.Ordinal);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task UnavailableTickStoreUsesTheFloorWithoutWritingTheStore(bool corrupt)
+    {
+        using var workspace = new FirstTickWorkspace();
+        var token = TestContext.Current.CancellationToken;
+        byte[] invalidContents = [1, 2, 3, 4];
+        if (corrupt) await File.WriteAllBytesAsync(workspace.StorePath, invalidContents, token);
+
+        var (startedAt, events) = await RunFirstTickAsync(workspace, 60, []);
+
+        var reverted = Assert.Single(events, evt => evt.Operation == "activation" && evt.Status == "reverted");
+        Assert.Equal(startedAt.AddMinutes(10), reverted.OccurredAt);
+        Assert.Contains("sampleCount=0 p90Seconds=0 floorSeconds=600 windowSeconds=600 ",
+            reverted.Detail, StringComparison.Ordinal);
+        Assert.Contains("reason=TickStall", reverted.Detail, StringComparison.Ordinal);
+        Assert.Contains("silence=600s ceiling=3600s first-tick result=expired expired-limit=silence",
+            reverted.Detail, StringComparison.Ordinal);
+        if (corrupt) Assert.Equal(invalidContents, await File.ReadAllBytesAsync(workspace.StorePath, token));
+        else Assert.False(File.Exists(workspace.StorePath));
+    }
+
     [Xunit.Fact]
     public async Task SilentAdoptedSuccessorIsRecordedAsOutputSilenceDumpedStoppedAndRelaunchedOnSameBuild()
     {
@@ -228,6 +352,99 @@ public sealed class ConductorContinuitySupervisorOutputSilenceTests
         int expectedMinutes) =>
         Assert.Equal(TimeSpan.FromMinutes(expectedMinutes),
             ConductorContinuitySupervisor.ResolveOutputSilenceBudget(value, pollSeconds));
+
+    private static IReadOnlyList<DateTimeOffset> TickTimes(params int[] spacings)
+    {
+        var ticks = new List<DateTimeOffset> { DateTimeOffset.UnixEpoch };
+        foreach (var seconds in spacings)
+            ticks.Add(ticks[^1].AddSeconds(seconds));
+        return ticks;
+    }
+
+    private static async Task<(DateTimeOffset StartedAt, IReadOnlyList<RunEventAppend> Events)> RunFirstTickAsync(
+        FirstTickWorkspace workspace, int budgetMinutes, (int Minute, string Line)[] output)
+    {
+        var clock = new AdvancingClock();
+        var pendingOutput = new Queue<(int Minute, string Line)>(output);
+        var events = new RecordingEvents();
+        var childExit = new TaskCompletionSource<ConductorSupervisorProcessResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        ConductorSupervisorProcessRequest? candidate = null;
+        var host = new ScriptedHost((request, index, token) =>
+        {
+            if (index == 0) return DeliberateExit(request, "max-duration");
+
+            request.OnStandardOutputLine!("LOOP_READY lock=acquired");
+            request.OnStandardOutputLine("LOOP_START tick=0");
+            if (index == 1)
+            {
+                candidate = request;
+                token.Register(() => childExit.TrySetResult(new(-1, 101)));
+                return childExit.Task;
+            }
+
+            Assert.Equal(2, index);
+            Assert.Null(request.CommandPrefix);
+            request.OnStandardOutputLine(TickEnd);
+            return DeliberateExit(request, "stop-file");
+        });
+        var supervisor = new ConductorContinuitySupervisor(host, events,
+            timeProvider: clock, delay: (_, _) => Task.CompletedTask,
+            verifyRunClosure: (folder, _, _) => new(true, folder, 0, 0, "none", "fixture"),
+            inspectStores: () => [new("fixture-store", "fixture.db", 1, 1)],
+            stageSuccessor: _ => Prepared(), dotnetPath: "dotnet-test", activationHealthyTicks: 1,
+            activationStallTimeout: TimeSpan.FromMinutes(10), tickStallBudget: TimeSpan.FromMinutes(budgetMinutes),
+            activationDelay: (duration, _) =>
+            {
+                if (pendingOutput.TryPeek(out var next))
+                {
+                    var untilNextLine = clock.StartedAt.AddMinutes(next.Minute) - clock.GetUtcNow();
+                    if (untilNextLine <= duration)
+                    {
+                        pendingOutput.Dequeue();
+                        clock.Advance(untilNextLine);
+                        candidate!.OnStandardOutputLine!(next.Line);
+                        return Task.CompletedTask;
+                    }
+                }
+                clock.Advance(duration);
+                return Task.CompletedTask;
+            },
+            tickStallDelay: (_, _) =>
+            {
+                ConductorContinuityExitArtifact.Write(candidate!.ExitArtifactPath, new("stop-file", 1, 0, false));
+                childExit.SetResult(new(0, 101));
+                return Task.CompletedTask;
+            });
+
+        var token = TestContext.Current.CancellationToken;
+        var exit = await supervisor.RunAsync(["conduct", "--loop", $"--expected-state-directory={workspace.Path}"],
+            "C:\\repo", workspace.Path, "default", "default", cancellationToken: token).WaitAsync(token);
+        Assert.Equal(0, exit);
+        return (clock.StartedAt, events.Events);
+    }
+
+    private sealed class FirstTickWorkspace : IDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("mcg-first-tick-");
+        internal string Path => _directory.FullName;
+        internal string StorePath => System.IO.Path.Combine(Path, "run-events.db");
+
+        internal async Task SeedAsync()
+        {
+            var store = new SqliteRunEventStore(StorePath);
+            var token = TestContext.Current.CancellationToken;
+            foreach (var at in TickTimes(720, 720, 720, 720, 720))
+                await store.AppendAsync(new(RunEventTypes.ConductorTick, null, "conduct:tick", "Active", "tick",
+                    PayloadJson: null, OccurredAt: at), token);
+
+            // Handoff journal rows share the event type. They must not contribute samples.
+            await store.AppendAsync(new(RunEventTypes.ConductorTick, null, "LOOP_HANDOFF", "completed", "handoff",
+                PayloadJson: null, OccurredAt: DateTimeOffset.UnixEpoch.AddHours(4)), token);
+        }
+
+        public void Dispose() => _directory.Delete(recursive: true);
+    }
 
     private static ConductorContinuitySupervisor NewSupervisor(
         ScriptedHost host, RecordingEvents events, AdvancingClock clock,
