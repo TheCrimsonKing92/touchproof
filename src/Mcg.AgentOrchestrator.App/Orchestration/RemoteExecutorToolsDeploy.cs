@@ -84,11 +84,12 @@ internal sealed class RemoteExecutorToolsDeploy(
     private ExecutorSshdKeepAliveResult ApplySshdKeepAlive(RemoteLaneExecutorEntry entry, string sourceFolder)
     {
         var local = "";
-        var name = ExecutorSshdKeepAliveScript.UploadPrefix + Guid.NewGuid().ToString("N") + ".ps1";
+        var attempt = ExecutorSshdKeepAliveScript.UploadPrefix + Guid.NewGuid().ToString("N");
+        var name = attempt + ".ps1";
         var remoteNeedsCleanup = false;
         try
         {
-            local = Directory.CreateTempSubdirectory(ExecutorSshdKeepAliveScript.UploadPrefix).FullName;
+            local = Directory.CreateDirectory(Path.Combine(OrchestratorTempRoot.GetParent(), attempt)).FullName;
             File.WriteAllText(Path.Combine(local, name), ExecutorSshdKeepAliveScript.Script, new UTF8Encoding(true));
             remoteNeedsCleanup = true;
             var upload = transport([SshRemoteLaneExecutor.ScpPath, "-o", "BatchMode=yes", name, Destination(entry, name)],

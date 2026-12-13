@@ -7,14 +7,14 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class ExecutorSshdKeepAliveScriptTests
 {
     [Theory]
-    [InlineData("pwsh", "applied", null)]
-    [InlineData("powershell", "applied", null)]
-    [InlineData("pwsh", "failed", "validation_failed")]
-    [InlineData("powershell", "failed", "validation_failed")]
-    [InlineData("pwsh", "unchanged", null)]
-    [InlineData("powershell", "unchanged", null)]
-    [InlineData("powershell", "failed", "restart_task_failed")]
-    public void Script_ValidatesBeforeActivationAndUsesTheOneShotTask(string shell, string outcome, string? reason)
+    [InlineData(false, "applied", null)]
+    [InlineData(true, "applied", null)]
+    [InlineData(false, "failed", "validation_failed")]
+    [InlineData(true, "failed", "validation_failed")]
+    [InlineData(false, "unchanged", null)]
+    [InlineData(true, "unchanged", null)]
+    [InlineData(true, "failed", "restart_task_failed")]
+    public void Script_ValidatesBeforeActivationAndUsesTheOneShotTask(bool useWindowsPowerShell, string outcome, string? reason)
     {
         if (!OperatingSystem.IsWindows()) return;
         var container = InfrastructureTestSupport.CreateTempDirectory();
@@ -25,7 +25,7 @@ public sealed class ExecutorSshdKeepAliveScriptTests
             var text = outcome == "unchanged"
                 ? "# 雪\nClientAliveInterval 30\nClientAliveCountMax 4\n" + match
                 : "# 雪\r\n# clientaliveinterval=0\nPort 22\r\n" + match;
-            Encoding encoding = shell == "powershell" ? new UnicodeEncoding(false, true) : new UTF8Encoding(true);
+            Encoding encoding = useWindowsPowerShell ? new UnicodeEncoding(false, true) : new UTF8Encoding(true);
             var original = encoding.GetPreamble().Concat(encoding.GetBytes(text)).ToArray();
             var config = Path.Combine(root, "sshd_config");
             File.WriteAllBytes(config, original);
@@ -36,7 +36,10 @@ public sealed class ExecutorSshdKeepAliveScriptTests
             var wrapperPath = Path.Combine(root, "fixture.ps1");
             File.WriteAllText(wrapperPath, SchedulerFixture, new UTF8Encoding(true));
 
-            var start = new ProcessStartInfo(TestPowerShell.ForTheoryToken(shell))
+            var executable = useWindowsPowerShell
+                ? Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe")
+                : TestPowerShell.Executable;
+            var start = new ProcessStartInfo(executable)
             {
                 WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true
