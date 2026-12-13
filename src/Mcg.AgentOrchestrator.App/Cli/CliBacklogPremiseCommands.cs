@@ -97,5 +97,5 @@ internal static class CliBacklogPremiseCommands
         return false;
     }
 
-    private static string Title(BacklogItem item) => item.Title.Replace('\r', ' ').Replace('\n', ' ').Trim();
+    private static string Title(BacklogItem item) => OneLineText.Flatten(item.Title).Trim();
 }

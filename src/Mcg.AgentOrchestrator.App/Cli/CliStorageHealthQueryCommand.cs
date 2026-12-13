@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
@@ -47,5 +48,5 @@ internal static class CliStorageHealthQueryCommand
         IReadOnlyList<OrchestratorArtifactRegistry.Entry> entries) =>
         StorageHealthMeasurement.Build(orchestratorDirectory, entries);
 
-    private static string Cell(string value) => value.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+    private static string Cell(string value) => OneLineText.Flatten(value);
 }

@@ -65,7 +65,7 @@ internal static class CliCriterionNumberList
         var targetLines = requests.Select(request =>
         {
             var target = request.Target;
-            var text = target.Text.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
+            var text = OneLineText.Flatten(target.Text);
             return $"Target: {CriterionEvidenceObligation.DescribeCriterion(target.Version, target.Index)} {text[..Math.Min(80, text.Length)]}";
         }).ToArray();
         OperatorIntentSubmissionOutput.PrintCriterionEvidenceBatch(persisted, workspace.OrchestratorDirectory,

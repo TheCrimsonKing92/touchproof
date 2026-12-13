@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -52,7 +53,7 @@ internal static class CliFailureClustersQueryCommand
 
     private static string Family(string message)
     {
-        var cell = message.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+        var cell = OneLineText.Flatten(message);
         return cell.Length > 80 ? cell[..80] + "..." : cell;
     }
 
