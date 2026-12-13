@@ -26,9 +26,10 @@ internal sealed class AdmissionFactsDriverState
     }
 
     internal GateReadyCandidateProjectionResult ApplyApproval(Goal goal, GateReadyCandidateProjectionResult projection,
-        string? directory) => Active ? Reader!.ApplyApproval(goal.Id, projection) :
+        string? directory, Action<LandingApprovalObservation>? observe = null) =>
+        Active ? Reader!.ApplyApproval(goal.Id, projection, observe) :
         ConductorTickStepLedger.Measure("projection-owner-approval", () =>
-            GroupedAdmissionOwnerApprovalHold.Apply(projection, goal, directory));
+            GroupedAdmissionOwnerApprovalHold.Apply(projection, goal, directory, observe));
 
     internal AdditiveConflictProbeResult Probe(GoalId id, Func<AdditiveConflictProbeResult> live)
     {
