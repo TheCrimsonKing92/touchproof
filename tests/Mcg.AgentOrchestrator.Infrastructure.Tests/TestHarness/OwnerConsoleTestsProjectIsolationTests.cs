@@ -95,16 +95,13 @@ public sealed class OwnerConsoleTestsProjectIsolationTests
         foreach (var required in new[] { "--report-trx", "--report-trx-filename", "{trxFileName}", "--minimum-expected-tests" })
             Assert.Contains(required, arguments);
         Assert.DoesNotContain(arguments, argument => argument.StartsWith("--filter", StringComparison.OrdinalIgnoreCase));
-        var resolved = AcceptanceLaneMembership.ResolveOwnedCollections(
-            AcceptanceGateEngineSettings.Load(Root).InfrastructureTestLanes, AcceptanceTestClassSourceScanner.Scan(Root));
-        foreach (var lane in engine.GetProperty("infrastructureTestLanes").EnumerateArray())
-        {
-            var filter = lane.TryGetProperty("filter", out var raw) ? raw.GetString() :
-                Assert.Single(resolved, item => item.Name == lane.GetProperty("name").GetString()).Filter;
-            Assert.False(string.IsNullOrWhiteSpace(filter));
-            Assert.DoesNotContain("OwnerConsole", filter!, StringComparison.Ordinal);
-        }
-        var inventory = DeclaredTestProjectInventory.DeclaredProjects(AcceptanceGateEngineSettings.Load(Root));
+        var settings = AcceptanceGateEngineSettings.Load(Root);
+        var shardedClasses = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, Root)
+            .Select(item => item.FullName).ToHashSet(StringComparer.Ordinal);
+        var wholeProjectClasses = AcceptanceTestClassSourceScanner.ScanProject(Root, NewProject);
+        Assert.NotEmpty(shardedClasses);
+        Assert.All(wholeProjectClasses, item => Assert.DoesNotContain(item.FullName, shardedClasses));
+        var inventory = DeclaredTestProjectInventory.DeclaredProjects(settings);
         Assert.Contains(NewProject, inventory);
         Assert.Contains(AcceptancePolicyShardPlanner.StorageRetentionTestsProject, inventory);
     }

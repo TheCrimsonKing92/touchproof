@@ -26,7 +26,7 @@ internal static class AcceptanceInfrastructureLaneResolver
         var inputs = AcceptanceClassDurationHistoryStore.ReadModelInputs(worktreePath, pool.HistoryWindow, out var failureReason);
         var medians = inputs.ToDictionary(pair => pair.Key, pair => pair.Value.Seconds, StringComparer.Ordinal);
         var expansion = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes,
-            AcceptanceTestClassSourceScanner.Scan(worktreePath), medians, pool, inputs);
+            ResolveClassCensus(settings, worktreePath), medians, pool, inputs);
         return expansion with { Layout = expansion.Layout! with { HistoryReadFailure = failureReason }, ClassMedians = medians };
     }
 
@@ -41,8 +41,7 @@ internal static class AcceptanceInfrastructureLaneResolver
                         AcceptanceTestClassSourceScanner.Scan(worktreePath, sourceTexts)), null);
 
         // Identity binds each group's coverage before history can affect scheduling.
-        var classes = sourceTexts is null ? AcceptanceTestClassSourceScanner.Scan(worktreePath) :
-            AcceptanceTestClassSourceScanner.Scan(worktreePath, sourceTexts);
+        var classes = ResolveClassCensus(settings, worktreePath, sourceTexts);
         var (handLanes, members, constraints) = AcceptanceBalancedLaneExpander.Partition(
             settings.InfrastructureTestLanes, classes, pool);
         var lanes = handLanes.ToList();
@@ -51,12 +50,30 @@ internal static class AcceptanceInfrastructureLaneResolver
             var group = constraints[constraint.Name];
             if (group.Count > 0)
                 lanes.Add(AcceptanceBalancedLaneExpander.CreateMemberLane($"{constraint.Name} 1",
-                    group.Select(item => item.FullName), pool, constraint.ExclusiveResourceKeys));
+                    group.Select(item => item.FullName), pool, constraint.ExclusiveResourceKeys,
+                    requiresBuildSystemChange: constraint.RequiresBuildSystemChange));
         }
         if (members.Count > 0)
             lanes.Add(AcceptanceBalancedLaneExpander.CreateMemberLane($"{pool.LaneNamePrefix} 1",
                 members.Select(item => item.FullName), pool, pool.ExclusiveResourceKeys));
         lanes.Add(AcceptanceBalancedLaneExpander.CreateResidualLane(classes, pool));
         return new(lanes, null);
+    }
+
+    internal static IReadOnlyList<AcceptanceTestClassDescriptor> ResolveClassCensus(
+        AcceptanceGateEngineSettings settings, string worktreePath, SelectionSourceTexts? sourceTexts = null)
+    {
+        var project = settings.DeclaredDotnetTestChecks
+            .FirstOrDefault(AcceptancePolicyShardPlanner.IsBroadInfrastructureTestCheck)?.Project;
+        if (project is null || !File.Exists(Path.Combine(worktreePath, project)))
+            return sourceTexts is null ? AcceptanceTestClassSourceScanner.Scan(worktreePath) :
+                AcceptanceTestClassSourceScanner.Scan(worktreePath, sourceTexts);
+
+        // The broad check runs only its own assembly. Extracted test projects run as separate checks.
+        var projectPath = Path.GetFullPath(project, worktreePath);
+        var files = ImpactReplayChangedSourceRouting.ReadTestProject(projectPath)?.Sources.ToArray() ?? [];
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        return AcceptanceTestClassSourceScanner.ScanWithLaneConstants(worktreePath, files, sourceTexts,
+            new HashSet<string>(pathComparer) { Path.GetDirectoryName(projectPath)! }, testProjectPath: projectPath);
     }
 }

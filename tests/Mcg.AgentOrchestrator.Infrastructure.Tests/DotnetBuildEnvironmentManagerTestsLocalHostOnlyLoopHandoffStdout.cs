@@ -2,7 +2,8 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorLoopHandoffTestConditions;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Collection("DotnetBuildSlotsHostOnly")]
+[Xunit.Trait("Isolation", "DotnetBuildSlotsHostOnly")]
 public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffStdout : ConductorBatchLoopTests
 {
     public DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffStdout(ITestOutputHelper output)

@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection("ProcessSpawningHostBound")]
+[Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
 public sealed class ConductorSelfRelaunchTestsRootCheckout
 {
     [Theory]

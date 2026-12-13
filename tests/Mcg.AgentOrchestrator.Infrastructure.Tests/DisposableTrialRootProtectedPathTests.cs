@@ -2,6 +2,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 // Real Git fixture repositories and OS file-sharing behavior require the host-bound lane.
 [Xunit.Collection("ProcessSpawningHostBound")]
+[Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
 public sealed class DisposableTrialRootProtectedPathTests
 {
     [Xunit.Fact]

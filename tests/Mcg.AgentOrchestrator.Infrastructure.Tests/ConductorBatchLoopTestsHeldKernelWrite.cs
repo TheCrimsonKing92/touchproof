@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsHeldKernelWrite : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsHeldKernelWrite(ITestOutputHelper output) : base(output) { }

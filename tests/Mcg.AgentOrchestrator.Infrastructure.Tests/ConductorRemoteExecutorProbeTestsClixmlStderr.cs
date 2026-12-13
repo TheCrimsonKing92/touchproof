@@ -63,8 +63,13 @@ public sealed class ConductorRemoteExecutorProbeTestsClixmlStderr
             "$power = $null; try { $battery = Get-CimInstance -Namespace root/wmi -ClassName BatteryStatus -ErrorAction Stop | Select-Object -First 1; " +
             "if ($null -ne $battery) { $power = [bool]$battery.PowerOnline } } catch {}; " +
             "$diskFree = $null; try { $diskFree = [long]([System.IO.DriveInfo]::new($env:SystemDrive).TotalFreeSpace) } catch {}; " +
-            "$sshdSessions = $null; try { $sshdSessions = @(Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -eq 'sshd' }).Count } catch {}; " +
-            "[pscustomobject]@{ task = $task; powerOnline = $power; diskFreeBytes = $diskFree; sshdSessionCount = $sshdSessions } | ConvertTo-Json -Compress", script[preference.Length..]);
+            "$sshdSessions = $null; $sshdOldest = $null; try { " +
+            "$sshd = @(Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -eq 'sshd' }); $sshdSessions = $sshd.Count; " +
+            "$oldest = $null; foreach ($process in $sshd) { $start = $process.StartTime; if ($null -eq $start) { throw 'sshd start time unavailable' }; " +
+            "$start = $start.ToUniversalTime(); if ($null -eq $oldest -or $start -lt $oldest) { $oldest = $start } }; " +
+            "if ($null -ne $oldest) { $sshdOldest = $oldest.ToString('o', [Globalization.CultureInfo]::InvariantCulture) } } catch {}; " +
+            "[pscustomobject]@{ task = $task; powerOnline = $power; diskFreeBytes = $diskFree; " +
+            "sshdSessionCount = $sshdSessions; sshd_oldest_start_utc = $sshdOldest } | ConvertTo-Json -Compress", script[preference.Length..]);
     }
 
     private sealed class Fixture : IDisposable

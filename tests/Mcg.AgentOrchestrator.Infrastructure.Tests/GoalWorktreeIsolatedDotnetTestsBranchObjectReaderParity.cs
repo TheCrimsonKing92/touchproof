@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Repository = GoalWorktreeIsolatedDotnetTestsGitFactIndex.Repository;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class GoalWorktreeIsolatedDotnetTestsBranchObjectReaderParity
 {
     [Xunit.Theory]

@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json.Nodes;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedEvidenceBuildPhaseTimeout
     : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

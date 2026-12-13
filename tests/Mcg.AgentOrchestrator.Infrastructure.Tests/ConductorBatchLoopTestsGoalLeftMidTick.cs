@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsGoalLeftMidTick : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsGoalLeftMidTick(ITestOutputHelper output) : base(output) { }

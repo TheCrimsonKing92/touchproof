@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Mutates the process environment only in the serial build-slot collection, using private temporary roots.
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsSharedIsolatedRoot
 {
     [Xunit.Fact]

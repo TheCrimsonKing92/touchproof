@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 
 using static ConductorDriverTests;
 
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsRetryReservationReadmit : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsRetryReservationReadmit(ITestOutputHelper output) : base(output)

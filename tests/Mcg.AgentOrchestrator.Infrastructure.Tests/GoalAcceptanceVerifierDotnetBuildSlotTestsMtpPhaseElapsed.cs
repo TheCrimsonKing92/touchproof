@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 namespace GoalAcceptanceVerifierTestsMtpScenarios;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsMtpPhaseElapsed
     : GoalAcceptanceVerifierTestBase
 {

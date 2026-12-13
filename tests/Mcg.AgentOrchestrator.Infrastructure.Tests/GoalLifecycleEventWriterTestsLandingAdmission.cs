@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class GoalLifecycleEventWriterTestsLandingAdmission
 {
     [Fact]

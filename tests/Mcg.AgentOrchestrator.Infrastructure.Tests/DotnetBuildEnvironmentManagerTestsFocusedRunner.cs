@@ -8,6 +8,7 @@ using Microsoft.Win32.SafeHandles;
 using static DotnetBuildEnvironmentManagerTests;
 
 [Xunit.Collection(TestCollections.DotnetBuildEnvironmentManagerFocusedRunner)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsFocusedRunner : DotnetBuildEnvironmentManagerRootedTestBase
 {
     // Failsafe budget for FocusedRunner_AllSlotsHeld_ReportsNoSlotWithoutStartingDotnet. It is
