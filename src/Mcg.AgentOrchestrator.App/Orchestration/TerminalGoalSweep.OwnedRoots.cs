@@ -20,7 +20,8 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
     string? TreeOutputStoreRetentionSummary = null,
     int ForeignRowsReconciledCount = 0,
     int GoalRootsExamined = 0,
-    IReadOnlyList<GoalBuildRootIndexRow>? GoalRootIndexDefects = null)
+    IReadOnlyList<GoalBuildRootIndexRow>? GoalRootIndexDefects = null,
+    int? UnknownTempArtifactsDiscovered = null)
 {
     private const string ObserveOnlyPrefix = "observe-only unregistered build root: ";
     internal IReadOnlyList<string> OperatorEvents
@@ -62,6 +63,8 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
                 events.Add(UnstoredBuildRootRetentionSummary);
             if (TreeOutputStoreRetentionSummary is not null)
                 events.Add(TreeOutputStoreRetentionSummary);
+            if (UnknownTempArtifactsDiscovered is { } unknown)
+                events.Add($"SWEEP_TEMP_ARTIFACT_STARTUP unknown_count={unknown}");
             return events;
         }
     }
@@ -85,7 +88,9 @@ internal static partial class TerminalGoalSweep
         internal long ReapCursor;
         internal int ObservationCursor;
         internal readonly OwnedRunRootObservationLedger ObservationLedger = new();
-        internal readonly TempJanitorCadenceGate TempJanitorGate = new(TempJanitorCadenceGate.DefaultInterval);
+        internal TempArtifactEndTrigger TempArtifactTrigger = new();
+        internal bool TempArtifactsStartupReconciled;
+        internal readonly object TempArtifactGate = new();
         internal BuildRootChangeTrigger BuildRootTrigger = new();
         internal readonly object GoalRootGate = new();
         internal GoalBuildRootIndex? Index;
@@ -110,41 +115,87 @@ internal static partial class TerminalGoalSweep
     {
         var storage = storageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot();
         var state = sweepState ?? GetOwnedRootSweepState(stateDbPath, storage);
-        var janitorClock = clock ?? TimeProvider.System;
+        var ownerInspector = inspectGoalOwner ?? TerminalBuildRootOwnerIdentity.Inspect;
+        var ownerInspections = new Dictionary<(int, DateTimeOffset?), TerminalBuildRootOwnerInspection>();
+        TerminalBuildRootOwnerInspection InspectOnce(int pid, DateTimeOffset? startedAt)
+        {
+            if (!ownerInspections.TryGetValue((pid, startedAt), out var inspection))
+            {
+                inspection = ownerInspector(pid, startedAt);
+                ownerInspections.Add((pid, startedAt), inspection);
+            }
+            return inspection;
+        }
+
         var result = ExecuteOwnedBuildRootReap(
             () => ReapOwnedBuildRootsCore(stateDbPath, storage, state, usesSharedStorageRoot: storageRoot is null,
                 reclaimGoalRoots: reclaimGoalRoots, requireSharedRootOwnership: storageRoot is null,
-                policy: policy, timeProvider: clock, inspectGoalOwner: inspectGoalOwner, goals: goals,
+                policy: policy, timeProvider: clock, inspectGoalOwner: InspectOnce, goals: goals,
                 goalRootFiles: goalRootFiles, reconcileAtStartup: reclaimGoalRoots,
                 beginConductorStartup: beginConductorStartup),
             writeFailureScope: storageRoot);
 
-        var artifactReport = "temp-artifact-janitor skipped=cadence";
-        if (state.TempJanitorGate.TryBeginPass(janitorClock))
-        {
-            artifactReport = ConductorTickStepLedger.Measure("owned-root-temp-janitor", () =>
-            {
-                try
-                {
-                    var janitorTempRoot = tempRoot ?? Path.GetTempPath();
-                    var janitorTempParent = orchestratorTempParent ?? OrchestratorTempRoot.GetParent(janitorTempRoot);
-                    return TempRootJanitor.ReapLeakedTempArtifacts(janitorTempRoot, janitorTempParent, janitorClock).SummaryLine;
-                }
-                catch (Exception ex)
-                {
-                    return $"temp-artifact-janitor failed={ex.GetType().Name}";
-                }
-            });
-        }
+        var diagnostics = new List<string>();
+        var (artifactReport, unknownArtifacts) = ConductorTickStepLedger.Measure("owned-root-temp-janitor",
+            () => ReapTempArtifacts(state, reclaimGoalRoots, beginConductorStartup, tempRoot,
+                orchestratorTempParent, clock ?? TimeProvider.System, InspectOnce, diagnostics));
 
         var observation = $"owned-root-reap roots_examined={result.ProcessedCount + result.GoalRootsExamined} roots_removed={result.RemovedCount} " +
             $"foreign_rows_reconciled={result.ForeignRowsReconciledCount} {artifactReport}";
         return result with
         {
-            ObserveOnlyReports = [.. result.ObserveOnlyReports, observation],
+            ObserveOnlyReports = [.. result.ObserveOnlyReports, observation, .. diagnostics],
+            UnknownTempArtifactsDiscovered = unknownArtifacts,
             OrphanFixtureEvents = ConductorTickStepLedger.Measure("owned-root-orphan-fixtures",
                 () => ReapOrphanFixtures(stateDbPath))
         };
+    }
+
+    private static (string Summary, int? UnknownArtifacts) ReapTempArtifacts(OwnedRootSweepState state,
+        bool reclaimGoalRoots, bool beginConductorStartup, string? tempRoot, string? orchestratorTempParent,
+        TimeProvider clock, Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> inspect, List<string> diagnostics)
+    {
+        lock (state.TempArtifactGate)
+        {
+            if (beginConductorStartup)
+            {
+                state.TempArtifactTrigger = new();
+                state.TempArtifactsStartupReconciled = false;
+            }
+            var startup = (reclaimGoalRoots || beginConductorStartup) && !state.TempArtifactsStartupReconciled;
+            state.TempArtifactsStartupReconciled |= startup;
+            try
+            {
+                var janitorTempRoot = tempRoot ?? Path.GetTempPath();
+                var janitorTempParent = orchestratorTempParent ?? OrchestratorTempRoot.GetParent(janitorTempRoot);
+                var ledger = new TempArtifactOwnerLedger(janitorTempParent);
+                var owners = ledger.ReadOwners(diagnostic => diagnostics.Add($"temp-artifact-janitor {diagnostic}"));
+                var endedOwners = state.TempArtifactTrigger.SelectEndedOwners(owners, inspect);
+                TempArtifactJanitorReport report;
+                string trigger;
+                if (startup)
+                {
+                    trigger = "startup";
+                    report = TempRootJanitor.ReconcileTempArtifacts(janitorTempRoot, janitorTempParent, ledger, endedOwners, clock);
+                }
+                else if (endedOwners.Count > 0)
+                {
+                    trigger = "owner-ended";
+                    report = TempRootJanitor.ReapRecordedArtifacts(janitorTempRoot, janitorTempParent, ledger, endedOwners);
+                }
+                else
+                {
+                    return ("temp-artifact-janitor trigger=none entries_enumerated=0", null);
+                }
+                diagnostics.AddRange(report.Diagnostics.Select(diagnostic => $"temp-artifact-janitor {diagnostic}"));
+                return ($"{report.Reap.SummaryLine} trigger={trigger} records_removed={report.RecordsRemoved}",
+                    report.UnknownArtifactsDiscovered);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return ($"temp-artifact-janitor failed={ex.GetType().Name}", null);
+            }
+        }
     }
 
     // A temporary or scoped store cannot prove that a root in the shared folder is orphaned.

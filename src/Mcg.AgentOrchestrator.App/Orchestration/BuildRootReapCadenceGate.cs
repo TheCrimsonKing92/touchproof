@@ -72,3 +72,23 @@ internal sealed class BuildRootChangeTrigger
     private static bool IsTerminal(GoalStatus status) =>
         status is GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded;
 }
+
+internal sealed class TempArtifactEndTrigger
+{
+    private readonly HashSet<TempArtifactOwner> _observedEnded = [];
+
+    internal IReadOnlyList<TempArtifactOwner> SelectEndedOwners(IReadOnlyList<TempArtifactOwner> owners,
+        Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> inspect)
+    {
+        _observedEnded.IntersectWith(owners);
+        var ended = new List<TempArtifactOwner>();
+        foreach (var owner in owners)
+        {
+            if (_observedEnded.Contains(owner) || inspect(owner.ProcessId, owner.StartedAt).ProtectsRoot)
+                continue;
+            _observedEnded.Add(owner);
+            ended.Add(owner);
+        }
+        return ended;
+    }
+}
