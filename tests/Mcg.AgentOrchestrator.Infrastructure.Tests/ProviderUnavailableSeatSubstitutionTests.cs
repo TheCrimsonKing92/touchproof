@@ -848,20 +848,21 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
                     "Update src/Expensive.cs.", "Implement the change in src/Expensive.cs.")
                 : CreateAssignedGoal(GoalId.New(), assigned, "Update the fixture.", "Implement the fixture change.")).Id;
             Evidence = InfrastructureTestSupport.CreateMigratedStateRepository(_workspace.SqliteStatePath);
-            _adapter = new(_root, (request, _) =>
+            _adapter = ProviderConnectionAdapterTests.CreateAdapterWithDiscovery(_root, request =>
             {
                 CheckCalls++;
+                Assert.Equal("codex.exe", Path.GetFileName(request.FileName));
                 Assert.Equal(new[] { "login", "status" }, request.Arguments);
                 if (CodexTimesOut)
-                    return System.Threading.Tasks.Task.FromResult(new WorkerProcessRunResult(124, "", "", TimedOut: true));
+                    return new WorkerProcessRunResult(124, "", "", TimedOut: true);
 
-                return System.Threading.Tasks.Task.FromResult(CodexSignedIn
+                return CodexSignedIn
                     ? new WorkerProcessRunResult(0, "Logged in using ChatGPT", "")
-                    : new WorkerProcessRunResult(1, "Not logged in", ""));
-            }, executable =>
+                    : new WorkerProcessRunResult(1, "Not logged in", "");
+            }, _ =>
             {
                 LocateCalls++;
-                return executable;
+                return true;
             }, new FixedTimeProvider());
         }
 
@@ -889,11 +890,19 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
         internal async Task<IReadOnlyList<AgentDefinition>> ComposeClaudeOnlyRosterAsync()
         {
             Assert.False(File.Exists(_workspace.AgentCatalogPath));
-            var adapters = new ProviderConnectionStatusAdapters(_root, (request, _) =>
-                System.Threading.Tasks.Task.FromResult(request.FileName == "codex"
-                    ? new WorkerProcessRunResult(1, "Not logged in", "")
-                    : new WorkerProcessRunResult(0, """{"loggedIn":true,"authMethod":"claude.ai"}""", "")),
-                executable => executable, new FixedTimeProvider());
+            var adapters = ProviderConnectionAdapterTests.CreateAdapterWithDiscovery(_root, request =>
+            {
+                var executable = Path.GetFileName(request.FileName);
+                if (executable == "codex.exe")
+                {
+                    Assert.Equal(new[] { "login", "status" }, request.Arguments);
+                    return new WorkerProcessRunResult(1, "Not logged in", "");
+                }
+
+                Assert.Equal("claude.exe", executable);
+                Assert.Equal(new[] { "auth", "status", "--json" }, request.Arguments);
+                return new WorkerProcessRunResult(0, """{"loggedIn":true,"authMethod":"claude.ai"}""", "");
+            }, _ => true, new FixedTimeProvider());
             var discovery = await FirstRunAgentRoster.EnsureAsync(_workspace.AgentCatalogPath, true, _profiles, adapters, null);
             await Assert.IsType<FirstRunAgentRoster.Discovery>(discovery).SaveObservationsAsync(Evidence);
             Assert.True(File.Exists(_workspace.AgentCatalogPath));

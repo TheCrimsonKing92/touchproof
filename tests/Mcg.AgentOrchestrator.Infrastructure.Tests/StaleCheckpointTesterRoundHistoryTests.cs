@@ -230,7 +230,7 @@ public sealed class StaleCheckpointTesterRoundHistoryTests(WorkerBuildScopeDispa
                     // critical checkpoints, just as they do in the production loop.
                     baselines[snapshot.Id] = snapshot;
                     DurableBaselineUpdates++;
-                });
+                }, providerStatusAdapters: ConductorDriverTestHelpers.SignedInProviderStatus(workspace.RootDirectory));
         }
 
         internal ConductorAdvanceResult Advance()

@@ -233,7 +233,7 @@ public sealed class WorkerBuildOutputPublishHostTests
     {
         var rows = new List<string>();
         var launches = 0;
-        var host = new WorkerBuildRequestHost(reference ?? fixture.Reference, fixture.Time,
+        var host = new WorkerBuildRequestHost((reference ?? fixture.Reference) with { DeferWorkerSolutionPublication = false }, fixture.Time,
             observe: invocation =>
             {
                 if (invocation.Observations.Last().Phase == WorkerBuildPhase.Completed && !invocation.CustodyReleased &&

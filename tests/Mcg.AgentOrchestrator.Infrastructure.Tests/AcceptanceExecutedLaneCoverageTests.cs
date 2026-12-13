@@ -34,6 +34,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var drainCapLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorBatchLoopTestsSelfHandoffDrainCap).FullName!));
         Assert.StartsWith("DotnetBuildSlots ", drainCapLane.Name, StringComparison.Ordinal);
+        var methodSelectorLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(MtpTestRunnerScriptTestsMethodSelectors).FullName!));
+        Assert.StartsWith("Balanced ", methodSelectorLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,

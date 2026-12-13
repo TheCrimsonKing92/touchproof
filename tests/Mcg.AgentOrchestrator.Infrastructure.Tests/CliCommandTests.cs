@@ -198,6 +198,7 @@ public abstract class CliCommandTestBase : HostCapacityBoundTestBase
 
     private protected CliProcessResult RunAppCommand(string workingDirectory, params string[] arguments)
     {
+        SeedAppCommandRoster(workingDirectory, arguments);
         var appAssembly = Path.Combine(AppContext.BaseDirectory, "Mcg.AgentOrchestrator.App.dll");
         var startInfo = new ProcessStartInfo
         {
@@ -224,6 +225,19 @@ public abstract class CliCommandTestBase : HostCapacityBoundTestBase
     }
 
     private protected sealed record CliProcessResult(int ExitCode, string Stdout, string Stderr);
+
+    private static void SeedAppCommandRoster(string workingDirectory, IReadOnlyList<string> arguments)
+    {
+        // The test owns its roster. Only commands that can reach startup discovery need it.
+        if (arguments.Count == 0 ||
+            !CliHandledVerbRegistry.IsHandled(arguments[0]) ||
+            CliCommandCapabilities.Classify(arguments) != CliCommandCapability.Execution ||
+            CliReadOnlyCommandRunner.IsReadOnlyCommand(arguments))
+            return;
+
+        var path = OrchestratorWorkspace.ForDirectory(workingDirectory).AgentCatalogPath;
+        if (!File.Exists(path)) AgentCatalogStore.TryCreateNew(path, AgentCatalog.Default());
+    }
 
     private protected void WritePlanningBacklog(string root)
     {
@@ -498,6 +512,7 @@ public abstract class CliCommandTestBase : HostCapacityBoundTestBase
         string workingDirectory,
         IReadOnlyList<string> args)
     {
+        SeedAppCommandRoster(workingDirectory, args);
         var startInfo = new ProcessStartInfo
         {
             FileName = "dotnet",
@@ -536,6 +551,7 @@ public abstract class CliCommandTestBase : HostCapacityBoundTestBase
         IReadOnlyList<string> args,
         TimeSpan timeout)
     {
+        SeedAppCommandRoster(workingDirectory, args);
         var startInfo = new ProcessStartInfo
         {
             FileName = "dotnet",

@@ -106,8 +106,9 @@ public sealed class ProviderConnectionAdapterTests
 
     [Theory]
     [InlineData(".bat", ProviderConnectionResult.Unsupported)]
-    [InlineData(".cmd", ProviderConnectionResult.SignedIn)]
-    [InlineData(".ps1", ProviderConnectionResult.SignedIn)]
+    [InlineData(".cmd", ProviderConnectionResult.Unsupported)]
+    [InlineData(".ps1", ProviderConnectionResult.Unsupported)]
+    [InlineData(".exe", ProviderConnectionResult.SignedIn)]
     public async Task WindowsHostProbe_UsesFirstLauncherResolvedByDispatchShell(string extension, ProviderConnectionResult expected)
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -121,7 +122,7 @@ public sealed class ProviderConnectionAdapterTests
             File.WriteAllText(launcher, extension == ".ps1"
                 ? "$args -join ' ' | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'invocation.txt')\n'Logged in using ChatGPT'\nexit 0"
                 : script);
-            File.WriteAllText(Path.Combine(later, "codex.cmd"), script);
+            File.WriteAllText(Path.Combine(later, "codex" + extension), script);
 
             var childPath = (earlier + ";" + later).Replace("'", "''");
             var expectedPath = launcher.Replace("'", "''");
@@ -132,6 +133,14 @@ public sealed class ProviderConnectionAdapterTests
                 """;
             var adapter = new ProviderConnectionStatusAdapters(root.FullName, (request, token) =>
             {
+                if (request.FileName == launcher)
+                {
+                    Assert.Equal(".exe", extension);
+                    Assert.Equal(new[] { "login", "status" }, request.Arguments);
+                    Assert.True(request.RequireWindowlessConsole);
+                    File.WriteAllText(Path.Combine(earlier, "invocation.txt"), string.Join(' ', request.Arguments));
+                    return Task.FromResult(new WorkerProcessRunResult(0, "", "Logged in using ChatGPT"));
+                }
                 Assert.Equal(WorkerShell.Executable, request.FileName);
                 Assert.Contains("$PSModuleAutoLoadingPreference = 'None'", request.Arguments[^1]);
                 return WorkerProcessRunner.RunBoundedDirectAsync(request with
@@ -186,6 +195,30 @@ public sealed class ProviderConnectionAdapterTests
         Assert.Contains(report.Observations, o => o.ExecutionContext == ProviderConnectionContext.WorkerCredentialMaterial &&
             o.Result == ProviderConnectionResult.MaterialUnavailable);
         Assert.DoesNotContain(report.Observations, o => o.Result == ProviderConnectionResult.WorkerSucceeded);
+    }
+
+    internal static ProviderConnectionStatusAdapters CreateAdapterWithDiscovery(
+        string directory,
+        Func<WorkerProcessDirectRunRequest, WorkerProcessRunResult> runStatus,
+        Func<string, bool> isInstalled,
+        TimeProvider? time = null)
+    {
+        string? LocateFixtureExecutable(string executable) => isInstalled(executable)
+            ? Path.GetFullPath(Path.Combine(directory, executable + ".exe"))
+            : null;
+
+        return new(directory, (request, _) =>
+        {
+            if (request.FileName != WorkerShell.Executable)
+                return Task.FromResult(runStatus(request));
+
+            var command = request.Arguments[^1];
+            var executable = Assert.Single(new[] { "codex", "claude" }, name =>
+                command.Contains($"Get-Command -Name '{name}' -ErrorAction Stop", StringComparison.Ordinal));
+            var launcher = LocateFixtureExecutable(executable);
+            var output = launcher is null ? "missing\n" : $"native\n{launcher}\n";
+            return Task.FromResult(new WorkerProcessRunResult(0, output, ""));
+        }, locate: OperatingSystem.IsWindows() ? null : LocateFixtureExecutable, time: time);
     }
 
     private sealed class MemoryStore : IProviderConnectionEvidenceStore

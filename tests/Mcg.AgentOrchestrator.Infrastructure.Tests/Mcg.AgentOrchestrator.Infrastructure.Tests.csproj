@@ -27,6 +27,17 @@
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.3.2" />
     <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
+    <!-- The worker build host prefetches unconditional package declarations. -->
+    <PackageReference Include="Node.js.redist.win" Version="[24.22.1.1]" GeneratePathProperty="true" PrivateAssets="all" ExcludeAssets="all" />
+  </ItemGroup>
+  <!-- Keep the fixture Node runtime in the test output copied by focused verification. -->
+  <PropertyGroup>
+    <FixtureNodeArchitecture>x64</FixtureNodeArchitecture>
+    <FixtureNodeArchitecture Condition="'$(NETCoreSdkPortableRuntimeIdentifier)' == 'win-arm64'">arm64</FixtureNodeArchitecture>
+  </PropertyGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <None Include="$(PkgNode_js_redist_win)/tools/$(FixtureNodeArchitecture)/node.exe"
+          Link="provider-console-fixture/node.exe" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="Cli\**\*.cs" />

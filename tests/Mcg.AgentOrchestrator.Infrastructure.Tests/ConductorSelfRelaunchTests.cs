@@ -530,6 +530,8 @@ public sealed class ConductorSelfRelaunchTests
                 .GetResult();
             // Prepare every store while quiet; successor activation requires current schemas.
             StoreSetupRunner.Run(orchestratorDirectory);
+            var agentCatalogPath = Path.Combine(orchestratorDirectory, "agents.json");
+            AgentCatalogStore.Save(agentCatalogPath, AgentCatalog.Default());
             var lease = ConductorLoopLeaseController.Acquire(orchestratorDirectory);
             var appOutputDirectory = Path.Combine(root, "build-output");
             var resolverWrapper = Path.Combine(root, "resolve-test-run-dir.ps1");
@@ -564,7 +566,7 @@ public sealed class ConductorSelfRelaunchTests
                 UpdateHeadMarkerScriptPath: Path.Combine(repositoryRoot, "scripts", "Update-AppDllGitHeadMarker.ps1"),
                 ResolveRunDirectoryScriptPath: resolverWrapper,
                 StateStorePath: stateStorePath,
-                AgentCatalogPath: Path.Combine(orchestratorDirectory, "agents.json"),
+                AgentCatalogPath: agentCatalogPath,
                 WorkerProfilePath: Path.Combine(orchestratorDirectory, "worker-profiles.json"),
                 ModelFunctionCatalogPath: Path.Combine(orchestratorDirectory, "model-functions.json"),
                 DotnetPath: Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_DOTNET_PATH") ?? "dotnet",

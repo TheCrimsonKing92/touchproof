@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection("IsolatedProcessSpawning")]
@@ -11,6 +13,111 @@ public sealed class WorkerBuildTreeOutputReuseTests
     private const string Project = WorkerBuildRequestFixture.Project;
     private const string OtherProject = WorkerBuildRequestFixture.OtherProject;
     private const string Solution = "fixture.sln";
+
+    [Fact]
+    public async Task TwoTargetWorkerBuild_DeferredPublicationLaunchesOnlyRequestedProjects()
+    {
+        using var fixture = CreateFixture();
+        var run = await RunWorkerBuildAsync(fixture, "deferred", deferPublication: true);
+
+        Assert.True(run.Response.Outcome == WorkerBuildOutcome.Success, run.Response.Diagnostic);
+        Assert.Equal(0, run.Response.CompilerExitCode);
+        Assert.Equal("Host observed all scoped compiler/build exits successfully.", run.Response.Diagnostic);
+        Assert.Equal(2, run.Launches.Count);
+        Assert.Contains(Project, run.Launches);
+        Assert.Contains(OtherProject, run.Launches);
+        Assert.Equal("miss", run.Receipt.Cache);
+        Assert.Equal("deferred-to-consumer restore=not-found", run.Receipt.RefusalReason);
+
+        var invocation = Assert.Single(fixture.ReadJournaledInvocations(), item => item.Id == run.Response.InvocationId);
+        Assert.Equal(2, invocation.Observations.Count(item => item.Phase == WorkerBuildPhase.CompilerStarted));
+        var bin = Path.Combine(DotnetBuildEnvironmentManager.GoalArtifactsPath(fixture.GoalId, fixture.Storage), "bin");
+        Assert.NotEmpty(Directory.EnumerateFiles(bin, "Feature.dll", SearchOption.AllDirectories));
+        Assert.NotEmpty(Directory.EnumerateFiles(bin, "Other.dll", SearchOption.AllDirectories));
+        Assert.False(Directory.Exists(TreeBuildOutputStore.StoreDirectory(fixture.Storage.RootPath)));
+    }
+
+    [Fact]
+    public async Task TwoTargetWorkerBuild_PublicationNotDeferredBuildsSolutionLastAndPublishes()
+    {
+        using var fixture = CreateFixture();
+        await BuildWithWorkerAsync(fixture, "published", expectedLaunches: 3, expectedPublication: "published");
+
+        var (manifest, _) = ReadManifest(fixture);
+        Assert.Contains(manifest.Keys, path => Path.GetFileName(path) == "Feature.dll");
+        Assert.Contains(manifest.Keys, path => Path.GetFileName(path) == "Other.dll");
+    }
+
+    [Fact]
+    public async Task TwoTargetWorkerBuild_ProjectFailureMatchesAcrossDeferralSetting()
+    {
+        using var legacyFixture = CreateFixture(compilerFailure: true);
+        using var deferredFixture = CreateFixture(compilerFailure: true);
+        var legacy = await RunWorkerBuildAsync(legacyFixture, "failure", deferPublication: false);
+        var deferred = await RunWorkerBuildAsync(deferredFixture, "failure", deferPublication: true);
+
+        Assert.Equal(WorkerBuildOutcome.CompilerFailure, legacy.Response.Outcome);
+        Assert.Equal(1, legacy.Response.CompilerExitCode);
+        Assert.Equal("Host observed compiler/build exit failure.", legacy.Response.Diagnostic);
+        Assert.Equal(Project, Assert.Single(legacy.Launches));
+        Assert.Equal("skipped-compiler-failed restore=not-found", legacy.Receipt.RefusalReason);
+        Assert.Equal(legacy.Response.Outcome, deferred.Response.Outcome);
+        Assert.Equal(legacy.Response.CompilerExitCode, deferred.Response.CompilerExitCode);
+        Assert.Equal(legacy.Response.Diagnostic, deferred.Response.Diagnostic);
+        Assert.Equal(Project, Assert.Single(deferred.Launches));
+        Assert.Equal(legacy.Receipt.RefusalReason, deferred.Receipt.RefusalReason);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CacheHit_RestoresWithoutCompilerUnderEitherDeferralSetting(bool deferPublication)
+    {
+        using var fixture = CreateFixture();
+        var published = await BuildWithWorkerAsync(fixture, "publish");
+        var (_, outputs) = ReadManifest(fixture);
+
+        var run = await RunWorkerBuildAsync(fixture, "restore", deferPublication);
+
+        Assert.True(run.Response.Outcome == WorkerBuildOutcome.Success, run.Response.Diagnostic);
+        Assert.Empty(run.Launches);
+        Assert.Equal("hit", run.Receipt.Cache);
+        Assert.Equal("skipped-already-stored", run.Receipt.RefusalReason);
+        Assert.Equal(0d, run.Receipt.CpuMs);
+        var invocation = Assert.Single(fixture.ReadJournaledInvocations(), item => item.Id == run.Response.InvocationId);
+        Assert.DoesNotContain(invocation.Observations, item => item.Phase == WorkerBuildPhase.CompilerStarted);
+        Assert.Equal(new WorkerBuildRestoredEntry(published.TreeDigest, Path.GetFileName(Path.GetDirectoryName(outputs))!),
+            invocation.TryGetRestoredEntry());
+    }
+
+    [Fact]
+    public void Enrollment_CarriesDeferralSettingFromConductorPolicy()
+    {
+        using var fixture = new WorkerBuildRequestFixture(managedHost: true);
+        Assert.True(fixture.Reference.DeferWorkerSolutionPublication);
+        var workspace = OrchestratorWorkspace.ForProject("fixture", fixture.RepositoryRoot, dataRootDirectory: fixture.Root)
+            with { SqliteStatePath = fixture.StatePath };
+        Directory.CreateDirectory(workspace.OrchestratorDirectory);
+        var policyPath = Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json");
+        const string setting = "deferWorkerSolutionPublication";
+        var policy = ConductorAutonomyPolicy.Conservative;
+        var omitted = JsonNode.Parse(policy.ToJson())!.AsObject();
+        omitted.Remove(setting);
+        File.WriteAllText(policyPath, omitted.ToJsonString());
+        var operations = WorkerBuildInvocationOperations.ForWorkspace(
+            workspace, OrchestratorHome.ForInstallRoot(AppContext.BaseDirectory), fixture.Storage);
+
+        Assert.True(operations.Prepare(fixture.Kernel, fixture.GoalId, fixture.TaskId).DeferWorkerSolutionPublication);
+        File.WriteAllText(policyPath, (policy with { DeferWorkerSolutionPublication = false }).ToJson());
+        var disabled = operations.Prepare(fixture.Kernel, fixture.GoalId, fixture.TaskId);
+        Assert.False(disabled.DeferWorkerSolutionPublication);
+
+        var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var reference = JsonSerializer.SerializeToNode(disabled, jsonOptions)!.AsObject();
+        Assert.False(reference.Deserialize<WorkerBuildHostReference>(jsonOptions)!.DeferWorkerSolutionPublication);
+        Assert.True(reference.Remove(setting));
+        Assert.True(reference.Deserialize<WorkerBuildHostReference>(jsonOptions)!.DeferWorkerSolutionPublication);
+    }
 
     [Fact]
     public async Task TwoTargetWorkerBuild_PreReviewRestoresManifestBytesWithoutLaunchingBuild()
@@ -228,7 +335,8 @@ public sealed class WorkerBuildTreeOutputReuseTests
                 invocation.Observations[^1]]
         };
 
-    private static WorkerBuildRequestFixture CreateFixture(bool includeOtherInDebugBuild = true) => new(extraProject: true, seedRepository: root =>
+    private static WorkerBuildRequestFixture CreateFixture(bool includeOtherInDebugBuild = true, bool compilerFailure = false) => new(
+        extraProject: true, compilerFailure: compilerFailure, seedRepository: root =>
     {
         const string featureId = "{A8AD9F9A-0379-4E30-A6CD-81DE3651191D}";
         const string otherId = "{B8AD9F9A-0379-4E30-A6CD-81DE3651191D}";
@@ -265,16 +373,7 @@ public sealed class WorkerBuildTreeOutputReuseTests
     private static async Task<BuildReceipt> BuildWithWorkerAsync(WorkerBuildRequestFixture fixture, string key,
         int expectedLaunches = 3, string expectedMiss = "not-found", string expectedPublication = WorkerBuildOutputPublication.Published)
     {
-        var rows = new List<string>();
-        var launches = new List<string>();
-        var host = new WorkerBuildRequestHost(fixture.Reference, fixture.Time,
-            storageRoot: fixture.Storage, buildLedger: new BuildReceiptLedger((_, line) => rows.Add(line)),
-            launchOverride: (target, start) => { launches.Add(target); return start; });
-        using var process = Process.GetCurrentProcess();
-        var response = await host.ExecuteAsync(new WorkerBuildRequest(1, key, [Project, OtherProject], "Debug"),
-            WorkerBuildRequestChannel.ReadIdentity(process), fixture.Lifetime.Token);
-        fixture.ApplyJournals();
-
+        var (response, receipt, launches) = await RunWorkerBuildAsync(fixture, key, deferPublication: false);
         Assert.True(response.Outcome == WorkerBuildOutcome.Success, response.Diagnostic);
         Assert.Equal(expectedLaunches, launches.Count);
         if (expectedLaunches != 0)
@@ -282,14 +381,30 @@ public sealed class WorkerBuildTreeOutputReuseTests
             Assert.Contains(Project, launches);
             Assert.Contains(OtherProject, launches);
         }
-        Assert.True(BuildReceipt.TryParse(Assert.Single(rows), out var receipt));
         if (expectedLaunches == 3)
         {
             Assert.Equal(Solution, Path.GetFileName(launches[^1]));
-            Assert.Equal("miss", receipt!.Cache);
+            Assert.Equal("miss", receipt.Cache);
             Assert.Equal($"{expectedPublication} restore={expectedMiss}", receipt.RefusalReason);
         }
-        return receipt!;
+        return receipt;
+    }
+
+    private static async Task<(WorkerBuildResponse Response, BuildReceipt Receipt, IReadOnlyList<string> Launches)> RunWorkerBuildAsync(
+        WorkerBuildRequestFixture fixture, string key, bool deferPublication)
+    {
+        var rows = new List<string>();
+        var launches = new List<string>();
+        var host = new WorkerBuildRequestHost(fixture.Reference with { DeferWorkerSolutionPublication = deferPublication }, fixture.Time,
+            storageRoot: fixture.Storage, buildLedger: new BuildReceiptLedger((_, line) => rows.Add(line)),
+            launchOverride: (target, start) => { launches.Add(target); return start; });
+        using var process = Process.GetCurrentProcess();
+        var response = await host.ExecuteAsync(new WorkerBuildRequest(1, key, [Project, OtherProject], "Debug"),
+            WorkerBuildRequestChannel.ReadIdentity(process), fixture.Lifetime.Token);
+        fixture.ApplyJournals();
+
+        Assert.True(BuildReceipt.TryParse(Assert.Single(rows), out var receipt));
+        return (response, receipt!, launches);
     }
 
     private static async Task<(BuildReceipt Receipt, int Launches, string Artifacts)> BuildForPreReviewAsync(

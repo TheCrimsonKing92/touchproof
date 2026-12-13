@@ -15,6 +15,7 @@ public sealed class BacklogIntakeContinuationCliTests : CliCommandTestBase
         try
         {
             var workspace = CreateRefinedWorkspace(root);
+            Assert.True(AgentCatalogStore.TryCreateNew(workspace.AgentCatalogPath, AgentCatalog.Default()));
             var backlog = new BacklogStore(workspace.BacklogStorePath);
             var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
             var claims = new SourceBacklogClaimStore(workspace.SqliteStatePath);
