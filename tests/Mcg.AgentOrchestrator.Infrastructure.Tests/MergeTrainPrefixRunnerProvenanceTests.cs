@@ -54,6 +54,7 @@ public sealed class MergeTrainPrefixRunnerProvenanceTests : AcceptanceCohortWork
                     var root = Path.Combine(repo, ".reproduction-lease");
                     Directory.CreateDirectory(root);
                     var lockPath = Path.Combine(root, Guid.NewGuid().ToString("N") + ".lock");
+                    // This probe holds a private lock and leaves the stable slot grid free.
                     var environment = new DotnetBuildEnvironment("probe", root, Path.Combine(root, "artifacts"),
                         lockPath, ["--artifacts-path", Path.Combine(root, "artifacts")], "probe", BuildPermitIndex: 0);
                     var lease = new DotnetBuildEnvironmentLease(environment,

@@ -108,7 +108,7 @@ public sealed class AttributionOccupancyHeartbeatTests
     [Theory]
     [InlineData(null)]
     [InlineData(-1)]
-    [InlineData(2)]
+    [InlineData(DotnetBuildEnvironmentManager.StableSlotCount)]
     public void Start_InvalidSlot_AllOperationsRemainInert(int? slot)
     {
         using var fixture = new HeartbeatFixture();

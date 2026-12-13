@@ -473,6 +473,7 @@ public sealed class AcceptanceLaneTestFailureRerunTests : GoalAcceptanceVerifier
         var check = MtpCheck(string.Join('&', Enumerable.Range(0, 200).Select(index => $"FullyQualifiedName!~Excluded{index}Tests")));
         var narrowed = AcceptanceLaneRerunNarrowing.BuildRerunCheck(check,
             AcceptanceLaneRerunSelection.Create(["Ns.Cls.M", "Ns.Other.N"]));
+        // This fake slot supplies command arguments and leaves the stable slot grid free.
         var environment = new DotnetBuildEnvironment("fake-slot", "root", "artifacts", "lock", [], "build-0", BuildPermitIndex: 0);
         var settings = new AcceptanceGateEngineSettings
         {

@@ -155,7 +155,7 @@ public sealed partial class ConductorDriverTestsLifecycleStates
         // Parallel-acceptance width, build concurrency, and paid-worker admission are independently tuned.
         // The first two both default to 2 today, but neither derives from the other.
         Assert.Equal(2, ConductorBatchLoop.DefaultParallelAcceptanceCapacity);
-        Assert.Equal(2, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount);
+        Assert.Equal(3, DotnetBuildEnvironmentManager.BuildConcurrencySlotCount);
         Assert.Equal(9, ConductorBatchLoop.WorkerAdmissionCapacity);
         Assert.NotEqual(
             ConductorBatchLoop.DefaultParallelAcceptanceCapacity,

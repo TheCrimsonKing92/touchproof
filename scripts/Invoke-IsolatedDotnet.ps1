@@ -178,7 +178,7 @@ function ConvertTo-SafePathSegment {
 }
 
 function Get-BuildConcurrencySlotCount {
-    $sourcePath = Join-Path $PSScriptRoot "..\src\Mcg.AgentOrchestrator.Infrastructure\Workspaces\DotnetBuildEnvironmentManager.cs"
+    $sourcePath = Join-Path $PSScriptRoot "..\src\Mcg.AgentOrchestrator.Core\Domain\DotnetBuildCapacity.cs"
     $source = Get-Content -LiteralPath $sourcePath -Raw
     $match = [regex]::Match($source, 'public const int BuildConcurrencySlotCount = (?<count>\d+);')
     if (-not $match.Success) {

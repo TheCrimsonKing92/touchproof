@@ -43,25 +43,27 @@ public sealed class BuildPermitGatePrecedenceTests : IDisposable
     public void FocusedEvidenceLaunchWithSpareCapacity_RefusesOnlyWaitingGate(
         BuildPermitClaimantKind waitingKind, bool mayStart, int waitingGates)
     {
+        const int slotCount = DotnetBuildEnvironmentManager.BuildConcurrencySlotCount;
         var queue = new BuildPermitWaitQueue(_storage, _clock, isProcessAlive: _ => true);
         queue.Register(Claim("waiting", waitingKind));
 
         var snapshot = WorkerBuildCapacityGate.ReadHostSnapshot(_storage, _clock, _ => false);
 
-        Assert.Equal(new WorkerBuildCapacitySnapshot(2, 2, 1, true, waitingGates), snapshot);
+        Assert.Equal(new WorkerBuildCapacitySnapshot(slotCount, slotCount, 1, true, waitingGates), snapshot);
         Assert.Equal(mayStart, PreReviewEvidenceLaunchCapacity.MayStart(snapshot));
     }
 
     [Fact]
     public void MixedEvidenceAndWorkerWaiters_AllowLaunchWithSpareCapacity()
     {
+        const int slotCount = DotnetBuildEnvironmentManager.BuildConcurrencySlotCount;
         var queue = new BuildPermitWaitQueue(_storage, _clock, isProcessAlive: _ => true);
         queue.Register(Claim("evidence", BuildPermitClaimantKind.FocusedEvidence));
         queue.Register(Claim("worker", BuildPermitClaimantKind.WorkerBuild));
         var snapshot = WorkerBuildCapacityGate.ReadHostSnapshot(_storage, _clock, _ => false);
-        Assert.Equal(new WorkerBuildCapacitySnapshot(2, 2, 2, true), snapshot);
+        Assert.Equal(new WorkerBuildCapacitySnapshot(slotCount, slotCount, 2, true), snapshot);
 
-        Assert.True(PreReviewEvidenceLaunchCapacity.MayStart(snapshot with { UnheldPermits = 3, TotalPermits = 3 }));
+        Assert.True(PreReviewEvidenceLaunchCapacity.MayStart(snapshot));
     }
 
     [Fact]

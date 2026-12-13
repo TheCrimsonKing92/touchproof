@@ -48,6 +48,7 @@ internal static class AcceptanceStableSlotTestSupport
         Directory.CreateDirectory(leaseRoot);
         var lockPath = Path.Combine(leaseRoot, $"{Guid.NewGuid():N}.lock");
         var stream = new FileStream(lockPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        // The selector holds a private fixture lock and leaves the stable slot grid free.
         var environment = new DotnetBuildEnvironment(
             "fake-acceptance-test-slot",
             leaseRoot,
