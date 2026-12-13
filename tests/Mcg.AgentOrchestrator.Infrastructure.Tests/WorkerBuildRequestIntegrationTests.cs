@@ -206,26 +206,38 @@ public sealed class WorkerBuildRequestIntegrationTests(ITestOutputHelper output)
         using var fixture = new WorkerBuildRequestFixture(compilerMode: WorkerBuildRequestFixture.CompilerMode.Fake);
         var slots = Path.Combine(fixture.Storage.RootPath, "build-slots");
         Directory.CreateDirectory(slots);
-        using var first = new FileStream(Path.Combine(slots, "build-0.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-        using var second = new FileStream(Path.Combine(slots, "build-1.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-        first.Lock(0, 1);
-        second.Lock(0, 1);
-        var acquisitionObserved = false;
-        var invocation = await fixture.RunHelper(i =>
+        var heldPermits = new List<FileStream>();
+        try
         {
-            if (i.Observations.Count(o => o.Phase == WorkerBuildPhase.WaitingForBuildSlot) == 2 && !acquisitionObserved)
+            for (var index = 0; index < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount; index++)
             {
-                acquisitionObserved = true;
-                fixture.Time.Advance(TimeSpan.FromMinutes(10));
+                var path = DotnetBuildEnvironmentManager.BuildSlotExecutionLockPath(index, fixture.Storage);
+                var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+                heldPermits.Add(stream);
+                stream.Lock(0, 1);
             }
-        });
-        Assert.True(acquisitionObserved);
-        Assert.Equal(WorkerBuildOutcome.CapacityBeforeStart, invocation.Outcome);
-        Assert.Empty(invocation.Children ?? []);
-        Assert.DoesNotContain(invocation.Observations, o => o.Phase == WorkerBuildPhase.BuildSlotAcquired);
-        Assert.DoesNotContain(invocation.Observations, o => o.Phase == WorkerBuildPhase.PreparingLaunch);
-        Assert.Null(invocation.CompilerExitCode);
-        Assert.True(fixture.Consume().MissingEvidence);
+
+            var acquisitionObserved = false;
+            var invocation = await fixture.RunHelper(i =>
+            {
+                if (i.Observations.Count(o => o.Phase == WorkerBuildPhase.WaitingForBuildSlot) == 2 && !acquisitionObserved)
+                {
+                    acquisitionObserved = true;
+                    fixture.Time.Advance(TimeSpan.FromMinutes(10));
+                }
+            });
+            Assert.True(acquisitionObserved);
+            Assert.Equal(WorkerBuildOutcome.CapacityBeforeStart, invocation.Outcome);
+            Assert.Empty(invocation.Children ?? []);
+            Assert.DoesNotContain(invocation.Observations, o => o.Phase == WorkerBuildPhase.BuildSlotAcquired);
+            Assert.DoesNotContain(invocation.Observations, o => o.Phase == WorkerBuildPhase.PreparingLaunch);
+            Assert.Null(invocation.CompilerExitCode);
+            Assert.True(fixture.Consume().MissingEvidence);
+        }
+        finally
+        {
+            foreach (var stream in heldPermits) stream.Dispose();
+        }
     }
 
     [Fact]

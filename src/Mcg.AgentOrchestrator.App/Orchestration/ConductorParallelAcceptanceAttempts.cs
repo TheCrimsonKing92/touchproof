@@ -1023,17 +1023,20 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         string cohortId,
         CancellationToken cancellationToken = default,
         TimeSpan? timeout = null,
-        string? holderLabel = null)
+        string? holderLabel = null,
+        BuildSlotRequesterKind requesterKind = BuildSlotRequesterKind.Cohort)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cohortId);
+        var claimant = new BuildPermitClaimant("gate:" + (holderLabel ?? cohortId),
+            BuildPermitClaimantKind.Gate, Environment.ProcessId, OwnerBound: false);
         var lease = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
             timeout ?? DotnetBuildEnvironmentManager.DefaultSlotBusyPollTimeout,
             cancellationToken: cancellationToken,
             slotCount: DotnetBuildEnvironmentManager.StableSlotCount,
             storageRoot: _buildStorageRoot,
             holderLabel: holderLabel,
-            claimant: new BuildPermitClaimant("gate:" + (holderLabel ?? cohortId),
-                BuildPermitClaimantKind.Gate, Environment.ProcessId, OwnerBound: false));
+            claimant: claimant,
+            slotWait: BuildSlotWaitConductEvents.CreateObservation(_conductEventLogWriter, null, requesterKind, claimant.Key));
         Console.WriteLine(
             $"ACCEPTANCE_LEASE_ACQUIRE cohort={cohortId} permit=acceptance-{lease.Environment.BuildPermitIndex?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"} holderPid={Environment.ProcessId}");
         return lease;
@@ -2333,7 +2336,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         ConductorParallelAcceptanceAttempt attempt,
         ConductorParallelAcceptanceCandidate candidate)
     {
-        var purpose = string.Equals(attempt.Kind, PreReviewEvidenceDispatchKind, StringComparison.Ordinal)
+        var focusedEvidence = string.Equals(attempt.Kind, PreReviewEvidenceDispatchKind, StringComparison.Ordinal);
+        var purpose = focusedEvidence
             ? "pre-review-evidence"
             : "parallel-acceptance";
         var environment = DotnetBuildEnvironmentManager.CreateAttempt(
@@ -2343,6 +2347,10 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         {
             HolderLabel = $"{purpose}:goal-{candidate.Goal.Id.Value[..8]}:attempt-{attempt.AttemptId}"
         };
+        var claimant = new BuildPermitClaimant(
+            focusedEvidence ? FocusedEvidencePermitTicket.Key(candidate.Goal.Id) : GateBuildSlotWait.TicketKey(candidate.Goal.Id),
+            focusedEvidence ? BuildPermitClaimantKind.FocusedEvidence : BuildPermitClaimantKind.Gate,
+            Environment.ProcessId, OwnerBound: false);
         var acquisition = DotnetBuildEnvironmentManager.TryAcquireFirstAvailableBuildPermitOwned(
             environment,
             new AcceptanceAttemptArtifactCustodyContext(
@@ -2359,12 +2367,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 waitReason: AcceptanceBuildPermitWaitReason.AllPermitsBusy),
             timeProvider: _timeProvider,
             sleep: _buildPermitSleep,
-            claimant: new BuildPermitClaimant(
-                purpose == "pre-review-evidence"
-                    ? FocusedEvidencePermitTicket.Key(candidate.Goal.Id)
-                    : GateBuildSlotWait.TicketKey(candidate.Goal.Id),
-                purpose == "pre-review-evidence" ? BuildPermitClaimantKind.FocusedEvidence : BuildPermitClaimantKind.Gate,
-                Environment.ProcessId, OwnerBound: false));
+            claimant: claimant, slotWait: BuildSlotWaitConductEvents.CreateObservation(_conductEventLogWriter, candidate.Goal.Id.Value,
+                focusedEvidence ? BuildSlotRequesterKind.FocusedEvidence : BuildSlotRequesterKind.AcceptanceGate, claimant.Key));
         if (acquisition is DotnetBuildLeaseAcquisition.Acquired acquired)
         {
             var acquiredAt = _timeProvider.GetTimestamp();

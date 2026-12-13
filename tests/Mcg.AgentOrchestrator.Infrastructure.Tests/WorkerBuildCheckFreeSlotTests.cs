@@ -7,7 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class WorkerBuildCheckFreeSlotTests
 {
     [Xunit.Theory]
-    [Xunit.InlineData("HashedSlotBusy", "artifacts-build-1")]
+    [Xunit.InlineData("HashedSlotBusy", "artifacts-build-0")]
     [Xunit.InlineData("HashedSlotFree", "artifacts")]
     public async Task WorkerBuildCheckUsesFirstFreeSlotAndRecordsItsHolder(string scenario, string artifactsDirectory)
     {

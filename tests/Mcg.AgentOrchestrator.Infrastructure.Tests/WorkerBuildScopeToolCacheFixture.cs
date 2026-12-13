@@ -50,7 +50,7 @@ internal sealed class WorkerBuildScopeToolCacheFixture : IDisposable
         foreach (var relative in new[]
         {
             "scripts/Invoke-WorkerBuildCheck.ps1", "scripts/WorkerBuildScopeToolCache.ps1", "scripts/WorkerBuildReceipt.psm1",
-            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/DotnetBuildEnvironmentManager.cs"
+            "src/Mcg.AgentOrchestrator.Core/Domain/DotnetBuildCapacity.cs"
         })
         {
             var destination = Path.Combine(Home, relative);

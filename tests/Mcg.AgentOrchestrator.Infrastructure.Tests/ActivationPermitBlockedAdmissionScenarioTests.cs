@@ -12,15 +12,13 @@ public sealed class ActivationPermitBlockedAdmissionScenarioTests
     public async Task EvidenceHeldPermits_AdoptWhileReleasedPermitsRevert(bool holdPermits)
     {
         await using var scenario = new Scenario();
-        using var first = Hold(scenario.Storage, 0,
-            "pre-review-evidence:goal-0be61e6b:attempt-0be61e6b-0-20261025065651585-724c4e1be18a49fba4ccfad94e8ce386");
-        using var second = Hold(scenario.Storage, 1,
-            "pre-review-evidence:goal-90598328:attempt-90598328-0-20261025065020264-f2f41903c8924ace8b93f43aec3aec2c");
-        Assert.Equal(2, ActivationAdmissionPermitHolders.CountEvidenceHeld(scenario.Storage));
+        var permits = scenario.HoldAllEvidencePermits();
+        Assert.Equal(DotnetBuildEnvironmentManager.BuildThrottleLimit,
+            ActivationAdmissionPermitHolders.CountEvidenceHeld(scenario.Storage));
         if (!holdPermits)
         {
-            first.ReleaseExecutionLock();
-            second.ReleaseExecutionLock();
+            foreach (var permit in permits)
+                permit.ReleaseExecutionLock();
             Assert.Equal(0, ActivationAdmissionPermitHolders.CountEvidenceHeld(scenario.Storage));
         }
         await scenario.StartAsync();
@@ -32,7 +30,7 @@ public sealed class ActivationPermitBlockedAdmissionScenarioTests
             Assert.Equal(5, sample.WaitingVerified);
             Assert.Equal(1, sample.Occupied);
             Assert.Equal(0, sample.LiveGates);
-            Assert.Equal(holdPermits ? 2 : 0, sample.EvidenceHeldPermits);
+            Assert.Equal(holdPermits ? DotnetBuildEnvironmentManager.BuildThrottleLimit : 0, sample.EvidenceHeldPermits);
             if (!await scenario.ObserveAsync(sample))
             {
                 Assert.False(holdPermits);
@@ -67,17 +65,6 @@ public sealed class ActivationPermitBlockedAdmissionScenarioTests
         return new(tick, false, 5, census.OccupiedCount, 0, ActivationAdmissionPermitHolders.CountEvidenceHeld(storage));
     }
 
-    private static DotnetBuildEnvironmentLease Hold(DotnetBuildStorageRoot storage, int slot, string label)
-    {
-        var environment = DotnetBuildEnvironmentManager.CreateStableSlotAttempt(slot, storageRoot: storage) with { HolderLabel = label };
-        var acquired = DotnetBuildEnvironmentManager.TryAcquireFirstAvailableBuildPermit(environment, TimeSpan.Zero,
-            claimant: new BuildPermitClaimant(label, BuildPermitClaimantKind.FocusedEvidence, Environment.ProcessId, false));
-        var lease = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(acquired).Lease;
-        Assert.Equal(slot, lease.Environment.BuildPermitIndex);
-        Assert.True(lease.IsExecutionLockHeld);
-        return lease;
-    }
-
     private sealed class Scenario : IAsyncDisposable
     {
         internal readonly RecordingEvents Events = new();
@@ -89,6 +76,7 @@ public sealed class ActivationPermitBlockedAdmissionScenarioTests
         private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         private readonly string _root = Path.Combine(Path.GetTempPath(), $"mcg-supervisor-probe-{Guid.NewGuid():N}");
         private readonly MemoryStream _lease = new();
+        private readonly List<DotnetBuildEnvironmentLease> _evidencePermits = [];
         private readonly string _seam;
         private readonly bool _shortTickGap;
         private readonly ScriptedHost _host;
@@ -97,6 +85,22 @@ public sealed class ActivationPermitBlockedAdmissionScenarioTests
         internal DotnetBuildStorageRoot Storage => new(Path.Combine(_root, "storage"));
         internal int DiffCalls;
         private int _stops;
+
+        internal IReadOnlyList<DotnetBuildEnvironmentLease> HoldAllEvidencePermits()
+        {
+            for (var slot = 0; slot < DotnetBuildEnvironmentManager.BuildThrottleLimit; slot++)
+            {
+                var label = $"pre-review-evidence:activation-scenario-{slot}";
+                var environment = DotnetBuildEnvironmentManager.CreateStableSlotAttempt(slot, storageRoot: Storage) with { HolderLabel = label };
+                var acquired = DotnetBuildEnvironmentManager.TryAcquireFirstAvailableBuildPermit(environment, TimeSpan.Zero,
+                    claimant: new BuildPermitClaimant(label, BuildPermitClaimantKind.FocusedEvidence, Environment.ProcessId, false));
+                var lease = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(acquired).Lease;
+                _evidencePermits.Add(lease);
+                Assert.Equal(slot, lease.Environment.BuildPermitIndex);
+                Assert.True(lease.IsExecutionLockHeld);
+            }
+            return _evidencePermits;
+        }
 
         internal Scenario(string seam = "touching", bool shortTickGap = false)
         {
@@ -233,6 +237,8 @@ public sealed class ActivationPermitBlockedAdmissionScenarioTests
         }
         public async ValueTask DisposeAsync()
         {
+            foreach (var permit in _evidencePermits)
+                permit.Dispose();
             _stop.Cancel();
             try { await _run; } catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
             _stop.Dispose();

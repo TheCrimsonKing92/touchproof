@@ -55,11 +55,10 @@ public sealed class SoloRepairCheckAttemptTests
     [InlineData(4, 1)]
     [InlineData(7, 1)]
     [InlineData(8, 2)]
-    [InlineData(12, 2)]
-    [InlineData(64, 2)]
+    [InlineData(12, 3)]
+    [InlineData(64, DotnetBuildEnvironmentManager.BuildThrottleLimit)]
     public void SoloRepairCheckLimit_DefaultUsesCoreCountAndBuildSlotCeiling(int logicalCores, int expected)
     {
-        Assert.Equal(DotnetBuildEnvironmentManager.BuildThrottleLimit, ConductorAutonomyPolicy.SoloRepairCheckBuildSlotCapacity);
         Assert.Equal(expected, ConductorAutonomyPolicy.DefaultMaxConcurrentSoloRepairChecks(logicalCores));
     }
 

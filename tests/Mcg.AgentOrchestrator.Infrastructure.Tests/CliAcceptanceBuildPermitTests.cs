@@ -139,6 +139,7 @@ public sealed class CliAcceptanceBuildPermitTests
 
     private static DotnetBuildEnvironmentLease CreateLease(string folder, string token, int? permitIndex)
     {
+        // Each selector lease uses a private lock and leaves the stable slot grid free.
         var leaseRoot = Path.Combine(folder, ".fake-build-slot");
         Directory.CreateDirectory(leaseRoot);
         var lockPath = Path.Combine(leaseRoot, $"{Guid.NewGuid():N}.lock");

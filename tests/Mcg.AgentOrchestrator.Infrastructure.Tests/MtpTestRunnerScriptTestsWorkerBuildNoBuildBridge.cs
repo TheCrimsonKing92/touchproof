@@ -31,7 +31,7 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge : IClassFix
         var repairScript = Path.Combine(fixture.Root, "repair.ps1");
         File.WriteAllText(repairScript, repair["Sanctioned build: ".Length..] + "\nexit $LASTEXITCODE\n");
 
-        var lockPath = Path.Combine(fixture.IsolatedRoot, "build-slots", "build-0.lock");
+        var lockPath = Path.Combine(fixture.IsolatedRoot, "build-slots", "build-2.lock");
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
         using var slot = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
         if (fallbackSlot) slot.Lock(0, 1);
@@ -44,7 +44,7 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge : IClassFix
             "The additive receipt must remain usable by dispatch without a worker start.");
         using var receipt = JsonDocument.Parse(File.ReadAllText(fixture.ReceiptPath));
         var artifacts = receipt.RootElement.GetProperty("artifactsPath").GetString()!;
-        Assert.EndsWith(fallbackSlot ? "artifacts-build-1" : "artifacts", artifacts, StringComparison.Ordinal);
+        Assert.EndsWith(fallbackSlot ? "artifacts-build-0" : "artifacts", artifacts, StringComparison.Ordinal);
         var logs = Directory.GetFiles(artifacts, "*.log", SearchOption.AllDirectories);
         Assert.NotEmpty(logs);
         var logHashes = logs.ToDictionary(path => path, Sha256);
@@ -150,9 +150,9 @@ public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildBridge : IClassFix
             WorkerBuildAnalyzerPropertiesTests.CopyAnalyzerArgumentSource(candidate, Root);
             var omitted = omitDependency ? typeof(WorkerBuildProjectScope).Assembly.GetName().Name : null;
             _bindings.WriteFixture(Root, omitted, invalidSource);
-            var manager = "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/DotnetBuildEnvironmentManager.cs";
-            Directory.CreateDirectory(Path.Combine(Root, Path.GetDirectoryName(manager)!));
-            File.Copy(Path.Combine(candidate, manager), Path.Combine(Root, manager));
+            var buildCapacity = "src/Mcg.AgentOrchestrator.Core/Domain/DotnetBuildCapacity.cs";
+            Directory.CreateDirectory(Path.Combine(Root, Path.GetDirectoryName(buildCapacity)!));
+            File.Copy(Path.Combine(candidate, buildCapacity), Path.Combine(Root, buildCapacity));
             File.WriteAllText(Path.Combine(Root, Project), """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup><TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject><OutputType>Exe</OutputType><UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner></PropertyGroup>

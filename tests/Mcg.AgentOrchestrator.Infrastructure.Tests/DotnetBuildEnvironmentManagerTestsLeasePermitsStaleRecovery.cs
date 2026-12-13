@@ -28,6 +28,9 @@ public sealed class DotnetBuildEnvironmentManagerTestsLeasePermitsStaleRecovery 
             using var secondLease = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
                 DotnetBuildEnvironmentManager.TryAcquireLeaseExecutionLock(
                     DotnetBuildEnvironmentManager.CreateStableSlotAttempt(1, storageRoot: root), TimeSpan.Zero)).Lease;
+            using var thirdLease = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
+                DotnetBuildEnvironmentManager.TryAcquireLeaseExecutionLock(
+                    DotnetBuildEnvironmentManager.CreateStableSlotAttempt(2, storageRoot: root), TimeSpan.Zero)).Lease;
             using var processCommandLineSnapshotScope = DotnetBuildEnvironmentManager.UseProcessCommandLineSnapshot(() => new ProcessCommandLineSnapshot(
                 new Dictionary<int, ProcessInspectionRecord>
                 {
@@ -163,6 +166,10 @@ public sealed class DotnetBuildEnvironmentManagerTestsLeasePermitsStaleRecovery 
             DotnetBuildEnvironmentManager.TryAcquireLeaseExecutionLock(
                 RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, 1),
                 TimeSpan.Zero)).Lease;
+        using var lease2 = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
+            DotnetBuildEnvironmentManager.TryAcquireLeaseExecutionLock(
+                RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, 2),
+                TimeSpan.Zero)).Lease;
 
         var acquisition = DotnetBuildEnvironmentManager.TryAcquireFirstAvailableBuildPermit(
             environment,
@@ -282,12 +289,27 @@ public sealed class DotnetBuildEnvironmentManagerTestsLeasePermitsStaleRecovery 
     [Xunit.Fact(DisplayName = "DotnetBuildEnvironmentManager_first_available_stable_slot_skips_leased_slot_zero")]
     public void DotnetBuildEnvironmentManagerFirstAvailableStableSlotSkipsLeasedSlotZero()
     {
-        var slot0 = RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, 0);
-        using var slot0Lock = DotnetBuildEnvironmentManager.AcquireLeaseExecutionLock(slot0);
+        const int freeSlot = 1;
+        var heldSlots = new List<FileStream>();
+        try
+        {
+            for (var slot = 0; slot < DotnetBuildEnvironmentManager.BuildConcurrencySlotCount; slot++)
+            {
+                if (slot == freeSlot)
+                    continue;
+                var environment = RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, slot);
+                heldSlots.Add(DotnetBuildEnvironmentManager.AcquireLeaseExecutionLock(environment, TimeSpan.Zero));
+            }
 
-        using var selected = RootedDotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(StorageRoot, TimeSpan.FromSeconds(1));
+            using var selected = RootedDotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(StorageRoot, TimeSpan.Zero);
 
-        Assert.Equal("build-1", selected.Environment.SlotOwnerToken);
+            Assert.Equal("build-1", selected.Environment.SlotOwnerToken);
+        }
+        finally
+        {
+            foreach (var stream in heldSlots)
+                stream.Dispose();
+        }
     }
 
     [Xunit.Fact(DisplayName = "DotnetBuildEnvironmentManager_goal_gate_skips_worker_held_slot_zero")]
@@ -295,7 +317,7 @@ public sealed class DotnetBuildEnvironmentManagerTestsLeasePermitsStaleRecovery 
     {
         var workerSlot0 = RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, 0);
         using var workerLock = DotnetBuildEnvironmentManager.AcquireLeaseExecutionLock(workerSlot0);
-        var gateGoalId = new GoalId("90000000900000009000000090000000");
+        var gateGoalId = new GoalId("10000000100000001000000010000000");
         DotnetBuildEnvironment? gateEnvironment = null;
 
         var output = AsyncLocalConsoleRouter.Capture(() =>
@@ -308,7 +330,7 @@ public sealed class DotnetBuildEnvironmentManagerTestsLeasePermitsStaleRecovery 
         Assert.Contains(Path.Combine("build-slots", "build-1.lock"), gateEnvironment.ExecutionLockPath, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("LEASE_ACQUIRE", output);
         Assert.Contains("slot=build-1", output);
-        Assert.Contains("lease=goal-90000000", output);
+        Assert.Contains($"lease=goal-{gateGoalId.Value[..8]}", output);
         Assert.Equal(1, CountOccurrences(output, "LEASE_RELEASE"));
     }
 

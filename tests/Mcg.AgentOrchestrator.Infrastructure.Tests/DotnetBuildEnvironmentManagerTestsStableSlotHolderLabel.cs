@@ -58,6 +58,8 @@ public sealed class DotnetBuildEnvironmentManagerTestsStableSlotHolderLabel : Do
                     {
                         attemptLabel = lease.Environment.HolderLabel;
                         metadataLabel = ReadLabel(lease.Environment);
+                        using var extra = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
+                            TimeSpan.Zero, storageRoot: StorageRoot, holderLabel: "third-build-slot");
                         busyOutput = AsyncLocalConsoleRouter.Capture(() => busy =
                             DotnetBuildEnvironmentManager.TryAcquireFirstAvailableStableSlotExecutionLock(
                                 TimeSpan.Zero, storageRoot: StorageRoot) as DotnetBuildLeaseAcquisition.SlotsBusy);
@@ -72,7 +74,7 @@ public sealed class DotnetBuildEnvironmentManagerTestsStableSlotHolderLabel : Do
             Assert.Equal(expectedAttemptLabel, metadataLabel);
             Assert.Equal("cohort-gate:goal-aaaaaaaa+bbbbbbbb", ReadLabel(cohort.Environment));
             Assert.NotNull(busy);
-            Assert.Equal(2, busy.BusySlots.Count);
+            Assert.Equal(DotnetBuildEnvironmentManager.StableSlotCount, busy.BusySlots.Count);
             Assert.Contains(busy.BusySlots, slot => slot.HolderLabel == expectedAttemptLabel);
             Assert.Contains(busy.BusySlots, slot => slot.HolderLabel == "cohort-gate:goal-aaaaaaaa+bbbbbbbb");
             Assert.NotNull(busyOutput);
