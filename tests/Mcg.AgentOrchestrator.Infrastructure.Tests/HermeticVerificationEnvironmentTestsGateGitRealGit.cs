@@ -2,6 +2,7 @@ using System.Collections;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class HermeticVerificationEnvironmentTestsGateGitRealGit : GoalAcceptanceVerifierTestBase
 {
     [Xunit.Fact]

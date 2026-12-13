@@ -10,8 +10,9 @@ using Microsoft.Data.Sqlite;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-// The operator-host conductor needs its successor to outlive the incumbent's job; executor test hosts run in a non-breakaway job.
+// Executor test hosts run in a non-breakaway job. The successor must outlive the operator-host incumbent's job.
+[Xunit.Collection("DotnetBuildSlotsHostOnly")]
+[Xunit.Trait("Isolation", "DotnetBuildSlotsHostOnly")]
 [Xunit.Trait("Category", "LocalHostOnly")]
 public sealed class ConductorBatchLoopTestsSelfHandoff : ConductorBatchLoopTests
 {

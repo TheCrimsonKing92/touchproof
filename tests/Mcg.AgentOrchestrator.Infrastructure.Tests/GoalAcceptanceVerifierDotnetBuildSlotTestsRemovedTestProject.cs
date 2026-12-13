@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static GoalAcceptanceVerifierDotnetBuildSlotTestsTrustedBaselineDiscovery;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemovedTestProject : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private const string Project = "tests/Removed.Tests/Removed.Tests.csproj";

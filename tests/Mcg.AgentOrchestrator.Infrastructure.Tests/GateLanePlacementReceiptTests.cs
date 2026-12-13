@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Owns stable slots and verifier hooks in the existing JobAccounting collection.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GateLanePlacementReceiptTests : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private const string ExclusiveKey = "xunit:EnvMutation";

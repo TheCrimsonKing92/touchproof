@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 // Parallel-safe: each test owns its kernel and candidates; observation times are fixed.
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsParallelAcceptanceHoldOwner(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

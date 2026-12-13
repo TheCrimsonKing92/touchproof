@@ -1,4 +1,5 @@
 [Xunit.Collection(TestCollections.EnvMutation)]
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerProcessJobsTestsBuildOutputLocator
 {
     private const string Project = "SiblingProbe";

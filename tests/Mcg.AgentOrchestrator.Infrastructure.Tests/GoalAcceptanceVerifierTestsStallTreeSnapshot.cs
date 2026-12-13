@@ -3,6 +3,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierTestsStallTreeSnapshot
 {
     private static readonly TimeSpan Failsafe = TimeSpan.FromMinutes(2);

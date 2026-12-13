@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class ProcessTreeGuiSuppressionTestsProcessErrorMode
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
 [Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsIdenticalTreeReuse : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private static readonly GoalId Goal = new("12345678123456781234567812345678");

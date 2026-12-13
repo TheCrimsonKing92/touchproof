@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Uses the same stable-slot and verifier override isolation as the existing claim tests.
 [Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorSlots : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Fact]
@@ -62,7 +63,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorSlot
         TestOverrides.RemoteLaneExecutorForTests = fake;
         var result = await RunToCompletion(scenario);
         Assert.True(result.Passed, JsonSerializer.Serialize(result.Checks));
-        Assert.Equal(new[] { "one", "two" }, fake.Requests.Select(request => request.ExecutorId));
+        Assert.Equal(new[] { "one", "two" }, fake.Requests.Select(request => request.ExecutorId).Order(StringComparer.Ordinal));
         Assert.Empty(scenario.LocalStarts);
         Assert.Equal(2, scenario.Health().Count);
         Assert.All(scenario.Health(), row => Assert.Equal(RemoteLaneOutcomeCode.Accepted, row.Outcome));
@@ -71,11 +72,19 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorSlot
     [Fact]
     public async Task SlotFault_RetiresExecutorWhilePeerKeepsItsClaim()
     {
+        const string peerLane = "infrastructure tests: Lane 0";
         using var scenario = CreateScenario("""[{"id":"one","slots":2}]""");
         var peer = new FakeRemoteLaneExecutor.Handle(scenario.Clock.GetUtcNow());
         var fake = new FakeRemoteLaneExecutor();
-        fake.Submit = (_, _) => Task.FromResult(fake.Requests.Count == 1
-            ? new RemoteLaneSubmission(peer) : new RemoteLaneSubmission(null, "fixture-unreachable"));
+        fake.Submit = async (request, cancellationToken) =>
+        {
+            // Lane 0 claims slot 0, but submission callbacks can run in either order.
+            if (request.Lane == peerLane)
+                return new RemoteLaneSubmission(peer);
+
+            await peer.Polled.Task.WaitAsync(cancellationToken);
+            return new RemoteLaneSubmission(null, "fixture-unreachable");
+        };
         scenario.BeforeLocal = _ =>
         {
             using var zero = RemoteExecutorOccupancy.TryClaimExclusive(scenario.HostRoot, "one", 0);
@@ -83,13 +92,13 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorSlot
             Assert.Null(zero);
             Assert.NotNull(one);
             Assert.True(RemoteExecutorOccupancy.IsOccupied(scenario.HostRoot, "one"));
-            peer.Publish(scenario.RemoteResult(fake.Requests.First()));
+            peer.Publish(scenario.RemoteResult(fake.Requests.Single(request => request.Lane == peerLane)));
         };
         TestOverrides.RemoteLaneExecutorForTests = fake;
         var result = await RunToCompletion(scenario);
         Assert.True(result.Passed, JsonSerializer.Serialize(result.Checks));
         Assert.Equal(2, fake.Requests.Count);
-        Assert.Single(scenario.LocalStarts);
+        Assert.Equal(1, Assert.Single(scenario.LocalStarts));
         Assert.Single(scenario.Health(), row => row.Outcome == RemoteLaneOutcomeCode.Unreachable);
         Assert.Single(scenario.Health(), row => row.Outcome == RemoteLaneOutcomeCode.Accepted);
         Assert.False(RemoteExecutorOccupancy.IsOccupied(scenario.HostRoot, "one"));

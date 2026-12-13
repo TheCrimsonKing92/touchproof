@@ -16,7 +16,7 @@ internal sealed class FocusedEvidenceManifestChecks(AcceptanceGateEngineSettings
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     private readonly Lazy<(AcceptanceTestLane Lane, Func<string, bool> Matches)[]> _infrastructureLanes = new(() =>
-        AcceptanceLaneMembership.ResolveOwnedCollections(engineSettings.InfrastructureTestLanes, worktreePath)
+        AcceptanceInfrastructureLaneResolver.ResolveExecution(engineSettings, worktreePath).Lanes
             .Select(lane => (lane, AcceptanceLaneMembership.CreateClassMatcher(lane))).ToArray());
 
     internal static string FocusedTestCheckName(string projectLabel, string filter) =>

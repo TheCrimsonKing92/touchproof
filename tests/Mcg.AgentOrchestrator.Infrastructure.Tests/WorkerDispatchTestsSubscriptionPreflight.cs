@@ -10,6 +10,7 @@ using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using System.Text.Json;
 
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class WorkerDispatchTestsSubscriptionPreflight : WorkerDispatchTestSupport
 {
     private const int NonSizePromptCharacterEstimate = 1000;
