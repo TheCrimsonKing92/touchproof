@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -5,6 +7,97 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class CliCommandTestsAttentionAnswerIntent : CliCommandTestBase
 {
     private protected override bool UsesGit => false;
+
+    [Xunit.Fact]
+    public async Task Feasibility_answer_without_disposition_is_refused_before_enqueue()
+    {
+        var (workspace, kernel, goal, item) = await CreateClarificationAsync("feasibility");
+
+        var error = Xunit.Assert.Throws<ArgumentException>(() => ExecuteCliAndCapture(
+            ["attention", "answer", item.Id[..8], "Measure both conductor gates."], kernel, workspace));
+
+        foreach (var form in FeasibilityAnswerForm.Forms)
+            Xunit.Assert.Contains(form.Display, error.Message, StringComparison.Ordinal);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        Xunit.Assert.Empty(await intents.ListForGoalAsync(goal.Id.Value));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("OPERATOR-OWNED", null)]
+    [Xunit.InlineData("re-scope: Assert the pure mapper output", null)]
+    [Xunit.InlineData("supply-reproducing-scenario: fixture scenario A", null)]
+    [Xunit.InlineData("Measure both conductor gates.", "developer")]
+    public async Task Feasibility_answer_with_accepted_form_is_enqueued(string answer, string? route)
+    {
+        await AssertClarificationAnswerEnqueuedAsync("feasibility", answer, route);
+    }
+
+    [Xunit.Fact]
+    public async Task Non_feasibility_answer_with_arbitrary_text_is_enqueued()
+    {
+        await AssertClarificationAnswerEnqueuedAsync("scope", "Use the selected scope.", route: null);
+    }
+
+    [Xunit.Fact]
+    public async Task Attention_listings_show_answer_form_only_for_feasibility_items()
+    {
+        var (workspace, kernel, goal, feasibility) = await CreateClarificationAsync("feasibility");
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(kernel);
+        var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+        var ordinary = await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
+            "Scope", "Question: Which scope?\nFork kind: scope", $"spec-clarification:{goal.Id.Value}:scope-form");
+
+        var lines = ExecuteCliAndCapture(["attention", "show"], kernel, workspace).ReplaceLineEndings("\n").Split('\n');
+        var feasibilityLine = Array.FindIndex(lines, line => line.Contains($"item={feasibility.Id} ", StringComparison.Ordinal));
+        var ordinaryLine = Array.FindIndex(lines, line => line.Contains($"item={ordinary.Id} ", StringComparison.Ordinal));
+        Xunit.Assert.True(feasibilityLine >= 0);
+        Xunit.Assert.True(ordinaryLine >= 0);
+        var formLine = Xunit.Assert.Single(lines, line => line.StartsWith("    answer form: ", StringComparison.Ordinal));
+        Xunit.Assert.Equal(lines[feasibilityLine + 1], formLine);
+        foreach (var form in FeasibilityAnswerForm.Forms)
+            Xunit.Assert.Contains(form.Display, formLine, StringComparison.Ordinal);
+        Xunit.Assert.DoesNotContain("answer form:", lines[ordinaryLine + 1], StringComparison.Ordinal);
+
+        using var json = JsonDocument.Parse(AttentionShowAgentReadView.Render(null, [], [feasibility, ordinary], _ => null));
+        var rows = json.RootElement.GetProperty("payload").GetProperty("items").EnumerateArray().ToArray();
+        var feasibilityRow = Xunit.Assert.Single(rows, row => row.GetProperty("id").GetString() == feasibility.Id);
+        var ordinaryRow = Xunit.Assert.Single(rows, row => row.GetProperty("id").GetString() == ordinary.Id);
+        foreach (var form in FeasibilityAnswerForm.Forms)
+            Xunit.Assert.Contains(form.Display, feasibilityRow.GetProperty("answerForm").GetString(), StringComparison.Ordinal);
+        Xunit.Assert.False(ordinaryRow.TryGetProperty("answerForm", out _));
+    }
+
+    private async Task AssertClarificationAnswerEnqueuedAsync(string forkKind, string answer, string? route)
+    {
+        var (workspace, kernel, goal, item) = await CreateClarificationAsync(forkKind);
+        string[] flags = route is null ? [] : ["--route", route];
+        ExecuteCliAndCapture(["attention", "answer", goal.Id.Value[..8], item.Id[..8], answer, ..flags], kernel, workspace);
+
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var intent = Xunit.Assert.Single(await intents.ListForGoalAsync(goal.Id.Value));
+        Xunit.Assert.Equal(OperatorIntentVerbs.Answer, intent.Verb);
+        Xunit.Assert.Equal(OperatorIntentStatus.Pending, intent.Status);
+        var payload = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, OperatorIntentJson.Options);
+        Xunit.Assert.NotNull(payload);
+        Xunit.Assert.Equal(OperatorAnswerTargetKind.Clarification, payload.TargetKind);
+        Xunit.Assert.Equal(item.Id, payload.TargetId);
+        Xunit.Assert.Equal(answer, payload.Text);
+        Xunit.Assert.Equal(route, payload.RouteRole);
+    }
+
+    private async Task<(OrchestratorWorkspace Workspace, AgentOrchestratorKernel Kernel, Goal Goal, CollaborationItem Item)>
+        CreateClarificationAsync(string forkKind)
+    {
+        var workspace = CreateRefinedWorkspace(CreateTempDirectory());
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Answer a clarification");
+        var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+        var item = await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
+            "Choose an answer", $"Fork kind: {forkKind}", $"spec-clarification:{goal.Id.Value}:answer-form");
+        return (workspace, kernel, goal, item);
+    }
 
     [Xunit.Theory]
     [Xunit.InlineData(false)]

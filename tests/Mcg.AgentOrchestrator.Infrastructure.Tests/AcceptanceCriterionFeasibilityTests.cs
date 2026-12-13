@@ -122,6 +122,22 @@ public sealed class AcceptanceCriterionFeasibilityTests
     }
 
     [Xunit.Fact]
+    public void FeasibilityAnswerForm_ListedForms_ParseThroughTryParseDisposition()
+    {
+        const string sample = "sample value";
+        Xunit.Assert.Equal(3, FeasibilityAnswerForm.Forms.Count);
+        foreach (var form in FeasibilityAnswerForm.Forms)
+        {
+            var example = form.ValueHint is null
+                ? form.Display
+                : form.Display.Replace($"<{form.ValueHint}>", sample, StringComparison.Ordinal);
+            Xunit.Assert.True(AcceptanceCriterionFeasibility.TryParseDisposition(example, out var disposition), example);
+            Xunit.Assert.Equal(form.Kind, disposition.Kind);
+            Xunit.Assert.Equal(form.ValueHint is null ? null : sample, disposition.Value);
+        }
+    }
+
+    [Xunit.Fact]
     public void TryParseDisposition_MeasurementAnswer_IsRejected()
     {
         Xunit.Assert.False(AcceptanceCriterionFeasibility.TryParseDisposition(
