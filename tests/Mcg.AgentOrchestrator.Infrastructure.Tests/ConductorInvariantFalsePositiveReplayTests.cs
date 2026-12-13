@@ -55,6 +55,66 @@ public sealed class ConductorInvariantFalsePositiveReplayTests
     [Fact]
     public void Replay_OnlyLaneHeartbeats_SuppressesIdleForFortyMinutes() => SingleSource("lane");
 
+    [Theory]
+    [InlineData("passed")]
+    [InlineData("failed")]
+    public void Replay_RecentAcceptanceResult_SuppressesIdleWithoutHeartbeats(string result)
+    {
+        using var fixture = new Fixture();
+        HoldAll(fixture, At("05:00:00"));
+        var completedAt = At("05:20:00");
+        fixture.Clock.Now = completedAt;
+        fixture.Writer.Append("acceptance", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            $"ACCEPTANCE goal=aaaaaaaa result={result}");
+
+        fixture.Clock.Now = completedAt.AddMinutes(9);
+        var observation = Evaluate(fixture, fixture.Monitor(), Reader(fixture));
+        Assert.Equal(completedAt, observation.LastGateProgressAt);
+        AssertNoBreaches(fixture);
+    }
+
+    [Fact]
+    public void Replay_StaleAcceptanceResult_RaisesIdleFromCompletion()
+    {
+        using var fixture = new Fixture();
+        HoldAll(fixture, At("05:00:00"));
+        var completedAt = At("05:20:00");
+        fixture.Clock.Now = completedAt;
+        fixture.Writer.Append("acceptance", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ACCEPTANCE goal=aaaaaaaa result=failed checks=build");
+
+        fixture.Clock.Now = completedAt.AddMinutes(11);
+        var observation = Evaluate(fixture, fixture.Monitor(), Reader(fixture));
+        Assert.Equal(completedAt, observation.LastGateProgressAt);
+        var breach = Assert.Single(fixture.InvariantEvents("INVARIANT_BREACH"), row =>
+            row.GetProperty("detail").GetString()!.Contains("kind=gate-idle-while-ready ", StringComparison.Ordinal));
+        Assert.Contains($"since={completedAt:O} evidence=ready:12,idleSeconds:660",
+            breach.GetProperty("detail").GetString());
+    }
+
+    [Theory]
+    [InlineData("ACCEPTANCE goal=aaaaaaaa result=blocked")]
+    [InlineData("ACCEPTANCE goal=aaaaaaaa result=passed-extra")]
+    [InlineData("ACCEPTANCE goal=aaaaaaaa result=PASSED")]
+    [InlineData("ACCEPTANCE goal=aaaaaaaa otherresult=failed")]
+    [InlineData("ACCEPTANCE goal=aaaaaaaa result=blocked detail=result=passed")]
+    [InlineData("ACCEPTANCEX goal=aaaaaaaa result=passed")]
+    [InlineData("message ACCEPTANCE goal=aaaaaaaa result=passed")]
+    public void Replay_NonCompletionDetail_LeavesReadySlotIdle(string detail)
+    {
+        using var fixture = new Fixture();
+        var readyAt = At("05:00:00");
+        HoldAll(fixture, readyAt);
+        fixture.Clock.Now = readyAt.AddMinutes(9);
+        fixture.Writer.Append("acceptance", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", detail);
+
+        Assert.False(ConductorInvariantLogProgress.TryGetProgress(detail));
+        fixture.Clock.Now = readyAt.AddMinutes(11);
+        var observation = Evaluate(fixture, fixture.Monitor(), Reader(fixture));
+        Assert.Null(observation.LastGateProgressAt);
+        AssertBreach(fixture.InvariantEvents("INVARIANT_BREACH"), "gate-idle-while-ready", fixture.Clock.Now);
+    }
+
     [Fact]
     public void Replay_ZeroLiveGates_RaisesExactlyOneIdleBreach()
     {
