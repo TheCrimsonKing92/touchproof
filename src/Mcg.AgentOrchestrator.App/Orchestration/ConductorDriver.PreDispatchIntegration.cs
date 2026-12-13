@@ -7,6 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
+    internal Action<ProgressEvent>? WritePostIntegrationFindingEvidenceEvent { get; }
+
     internal static DeveloperBranchIntegrationResult IntegrateMainBeforeDispatch(
         string executionDirectory,
         Goal goal,
@@ -258,13 +260,6 @@ internal sealed partial class ConductorDriver
             ?? throw new InvalidOperationException("Dispatch-start escalation must produce an escalated outcome.");
         return result with { Outcome = escalated with { Decision = decision.ToRecord() } };
     }
-
-    private static DispatchStartFacts WithIntegrationFacts(
-        DispatchStartFacts facts, DeveloperBranchIntegrationResult integration) => facts with
-    {
-        IntegrationCanDispatch = integration.CanDispatch ? "allowed" : "refused",
-        IntegrationMessage = integration.Message
-    };
 
     private static DispatchStartFacts WithReadinessFacts(
         DispatchStartFacts facts, DispatchReadinessVerdict readiness) => facts with
