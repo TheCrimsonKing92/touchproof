@@ -15,18 +15,21 @@ public sealed class RemoteExecutorToolsDeployTests
         var directories = new List<string>();
         var bounds = new List<TimeSpan>();
         byte[]? uploaded = null;
+        string? keepAliveScript = null;
         var deploy = Create((args, directory, bound, token) =>
         {
             calls.Add(args);
             directories.Add(directory);
             bounds.Add(bound);
             if (calls.Count == 2) uploaded = File.ReadAllBytes(Path.Combine(directory, args[^2]));
+            if (calls.Count == 5) keepAliveScript = File.ReadAllText(Path.Combine(directory, args[^2]));
             return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0,
-                "{\"previous\":\"A\",\"backup\":\"tools.bak-x\",\"readback\":\"B\"}"));
+                calls.Count == 6 ? "{\"outcome\":\"unchanged\"}" : "{\"previous\":\"A\",\"backup\":\"tools.bak-x\",\"readback\":\"B\"}"));
         });
         var result = deploy.Deploy(Entry, Source, "tools.bak-x");
-        Assert.Equal(new ExecutorToolsDeployResult("deployed", null, "A", "B", "tools.bak-x", null), result);
-        Assert.Equal(4, calls.Count);
+        Assert.Equal(new ExecutorToolsDeployResult("deployed", null, "A", "B", "tools.bak-x", null,
+            SshdKeepAlive: new("unchanged")), result);
+        Assert.Equal(6, calls.Count);
         var name = calls[1][^2];
         var attempt = Path.GetFileNameWithoutExtension(name);
         Assert.Matches("^tools-deploy-[a-f0-9]{32}$", attempt);
@@ -45,8 +48,16 @@ public sealed class RemoteExecutorToolsDeployTests
             script.IndexOf("Copy-Item -LiteralPath $tools", StringComparison.Ordinal));
         Assert.Equal(RemoteExecutorToolsDeploy.CleanupScript(Entry.RunRoot!, attempt),
             Encoding.Unicode.GetString(Convert.FromBase64String(calls[3][^1])));
-        Assert.Equal(new[] { TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(30) }, bounds);
+        var keepAliveName = calls[4][^2];
+        Assert.Matches(@"^sshd-keepalive-[a-f0-9]{32}\.ps1$", keepAliveName);
+        Assert.Equal(new[] { SshRemoteLaneExecutor.ScpPath, "-o", "BatchMode=yes", keepAliveName, $"admin:D:/runner/{keepAliveName}" }, calls[4]);
+        Assert.Equal(new[] { SshRemoteLaneExecutor.SshPath, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "admin",
+            "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $"\"D:/runner/{keepAliveName}\"" }, calls[5]);
+        Assert.Equal(ExecutorSshdKeepAliveScript.Script, keepAliveScript);
+        Assert.Equal(new[] { TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(30),
+            TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2) }, bounds);
         Assert.False(Directory.Exists(directories[0]));
+        Assert.False(Directory.Exists(directories[4]));
     }
 
     [Theory]
@@ -68,17 +79,63 @@ public sealed class RemoteExecutorToolsDeployTests
             Assert.Equal(args.Skip(1), startInfo.ArgumentList);
             composed.Add(string.Join(' ', new[] { startInfo.FileName }.Concat(startInfo.ArgumentList)
                 .Select(OwnedProcessGroup.QuoteCommandArgument)));
-            return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, "{\"readback\":\"B\"}"));
+            return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0,
+                commands.Count == 6 ? "{\"outcome\":\"applied\"}" : "{\"readback\":\"B\"}"));
         });
         var result = deploy.Deploy(Entry with { RunRoot = runRoot }, Source with { Folder = "C:/Main tools/検証/tools-staging-B" }, "tools.bak-x");
         Assert.Equal("deployed", result.Outcome); // Fails against the former oversized inline script transport.
-        Assert.Equal(4, composed.Count);
+        Assert.Equal(new ExecutorSshdKeepAliveResult("applied"), result.SshdKeepAlive);
+        Assert.Equal(6, composed.Count);
         // Keep the remote cmd transport bound even though the local check now launches directly.
         Assert.All(composed, command => Assert.InRange(command.Length, 1, 8191));
         Assert.Equal(SshRemoteLaneExecutor.ScpPath, commands[0][0]);
         Assert.StartsWith(OwnedProcessGroup.QuoteCommandArgument(SshRemoteLaneExecutor.ScpPath), composed[0]);
         Assert.Contains("-File", commands[2]);
         Assert.DoesNotContain("-EncodedCommand", commands[2]);
+        Assert.Contains("-File", commands[5]);
+        Assert.DoesNotContain("-EncodedCommand", commands[5]);
+    }
+
+    [Theory]
+    [InlineData("upload", 1, false, "", "transport_failed")]
+    [InlineData("run", 255, false, "", "transport_failed")]
+    [InlineData("run", 0, true, "{\"outcome\":\"applied\"}", "transport_failed")]
+    [InlineData("run", 0, false, "", "transport_failed")]
+    [InlineData("throw", 0, false, "", "transport_failed")]
+    [InlineData("run", 1, false, "{\"outcome\":\"applied\"}", "invalid_response")]
+    [InlineData("run", 0, false, "not JSON", "invalid_response")]
+    [InlineData("run", 0, false, "{\"outcome\":\"failed\",\"reason\":\"unknown\"}", "invalid_response")]
+    [InlineData("run", 0, false, "{\"outcome\":\"failed\",\"reason\":\"validation_failed\"}", "validation_failed")]
+    public void KeepAliveFailurePreservesDeployedReceipt(string stage, int exit, bool timedOut, string output, string reason)
+    {
+        var calls = new List<(string[] Args, TimeSpan Bound)>();
+        var deploy = Create((args, _, bound, _) =>
+        {
+            calls.Add((args, bound));
+            return calls.Count switch
+            {
+                3 => Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, "{\"previous\":\"A\",\"readback\":\"B\"}")),
+                5 when stage == "upload" => Task.FromResult(new GoalAcceptanceVerifier.CommandResult(exit, output, timedOut)),
+                6 when stage == "throw" => throw new IOException("Keep-alive fixture transport failure"),
+                6 when stage == "run" => Task.FromResult(new GoalAcceptanceVerifier.CommandResult(exit, output, timedOut)),
+                _ => Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, ""))
+            };
+        });
+
+        Assert.Equal(new ExecutorToolsDeployResult("deployed", null, "A", "B", null, null,
+            SshdKeepAlive: new("failed", reason)), deploy.Deploy(Entry, Source, "tools.bak-x"));
+        Assert.Equal(stage == "upload" ? 0 : 1, calls.Skip(4).Count(call => call.Args.Contains("-File")));
+        var cleanups = calls.Skip(4).Where(call => call.Args.Contains("-EncodedCommand")).ToArray();
+        if (reason == "validation_failed") Assert.Empty(cleanups);
+        else
+        {
+            var cleanup = Assert.Single(cleanups);
+            Assert.Equal("admin", cleanup.Args[5]);
+            Assert.Equal(TimeSpan.FromSeconds(30), cleanup.Bound);
+            var command = Encoding.Unicode.GetString(Convert.FromBase64String(cleanup.Args[^1]));
+            Assert.Contains(calls[4].Args[^2], command);
+            Assert.Contains(@"\Asshd-keepalive-[a-f0-9]{32}\.ps1\z", command);
+        }
     }
 
     [Theory]
@@ -104,6 +161,7 @@ public sealed class RemoteExecutorToolsDeployTests
         Assert.Equal("failed", result.Outcome);
         Assert.Equal(reason, result.Reason);
         Assert.Equal("fixture-error", result.ErrorTail);
+        Assert.Null(result.SshdKeepAlive);
     }
 
     [Theory]
@@ -157,6 +215,7 @@ public sealed class RemoteExecutorToolsDeployTests
         Assert.Equal(primaryFailed ? "remote-swap-failed" : "cleanup-failed", result.Reason);
         Assert.Equal("tools.bak-x", result.Backup);
         Assert.Contains("cleanup-failed", result.Detail);
+        Assert.Null(result.SshdKeepAlive);
     }
 
     [Theory]
