@@ -26,7 +26,7 @@ internal static class PostIntegrationFindingRerun
         IntegrationMessage = integration.Message
     };
 
-    internal static ConductorAdvanceOutcome? Reconcile(
+    internal static ConductorAdvanceOutcome? ReconcilePostIntegrationFindings(
         ConductorDriver driver, AgentOrchestratorKernel kernel, Goal goal, DeveloperBranchIntegrationResult integration,
         ConductorAutonomyPolicy policy, GoalLifecycleState state,
         Func<FindingEvidenceRequest, IReadOnlyList<string>> requiredTestClasses,
@@ -47,12 +47,14 @@ internal static class PostIntegrationFindingRerun
 
         var retryIdentity = CreateFindingEvidenceBatchId(route.CandidateSha, developer.Id.Value, Source,
             $"{retry.OccurredAt.UtcTicks}:{retry.Message}");
-        var requestMarker = $"{Source} request retry={retryIdentity}; merge_sha=";
+        var mergeGuard = $"{Source}:{retryIdentity}";
         var integrated = integration.Status == DeveloperBranchIntegrationStatus.Integrated;
         // Current can resume a recorded merge, but cannot initiate a rerun on its own.
         var recordedMerge = goal.Timeline.LastOrDefault(entry => entry.TaskId == developer.Id &&
-            entry.Kind == ProgressKind.FindingEvidenceRunRecorded && entry.Message.StartsWith(requestMarker, StringComparison.Ordinal))
-            ?.Message[requestMarker.Length..];
+            entry.Kind == ProgressKind.FindingEvidenceRunRecorded &&
+            entry.FindingEvidenceRequest is { Decision: FindingEvidenceRequestReceiptDecision.CandidateRerunRequested } request &&
+            request.RequestGuard == mergeGuard && request.FindingRoundFingerprint == retryIdentity)
+            ?.FindingEvidenceRequest?.CandidateSha;
         var mergeSha = recordedMerge;
         if (integrated)
         {
@@ -73,7 +75,13 @@ internal static class PostIntegrationFindingRerun
 
         if (!IsCurrent()) return null;
         if (integrated)
-            driver._checkpointFindingEvidenceRun(goal.Id, developer.Id, requestMarker + candidateSha);
+        {
+            var request = new FindingEvidenceRequestReceipt(mergeGuard, FindingEvidenceRequestReceipt.BuildRerunGuard(mergeGuard),
+                developer.Id.Value, candidateSha, retryIdentity, FindingEvidenceRequestReceiptDecision.CandidateRerunRequested,
+                ReceiptId: null, OriginalReceiptId: null, Hold: null);
+            CheckpointRerun(driver, goal, new ProgressEvent(goal.Id, developer.Id, ProgressKind.FindingEvidenceRunRecorded,
+                $"{Source} request retry={retryIdentity}; merge_sha={candidateSha}", driver._utcNow(), FindingEvidenceRequest: request));
+        }
 
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var receipts = new List<FindingEvidenceReceipt>();
@@ -83,12 +91,11 @@ internal static class PostIntegrationFindingRerun
             var batchId = CreateFindingEvidenceBatchId(candidateSha, retryIdentity, Source, $"{group.Key.Id}:{group.Key.ReceiptId}");
             var guard = $"candidate_sha={candidateSha}; finding_round={retryIdentity}; request_identity={batchId}; original_candidate={route.CandidateSha}";
             var receiptId = CreateFindingEvidenceReceiptId(candidateSha, retryIdentity, batchId);
-            var marker = $"{Source} unresolved batch={batchId};";
             var receipt = ReadGreenReceipt(goal, source.Requester, guard, candidateSha, retryIdentity, receiptId);
             if (receipt is null)
             {
                 if (goal.Timeline.Any(entry => entry.TaskId == developer.Id && entry.Kind == ProgressKind.FindingEvidenceRunRecorded &&
-                        entry.Message.StartsWith(marker, StringComparison.Ordinal))) continue;
+                        entry.Failure is { Kind: Source } failure && failure.Rule == batchId)) continue;
 
                 var settings = driver._getFindingEvidenceEngineSettings(goal);
                 if (!FindingEvidenceRequestNormalization.TryNormalizeForGoal(source.Original.Request, goal, settings,
@@ -104,10 +111,12 @@ internal static class PostIntegrationFindingRerun
                 var completed = driver.TryReconcileFocusedEvidenceAttempt(goal, policy, selection, candidateSha, Source, context,
                     out var result, out var attempt, out var observation, out var kind);
                 if (kind is ConductorParallelAcceptanceAttemptDecisionKind.Started or ConductorParallelAcceptanceAttemptDecisionKind.Running)
-                    return new ConductorAdvanceOutcome.Held(state, observation.Evidence) { Owner = ConductorHoldOwner.BackgroundAttempt };
+                    return HoldPostIntegrationFindingRerun(state, developer.Id, candidateSha, observation.Evidence,
+                        kind.Value.ToString(), ConductorHoldOwner.BackgroundAttempt);
                 if (attempt?.Outcome == ConductorParallelAcceptanceAttemptOutcome.Cancelled)
-                    return FocusedEvidencePendingHeld(state, observation, kind);
-                if (!IsCurrent()) return new ConductorAdvanceOutcome.Held(state, $"{Source} candidate or assignment changed.");
+                    return HoldPostIntegrationFindingRerun(state, developer.Id, candidateSha, observation.Evidence,
+                        ConductorParallelAcceptanceAttemptOutcome.Cancelled.ToString());
+                if (!IsCurrent()) return HoldForChangedAssignment();
 
                 var arms = completed ? (result.Arms ?? []).Select(CreateFindingEvidenceArmReceipt).ToArray() : [];
                 if (completed && IsGreen(result, arms, candidateSha, requiredTestClasses(request)))
@@ -120,8 +129,10 @@ internal static class PostIntegrationFindingRerun
                 }
                 else
                 {
-                    driver._checkpointFindingEvidenceRun(goal.Id, developer.Id,
-                        $"{marker} candidate_sha={candidateSha}; reason={(completed ? result.Summary : observation.Evidence)}");
+                    var reason = completed ? result.Summary : observation.Evidence;
+                    CheckpointRerun(driver, goal, new ProgressEvent(goal.Id, developer.Id, ProgressKind.FindingEvidenceRunRecorded,
+                        $"{Source} unresolved batch={batchId}; candidate_sha={candidateSha}; reason={reason}", driver._utcNow(),
+                        Failure: new ProgressFailurePayload(Source, batchId, [new("candidateSha", candidateSha), new("reason", reason)])));
                 }
                 if (attempt is not null) driver.FocusedEvidenceAttemptCoordinator.MarkReconciled(attempt);
             }
@@ -132,7 +143,7 @@ internal static class PostIntegrationFindingRerun
         }
 
         if (resolved.Count == 0) return null;
-        if (!IsCurrent()) return new ConductorAdvanceOutcome.Held(state, $"{Source} candidate or assignment changed.");
+        if (!IsCurrent()) return HoldForChangedAssignment();
 
         var feedback = developer.CriterionRetryFeedback
             .Concat(developer.AcceptedRetryFeedback is { } accepted ? [accepted.Message] : Array.Empty<string>())
@@ -163,6 +174,30 @@ internal static class PostIntegrationFindingRerun
         if (developer.Status != WorkTaskStatus.Completed)
             throw new InvalidOperationException($"{summary}; Developer completion was refused.");
         return new ConductorAdvanceOutcome.Executed(state, summary);
+
+        ConductorAdvanceOutcome.Held HoldForChangedAssignment() => HoldPostIntegrationFindingRerun(state, developer.Id,
+            candidateSha, $"{Source} candidate or assignment changed.", "candidate-or-assignment-changed");
+    }
+
+    private static ConductorAdvanceOutcome.Held HoldPostIntegrationFindingRerun(GoalLifecycleState state,
+        TaskId taskId, string candidateSha, string reason, string evidence, ConductorHoldOwner owner = ConductorHoldOwner.None) =>
+        new(state, reason)
+        {
+            Owner = owner,
+            Decision = new PolicyDecisionRecord(Source, "Hold", 1, evidence, reason,
+                [new("taskId", taskId.Value), new("candidateSha", candidateSha)])
+        };
+
+    private static void CheckpointRerun(ConductorDriver driver, Goal goal, ProgressEvent progress)
+    {
+        goal.Append(progress);
+        try { driver.CheckpointFindingEvidenceCompletion?.Invoke(goal.Id); }
+        catch
+        {
+            goal.RemoveStagedProgress(progress);
+            throw;
+        }
+        driver.WritePostIntegrationFindingEvidenceEvent?.Invoke(progress);
     }
 
     private static ProgressEvent? ReadRetry(Goal goal, TaskSpec developer) =>

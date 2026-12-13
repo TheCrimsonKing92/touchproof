@@ -703,8 +703,8 @@ internal sealed partial class ConductorDriver
             ? _recordFindingEvidenceRun
             : (goalId, taskId, message) => FindingRoundBatchAccounting.CheckpointRun(kernel.GetGoal(goalId), taskId,
                 message, _utcNow(), () => persistCriticalDispatchStart(kernel, [goalId]), dispatchLifecycleGate.AppendTimelineEvent);
-        if (persistCriticalDispatchStart is not null)
-            CheckpointFindingEvidenceCompletion = goalId => persistCriticalDispatchStart(kernel, [goalId]);
+        WritePostIntegrationFindingEvidenceEvent = dispatchLifecycleGate.AppendTimelineEvent;
+        CheckpointFindingEvidenceCompletion = persistCriticalDispatchStart is null ? null : goalId => persistCriticalDispatchStart(kernel, [goalId]);
         PreTesterRecorder = new((gid, tid, entry, message) => kernel.RecordFindingEvidenceRequest(gid, tid, entry, message),
             (gid, tid, entry, message) => kernel.RecordFindingEvidenceRun(gid, tid, entry, message));
         _recordFindingEvidenceSuppressed = (goalId, taskId, candidateSha, blockerIds, requestId, owner, reason, identity) =>
@@ -1410,7 +1410,7 @@ internal sealed partial class ConductorDriver
 
         if (developerIntegration is not null && (_cohortKernel ?? _conductorTickKernel) is { } kernel)
         {
-            var rerun = PostIntegrationFindingRerun.Reconcile(this, kernel, goal, developerIntegration,
+            var rerun = PostIntegrationFindingRerun.ReconcilePostIntegrationFindings(this, kernel, goal, developerIntegration,
                 policy, fromState, ResolveFindingEvidenceRequiredTestClasses, CaptureReceiptVerifierIdentity);
             if (rerun is not null) return MakeResult(goal.Id.Value, goalPrefix, policy, rerun);
             goal = GetCurrentGoal(goal);

@@ -7,6 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
 {
+    internal Action<ProgressEvent>? WritePostIntegrationFindingEvidenceEvent { get; }
+
     internal static DeveloperBranchIntegrationResult IntegrateMainBeforeDispatch(
         string executionDirectory,
         Goal goal,
