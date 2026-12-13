@@ -67,16 +67,19 @@ internal sealed class ConductEventsLogTail
 
     internal static (DateTimeOffset At, string Detail)? ParseLine(string line)
     {
-        if (!line.Contains("GOAL goal=", StringComparison.Ordinal) &&
-            !line.Contains("ACCEPTANCE_COHORT_INFLIGHT ", StringComparison.Ordinal) &&
-            !line.Contains("LOOP_RELAUNCH_DRAIN ", StringComparison.Ordinal) &&
-            !line.Contains("ACCEPTANCE_COHORT_ADOPTION_REFUSED ", StringComparison.Ordinal) &&
-            !ConductorRelaunchLogFold.Heads.Any(head => line.Contains(head, StringComparison.Ordinal))) return null;
+        const string acceptanceHead = "ACCEPTANCE goal=";
+        var hasExistingHead = line.Contains("GOAL goal=", StringComparison.Ordinal) ||
+            line.Contains("ACCEPTANCE_COHORT_INFLIGHT ", StringComparison.Ordinal) ||
+            line.Contains("LOOP_RELAUNCH_DRAIN ", StringComparison.Ordinal) ||
+            line.Contains("ACCEPTANCE_COHORT_ADOPTION_REFUSED ", StringComparison.Ordinal) ||
+            ConductorRelaunchLogFold.Heads.Any(head => line.Contains(head, StringComparison.Ordinal));
+        if (!hasExistingHead && !line.Contains(acceptanceHead, StringComparison.Ordinal)) return null;
         try
         {
             using var document = JsonDocument.Parse(line);
             var row = document.RootElement;
             var detail = row.GetProperty("detail").GetString() ?? "";
+            if (!hasExistingHead && !detail.StartsWith(acceptanceHead, StringComparison.Ordinal)) return null;
             var at = row.GetProperty("timestamp").GetDateTimeOffset();
             return (at, detail);
         }
