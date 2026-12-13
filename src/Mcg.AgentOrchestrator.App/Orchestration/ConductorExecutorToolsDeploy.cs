@@ -84,7 +84,9 @@ internal sealed class ConductorExecutorToolsDeploy(
                     if (result.Outcome == "deployed")
                     {
                         _reads[entry.Id] = read with { Digest = result.Readback };
-                        Append($"{prefix} old={result.Previous ?? "none"} new={result.Readback} main={main} backup={result.Backup ?? backup}");
+                        var keepAlive = result.SshdKeepAlive!;
+                        var keepAliveReason = keepAlive.Reason is null ? "" : " sshd_keepalive_reason=" + keepAlive.Reason;
+                        Append($"{prefix} old={result.Previous ?? "none"} new={result.Readback} main={main} backup={result.Backup ?? backup} sshd_keepalive={keepAlive.Outcome}{keepAliveReason}");
                     }
                     else
                     {
