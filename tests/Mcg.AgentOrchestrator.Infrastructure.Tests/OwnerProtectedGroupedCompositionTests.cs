@@ -41,46 +41,6 @@ public sealed class OwnerProtectedGroupedCompositionTests
     [InlineData("config\\acceptance-manifest.json")]
     [InlineData("config/conductor-policy.json")]
     [InlineData("nested\\conductor-policy.json")]
-    public void Cohort_ProtectedMember_SelectsOtherTwoAndRecordsReason(string path)
-    {
-        var protectedMember = Ready('1', 'a', path);
-        var b = Ready('2', 'b');
-        var c = Ready('3', 'c');
-
-        var result = ConductorAcceptanceCohortSelector.Select([protectedMember, b, c]);
-
-        Assert.NotNull(result.Selection);
-        Assert.Equal([b.GoalId, c.GoalId], result.Selection.Members.Select(member => member.GoalId));
-        var exclusion = Assert.Single(result.Exclusions);
-        Assert.Equal(ConductorAcceptanceCohortPairExclusionReason.OwnerProtectedMember, exclusion.Reason);
-        Assert.Equal(protectedMember.GoalId, exclusion.FirstGoalId);
-        Assert.Equal(protectedMember.GoalId, exclusion.SecondGoalId);
-        Assert.Equal($"goal={protectedMember.GoalId.Value}", exclusion.Evidence);
-        Assert.Null(ConductorAcceptanceCohortSelector.Select([protectedMember, b]).Selection);
-        Assert.Null(ConductorAcceptanceCohortSelector.Select([protectedMember, b, c],
-            forcedCandidate: protectedMember.GoalId).Selection);
-    }
-
-    [Fact]
-    public void Cohort_UnprotectedMembers_PreservesFirstPair()
-    {
-        var a = Ready('1', 'a');
-        var b = Ready('2', 'b');
-        var c = Ready('3', 'c');
-
-        var result = ConductorAcceptanceCohortSelector.Select([a, b, c]);
-
-        Assert.NotNull(result.Selection);
-        Assert.Equal([a.GoalId, b.GoalId], result.Selection.Members.Select(member => member.GoalId));
-        Assert.DoesNotContain(result.Exclusions,
-            exclusion => exclusion.Reason == ConductorAcceptanceCohortPairExclusionReason.OwnerProtectedMember);
-    }
-
-    [Theory]
-    [InlineData("config/acceptance-manifest.json")]
-    [InlineData("config\\acceptance-manifest.json")]
-    [InlineData("config/conductor-policy.json")]
-    [InlineData("nested\\conductor-policy.json")]
     public void Train_ProtectedMember_SelectsOtherThreeOrReturnsNull(string path)
     {
         var protectedMember = Ready('1', 'a', path);
@@ -88,10 +48,14 @@ public sealed class OwnerProtectedGroupedCompositionTests
         var c = Ready('3', 'c');
         var d = Ready('4', 'd');
 
-        var result = ConductorMergeTrainSelector.Select([protectedMember, b, c, d]);
+        var skipped = new List<(GoalId, ConductorMergeTrainSkipReason)>();
+        var result = ConductorMergeTrainSelector.Select([protectedMember, b, c, d],
+            onSkipped: (goal, reason) => skipped.Add((goal, reason)));
 
         Assert.NotNull(result);
         Assert.Equal([b.GoalId, c.GoalId, d.GoalId], result.Members.Select(member => member.GoalId));
+        Assert.Equal((protectedMember.GoalId, ConductorMergeTrainSkipReason.OwnerProtectedPath), Assert.Single(skipped));
+        Assert.Null(ConductorMergeTrainSelector.Select([protectedMember, b]));
         var pair = Assert.IsType<ConductorMergeTrainSelection>(ConductorMergeTrainSelector.Select([protectedMember, b, c]));
         Assert.Equal([b.GoalId, c.GoalId], pair.Members.Select(member => member.GoalId));
     }

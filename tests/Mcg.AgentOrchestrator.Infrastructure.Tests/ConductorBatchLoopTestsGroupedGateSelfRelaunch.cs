@@ -33,7 +33,7 @@ public sealed class ConductorBatchLoopTestsGroupedGateSelfRelaunch : ConductorBa
                     ConductorTransitionDecision.Auto, ["tests/Second.cs"], ["test:second"],
                     new GateReadyMergeEvidence(new string('b', 40), main,
                         GateReadyMergeStatus.Clean, GateReadyMergeReason.NoConflictsDetected))
-            ], []);
+            ]);
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var landed = false;
             var driver = MakeDriver(

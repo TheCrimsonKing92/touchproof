@@ -27,7 +27,7 @@ public sealed class MergeTrainSkipReasonTests
             .Append(fixture.Ordered.Reverse().ToArray());
         foreach (var order in orders)
         {
-            var before = BeforeChange(order, fixture.Suppressed, fixture.Ineligible, fixture.Attributed, fixture.Implicated);
+            var before = BeforeChange(order, fixture.Suppressed, fixture.Ineligible, fixture.Implicated);
             Assert.Equal(before, fixture.Select(order)?.Members.Select(member => member.GoalId).ToArray() ?? []);
             Assert.Equal(before, fixture.Select(order, (_, _) => { })?.Members.Select(member => member.GoalId).ToArray() ?? []);
         }
@@ -63,14 +63,13 @@ public sealed class MergeTrainSkipReasonTests
     private sealed class Candidates
     {
         internal readonly ConductorSpeculativeAcceptanceCandidate[] Ordered;
-        internal readonly HashSet<string> Suppressed = [], Ineligible = [], Attributed = [], Implicated = [];
+        internal readonly HashSet<string> Suppressed = [], Ineligible = [], Implicated = [];
         internal readonly Dictionary<GoalId, ConductorMergeTrainSkipReason> ExpectedReasons = [];
 
         internal Candidates()
         {
             var first = Ready(1);
             var ineligible = Ready(2, paths: ["config/acceptance-manifest.json"]);
-            var attributed = Ready(3);
             var implicated = Ready(4);
             var mismatch = Ready(5) with { GoalId = Id(50) };
             var empty = Ready(6);
@@ -85,14 +84,13 @@ public sealed class MergeTrainSkipReasonTests
             var overlap = Ready(11, resources: Projection(first).ResourceKeys);
             var suppressed = Ready(12);
             Ineligible.Add(ineligible.GoalId.Value);
-            Attributed.Add(Key(attributed));
             Implicated.Add(Key(implicated));
             Suppressed.Add(GroupedPairFingerprint.Compute(Projection(first), Projection(suppressed)));
             ConductorSpeculativeAcceptanceCandidate[] skipped =
-                [ineligible, attributed, implicated, mismatch, empty, noResources, docs, protectedGoal, main, overlap, suppressed];
+                [ineligible, implicated, mismatch, empty, noResources, docs, protectedGoal, main, overlap, suppressed];
             ConductorMergeTrainSkipReason[] reasons =
             [
-                ConductorMergeTrainSkipReason.IneligibleCriterionEvidence, ConductorMergeTrainSkipReason.CohortAttributedMember,
+                ConductorMergeTrainSkipReason.IneligibleCriterionEvidence,
                 ConductorMergeTrainSkipReason.TrainImplicatedMember, ConductorMergeTrainSkipReason.ProjectionGoalMismatch,
                 ConductorMergeTrainSkipReason.NoLandingPaths, ConductorMergeTrainSkipReason.NoResourceKeys,
                 ConductorMergeTrainSkipReason.DocsTreeOnly, ConductorMergeTrainSkipReason.OwnerProtectedPath,
@@ -105,7 +103,7 @@ public sealed class MergeTrainSkipReasonTests
 
         internal ConductorMergeTrainSelection? Select(IReadOnlyList<ConductorSpeculativeAcceptanceCandidate> ordered,
             Action<GoalId, ConductorMergeTrainSkipReason>? skipped = null) =>
-            ConductorMergeTrainSelector.Select(ordered, Suppressed, Ineligible, Attributed, Implicated, skipped);
+            ConductorMergeTrainSelector.Select(ordered, Suppressed, Ineligible, Implicated, skipped);
     }
 
     private static GoalId Id(int index) => new(index.ToString("x32"));
@@ -123,7 +121,7 @@ public sealed class MergeTrainSkipReasonTests
 
     // Frozen pre-change selector (c958b4b36): an independent oracle for membership parity.
     private static GoalId[] BeforeChange(IReadOnlyList<ConductorSpeculativeAcceptanceCandidate> candidates,
-        IReadOnlySet<string> suppressed, IReadOnlySet<string> ineligible, IReadOnlySet<string> attributed,
+        IReadOnlySet<string> suppressed, IReadOnlySet<string> ineligible,
         IReadOnlySet<string> implicated)
     {
         var selected = new List<GateReadyCandidateProjection>(3);
@@ -132,7 +130,6 @@ public sealed class MergeTrainSkipReasonTests
             if (candidate.ProjectionResult is not GateReadyCandidateProjectionResult.Ready ready) continue;
             var projection = ready.Projection;
             if (ineligible.Contains(candidate.GoalId.Value) ||
-                attributed.Contains(ConductorAcceptanceCohortAttributedMembers.Key(candidate.GoalId, projection.CandidateRevision)) ||
                 implicated.Contains(ConductorAcceptanceCohortAttributedMembers.Key(candidate.GoalId, projection.CandidateRevision)) ||
                 projection.GoalId != candidate.GoalId || projection.LandingPaths.Count == 0 || projection.ResourceKeys.Count == 0 ||
                 GoalAcceptanceVerifier.ClassifyDotnetShardDisposition(projection.LandingPaths) == DotnetShardDisposition.DocsTreeOnlyCandidate ||

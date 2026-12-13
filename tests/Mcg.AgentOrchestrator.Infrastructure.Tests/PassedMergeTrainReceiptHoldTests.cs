@@ -120,14 +120,13 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
                 fixture.AssertHeld(result, tick);
                 Assert.Empty(result.Eligible);
                 Assert.Null(ConductorMergeTrainSelector.Select(result.Candidates));
-                Assert.Null(ConductorAcceptanceCohortSelector.Select(result.Candidates).Selection);
             }
             else
             {
                 Assert.DoesNotContain("reason=PassedTrainReceiptHeld", string.Join(" | ", result.Progress), StringComparison.Ordinal);
                 Assert.Equal(fixture.Goals, result.Eligible);
                 Assert.Equal(fixture.Goals.Take(2).Select(goal => goal.Id),
-                    ConductorAcceptanceCohortSelector.Select(result.Candidates).Selection!.Members.Select(member => member.GoalId));
+                    ConductorMergeTrainSelector.Select(result.Candidates)!.Members.Select(member => member.GoalId));
             }
             if (tick == 10)
             {
@@ -164,7 +163,7 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
         Assert.Single(fixture.EventLines("TRAIN_RECEIPT_HELD"));
         Assert.Empty(fixture.EventLines("TRAIN_RECEIPT_RELEASED"));
         Assert.DoesNotContain("reason=PassedTrainReceiptHeld", string.Join(" | ", tick.Progress), StringComparison.Ordinal);
-        Assert.NotNull(ConductorAcceptanceCohortSelector.Select(tick.Candidates).Selection);
+        Assert.NotNull(ConductorMergeTrainSelector.Select(tick.Candidates));
         Assert.Empty(fixture.LandingRequests);
         Assert.All(fixture.Goals, goal => Assert.NotEqual(GoalStatus.Completed, goal.Status));
         Assert.Empty(fixture.Holds.HeldGoalIds);
@@ -281,7 +280,6 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
             Assert.Empty(result.Eligible);
             Assert.Empty(result.Candidates);
             Assert.Null(ConductorMergeTrainSelector.Select(result.Candidates));
-            Assert.Null(ConductorAcceptanceCohortSelector.Select(result.Candidates).Selection);
             Assert.Empty(fixture.LandingRequests);
         }
         fixture.Kernel.MapCriterionEvidenceOwner(blockedGoal.Id, 0, 1,

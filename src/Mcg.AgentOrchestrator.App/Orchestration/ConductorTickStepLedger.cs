@@ -100,10 +100,10 @@ internal sealed partial class ConductorTickStepLedger
     });
     internal static readonly IReadOnlyList<string> PrepNames = Array.AsReadOnly(new[]
     {
-        "prep-cohort-receipts", "prep-train-reconcile", "prep-projection", "prep-census", "prep-plan-receipt",
+        "prep-train-reconcile", "prep-projection", "prep-census", "prep-plan-receipt",
         "prep-cohort-members", "prep-obligation-filter", "prep-merge-conflict",
         "prep-train-receipts", "prep-oldest-waiter", "prep-retry-priority",
-        "prep-interaction-keys", "prep-probe-backoff"
+        "prep-probe-backoff"
     });
     private static readonly string[] ProjectionSubstepNames =
     [

@@ -1,87 +1,9 @@
-using System.Text.Json;
-using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
-using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using Microsoft.Data.Sqlite;
 
 public sealed class AcceptanceCohortWorkflowTestsGateOutcomes : AcceptanceCohortWorkflowTests
 {
-
-    [Fact]
-    public void DeterministicRed_PersistsPartitionsBeforeInteractionClassification()
-    {
-        var root = Path.Combine(Path.GetTempPath(), $"cohort-attribution-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(root);
-        try
-        {
-            var databasePath = Path.Combine(root, "cohort.db");
-            var first = Bind(new GoalId("11111111111111111111111111111111"), new string('b', 40), "src/A.cs", "resource:a");
-            var second = Bind(new GoalId("22222222222222222222222222222222"), new string('c', 40), "tests/B.cs", "resource:b");
-            var identity = AcceptanceCohortIdentity.Create(
-                [first, second], new string('a', 40), new string('d', 40), "manifest-v1");
-            var store = new CohortAcceptanceStore(databasePath);
-            _ = store.SaveGateReceipt(new AcceptanceCohortReceipt(
-                "combined-red",
-                identity,
-                AcceptanceCohortGateOutcome.Failed,
-                DateTimeOffset.UtcNow,
-                100,
-                ["combined-check"],
-                GateExitCode: 1,
-                GateTestResultPaths: [Path.GetFullPath("combined-red.trx")]));
-            var partitions = new[]
-            {
-                new AcceptanceCohortPartitionReceipt(
-                    "partition-a", first.GoalId, 0, first.CandidateRevision, identity.ObservedMainRevision,
-                    new string('e', 40), identity.ManifestIdentity, AcceptanceCohortGateOutcome.Passed, 10, ["a.trx"]),
-                new AcceptanceCohortPartitionReceipt(
-                    "partition-b", second.GoalId, 1, second.CandidateRevision, identity.ObservedMainRevision,
-                    new string('f', 40), identity.ManifestIdentity, AcceptanceCohortGateOutcome.Passed, 11, ["b.trx"])
-            };
-
-            var receipt = store.SaveAttribution(
-                identity.Value,
-                AcceptanceCohortAttributionOutcome.InteractionOnly,
-                partitions,
-                "pair-interaction",
-                innocentGoalId: null);
-            var secondIdentity = AcceptanceCohortIdentity.Create(
-                [first, second], new string('a', 40), new string('e', 40), "manifest-v1");
-            _ = store.SaveGateReceipt(new AcceptanceCohortReceipt(
-                "combined-red-second",
-                secondIdentity,
-                AcceptanceCohortGateOutcome.Failed,
-                DateTimeOffset.UtcNow,
-                100,
-                ["combined-check"],
-                GateExitCode: 1,
-                GateTestResultPaths: [Path.GetFullPath("combined-red-second.trx")]));
-            _ = store.SaveAttribution(
-                secondIdentity.Value,
-                AcceptanceCohortAttributionOutcome.InteractionOnly,
-                partitions,
-                "pair-interaction-second",
-                innocentGoalId: null);
-
-            Assert.Equal(AcceptanceCohortAttributionOutcome.InteractionOnly, receipt.Attribution);
-            using var connection = new SqliteConnection($"Data Source={databasePath};Pooling=False");
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT COUNT(*) FROM cohort_partition_receipts WHERE cohort_id=$cohort AND outcome='Passed';";
-            command.Parameters.AddWithValue("$cohort", identity.Value);
-            Assert.Equal(2, Convert.ToInt32(command.ExecuteScalar()));
-            command.Parameters.Clear();
-            command.CommandText = "SELECT COUNT(*) FROM cohort_partition_receipts;";
-            Assert.Equal(4, Convert.ToInt32(command.ExecuteScalar()));
-        }
-        finally
-        {
-            DeleteDirectory(root);
-        }
-    }
-
     [Fact]
     public void RatchetBreachWithoutTrx_IsContentFailure()
     {
@@ -96,5 +18,4 @@ public sealed class AcceptanceCohortWorkflowTestsGateOutcomes : AcceptanceCohort
             AcceptanceCohortGateOutcome.Failed,
             ConductorDriver.ClassifyCohortVerification(result));
     }
-
 }

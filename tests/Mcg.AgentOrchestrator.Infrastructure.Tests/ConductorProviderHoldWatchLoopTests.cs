@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
@@ -115,14 +116,64 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
             Assert.Equal(expected.DetailFields, actual.DetailFields);
         }
 
+        Assert.NotEmpty(baseline.MeasurementFields);
+        Assert.Equal(baseline.MeasurementFields.Count, active.MeasurementFields.Count);
+        foreach (var (expected, actual) in baseline.MeasurementFields.Zip(active.MeasurementFields))
+        {
+            Assert.Equal(expected.Properties, actual.Properties);
+            Assert.NotEmpty(expected.DetailFields);
+            Assert.Equal(expected.DetailFields, actual.DetailFields);
+        }
+
         Assert.Empty(fixture.Events());
     }
 
-    private static (byte[] NonTimingBytes, List<(string[] Properties, string[] DetailFields)> TimingFields)
+    [Fact]
+    public void SplitConductRecords_SourceCacheSizeValuesDiffer_KeepsBytesAndFieldNamesEqual()
+    {
+        var baseline = SplitConductRecords(CreateConductRecordStream(entries: 116, estimatedBytes: 5120));
+        var active = SplitConductRecords(CreateConductRecordStream(entries: 121, estimatedBytes: 5440));
+
+        Assert.NotEmpty(baseline.NonTimingBytes);
+        Assert.Equal(baseline.NonTimingBytes, active.NonTimingBytes);
+        var expected = Assert.Single(baseline.MeasurementFields);
+        var actual = Assert.Single(active.MeasurementFields);
+        Assert.Equal(new[] { "eventKind", "detail" }, expected.Properties);
+        Assert.Equal(new[] { "tick", "identifier_pool_entries", "identifier_pool_estimated_bytes" }, expected.DetailFields);
+        Assert.Equal(expected.Properties, actual.Properties);
+        Assert.Equal(expected.DetailFields, actual.DetailFields);
+    }
+
+    [Fact]
+    public void SplitConductRecords_OtherNonTimingValueDiffers_ReportsBytesDifferent()
+    {
+        var baseline = SplitConductRecords(CreateConductRecordStream(entries: 116, estimatedBytes: 5120, loadCount: 1));
+        var active = SplitConductRecords(CreateConductRecordStream(entries: 116, estimatedBytes: 5120, loadCount: 2));
+
+        Assert.NotEqual<byte>(baseline.NonTimingBytes, active.NonTimingBytes);
+    }
+
+    private static byte[] CreateConductRecordStream(int entries, int estimatedBytes, int loadCount = 1) =>
+        Encoding.UTF8.GetBytes($$"""
+            {"eventKind":"{{ConductEventLogWriter.TickLoadCountersKind}}","detail":"tick=1 count={{loadCount}}"}
+            {"eventKind":"{{SourceCacheSizeDiagnostics.EventKind}}","detail":"tick=1 identifier_pool_entries={{entries}} identifier_pool_estimated_bytes={{estimatedBytes}}"}
+            {"eventKind":"phase-timing","detail":"tick=1 elapsed_ms=5"}
+            """ + "\n");
+
+    // Growing the shared identifier pool between fixture runs changed only identifier_pool_entries
+    // and identifier_pool_estimated_bytes in source-cache-sizes. The process-wide
+    // reverse_dependency_index, focused_evidence_parsed_roots, acceptance_test_class_sources,
+    // focused_evidence_declaration_facts, and identifier_pool caches each emit _entries and
+    // _estimated_bytes fields.
+    private static (
+        byte[] NonTimingBytes,
+        List<(string[] Properties, string[] DetailFields)> TimingFields,
+        List<(string[] Properties, string[] DetailFields)> MeasurementFields)
         SplitConductRecords(byte[] bytes)
     {
         using var nonTimingBytes = new MemoryStream();
         var timingFields = new List<(string[] Properties, string[] DetailFields)>();
+        var measurementFields = new List<(string[] Properties, string[] DetailFields)>();
         for (var start = 0; start < bytes.Length;)
         {
             var newline = Array.IndexOf(bytes, (byte)'\n', start);
@@ -130,14 +181,14 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
             var record = bytes.AsMemory(start, end - start);
             using var json = JsonDocument.Parse(record);
             var root = json.RootElement;
-            if (root.GetProperty("eventKind").ValueEquals("phase-timing"))
+            var eventKind = root.GetProperty("eventKind");
+            if (eventKind.ValueEquals("phase-timing"))
             {
-                var properties = root.EnumerateObject().Select(property => property.Name).ToArray();
-                var detailFields = root.GetProperty("detail").GetString()!.Split(' ')
-                    .Select(token => token.Split('=', 2))
-                    .Where(parts => parts.Length == 2)
-                    .Select(parts => parts[0]).ToArray();
-                timingFields.Add((properties, detailFields));
+                timingFields.Add(ReadFieldNames(root));
+            }
+            else if (eventKind.ValueEquals(SourceCacheSizeDiagnostics.EventKind))
+            {
+                measurementFields.Add(ReadFieldNames(root));
             }
             else
             {
@@ -147,7 +198,17 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
             start = end;
         }
 
-        return (nonTimingBytes.ToArray(), timingFields);
+        return (nonTimingBytes.ToArray(), timingFields, measurementFields);
+    }
+
+    private static (string[] Properties, string[] DetailFields) ReadFieldNames(JsonElement root)
+    {
+        var properties = root.EnumerateObject().Select(property => property.Name).ToArray();
+        var detailFields = root.GetProperty("detail").GetString()!.Split(' ')
+            .Select(token => token.Split('=', 2))
+            .Where(parts => parts.Length == 2)
+            .Select(parts => parts[0]).ToArray();
+        return (properties, detailFields);
     }
 
     [Fact]

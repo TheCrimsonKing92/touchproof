@@ -16,12 +16,12 @@ internal sealed class MergeTrainOldestWaiterPassBound
     internal ConductorMergeTrainSelection? Select(
         IReadOnlyList<ConductorSpeculativeAcceptanceCandidate> candidates,
         IReadOnlySet<string> suppressedPairs, IReadOnlySet<string> ineligibleGoalIds,
-        IReadOnlySet<string> attributedMemberKeys, IReadOnlySet<string> implicatedMemberKeys,
+        IReadOnlySet<string> implicatedMemberKeys,
         int tick, Action<string> progress)
     {
         var skips = new Dictionary<GoalId, ConductorMergeTrainSkipReason>();
         var selection = ConductorMergeTrainSelector.Select(candidates, suppressedPairs, ineligibleGoalIds,
-            attributedMemberKeys, implicatedMemberKeys, (goal, reason) => skips[goal] = reason);
+            implicatedMemberKeys, (goal, reason) => skips[goal] = reason);
         RecordSkips(skips, tick, progress);
         return selection;
     }

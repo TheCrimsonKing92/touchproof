@@ -2402,10 +2402,8 @@ internal sealed partial class ConductorBatchLoop
         RunJanitorialPhase("drain-grouped-reconcile", tick, () =>
         {
             driver.SweepCompletedCohortGateRuns();
-            var remaining = ConductorAcceptanceCohortTerminalReceiptConsumption.PrepareAdmission(
-                driver, goals, changedGoalIds, tick, changedGoalLines);
             return MergeTrainAttributedFailureReconciliation.PrepareAdmission(
-                driver, remaining, policy, changedGoalIds, changedGoalLines);
+                driver, goals, policy, changedGoalIds, changedGoalLines);
         });
         return state.Results;
     }
