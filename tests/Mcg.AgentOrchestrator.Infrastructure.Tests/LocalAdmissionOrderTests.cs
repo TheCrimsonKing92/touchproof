@@ -245,16 +245,17 @@ public sealed class LocalAdmissionOrderTests : IDisposable
 
     [Xunit.Collection(TestCollections.JobAccounting)]
     [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
-    public sealed class GoalAcceptanceVerifierLocalAdmissionOrderGateTests : GoalAcceptanceVerifierDotnetBuildSlotTests
+    public sealed class GoalAcceptanceVerifierLocalAdmissionOrderGateTests
     {
-        private const string Project = "Mcg.AgentOrchestrator.Infrastructure.Tests";
+        private static string LaneName(int index) => $"infrastructure tests: Lane {index}";
 
         [Fact]
         public async Task PassingGate_SettingChangesFirstWaveButPreservesPassObligations()
         {
-            TestOverrides.ResolveShardCoreBudgetForTests = () => 2;
-            var (off, offStarts) = await RunPassingGateAsync(false);
-            var (on, onStarts) = await RunPassingGateAsync(true);
+            var scenario = new PassingGateScenario();
+            scenario.TestOverrides.ResolveShardCoreBudgetForTests = () => 2;
+            var (off, offStarts) = await scenario.RunPassingGateAsync(false);
+            var (on, onStarts) = await scenario.RunPassingGateAsync(true);
 
             Assert.True(off.Passed, off.OutputTail);
             Assert.True(on.Passed, on.OutputTail);
@@ -273,94 +274,98 @@ public sealed class LocalAdmissionOrderTests : IDisposable
             Assert.Equal(off.RequiredCrosswalkChecks, on.RequiredCrosswalkChecks);
         }
 
-        private async Task<(AcceptanceVerificationResult Result, string[] Starts)> RunPassingGateAsync(bool enabled)
+        private sealed class PassingGateScenario : GoalAcceptanceVerifierDotnetBuildSlotTests
         {
-            var root = CreateShardWorkspace(enabled);
-            try
+            private const string Project = "Mcg.AgentOrchestrator.Infrastructure.Tests";
+
+            public async Task<(AcceptanceVerificationResult Result, string[] Starts)> RunPassingGateAsync(bool enabled)
             {
-                var history = Path.Combine(root, ".orchestrator", "acceptance-gate-attempts", "test-goal");
-                var prefix = Path.Combine(history, "current");
-                WriteAttempt(Path.Combine(history, "prior"), DateTimeOffset.UnixEpoch, [FailedLane(LaneName(2), "Lane2Tests.Executes")]);
-                using var lease = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(TimeSpan.FromSeconds(30));
-                var slot = StableSlotIndex(lease.Environment.ArtifactsPath);
-                await using var owner = new AcceptanceAttemptExecutionOwner(
-                    new AcceptanceAttemptIdentity("current", "test-goal", root, "tree", "main", "commit", prefix, slot, Environment.ProcessId, null),
-                    AcceptanceGateEngineSettings.Load(root));
-                var starts = new ConcurrentQueue<string>();
-                var firstWaveStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var started = 0;
-                var verifier = new GoalAcceptanceVerifier(TestOverrides, RunCommandAsync);
-                var result = await verifier.RunOwnedAsync(root, null, null, slot, lease, owner);
-                return (result, starts.ToArray());
-
-                async Task<GoalAcceptanceVerifier.CommandResult> RunCommandAsync(string[] args, string directory, CancellationToken token)
+                var root = CreateShardWorkspace(enabled);
+                try
                 {
-                    if (IsMtpExecutableCall(args, Project))
-                    {
-                        var index = Enumerable.Range(0, 3).Single(index => args.Any(argument =>
-                            argument.Contains(TestClass(index), StringComparison.Ordinal)));
-                        starts.Enqueue(LaneName(index));
-                        if (Interlocked.Increment(ref started) == 2)
-                            firstWaveStarted.SetResult();
-                        // Hold both initial executions until the second local admission is observable.
-                        try { await firstWaveStarted.Task.WaitAsync(TimeSpan.FromSeconds(30), token); }
-                        catch (TimeoutException ex) { throw new TimeoutException("The second local lane did not start.", ex); }
-                        WriteMtpTrx(args, 1, [TestClass(index) + ".Executes"]);
-                        return new(0, "Passed: 1");
-                    }
+                    var history = Path.Combine(root, ".orchestrator", "acceptance-gate-attempts", "test-goal");
+                    var prefix = Path.Combine(history, "current");
+                    WriteAttempt(Path.Combine(history, "prior"), DateTimeOffset.UnixEpoch, [FailedLane(LaneName(2), "Lane2Tests.Executes")]);
+                    using var lease = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(TimeSpan.FromSeconds(30));
+                    var slot = StableSlotIndex(lease.Environment.ArtifactsPath);
+                    await using var owner = new AcceptanceAttemptExecutionOwner(
+                        new AcceptanceAttemptIdentity("current", "test-goal", root, "tree", "main", "commit", prefix, slot, Environment.ProcessId, null),
+                        AcceptanceGateEngineSettings.Load(root));
+                    var starts = new ConcurrentQueue<string>();
+                    var firstWaveStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var started = 0;
+                    var verifier = new GoalAcceptanceVerifier(TestOverrides, RunCommandAsync);
+                    var result = await verifier.RunOwnedAsync(root, null, null, slot, lease, owner);
+                    return (result, starts.ToArray());
 
-                    if (args.Length > 1 && args[0] == "dotnet" && args[1] == "build")
+                    async Task<GoalAcceptanceVerifier.CommandResult> RunCommandAsync(string[] args, string directory, CancellationToken token)
                     {
-                        var output = Path.Combine(GetArtifactsPath(args), "bin", Project, "debug");
-                        Directory.CreateDirectory(output);
-                        File.WriteAllText(Path.Combine(output, Project + ".dll"), "deterministic fixture");
-                        File.WriteAllText(Path.Combine(output, Project + ".exe"), "deterministic fixture");
+                        if (IsMtpExecutableCall(args, Project))
+                        {
+                            var index = Enumerable.Range(0, 3).Single(index => args.Any(argument =>
+                                argument.Contains(TestClass(index), StringComparison.Ordinal)));
+                            starts.Enqueue(LaneName(index));
+                            if (Interlocked.Increment(ref started) == 2)
+                                firstWaveStarted.SetResult();
+                            // Hold both initial executions until the second local admission is observable.
+                            try { await firstWaveStarted.Task.WaitAsync(TimeSpan.FromSeconds(30), token); }
+                            catch (TimeoutException ex) { throw new TimeoutException("The second local lane did not start.", ex); }
+                            WriteMtpTrx(args, 1, [TestClass(index) + ".Executes"]);
+                            return new(0, "Passed: 1");
+                        }
+
+                        if (args.Length > 1 && args[0] == "dotnet" && args[1] == "build")
+                        {
+                            var output = Path.Combine(GetArtifactsPath(args), "bin", Project, "debug");
+                            Directory.CreateDirectory(output);
+                            File.WriteAllText(Path.Combine(output, Project + ".dll"), "deterministic fixture");
+                            File.WriteAllText(Path.Combine(output, Project + ".exe"), "deterministic fixture");
+                        }
+                        return new(0, "Build succeeded.");
                     }
-                    return new(0, "Build succeeded.");
+                }
+                finally
+                {
+                    DeleteDirectoryWithRetry(root);
                 }
             }
-            finally
-            {
-                DeleteDirectoryWithRetry(root);
-            }
-        }
 
-        private static string LaneName(int index) => $"infrastructure tests: Lane {index}";
-        private static string TestClass(int index) => $"Lane{index}Tests";
+            private static string TestClass(int index) => $"Lane{index}Tests";
 
-        private static string CreateShardWorkspace(bool enabled)
-        {
-            var lanes = new[] { 900, 800, 50 }.Select((estimate, index) => new
+            private static string CreateShardWorkspace(bool enabled)
             {
-                name = $"Lane {index}", filter = "FullyQualifiedName~" + TestClass(index), estimatedSerialSeconds = estimate
-            });
-            var root = CreateManifestWorkspace($$"""
+                var lanes = new[] { 900, 800, 50 }.Select((estimate, index) => new
                 {
-                  "version": 1,
-                  "engine": {
-                    "maxConcurrentShards": 2,
-                    "priorFailureLaneFirstEnabled": {{JsonSerializer.Serialize(enabled)}},
-                    "infrastructureTestLanes": {{JsonSerializer.Serialize(lanes)}},
-                    "mtpInvocations": [{
-                      "project": "tests/{{Project}}/{{Project}}.csproj",
-                      "executablePathTemplate": "bin/{projectName}/{configuration}/{projectName}{executableExtension}",
-                      "firewallExecutablePathTemplate": "bin/{projectName}/{configuration}/{projectName}.exe",
-                      "arguments": ["{executable}", "--results-directory", "{resultsDirectory}", "--report-trx-filename", "{trxFileName}"]
-                    }]
-                  },
-                  "checks": [{
-                    "name": "infrastructure tests", "type": "dotnet-test", "runner": "mtp",
-                    "project": "tests/{{Project}}/{{Project}}.csproj", "timeoutMinutes": 2
-                  }],
-                  "forbiddenChangedPathGlobs": []
-                }
-                """);
-            var source = Path.Combine(root, "tests", Project);
-            Directory.CreateDirectory(source);
-            foreach (var index in Enumerable.Range(0, 3))
-                File.WriteAllText(Path.Combine(source, TestClass(index) + ".cs"),
-                    $"public class {TestClass(index)} {{ [Xunit.Fact] public void Executes() {{ }} }}");
-            return root;
+                    name = $"Lane {index}", filter = "FullyQualifiedName~" + TestClass(index), estimatedSerialSeconds = estimate
+                });
+                var root = CreateManifestWorkspace($$"""
+                    {
+                      "version": 1,
+                      "engine": {
+                        "maxConcurrentShards": 2,
+                        "priorFailureLaneFirstEnabled": {{JsonSerializer.Serialize(enabled)}},
+                        "infrastructureTestLanes": {{JsonSerializer.Serialize(lanes)}},
+                        "mtpInvocations": [{
+                          "project": "tests/{{Project}}/{{Project}}.csproj",
+                          "executablePathTemplate": "bin/{projectName}/{configuration}/{projectName}{executableExtension}",
+                          "firewallExecutablePathTemplate": "bin/{projectName}/{configuration}/{projectName}.exe",
+                          "arguments": ["{executable}", "--results-directory", "{resultsDirectory}", "--report-trx-filename", "{trxFileName}"]
+                        }]
+                      },
+                      "checks": [{
+                        "name": "infrastructure tests", "type": "dotnet-test", "runner": "mtp",
+                        "project": "tests/{{Project}}/{{Project}}.csproj", "timeoutMinutes": 2
+                      }],
+                      "forbiddenChangedPathGlobs": []
+                    }
+                    """);
+                var source = Path.Combine(root, "tests", Project);
+                Directory.CreateDirectory(source);
+                foreach (var index in Enumerable.Range(0, 3))
+                    File.WriteAllText(Path.Combine(source, TestClass(index) + ".cs"),
+                        $"public class {TestClass(index)} {{ [Xunit.Fact] public void Executes() {{ }} }}");
+                return root;
+            }
         }
     }
 }
