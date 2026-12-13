@@ -116,7 +116,7 @@ internal sealed partial class ConductorBatchLoop
     }
 
     private ParallelAcceptanceOldestWaiterObservation ObserveOldestWaiterForAdmission(
-        ParallelAcceptanceBatchState state, ConductorDriver driver, ConductorAutonomyPolicy policy,
+        ParallelAcceptanceBatchState state, ConductorDriver driver,
         bool admissionSuppressed, int tick, List<string> progress)
     {
         if (BypassSeniority.GoalId is { } senior &&
@@ -124,13 +124,13 @@ internal sealed partial class ConductorBatchLoop
             BypassSeniority.ExpireIfDue(senior, tick, progress);
 
         return admissionSuppressed ? new(null, 0) : ConductorTickStepLedger.Measure("prep-oldest-waiter", () =>
-            ObserveCurrentOldestWaiter(state, driver, policy));
+            ObserveCurrentOldestWaiter(state, driver));
     }
 
     private static ParallelAcceptanceOldestWaiterObservation ObserveCurrentOldestWaiter(
-        ParallelAcceptanceBatchState state, ConductorDriver driver, ConductorAutonomyPolicy policy) =>
+        ParallelAcceptanceBatchState state, ConductorDriver driver) =>
         ObserveOldestParallelAcceptanceWaiter(
-            ParallelAcceptanceWaiterSelection.SelectForAdmission(state.OrderedEligible, state.LiveAttemptGoalIds, driver, policy));
+            ParallelAcceptanceWaiterSelection.SelectForAdmission(state.OrderedEligible, state.LiveAttemptGoalIds, driver));
 
     private static void RecordParallelAcceptanceProgress(string line, List<string> changedGoalLines) =>
         changedGoalLines.Add(line);

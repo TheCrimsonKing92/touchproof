@@ -32,9 +32,10 @@ public sealed class OperatorHeldOldestWaiterFairnessTests(ITestOutputHelper outp
     public void ClearedHoldRestoresOldestWaiterSeniority()
     {
         using var scenario = new Scenario(width: 4);
-        var oldest = scenario.AddWaiter();
+        const string sharedPath = "src/shared.cs";
+        var oldest = scenario.AddWaiter(sharedPath);
         var verifiedAt = oldest.Tasks.Single().LastVerification!.CompletedAt;
-        var first = scenario.AddWaiter();
+        var first = scenario.AddWaiter(sharedPath);
         var second = scenario.AddWaiter();
         scenario.SeedRepairHold(oldest, escalated: true);
         Assert.Equal([Prefix(first), Prefix(second)], StartedGoals(scenario.RunAdmissionPass()));
@@ -46,7 +47,10 @@ public sealed class OperatorHeldOldestWaiterFairnessTests(ITestOutputHelper outp
         Assert.Equal(verifiedAt, cleared.Tasks.Single().LastVerification!.CompletedAt);
         Assert.Equal(oldest.Id, ConductorBatchLoop.OrderParallelAcceptanceEligibleGoals([fourth, third, cleared])[0].Id);
 
-        Assert.Equal([Prefix(oldest), Prefix(third)], StartedGoals(scenario.RunAdmissionPass()));
+        // The first attempt still owns the shared path, so fairness names the cleared waiter while it waits.
+        var pass = scenario.RunAdmissionPass();
+        Assert.Equal([Prefix(third)], StartedGoals(pass));
+        Assert.Contains(pass, line => IsFairnessDeferral(line, fourth, oldest));
         Assert.Equal(verifiedAt, scenario.Kernel.GetGoal(oldest.Id).Tasks.Single().LastVerification!.CompletedAt);
     }
 
@@ -90,6 +94,11 @@ public sealed class OperatorHeldOldestWaiterFairnessTests(ITestOutputHelper outp
         .Select(line => line.Substring("ACCEPTANCE goal=".Length, 8))
         .ToArray();
 
+    private sealed class ScenarioClock(TimeProvider time) : IClock
+    {
+        public DateTimeOffset UtcNow => time.GetUtcNow();
+    }
+
     private sealed class Scenario : IDisposable
     {
         private static readonly DateTimeOffset Start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -104,6 +113,7 @@ public sealed class OperatorHeldOldestWaiterFairnessTests(ITestOutputHelper outp
 
         internal Scenario(int width)
         {
+            Kernel = new(new ScenarioClock(_time));
             _policy = ConductorAutonomyPolicy.Conservative with { AcceptanceWidth = width };
             ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             var livePids = new HashSet<int>();
@@ -128,13 +138,14 @@ public sealed class OperatorHeldOldestWaiterFairnessTests(ITestOutputHelper outp
                 mergeTrainsEnabled: false);
         }
 
-        internal AgentOrchestratorKernel Kernel { get; } = new();
+        internal AgentOrchestratorKernel Kernel { get; }
 
         internal Goal AddWaiter(string? landingPath = null)
         {
             var goal = GoalLifecycleCommands.CreateAndActivateSimpleGoal(Kernel, DefaultAgents(), "Update source");
-            PassVerificationAt(Kernel, goal, goal.Tasks.Single(), Start.AddMinutes(_paths.Count));
+            PassVerificationAt(Kernel, goal, goal.Tasks.Single(), _time.GetUtcNow());
             _paths.Add(goal.Id, landingPath ?? $"src/{goal.Id.Value}.cs");
+            _time.AdvanceForTests(TimeSpan.FromMinutes(1));
             return Kernel.GetGoal(goal.Id);
         }
 

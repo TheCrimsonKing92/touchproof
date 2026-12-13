@@ -1,5 +1,4 @@
 using Mcg.AgentOrchestrator.Core;
-using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -15,16 +14,22 @@ internal static class ParallelAcceptanceWaiterSelection
     internal static Goal? SelectForAdmission(
         IReadOnlyList<Goal> orderedEligible,
         IReadOnlySet<string> liveAttemptGoalIds,
-        ConductorDriver driver,
-        ConductorAutonomyPolicy policy) =>
-        SelectOldestWaiter(orderedEligible, liveAttemptGoalIds, goal => HasOperatorOwnedSoloRepairHold(goal, driver, policy));
+        ConductorDriver driver) =>
+        SelectOldestWaiter(orderedEligible, liveAttemptGoalIds, goal => HasOperatorOwnedSoloRepairHold(goal, driver));
 
-    private static bool HasOperatorOwnedSoloRepairHold(Goal goal, ConductorDriver driver, ConductorAutonomyPolicy policy)
+    private static bool HasOperatorOwnedSoloRepairHold(Goal goal, ConductorDriver driver)
     {
-        if (goal.Status != GoalStatus.Verified) return false;
+        if (goal.Status != GoalStatus.Verified || driver._soloBaselineRepair is not { } repair) return false;
 
-        // CreateSoloRepairHold assigns operator ownership to this current solo repair decline.
-        SoloAcceptanceCandidatePreparation.TryBuild(driver, goal, policy, 0, out _, out var decline);
-        return decline == SoloHoldReasons.RepairEvidenceRequired;
+        try
+        {
+            var (candidate, main) = driver.ResolveCurrentAcceptanceHeads(goal);
+            return repair.HasOperatorOwnedAdmissionHold(goal, candidate, main);
+        }
+        catch (Exception)
+        {
+            // Keep the waiter eligible for fairness when the hold cannot be read. Admission handles the read failure.
+            return false;
+        }
     }
 }
