@@ -492,8 +492,13 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             try
             {
                 CheckCurrent();
-                if (plan.IsSolution && RunAcceptanceTargetBuild(plan, compiler, logRoot) != 0)
-                    return WorkerBuildOutputPublication.PublishFailed;
+                if (plan.IsSolution)
+                {
+                    if (_reference.DeferWorkerSolutionPublication)
+                        return WorkerBuildOutputPublication.DeferredToConsumer;
+                    if (RunAcceptanceTargetBuild(plan, compiler, logRoot) != 0)
+                        return WorkerBuildOutputPublication.PublishFailed;
+                }
 
                 CheckCurrent();
                 if (!HasWorkerOutputs(plan.Environment.ArtifactsPath, workerOutputFiles))

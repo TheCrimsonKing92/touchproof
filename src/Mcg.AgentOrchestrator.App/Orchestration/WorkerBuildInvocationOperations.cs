@@ -15,7 +15,7 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
     internal const string OperationName = "dispatch:worker-build";
     private readonly SqliteOrchestratorStateRepository _repository = new(statePath);
     private Lazy<bool> IsNonHome { get; init; } = new(() => isNonHome);
-    private Func<long?>? ResolveTreeOutputStoreMaxBytes { get; init; }
+    private Func<ConductorAutonomyPolicy>? ResolveWorkerBuildPolicy { get; init; }
 
     internal static WorkerBuildInvocationOperations ForWorkspace(OrchestratorWorkspace workspace,
         OrchestratorHome home, DotnetBuildStorageRoot? storageRoot = null,
@@ -28,9 +28,8 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
             projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, integrationBranch: workspace.IntegrationBranch)
         {
             IsNonHome = new(() => workspace.IsProjectScoped && resolveHome().IsRegisteredNonHome(workspace)),
-            ResolveTreeOutputStoreMaxBytes = () => (conductorPolicy ??
-                ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(new DirectoryInfo(workspace.OrchestratorDirectory)))
-                .TreeOutputStoreMaxBytes
+            ResolveWorkerBuildPolicy = () => conductorPolicy ??
+                ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(new DirectoryInfo(workspace.OrchestratorDirectory))
         };
 
     public DotnetBuildTargetSelection? SelectBuildTargets(string worktreeRoot) =>
@@ -42,13 +41,14 @@ internal sealed class WorkerBuildInvocationOperations(string statePath, string e
         var task = kernel.GetTask(goalId, taskId);
         if (task.LastDispatch?.WorkerBuildScope is null)
             throw new InvalidOperationException("Host build enrollment requires dispatch-pinned project scope.");
-        var treeOutputStoreMaxBytes = ResolveTreeOutputStoreMaxBytes?.Invoke();
+        var policy = ResolveWorkerBuildPolicy?.Invoke();
         kernel.RecordWorkerBuildProtocol(goalId, taskId, 1);
         return new(statePath, executionDirectory, goalId.Value, taskId.Value, task.LastDispatch.DispatchedAt,
             BuildWorkerDispatchId(goalId, taskId, task.LastDispatch), StorageRoot: storageRoot?.RootPath,
             StructuralPolicy: WorkerBuildStructuralPreflight.CapturePolicy(task.LastDispatch, projectHomeDirectory, integrationBranch),
             SelectTargets: IsNonHome.Value,
-            TreeOutputStoreMaxBytes: treeOutputStoreMaxBytes);
+            TreeOutputStoreMaxBytes: policy?.TreeOutputStoreMaxBytes,
+            DeferWorkerSolutionPublication: policy?.DeferWorkerSolutionPublication ?? true);
     }
 
     // Provider sessions are learned from live heartbeats after enrollment. They are
