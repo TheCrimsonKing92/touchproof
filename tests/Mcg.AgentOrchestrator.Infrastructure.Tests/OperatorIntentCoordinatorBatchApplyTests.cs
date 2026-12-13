@@ -7,6 +7,59 @@ using Xunit;
 // Parallel-safe: each scenario owns its SQLite database and wake directory.
 public sealed class OperatorIntentCoordinatorBatchApplyTests
 {
+    [Theory]
+    [InlineData("feasibility", "feasibility-disposition-missing", "requires one of these answer forms")]
+    [InlineData("ownership", "ownership-question-unresolvable", "ownership question that is not yet resolvable")]
+    [InlineData("scope", "clarification-not-open", "no longer open (status: Resolved)")]
+    public async Task Rejected_clarification_answer_names_failed_check(string forkKind, string reason, string detail)
+    {
+        using var scenario = new Scenario(1);
+        var goal = scenario.Goal;
+        var decisions = CollaborationItemStore.ForDirectory(scenario.Root);
+        var correlationKey = $"spec-clarification:{goal.Id.Value}:{forkKind}:answer-check";
+        var item = await decisions.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value,
+            "Answer check", $"Fork kind: {forkKind}", correlationKey);
+        if (forkKind == "ownership")
+        {
+            scenario.Kernel.SetGoalRefinedSpec(goal.Id, goal.RefinedSpec! with
+            {
+                OpenQuestions = [new RefinedSpecOpenQuestion(correlationKey, "Who owns Criterion 0?", forkKind, "Open",
+                    TopicKey: $"ownership-v{goal.AuthoritativeBrief.Version}-answer-check", Criterion: "Criterion 0")]
+            });
+        }
+
+        var refinement = new GoalRefinementService(new InMemoryModelProviderRegistry([]), ModelFunctionCatalog.Empty,
+            decisions, new SpecRefinerPrecedentStore(Path.Combine(scenario.Root, "precedents.json")));
+        var intent = await scenario.Enqueue(OperatorIntentVerbs.Answer,
+            new AnswerOperatorIntentPayload(OperatorAnswerTargetKind.Clarification, item.Id, goal.Id.Value,
+                "Use this answer.", OperatorActorKind.Human, []));
+        var coordinator = new OperatorIntentCoordinator(scenario.Store, decisions: decisions,
+            goalStateVersionResolver: _ => 0, clarificationAnswers: async (key, answer, version) =>
+            {
+                if (forkKind == "scope")
+                    Assert.True(await decisions.TryResolveAsync(key, "A concurrent answer.", briefVersion: version));
+                return forkKind == "ownership"
+                    ? await refinement.TryResolveOpenClarificationAsync(scenario.Kernel, key, answer)
+                    : await refinement.TryResolveOpenClarificationAsync(key, answer, version);
+            });
+
+        coordinator.ExecutePending(scenario.Kernel, goal);
+
+        var rejected = await scenario.Store.GetAsync(intent.Id);
+        Assert.NotNull(rejected);
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
+        Assert.StartsWith($"Rejected answer: {reason}:", rejected.Outcome, StringComparison.Ordinal);
+        Assert.Contains(item.Id, rejected.Outcome, StringComparison.Ordinal);
+        Assert.Contains(detail, rejected.Outcome, StringComparison.Ordinal);
+        Assert.DoesNotContain("answer was not accepted.", rejected.Outcome, StringComparison.Ordinal);
+        if (forkKind == "feasibility")
+        {
+            foreach (var form in FeasibilityAnswerForm.Forms)
+                Assert.Contains(form.Display, rejected.Outcome, StringComparison.Ordinal);
+        }
+        Assert.Null(await decisions.GetDecisionStateAsync($"answer-{intent.Id}"));
+    }
+
     [Fact]
     public async Task SevenMappings_OneCall_AppliesInOrderAndCompletesAfterCommit()
     {

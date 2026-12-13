@@ -81,7 +81,7 @@ internal static partial class CliCommandHandlers
             goal ??= context.Kernel.Goals.FirstOrDefault(candidate =>
                 string.Equals(candidate.Id.Value, clarification!.GoalId, StringComparison.OrdinalIgnoreCase))
                 ?? throw new KeyNotFoundException($"Goal '{clarification!.GoalId}' for clarification '{id}' was not found.");
-            target = (OperatorAnswerTargetKind.Clarification, clarification!.Id);
+            target = (OperatorAnswerTargetKind.Clarification, Orchestration.FeasibilityAnswerForm.RequireSubmittable(clarification!, answer, route is not null).Id);
         }
 
     Submit:

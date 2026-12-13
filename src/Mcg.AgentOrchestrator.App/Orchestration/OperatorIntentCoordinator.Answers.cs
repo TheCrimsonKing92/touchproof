@@ -181,19 +181,21 @@ internal sealed partial class OperatorIntentCoordinator
                     }
                     break;
                 }
-                bool accepted;
+                string? rejection = null;
                 try
                 {
-                    accepted = (_clarificationAnswers ?? throw new InvalidOperationException(
+                    var accepted = (_clarificationAnswers ?? throw new InvalidOperationException(
                         "Clarification answer resolver is not configured."))
                         (item.CorrelationKey, payload.Text, goal.AuthoritativeBrief.Version).GetAwaiter().GetResult();
+                    if (!accepted)
+                        rejection = DescribeRejectedClarification(decisions, goal, item, payload.Text);
                 }
                 catch (Exception ex)
                 {
                     throw new AnswerApplicationRetryException("Clarification resolution could not finish; the intent remains claimed.", ex);
                 }
-                if (!accepted)
-                    throw new InvalidOperationException($"Clarification '{payload.TargetId}' answer was not accepted.");
+                if (rejection is not null)
+                    throw new InvalidOperationException(rejection);
                 break;
             case OperatorAnswerTargetKind.HumanInput:
                 var request = kernel.HumanInputRequests.FirstOrDefault(candidate => candidate.Id.Value == payload.TargetId);
@@ -420,6 +422,31 @@ internal sealed partial class OperatorIntentCoordinator
         return item is not null && SpecClarificationKey.IsSpecClarification(item.CorrelationKey)
             ? item
             : throw new KeyNotFoundException($"Clarification '{targetId}' was not found for goal '{goal.Id.Value}'.");
+    }
+
+    private static string DescribeRejectedClarification(ICollaborationItemStore decisions, Goal goal,
+        CollaborationItem item, string answer)
+    {
+        var status = decisions.FindItemStatusAsync(goal.Id.Value, item.Id).GetAwaiter().GetResult();
+        if (status is null || CollaborationItemLifecycle.IsTerminal(status.Value))
+            return $"clarification-not-open: Clarification '{item.Id}' is no longer open (status: {status?.ToString() ?? "missing"}).";
+
+        var spec = goal.RefinedSpec;
+        var question = spec?.OpenQuestions.FirstOrDefault(candidate => candidate.Id == item.CorrelationKey);
+        if (question is not null && !GoalRefinementService.CanResolveDeclaredOwnershipQuestion(goal, question))
+            return $"ownership-question-unresolvable: Clarification '{item.Id}' is an ownership question that is not yet resolvable.";
+
+        if ((FeasibilityAnswerForm.IsFeasibilityClarification(item) ||
+             string.Equals(question?.ForkKind, AcceptanceCriterionFeasibility.ForkKind, StringComparison.OrdinalIgnoreCase)) &&
+            !AcceptanceCriterionFeasibility.TryParseDisposition(answer, out _))
+        {
+            return $"feasibility-disposition-missing: Clarification '{item.Id}' requires one of these answer forms: {FeasibilityAnswerForm.Text}";
+        }
+
+        if (spec is not null && question is null)
+            return $"clarification-not-open: Clarification '{item.Id}' is no longer open in the current specification.";
+
+        return $"clarification-resolution-refused: The resolver returned false for open clarification '{item.Id}' (status: {status}).";
     }
 
     private string? PrepareScopeGrant(Goal goal, OperatorScopeGrant grant) =>
