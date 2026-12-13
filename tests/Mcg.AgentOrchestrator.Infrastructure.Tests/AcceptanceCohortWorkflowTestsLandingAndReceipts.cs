@@ -59,8 +59,6 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
             Assert.Equal(persistedReceipt.GateEvidenceArtifacts.ToArray(), reloadedReceipt.GateEvidenceArtifacts.ToArray());
             var landingCommit = new string('e', 40);
             Assert.Equal(2, FinalizedCohortLandingFixture.SeedFinalized(store, persistedReceipt, landingCommit));
-            store.RecordOvertake(first.GoalId);
-            store.SuppressPair("pair-1", identity.Value);
 
             using (var connection = new SqliteConnection($"Data Source={databasePath};Pooling=False"))
             {
@@ -74,8 +72,6 @@ public sealed class AcceptanceCohortWorkflowTestsLandingAndReceipts(CohortCandid
             }
 
             var reopened = new CohortAcceptanceStore(databasePath);
-            Assert.Equal(1, reopened.ReadOvertakeCount(first.GoalId));
-            Assert.Contains("pair-1", reopened.ReadSuppressedPairs());
             Assert.Equal(identity.Value, reopened.TryReadReceipt(identity.Value)?.Identity.Value);
             Assert.All(identity.Members, member =>
                 Assert.Equal(new GoalFinalizedLanding("cohort-receipt", receipt.ReceiptId, member.CandidateRevision, landingCommit),

@@ -15,7 +15,7 @@ public sealed class HoldCohortMembersPassTests
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         if (runInFlight)
             Assert.True(fixture.Driver.TryRegisterCohortGateRunForTests(
-                new ConductorAcceptanceCohortSelection(fixture.Goals.Take(2).Select(Projection).ToArray(), []),
+                new ConductorAcceptanceCohortSelection(fixture.Goals.Take(2).Select(Projection).ToArray()),
                 completion));
         Assert.Equal(runInFlight ? 2 : 0, fixture.Driver.GetActiveCohortGateMemberGoalIds().Count);
         var results = new Dictionary<string, ParallelLandingOutcome>(StringComparer.Ordinal);
@@ -114,7 +114,7 @@ public sealed class HoldCohortMembersPassTests
         var original = fixture.SeedEjectedTrain();
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Assert.True(fixture.Driver.TryRegisterCohortGateRunForTests(
-            new ConductorAcceptanceCohortSelection(fixture.Goals.Take(2).Select(Projection).ToArray(), []),
+            new ConductorAcceptanceCohortSelection(fixture.Goals.Take(2).Select(Projection).ToArray()),
             completion));
         fixture.Now += TimeSpan.FromMinutes(3);
         var waiting = WaitingOutcome(fixture.Goals[4]);

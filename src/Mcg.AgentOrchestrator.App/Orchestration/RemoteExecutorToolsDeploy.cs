@@ -6,7 +6,9 @@ using Mcg.AgentOrchestrator.Infrastructure;
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed record ExecutorToolsDeployResult(string Outcome, string? Reason, string? Previous,
-    string? Readback, string? Backup, string? ErrorTail, string? Detail = null);
+    string? Readback, string? Backup, string? ErrorTail, string? Detail = null, ExecutorSshdKeepAliveResult? SshdKeepAlive = null);
+
+internal sealed record ExecutorSshdKeepAliveResult(string Outcome, string? Reason = null);
 
 internal sealed class RemoteExecutorToolsDeploy(
     Func<string[], string, TimeSpan, CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>> transport,
@@ -74,7 +76,59 @@ internal sealed class RemoteExecutorToolsDeploy(
                 result = CleanupFailed(result, error is CommandLineTooLongException limit ? LimitDetail(limit) : "transport-error");
             }
         }
-        return result;
+        return result.Outcome == "deployed"
+            ? result with { SshdKeepAlive = ApplySshdKeepAlive(entry, source.Folder) }
+            : result;
+    }
+
+    private ExecutorSshdKeepAliveResult ApplySshdKeepAlive(RemoteLaneExecutorEntry entry, string sourceFolder)
+    {
+        var local = "";
+        var attempt = ExecutorSshdKeepAliveScript.UploadPrefix + Guid.NewGuid().ToString("N");
+        var name = attempt + ".ps1";
+        var remoteNeedsCleanup = false;
+        try
+        {
+            local = Directory.CreateDirectory(Path.Combine(OrchestratorTempRoot.GetParent(), attempt)).FullName;
+            File.WriteAllText(Path.Combine(local, name), ExecutorSshdKeepAliveScript.Script, new UTF8Encoding(true));
+            remoteNeedsCleanup = true;
+            var upload = transport([SshRemoteLaneExecutor.ScpPath, "-o", "BatchMode=yes", name, Destination(entry, name)],
+                local, bound, CancellationToken.None).GetAwaiter().GetResult();
+            if (upload.ExitCode != 0 || upload.TimedOut) return new("failed", "transport_failed");
+
+            var run = transport(Ssh(entry, "-File", "\"" + RemotePath(entry, name) + "\""),
+                local, bound, CancellationToken.None).GetAwaiter().GetResult();
+            var keepAlive = ExecutorSshdKeepAliveScript.Parse(run);
+            remoteNeedsCleanup = keepAlive.Reason is "transport_failed" or "invalid_response";
+            return keepAlive;
+        }
+        catch (Exception) { return new("failed", "transport_failed"); }
+        finally
+        {
+            if (local.Length != 0)
+            {
+                try
+                {
+                    File.Delete(Path.Combine(local, name));
+                    Directory.Delete(local);
+                }
+                catch (Exception) { /* The keep-alive outcome reflects the remote config step. */ }
+            }
+            if (remoteNeedsCleanup)
+            {
+                try
+                {
+                    var script = $$"""
+                        $name = {{Literal(name)}}
+                        if ($name -cnotmatch '{{ExecutorSshdKeepAliveScript.UploadNamePattern}}') { throw 'unsafe-attempt' }
+                        [IO.File]::Delete((Join-Path {{Literal(entry.RunRoot!)}} $name))
+                        """;
+                    transport(Ssh(entry, "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script))),
+                        sourceFolder, readBound, CancellationToken.None).GetAwaiter().GetResult();
+                }
+                catch (Exception) { /* Preserve the original keep-alive failure. */ }
+            }
+        }
     }
 
     private ExecutorToolsDeployResult DeployAttempt(RemoteLaneExecutorEntry entry, ExecutorToolsSource source,

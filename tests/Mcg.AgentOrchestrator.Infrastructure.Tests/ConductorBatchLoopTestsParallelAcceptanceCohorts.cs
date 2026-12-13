@@ -760,8 +760,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
                         second.Id.Value.PadRight(40, 'b')[..40],
                         mainRevision,
                         paths[second.Id][0])
-                ],
-                []);
+                ]);
 
             BatchLoopSummary? summary = null;
             Exception? loopException = null;
@@ -809,8 +808,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceCohorts : Conductor
             [
                 ReadyProjection(first.Id, new string('a', 40), mainRevision, "src/First.cs"),
                 ReadyProjection(second.Id, new string('b', 40), mainRevision, "tests/SecondTests.cs")
-            ],
-            []);
+            ]);
     }
 
     private static ConductorBatchLoop.LiveAcceptanceCensus BuildCensusFromProbe(

@@ -13,8 +13,7 @@ internal sealed partial class ConductorDriver
         new HashSet<string>(StringComparer.Ordinal);
 
     internal IReadOnlySet<string> ReadSuppressedGroupedPairs() =>
-        ReadSuppressedCohortPairs().Concat(_mergeTrainAcceptanceStore?.ReadSuppressedPairs() ?? Enumerable.Empty<string>())
-            .ToHashSet(StringComparer.Ordinal);
+        _mergeTrainAcceptanceStore?.ReadSuppressedPairs() ?? new HashSet<string>(StringComparer.Ordinal);
 
     private void RecordTrainImplicatedMember(
         MergeTrainMemberBinding dropped, MergeTrainReceipt redReceipt, IReadOnlyList<string> subjects, string attributionSource)

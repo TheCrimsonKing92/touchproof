@@ -10,13 +10,11 @@ internal static class ParallelAcceptanceEligibility
     internal static string? GetDeclineReason(
         Goal goal,
         ConductorTransitionDecision verifiedTransition,
-        Func<Goal, bool> hasRoutableCohortFailure,
         Func<Goal, GoalLifecycleFacts> getFacts,
         Func<Goal, bool> hasAcceptanceHold)
     {
         if (MultiRepositoryGoal.Applies(goal)) return MultiRepositoryGoal.Reason(goal);
         if (goal.Status == GoalStatus.Parked) return CandidateDeclineHoldActive;
-        if (hasRoutableCohortFailure(goal)) return CandidateDeclineCohortAttributionFailure;
 
         if (verifiedTransition == ConductorTransitionDecision.Escalate)
             return CandidateDeclineVerifiedTransitionRequiresOperator;

@@ -25,8 +25,6 @@ internal sealed partial class ConductorBatchLoop
         public ConductorSpeculativeAcceptanceCandidate[] ProductionCandidates = null!;
         public ParallelAcceptanceOldestWaiterObservation OldestWaiterObservation;
         public Goal? TransientRetryPriorityGoal;
-        public Goal? InteractionOnlyPriorityGoal;
         public bool GroupedAdmissionOpen;
-        public ConductorAcceptanceCohortFairnessPriority? ForcedCohortPriority;
     }
 }

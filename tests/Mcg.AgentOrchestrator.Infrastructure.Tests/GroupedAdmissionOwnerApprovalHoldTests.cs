@@ -26,7 +26,6 @@ public sealed class GroupedAdmissionOwnerApprovalHoldTests : Xunit.IClassFixture
         Assert.Contains($"goal={goal.Id.Value[..8]}", held.HoldReason!, StringComparison.Ordinal);
         Assert.Contains(scenario.CandidateRevisions[0], held.HoldReason!, StringComparison.Ordinal);
         Assert.IsType<GateReadyCandidateProjectionResult.Ready>(candidates[1].ProjectionResult);
-        Assert.Null(ConductorAcceptanceCohortSelector.Select(candidates).Selection);
         Assert.Empty(ConductorSpeculativeAcceptanceCohortPlanner.Plan(candidates).Cohorts);
         Assert.Contains(progress, line => line.StartsWith("GROUPED_ADMISSION_HELD ", StringComparison.Ordinal) &&
             line.Contains($"goal={goal.Id.Value[..8]} reason={held.HoldReason}", StringComparison.Ordinal));
@@ -39,8 +38,6 @@ public sealed class GroupedAdmissionOwnerApprovalHoldTests : Xunit.IClassFixture
         var ready = Assert.IsType<GateReadyCandidateProjectionResult.Ready>(approved[0].ProjectionResult);
         Assert.Equal(solo.Projection.CandidateRevision, ready.Projection.CandidateRevision);
         Assert.Equal(solo.Projection.MainRevision, ready.Projection.MainRevision);
-        Assert.Equal(scenario.Goals.Select(member => member.Id),
-            ConductorAcceptanceCohortSelector.Select(approved).Selection!.Members.Select(member => member.GoalId));
         Assert.Equal(scenario.Goals.Select(member => member.Id),
             Assert.Single(ConductorSpeculativeAcceptanceCohortPlanner.Plan(approved).Cohorts)
                 .Members.Select(member => member.GoalId));
@@ -72,8 +69,6 @@ public sealed class GroupedAdmissionOwnerApprovalHoldTests : Xunit.IClassFixture
             Assert.Equal(solo.Projection.CandidateRevision, grouped.Projection.CandidateRevision);
             Assert.Equal(solo.Projection.LandingPaths, grouped.Projection.LandingPaths);
         }
-        Assert.Equal(scenario.Goals.Select(goal => goal.Id),
-            ConductorAcceptanceCohortSelector.Select(candidates).Selection!.Members.Select(member => member.GoalId));
         Assert.Equal(scenario.Goals.Select(goal => goal.Id),
             Assert.Single(ConductorSpeculativeAcceptanceCohortPlanner.Plan(candidates).Cohorts)
                 .Members.Select(member => member.GoalId));
