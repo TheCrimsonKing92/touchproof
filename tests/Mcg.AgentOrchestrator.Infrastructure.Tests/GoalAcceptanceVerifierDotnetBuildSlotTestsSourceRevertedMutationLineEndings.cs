@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSourceRevertedMutationLineEndings : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private const string Block = "    public static bool AddedMember => true;\n    public static bool Enabled => true;\n";

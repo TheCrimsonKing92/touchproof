@@ -20,7 +20,7 @@ public sealed class AcceptanceSelectedExecutionWholeProjectSessionTests
         string[] changes = ["tests/Mcg.AgentOrchestrator.Core.Tests/NewCoreTests.cs"];
         var settings = ReadManifest();
         var manifest = settings.DeclaredDotnetTestChecks;
-        Assert.NotEmpty(settings.InfrastructureTestLanes);
+        var infrastructureLanes = ResolveFixtureLanes(settings);
         var policy = Policy(changes, manifest);
         Assert.True(policy.Applies);
         Assert.False(policy.ForceFull);
@@ -34,7 +34,7 @@ public sealed class AcceptanceSelectedExecutionWholeProjectSessionTests
             reads.Add(project);
             return project == CoreTestsProject ? [new(NewClass, null)] : [];
         });
-        var lanes = session.GateTransform!(SelectInfrastructureTestLanes(settings.InfrastructureTestLanes, changes, policy), scheduled);
+        var lanes = session.GateTransform!(SelectInfrastructureTestLanes(infrastructureLanes, changes, policy), scheduled);
         var effective = GoalAcceptanceVerifier.BuildPolicyEffectiveChecks("in-memory candidate", manifest, changes,
             [], policy, lanes);
         var record = session.Observe(new(AcceptanceGateLanePlan.CurrentSchemaVersion, "attempt", [], [])).SelectedExecution!;
@@ -73,7 +73,7 @@ public sealed class AcceptanceSelectedExecutionWholeProjectSessionTests
             Assert.NotEqual(CoreTestsProject, project);
             return [];
         });
-        var lanes = session.GateTransform!(settings.InfrastructureTestLanes, scheduled);
+        var lanes = session.GateTransform!(ResolveFixtureLanes(settings), scheduled);
         var effective = GoalAcceptanceVerifier.BuildPolicyEffectiveChecks("in-memory candidate", manifest, changes,
             [], policy, lanes);
         var record = session.Observe(new(AcceptanceGateLanePlan.CurrentSchemaVersion, "attempt", [], [])).SelectedExecution!;
@@ -142,6 +142,15 @@ public sealed class AcceptanceSelectedExecutionWholeProjectSessionTests
 
     private static AcceptanceGateEngineSettings ReadManifest() => AcceptanceGateEngineSettings.Parse(
         File.ReadAllText(Path.Combine(VerifiedRepositoryRoot.Find(), "config", "acceptance-manifest.json")));
+
+    private static IReadOnlyList<AcceptanceTestLane> ResolveFixtureLanes(AcceptanceGateEngineSettings settings)
+    {
+        var pool = Assert.IsType<AcceptanceBalancedLanePoolSettings>(settings.BalancedLanePool);
+        var lanes = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes, LaneClasses,
+            new Dictionary<string, double>(), pool).Lanes;
+        Assert.All(LaneClasses, item => Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, item.FullName)));
+        return lanes;
+    }
 
     private static PolicyShardPlan Policy(IReadOnlyList<string> changes, IReadOnlyList<Check> manifest) =>
         BuildPolicyShardPlan(changes, new(FullShards: false, ChangeScoped: true), CandidateTreeProbe.AssumeAllPresent,

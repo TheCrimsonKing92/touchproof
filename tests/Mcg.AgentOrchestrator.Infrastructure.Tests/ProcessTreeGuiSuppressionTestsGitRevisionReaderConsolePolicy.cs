@@ -2,6 +2,7 @@ using System.Reflection;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class ProcessTreeGuiSuppressionTestsGitRevisionReaderConsolePolicy
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

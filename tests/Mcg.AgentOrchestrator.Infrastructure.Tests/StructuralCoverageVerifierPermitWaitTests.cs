@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static GoalAcceptanceVerifierDotnetBuildSlotTestsTrustedBaselineDiscovery;
 
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class StructuralCoverageVerifierPermitWaitTests : GoalAcceptanceVerifierTestBase
 {
     [Fact]

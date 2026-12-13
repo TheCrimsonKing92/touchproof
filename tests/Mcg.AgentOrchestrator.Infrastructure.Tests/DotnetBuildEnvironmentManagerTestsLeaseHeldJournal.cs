@@ -2,6 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Collection(TestCollections.DotnetBuildEnvironmentManagerStaticHooks)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsLeaseHeldJournal : DotnetBuildEnvironmentManagerRootedTestBase
 {
     [Fact]

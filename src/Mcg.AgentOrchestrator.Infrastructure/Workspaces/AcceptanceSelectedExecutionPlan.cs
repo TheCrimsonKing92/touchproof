@@ -178,7 +178,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
                     }
 
                     var singleGroup = retained.Select(name => AcceptanceBalancedLanePacker.CollectionGroup(descriptors![name]))
-                        .Distinct(StringComparer.Ordinal).Take(2).Count() == 1;
+                        .Distinct().Take(2).Count() == 1;
                     selectedCosts = new(classSeconds, singleGroup, fallbackClasses);
                 }
                 if (whole)
@@ -286,6 +286,10 @@ internal sealed record AcceptanceSelectedExecutionPlan(
     }
 
     internal static bool IsDefaultFloor(string name) =>
+        name.StartsWith("ProcessSpawningSerialized ", StringComparison.Ordinal) ||
+        name.StartsWith("ProcessSpawningHostBound ", StringComparison.Ordinal) ||
+        name.StartsWith("ProcessSpawningProcessLocal ", StringComparison.Ordinal) ||
+        name.StartsWith("MtpManagedProjectRebuild ", StringComparison.Ordinal) ||
         name.StartsWith("Process spawning", StringComparison.Ordinal) ||
         name.StartsWith("Isolated process spawning", StringComparison.Ordinal) ||
         name is "Chaos gate" or "Remainder merge train and ratchet";

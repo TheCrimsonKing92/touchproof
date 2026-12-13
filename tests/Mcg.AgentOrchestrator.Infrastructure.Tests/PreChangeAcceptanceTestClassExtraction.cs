@@ -35,7 +35,8 @@ internal static class PreChangeAcceptanceTestClassExtraction
                 node.BaseList?.Types.FirstOrDefault()?.Type.ToString().Split('.').Last(),
                 HasFacts(node),
                 ExtractCollection(node),
-                ExtractIsolationTraits(node)))
+                ExtractTraits(node.AttributeLists, null).Concat(node.Members.OfType<MethodDeclarationSyntax>()
+                    .SelectMany(method => ExtractTraits(method.AttributeLists, method.Identifier.ValueText))).ToArray()))
             .ToArray();
         return new FileExtract(constants, classes, ExtractAncestry(root));
     }
@@ -67,13 +68,12 @@ internal static class PreChangeAcceptanceTestClassExtraction
         return ExtractExpression(attribute.ArgumentList?.Arguments.FirstOrDefault()?.Expression);
     }
 
-    private static CollectionExpression[] ExtractIsolationTraits(ClassDeclarationSyntax node) =>
-        node.AttributeLists.SelectMany(list => list.Attributes)
+    private static IEnumerable<TraitExtract> ExtractTraits(SyntaxList<AttributeListSyntax> lists, string? method) =>
+        lists.SelectMany(list => list.Attributes)
             .Where(item => item.Name.ToString().Split('.').Last() is "Trait" or "TraitAttribute")
-            .Where(item => item.ArgumentList?.Arguments.FirstOrDefault()?.Expression is LiteralExpressionSyntax key &&
-                key.IsKind(SyntaxKind.StringLiteralExpression) && key.Token.ValueText == "Isolation")
-            .Select(item => ExtractExpression(item.ArgumentList?.Arguments.ElementAtOrDefault(1)?.Expression))
-            .ToArray();
+            .Select(item => new TraitExtract(
+                ExtractExpression(item.ArgumentList?.Arguments.FirstOrDefault()?.Expression),
+                ExtractExpression(item.ArgumentList?.Arguments.ElementAtOrDefault(1)?.Expression), method));
 
     private static CollectionExpression ExtractExpression(ExpressionSyntax? expression) =>
         expression switch

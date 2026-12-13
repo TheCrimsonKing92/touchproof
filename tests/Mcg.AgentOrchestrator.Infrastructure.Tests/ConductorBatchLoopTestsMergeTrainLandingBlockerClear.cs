@@ -6,6 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Real git/worktree integration: isolated repositories, DotnetBuildSlots collection.
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsMergeTrainLandingBlockerClear : AcceptanceCohortWorkflowTests
 {
     private const string FirstPath = "tests/Mcg.AgentOrchestrator.Core.Tests/ReceiptFirst.cs";

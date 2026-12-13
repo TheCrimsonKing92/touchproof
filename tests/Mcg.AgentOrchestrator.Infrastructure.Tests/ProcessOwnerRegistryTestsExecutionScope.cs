@@ -1,6 +1,7 @@
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 [Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class ProcessOwnerRegistryTestsExecutionScope
 {
     [Fact]

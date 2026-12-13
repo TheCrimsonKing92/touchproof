@@ -53,7 +53,7 @@ internal static class DeveloperCompletionStructuralPreflight
 
         try
         {
-            var violations = EvaluateTestCollectionGuards(worktreePath, settings.InfrastructureTestLanes,
+            var violations = EvaluateTestCollectionGuards(worktreePath, settings,
                 projectHomeDirectory, readBase, timings, out var guardsComplete, out var guardUnavailable);
             complete &= guardsComplete;
             if (!guardsComplete)
@@ -73,15 +73,18 @@ internal static class DeveloperCompletionStructuralPreflight
             "source size ratchet and acceptance manifest lane consistency checks passed", complete, applicable, unavailable);
     }
 
-    private static string? EvaluateTestCollectionGuards(string worktreePath, IReadOnlyList<AcceptanceTestLane> lanes,
+    private static string? EvaluateTestCollectionGuards(string worktreePath, AcceptanceGateEngineSettings settings,
         string? projectHomeDirectory, Func<string, LaneSubstringCollisionBase?>? readBase,
         DeveloperCompletionStructuralPhaseTimings timings, out bool evaluationComplete,
         out string? unavailableDiagnostic)
     {
         evaluationComplete = true;
         unavailableDiagnostic = null;
+        var lanes = settings.InfrastructureTestLanes;
+        var hasBuildSlotsConstraint = settings.BalancedLanePool?.IsolationConstraints?.Any(
+            constraint => constraint.Name == TestCollectionGuardRules.DotnetBuildSlotsConstraint) == true;
         if (!Directory.Exists(Path.Combine(worktreePath, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests")) ||
-            !lanes.Any(lane => lane.Name == TestCollectionGuardRules.DotnetBuildSlotsLaneName))
+            !hasBuildSlotsConstraint && !lanes.Any(lane => lane.Name == TestCollectionGuardRules.DotnetBuildSlotsLaneName))
             return null;
 
         var violations = new List<TestCollectionGuardViolation>();
@@ -97,9 +100,26 @@ internal static class DeveloperCompletionStructuralPreflight
                 "", null, [], [], exception.Message));
         }
 
-        var descriptors = timings.Measure("test-class-scan", () => AcceptanceTestClassSourceScanner.Scan(worktreePath));
-        violations.AddRange(timings.Measure("lane-membership", () => TestCollectionGuardRules.FindLaneViolations(lanes, descriptors)));
-        if (readBase is not null && string.Equals(
+        var descriptors = timings.Measure("test-class-scan", () => hasBuildSlotsConstraint
+            ? AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, worktreePath)
+            : AcceptanceTestClassSourceScanner.Scan(worktreePath));
+        string? partitionDiagnostic = null;
+        if (hasBuildSlotsConstraint)
+        {
+            violations.AddRange(TestCollectionGuardRules.FindDotnetBuildSlotMembershipViolations(descriptors));
+            try
+            {
+                timings.Measure("lane-membership", () => AcceptanceBalancedLaneExpander.Partition(lanes, descriptors, settings.BalancedLanePool!));
+            }
+            catch (InvalidDataException exception)
+            {
+                evaluationComplete = false;
+                partitionDiagnostic = exception.Message;
+            }
+        }
+        else
+            violations.AddRange(timings.Measure("lane-membership", () => TestCollectionGuardRules.FindLaneViolations(lanes, descriptors)));
+        if (lanes.Count > 0 && readBase is not null && string.Equals(
                 Path.GetFullPath(AcceptanceManifestLocator.Resolve(worktreePath, projectHomeDirectory)),
                 Path.GetFullPath(Path.Combine(worktreePath, "config", "acceptance-manifest.json")),
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
@@ -125,10 +145,12 @@ internal static class DeveloperCompletionStructuralPreflight
             }
         }
         if (exemptions is not null)
-            violations.AddRange(timings.Measure("lane-isolation", () => TestCollectionGuardRules.FindUnisolatedLaneClasses(lanes, descriptors,
-                TestCollectionGuardRules.DotnetBuildSlotsLaneName, TestCollectionGuardRules.DotnetBuildSlotsCollection,
-                exemptions.Keys)));
-        if (violations.Count == 0) return null;
+            violations.AddRange(timings.Measure("lane-isolation", () => hasBuildSlotsConstraint
+                ? TestCollectionGuardRules.FindUnisolatedDotnetBuildSlotClasses(descriptors, exemptions.Keys)
+                : TestCollectionGuardRules.FindUnisolatedLaneClasses(lanes, descriptors,
+                    TestCollectionGuardRules.DotnetBuildSlotsLaneName, TestCollectionGuardRules.DotnetBuildSlotsCollection,
+                    exemptions.Keys)));
+        if (violations.Count == 0 && partitionDiagnostic is null) return null;
 
         // ScanSources reparses the source tree; only pay that cost when feedback needs file paths.
         var sources = violations.Any(item => item.ClassFullName.Length > 0)
@@ -143,8 +165,11 @@ internal static class DeveloperCompletionStructuralPreflight
         }).OrderBy(item => item.Violation.Rule, StringComparer.Ordinal)
             .ThenBy(item => item.Path, StringComparer.Ordinal)
             .ThenBy(item => item.Violation.ClassFullName, StringComparer.Ordinal);
-        return "test collection guard violations: " + string.Join("; ", entries.Select(item =>
-            $"{item.Path}: {item.Violation.ClassFullName} [{item.Violation.Rule}] {item.Violation.RepairHint}"));
+        var messages = entries.Select(item =>
+            $"{item.Path}: {item.Violation.ClassFullName} [{item.Violation.Rule}] {item.Violation.RepairHint}");
+        if (partitionDiagnostic is not null)
+            messages = messages.Append(partitionDiagnostic);
+        return "test collection guard violations: " + string.Join("; ", messages);
     }
 }
 

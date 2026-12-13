@@ -3,6 +3,7 @@ using Fixture = RemoteExecutorSlotArbiterTests.Fixture;
 
 // Parallel safe: private occupancy roots and fake executors, no process-wide state.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorClassClaim
 {
     [Theory]

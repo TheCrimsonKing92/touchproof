@@ -1,3 +1,4 @@
+[Xunit.Trait("Isolation", "EnvMutation")]
 public sealed class DispatchHostLifetimeHandoffTestsWaitMessage
 {
     [Xunit.Fact]

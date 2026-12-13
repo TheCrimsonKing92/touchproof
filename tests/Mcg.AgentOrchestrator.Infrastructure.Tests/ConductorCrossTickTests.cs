@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json;
 
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorCrossTickTests
 {
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]

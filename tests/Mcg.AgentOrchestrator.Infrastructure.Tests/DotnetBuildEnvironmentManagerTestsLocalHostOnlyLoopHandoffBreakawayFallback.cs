@@ -3,8 +3,9 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Collection("DotnetBuildSlotsHostOnly")]
 [Trait("Category", "LocalHostOnly")]
+[Xunit.Trait("Isolation", "DotnetBuildSlotsHostOnly")]
 public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffBreakawayFallback(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

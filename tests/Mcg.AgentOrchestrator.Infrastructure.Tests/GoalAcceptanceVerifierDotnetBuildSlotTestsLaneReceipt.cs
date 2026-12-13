@@ -5,6 +5,7 @@ using static GoalAcceptanceVerifierDotnetBuildSlotTestsTrustedBaselineDiscovery;
 
 // Owns stable slots through the existing JobAccounting collection; fixture roots are per run.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsLaneReceipt : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Fact]

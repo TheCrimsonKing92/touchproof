@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 
 [Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierTestsDeclaredToolHomePreflightTests
 {
     [Theory]

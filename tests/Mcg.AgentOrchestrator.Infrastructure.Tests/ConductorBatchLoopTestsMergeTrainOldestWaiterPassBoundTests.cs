@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static Mcg.AgentOrchestrator.App.Orchestration.ConductorBatchLoop;
 
 [Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // JobAccounting supplies isolated stable build slots; the command runner never launches a process.
 [Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsCohortRerunCache : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     private const string Lead = "11111111111111111111111111111111";

@@ -2,6 +2,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+[Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierTestsRemoteFirstFocusedEvidenceOverdueTakeoverTests : RemoteFirstFocusedEvidenceFixture
 {
     [Theory]

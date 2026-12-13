@@ -37,38 +37,12 @@ public sealed class ProcessSpawningCollectionSplitTests
     ];
 
     // Parallel safe: reads the manifest and resolves class membership without starting processes.
-    [Xunit.Theory]
-    [Xunit.InlineData(typeof(ConductorDriverTestsPreReviewEvidenceBuildSlotsBusy))]
-    [Xunit.InlineData(typeof(ConductorDriverTestsPreReviewTesterInsertion))]
-    [Xunit.InlineData(typeof(ConductorDriverTestsPreTesterDiffSelection))]
-    public void RequiredDriverSelectorHasExplicitParallelMembership(Type testClass)
-    {
-        var lanes = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot())
-            .InfrastructureTestLanes;
-        var className = testClass.FullName!;
-        var lane = Xunit.Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, className));
-
-        Xunit.Assert.Equal("Process spawning parallel", lane.Name);
-        // A broad ConductorDriverTests substring alone must not silently admit this new class.
-        Xunit.Assert.Contains($"FullyQualifiedName~{className}",
-            lane.Filter.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-        Xunit.Assert.Empty(lane.ExclusiveResourceKeys);
-    }
-
     [Xunit.Fact]
     public void MovedFactsHaveOnlyTheParallelLaneAndNewDeclaringClasses()
     {
-        var lanes = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot())
-            .InfrastructureTestLanes;
-        var descriptors = typeof(ProcessSpawningCollectionSplitTests).Assembly.GetTypes()
-            .Where(type => type is { IsClass: true, IsAbstract: false } &&
-                type.GetMethods(BindingFlags.Instance | BindingFlags.Public)
-                    .Any(method => method.GetCustomAttributes(inherit: true)
-                        .Any(attribute => attribute is Xunit.FactAttribute)))
-            .Select(type => new AcceptanceTestClassDescriptor(type.FullName ?? type.Name,
-                type.GetCustomAttribute<Xunit.CollectionAttribute>(inherit: true)?.Name))
-            .ToArray();
-        var resolved = AcceptanceLaneMembership.ResolveOwnedCollections(lanes, descriptors);
+        var repository = InfrastructureTestSupport.FindRepositoryRoot();
+        var settings = AcceptanceGateEngineSettings.Load(repository);
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, repository).Lanes;
         foreach (var type in new[]
                  {
                      typeof(OrchestratorSnapshotStatusTimeoutTests),
@@ -78,9 +52,8 @@ public sealed class ProcessSpawningCollectionSplitTests
         {
             Xunit.Assert.Equal(type == typeof(OrchestratorSnapshotStatusTimeoutTests) ? ParallelCollection : "IsolatedProcessSpawningShardB",
                 type.GetCustomAttribute<Xunit.CollectionAttribute>(inherit: true)?.Name);
-            var selected = AcceptanceLaneMembership.LanesIncluding(resolved, type.FullName!);
-            Xunit.Assert.Equal("Process spawning parallel", Xunit.Assert.Single(selected).Name);
-            Xunit.Assert.DoesNotContain(selected, lane => lane.Name is "Process spawning" or "Remainder");
+            var selected = AcceptanceLaneMembership.LanesIncluding(lanes, type.FullName!);
+            Xunit.Assert.StartsWith("Balanced ", Xunit.Assert.Single(selected).Name);
         }
 
         foreach (var (oldType, newType, methodName) in new[]
@@ -137,84 +110,13 @@ public sealed class ProcessSpawningCollectionSplitTests
                 TestCollections.ProcessSpawning,
                 type.GetCustomAttribute<Xunit.CollectionAttribute>(inherit: true)?.Name));
 
-        var settings = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot());
-        var serialLane = Xunit.Assert.Single(settings.InfrastructureTestLanes
-            .Where(lane => lane.Name == "Process spawning"));
-        Xunit.Assert.Equal(["xunit:ProcessSpawning"], serialLane.ExclusiveResourceKeys);
+        var root = InfrastructureTestSupport.FindRepositoryRoot();
+        var settings = AcceptanceGateEngineSettings.Load(root);
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, root).Lanes;
         Xunit.Assert.All(SerialClasses, type =>
-            Xunit.Assert.Contains($"FullyQualifiedName~{type.Name}", serialLane.Filter, StringComparison.Ordinal));
+            Xunit.Assert.Contains("xunit:ProcessSpawning",
+                Xunit.Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, type.FullName!)).ExclusiveResourceKeys));
         Xunit.Assert.All(MovedClasses, type =>
-            Xunit.Assert.DoesNotContain($"FullyQualifiedName~{type.Name}", serialLane.Filter, StringComparison.Ordinal));
-
-        var parallelLane = Xunit.Assert.Single(settings.InfrastructureTestLanes
-            .Where(lane => lane.Name == "Process spawning parallel"));
-        Xunit.Assert.Empty(parallelLane.ExclusiveResourceKeys);
-        Xunit.Assert.All(MovedClasses, type =>
-            Xunit.Assert.Contains($"FullyQualifiedName~{type.Name}", parallelLane.Filter, StringComparison.Ordinal));
+            Xunit.Assert.Empty(Xunit.Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, type.FullName!)).ExclusiveResourceKeys));
     }
-
-    [Xunit.Fact(DisplayName = "WorkerDispatchFixtures_lane_split_preserves_original_entries_and_declares_additions")]
-    public void WorkerDispatchFixturesLaneSplitPreservesOriginalEntriesAndDeclaresAdditions()
-    {
-        var settings = AcceptanceGateEngineSettings.Load(InfrastructureTestSupport.FindRepositoryRoot());
-        var shardEntries = WorkerDispatchFixtureLaneNames
-            .Select(name => (
-                Lane: name,
-                Entries: FilterClassEntries(Xunit.Assert.Single(settings.InfrastructureTestLanes
-                    .Where(lane => lane.Name == name)).Filter)))
-            .ToArray();
-
-        Xunit.Assert.DoesNotContain(
-            settings.InfrastructureTestLanes,
-            lane => lane.Name == "Worker dispatch fixtures");
-        var allEntries = shardEntries.SelectMany(shard => shard.Entries).ToArray();
-        Xunit.Assert.Equal(
-            OriginalWorkerDispatchFixtureClasses.Order(StringComparer.Ordinal),
-            allEntries.Where(entry => OriginalWorkerDispatchFixtureClasses.Contains(entry, StringComparer.Ordinal))
-                .Order(StringComparer.Ordinal));
-        Xunit.Assert.Equal(
-            AdditionalWorkerDispatchFixtureClasses.Order(StringComparer.Ordinal),
-            allEntries.Where(entry => !OriginalWorkerDispatchFixtureClasses.Contains(entry, StringComparer.Ordinal))
-                .Order(StringComparer.Ordinal));
-        foreach (var left in shardEntries)
-        {
-            foreach (var right in shardEntries.Where(other =>
-                         !string.Equals(other.Lane, left.Lane, StringComparison.Ordinal)))
-            {
-                var shared = left.Entries.Intersect(right.Entries, StringComparer.Ordinal).ToArray();
-                Xunit.Assert.True(
-                    shared.Length == 0,
-                    $"Lanes '{left.Lane}' and '{right.Lane}' both claim [{string.Join(", ", shared)}].");
-            }
-        }
-    }
-
-    private static readonly string[] WorkerDispatchFixtureLaneNames =
-    [
-        "Worker dispatch fixtures A",
-        "Worker dispatch fixtures B",
-        "Worker dispatch fixtures C"
-    ];
-
-    private static readonly string[] OriginalWorkerDispatchFixtureClasses =
-    [
-        "RealWorkerProcessGuardTests",
-        "WorkerDispatchTestsDispatchPreparation",
-        "WorkerDispatchTestsModelSelectionEnvMutation",
-        "WorkerDispatchTestsSandboxLowIntegrity",
-        "WorkerDispatchTestsSubscriptionPreflight",
-        "WorkerDispatchTestsWorkerResultClassification",
-        "WorkerProcessJobsTests"
-    ];
-
-    private static readonly string[] AdditionalWorkerDispatchFixtureClasses =
-    [
-        "DispatchHostLifetimeHandoffTests",
-        "WorkerDispatchTestsSubscriptionTerminalContract"
-    ];
-
-    private static string[] FilterClassEntries(string filter) =>
-        filter.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(operand => operand["FullyQualifiedName~".Length..])
-            .ToArray();
 }

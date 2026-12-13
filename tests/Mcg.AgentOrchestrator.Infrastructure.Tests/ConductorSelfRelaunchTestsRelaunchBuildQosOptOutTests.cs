@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Runs real dotnet builds with isolated source, cache, store and policy directories.
 [Xunit.Collection("ProcessSpawningHostBound")]
+[Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
 public sealed class ConductorSelfRelaunchTestsRelaunchBuildQosOptOutTests
 {
     [Theory]

@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection("ProcessSpawning")]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class DispatchProcessHostTestsHeartbeatWriteGuardFailure
 {
     [Xunit.Theory]

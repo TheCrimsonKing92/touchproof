@@ -17,8 +17,8 @@ public sealed class AcceptanceTestClassSourceScannerIsolationTraitTests
             """
             namespace Tests;
             public class Derived : Base {}
-            [Xunit.Trait("Isolation", "EnvMutation")]
-            public class Overridden : Base {}
+            [Xunit.Trait("Isolation", "ProcessSpawning")]
+            public class Repeated : Base {}
             [Trait("Isolation", "ProcessSpawning"), Trait("Category", "Unit")]
             public class Direct { [Fact] public void Runs() {} }
             [Trait("Category", "ProcessSpawning")]
@@ -28,7 +28,21 @@ public sealed class AcceptanceTestClassSourceScannerIsolationTraitTests
 
         Assert.Equal<AcceptanceTestClassDescriptor>(
             [new("Tests.Derived", "Shared", "ProcessSpawning"), new("Tests.Direct", null, "ProcessSpawning"),
-                new("Tests.Overridden", "Shared", "EnvMutation"), new("Tests.Untagged", null)], scanned);
+                new("Tests.Repeated", "Shared", "ProcessSpawning"), new("Tests.Untagged", null)], scanned);
+    }
+
+    [Fact]
+    public void ConflictingInheritedTraitsReportDerivedClassAndBothConstraints()
+    {
+        var error = Assert.Throws<InvalidDataException>(() => AcceptanceTestClassSourceScanner.ScanSourceTexts([
+            """
+            [Trait("Isolation", "ProcessSpawning")] public abstract class Base { [Fact] public void Runs() {} }
+            [Trait("Isolation", "EnvMutation")] public class Derived : Base {}
+            """
+        ]));
+        Assert.Contains("Derived", error.Message);
+        Assert.Contains("ProcessSpawning", error.Message);
+        Assert.Contains("EnvMutation", error.Message);
     }
 
     [Fact]

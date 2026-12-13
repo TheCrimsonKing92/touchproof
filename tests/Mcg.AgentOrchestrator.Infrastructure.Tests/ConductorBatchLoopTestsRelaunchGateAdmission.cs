@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Serial collection protects the scoped build-root environment override; all artifacts are isolated.
 [Xunit.Collection(TestCollections.DotnetBuildSlots)]
+[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsRelaunchGateAdmission : ConductorBatchLoopTests
 {
     private const string RelaunchPath =
