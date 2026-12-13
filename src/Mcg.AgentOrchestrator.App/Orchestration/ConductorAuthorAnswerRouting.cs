@@ -36,7 +36,8 @@ internal static class ConductorAuthorAnswerRouting
 
     internal static ConductorAuthorAnswerRoute? SettleOwnedBrief(ConductorAuthorItem item, string? brief)
     {
-        if (!OwnedBriefOwnershipSettlement.TrySettle(item.ForkKind, item.Question, brief, out var settlement))
+        if (!OwnedBriefOwnershipSettlement.TrySettle(item.ForkKind, item.Question, brief, out var settlement) &&
+            !OutOfScopePathBriefSettlement.TrySettle(item.ForkKind, item.Question, brief, out settlement))
             return null;
 
         // The generated answer must satisfy the same owner-class rules as a model
