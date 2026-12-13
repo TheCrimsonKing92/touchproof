@@ -66,9 +66,7 @@ internal sealed partial class ConductorDriver
         }
         catch (Exception ex) when (ex is AcceptanceArtifactWriterLeaseBusyException or PreReviewEvidenceBuildSlotsBusyException)
         {
-            decision = FailedGoalFindingObservation.Observed(
-                FailedGoalFindingObservationKind.FindingEvidencePending,
-                FocusedEvidenceLaunchRefusal.Describe(ex, $"{source} focused-evidence"));
+            decision = FocusedEvidenceLaunchRefusal.Observe(ex, $"{source} focused-evidence");
             return false;
         }
         evidenceAttempt = attemptDecision.Attempt;
@@ -89,11 +87,7 @@ internal sealed partial class ConductorDriver
             if (!deferRoundReconciliation || attemptDecision.Kind != ConductorParallelAcceptanceAttemptDecisionKind.TerminalWithoutRun ||
                 !IsFocusedEvidenceExecutionFault(attemptDecision.Attempt.Outcome))
                 MarkFocusedEvidenceAttemptIfReady(requestContext, attemptDecision);
-            decision = FailedGoalFindingObservation.Observed(
-                FailedGoalFindingObservationKind.FindingEvidencePending,
-                $"Background {source} focused evidence did not run ({attemptDecision.Attempt.Outcome}); " +
-                $"retry on next conduct tick. attempt={attemptDecision.Attempt.AttemptId}: " +
-                (attemptDecision.Attempt.Detail ?? "no result artifact was produced"));
+            decision = FindingEvidencePendingObservation.AttemptDidNotRun(source, attemptDecision.Attempt);
             return false;
         }
         if (attemptDecision.Run?.Exception is { } backgroundFailure)
