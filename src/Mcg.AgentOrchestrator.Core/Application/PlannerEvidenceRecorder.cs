@@ -7,7 +7,8 @@ internal sealed class PlannerEvidenceRecorder(
     IClock clock,
     Action<Goal, TaskId?, ProgressKind, string> append,
     Func<Goal, TaskSpec, IReadOnlyList<DeclaredGateCheck>>? declaredGateCheckSource,
-    Func<Goal, TaskSpec, IReadOnlyList<RunnerTestIdentity>?>? testIdentityListingSource)
+    Func<Goal, TaskSpec, IReadOnlyList<RunnerTestIdentity>?>? testIdentityListingSource,
+    Func<Goal, TaskSpec, IReadOnlyList<string>?>? testClassListingSource = null)
 {
     internal static bool HasCurrentBlockingHumanInput(Goal goal, TaskSpec task, IEnumerable<HumanInputRequest> requests)
     {
@@ -27,6 +28,16 @@ internal sealed class PlannerEvidenceRecorder(
         task.RequiredRole == AgentRole.Planner && task.LastDispatch is { BriefSnapshot: not null } dispatch &&
         dispatch.BriefVersion != goal.AuthoritativeBrief.Version && task.LastProcess is not { IsRunning: true };
 
+    internal static bool TryValidateLegacySelectors(AgentOrchestratorKernel kernel, PlannerEvidenceSources sources,
+        Goal goal, TaskSpec task, TaskVerificationRecord verification, IReadOnlyList<string> selectors)
+    {
+        var diagnostic = sources.Refusal(selectors, goal, task);
+        if (diagnostic is null) return true;
+
+        PlannerEvidenceCompletion.Reject(kernel, goal, task, verification, diagnostic);
+        return false;
+    }
+
     // Called by host execution paths only. Validation completes before any obligation is published.
     internal string? Record(Goal goal, TaskSpec task,
         HumanInputDirectiveParseResult batch, int? dispatchBriefVersion, out bool blocksActiveWork)
@@ -37,10 +48,12 @@ internal sealed class PlannerEvidenceRecorder(
             return "Planner evidence requires a Planner task.";
         if (batch.EvidenceLineCount > 1 && dispatchBriefVersion is null)
             return "Plural Planner evidence requires authoritative dispatch brief provenance; replan with a new dispatch.";
-        var listing = PlannerTestIdentityListing.Snapshot(batch.Directives
+        var gateSelectors = batch.Directives
             .Where(directive => directive.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
                 GateTestObligation.IsAcceptanceGateOwner(directive.EvidenceOwner))
-            .SelectMany(directive => directive.TestNames ?? []), goal, task, testIdentityListingSource);
+            .SelectMany(directive => directive.TestNames ?? []);
+        var listing = PlannerTestIdentityListing.Snapshot(gateSelectors, goal, task, testIdentityListingSource);
+        var classListing = PlannerTestClassListing.Snapshot(gateSelectors, goal, task, testClassListingSource);
         lock (requestLock)
         {
             if (dispatchBriefVersion is not null && dispatchBriefVersion != goal.AuthoritativeBrief.Version)
@@ -78,10 +91,7 @@ internal sealed class PlannerEvidenceRecorder(
             }
 
             var selectorDiagnostic = PlannerCommandSelectorValidation.Refusal(
-                items.Select(item => item.Directive)
-                    .Where(directive => directive.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
-                        GateTestObligation.IsAcceptanceGateOwner(directive.EvidenceOwner))
-                    .SelectMany(directive => directive.TestNames ?? []), goal, task, declaredGateCheckSource, listing);
+                gateSelectors, goal, task, declaredGateCheckSource, listing, classListing);
             if (selectorDiagnostic is not null) return selectorDiagnostic;
 
             // Requests are not authority. Validate the entire ownership delta now,

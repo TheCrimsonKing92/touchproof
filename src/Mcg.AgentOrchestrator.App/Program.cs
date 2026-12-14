@@ -273,6 +273,7 @@ try
         ShadowStartSidecarTracking.InstallForCandidate(workspace.OrchestratorDirectory);
     PlannerCommandSelectorValidation.InstallDefaultSource(DeclaredGateCheckSource.For(workspace.ProjectHomeDirectoryOrNull));
     PlannerTestIdentityListing.InstallDefaultSource(CargoNextestTestIdentityListing.For(workspace.ProjectHomeDirectoryOrNull));
+    PlannerTestClassListing.InstallDefaultSource(DotnetTestClassListing.Read);
     CliAskGoalCommand.ValidateStartupArguments(startupArgs, workspace);
     GateHeartbeatOwner.Bind(workspace.OrchestratorDirectory);
     HostLedgerStateDirectory.InstallRoute(host => HostLedgerStateDirectoryLocator.Resolve(host, projectRegistry));

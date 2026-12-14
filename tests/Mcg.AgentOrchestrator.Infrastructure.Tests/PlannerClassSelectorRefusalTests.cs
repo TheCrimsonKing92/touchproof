@@ -1,0 +1,235 @@
+using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
+
+// Parallel-safe: each fixture owns its worktree and kernel sources.
+public sealed class PlannerClassSelectorRefusalTests
+{
+    private const string Present = "ConductorDriverTestsAcceptanceCoordination";
+    private const string Absent = "ConductorDriverTestsAcceptanceLanding";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MixedClassSelectors_RejectWholeRoundBeforePublishing(bool legacy)
+    {
+        using var fixture = new Fixture();
+        int listingCalls = 0;
+        fixture.Kernel.SetTestClassListingSource((goal, task) =>
+        {
+            listingCalls++;
+            return DotnetTestClassListing.Read(goal, task);
+        });
+        var output = legacy ? Directive([Present, Absent]) :
+            Directive([Present], "present") + "\n" + Directive([Absent], "absent");
+
+        fixture.Record(output, legacy);
+
+        Assert.Equal(1, listingCalls);
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Planner.Status);
+        var verification = fixture.Planner.LastVerification!;
+        Assert.Equal("planner-output-contract-rejected", verification.CompletionVerdictRule);
+        var diagnostic = verification.OrchestratorFailureReason!;
+        Assert.Contains($"match no declared test class: '{Absent}'.", diagnostic);
+        Assert.DoesNotContain(Present, diagnostic);
+        Assert.EndsWith("then replan.", diagnostic);
+        Assert.Empty(fixture.Goal.GateTestObligations);
+        Assert.Empty(fixture.Kernel.ExportSnapshot().HumanInputRequests);
+    }
+
+    [Theory]
+    [InlineData(Present)]
+    [InlineData("AcceptanceCoordination")]
+    [InlineData("Coordination")]
+    [InlineData("BriefOnlyTests")]
+    [InlineData("npm ci")]
+    [InlineData("make")]
+    [InlineData(Absent + ".Runs")]
+    public void AllowedSelector_RecordsOriginalObligation(string selector)
+    {
+        using var fixture = new Fixture("Create NewBriefOnlyTestsFixture and verify it.");
+
+        fixture.Record(Directive([selector]));
+
+        AssertRecorded(fixture, selector);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("empty")]
+    [InlineData("throws")]
+    public void UnavailableListing_RecordsOriginalObligation(string listingState)
+    {
+        using var fixture = new Fixture();
+        int listingCalls = 0;
+        fixture.Kernel.SetTestClassListingSource((_, _) =>
+        {
+            listingCalls++;
+            return listingState switch
+            {
+                "missing" => null,
+                "empty" => [],
+                _ => throw new IOException("Listing unavailable")
+            };
+        });
+
+        fixture.Record(Directive([Absent]));
+
+        Assert.Equal(1, listingCalls);
+        AssertRecorded(fixture, Absent);
+    }
+
+    [Fact]
+    public void BriefExemption_DoesNotOverrideRunnerIdentityRefusal()
+    {
+        using var fixture = new Fixture($"Create {Absent}.");
+        fixture.Kernel.SetTestIdentityListingSource((_, _) => [new("fixture::existing", Present)]);
+
+        fixture.Record(Directive([Absent]));
+
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Planner.Status);
+        Assert.Contains($"match no runner-listed test identity: '{Absent}'.",
+            fixture.Planner.LastVerification!.OrchestratorFailureReason!);
+        Assert.Empty(fixture.Goal.GateTestObligations);
+    }
+
+    [Fact]
+    public void ClassSnapshot_IsAcquiredOutsideTheRequestLock()
+    {
+        using var fixture = new Fixture();
+        var requestLock = new object();
+        var heldDuringSnapshot = new List<bool>();
+        var recorder = new PlannerEvidenceRecorder(fixture.Kernel, requestLock, new SystemClock(),
+            (_, _, _, _) => { }, null, null, (_, _) =>
+            {
+                heldDuringSnapshot.Add(Monitor.IsEntered(requestLock));
+                return [Present];
+            });
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(Directive([Present]), AgentRole.Planner);
+
+        Assert.Null(recorder.Record(fixture.Goal, fixture.Planner, batch, null, out _));
+        Assert.False(Assert.Single(heldDuringSnapshot));
+        AssertRecorded(fixture, Present);
+    }
+
+    [Fact]
+    public void Listing_ReturnsDeclaredClassFullNames()
+    {
+        using var fixture = new Fixture();
+
+        Assert.Equal([$"Fixture.{Present}", "Fixture.Outer+OtherCoordinationTests"],
+            DotnetTestClassListing.Read(fixture.Goal, fixture.Planner));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("""{"checks":[{"name":"npm ci","type":"command","command":"npm","arguments":["ci"]}]}""")]
+    [InlineData("""{"checks":[{"name":"missing","type":"dotnet-test","project":"missing.csproj"}]}""")]
+    public void Listing_UnavailableInventory_ReturnsNull(string? manifest)
+    {
+        using var fixture = new Fixture();
+        if (manifest is null) File.Delete(fixture.ManifestPath);
+        else File.WriteAllText(fixture.ManifestPath, manifest);
+
+        Assert.Null(DotnetTestClassListing.Read(fixture.Goal, fixture.Planner));
+    }
+
+    [Fact]
+    public void Listing_MissingDispatchDirectory_ReturnsNull()
+    {
+        using var fixture = new Fixture(dispatchDirectoryExists: false);
+
+        Assert.Null(DotnetTestClassListing.Read(fixture.Goal, fixture.Planner));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Foo")]
+    [InlineData("_x")]
+    [InlineData("Foo1")]
+    [InlineData("1Foo")]
+    [InlineData("@Foo")]
+    [InlineData("Foo.Bar")]
+    [InlineData("Foo Bar")]
+    [InlineData("Foo-Bar")]
+    [InlineData("Check(value: 2)")]
+    [InlineData("Ünïcode")]
+    [InlineData("\u2160a\u0301\u203f\u200d")]
+    public void BareIdentifier_MatchesPreAdmission(string selector) =>
+        Assert.Equal(GateObligationSelectorPreAdmissionClassifier.IsClassOnly(selector),
+            PlannerTestClassListing.IsBareIdentifier(selector));
+
+    private static void AssertRecorded(Fixture fixture, string selector)
+    {
+        Assert.Equal([selector], Assert.Single(fixture.Goal.GateTestObligations).Selectors);
+        Assert.Empty(fixture.Kernel.ExportSnapshot().HumanInputRequests);
+        Assert.NotEqual(WorkTaskStatus.Failed, fixture.Planner.Status);
+    }
+
+    private static string Directive(string[] selectors, string key = "gate") =>
+        "PLANNER_EVIDENCE_REQUEST: " + JsonSerializer.Serialize(new
+        {
+            criterion_index = 1, evidence_key = key, availability = "post-implementation",
+            owner = "acceptance-gate", tests = selectors, needed = "candidate receipt",
+            reason = "Acceptance executes the candidate"
+        });
+
+    private sealed class Fixture : IDisposable
+    {
+        private string Root { get; } = Path.Combine(Path.GetTempPath(), "mcg-class-selectors-" + Guid.NewGuid().ToString("N"));
+        internal string ManifestPath => Path.Combine(Root, "config", "acceptance-manifest.json");
+        internal AgentOrchestratorKernel Kernel { get; } = new();
+        internal TaskSpec Planner { get; } = new(TaskId.New(), "Plan", AgentRole.Planner);
+        internal Goal Goal { get; }
+
+        internal Fixture(string brief = "Validate Planner class selectors", bool dispatchDirectoryExists = true)
+        {
+            Directory.CreateDirectory(Path.Combine(Root, "config"));
+            File.WriteAllText(ManifestPath, """
+                {"checks":[
+                  {"name":"fixture","type":"dotnet-test","project":"tests/Fixture.Tests.csproj"},
+                  {"name":"npm ci","type":"command","command":"npm","arguments":["ci"]},
+                  {"name":"make","type":"command","command":"make","arguments":[]}
+                ]}
+                """);
+            var projectDirectory = Path.Combine(Root, "tests");
+            Directory.CreateDirectory(projectDirectory);
+            File.WriteAllText(Path.Combine(projectDirectory, "Fixture.Tests.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            File.WriteAllText(Path.Combine(projectDirectory, "FixtureTests.cs"), $$"""
+                namespace Fixture;
+                public class {{Present}} { [Xunit.Fact] public void Runs() { } }
+                public class Outer
+                {
+                    public class OtherCoordinationTests { [Xunit.Fact] public void Runs() { } }
+                }
+                """);
+            Kernel.SetDeclaredGateCheckSource(DeclaredGateCheckSource.For(null));
+            Kernel.SetTestClassListingSource(DotnetTestClassListing.Read);
+            Goal = Kernel.CreateGoal(brief, [Planner]);
+            Kernel.SetGoalRefinedSpec(Goal.Id, new RefinedSpec("Validate selectors",
+                ["Acceptance executes candidate checks."], VerificationClass.TestVerifiable, [], []));
+            Kernel.ActivateGoal(Goal.Id, AgentCatalog.Default().Agents);
+            var dispatchDirectory = dispatchDirectoryExists ? Root : Path.Combine(Root, "missing");
+            Kernel.RecordTaskDispatch(Goal.Id, Planner.Id,
+                new TaskDispatchRecord("planner", "plan", dispatchDirectory, DateTimeOffset.UtcNow));
+        }
+
+        internal void Record(string output, bool legacy = false)
+        {
+            var parsed = AgentOutputDirectives.ParseHumanInputRequest(output, AgentRole.Planner);
+            Assert.False(parsed.IsMalformed, parsed.Diagnostic);
+            Assert.NotEmpty(parsed.Directives);
+            var directive = legacy ? Assert.Single(parsed.Directives) : null;
+            var fullOutput = output + "\nWORKER_RESULT:\nfiles: none\ncommands: inspect\ntests: not-run\ncommit: none\nblockers: none\nmodel_fit: adequate\nskills: none\nconfidence: high\nEND_WORKER_RESULT";
+            Kernel.RecordDispatchExecutionResult(Goal.Id, Planner.Id, new TaskVerificationRecord(
+                "plan", Root, 0, fullOutput, "", DateTimeOffset.UtcNow, WorkerResultPresent: true,
+                HumanInputQuestion: directive?.Question, HumanInputKind: directive?.Kind,
+                HumanInputEvidenceOwner: directive?.EvidenceOwner,
+                DispatchAttemptAt: Planner.LastDispatch!.DispatchedAt,
+                PlannerEvidenceBatch: legacy ? new(null, null) : parsed));
+        }
+
+        public void Dispose() => Directory.Delete(Root, recursive: true);
+    }
+}
