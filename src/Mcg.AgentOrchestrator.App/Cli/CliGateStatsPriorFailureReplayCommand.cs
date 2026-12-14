@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Replay = Mcg.AgentOrchestrator.Infrastructure.PriorFailureOrderReplay;
 
@@ -13,6 +14,7 @@ internal static class CliGateStatsPriorFailureReplayCommand
     private const string AttemptSuffix = ".attempt.json";
     private const string ResultSuffix = ".result.json";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly OneLineTextOptions TextFieldOptions = new(CollapseCrLf: false, ReplaceNel: false);
     private static readonly Regex Target = new("""\btarget=(?:"(?<value>[^"]*)"|(?<value>\S+))""", RegexOptions.CultureInvariant);
 
     internal static void Execute(IReadOnlyList<string> args, string orchestratorDirectory, string receiptPath,
@@ -111,7 +113,8 @@ internal static class CliGateStatsPriorFailureReplayCommand
 
             // The resolver examines every sibling. Publish history only after processing the whole
             // timestamp group so that equal-time and future attempts cannot supply a prior result.
-            var mirror = Directory.CreateTempSubdirectory("gate-prior-failure-replay-");
+            var mirror = Directory.CreateDirectory(Path.Combine(
+                OrchestratorTempRoot.GetPurposeDirectory("gate-prior-failure-replay"), Guid.NewGuid().ToString("N")));
             try
             {
                 for (var i = 0; i <= lastCurrent; i++)
@@ -308,7 +311,7 @@ internal static class CliGateStatsPriorFailureReplayCommand
         {
             var value = property.Value.ValueKind == JsonValueKind.Null ? "n/a" : property.Value.ToString();
             return prefix + JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name) + "=" +
-                value.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+                OneLineText.Flatten(value, TextFieldOptions);
         });
         output.WriteLine($"form={Form}\t{string.Join('\t', fields)}");
     }
