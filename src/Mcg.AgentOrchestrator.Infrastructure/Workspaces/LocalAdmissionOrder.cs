@@ -12,9 +12,26 @@ internal static class LocalAdmissionOrder
                 check.RequiresBuildSystemChange, remoteEligibleKeys) is not null);
 
     internal static IEnumerable<(Check Check, int Index)> Order(
-        IReadOnlyList<Check> checks, IReadOnlyList<string>? remoteEligibleKeys) => checks
-        .Select((check, index) => (Check: check, Index: index))
-        .OrderByDescending(shard => IsLocalBound(shard.Check, remoteEligibleKeys))
-        .ThenByDescending(shard => AcceptanceLaneDurationStore.ResolveSortSeconds(shard.Check))
-        .ThenBy(shard => shard.Index);
+        IReadOnlyList<Check> checks, IReadOnlyList<string>? remoteEligibleKeys,
+        IReadOnlyCollection<string>? priorFailureLanes = null)
+    {
+        var ordered = checks.Select((check, index) => (Check: check, Index: index))
+            .OrderByDescending(shard => IsLocalBound(shard.Check, remoteEligibleKeys))
+            .ThenByDescending(shard => AcceptanceLaneDurationStore.ResolveSortSeconds(shard.Check))
+            .ThenBy(shard => shard.Index);
+        if (priorFailureLanes is not { Count: > 0 })
+            return ordered;
+
+        var admission = ordered.ToList();
+        var match = admission.FindIndex(shard => priorFailureLanes.Contains(shard.Check.Name, StringComparer.Ordinal));
+        if (match <= 0)
+            return admission;
+
+        var promoted = admission[match];
+        var localBound = IsLocalBound(promoted.Check, remoteEligibleKeys);
+        var groupStart = admission.FindIndex(shard => IsLocalBound(shard.Check, remoteEligibleKeys) == localBound);
+        admission.RemoveAt(match);
+        admission.Insert(groupStart, promoted);
+        return admission;
+    }
 }
