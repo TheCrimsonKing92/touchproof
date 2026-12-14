@@ -54,7 +54,8 @@ internal static class RegistryAwareConflictMerge
     // null plan + reason=none means decline: the existing hunk resolver still owns this conflict.
     internal static Plan? TryPlan(string path, string baseText, string mainText, string branchText,
         byte[] workingBytes, out string reason,
-        Func<string, string, (int TotalLines, int PartialFiles)?>? measureClass = null)
+        Func<string, string, (int TotalLines, int PartialFiles)?>? measureClass = null,
+        Func<string, bool>? fileExists = null)
     {
         reason = "none";
         if (!Registries.TryGetValue(path, out var strategy)) return null;
@@ -83,6 +84,11 @@ internal static class RegistryAwareConflictMerge
                 if (content is not null) entries.Add(content == upstream?.Content ? upstream! : goal!);
                 continue;
             }
+            // A file ceiling has no purpose once the branch removes the file from the merged tree.
+            if (goal is null && old is not null && upstream is not null && fileExists is not null &&
+                key.StartsWith("SourceSizeCeiling:", StringComparison.Ordinal) && !fileExists(upstream.Identity))
+                continue;
+
             if (upstream is null || goal is null || !strategy.CanRemeasure(upstream))
             {
                 reason = SameKeyConflict;
