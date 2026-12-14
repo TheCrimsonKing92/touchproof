@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
@@ -101,6 +103,120 @@ public sealed class LocalAdmissionOrderTests : IDisposable
         Assert.False(LocalAdmissionOrder.IsLocalBound(Lane("Served", 1, ["machine", "serialized"]), ["machine", "serialized"]));
     }
 
+    [Theory]
+    [InlineData("X,PoolMiddle,PoolShort", new[] { 2, 0, 4, 1, 3, 5 })]
+    [InlineData("PoolMiddle,PoolShort", new[] { 0, 4, 2, 3, 1, 5 })]
+    [InlineData("LocalLong,X,PoolShort", new[] { 0, 4, 2, 1, 3, 5 })]
+    public void PriorFailure_PromotesOnlyFirstMatchWithinItsGroup(string lanes, int[] expected)
+    {
+        Check[] checks = [Lane("LocalLong", 900, ["host:a"]), Lane("PoolLong", 1000),
+            Lane("X", 50, ["host:x"]), Lane("PoolMiddle", 800), Lane("LocalMiddle", 700, ["host:b"]),
+            Lane("PoolShort", 100)];
+        var prior = lanes.Split(',').Select(name => "infrastructure tests: " + name).ToArray();
+
+        var order = LocalAdmissionOrder.Order(checks, [], prior).Select(shard => shard.Index).ToArray();
+
+        Assert.Equal(expected, order);
+        Assert.Equal(Enumerable.Range(0, checks.Length), order.Order());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NoSelectedPriorFailure_PreservesBaselineOrder(bool remoteConfigured)
+    {
+        Check[] checks = [Lane("Local", 50, ["host:a"]), Lane("Pool", 900), Lane("Tie", 900)];
+        IReadOnlyList<string>? keys = remoteConfigured ? [] : null;
+        var expected = remoteConfigured ? new[] { 0, 1, 2 } : new[] { 1, 2, 0 };
+
+        Assert.Equal(expected, LocalAdmissionOrder.Order(checks, keys).Select(shard => shard.Index));
+        foreach (var prior in new IReadOnlyCollection<string>?[] { null, [], ["unselected"], ["infrastructure tests: local"] })
+            Assert.Equal(expected, LocalAdmissionOrder.Order(checks, keys, prior).Select(shard => shard.Index));
+    }
+
+    [Fact]
+    public void Resolve_UsesLatestFailedGateAndItsStoredIdentities()
+    {
+        var start = DateTimeOffset.UnixEpoch;
+        var current = Path.Combine(_root, "goal", "current");
+        // Deliberately reverse the two failed attempt names relative to their persisted times.
+        WriteAttempt(Path.Combine(_root, "goal", "z-older"), start, [FailedLane("older", "Older.Test")]);
+        WriteAttempt(Path.Combine(_root, "goal", "a-latest"), start.AddMinutes(1),
+            [FailedLane("L1", "L1.Test"), FailedLane("L1", "L1.OtherTest"), FailedLane("L2", "L2.Test"),
+                FailedLane("no identities"), FailedLane("blank identity", " "),
+                new("passed check", true, 0, null, FailingTestIdentities: ["Unexpected.Test"])], metadataKind: null);
+        WriteAttempt(Path.Combine(_root, "goal", "passed"), start.AddMinutes(2), [], passed: true);
+        WriteAttempt(Path.Combine(_root, "goal", "focused-metadata"), start.AddMinutes(3),
+            [FailedLane("focused metadata", "Focused.Test")], metadataKind: "pre-review-evidence");
+        WriteAttempt(Path.Combine(_root, "goal", "focused-result"), start.AddMinutes(4),
+            [FailedLane("focused result", "Focused.Test")], dispatchKind: "pre-review-evidence");
+        WriteAttempt(Path.Combine(_root, "goal", "fault"), start.AddMinutes(5),
+            [FailedLane("fault", "Unexpected.Test")], resultKind: "fault");
+        WriteAttempt(current, start.AddMinutes(6), [FailedLane("current", "Current.Test")]);
+        WriteAttempt(Path.Combine(_root, "other-goal", "other"), start.AddMinutes(7), [FailedLane("other", "Other.Test")]);
+
+        Assert.Equal(["L1", "L2"], PriorFailureLaneResolver.Resolve(current).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Resolve_LatestFailureWithoutIdentities_DoesNotUseOlderFailure()
+    {
+        var start = DateTimeOffset.UnixEpoch;
+        WriteAttempt(Path.Combine(_root, "older"), start, [FailedLane("older", "Older.Test")]);
+        WriteAttempt(Path.Combine(_root, "latest"), start.AddMinutes(1), [FailedLane("latest")]);
+
+        Assert.Empty(PriorFailureLaneResolver.Resolve(Path.Combine(_root, "current")));
+    }
+
+    [Fact]
+    public void Resolve_NoFailedGate_ReturnsEmpty()
+    {
+        WriteAttempt(Path.Combine(_root, "passed"), DateTimeOffset.UnixEpoch, [], passed: true);
+        File.WriteAllText(Path.Combine(_root, "corrupt.attempt.json"), "{");
+
+        Assert.Empty(PriorFailureLaneResolver.Resolve(null));
+        Assert.Empty(PriorFailureLaneResolver.Resolve(Path.Combine(_root, "missing", "current")));
+        Assert.Empty(PriorFailureLaneResolver.Resolve(Path.Combine(_root, "current")));
+    }
+
+    [Theory]
+    [InlineData("{}", false)]
+    [InlineData("{\"engine\":{}}", false)]
+    [InlineData("{\"engine\":{\"priorFailureLaneFirstEnabled\":false}}", false)]
+    [InlineData("{\"engine\":{\"priorFailureLaneFirstEnabled\":true}}", true)]
+    public void PriorFailureSetting_ParsesAndControlsHistoryInput(string manifest, bool enabled)
+    {
+        var settings = AcceptanceGateEngineSettings.Parse(manifest);
+        Assert.Equal(enabled, settings.PriorFailureLaneFirstEnabled);
+        WriteAttempt(Path.Combine(_root, "prior"), DateTimeOffset.UnixEpoch, [FailedLane("lane", "Lane.Test")]);
+
+        var lanes = PriorFailureLaneResolver.ForAdmission(settings, Path.Combine(_root, "current"));
+
+        if (enabled)
+        {
+            Assert.NotNull(lanes);
+            Assert.Equal(["lane"], lanes);
+        }
+        else
+            Assert.Null(lanes);
+    }
+
+    private static AcceptanceCheckResult FailedLane(string lane, params string[] failingIdentities) =>
+        new(lane, false, 1, null, FailingTestIdentities: failingIdentities);
+
+    private static void WriteAttempt(string prefix, DateTimeOffset startedAt, AcceptanceCheckResult[] checks,
+        bool passed = false, string? metadataKind = AcceptanceAttemptResultRecord.GateDispatchKind,
+        string dispatchKind = AcceptanceAttemptResultRecord.GateDispatchKind, string resultKind = "accepted")
+    {
+        var result = AcceptanceAttemptResultRecord.ForVerification(new(passed, false, passed ? 0 : 1, null, Checks: checks), null, null);
+        AcceptanceAttemptResultRecord.Write(prefix + ".result.json", result with
+        {
+            Kind = resultKind, DispatchKind = dispatchKind, Acceptance = result.Acceptance! with { UnmetCriteria = checks }
+        });
+        object metadata = metadataKind is null ? new { startedAt } : new { startedAt, kind = metadataKind };
+        File.WriteAllText(prefix + ".attempt.json", JsonSerializer.Serialize(metadata));
+    }
+
     private RemoteLaneCoordinator Coordinator(RemoteLaneExecutorConfiguration configuration,
         Action<string, RemoteLaneOutcomeCode>? outcome = null) => new(configuration,
         new RemoteLaneCandidateIdentity("attempt", "goal", "commit", "tree", "main", "manifest"),
@@ -125,5 +241,132 @@ public sealed class LocalAdmissionOrderTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+    }
+
+    [Xunit.Collection(TestCollections.JobAccounting)]
+    [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
+    public sealed class GoalAcceptanceVerifierLocalAdmissionOrderGateTests
+    {
+        private static string LaneName(int index) => $"infrastructure tests: Lane {index}";
+
+        [Fact]
+        public async Task PassingGate_SettingChangesFirstWaveButPreservesPassObligations()
+        {
+            var scenario = new PassingGateScenario();
+            scenario.TestOverrides.ResolveShardCoreBudgetForTests = () => 2;
+            var (off, offStarts) = await scenario.RunPassingGateAsync(false);
+            var (on, onStarts) = await scenario.RunPassingGateAsync(true);
+
+            Assert.True(off.Passed, off.OutputTail);
+            Assert.True(on.Passed, on.OutputTail);
+            Assert.Equal([LaneName(0), LaneName(1)], offStarts.Take(2).Order(StringComparer.Ordinal));
+            Assert.Equal([LaneName(0), LaneName(2)], onStarts.Take(2).Order(StringComparer.Ordinal));
+            string[] expected = [LaneName(0), LaneName(1), LaneName(2)];
+            Assert.Equal(expected, offStarts.Order(StringComparer.Ordinal));
+            Assert.Equal(expected, onStarts.Order(StringComparer.Ordinal));
+            Assert.NotNull(off.Checks);
+            Assert.NotNull(on.Checks);
+            foreach (var lane in expected)
+                Assert.True(Assert.Single(off.Checks, check => check.Name == lane).Passed);
+            Assert.Equal(off.Checks.Select(check => (check.Name, check.Passed)), on.Checks.Select(check => (check.Name, check.Passed)));
+            Assert.NotEmpty(off.RequiredTestCheckNames);
+            Assert.Equal(off.RequiredTestCheckNames.Order(StringComparer.Ordinal), on.RequiredTestCheckNames.Order(StringComparer.Ordinal));
+            Assert.Equal(off.RequiredCrosswalkChecks, on.RequiredCrosswalkChecks);
+        }
+
+        [Xunit.Collection(TestCollections.JobAccounting)]
+        private sealed class PassingGateScenario : GoalAcceptanceVerifierDotnetBuildSlotTests
+        {
+            private const string Project = "Mcg.AgentOrchestrator.Infrastructure.Tests";
+
+            public async Task<(AcceptanceVerificationResult Result, string[] Starts)> RunPassingGateAsync(bool enabled)
+            {
+                var root = CreateShardWorkspace(enabled);
+                try
+                {
+                    var history = Path.Combine(root, ".orchestrator", "acceptance-gate-attempts", "test-goal");
+                    var prefix = Path.Combine(history, "current");
+                    WriteAttempt(Path.Combine(history, "prior"), DateTimeOffset.UnixEpoch, [FailedLane(LaneName(2), "Lane2Tests.Executes")]);
+                    using var lease = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(TimeSpan.FromSeconds(30));
+                    var slot = StableSlotIndex(lease.Environment.ArtifactsPath);
+                    await using var owner = new AcceptanceAttemptExecutionOwner(
+                        new AcceptanceAttemptIdentity("current", "test-goal", root, "tree", "main", "commit", prefix, slot, Environment.ProcessId, null),
+                        AcceptanceGateEngineSettings.Load(root));
+                    var starts = new ConcurrentQueue<string>();
+                    var firstWaveStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var started = 0;
+                    var verifier = new GoalAcceptanceVerifier(TestOverrides, RunCommandAsync);
+                    var result = await verifier.RunOwnedAsync(root, null, null, slot, lease, owner);
+                    return (result, starts.ToArray());
+
+                    async Task<GoalAcceptanceVerifier.CommandResult> RunCommandAsync(string[] args, string directory, CancellationToken token)
+                    {
+                        if (IsMtpExecutableCall(args, Project))
+                        {
+                            var index = Enumerable.Range(0, 3).Single(index => args.Any(argument =>
+                                argument.Contains(TestClass(index), StringComparison.Ordinal)));
+                            starts.Enqueue(LaneName(index));
+                            if (Interlocked.Increment(ref started) == 2)
+                                firstWaveStarted.SetResult();
+                            // Hold both initial executions until the second local admission is observable.
+                            try { await firstWaveStarted.Task.WaitAsync(TimeSpan.FromSeconds(30), token); }
+                            catch (TimeoutException ex) { throw new TimeoutException("The second local lane did not start.", ex); }
+                            WriteMtpTrx(args, 1, [TestClass(index) + ".Executes"]);
+                            return new(0, "Passed: 1");
+                        }
+
+                        if (args.Length > 1 && args[0] == "dotnet" && args[1] == "build")
+                        {
+                            var output = Path.Combine(GetArtifactsPath(args), "bin", Project, "debug");
+                            Directory.CreateDirectory(output);
+                            File.WriteAllText(Path.Combine(output, Project + ".dll"), "deterministic fixture");
+                            File.WriteAllText(Path.Combine(output, Project + ".exe"), "deterministic fixture");
+                        }
+                        return new(0, "Build succeeded.");
+                    }
+                }
+                finally
+                {
+                    DeleteDirectoryWithRetry(root);
+                }
+            }
+
+            private static string TestClass(int index) => $"Lane{index}Tests";
+
+            private static string CreateShardWorkspace(bool enabled)
+            {
+                var lanes = new[] { 900, 800, 50 }.Select((estimate, index) => new
+                {
+                    name = $"Lane {index}", filter = "FullyQualifiedName~" + TestClass(index), estimatedSerialSeconds = estimate
+                });
+                var root = CreateManifestWorkspace($$"""
+                    {
+                      "version": 1,
+                      "engine": {
+                        "maxConcurrentShards": 2,
+                        "priorFailureLaneFirstEnabled": {{JsonSerializer.Serialize(enabled)}},
+                        "infrastructureTestLanes": {{JsonSerializer.Serialize(lanes)}},
+                        "mtpInvocations": [{
+                          "project": "tests/{{Project}}/{{Project}}.csproj",
+                          "executablePathTemplate": "bin/{projectName}/{configuration}/{projectName}{executableExtension}",
+                          "firewallExecutablePathTemplate": "bin/{projectName}/{configuration}/{projectName}.exe",
+                          "arguments": ["{executable}", "--results-directory", "{resultsDirectory}", "--report-trx-filename", "{trxFileName}"]
+                        }]
+                      },
+                      "checks": [{
+                        "name": "infrastructure tests", "type": "dotnet-test", "runner": "mtp",
+                        "project": "tests/{{Project}}/{{Project}}.csproj", "timeoutMinutes": 2
+                      }],
+                      "forbiddenChangedPathGlobs": []
+                    }
+                    """);
+                var source = Path.Combine(root, "tests", Project);
+                Directory.CreateDirectory(source);
+                foreach (var index in Enumerable.Range(0, 3))
+                    File.WriteAllText(Path.Combine(source, TestClass(index) + ".cs"),
+                        $"public class {TestClass(index)} {{ [Xunit.Fact] public void Executes() {{ }} }}");
+                return root;
+            }
+        }
     }
 }
