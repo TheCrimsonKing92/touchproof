@@ -69,22 +69,35 @@ internal sealed class SoloRepairHoldEvaluationMemo(SoloBaselineRepairStore store
         }
 
         internal IReadOnlyList<SoloRepairFinding> ReadFindings(SoloRepairRecheckScope? scope, string? candidate, string? main,
-            Func<SoloRepairFinding, SoloRepairFinding> checkProof, bool reuseEvaluation)
+            Func<SoloRepairFinding, SoloRepairFinding> checkProof, bool reuseEvaluation, bool includePendingOperatorMoves = true)
         {
             var affected = AffectedRetirements(scope);
             if (_verified is { } cached && cached.Files.CompareCurrent() == true) return cached.Findings;
             _verified = null;
 
-            var retained = Active.Concat(affected.Select(item => item.Finding)).ToArray();
+            bool IsMainMove(SoloRepairFinding finding) =>
+                includePendingOperatorMoves && SoloRepairOperatorResolutionCarryForward.IsMainMove(finding, candidate, main);
+            bool HasPendingMainMove(SoloRepairFinding finding)
+            {
+                var destination = finding.OperatorAttributionPair! with { Main = main! };
+                return SoloBaselineRepairTransitions.ReadAttribution(store, destination).State != SoloRepairAttributionState.AttributionAccepted ||
+                    SoloBaselineRepairTransitions.ReadOperatorResolution(store, destination) is not null;
+            }
+
+            var retained = Active.Concat(affected.Select(item => item.Finding))
+                .Where(finding => !IsMainMove(finding) || HasPendingMainMove(finding)).ToArray();
             var introduced = store.ReadFindings(goal.Value, introduced: true)
-                .Where(finding => finding.ClassifiedCandidate == candidate && finding.ClassifiedMain == main).ToArray();
+                .Where(finding => finding.ClassifiedCandidate == candidate && finding.ClassifiedMain == main ||
+                    IsMainMove(finding) && HasPendingMainMove(finding)).ToArray();
             var proofPaths = retained.Concat(introduced)
                 .Where(finding => finding is { Reason: null, OperatorAttributionPair: null, LaneEnvironmentVerified: true, Proof: not null })
                 .Select(finding => finding.Proof!.Path);
             while (true)
             {
                 var files = reuseEvaluation ? SoloBaselineRepairStore.EvidenceFiles.Capture(proofPaths) : null;
-                var findings = Array.AsReadOnly(retained.Select(checkProof).Concat(introduced.Select(checkProof)
+                var findings = Array.AsReadOnly(retained.Select(checkProof)
+                    .Select(finding => IsMainMove(finding) ? finding with { Inherited = false } : finding)
+                    .Concat(introduced.Select(checkProof)
                     .Where(finding => finding.Reason is not null || finding.OperatorAttributionPair is not null)).ToArray());
                 var unchanged = files?.CompareCurrent();
                 if (unchanged == false) continue;

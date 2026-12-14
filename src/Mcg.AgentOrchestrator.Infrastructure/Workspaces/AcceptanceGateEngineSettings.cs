@@ -34,6 +34,8 @@ internal sealed class AcceptanceGateEngineSettings
     public int PartitionVerdictFullRerunEveryN { get; init; } = DefaultPartitionVerdictFullRerunEveryN;
     // Off by default: 19 hits against 729 misses over 101 gates (10-18 to 10-25) did not repay about 60 s of identity hashing and 321 MiB of stores per gate.
     public bool BaseBuildCacheEnabled { get; init; }
+    // Defaults to false pending replay evidence on failed-attempt cost and passing latency.
+    public bool PriorFailureLaneFirstEnabled { get; init; }
     [JsonPropertyName("selectedExecutionMode")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public JsonElement SelectedExecutionModeValue { get; init; }

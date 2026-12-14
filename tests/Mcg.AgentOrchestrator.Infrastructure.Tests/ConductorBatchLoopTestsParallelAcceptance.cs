@@ -2855,7 +2855,7 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
                 ConductorAutonomyPolicy.Conservative,
                 PassingRun);
             var liveGoalIds = coordinator.GetLiveAttemptGoalIds([running.Id.Value, waiting.Id.Value]);
-            var oldestWaiter = ConductorBatchLoop.SelectOldestParallelAcceptanceWaiter(
+            var oldestWaiter = ParallelAcceptanceWaiterSelection.SelectOldestWaiter(
                 [running, waiting],
                 liveGoalIds);
 
@@ -2916,9 +2916,8 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
                  tick++)
             {
                 var liveGoalIds = coordinator.GetLiveAttemptGoalIds([running.Id.Value]);
-                var observation = ConductorBatchLoop.ObserveOldestParallelAcceptanceWaiter(
-                    [running],
-                    liveGoalIds);
+                var waiter = ParallelAcceptanceWaiterSelection.SelectOldestWaiter([running], liveGoalIds);
+                var observation = ConductorBatchLoop.ObserveOldestParallelAcceptanceWaiter(waiter);
 
                 Assert.Contains(running.Id.Value, liveGoalIds);
                 Assert.Null(observation.Waiter);

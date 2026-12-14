@@ -117,7 +117,7 @@ internal sealed class SoloRepairPassedPairReservation(
         try
         {
             return readPassedPair is null
-                ? driver._soloBaselineRepair?.ReadCurrentPassedRetainedFindingPair(goal, driver.ResolveCurrentMainHeadSha)
+                ? driver._soloBaselineRepair?.ReadCurrentPassedRetainedFindingPair(goal, subject => driver.ResolveCurrentAcceptanceHeads(subject).MainHeadSha)
                 : readPassedPair(driver, goal);
         }
         catch (Exception ex)
