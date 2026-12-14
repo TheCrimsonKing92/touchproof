@@ -111,6 +111,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceContainedGenerationBaseline",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceFailureAttributionPlanner",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceFailureClassifications",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceFailureTimeline",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceFileExistsCheck",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceFocusedRunBinding",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceGateCancellationMonitor",

@@ -15,12 +15,28 @@ public sealed record AcceptanceLaneWaitOccurrence(
 
 // Diagnostics have no authority over scheduling. In particular a broken clock/sink leaves unknown
 // evidence, and cannot replace a cancellation, execution result, or resource-release exception.
-internal sealed class AcceptanceLaneWaitCollector(string attemptId, TimeProvider clock)
+internal sealed class AcceptanceLaneWaitCollector
 {
     private readonly object _sync = new();
     private readonly List<Occurrence> _occurrences = [];
     private readonly string _domain = Guid.NewGuid().ToString("N");
+    private readonly string _attemptId;
+    private readonly TimeProvider _clock;
     private long? _origin;
+
+    internal AcceptanceLaneWaitCollector(string attemptId, TimeProvider clock,
+        bool captureTimeline = false, Action? timelineFaultForTests = null)
+    {
+        _attemptId = attemptId;
+        _clock = clock;
+        if (captureTimeline)
+        {
+            try { Timeline = new(attemptId, _domain, _sync, Now, timelineFaultForTests); }
+            catch (Exception) { /* Timeline initialization is advisory. */ }
+        }
+    }
+
+    internal AcceptanceFailureTimelineRecorder? Timeline { get; }
 
     internal Occurrence Begin(string lane, string route = "local")
     {
@@ -56,16 +72,16 @@ internal sealed class AcceptanceLaneWaitCollector(string attemptId, TimeProvider
     internal IReadOnlyList<AcceptanceLaneWaitOccurrence> Snapshot()
     {
         lock (_sync)
-            return _occurrences.Select(o => new AcceptanceLaneWaitOccurrence(attemptId, o.Id, o.Lane,
+            return _occurrences.Select(o => new AcceptanceLaneWaitOccurrence(_attemptId, o.Id, o.Lane,
                 o.Route, o.Invocation?.Ordinal ?? o.Retry, o.Invocation?.InvocationId,
                 o.Stages.Order(StringComparer.Ordinal).ToArray(), o.Measurements.Values.ToArray())).ToArray();
     }
 
     private double? Now()
     {
-        var stamp = clock.GetTimestamp();
+        var stamp = _clock.GetTimestamp();
         _origin ??= stamp;
-        var seconds = clock.GetElapsedTime(_origin.Value, stamp).TotalSeconds;
+        var seconds = _clock.GetElapsedTime(_origin.Value, stamp).TotalSeconds;
         return double.IsFinite(seconds) && seconds >= 0 ? seconds : null;
     }
 
@@ -87,7 +103,11 @@ internal sealed class AcceptanceLaneWaitCollector(string attemptId, TimeProvider
             catch (Exception) { /* Advisory: unavailable evidence stays unknown. */ }
         }
 
-        internal void Ready() => Observe(() => _ready ??= owner.Now());
+        internal void Ready() => Observe(() =>
+        {
+            _ready ??= owner.Now();
+            owner.Timeline?.Ready(Lane, Route, _ready);
+        });
         internal void Expect(string stage) => Observe(() => Stages.Add(stage));
         internal void Start(string stage) => Observe(() =>
         {
@@ -104,8 +124,23 @@ internal sealed class AcceptanceLaneWaitCollector(string attemptId, TimeProvider
             _admitted = owner.Now();
             Add("ready-to-admitted", "all-local-grants", _ready, _admitted);
         });
-        internal void Execute() => Observe(() => Add("admitted-to-execution",
-            Route == "remote" ? "submission-start" : "executor-invoked", _admitted, owner.Now()));
+        internal void Execute() => Observe(() =>
+        {
+            var started = owner.Now();
+            Add("admitted-to-execution", Route == "remote" ? "submission-start" : "executor-invoked", _admitted, started);
+            owner.Timeline?.Started(Lane, Route, started);
+        });
+        internal async Task<T> RecordExitAfterAsync<T>(Task<T> task, Func<bool> shouldRecord)
+        {
+            try { return await task.ConfigureAwait(false); }
+            finally { RecordExit(shouldRecord); }
+        }
+        internal void RecordExit(Func<bool>? shouldRecord = null) => Observe(() =>
+        {
+            if (owner.Timeline is { } timeline && Measurements.ContainsKey("admitted-to-execution") &&
+                shouldRecord?.Invoke() != false)
+                timeline.Exited(Lane, Route);
+        });
         internal void Stop(string endpoint) => Observe(() =>
         {
             foreach (var stage in _starts.Keys.ToArray()) End(stage, endpoint);
