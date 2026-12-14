@@ -35,7 +35,8 @@ internal static class AttentionShowAgentReadView
                     requestedAt = wait.RequestedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
                     isAutoDefaultable = wait.IsAutoDefaultable,
                     isDismissible = wait.IsDismissible,
-                    isAnswerRequired = wait.IsAnswerRequired,
+                    isAnswerRequired = GateOwnedWaitLabel.IsAnswerRequired(wait),
+                    isGateOwned = GateOwnedWaitLabel.IsGateOwned(wait),
                     isExternallyBlocked = wait.IsExternallyBlocked,
                     resumeCommand = wait.ResumeCommand
                 }).ToArray(),
