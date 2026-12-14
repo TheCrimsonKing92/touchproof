@@ -30,7 +30,7 @@ public static class GoalAcceptanceStatusProjector
                         candidateSha: null,
                         hasCurrentPassedOutcome: false,
                         summary.Blockers,
-                        GetOrderedPendingWaits(kernel, goal.Id))
+                        GetOrderedPendingWaits(kernel, goal.Id, excludeGateSatisfiable: true))
                 };
         }
 
@@ -108,16 +108,18 @@ public static class GoalAcceptanceStatusProjector
                     candidate.BranchHeadSha,
                     hasCurrentPassedOutcome,
                     blockers,
-                    GetOrderedPendingWaits(kernel, goal.Id))
+                    GetOrderedPendingWaits(kernel, goal.Id,
+                        excludeGateSatisfiable: !hasCurrentPassedOutcome && !hasPassingGateReceipt))
         };
     }
 
     internal static string? BuildPendingHumanWaitAttentionCommand(
         AgentOrchestratorKernel kernel,
         GoalId goalId,
-        string goalPrefix)
+        string goalPrefix,
+        bool excludeGateSatisfiable)
     {
-        var waits = GetOrderedPendingWaits(kernel, goalId);
+        var waits = GetOrderedPendingWaits(kernel, goalId, excludeGateSatisfiable);
         return waits.Count == 0
             ? null
             : $"attention show {goalPrefix}; pending human waits {FormatWaitReferences(waits)}";
@@ -213,8 +215,10 @@ public static class GoalAcceptanceStatusProjector
 
     private static IReadOnlyList<HumanInputRequest> GetOrderedPendingWaits(
         AgentOrchestratorKernel kernel,
-        GoalId goalId) =>
+        GoalId goalId,
+        bool excludeGateSatisfiable) =>
         PostLandingOperatorCheck.HoldingLanding(kernel.GetPendingHumanInput(goalId))
+            .Where(wait => !excludeGateSatisfiable || !GroupedAdmissionLandingHold.IsGateSatisfiable(wait))
             .OrderBy(request => request.RequestedAt)
             .ThenBy(request => request.Id.Value, StringComparer.Ordinal)
             .ToArray();
