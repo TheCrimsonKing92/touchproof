@@ -219,6 +219,17 @@ internal sealed class SoloBaselineRepairCoordinator(
             !retained.Any(finding => SoloRepairFindingRetirementPolicy.IsOlderFinding(finding, candidate)))
             return (retained, current);
 
+        var receiptRetirements = SoloRepairReceiptRetirementPolicy.Decide(
+            goal.Tasks.SelectMany(task => task.VerificationHistory), candidate, retained);
+        if (receiptRetirements.Count > 0)
+        {
+            var result = ApplyRetirements(goal, retained, current, observeRevisions, receiptRetirements);
+            if (result.Pair != current ||
+                !result.Findings.Any(finding => SoloRepairFindingRetirementPolicy.IsOlderFinding(finding, candidate)))
+                return result;
+            retained = result.Findings;
+        }
+
         GoalOperationJournalSummary journal;
         try
         {
@@ -229,7 +240,14 @@ internal sealed class SoloBaselineRepairCoordinator(
             return (retained, current);
         }
 
-        var retirements = SoloRepairFindingRetirementPolicy.Decide(journal, current, retained);
+        return ApplyRetirements(goal, retained, current, observeRevisions,
+            SoloRepairFindingRetirementPolicy.Decide(journal, current, retained));
+    }
+
+    private (IReadOnlyList<SoloRepairFinding> Findings, GateReadyCandidateRevisionPair? Pair) ApplyRetirements(
+        Goal goal, IReadOnlyList<SoloRepairFinding> retained, GateReadyCandidateRevisionPair current,
+        Func<Goal, GateReadyCandidateRevisionPair?> observeRevisions, IReadOnlyList<SoloRepairFindingRetirement> retirements)
+    {
         if (retirements.Count == 0) return (retained, current);
         foreach (var retirement in retirements)
         {
