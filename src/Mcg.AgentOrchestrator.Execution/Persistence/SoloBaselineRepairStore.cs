@@ -185,7 +185,8 @@ internal sealed class SoloBaselineRepairStore
             ("resolution_explanation", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_explanation TEXT"),
             ("resolution_evidence", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_evidence TEXT"),
             ("resolution_intent", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_intent TEXT"),
-            ("resolution_at_utc_ticks", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_at_utc_ticks INTEGER"));
+            ("resolution_at_utc_ticks", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_at_utc_ticks INTEGER"),
+            ("resolution_carried_from_main", "ALTER TABLE solo_repair_attribution_wait ADD COLUMN resolution_carried_from_main TEXT"));
         AddBindingColumns(command, "SELECT name FROM pragma_table_info('solo_repair_finding')",
             ("escalated_link_resolution", "ALTER TABLE solo_repair_finding ADD COLUMN escalated_link_resolution TEXT"));
         command.CommandText = """
@@ -367,7 +368,9 @@ internal sealed class SoloBaselineRepairStore
         }
         var pair = new SoloRepairAttributionPair(goal, findingKey, candidate, main);
         var (storageKey, finding) = ReadResolvableFinding(db, transaction, pair);
-        if (finding is null || finding.Inherited) return SoloRepairOperatorResolutionOutcome.FindingNotRetained;
+        if (finding is null || finding.Inherited &&
+            (finding.OperatorAttributionPair is not { } prior || prior.Candidate != pair.Candidate || prior.Main == pair.Main))
+            return SoloRepairOperatorResolutionOutcome.FindingNotRetained;
 
         var inherited = payload.Resolution == AttributionResolutionOperatorIntentPayload.Inherited;
         var classified = finding with
@@ -395,6 +398,32 @@ internal sealed class SoloBaselineRepairStore
         if (inherited) LinkInheritedFinding(db, transaction, goal, storageKey, classified, appliedAt.UtcTicks);
         transaction.Commit();
         return SoloRepairOperatorResolutionOutcome.Applied;
+    }
+
+    internal bool CarryOperatorResolution(SoloRepairFinding finding, SoloRepairAttributionPair source, string destinationMain)
+    {
+        if (source.Main == destinationMain || source.FindingKey != AttributionFindingKey(finding)) return false;
+        using var db = Open();
+        using var transaction = db.BeginTransaction(deferred: false);
+        var (storageKey, stored) = ReadSelectionFinding(db, transaction, source.Goal, finding);
+        if (stored is null || !stored.HasSameSelection(finding) || stored.OperatorAttributionPair != source ||
+            stored.Reason is not null) return false;
+
+        var destination = source with { Main = destinationMain };
+        var resolution = stored.Inherited ? AttributionResolutionOperatorIntentPayload.Inherited
+            : AttributionResolutionOperatorIntentPayload.Introduced;
+        if (!SoloBaselineRepairTransitions.CarryOperatorResolution(transaction, source, destination, resolution))
+            return false;
+
+        using var update = Command(db, """
+            UPDATE solo_repair_finding SET finding = $finding
+            WHERE goal = $goal AND identity_key = $key AND retired_by_attempt IS NULL
+            """, ("$goal", source.Goal), ("$key", storageKey),
+            ("$finding", JsonSerializer.Serialize(stored with { OperatorAttributionPair = destination })));
+        update.Transaction = transaction;
+        if (update.ExecuteNonQuery() != 1) return false;
+        transaction.Commit();
+        return true;
     }
 
     private static SoloRepairEscalatedLinkRetirement? RetireEscalatedLinkByOperator(SqliteConnection db,
