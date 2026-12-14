@@ -2037,7 +2037,8 @@ public sealed class MtpTestRunnerScriptTests
         Assert.True(
             result.ExitCode == 0 || (allowEmpty && result.ExitCode is 1 or 8),
             $"exit={result.ExitCode}{Environment.NewLine}{result.Stdout}{result.Stderr}");
-        using var document = JsonDocument.Parse(TestCoverageInvariantDiscoveryJson.EscapeRawControlCharacters(result.Stdout.Trim()));
+        using var document = ManagedDiscoveryParseDiagnostics.Parse(
+            result, TestCoverageInvariantDiscoveryJson.EscapeRawControlCharacters(result.Stdout.Trim()));
         var tests = document.RootElement.GetProperty("tests")
             .EnumerateArray()
             .Select(test =>
