@@ -26,14 +26,21 @@ public sealed class MainVerificationShardRunTests
         Git(root, "init", "-b", "main");
         var directory = Directory.CreateDirectory(Path.Combine(root, Path.GetDirectoryName(Project)!)).FullName;
         File.WriteAllText(Path.Combine(root, Project), """<Project Sdk="Microsoft.NET.Sdk" />""");
-        Git(root, "add", "--", Project);
-        var lastPassed = Commit(root, "verified base");
         File.WriteAllText(Path.Combine(directory, "RedTests.cs"), """
             namespace Example;
-            public sealed class RedTests { [Fact] public void Runs() { } }
+            public sealed class RedTests
+            {
+                [Xunit.Fact]
+                public void Runs() => Xunit.Assert.True(ShardDependency.IsReady);
+            }
             """);
+        var dependency = Path.Combine(directory, "ShardDependency.cs");
+        File.WriteAllText(dependency, "namespace Example; internal static class ShardDependency { public static bool IsReady => true; }");
         Git(root, "add", "--", "tests");
-        var landing = Commit(root, "land red test");
+        var lastPassed = Commit(root, "verified base");
+        File.WriteAllText(dependency, "namespace Example; internal static class ShardDependency { public static bool IsReady => false; }");
+        Git(root, "add", "--", Path.GetRelativePath(root, dependency));
+        var landing = Commit(root, "land failing dependency change");
         var commit = Commit(root, "main tip");
         const string goal = "landing-goal";
         var events = new SqliteRunEventStore(workspace.RunEventStorePath);
@@ -320,9 +327,9 @@ public sealed class MainVerificationShardRunTests
 
     private static string Git(string root, params string[] arguments)
     {
-        var result = GitCli.Run(root, arguments);
-        Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
-        return result.Output.Trim();
+        var result = InfrastructureTestSupport.RunGitProbe(root, arguments);
+        Assert.True(result.Succeeded, result.StandardError);
+        return result.StandardOutput.Trim();
     }
 
     private sealed class RecordingVerifier : IGoalAcceptanceVerifier
