@@ -45,7 +45,25 @@ internal static class PlannerCommandSelectorValidation
             (identityDiagnostic is null ? "" : " " + identityDiagnostic);
     }
 
+    internal static string? ClassRefusal(IEnumerable<string> selectors, string brief, IReadOnlyList<string>? classListing)
+    {
+        if (classListing is not { Count: > 0 }) return null;
+
+        var simpleNames = classListing.Select(fullName => fullName.Split('.', '+')[^1]).ToArray();
+        var unmatched = selectors.Where(selector => IsClassSelector(selector) &&
+                !brief.Contains(selector, StringComparison.Ordinal) &&
+                !simpleNames.Any(name => name.Contains(selector, StringComparison.Ordinal)))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (unmatched.Length == 0) return null;
+
+        return $"Planner gate test obligation selectors match no declared test class: {string.Join(", ", unmatched.Select(selector => $"'{selector}'"))}. " +
+            "Name a declared test class, an exact Class.Method, or a class the current brief creates, then replan.";
+    }
+
     internal static bool NeedsListing(IEnumerable<string> selectors) => selectors.Any(selector => !StartsWithRunner(selector));
+
+    internal static bool IsClassSelector(string selector) =>
+        PlannerTestClassListing.IsBareIdentifier(selector) && !StartsWithRunner(selector);
 
     private static bool StartsWithRunner(string selector)
     {

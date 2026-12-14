@@ -1336,7 +1336,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 continue;
             }
 
-            var checkResult = await RunCheckWithPartitionVerdictCacheAsync(
+            var execution = RunCheckWithPartitionVerdictCacheAsync(
                 check,
                 cacheContext,
                 worktreePath,
@@ -1344,7 +1344,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 stableSlotIndex,
                 stableSlotLease,
                 dotnetTestBuildPhase,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
+            var checkResult = await AcceptanceFailureTimelineRecorder.RecordSerialPartitionExitAfterAsync(
+                check, execution, () => LaneWaitCollector?.Timeline).ConfigureAwait(false);
             retried |= checkResult.Retried;
             results.Add(checkResult.Result);
             index++;
@@ -1549,15 +1551,12 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         if (check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase))
             invocationVerifier._laneWait = LaneWaitCollector?.BindLocal(check.Name, invocation);
         var invocationTask = AcceptanceGateCancellationMonitor.RunAsync(
-                activeToken => invocationVerifier.RunCheckAsync(check,
-                    worktreePath,
-                    goalId,
-                    stableSlotIndex,
-                    stableSlotLease,
-                    dotnetTestBuildPhase,
-                    activeToken,
-                    testResultsDirectoryOverride),
-                _executionContext?.ResolveCancellationProbe(boundary: false), cancellationToken);
+            activeToken => invocationVerifier.RunCheckAsync(check, worktreePath, goalId, stableSlotIndex,
+                stableSlotLease, dotnetTestBuildPhase, activeToken, testResultsDirectoryOverride),
+            _executionContext?.ResolveCancellationProbe(boundary: false), cancellationToken);
+        // The infrastructure batch records its exit after lane reruns and cleanup.
+        invocationTask = invocationVerifier._laneWait?.RecordExitAfterAsync(invocationTask,
+            () => !TryGetInfrastructurePartitionId(check, out _, out _)) ?? invocationTask;
         (AcceptanceCheckResult Result, bool Retried) result;
         try { result = await (_executionContext?.TrackStarted(invocationTask) ?? invocationTask).ConfigureAwait(false); }
         finally { invocationVerifier._laneWait?.Stop(cancellationToken.IsCancellationRequested ? "cancelled" : "invocation-ended"); }

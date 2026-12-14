@@ -93,7 +93,11 @@ internal sealed class RemoteLaneEarlyOffer(RemoteLaneCoordinator coordinator) : 
                 return await coordinator.RunRemoteAsync(check, entry, timeout, context.Deadline(check),
                     takeover.RemoteToken, wait, takeover, timing => _timings[check.Name] = timing).ConfigureAwait(false);
             }
-            finally { takeover.ReleaseRemote(); }
+            finally
+            {
+                takeover.ReleaseRemote();
+                wait?.RecordExit();
+            }
         }
     }
 

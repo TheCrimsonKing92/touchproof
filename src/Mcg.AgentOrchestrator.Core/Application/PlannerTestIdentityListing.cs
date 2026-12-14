@@ -3,11 +3,12 @@ namespace Mcg.AgentOrchestrator.Core;
 // Both strings are opaque runner values. Only the provider knows their encoding.
 public sealed record RunnerTestIdentity(string Identity, string Name);
 
-// Per-kernel configuration for the two complementary Planner selector authorities.
+// Per-kernel configuration for Planner selector sources.
 internal sealed class PlannerEvidenceSources
 {
     internal Func<Goal, TaskSpec, IReadOnlyList<DeclaredGateCheck>>? DeclaredChecks { get; private set; }
     internal Func<Goal, TaskSpec, IReadOnlyList<RunnerTestIdentity>?>? TestIdentities { get; private set; }
+    internal Func<Goal, TaskSpec, IReadOnlyList<string>?>? TestClasses { get; private set; }
 
     internal void SetDeclaredChecks(Func<Goal, TaskSpec, IReadOnlyList<DeclaredGateCheck>> source)
     {
@@ -21,9 +22,19 @@ internal sealed class PlannerEvidenceSources
         TestIdentities = source;
     }
 
-    internal string? Refusal(IReadOnlyList<string> selectors, Goal goal, TaskSpec task) =>
-        PlannerCommandSelectorValidation.Refusal(selectors, goal, task, DeclaredChecks,
-            PlannerTestIdentityListing.Snapshot(selectors, goal, task, TestIdentities));
+    internal void SetTestClasses(Func<Goal, TaskSpec, IReadOnlyList<string>?> source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        TestClasses = source;
+    }
+
+    internal string? Refusal(IReadOnlyList<string> selectors, Goal goal, TaskSpec task)
+    {
+        var listing = PlannerTestIdentityListing.Snapshot(selectors, goal, task, TestIdentities);
+        var classListing = PlannerTestClassListing.Snapshot(selectors, goal, task, TestClasses);
+        return PlannerCommandSelectorValidation.Refusal(selectors, goal, task, DeclaredChecks, listing) ??
+            PlannerCommandSelectorValidation.ClassRefusal(selectors, goal.AuthoritativeBrief.Text, classListing);
+    }
 }
 
 internal static class PlannerTestIdentityListing

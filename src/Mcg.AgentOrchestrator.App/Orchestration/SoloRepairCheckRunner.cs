@@ -206,7 +206,13 @@ internal static class SoloRepairCheckRunner
                 var focusedFinding = SoloAcceptanceFailureReceiptReader.BindRetainedRepairRequest(finding);
                 using var qos = HostedVerifierRunQos.Begin(workspace);
                 measurements.Prepare(() => PrepareCheckout(workspace, key, checkout, checkoutSha));
-                if (runBaseline && request.LinkedBaseline is { } link &&
+                if (ReadZeroSelection(checkout, checkoutSha, focusedFinding.Project, focusedFinding.Identity, focusedFinding.Request) is { } empty)
+                {
+                    observedResult = true;
+                    timing = measurements.Snapshot();
+                    receipt = WriteSoloRepairResult(artifacts, proofIdentity, empty, timing);
+                }
+                else if (runBaseline && request.LinkedBaseline is { } link &&
                     SoloBaselineRepairStore.SameExecutionHost(link.Host,
                         ExpectedFocusedHost(workspace, checkout, key, focusedFinding)) &&
                     ReadEligibleBaseline(link))
@@ -276,9 +282,28 @@ internal static class SoloRepairCheckRunner
         {
             using var qos = HostedVerifierRunQos.Begin(workspace);
             measurements.Prepare(() => PrepareCheckout(workspace, batch.Key, checkout, request.CheckoutSha));
-            var eligible = claimed.Where(member => member.Request.LinkedBaseline is null && member.CanRunInBatch(checkout)).ToArray();
+            var remaining = claimed.ToList();
+            combinedMembers = remaining;
+            foreach (var member in claimed)
+            {
+                if (member.Targets is not [var target] || ReadZeroSelection(checkout, member.Request.CheckoutSha,
+                        member.Project, member.Request.Finding.Identity, target) is not { } empty)
+                    continue;
+
+                // A persistence failure must surface once the member's selection is known.
+                observedResult = true;
+                var artifacts = store.ResultDirectory(member.Request.Key);
+                Directory.CreateDirectory(artifacts);
+                var timing = measurements.Snapshot();
+                var receipt = WriteSoloRepairResult(artifacts, member.Request.ProofIdentity, empty, timing);
+                Stage(member.Request, receipt, timing);
+                remaining.Remove(member);
+                observedResult = false;
+            }
+
+            var eligible = remaining.Where(member => member.Request.LinkedBaseline is null && member.CanRunInBatch(checkout)).ToArray();
             combinedMembers = eligible.Length > 1 ? eligible : [];
-            singleMembers = claimed.Except(combinedMembers).ToArray();
+            singleMembers = remaining.Except(combinedMembers).ToArray();
             if (combinedMembers.Count > 0)
             {
                 var combined = (batch with { Members = combinedMembers }).CombinedRequest;
@@ -338,6 +363,21 @@ internal static class SoloRepairCheckRunner
             RequireCheckTransition(stage, member.Key);
             staged.Add((member, receipt));
         }
+    }
+
+    private static SoloRepairCheckReceipt? ReadZeroSelection(string checkout, string sha, string? project,
+        string identity, string? target)
+    {
+        var normalized = AcceptanceFailureAttributionPlanner.NormalizeIdentity(identity);
+        var selector = $"FullyQualifiedName~{normalized}";
+        if (project is null || target != $"{project}: {selector}" ||
+            SoloRepairSelectionProbe.Probe(checkout, project, normalized, TimeSpan.FromSeconds(60)).Outcome != SoloRepairSelectionOutcome.ZeroSelection)
+            return null;
+
+        return new("unresolved", $"Zero selection: {selector} resolved to no test in {project} at {sha} under MtpTestRunner.psm1 source resolution.", [])
+        {
+            Reason = SoloRepairCheckReason.ZeroSelection
+        };
     }
 
     private static SoloRepairCheckReceipt ReadBatchMember(FocusedEvidenceRunResult result, string combined,
