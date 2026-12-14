@@ -209,3 +209,29 @@ internal sealed class GateReadyCandidateProjector
     private static GateReadyCandidateProjectionResult.Excluded Excluded(
         GateReadyCandidateExclusionReason reason) => new(reason);
 }
+
+internal sealed class ProjectedSoloAcceptanceHolds
+{
+    private readonly Dictionary<GoalId, string> _reasons = new();
+
+    internal ProjectedSoloAcceptanceHolds(IEnumerable<ConductorSpeculativeAcceptanceCandidate> candidates)
+    {
+        foreach (var candidate in candidates)
+        {
+            if (candidate.ProjectionResult is GateReadyCandidateProjectionResult.Excluded
+                { Reason: GateReadyCandidateExclusionReason.LandingHeld, SoloHoldReason: { } reason })
+                _reasons[candidate.GoalId] = reason;
+        }
+    }
+
+    internal ConductorBatchLoop.SoloAcceptanceAdmission PreferSoloHold(
+        GoalId goal, ConductorBatchLoop.SoloAcceptanceAdmission admission)
+    {
+        if (admission is { Kind: ConductorBatchLoop.SoloAcceptanceAdmissionKind.Capacity,
+                CapacityDecision: { Owner: ConductorHoldOwner.AcceptanceQueue } capacity } &&
+            _reasons.TryGetValue(goal, out var reason))
+            return admission with { CapacityDecision = capacity with { Reason = reason, Owner = ConductorHoldOwner.None } };
+
+        return admission;
+    }
+}

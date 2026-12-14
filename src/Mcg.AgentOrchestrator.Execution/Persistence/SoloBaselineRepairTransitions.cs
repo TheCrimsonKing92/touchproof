@@ -549,7 +549,18 @@ internal static class SoloBaselineRepairTransitions
                     return BindingRejected(state, SoloRepairBindingRejection.NotBound);
                 if (group.Goal != invalid.RepairGoal || group.IntakeIdentity != invalid.IntakeIdentity)
                     return BindingRejected(state, SoloRepairBindingRejection.StaleIntakeIdentity);
-                DisposeBinding(transaction, key, SoloRepairGroupState.Retired, invalid.Fault.ToString(), now);
+                var retirementDetail = invalid.Fault.ToString();
+                DisposeBinding(transaction, key, SoloRepairGroupState.Retired, retirementDetail, now);
+                if (invalid.Fault == SoloRepairGoalFault.Abandoned)
+                {
+                    Write(transaction, """
+                        UPDATE solo_repair_dependency
+                        SET state = 'Withdrawn', generation = COALESCE(generation, 0) + 1,
+                            disposition_detail = $detail, disposition_at_utc_ticks = $now
+                        WHERE group_key = $key AND COALESCE(state, 'Linked') = 'Linked'
+                        """, key, ("$detail", AbandonedRepairWithdrawalDetail(key, invalid.RepairGoal, retirementDetail)),
+                        ("$now", now));
+                }
                 return BindingApplied(SoloRepairGroupState.Retired);
             case SoloRepairBindingEvent.Rebind rebind:
                 return RebindRepair(transaction, rebind, group, now);
@@ -569,6 +580,28 @@ internal static class SoloBaselineRepairTransitions
                 throw new ArgumentOutOfRangeException(nameof(bindingEvent));
         }
     }
+
+    internal static bool HasAbandonedRepairWithdrawal(
+        SoloBaselineRepairStore store, string key, string repair, string dependent)
+    {
+        var fault = SoloRepairGoalFault.Abandoned.ToString();
+        using var db = store.Open();
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT EXISTS (
+                SELECT 1 FROM solo_repair_dependency AS link
+                JOIN solo_repair_group AS binding ON binding.group_key = link.group_key
+                WHERE link.group_key = $key AND link.goal = $goal AND link.state = 'Withdrawn'
+                    AND link.disposition_detail = $detail
+                    AND binding.state = 'Retired' AND binding.repair_goal = $repair
+                    AND binding.disposition_detail = $fault
+            )
+            """, ("$key", key), ("$goal", dependent), ("$repair", repair),
+            ("$detail", AbandonedRepairWithdrawalDetail(key, repair, fault)), ("$fault", fault));
+        return (long)command.ExecuteScalar()! != 0;
+    }
+
+    private static string AbandonedRepairWithdrawalDetail(string key, string repair, string retirementDetail) =>
+        $"{SoloRepairWithdrawalReason.AbandonedRepairGoal}: {retirementDetail} repair {repair}; group {key} Retired ({retirementDetail})";
 
     private static SoloRepairBindingTransitionOutcome AcknowledgeBinding(SqliteTransaction transaction,
         SoloRepairBindingEvent.Acknowledge acknowledgment, RepairBindingRow? group, long now)
