@@ -8,10 +8,13 @@ public sealed record PreTesterOutOfDiffRerunMarker(
     string Rerun,
     IReadOnlyList<string> FailingTests,
     IReadOnlyDictionary<string, IReadOnlyList<string>> FailureHistory,
-    string Verdict)
+    string Verdict,
+    string? Baseline = null,
+    string? BaselineReceipt = null)
 {
     public const string Prefix = "finding-evidence pre-tester-out-of-diff-rerun ";
     public const string RequestPrefix = "finding-evidence pre-tester-out-of-diff-rerun-request ";
+    public const string BaselineNotConclusive = "not-conclusive";
 
     public string HistoryText => string.Join(',', FailureHistory.OrderBy(pair => pair.Key, StringComparer.Ordinal)
         .Select(pair => Uri.EscapeDataString(pair.Key) + "@" +
@@ -20,7 +23,9 @@ public sealed record PreTesterOutOfDiffRerunMarker(
     public string Format() => Prefix + $"candidate_sha={CandidateSha}; source_receipt={SourceReceipt}; " +
         $"rerun_receipt={RerunReceipt}; rerun={Rerun}; " +
         $"failing_tests={string.Join(',', FailingTests.Select(Uri.EscapeDataString))}; " +
-        $"failure_history={HistoryText}; verdict={Verdict}";
+        $"failure_history={HistoryText}; verdict={Verdict}" +
+        (Baseline is null ? "" : $"; baseline={Baseline}" +
+            (string.IsNullOrWhiteSpace(BaselineReceipt) ? "" : $"; baseline_receipt={BaselineReceipt}"));
 
     public string FormatRequest() => RequestPrefix + Format()[Prefix.Length..];
 
@@ -50,9 +55,17 @@ public sealed record PreTesterOutOfDiffRerunMarker(
             if (pair.Length != 2 || !history.TryAdd(Uri.UnescapeDataString(pair[0]),
                     pair[1].Split('+', StringSplitOptions.RemoveEmptyEntries).Select(Uri.UnescapeDataString).ToArray())) return null;
         }
+        var baseline = fields.GetValueOrDefault("baseline") switch
+        {
+            null => null,
+            "green" => "green",
+            "red" => "red",
+            _ => BaselineNotConclusive
+        };
+        var baselineReceipt = fields.GetValueOrDefault("baseline_receipt");
         return new(fields["candidate_sha"], fields["source_receipt"], fields["rerun_receipt"], fields["rerun"],
             fields["failing_tests"].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(Uri.UnescapeDataString).ToArray(),
-            history, fields["verdict"]);
+            history, fields["verdict"], baseline, string.IsNullOrWhiteSpace(baselineReceipt) ? null : baselineReceipt);
     }
 
     public static PreTesterOutOfDiffRerunMarker? Latest(Goal goal, TaskId testerId, string candidateSha, string sourceReceipt) =>
