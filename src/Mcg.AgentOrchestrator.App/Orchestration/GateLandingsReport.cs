@@ -8,14 +8,15 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal sealed record GateLandingsSources(
     IReadOnlyList<string> BuildReceiptPaths, string HostSamplesPath, string SoloAttemptsRoot,
-    string GroupedAttemptsRoot, string GoalEventsDirectory)
+    string GroupedAttemptsRoot, string GoalEventsDirectory, string RemoteHealthPath)
 {
     internal static GateLandingsSources FromWorkspace(OrchestratorWorkspace workspace) => new(
         BuildReceiptStorePaths.ReadPaths(workspace.ExecutionDirectory, workspace.OrchestratorDirectory),
         GateHostSampleLedger.ResolveStorePath(workspace.ExecutionDirectory),
         Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts"),
         Path.Combine(workspace.OrchestratorDirectory, "grouped-gate-attempts"),
-        workspace.GoalLifecycleEventsDirectory);
+        workspace.GoalLifecycleEventsDirectory,
+        RemoteExecutorHealthLedger.ResolveStorePath(workspace.ExecutionDirectory));
 }
 
 internal sealed record GateLandingsReport(
@@ -39,17 +40,18 @@ internal sealed record GateLandingsReport(
     internal sealed record Dispatches(int Count, int Retries);
     internal sealed record Builds(int ReceiptCount, Measurement CpuSeconds);
     internal sealed record Gates(double AttemptCount, Measurement JobCpuSeconds, Measurement ProcessesCreated);
+    internal sealed record Remote(double RecordCount, Measurement CpuSeconds);
     internal sealed record Landing(
         string GoalId, DateTimeOffset? LandedAt, double? LeadTimeSeconds,
         int DispatchesWithoutRole, IReadOnlyDictionary<string, Dispatches> Dispatches,
-        IReadOnlyDictionary<string, Builds> Builds, IReadOnlyDictionary<string, Gates> Gates);
+        IReadOnlyDictionary<string, Builds> Builds, IReadOnlyDictionary<string, Gates> Gates, Remote Remote);
 
     private enum GateOutcome { Unclassified, Passed, Failed }
 
     private sealed record GoalEvent(string Kind, DateTimeOffset? At, string? Role);
     private sealed record GoalHistory(string Id, DateTimeOffset? LandedAt, DateTimeOffset? CreatedAt, GoalEvent[] Dispatches);
     private sealed record AttemptRecord(string Id, string[] Members, DateTimeOffset? StartedAt, DateTimeOffset? UpdatedAt, GateOutcome Outcome);
-    private sealed record Attempt(string[] Members, DateTimeOffset? StartedAt, GateOutcome Outcome, double? CpuSeconds, double? ProcessesCreated);
+    private sealed record Attempt(string Id, string[] Members, DateTimeOffset? StartedAt, GateOutcome Outcome, double? CpuSeconds, double? ProcessesCreated);
     private sealed record AttemptShare(Attempt Attempt, double Share);
 
     private static readonly JsonSerializerOptions SoloJson = new(JsonSerializerDefaults.Web);
@@ -60,31 +62,38 @@ internal sealed record GateLandingsReport(
         var histories = ReadHistories(sources.GoalEventsDirectory, readLines)
             .OrderByDescending(goal => goal.LandedAt).ThenBy(goal => goal.Id, StringComparer.Ordinal)
             .Take(last).ToArray();
-        var selected = histories.ToDictionary(goal => goal.Id, StringComparer.Ordinal);
+        var landedAtByGoal = histories.ToDictionary(goal => goal.Id, goal => goal.LandedAt, StringComparer.Ordinal);
         var builds = sources.BuildReceiptPaths.SelectMany(path => ReadOptional(path, readLines))
             .Select(line => BuildReceipt.TryParse(line, out var receipt) ? receipt : null)
             .OfType<BuildReceipt>()
-            .Where(receipt => receipt.GoalId is { } id && selected.TryGetValue(id, out var goal) &&
-                ThroughLanding(receipt.RecordedAt, goal.LandedAt))
+            .Where(receipt => receipt.GoalId is { } id && landedAtByGoal.TryGetValue(id, out var landedAt) &&
+                ThroughLanding(receipt.RecordedAt, landedAt))
             .ToLookup(receipt => receipt.GoalId!, StringComparer.Ordinal);
         var hosts = GateHostHeadroomReport.Parse(ReadOptional(sources.HostSamplesPath, readLines), int.MaxValue, Environment.ProcessorCount)
             .Gates.GroupBy(gate => gate.AttemptId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.MaxBy(gate => gate.ObservedAt)!, StringComparer.Ordinal);
-        var fleetAttempts = ReadAttempts(sources, hosts, readLines)
-            .Where(attempt => attempt.Members.Any(id => selected.TryGetValue(id, out var goal) &&
-                ThroughLanding(attempt.StartedAt, goal.LandedAt)))
+        var attempts = ReadAttempts(sources, hosts, readLines).ToArray();
+        var fleetAttempts = attempts
+            .Where(attempt => attempt.Members.Any(id => landedAtByGoal.TryGetValue(id, out var landedAt) &&
+                ThroughLanding(attempt.StartedAt, landedAt)))
             .ToArray();
         var attemptsByGoal = fleetAttempts.SelectMany(attempt => attempt.Members
-                .Where(id => selected.TryGetValue(id, out var goal) && ThroughLanding(attempt.StartedAt, goal.LandedAt))
+                .Where(id => landedAtByGoal.TryGetValue(id, out var landedAt) && ThroughLanding(attempt.StartedAt, landedAt))
                 .Select(id => (Id: id, Share: new AttemptShare(attempt, 1d / attempt.Members.Length))))
             .ToLookup(entry => entry.Id, entry => entry.Share, StringComparer.Ordinal);
+        var remoteRecords = ReadOptional(sources.RemoteHealthPath, readLines)
+            .Select(RemoteExecutorHealthLedger.TryParse).OfType<RemoteExecutorHealthRecord>();
+        var remote = GateLandingsRemoteLanes.Join(remoteRecords,
+            attempts.Select(attempt => (attempt.Id, attempt.Members, attempt.StartedAt)), landedAtByGoal);
         var roles = Dimensions(histories.SelectMany(goal => goal.Dispatches.Select(item => item.Role).OfType<string>()));
         var buildsByOrigin = builds.SelectMany(group => group).ToLookup(receipt => receipt.Origin, StringComparer.Ordinal);
         var origins = Dimensions(buildsByOrigin.Select(group => group.Key));
 
-        var landings = histories.Select(goal => BuildLanding(goal, builds[goal.Id], attemptsByGoal[goal.Id], roles, origins)).ToArray();
+        var landings = histories.Select(goal =>
+            BuildLanding(goal, builds[goal.Id], attemptsByGoal[goal.Id], roles, origins, remote.ByGoal[goal.Id])).ToArray();
         var fleetGates = SummarizeGates(fleetAttempts.Select(attempt => new AttemptShare(attempt, 1)));
-        var totals = GateMetrics(fleetGates).ToDictionary(metric => metric.Key, metric => metric.Value, StringComparer.Ordinal);
+        var totals = GateMetrics(fleetGates).Concat(RemoteMetrics(remote.Fleet))
+            .ToDictionary(metric => metric.Key, metric => metric.Value, StringComparer.Ordinal);
         foreach (var origin in origins)
             totals.Add($"builds.{origin}.cpuSeconds", BuildCpuSeconds(buildsByOrigin[origin]));
         var fleet = landings.SelectMany(LandingMetrics).ToLookup(metric => metric.Key, metric => metric.Value, StringComparer.Ordinal);
@@ -95,7 +104,7 @@ internal sealed record GateLandingsReport(
     }
 
     private static Landing BuildLanding(GoalHistory goal, IEnumerable<BuildReceipt> receipts, IEnumerable<AttemptShare> attempts,
-        string[] roles, string[] origins)
+        string[] roles, string[] origins, Remote remote)
     {
         double? leadTime = goal.CreatedAt is { } created && goal.LandedAt is { } landed && created <= landed
             ? (landed - created).TotalSeconds : null;
@@ -110,7 +119,7 @@ internal sealed record GateLandingsReport(
             origins.ToDictionary(origin => origin, origin =>
                 new Builds(builds[origin].Count(), BuildCpuSeconds(builds[origin])),
                 StringComparer.Ordinal),
-            SummarizeGates(attempts));
+            SummarizeGates(attempts), remote);
     }
 
     private static IReadOnlyDictionary<string, Gates> SummarizeGates(IEnumerable<AttemptShare> attempts)
@@ -139,6 +148,14 @@ internal sealed record GateLandingsReport(
         }
         foreach (var metric in GateMetrics(landing.Gates))
             yield return metric;
+        foreach (var metric in RemoteMetrics(landing.Remote))
+            yield return metric;
+    }
+
+    private static IEnumerable<KeyValuePair<string, Measurement>> RemoteMetrics(Remote remote)
+    {
+        yield return new("remote.recordCount", new(remote.RecordCount, 0));
+        yield return new("remote.cpuSeconds", remote.CpuSeconds);
     }
 
     private static IEnumerable<KeyValuePair<string, Measurement>> GateMetrics(IReadOnlyDictionary<string, Gates> gates)
@@ -245,7 +262,7 @@ internal sealed record GateLandingsReport(
             var outcome = records.OrderByDescending(item => item.UpdatedAt).ThenByDescending(item => item.Outcome != GateOutcome.Unclassified)
                 .First().Outcome;
             var host = hosts.GetValueOrDefault(records.Key);
-            yield return new(members, records.Min(item => item.StartedAt), outcome, JobCpuSeconds(host), ProcessesCreated(host));
+            yield return new(records.Key, members, records.Min(item => item.StartedAt), outcome, JobCpuSeconds(host), ProcessesCreated(host));
         }
     }
 
@@ -280,7 +297,7 @@ internal sealed record GateLandingsReport(
         host is not null && GateHostHeadroomReport.TryPeak(host, "processesCreated", out var peak) ? peak : null;
 
     private static DateTimeOffset? Usable(DateTimeOffset at) => at == default ? null : at;
-    private static bool ThroughLanding(DateTimeOffset? at, DateTimeOffset? landedAt) =>
+    internal static bool ThroughLanding(DateTimeOffset? at, DateTimeOffset? landedAt) =>
         at is null || landedAt is null || at <= landedAt;
 
     private static string? StringField(JsonElement item, string name) => item.ValueKind == JsonValueKind.Object &&
