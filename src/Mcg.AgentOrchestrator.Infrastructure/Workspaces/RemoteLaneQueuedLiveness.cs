@@ -1,6 +1,6 @@
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-// Runner membership can supply liveness only until the job supplies its own heartbeat.
+// Runner membership covers the initial queue wait and successful polls that see a sibling's status after our own heartbeat.
 // The owning handle guards this state with its diagnostics lock.
 internal sealed class RemoteLaneQueuedLiveness(string jobName, DateTimeOffset startedAt)
 {
@@ -21,17 +21,26 @@ internal sealed class RemoteLaneQueuedLiveness(string jobName, DateTimeOffset st
 
     internal DateTimeOffset? Observe(RemoteLaneExecutorQueueState? state, DateTimeOffset now)
     {
+        if (_ownHeartbeatAt is null) return ObserveListing(state, now, "");
         _probes++;
-        if (_ownHeartbeatAt is not null) return null;
-        if (state is null) { _lastReason = "unreadable"; return null; }
+        return null;
+    }
+
+    internal DateTimeOffset? ObserveSiblingStatus(RemoteLaneExecutorQueueState? state, DateTimeOffset now) =>
+        ObserveListing(state, now, "sibling-status-");
+
+    private DateTimeOffset? ObserveListing(RemoteLaneExecutorQueueState? state, DateTimeOffset now, string reasonPrefix)
+    {
+        _probes++;
+        if (state is null) { _lastReason = reasonPrefix + "unreadable"; return null; }
         if ((now - state.Utc).Duration() > StateFreshness)
-        { _lastReason = "stale-state"; return null; }
+        { _lastReason = reasonPrefix + "stale-state"; return null; }
         var listedAs = state.Running.Any(Matches) ? "running" : state.Queued.Any(Matches) ? "queued" : null;
-        if (listedAs is null) { _lastReason = "not-listed"; return null; }
+        if (listedAs is null) { _lastReason = reasonPrefix + "not-listed"; return null; }
         _listedProbes++;
         _lastListedAs = listedAs;
         _lastListedAt = now;
-        _lastReason = "listed-" + listedAs;
+        _lastReason = reasonPrefix + "listed-" + listedAs;
         return now;
     }
 
@@ -47,6 +56,21 @@ internal sealed class RemoteLaneQueuedLiveness(string jobName, DateTimeOffset st
 
     internal RemoteLaneQueueWait Summary() => new(startedAt, _probes, _listedProbes,
         _lastListedAs, _lastListedAt, _ownHeartbeatAt, _lastReason, (int)Ceiling.TotalSeconds);
+
+    internal static string LeaseReason(RemoteLanePollSummary? poll)
+    {
+        if (poll is null) return "lease-expired";
+        var reason = $"lease-expired failed-polls={poll.FailedPollCount}/{poll.PollCount}";
+        if (poll.FailedPollCount > 0)
+        {
+            var text = (poll.LastFailedPoll?.StderrTail ?? "").Split(['\r', '\n'])[0].Trim();
+            if (text.Length > 200) text = text[..200];
+            reason += $" last-poll-error={text}";
+        }
+        return poll.QueueWait is { } wait
+            ? $"{reason} queue-wait={wait.LastReason} listed-probes={wait.ListedProbes}/{wait.Probes} own-heartbeat={(wait.OwnHeartbeatAt is null ? "unseen" : "seen")}"
+            : reason + " queue-wait=off";
+    }
 
     internal static async Task<RemoteLaneExecutorQueueState?> ReadAsync(
         Func<string[], string, TimeSpan, CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>> transport,
