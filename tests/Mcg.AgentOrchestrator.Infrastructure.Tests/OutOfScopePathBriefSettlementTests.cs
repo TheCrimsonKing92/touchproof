@@ -79,6 +79,22 @@ public sealed class OutOfScopePathBriefSettlementTests
         AssertUnsettled(route);
     }
 
+    [Theory]
+    [InlineData("the `docs` directory", "")]
+    [InlineData("the `docs` directory", "\n\n## Notes\n- The repository directory is `docs`.")]
+    [InlineData("the docs directory", "")]
+    [InlineData("the directory `docs`", "")]
+    [InlineData("the 'docs' directory", "")]
+    public void NamedRootDirectoryWithoutBriefEntriesStillCompetes(string directory, string notes)
+    {
+        var brief = $"## What to build\n{BuildDirectoryCitation}\n\n" +
+            $"## Acceptance criteria\n{CriterionCitation}\n\n## Scope\n- `src/Service.cs`{notes}";
+
+        var route = Decide($"Which path needs Scope coverage, {directory} or `src/Other.cs`?", brief);
+
+        AssertUnsettled(route);
+    }
+
     [Fact]
     public void DirectoryThatOnlySharesScopePrefixStillEscalates()
     {

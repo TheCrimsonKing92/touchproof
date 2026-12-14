@@ -19,6 +19,9 @@ internal static class BriefScopeReferenceClassifier
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex RootFile = new(
         @"^(?:[\w.-]+\.[a-z0-9]+|\.[a-z][a-z0-9-]*|README|LICENSE|Makefile|Dockerfile)$", RegexOptions.CultureInvariant);
+    private static readonly Regex QuestionDirectoryName = new(
+        """(?:(?<quote>[`'"])(?<path>[\w.-]+)\k<quote>|\bthe\s+(?<path>[\w.-]+))\s+(?:directory|folder)\b|\b(?:directory|folder)\s+(?<quote>[`'"])(?<path>[\w.-]+)\k<quote>""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal sealed record PathReference(string Path, bool IsDirectory, bool IsNew, bool IsPattern);
 
@@ -109,16 +112,20 @@ internal static class BriefScopeReferenceClassifier
             return null;
         }
 
+        // A directory named in the question can compete even when the brief has no entries beneath it.
+        var namedDirectories = QuestionDirectoryName.Matches(question)
+            .Select(match => match.Groups["path"].Value).ToHashSet(StringComparer.Ordinal);
         var paths = question.Split([' ', '\t', '\r', '\n', '`', '\'', '"', '(', ')', '[', ']', ',', ';'],
                 StringSplitOptions.RemoveEmptyEntries)
             .Select(token => ReadPath(token.TrimEnd('.', '?', ':', '!'), isNew: false, scope: true,
-                isRootDirectory: IsBriefDirectory))
+                isRootDirectory: IsQuestionDirectory))
             .Where(reference => reference is { IsPattern: false })
             .Select(reference => reference!.Path).Distinct(StringComparer.Ordinal).Take(2).ToArray();
         return paths.Length == 1 ? paths[0] : null;
 
-        bool IsBriefDirectory(string path) => brief.PathLines.Any(line => line.Paths.Any(reference =>
-            IsUnder(reference.Path, path) || (reference.IsDirectory && reference.Path == path)));
+        bool IsQuestionDirectory(string path) => namedDirectories.Contains(path) ||
+            brief.PathLines.Any(line => line.Paths.Any(reference =>
+                IsUnder(reference.Path, path) || (reference.IsDirectory && reference.Path == path)));
     }
 
     internal static bool Covers(PathReference scope, string path, HashSet<string> newPaths,
