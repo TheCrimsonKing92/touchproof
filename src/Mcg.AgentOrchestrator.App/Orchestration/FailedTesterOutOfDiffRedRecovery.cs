@@ -17,12 +17,12 @@ internal abstract record FailedTesterOutOfDiffRedDecision
                 Decision = new PolicyDecisionRecord(
                     "failed-tester-out-of-diff-red-recovery", nameof(FailedGoalRecoveryAction.Hold), 1, AdvanceEvidence, AdvanceReason,
                     [
-                        new("goalId", goalId.Value),
-                        new("targetTaskId", testerTaskId.Value),
-                        new("candidateSha", Entry.CandidateSha),
-                        new("sourceReceipt", Entry.ReceiptId),
-                        new("rerunReceipt", Marker.RerunReceipt),
-                        new("failingTests", string.Join(',', Entry.FailingTests))
+                        new PolicyDecisionFact("goalId", goalId.Value),
+                        new PolicyDecisionFact("targetTaskId", testerTaskId.Value),
+                        new PolicyDecisionFact("candidateSha", Entry.CandidateSha),
+                        new PolicyDecisionFact("sourceReceipt", Entry.ReceiptId),
+                        new PolicyDecisionFact("rerunReceipt", Marker.RerunReceipt),
+                        new PolicyDecisionFact("failingTests", string.Join(',', Entry.FailingTests))
                     ])
             };
     }
