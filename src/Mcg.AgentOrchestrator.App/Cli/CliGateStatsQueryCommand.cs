@@ -41,6 +41,11 @@ internal static class CliGateStatsQueryCommand
                 Console.Out);
             return;
         }
+        if (form == "landings")
+        {
+            CliGateStatsLandingsCommand.Execute(args, GateLandingsSources.FromWorkspace(workspace), Console.Out);
+            return;
+        }
         if (form is not ("lanes" or "classes" or "compare" or "flakes" or "waits" or "slot-waits" or "failures" or "failure")) throw Usage();
         var flags = new Dictionary<string, string>(StringComparer.Ordinal);
         var json = false;

@@ -92,9 +92,7 @@ internal sealed partial class ConductorDriver
             FailedGoalRecoveryAction.RetryStale or
             FailedGoalRecoveryAction.CriterionRetry or
             FailedGoalRecoveryAction.FindingRetry)
-        {
             _beforeFailedGoalRecoveryEffect?.Invoke(goal, decision);
-        }
         if (decision.Action == FailedGoalRecoveryAction.ReconcileExitedDispatch)
             return ReconcileFailedGoalExitedDispatches(goal, goalPrefix, policy, state, facts, decision);
         if (decision.Action == FailedGoalRecoveryAction.RerunTimedOutSelections) return ExecuteTimedOutSelectionRerun(goal, goalPrefix, policy, state, decision, pendingNotes);
@@ -119,8 +117,23 @@ internal sealed partial class ConductorDriver
                 return resumed;
             ApplyPendingFailedGoalNotes(goal, pendingNotes);
             if (decision.DiscriminatingEvidence == "failed-terminal-fallthrough" && goal.Tasks.LastOrDefault(task => task.RequiredRole == AgentRole.Tester && task.Status == WorkTaskStatus.Failed) is { } tester &&
-                _getPreReviewEvidenceContext(goal).CandidateSha is { } candidate && AttributedFailureDeveloperRoute.Decide(goal, AttributedFailureDeveloperRoute.ReadTesterReceipt(goal, tester, candidate), candidate) is { IsRoute: true } route)
-                return RouteAttributedFailure(goal, goalPrefix, policy, route);
+                _getPreReviewEvidenceContext(goal).CandidateSha is { } candidate)
+            {
+                if (AttributedFailureDeveloperRoute.Decide(goal, AttributedFailureDeveloperRoute.ReadTesterReceipt(goal, tester, candidate), candidate) is { IsRoute: true } route)
+                    return RouteAttributedFailure(goal, goalPrefix, policy, route);
+                if (_executionDirectory is { } root)
+                {
+                    var worktree = GoalWorktrees.WorktreePath(root, goal.Id);
+                    var recovery = FailedTesterOutOfDiffRedRecovery.Decide(goal, tester, candidate,
+                        _getLandingFileScopes(goal), worktree, root);
+                    if (recovery is FailedTesterOutOfDiffRedDecision.Route routed)
+                        return RouteAttributedFailure(goal, goalPrefix, policy, routed.Decision);
+                    if (recovery is FailedTesterOutOfDiffRedDecision.Advance advance &&
+                        FailedTesterOutOfDiffRedRecovery.TryAdvance(_conductorTickKernel ?? _cohortKernel, goal, tester, advance, worktree, _utcNow()))
+                        return MakeResult(goal.Id.Value, goalPrefix, policy,
+                            advance.ToAdvanceOutcome(GoalLifecycle.ResolveState(goal, GetFacts(goal)), goal.Id, tester.Id));
+                }
+            }
             return EscalateFailedGoalRecovery(goal, goalPrefix, policy, state, decision,
                 verifyingFindingObservation?.BatchClosure, decision.Reason == facts.TerminalEscalationReason);
         }
@@ -173,13 +186,8 @@ internal sealed partial class ConductorDriver
         return ExecuteDispatchAndStart(refreshedGoal, goalPrefix, policy, GoalLifecycleState.WorkspaceReady);
     }
 
-    private ConductorAdvanceResult ReconcileFailedGoalExitedDispatches(
-        Goal goal,
-        string goalPrefix,
-        ConductorAutonomyPolicy policy,
-        GoalLifecycleState state,
-        FailedGoalRecoveryFacts facts,
-        FailedGoalRecoveryDecision decision)
+    private ConductorAdvanceResult ReconcileFailedGoalExitedDispatches(Goal goal, string goalPrefix,
+        ConductorAutonomyPolicy policy, GoalLifecycleState state, FailedGoalRecoveryFacts facts, FailedGoalRecoveryDecision decision)
     {
         var exitedTaskIds = facts.Tasks
             .Where(task => task.IsExitedWithoutAppliedCompletion)
@@ -230,17 +238,12 @@ internal sealed partial class ConductorDriver
             { Decision = FailedGoalRecoveryDecisionRecords.ReconcileBeforeFailureHandling(decision.Identity, reconciledReason) });
     }
 
-    internal FailedGoalRecoveryFacts BuildFailedGoalRecoveryFacts(
-        Goal goal,
-        ConductorAutonomyPolicy policy,
-        GoalLifecycleState state)
+    internal FailedGoalRecoveryFacts BuildFailedGoalRecoveryFacts(Goal goal, ConductorAutonomyPolicy policy, GoalLifecycleState state)
     {
         var maxTransientAttempts = policy.MaxEmptyOutputDispatchRetries * policy.MaxEmptyOutputAutoRecoverCycles;
         var taskFacts = goal.Tasks.Select(task =>
         {
-            DispatchOutcome? outcome = null;
-            if (task.LastVerification is { } verification)
-                outcome = DispatchFailureClassifier.Classify(task, verification);
+            var outcome = task.LastVerification is { } verification ? DispatchFailureClassifier.Classify(task, verification) : null;
             var outcomeClass = outcome is null
                 ? TaskOutcomeClass.UnknownEra
                 : TaskOutcomeClassifier.Classify(
@@ -294,11 +297,9 @@ internal sealed partial class ConductorDriver
             docsOnlyTesterCriteria: TesterStageApplicability.ReadDocsOnlyTesterCriteria(goal, _executionDirectory, _integrationBranch));
     }
 
-    private bool IsFailedGoalRecoveryContextCurrent(
-        Goal goal, ConductorAutonomyPolicy policy, GoalLifecycleState expectedState,
+    private bool IsFailedGoalRecoveryContextCurrent(Goal goal, ConductorAutonomyPolicy policy, GoalLifecycleState expectedState,
         FailedGoalRecoveryDecision decision, out string reason) =>
-        FailedGoalRecoveryContextVersion.IsCurrent(
-            this, GetCurrentGoal(goal), policy, expectedState, decision, out reason);
+        FailedGoalRecoveryContextVersion.IsCurrent(this, GetCurrentGoal(goal), policy, expectedState, decision, out reason);
 
     private void ApplyPendingFailedGoalNotes(Goal goal, IReadOnlyList<FailedGoalPendingNote> notes)
     {
@@ -310,5 +311,4 @@ internal sealed partial class ConductorDriver
         FailedGoalFindingObservation.BuildAttemptIdentity(task);
 
     private static string ShortTaskId(TaskId taskId) => taskId.Value[..Math.Min(8, taskId.Value.Length)];
-
 }
