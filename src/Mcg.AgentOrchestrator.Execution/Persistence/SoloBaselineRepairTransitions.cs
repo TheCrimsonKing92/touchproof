@@ -37,7 +37,8 @@ internal static class SoloBaselineRepairTransitions
     internal static readonly TimeSpan AttributionBudget = TimeSpan.FromMinutes(AttributionBudgetMinutes);
 
     internal static SoloRepairAttributionTransitionOutcome Apply(
-        SoloBaselineRepairStore store, SoloRepairAttributionEvent observation, TimeProvider clock)
+        SoloBaselineRepairStore store, SoloRepairAttributionEvent observation, TimeProvider clock,
+        bool recheckingOperatorResolution = false)
     {
         var pair = observation.Pair;
         if (string.IsNullOrWhiteSpace(pair.Goal) || string.IsNullOrWhiteSpace(pair.FindingKey) ||
@@ -46,13 +47,14 @@ internal static class SoloBaselineRepairTransitions
 
         using var db = store.Open();
         using var transaction = db.BeginTransaction(deferred: false);
-        var outcome = ApplyAttribution(store, transaction, observation, clock.GetUtcNow().UtcTicks);
+        var outcome = ApplyAttribution(store, transaction, observation, clock.GetUtcNow().UtcTicks,
+            recheckingOperatorResolution);
         transaction.Commit();
         return outcome;
     }
 
     private static SoloRepairAttributionTransitionOutcome ApplyAttribution(SoloBaselineRepairStore store,
-        SqliteTransaction transaction, SoloRepairAttributionEvent observation, long now)
+        SqliteTransaction transaction, SoloRepairAttributionEvent observation, long now, bool recheckingOperatorResolution)
     {
         var pair = observation.Pair;
         var tick = observation.Tick.ToString("D");
@@ -88,7 +90,8 @@ internal static class SoloBaselineRepairTransitions
             SoloRepairAttributionEvent.Accepted settled => (settled.Request, settled.Reason.ToString(), settled.Receipt?.Proof),
             _ => throw new ArgumentOutOfRangeException(nameof(observation))
         };
-        var firstWaitAt = ReadAttributionFirstWait(transaction, pair) ?? now;
+        // A re-check of an operator resolution gets the existing budget for the destination pair.
+        var firstWaitAt = (recheckingOperatorResolution ? row?.FirstWaitAt : ReadAttributionFirstWait(transaction, pair)) ?? now;
         var state = observation is SoloRepairAttributionEvent.Unresolved
             ? SoloRepairAttributionState.ProofUnresolved : SoloRepairAttributionState.AttributionWaiting;
         var requestKey = request?.Key ?? row?.RequestKey;
@@ -114,8 +117,10 @@ internal static class SoloBaselineRepairTransitions
         {
             state = SoloRepairAttributionState.AttributionEscalated;
             var unresolvedDetail = observation is SoloRepairAttributionEvent.Unresolved ? detail : check?.Result?.Detail ?? detail;
+            var budgetDetail = recheckingOperatorResolution ? "The focused attribution re-check reached the bound."
+                : "The total wait across revision pairs reached the bound.";
             disposition = $"AttributionEscalated at the {AttributionBudgetMinutes}-minute deadline for finding " +
-                $"{pair.FindingKey}. The total wait across revision pairs reached the bound. {detail}";
+                $"{pair.FindingKey}. {budgetDetail} {detail}";
             if (unresolvedDetail != detail) disposition += $" {unresolvedDetail}";
         }
 
@@ -338,6 +343,56 @@ internal static class SoloBaselineRepairTransitions
         using var row = command.ExecuteReader();
         return row.Read() ? new(row.GetString(0), row.GetString(1),
             JsonSerializer.Deserialize<string[]>(row.GetString(2))!, row.GetString(3), row.GetInt64(4)) : null;
+    }
+
+    internal static bool CarryOperatorResolution(SqliteTransaction transaction, SoloRepairAttributionPair source,
+        SoloRepairAttributionPair destination, string resolution)
+    {
+        var accepted = nameof(SoloRepairAttributionState.AttributionAccepted);
+        var written = Write(transaction, """
+            INSERT INTO solo_repair_attribution_wait
+                (goal, finding_key, candidate, main, state, first_wait_at_utc_ticks, first_tick, last_tick,
+                 observation_id, evidence, disposition_detail, disposition_at_utc_ticks,
+                 resolution, resolution_explanation, resolution_evidence, resolution_intent, resolution_at_utc_ticks,
+                 resolution_carried_from_main)
+            SELECT goal, finding_key, candidate, $destination, state, first_wait_at_utc_ticks, first_tick, last_tick,
+                   observation_id, evidence, disposition_detail, disposition_at_utc_ticks,
+                   resolution, resolution_explanation, resolution_evidence, resolution_intent, resolution_at_utc_ticks, main
+            FROM solo_repair_attribution_wait
+            WHERE goal = $key AND finding_key = $finding AND candidate = $candidate AND main = $source
+                AND state = $accepted AND resolution = $resolution AND resolution_intent IS NOT NULL
+            ON CONFLICT(goal, finding_key, candidate, main) DO UPDATE SET state = excluded.state,
+                first_wait_at_utc_ticks = excluded.first_wait_at_utc_ticks, first_tick = excluded.first_tick,
+                last_tick = excluded.last_tick, observation_id = excluded.observation_id, evidence = excluded.evidence,
+                disposition_detail = excluded.disposition_detail, disposition_at_utc_ticks = excluded.disposition_at_utc_ticks,
+                resolution = excluded.resolution, resolution_explanation = excluded.resolution_explanation,
+                resolution_evidence = excluded.resolution_evidence, resolution_intent = excluded.resolution_intent,
+                resolution_at_utc_ticks = excluded.resolution_at_utc_ticks,
+                resolution_carried_from_main = excluded.resolution_carried_from_main
+            WHERE solo_repair_attribution_wait.state IN ($waiting, $unresolved, $escalated, $superseded)
+                AND solo_repair_attribution_wait.resolution IS NULL
+            """, source.Goal, ("$finding", source.FindingKey), ("$candidate", source.Candidate),
+            ("$source", source.Main), ("$destination", destination.Main), ("$accepted", accepted), ("$resolution", resolution),
+            ("$waiting", nameof(SoloRepairAttributionState.AttributionWaiting)),
+            ("$unresolved", nameof(SoloRepairAttributionState.ProofUnresolved)),
+            ("$escalated", nameof(SoloRepairAttributionState.AttributionEscalated)),
+            ("$superseded", nameof(SoloRepairAttributionState.Superseded)));
+        if (written == 1) return true;
+
+        // A move back to a pair already resolved by this intent can reuse its original audit row.
+        using var replay = SoloBaselineRepairStore.Command(transaction.Connection!, """
+            SELECT 1 FROM solo_repair_attribution_wait AS source
+            JOIN solo_repair_attribution_wait AS destination
+                ON destination.goal = source.goal AND destination.finding_key = source.finding_key
+                AND destination.candidate = source.candidate AND destination.main = $destination
+            WHERE source.goal = $goal AND source.finding_key = $finding AND source.candidate = $candidate
+                AND source.main = $source AND source.state = $accepted AND destination.state = $accepted
+                AND source.resolution = $resolution AND destination.resolution = $resolution
+                AND destination.resolution_intent = source.resolution_intent
+            """, ("$goal", source.Goal), ("$finding", source.FindingKey), ("$candidate", source.Candidate),
+            ("$source", source.Main), ("$destination", destination.Main), ("$accepted", accepted), ("$resolution", resolution));
+        replay.Transaction = transaction;
+        return replay.ExecuteScalar() is not null;
     }
 
     internal static bool HasEscalatedAttribution(SoloBaselineRepairStore store, string goal)
