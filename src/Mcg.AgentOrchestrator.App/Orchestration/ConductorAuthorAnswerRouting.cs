@@ -13,21 +13,25 @@ internal static class ConductorAuthorAnswerRouting
             return new(ConductorAuthorOwnerClassCheck.Evaluate(item.Question, answerText, evidenceReferences,
                 exemptQuestionAuthorityWidening: true), answerText);
         if (!string.Equals(item.ForkKind, AcceptanceCriterionFeasibility.ForkKind, StringComparison.Ordinal))
-            return Check(item, answerText, evidenceReferences, brief, briefCitations);
+            return Check(item, answerText, evidenceReferences, brief, briefCitations, allowBriefGrounding: true);
 
         if (!AcceptanceCriterionFeasibility.TryParseDisposition(answerText, out var disposition) ||
             disposition.Kind != FeasibilityDisposition.ReproducingScenario)
             return new("acceptance-weakening", answerText);
 
         var canonical = FeasibilityDisposition.ReproducingScenario + ": " + disposition.Value;
-        return Check(item, canonical, evidenceReferences, brief, briefCitations);
+        return Check(item, canonical, evidenceReferences, brief, briefCitations, allowBriefGrounding: false);
     }
 
     private static ConductorAuthorAnswerRoute Check(ConductorAuthorItem item, string text,
-        IReadOnlyList<string>? evidenceReferences, string? brief, IReadOnlyList<string>? briefCitations)
+        IReadOnlyList<string>? evidenceReferences, string? brief, IReadOnlyList<string>? briefCitations,
+        bool allowBriefGrounding)
     {
         var reason = ConductorAuthorOwnerClassCheck.Evaluate(item.Question, text, evidenceReferences);
-        if (reason is not null && ConductorAuthorBriefGrounding.TryGround(brief, text, briefCitations, reason, out var citations))
+        if (!allowBriefGrounding || reason is null)
+            return new(reason, text);
+
+        if (ConductorAuthorBriefGrounding.TryGround(brief, text, briefCitations, reason, out var citations))
             return new(null, text, citations);
         return reason == "missing-evidence" && SettleOwnedBrief(item, brief) is { } settlement
             ? settlement
