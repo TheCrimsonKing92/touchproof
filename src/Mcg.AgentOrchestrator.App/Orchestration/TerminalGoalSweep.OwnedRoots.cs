@@ -85,9 +85,13 @@ internal static partial class TerminalGoalSweep
 
     internal sealed class OwnedRootSweepState
     {
-        internal long ReapCursor;
-        internal int ObservationCursor;
         internal readonly OwnedRunRootObservationLedger ObservationLedger = new();
+        internal OwnedRunRootChangeTrigger RunRootTrigger = new();
+        internal IOwnedRunRootProcessInspector RunRootProcessInspector { get; init; } = new SystemOwnedRunRootProcessInspector();
+        internal IOwnedRunRootFileSystem RunRootFiles { get; init; } = new SystemOwnedRunRootFileSystem();
+        internal IOwnedRunRootDirectoryEnumerator RunRootDirectories { get; init; } = new RunRootDirectoryEnumerator();
+        internal Func<string, IOwnedRunRootStore> RunRootStoreFactory { get; init; } = path => new OwnedRunRootRegistry(path);
+        internal TimeProvider RunRootClock { get; init; } = TimeProvider.System;
         internal TempArtifactEndTrigger TempArtifactTrigger = new();
         internal bool TempArtifactsStartupReconciled;
         internal readonly object TempArtifactGate = new();
@@ -253,18 +257,25 @@ internal static partial class TerminalGoalSweep
             {
                 state.Index = null;
                 state.BuildRootTrigger = new();
+                state.RunRootTrigger.Dispose();
+                state.RunRootTrigger = new();
                 state.StartupReconciled = false;
                 state.TreeOutputStoreSwept = false;
             }
 
-            if (state.Index is null)
+            var registeredWork = ConductorTickStepLedger.Measure(ConductorTickStepLedger.RegisteredRunRoots, () =>
             {
-                if (!File.Exists(stateDbPath) || !StateDbMigrations.IsUpToDate(stateDbPath))
-                    return new(0, 0, 0, 0, []);
-                state.Index = new GoalBuildRootIndex(stateDbPath);
-            }
+                if (state.Index is null)
+                {
+                    if (!File.Exists(stateDbPath) || !StateDbMigrations.IsUpToDate(stateDbPath))
+                        return new TerminalGoalSweepOwnedRootResult(0, 0, 0, 0, []);
+                    state.Index = new GoalBuildRootIndex(stateDbPath);
+                }
+                return SweepRegisteredRunRoots(stateDbPath, storageRoot, state, timeProvider ?? TimeProvider.System);
+            });
 
-            var index = state.Index;
+            if (state.Index is not { } index)
+                return registeredWork;
             var files = goalRootFiles ?? SystemGoalBuildRootFileSystem.Instance;
             var inspect = inspectGoalOwner ?? (isOwnerRunning is null
                 ? TerminalBuildRootOwnerIdentity.Inspect
@@ -283,7 +294,7 @@ internal static partial class TerminalGoalSweep
             if (state.ReconciledPaths.Count != 0)
                 state.ReconciledPaths = new HashSet<string>(GoalBuildRootIndex.PathComparer);
             var deferred = new List<GoalBuildRootIndexRow>();
-            TerminalGoalSweepOwnedRootResult Reap() => ReapChangedBuildRoots(stateDbPath, storageRoot, state,
+            TerminalGoalSweepOwnedRootResult Reap() => ReapChangedBuildRoots(stateDbPath, storageRoot, state, registeredWork,
                 usesSharedStorageRoot, projectRegistry, reclaimGoalRoots && hasAuthority, policy, timeProvider,
                 inspect, repo, index, indexed, selected, files, deferred.Add);
             var result = selected.Count == 0 ? Reap() : ConductorTickStepLedger.Measure("owned-root-build-roots", Reap);
@@ -294,8 +305,46 @@ internal static partial class TerminalGoalSweep
         }
     }
 
+    private static TerminalGoalSweepOwnedRootResult SweepRegisteredRunRoots(
+        string stateDbPath, DotnetBuildStorageRoot storageRoot, OwnedRootSweepState state, TimeProvider foreignRowClock)
+    {
+        var trigger = state.RunRootTrigger;
+        var registry = state.RunRootStoreFactory(stateDbPath);
+        var registrySnapshot = new OwnedRunRootRegistryChangeReader(stateDbPath)
+            .Read(storageRoot, trigger.RetryAcknowledgedThrough);
+        var now = state.RunRootClock.GetUtcNow();
+        var ownerExitVersion = trigger.OwnerExitVersion;
+        OwnedRunRootReapResult reap = new(0, 0, 0, 0, 0);
+        var foreignRowsReconciled = 0;
+        if (trigger.RegisteredWorkDue(registrySnapshot, now, ownerExitVersion))
+        {
+            var inspections = new OwnedRunRootChangeTrigger.OwnerInspectionRecorder(state.RunRootProcessInspector);
+            var cursor = trigger.RegisteredCursor(registrySnapshot, ownerExitVersion);
+            reap = new OwnedRunRootReaper(registry, storageRoot, state.RunRootClock, inspections,
+                state.RunRootFiles, TimeSpan.FromMinutes(5)).Reap(cursor, MaxOwnedBuildRootsPerSweep);
+            foreignRowsReconciled = new OwnedRunRootForeignRowReconciler(
+                registry, storageRoot, foreignRowClock, inspections, state.RunRootFiles)
+                .Reconcile(MaxOwnedBuildRootsPerSweep).ReconciledCount;
+            trigger.AcknowledgeRegistered(registrySnapshot.Revision, now, ownerExitVersion, cursor,
+                reap.NextCursor > cursor ? reap.NextCursor : 0, inspections);
+        }
+
+        IReadOnlyList<string> reports = [];
+        var runsLastWrite = state.RunRootFiles.GetLastWriteTimeUtc(Path.Combine(storageRoot.RootPath, "runs"));
+        if (trigger.ObservationDue(runsLastWrite))
+        {
+            var observation = new OwnedRunRootObserver(registry, storageRoot, state.RunRootDirectories, state.ObservationLedger)
+                .ObserveUnregisteredRoots(trigger.ObservationCursor(runsLastWrite), MaxOwnedBuildRootsPerSweep);
+            trigger.AcknowledgeObservation(runsLastWrite, observation.NextCursor);
+            reports = observation.UnregisteredRoots;
+        }
+        return new(reap.ProcessedCount, reap.RemovedCount, reap.RetainedCount, reap.FailedCount,
+            reports, ForeignRowsReconciledCount: foreignRowsReconciled);
+    }
+
     private static TerminalGoalSweepOwnedRootResult ReapChangedBuildRoots(
         string stateDbPath, DotnetBuildStorageRoot storageRoot, OwnedRootSweepState state,
+        TerminalGoalSweepOwnedRootResult registeredWork,
         bool usesSharedStorageRoot, OrchestratorProjectRegistry? projectRegistry,
         bool reclaimGoalRoots, ConductorAutonomyPolicy? policy, TimeProvider? timeProvider,
         Func<int, DateTimeOffset?, TerminalBuildRootOwnerInspection> goalOwnerInspection, string repoRoot,
@@ -303,23 +352,7 @@ internal static partial class TerminalGoalSweep
         IReadOnlyList<GoalBuildRootIndexRow> selected, IGoalBuildRootFileSystem files,
         Action<GoalBuildRootIndexRow> defer)
     {
-
         var registry = new OwnedRunRootRegistry(stateDbPath);
-        var processInspector = new SystemOwnedRunRootProcessInspector();
-        var fileSystem = new SystemOwnedRunRootFileSystem();
-        var reaper = new OwnedRunRootReaper(
-            registry,
-            storageRoot,
-            TimeProvider.System,
-            processInspector,
-            fileSystem,
-            TimeSpan.FromMinutes(5));
-        var reap = reaper.Reap(Interlocked.Read(ref state.ReapCursor), MaxOwnedBuildRootsPerSweep);
-        Interlocked.Exchange(ref state.ReapCursor, reap.NextCursor);
-
-        var foreignRows = new OwnedRunRootForeignRowReconciler(
-            registry, storageRoot, timeProvider ?? TimeProvider.System, processInspector, fileSystem)
-            .Reconcile(MaxOwnedBuildRootsPerSweep);
 
         GoalBuildRootReclaimResult reclaimed = new([], []);
         string? discoveryFailure = null;
@@ -400,26 +433,13 @@ internal static partial class TerminalGoalSweep
                 .Run(TreeBuildOutputStoreBudget.Resolve(retentionPolicy?.TreeOutputStoreMaxBytes)).SummaryLine;
             state.TreeOutputStoreSwept = true;
         }
-        var observer = new OwnedRunRootObserver(
-            registry,
-            storageRoot,
-            new RunRootDirectoryEnumerator(),
-            state.ObservationLedger);
-        var observation = observer.ObserveUnregisteredRoots(
-            Volatile.Read(ref state.ObservationCursor),
-            MaxOwnedBuildRootsPerSweep);
-        Volatile.Write(ref state.ObservationCursor, observation.NextCursor);
-        return new TerminalGoalSweepOwnedRootResult(
-            reap.ProcessedCount,
-            reap.RemovedCount,
-            reap.RetainedCount,
-            reap.FailedCount,
-            observation.UnregisteredRoots,
-            ReclaimedGoalRoots: reclaimed.ReclaimedRoots,
-            GoalRootReclaimFailures: reclaimed.Failures,
-            BuildRootRetentionSummary: retentionSummary,
-            TreeOutputStoreRetentionSummary: treeOutputStoreRetention,
-            ForeignRowsReconciledCount: foreignRows.ReconciledCount);
+        return registeredWork with
+        {
+            ReclaimedGoalRoots = reclaimed.ReclaimedRoots,
+            GoalRootReclaimFailures = reclaimed.Failures,
+            BuildRootRetentionSummary = retentionSummary,
+            TreeOutputStoreRetentionSummary = treeOutputStoreRetention
+        };
     }
 
     private static bool IsAbsent(string path)

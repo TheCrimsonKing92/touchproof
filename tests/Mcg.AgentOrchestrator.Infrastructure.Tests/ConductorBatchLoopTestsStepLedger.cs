@@ -14,6 +14,7 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
     {
         Assert.Equal(new[] { "kernel-reload", "refresh-dispatches", "parked-reloads", "terminal-sweep-run",
             "owned-root-reap", "owned-root-build-roots", "owned-root-temp-janitor", "owned-root-orphan-fixtures",
+            "registered-run-roots",
             "reconcile-remediation", "host-health", "maintenance", "state-log-check",
             "failure-clusters", "remote-git-mirror", "goal-refinement", "program-health" }, ConductorTickStepLedger.SweepNames);
         var (kernel, _) = SimpleGoal();
@@ -130,7 +131,7 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
         var tick = OneTick(loop, kernel, MakeDriver());
         var sweep = Phase(tick, "sweep");
 
-        Assert.Contains(" owned_root_reap_steps=own:5:1,owned-root-build-roots:7:1,owned-root-temp-janitor:11:1,owned-root-orphan-fixtures:13:1 ", sweep);
+        Assert.Contains(" owned_root_reap_steps=own:5:1,owned-root-build-roots:7:1,owned-root-temp-janitor:11:1,owned-root-orphan-fixtures:13:1,registered-run-roots:0:0 ", sweep);
         Assert.EndsWith(" cpu_ms=37", sweep);
         var partition = Regex.Match(sweep, @" sweep_steps=(\S+)").Groups[1].Value.Split(',');
         Assert.Contains("owned-root-reap:37:1", partition);
@@ -168,6 +169,65 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
             Assert.DoesNotContain(observations, observation => observation.Step == "own");
         }
         finally { TryDeleteDirectory(root); }
+    }
+
+    [Theory]
+    [InlineData(false, 7)]
+    [InlineData(true, 0)]
+    public void RegisteredRunRootsAreMeasuredWithoutSelectedGoalRoots(bool establishBaseline, int expectedMilliseconds)
+    {
+        var (kernel, _) = SimpleGoal();
+        var cpu = TimeSpan.Zero;
+        var root = CreateTempDirectory("mcg-registered-run-roots-ledger");
+        try
+        {
+            var dbPath = Path.Combine(root, "state.db");
+            StateDbMigrations.EnsureUpToDate(dbPath);
+            var storage = new DotnetBuildStorageRoot(Path.Combine(root, "storage"));
+            var state = new TerminalGoalSweep.OwnedRootSweepState
+            {
+                RunRootDirectories = new MeasuredRunRootDirectories(() => cpu += TimeSpan.FromMilliseconds(7))
+            };
+            var goalRootsExamined = -1;
+            if (establishBaseline)
+            {
+                Reap();
+                cpu = TimeSpan.Zero;
+            }
+            var loop = new ConductorBatchLoop(measuredSweep: _ =>
+            {
+                ConductorTickStepLedger.Measure("owned-root-reap", Reap);
+                return null;
+            }, processCpuTime: () => cpu);
+
+            var sweep = Phase(OneTick(loop, kernel, MakeDriver()), "sweep");
+
+            Assert.Equal(0, goalRootsExamined);
+            Assert.Contains(" owned_root_reap_steps=own:0:1,owned-root-build-roots:0:0,", sweep);
+            Assert.Contains($",registered-run-roots:{expectedMilliseconds}:1 ", sweep);
+            var partition = Regex.Match(sweep, @" sweep_steps=(\S+)").Groups[1].Value.Split(',');
+            Assert.Contains($"owned-root-reap:{expectedMilliseconds}:1", partition);
+            Assert.DoesNotContain(partition, entry => entry.StartsWith("registered-run-roots:", StringComparison.Ordinal));
+            AssertBound(sweep, "sweep_steps");
+
+            void Reap()
+            {
+                var result = TerminalGoalSweep.ReapOwnedBuildRoots(dbPath, reclaimGoalRoots: false,
+                    tempRoot: Path.Combine(root, "temp"), sweepState: state, storageRoot: storage,
+                    orchestratorTempParent: Path.Combine(root, "orchestrator-temp"));
+                goalRootsExamined = result.GoalRootsExamined;
+            }
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
+    private sealed class MeasuredRunRootDirectories(Action onEnumerate) : IOwnedRunRootDirectoryEnumerator
+    {
+        public OwnedRunRootDirectoryPage EnumerateBuildRoots(string storageRoot, int afterIndex, int maxRoots)
+        {
+            onEnumerate();
+            return new([], 0);
+        }
     }
 
     [Xunit.Fact(DisplayName = "Uncalled steps are zero filled and ledger restores on loop exit")]

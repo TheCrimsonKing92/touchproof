@@ -18,6 +18,13 @@ public sealed record BuildReceipt(
     string? RefusalReason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TreeOutputStoreMaxBytes = null)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BuildReceiptBudget? Budget
+    {
+        get;
+        init => field = value ?? throw new JsonException("Receipt budget metadata must be an object.");
+    }
+
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
@@ -38,6 +45,8 @@ public sealed record BuildReceipt(
                 value.Projects is null || value.Projects.Any(string.IsNullOrWhiteSpace) ||
                 !double.IsFinite(value.WallMs) || value.WallMs < 0 ||
                 value.TreeOutputStoreMaxBytes is < 0 ||
+                (value.Budget is { } budget && (!double.IsFinite(budget.BudgetMs) || budget.BudgetMs < 0 ||
+                    string.IsNullOrWhiteSpace(budget.Derivation) || budget.Derivation.AsSpan().ContainsAny("\r\n\f\u0085\u2028\u2029"))) ||
                 (value.CpuMs is { } cpu && (!double.IsFinite(cpu) || cpu < 0)) ||
                 (value.CpuMs is null && string.IsNullOrWhiteSpace(value.CpuMsUnavailableReason))) return false;
             receipt = value;
@@ -49,3 +58,7 @@ public sealed record BuildReceipt(
     public static string Digest(string? tree) => string.IsNullOrWhiteSpace(tree) || tree is "unresolved" or "unavailable"
         ? "unresolved" : tree.StartsWith("wbc1:git-tree:", StringComparison.Ordinal) ? tree : "wbc1:git-tree:" + tree;
 }
+
+public sealed record BuildReceiptBudget(
+    [property: JsonRequired] double BudgetMs,
+    [property: JsonRequired] string Derivation);

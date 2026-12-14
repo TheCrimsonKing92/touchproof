@@ -85,6 +85,7 @@ internal sealed partial class ConductorBatchLoop
     private readonly ConductorLifecycleRecorder? _lifecycleRecorder;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly InvalidatedAcceptanceAttemptStopPolicy _invalidatedAttemptStopPolicy;
+    private readonly ConductorSlowGoalVisitRecorder _slowGoalVisits = new();
     internal Func<ConductorParallelAcceptanceAttempt, InvalidatedAcceptanceAttemptStopResult>? InvalidatedAttemptStop { get; init; }
     internal SelectedExecutionBackstopCoordinator? SelectedExecutionBackstop { init => _selectedExecutionBackstop = value; }
     private readonly Func<string?> _readRelaunchDrainCap;
@@ -1446,20 +1447,11 @@ internal sealed partial class ConductorBatchLoop
                 }
 
                 var label = goal.Id.Value[..8];
-                var singleGoalClock = StartDiagnosticTimer();
+                using var visit = _slowGoalVisits.BeginVisit(goal, label, policy, parallelLandingResults.GetValueOrDefault(goal.Id.Value),
+                    _stepLedger, totalTicks, tickLines, goalWalkTimings);
                 using var goalWalkScope = ConductorTickStepLedger.OpenScope("walk-goal-overhead");
-                void FinishGoalWalk(string result)
-                {
-                    if (!singleGoalClock.IsRunning)
-                    {
-                        return;
-                    }
 
-                    singleGoalClock.Stop();
-                    goalWalkTimings.Add(new GoalWalkTiming(label, result, singleGoalClock.Elapsed));
-                }
-
-                if (TrySkipGoalLeftWorkingSet(kernel, goal, totalTicks, "walk-start", tickLines, FinishGoalWalk)) continue;
+                if (TrySkipGoalLeftWorkingSet(kernel, goal, totalTicks, "walk-start", tickLines, visit.FinishGoalWalk)) continue;
                 // Dependency ordering is a dispatch-start gate. Do not interrupt a worker that is
                 // currently in flight, but re-evaluate the edge before any later dispatch starts.
                 var dependencyRequiresPerson = true;
@@ -1507,7 +1499,7 @@ internal sealed partial class ConductorBatchLoop
                         tickHeld++;
                     }
 
-                    FinishGoalWalk("dependency-held");
+                    visit.FinishGoalWalk("dependency-held");
                     continue;
                 }
 
@@ -1532,7 +1524,7 @@ internal sealed partial class ConductorBatchLoop
                         effectiveGoalStallThreshold,
                         changedGoalIds,
                         tickLines, driver: driver);
-                    FinishGoalWalk("acceptance-cancellation-pending");
+                    visit.FinishGoalWalk("acceptance-cancellation-pending");
                     continue;
                 }
 
@@ -1550,7 +1542,7 @@ internal sealed partial class ConductorBatchLoop
                     ConductorTickStepLedger.Measure("walk-reap", () => ReapGoalOnce(kernel, goal, reapedGoals, totalTicks, tickLines));
                     ConductorTickStepLedger.Measure("walk-set-aside", () => SetAside(kernel, driver, goal, BatchSetAsideCondition.LifecycleEscalation, setAsideGoals, selfClearedSetAsideEntries, sweepResult));
                     tickEscalated++;
-                    FinishGoalWalk("verified-escalation");
+                    visit.FinishGoalWalk("verified-escalation");
                     continue;
                 }
 
@@ -1603,7 +1595,7 @@ internal sealed partial class ConductorBatchLoop
                                     kernel.ClearGoalHold(goal.Id);
                                     tickHeld++;
                                     ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
-                                    FinishGoalWalk("progressive-review-steer");
+                                    visit.FinishGoalWalk("progressive-review-steer");
                                     return null;
                                 }
                             }
@@ -1644,7 +1636,7 @@ internal sealed partial class ConductorBatchLoop
                         tickLines,
                         ref tickHeld,
                         ref tickEscalated,
-                        FinishGoalWalk,
+                        visit.FinishGoalWalk,
                         out result))
                     {
                         if (GoalKernelChange.Changed(beforeAdvance, kernel, goal.Id)) changedGoalIds.Add(goal.Id);
@@ -1696,7 +1688,7 @@ internal sealed partial class ConductorBatchLoop
                             tickLines,
                             ref tickHeld,
                             ref tickEscalated,
-                            FinishGoalWalk,
+                            visit.FinishGoalWalk,
                             out result))
                         {
                             if (GoalKernelChange.Changed(beforeAdvance, kernel, goal.Id)) changedGoalIds.Add(goal.Id);
@@ -1709,7 +1701,7 @@ internal sealed partial class ConductorBatchLoop
                         continue;
                 }
 
-                if (TrySkipGoalLeftWorkingSet(kernel, goal, totalTicks, "post-advance", tickLines, FinishGoalWalk)) continue;
+                if (TrySkipGoalLeftWorkingSet(kernel, goal, totalTicks, "post-advance", tickLines, visit.FinishGoalWalk)) continue;
 
                 if (GoalKernelChange.Changed(beforeAdvance, kernel, goal.Id)) changedGoalIds.Add(goal.Id);
                 if (TryReconcileAwaitingVerificationHold(kernel, goal, result, totalTicks, out var reconciledOutcome))
@@ -1756,7 +1748,7 @@ internal sealed partial class ConductorBatchLoop
                 else if (result.WasEscalated)  { tickEscalated++; escalatedGoals.Add(goal.Id.Value); ConductorTickStepLedger.Measure("walk-reap", () => ReapGoalOnce(kernel, goal, reapedGoals, totalTicks, tickLines)); ConductorTickStepLedger.Measure("walk-set-aside", () => SetAside(kernel, driver, goal, GetSetAsideCondition(result), setAsideGoals, selfClearedSetAsideEntries, sweepResult)); }
                 else if (result.IsDone)        { tickDone++;      completedGoals.Add(goal.Id.Value); excludedGoals.Add(goal.Id.Value); }
                 ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
-                FinishGoalWalk(result.Outcome.GetType().Name);
+                visit.FinishGoalWalk(result.Outcome.GetType().Name);
             }
             goalWalkClock.Stop();
             _stepLedger.LeavePhase();
