@@ -128,13 +128,25 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
         {
             var remote = _remote;
             string? previousHeartbeat = null;
-            async Task ProbeQueueAsync(string folder)
+            async Task ProbeQueueAsync(string folder, bool siblingStatus = false)
             {
-                lock (_sync) { if (_liveness is null || _heartbeat is not null) return; }
+                var liveness = _liveness;
+                if (liveness is null) return;
                 var now = clock.GetUtcNow();
-                lock (_sync) { if (_liveness?.ShouldProbe(now) != true) return; }
+                bool recoverFromSibling;
+                lock (_sync)
+                {
+                    recoverFromSibling = siblingStatus && _heartbeat is not null;
+                    if (!recoverFromSibling && !liveness.ShouldProbe(now)) return;
+                }
                 var state = await RemoteLaneQueuedLiveness.ReadAsync(transport, entry, folder, staging, _stop.Token).ConfigureAwait(false);
-                lock (_sync) { if (_liveness!.Observe(state, now) is { } aliveAt) _queuedAliveAt = aliveAt; }
+                lock (_sync)
+                {
+                    var aliveAt = recoverFromSibling
+                        ? liveness.ObserveSiblingStatus(state, clock.GetUtcNow())
+                        : liveness.Observe(state, now);
+                    if (aliveAt is not null) _queuedAliveAt = aliveAt;
+                }
             }
             try
             {
@@ -162,7 +174,14 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                         var status = SshRemoteLaneStatus.Read(Path.Combine(folder, "status.json"));
                         if (status is not null)
                             lock (_sync) { _lastStatus = status.Fields; _lastState = status.String("state"); }
-                        if (status is null || status.String("attemptId") != request.AttemptId) { await ProbeQueueAsync(folder).ConfigureAwait(false); continue; }
+                        var statusAttemptId = status?.String("attemptId");
+                        if (status is null || statusAttemptId != request.AttemptId)
+                        {
+                            // A sibling can replace status in the shared results folder after our first heartbeat.
+                            // That prevents heartbeat attribution while the own-heartbeat latch blocks the ordinary queue probe.
+                            await ProbeQueueAsync(folder, siblingStatus: !string.IsNullOrEmpty(statusAttemptId)).ConfigureAwait(false);
+                            continue;
+                        }
                         // Only this attempt's runner status can establish execution.
                         var state = status.String("state");
                         lock (_sync)

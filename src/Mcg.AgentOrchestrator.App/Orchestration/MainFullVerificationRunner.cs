@@ -279,15 +279,26 @@ internal sealed class MainFullVerificationRunner(
         CancellationToken cancellationToken, MainVerificationShard? shard = null)
     {
         var root = workspace.ExecutionDirectory;
-        var checkout = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("main-full-verification-worktrees"),
+        var checkout = Path.Combine(
+            OrchestratorTempRoot.GetPurposeDirectory(MainVerificationCheckoutHostMarker.PurposeDirectoryName),
             Guid.NewGuid().ToString("N"));
         using var qos = HostedVerifierRunQos.Begin(workspace);
+        IDisposable? hostMarker = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             var added = GitCli.Run(root, "worktree", "add", "--detach", "--quiet", checkout, commit);
             if (!added.Succeeded || added.DrainTimedOut)
                 return new("incomplete", $"checkout-unavailable:exit={added.ExitCode}");
+            try
+            {
+                hostMarker = MainVerificationCheckoutHostMarker.Write(checkout, root);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"MAIN_FULL_VERIFICATION_HOST_MARKER_FAILED commit={commit} path={checkout} error={ex.Message}");
+            }
+
             if (!string.Equals(GoalWorktrees.ResolveRequiredRef(checkout, "HEAD"), commit, StringComparison.OrdinalIgnoreCase))
                 return new("incomplete", "checkout-revision-mismatch");
 
@@ -312,11 +323,22 @@ internal sealed class MainFullVerificationRunner(
         }
         finally
         {
-            if (Directory.Exists(checkout))
+            try
             {
-                var removed = GitCli.Run(root, "worktree", "remove", "--force", checkout);
-                if (!removed.Succeeded || removed.DrainTimedOut)
-                    Console.Error.WriteLine($"MAIN_FULL_VERIFICATION_CLEANUP_FAILED commit={commit} exit={removed.ExitCode} path={checkout}");
+                if (Directory.Exists(checkout))
+                {
+                    var removed = GitCli.Run(root, "worktree", "remove", "--force", checkout);
+                    if (!removed.Succeeded || removed.DrainTimedOut)
+                        Console.Error.WriteLine($"MAIN_FULL_VERIFICATION_CLEANUP_FAILED commit={commit} exit={removed.ExitCode} path={checkout}");
+                }
+            }
+            finally
+            {
+                try { hostMarker?.Dispose(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine($"MAIN_FULL_VERIFICATION_HOST_MARKER_CLEANUP_FAILED commit={commit} path={checkout} error={ex.Message}");
+                }
             }
         }
     }

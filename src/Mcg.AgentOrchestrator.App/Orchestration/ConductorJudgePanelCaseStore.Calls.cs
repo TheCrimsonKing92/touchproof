@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -5,20 +6,29 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorJudgePanelCaseStore
 {
-    internal bool ReserveCall(PanelCase claim, string judge, PanelJudgeResult? skip = null)
+    internal bool ReserveCall(PanelCase claim, string judge, PanelJudgeResult? skip = null,
+        string? workerProfileName = null)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         if (!OwnsClaim(connection, transaction, claim)) { transaction.Commit(); return false; }
+        var health = ReadHealth(connection, transaction, judge);
+        var episode = health.SuspensionEpisode;
+        // ClaimNext permits one in-flight case, and each case can reserve a judge only once.
+        if (episode is not null && !health.IsProbeEligible(ReadClaimedAt(connection, transaction, claim.Id)))
+            skip = new(judge, PanelJudgeOutcome.Skipped, null, "", "", Reason: "judge-suspended",
+                WorkerProfileName: workerProfileName);
+
         if (skip is null && (long)Scalar(connection, transaction,
                 "SELECT COUNT(*) FROM panel_calls WHERE case_id = $id AND launched = 1", ("$id", claim.Id))! >=
             ConductorJudgePanelBudgets.MaxJudgeCallsPerCase) { transaction.Commit(); return false; }
         var inserted = Execute(connection, transaction, """
-            INSERT OR IGNORE INTO panel_calls(case_id, judge, launched, outcome, result_json)
-            VALUES ($id, $judge, $launched, $outcome, $json)
+            INSERT OR IGNORE INTO panel_calls(case_id, judge, launched, outcome, result_json, probe_episode)
+            VALUES ($id, $judge, $launched, $outcome, $json, $episode)
             """, ("$id", claim.Id), ("$judge", judge), ("$launched", skip is null ? 1 : 0),
             ("$outcome", skip is null ? null : PanelV0Contract.Token(skip.Outcome)),
-            ("$json", skip is null ? null : JsonSerializer.Serialize(skip)));
+            ("$json", skip is null ? null : JsonSerializer.Serialize(skip)),
+            ("$episode", skip is null ? episode : null));
         transaction.Commit();
         return inserted == 1 && skip is null;
     }
@@ -37,7 +47,7 @@ internal sealed partial class ConductorJudgePanelCaseStore
     }
 
     // Used for clean shutdown and expired ownership. Preserve partial receipts; never re-launch reserved calls.
-    internal void Preserve(PanelCase claim, string reason)
+    internal void Preserve(PanelCase claim, string reason, DateTimeOffset now)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
@@ -55,21 +65,27 @@ internal sealed partial class ConductorJudgePanelCaseStore
                 WHERE case_id = $id AND judge = $judge AND result_json IS NULL
                 """, ("$json", JsonSerializer.Serialize(result)), ("$id", claim.Id), ("$judge", judge));
         }
+        // A ready case may never be claimed again during a named watch. Settle its probes before releasing ownership.
+        foreach (var (result, launched, probeEpisode) in ReadCompletedCalls(connection, transaction, claim.Id))
+            if (launched && probeEpisode is not null)
+                ApplyCallHealth(connection, transaction, claim.Id, result, probeEpisode, now);
+
         Execute(connection, transaction,
             "UPDATE panel_cases SET status = 'ready', claim_token = NULL, claimed_at = NULL WHERE case_id = $id",
             ("$id", claim.Id));
         transaction.Commit();
     }
 
-    internal void ExpireStale(DateTimeOffset before, string? activeId)
+    internal void ExpireStale(DateTimeOffset now, string? activeId)
     {
+        var before = now - ConductorJudgePanelBudgets.ClaimExpiry;
         using var connection = Open();
         var expired = ReadCases(connection, "SELECT case_id FROM panel_cases WHERE status = 'in-flight'")
             .Where(item => item.Id != activeId).ToArray();
         foreach (var claim in expired)
         {
             var at = Scalar(connection, null, "SELECT claimed_at FROM panel_cases WHERE case_id = $id", ("$id", claim.Id));
-            if (at is string text && DateTimeOffset.Parse(text) < before) Preserve(claim, "claim-expired");
+            if (at is string text && DateTimeOffset.Parse(text) < before) Preserve(claim, "claim-expired", now);
         }
     }
 
@@ -79,36 +95,58 @@ internal sealed partial class ConductorJudgePanelCaseStore
         return ReadHealth(connection, null, judge);
     }
 
-    internal void Complete(PanelCase claim, PanelCaseTerminal terminal, string? reason)
+    internal void Complete(PanelCase claim, PanelCaseTerminal terminal, string? reason, DateTimeOffset? now = null)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         if (!OwnsClaim(connection, transaction, claim)) { transaction.Commit(); return; }
-        foreach (var result in ReadResults(connection, transaction, claim.Id))
-        {
-            var health = ReadHealth(connection, transaction, result.Judge);
-            if (health.State == PanelJudgeHealthState.Suspended || result.Outcome == PanelJudgeOutcome.Skipped) continue;
-            var failures = result.Outcome switch
-            {
-                PanelJudgeOutcome.Valid => 0,
-                PanelJudgeOutcome.InvalidOutput or PanelJudgeOutcome.EmptyOutput or PanelJudgeOutcome.InvocationFailed =>
-                    health.ConsecutiveFailures + 1,
-                _ => health.ConsecutiveFailures
-            };
-            var suspended = failures >= ConductorJudgePanelBudgets.SuspendAfterConsecutiveProtocolFailures;
-            Execute(connection, transaction, """
-                INSERT INTO panel_judge_health VALUES ($judge, $failures, $state, $id)
-                ON CONFLICT(judge) DO UPDATE SET consecutive_failures = excluded.consecutive_failures,
-                    state = excluded.state, suspended_case_id = excluded.suspended_case_id
-                """, ("$judge", result.Judge), ("$failures", failures), ("$state", suspended ? "suspended" : "active"),
-                ("$id", suspended ? claim.Id : null));
-        }
+        var completedAt = now ?? ReadClaimedAt(connection, transaction, claim.Id);
+        foreach (var (result, launched, probeEpisode) in ReadCompletedCalls(connection, transaction, claim.Id))
+            if (launched)
+                ApplyCallHealth(connection, transaction, claim.Id, result, probeEpisode, completedAt);
+
         Execute(connection, transaction, """
             UPDATE panel_cases SET status = 'terminal', terminal = $terminal, reason = $reason,
                 claim_token = NULL, claimed_at = NULL WHERE case_id = $id
             """, ("$terminal", PanelV0Contract.Token(terminal)), ("$reason", reason), ("$id", claim.Id));
         transaction.Commit();
     }
+
+    private static void ApplyCallHealth(SqliteConnection connection, SqliteTransaction transaction, string caseId,
+        PanelJudgeResult result, string? probeEpisode, DateTimeOffset now)
+    {
+        if (result.Outcome == PanelJudgeOutcome.Skipped) return;
+        var health = ReadHealth(connection, transaction, result.Judge);
+        // A persisted reservation can change health only for the episode it was admitted under.
+        if (probeEpisode != health.SuspensionEpisode) return;
+        var failures = result.Outcome switch
+        {
+            PanelJudgeOutcome.Valid => 0,
+            _ when probeEpisode is not null => Increment(health.ConsecutiveFailures),
+            PanelJudgeOutcome.InvalidOutput or PanelJudgeOutcome.EmptyOutput or PanelJudgeOutcome.InvocationFailed =>
+                Increment(health.ConsecutiveFailures),
+            _ => health.ConsecutiveFailures
+        };
+        var suspended = result.Outcome != PanelJudgeOutcome.Valid &&
+            (probeEpisode is not null || failures >= ConductorJudgePanelBudgets.SuspendAfterConsecutiveProtocolFailures);
+        var suspendedAt = suspended ? now.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) : null;
+        Execute(connection, transaction, """
+            INSERT INTO panel_judge_health
+                (judge, consecutive_failures, state, suspended_case_id, suspended_at, suspension_count)
+            VALUES ($judge, $failures, $state, $id, $at, $count)
+            ON CONFLICT(judge) DO UPDATE SET consecutive_failures = excluded.consecutive_failures,
+                state = excluded.state, suspended_case_id = excluded.suspended_case_id,
+                suspended_at = excluded.suspended_at, suspension_count = excluded.suspension_count
+            """, ("$judge", result.Judge), ("$failures", failures), ("$state", suspended ? "suspended" : "active"),
+            ("$id", suspended ? caseId : null), ("$at", suspendedAt),
+            ("$count", suspended ? Increment(health.SuspensionCount) : health.SuspensionCount));
+    }
+
+    private static int Increment(int value) => value == int.MaxValue ? value : value + 1;
+
+    private static DateTimeOffset ReadClaimedAt(SqliteConnection connection, SqliteTransaction transaction, string id) =>
+        DateTimeOffset.Parse((string)Scalar(connection, transaction,
+            "SELECT claimed_at FROM panel_cases WHERE case_id = $id", ("$id", id))!, CultureInfo.InvariantCulture);
 
     internal IReadOnlyList<PanelCase> Unreported()
     {
@@ -140,10 +178,15 @@ internal sealed partial class ConductorJudgePanelCaseStore
     private static PanelJudgeHealth ReadHealth(SqliteConnection connection, SqliteTransaction? transaction, string judge)
     {
         using var select = Command(connection, transaction,
-            "SELECT consecutive_failures, state, suspended_case_id FROM panel_judge_health WHERE judge = $judge", ("$judge", judge));
+            """
+            SELECT consecutive_failures, state, suspended_case_id, suspended_at, suspension_count
+            FROM panel_judge_health WHERE judge = $judge
+            """, ("$judge", judge));
         using var reader = select.ExecuteReader();
         return reader.Read() ? new(judge, reader.GetInt32(0),
             reader.GetString(1) == "suspended" ? PanelJudgeHealthState.Suspended : PanelJudgeHealthState.Active,
-            reader.IsDBNull(2) ? null : reader.GetString(2)) : new(judge, 0, PanelJudgeHealthState.Active, null);
+            reader.IsDBNull(2) ? null : reader.GetString(2),
+            reader.IsDBNull(3) ? null : DateTimeOffset.Parse(reader.GetString(3), CultureInfo.InvariantCulture),
+            reader.GetInt32(4)) : new(judge, 0, PanelJudgeHealthState.Active, null);
     }
 }
