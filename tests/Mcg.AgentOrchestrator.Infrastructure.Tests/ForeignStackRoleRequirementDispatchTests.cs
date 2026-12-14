@@ -10,7 +10,8 @@ public sealed class ForeignStackRoleRequirementDispatchTests : WorkerDispatchTes
     private static readonly string[] DotnetDeveloper =
     [
         "- Do not run tests. The conductor runs focused tests.",
-        "- Build changed projects with the worker build check."
+        "- Build changed projects with the worker build check.",
+        "- After making all related edits, submit one combined worker build request covering those edits; keep its tool execution handle and wait on it. Treat worker_build_channel_wait or worker_build_channel_busy as a pending request from your own earlier invocation, not a compiler verdict, and do not start a second identical request."
     ];
     private static readonly string[] DotnetTester =
     [

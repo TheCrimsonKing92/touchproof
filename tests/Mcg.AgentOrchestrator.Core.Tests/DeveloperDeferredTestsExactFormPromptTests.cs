@@ -4,6 +4,8 @@ public sealed class DeveloperDeferredTestsExactFormPromptTests
 {
     private const string ExtraClassGuidance =
         "- Extra classes (optional): `tests: deferred - ClassA, ClassB`.";
+    private const string BuildRequestGuidance =
+        "- After making all related edits, submit one combined worker build request covering those edits; keep its tool execution handle and wait on it. Treat worker_build_channel_wait or worker_build_channel_busy as a pending request from your own earlier invocation, not a compiler verdict, and do not start a second identical request.";
 
     [Theory]
     [InlineData(null)]
@@ -24,6 +26,7 @@ public sealed class DeveloperDeferredTestsExactFormPromptTests
                 "- Keep edits scoped and report changed files plus behavior enabled.",
                 "- Do not run tests. The conductor runs focused tests.",
                 "- Build changed projects with the worker build check.",
+                BuildRequestGuidance,
                 "- Call out blockers or follow-up work explicitly."
             }
             : new[]
@@ -34,6 +37,7 @@ public sealed class DeveloperDeferredTestsExactFormPromptTests
                 "- Do not run tests. The conductor runs focused tests.",
                 "- Report changed files and the behavior each change enables.",
                 "- Build changed projects with the worker build check.",
+                BuildRequestGuidance,
                 "- Leave follow-up work explicit when the orchestrator blocks the ideal path."
             };
         Assert.Contains("## Developer Requirements", instructions, StringComparison.Ordinal);
