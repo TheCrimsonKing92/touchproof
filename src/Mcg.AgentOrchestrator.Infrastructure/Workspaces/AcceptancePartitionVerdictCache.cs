@@ -1212,6 +1212,9 @@ internal sealed partial class AcceptancePartitionVerdictCache
 
     internal static string ResolveHostStateRoot(string worktreePath)
     {
+        if (MainVerificationCheckoutHostMarker.ResolveTrustedHostRoot(worktreePath) is { } hostRoot)
+            return hostRoot;
+
         var fullPath = Path.GetFullPath(worktreePath)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var directory = new DirectoryInfo(fullPath);

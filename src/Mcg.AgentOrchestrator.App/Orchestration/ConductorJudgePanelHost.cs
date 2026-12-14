@@ -44,7 +44,7 @@ internal sealed partial class ConductorJudgePanelHost
                 goal.MetadataCreatedAt ?? goal.BriefVersions[0].RecordedAt))));
         ConductorTickStepLedger.Measure(ConductorJudgePanelStepNames.Housekeeping, () =>
         {
-            _store.ExpireStale(now - ConductorJudgePanelBudgets.ClaimExpiry, _running?.Id);
+            _store.ExpireStale(now, _running?.Id);
             Harvest(kernel);
             ReportTerminals();
         });
@@ -64,10 +64,10 @@ internal sealed partial class ConductorJudgePanelHost
         var launches = new List<IConductorPanelJudgeRunner>();
         foreach (var judge in _judges)
         {
-            var reason = _store.Health(judge.Judge).State == PanelJudgeHealthState.Suspended ? "judge-suspended" : judge.BindingError ?? configurationReason;
+            var reason = judge.BindingError ?? configurationReason;
             var skip = reason is null ? null : new PanelJudgeResult(judge.Judge,
                 PanelJudgeOutcome.Skipped, null, "", "", Reason: reason, WorkerProfileName: judge.WorkerProfileName);
-            if (_store.ReserveCall(claim, judge.Judge, skip)) launches.Add(judge);
+            if (_store.ReserveCall(claim, judge.Judge, skip, judge.WorkerProfileName)) launches.Add(judge);
         }
         // Reservation happens before launch. Reading a result happens only after IsCompleted in Harvest.
         _round = Task.Run(() => Task.WhenAll(launches.Select(judge => RunJudge(claim, judge))));
@@ -90,7 +90,7 @@ internal sealed partial class ConductorJudgePanelHost
         // Shutdown may drain; the service tick never waits on the judge.
         try { _round?.Wait(ConductorJudgePanelBudgets.ShutdownDrain); }
         catch (AggregateException) { }
-        if (_running is { } claim) _store.Preserve(claim, "conductor-stop");
+        if (_running is { } claim) _store.Preserve(claim, "conductor-stop", _utcNow());
         _running = null;
         _round = null;
     }
