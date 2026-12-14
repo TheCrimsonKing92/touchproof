@@ -30,6 +30,7 @@ public sealed class ConductorWakeSweepStepLedgerTests(ITestOutputHelper output) 
                 ConductorTickStepLedger.Measure("owned-root-reap", () =>
                 {
                     ConductorTickStepLedger.Measure("owned-root-build-roots", () => Advance(3));
+                    ConductorTickStepLedger.Measure("registered-run-roots", () => Advance(4));
                     Advance(2);
                 });
                 ConductorTickStepLedger.Measure("wake-only-step", () => Advance(7));
@@ -54,11 +55,12 @@ public sealed class ConductorWakeSweepStepLedgerTests(ITestOutputHelper output) 
         Assert.DoesNotContain(" wake_sweep_", ConductorBatchLoopTestsStepLedger.Phase(ticks[0], "sweep"), StringComparison.Ordinal);
         var sweep = ConductorBatchLoopTestsStepLedger.Phase(ticks[1], "sweep");
         Assert.Contains(" elapsed_ms=11 ", sweep, StringComparison.Ordinal);
-        Assert.Contains(" wake_sweep_elapsed_ms=26 ", sweep, StringComparison.Ordinal);
+        Assert.Contains(" wake_sweep_elapsed_ms=30 ", sweep, StringComparison.Ordinal);
         Assert.Contains(" wake_sweep_steps=kernel-reload:10:1,", sweep, StringComparison.Ordinal);
         Assert.Contains(",wake-only-step:7:1 ", sweep, StringComparison.Ordinal);
         Assert.Contains(" wake_sweep_owned_root_reap_steps=own:2:1,owned-root-build-roots:3:1,", sweep, StringComparison.Ordinal);
-        Assert.Contains(" wake_sweep_root_wall=kernel-reload:10,owned-root-reap:5,wake-only-step:7,wake-sweep-remainder:4 ",
+        Assert.Contains(",registered-run-roots:4:1 ", sweep, StringComparison.Ordinal);
+        Assert.Contains(" wake_sweep_root_wall=kernel-reload:10,owned-root-reap:9,wake-only-step:7,wake-sweep-remainder:4 ",
             sweep, StringComparison.Ordinal);
         Assert.Contains(" sweep_root_wall=regular-sweep-step:11,sweep-remainder:0 ", sweep, StringComparison.Ordinal);
         Assert.Matches(@" kernel_reload_steps=\S*,wake-reload-child:\d+:1,", sweep);
