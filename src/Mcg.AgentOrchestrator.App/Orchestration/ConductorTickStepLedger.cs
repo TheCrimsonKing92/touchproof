@@ -57,14 +57,15 @@ internal sealed partial class ConductorTickStepLedger
         JudgePanelStepName, BoardFillStepName, "eligibility"
     });
     private const string OwnedRootReap = "owned-root-reap";
+    internal const string RegisteredRunRoots = "registered-run-roots";
     internal static readonly IReadOnlyList<string> OwnedRootSubStepNames = Array.AsReadOnly(new[]
     {
-        "owned-root-build-roots", "owned-root-temp-janitor", "owned-root-orphan-fixtures"
+        "owned-root-build-roots", "owned-root-temp-janitor", "owned-root-orphan-fixtures", RegisteredRunRoots
     });
     internal static readonly IReadOnlyList<string> SweepNames = Array.AsReadOnly(new[]
     {
         "kernel-reload", "refresh-dispatches", "parked-reloads", "terminal-sweep-run", OwnedRootReap,
-        OwnedRootSubStepNames[0], OwnedRootSubStepNames[1], OwnedRootSubStepNames[2],
+        OwnedRootSubStepNames[0], OwnedRootSubStepNames[1], OwnedRootSubStepNames[2], OwnedRootSubStepNames[3],
         "reconcile-remediation", "host-health", "maintenance", "state-log-check", "failure-clusters",
         "remote-git-mirror", "goal-refinement", "program-health"
     });
@@ -486,9 +487,9 @@ internal sealed partial class ConductorTickStepLedger
         {
             var known = ReferenceEquals(names, PrewalkNames) ? names.Concat(ConductorJudgePanelStepNames.All) : names;
             var unknown = UnknownStepNames(phase, known);
-            // Keep zero-millisecond child entries inline for their call counts.
-            if (ReferenceEquals(names, SweepNames) && OwnedRootSubStepNames.Any(name =>
-                Step(phase, name).Ticks >= TimeSpan.TicksPerMillisecond))
+            var sweep = ReferenceEquals(names, SweepNames);
+            if (sweep && (Step(phase, RegisteredRunRoots).Calls > 0 || OwnedRootSubStepNames.Any(name =>
+                Step(phase, name).Ticks >= TimeSpan.TicksPerMillisecond)))
             {
                 var partition = string.Join(',', SweepPartitionNames.Concat(unknown).Select(FormatStep));
                 var own = Step(phase, OwnedRootReap);
@@ -497,7 +498,9 @@ internal sealed partial class ConductorTickStepLedger
                 return $"{partition} {ownedRootStepsField}={ownStep},{children}";
             }
 
-            return string.Join(',', names.Concat(unknown).Select(FormatStep));
+            // Keep the compact sweep layout when no registered-run-root measurement was made.
+            var compactNames = sweep ? names.Where(name => name != RegisteredRunRoots) : names;
+            return string.Join(',', compactNames.Concat(unknown).Select(FormatStep));
         }
 
         string FormatStep(string name)

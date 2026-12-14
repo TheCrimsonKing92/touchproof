@@ -1,9 +1,14 @@
+using System.Diagnostics;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
+// Each sweep fixture owns its database, injected process signals and filesystem.
 public sealed class TerminalGoalSweepOwnedRootTests
 {
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
     [Xunit.Theory]
     [Xunit.InlineData(5)]
     [Xunit.InlineData(6)]
@@ -51,5 +56,421 @@ public sealed class TerminalGoalSweepOwnedRootTests
         var output = AsyncLocalConsoleRouter.Capture(() => TerminalGoalSweepTextView.PrintTerminalGoalSweep(result));
 
         Assert.Empty(output);
+    }
+
+    [Fact]
+    public void Unchanged_sweep_performs_no_registered_or_observer_operations()
+    {
+        using var fixture = new SweepFixture();
+        fixture.RegisterLocal("first", 1);
+        fixture.RegisterLocal("second", 2);
+        fixture.Files.RunsLastWrite = fixture.Clock.Now;
+
+        Assert.Equal(2, fixture.Sweep().RetainedCount);
+        Assert.Equal(2, fixture.Processes.Inspections.Count);
+        Assert.Equal(2, fixture.Processes.WatchCalls);
+        Assert.Equal(2, fixture.Store.Writes);
+        Assert.Equal(1, fixture.Store.ForeignScans);
+        Assert.Equal(1, fixture.Files.Enumerations);
+
+        fixture.ResetCounts();
+        fixture.Clock.Now += TimeSpan.FromMinutes(1);
+        var unchanged = fixture.Sweep();
+
+        Assert.Equal(0, unchanged.ProcessedCount);
+        Assert.Empty(fixture.Processes.Inspections);
+        Assert.Equal(0, fixture.Processes.WatchCalls);
+        Assert.Equal(0, fixture.Store.Writes);
+        Assert.Equal(0, fixture.Store.ForeignScans);
+        Assert.Equal(0, fixture.Files.Enumerations);
+    }
+
+    [Fact]
+    public void Recorded_owner_exit_removes_the_root_on_the_next_sweep()
+    {
+        using var fixture = new SweepFixture();
+        var path = fixture.RegisterLocal("owner-exit", 1);
+        Assert.Equal(1, fixture.Sweep().RetainedCount);
+        Assert.True(fixture.Files.DirectoryExists(path));
+        fixture.ResetCounts();
+
+        fixture.Processes.End(1);
+        Assert.Equal(1, fixture.Sweep().RemovedCount);
+
+        Assert.Equal(1, Assert.Single(fixture.Processes.Inspections));
+        Assert.Equal(1, fixture.Store.Writes);
+        Assert.Equal(0, fixture.Processes.WatchCalls);
+        Assert.False(fixture.Processes.IsWatching(1));
+        Assert.False(fixture.Files.DirectoryExists(path));
+    }
+
+    [Fact(Skip = "Requires Windows process exit event registration.", SkipUnless = nameof(IsWindows))]
+    public void Owner_exit_between_lookup_and_watch_registration_is_signaled()
+    {
+        using var child = HandleListProcessLauncher.Start(new ProcessStartInfo("cmd.exe", "/d /q /c set /p owner=")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true
+        });
+        try
+        {
+            using var identityProcess = Process.GetProcessById(child.Id);
+            Assert.True(SpawnProcessIdentityReader.TryRead(identityProcess, out var owner));
+            using var watchProcess = Process.GetProcessById(child.Id);
+            var signals = 0;
+            using var watch = SystemOwnedRunRootProcessInspector.WatchForExit(owner,
+                () => Interlocked.Increment(ref signals), pid =>
+                {
+                    Assert.Equal(child.Id, pid);
+                    child.StandardInput.Close();
+                    Assert.True(child.WaitForExit(120_000), "The owner did not exit after input closed.");
+                    return watchProcess;
+                });
+
+            Assert.Null(watch);
+            Assert.Equal(1, Volatile.Read(ref signals));
+        }
+        finally { ProcessTreeGuiSuppressionTestsHandleListSupport.Stop(child); }
+    }
+
+    [Fact]
+    public void Registration_is_examined_on_the_next_sweep()
+    {
+        using var fixture = new SweepFixture();
+        Assert.Equal(0, fixture.Sweep().ProcessedCount);
+        fixture.ResetCounts();
+
+        fixture.RegisterLocal("new", 2);
+        Assert.Equal(1, fixture.Sweep().RetainedCount);
+
+        Assert.Equal(2, Assert.Single(fixture.Processes.Inspections));
+        Assert.Equal(1, fixture.Processes.WatchCalls);
+        Assert.Equal(1, fixture.Store.ForeignScans);
+        Assert.Equal(0, fixture.Files.Enumerations);
+    }
+
+    [Fact]
+    public void Release_removes_the_root_on_the_next_sweep_without_inspecting_its_owner()
+    {
+        using var fixture = new SweepFixture();
+        var path = fixture.RegisterLocal("released", 1);
+        Assert.Equal(1, fixture.Sweep().RetainedCount);
+        fixture.ResetCounts();
+
+        fixture.Release(path);
+        Assert.Equal(1, fixture.Sweep().RemovedCount);
+
+        Assert.Empty(fixture.Processes.Inspections);
+        Assert.Equal(1, fixture.Store.Writes);
+        Assert.False(fixture.Processes.IsWatching(1));
+        Assert.False(fixture.Files.DirectoryExists(path));
+    }
+
+    [Theory]
+    [InlineData(1, 1, false)]
+    [InlineData(2, 2, false)]
+    [InlineData(1, 2, false)]
+    [InlineData(1, 2, true)]
+    public void Release_removes_the_root_on_the_next_paginated_sweep(int pagesSwept, int releasePage, bool finishPagination)
+    {
+        using var fixture = new SweepFixture();
+        const int pageSize = TerminalGoalSweep.MaxOwnedBuildRootsPerSweep;
+        var releasedOwner = (releasePage - 1) * pageSize + 1;
+        var paths = Enumerable.Range(1, pagesSwept * pageSize + 1)
+            .Select(pid => fixture.RegisterLocal($"run-{pid}", pid)).ToArray();
+
+        for (var page = 0; page < pagesSwept; page++)
+        {
+            fixture.ResetCounts();
+            Assert.Equal(pageSize, fixture.Sweep().RetainedCount);
+            Assert.Equal(Enumerable.Range(page * pageSize + 1, pageSize), fixture.Processes.Inspections);
+        }
+
+        if (finishPagination)
+        {
+            Assert.Equal(1, fixture.Sweep().RetainedCount);
+            Assert.Equal(0, fixture.Sweep().ProcessedCount);
+        }
+
+        var path = paths[releasedOwner - 1];
+        fixture.ResetCounts();
+        fixture.Release(path);
+
+        Assert.Equal(1, fixture.Sweep().RemovedCount);
+        Assert.False(fixture.Files.DirectoryExists(path));
+        Assert.DoesNotContain(releasedOwner, fixture.Processes.Inspections);
+        Assert.True(fixture.Processes.IsWatching(releasedOwner == 1 ? 2 : 1));
+    }
+
+    [Fact]
+    public void Consecutive_tail_releases_each_remove_the_root_on_the_next_sweep()
+    {
+        using var fixture = new SweepFixture();
+        const int pageSize = TerminalGoalSweep.MaxOwnedBuildRootsPerSweep;
+        var paths = Enumerable.Range(1, pageSize + 2)
+            .Select(pid => fixture.RegisterLocal($"run-{pid}", pid)).ToArray();
+
+        Assert.Equal(pageSize, fixture.Sweep().RetainedCount);
+        Assert.Equal(2, fixture.Sweep().RetainedCount);
+        Assert.Equal(0, fixture.Sweep().ProcessedCount);
+
+        foreach (var path in paths.Skip(pageSize))
+        {
+            Assert.True(fixture.Files.DirectoryExists(path));
+            fixture.Release(path);
+
+            Assert.Equal(1, fixture.Sweep().RemovedCount);
+            Assert.False(fixture.Files.DirectoryExists(path));
+        }
+    }
+
+    [Fact]
+    public void Blocked_cleanup_is_retried_at_its_deadline()
+    {
+        using var fixture = new SweepFixture();
+        var path = fixture.RegisterLocal("blocked", 1);
+        fixture.Release(path);
+        fixture.Files.FailDeletion = true;
+        Assert.Equal(1, fixture.Sweep().FailedCount);
+        Assert.True(fixture.Files.DirectoryExists(path));
+
+        fixture.ResetCounts();
+        fixture.Files.FailDeletion = false;
+        fixture.Clock.Now += TimeSpan.FromMinutes(5) - TimeSpan.FromTicks(1);
+        Assert.Equal(0, fixture.Sweep().ProcessedCount);
+        Assert.Equal(0, fixture.Store.Writes);
+        Assert.Equal(0, fixture.Store.ForeignScans);
+
+        fixture.Clock.Now += TimeSpan.FromTicks(1);
+        Assert.Equal(1, fixture.Sweep().RemovedCount);
+        Assert.Equal(1, fixture.Store.Writes);
+        Assert.Equal(1, fixture.Store.ForeignScans);
+        Assert.False(fixture.Files.DirectoryExists(path));
+    }
+
+    [Fact]
+    public void Foreign_owner_exit_reconciles_the_absent_released_root_on_the_next_sweep()
+    {
+        using var fixture = new SweepFixture();
+        var foreign = Path.Combine(fixture.Storage.RootPath + "-other", "runs", "foreign");
+        fixture.Register(foreign, 1);
+        fixture.Release(foreign);
+        Assert.False(fixture.Files.DirectoryExists(foreign));
+        Assert.Equal(0, fixture.Sweep().ForeignRowsReconciledCount);
+        Assert.True(fixture.Processes.IsWatching(1));
+        fixture.ResetCounts();
+
+        fixture.Processes.End(1);
+        Assert.Equal(1, fixture.Sweep().ForeignRowsReconciledCount);
+
+        Assert.Equal(1, Assert.Single(fixture.Processes.Inspections));
+        Assert.Equal(1, fixture.Store.ForeignScans);
+        Assert.Equal(1, fixture.Store.Writes);
+        Assert.Empty(fixture.Registry.ReadForeignBatch(fixture.Storage, 1));
+        Assert.Equal(0, fixture.Sweep().ForeignRowsReconciledCount);
+    }
+
+    [Fact]
+    public void Changed_runs_directory_reports_a_new_root_once()
+    {
+        using var fixture = new SweepFixture();
+        Assert.Empty(fixture.Sweep().ObserveOnlyReports);
+        fixture.ResetCounts();
+
+        var path = fixture.LocalPath("unregistered");
+        fixture.Files.Paths.Add(path);
+        fixture.Files.RunsLastWrite = fixture.Clock.Now;
+        Assert.EndsWith(path, Assert.Single(fixture.Sweep().ObserveOnlyReports), StringComparison.Ordinal);
+        Assert.Equal(1, fixture.Files.Enumerations);
+
+        Assert.Empty(fixture.Sweep().ObserveOnlyReports);
+        Assert.Equal(1, fixture.Files.Enumerations);
+        fixture.Files.RunsLastWrite = fixture.Clock.Now.AddSeconds(-1);
+        Assert.Empty(fixture.Sweep().ObserveOnlyReports);
+        Assert.Equal(2, fixture.Files.Enumerations);
+        Assert.Equal(0, fixture.Store.ForeignScans);
+    }
+
+    private sealed class SweepFixture : IDisposable
+    {
+        private readonly DirectoryInfo _temp = Directory.CreateTempSubdirectory("owned-root-trigger-");
+        private readonly string _database;
+        private readonly TerminalGoalSweep.OwnedRootSweepState _state;
+
+        internal SweepFixture()
+        {
+            _database = Path.Combine(_temp.FullName, "state.db");
+            StateDbMigrations.EnsureUpToDate(_database);
+            Storage = new(Path.Combine(_temp.FullName, "storage"));
+            Registry = new(_database);
+            Store = new(Registry);
+            _state = new()
+            {
+                RunRootProcessInspector = Processes,
+                RunRootFiles = Files,
+                RunRootDirectories = Files,
+                RunRootStoreFactory = _ => Store,
+                RunRootClock = Clock
+            };
+        }
+
+        internal DotnetBuildStorageRoot Storage { get; }
+        internal OwnedRunRootRegistry Registry { get; }
+        internal CountingStore Store { get; }
+        internal CountingProcesses Processes { get; } = new();
+        internal CountingFiles Files { get; } = new();
+        internal SweepClock Clock { get; } = new();
+
+        internal TerminalGoalSweepOwnedRootResult Sweep() => TerminalGoalSweep.ReapOwnedBuildRootsCore(
+            _database, Storage, _state, canonicalRepoRoot: _temp.FullName, reclaimGoalRoots: false, timeProvider: Clock);
+
+        internal string LocalPath(string name) => Path.Combine(Storage.RootPath, "runs", name);
+
+        internal string RegisterLocal(string name, int pid)
+        {
+            var path = LocalPath(name);
+            Files.Paths.Add(path);
+            Register(path, pid);
+            return path;
+        }
+
+        internal void Register(string path, int pid)
+        {
+            Processes.Live.Add(pid);
+            Registry.Register(path, OwnedRunRootPurpose.RunAttempt, new(pid, Clock.Now, "owner"), null, null, Clock.Now);
+        }
+
+        internal void Release(string path) => Registry.Release(path, OwnedRunRootReleaseOutcome.Failed, Clock.Now);
+
+        internal void ResetCounts()
+        {
+            Processes.Inspections.Clear();
+            Processes.WatchCalls = 0;
+            Files.Enumerations = 0;
+            Store.Writes = Store.ForeignScans = 0;
+        }
+
+        public void Dispose()
+        {
+            _state.RunRootTrigger.Dispose();
+            _temp.Delete(recursive: true);
+        }
+    }
+
+    private sealed class SweepClock : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class CountingProcesses : IOwnedRunRootProcessInspector
+    {
+        private readonly Dictionary<int, Action> _onExit = [];
+        internal HashSet<int> Live { get; } = [];
+        internal List<int> Inspections { get; } = [];
+        internal int WatchCalls { get; set; }
+
+        public OwnedRunRootOwnerInspection Inspect(SpawnProcessIdentity owner)
+        {
+            Inspections.Add(owner.ProcessId);
+            return Live.Contains(owner.ProcessId)
+                ? new(OwnedRunRootOwnerLiveness.Live, "test owner live")
+                : new(OwnedRunRootOwnerLiveness.Gone, "test owner gone");
+        }
+
+        public IDisposable WatchForExit(SpawnProcessIdentity owner, Action onExited)
+        {
+            WatchCalls++;
+            _onExit.Add(owner.ProcessId, onExited);
+            return new Subscription(() => _onExit.Remove(owner.ProcessId));
+        }
+
+        internal bool IsWatching(int pid) => _onExit.ContainsKey(pid);
+
+        internal void End(int pid)
+        {
+            Assert.True(Live.Remove(pid));
+            _onExit[pid]();
+        }
+
+        private sealed class Subscription(Action remove) : IDisposable
+        {
+            public void Dispose() => remove();
+        }
+    }
+
+    private sealed class CountingFiles : IOwnedRunRootFileSystem, IOwnedRunRootDirectoryEnumerator
+    {
+        internal HashSet<string> Paths { get; } = [];
+        internal DateTimeOffset? RunsLastWrite { get; set; }
+        internal int Enumerations { get; set; }
+        internal bool FailDeletion { get; set; }
+
+        public bool DirectoryExists(string path) => Paths.Contains(path);
+        public bool IsDirectoryAbsent(string path) => !Paths.Contains(path);
+        public DateTimeOffset? GetLastWriteTimeUtc(string path) => RunsLastWrite;
+
+        public void DeleteDirectory(string path)
+        {
+            if (FailDeletion)
+                throw new IOException("injected cleanup failure");
+            Assert.True(Paths.Remove(path));
+        }
+
+        public OwnedRunRootDirectoryPage EnumerateBuildRoots(string storageRoot, int afterIndex, int maxRoots)
+        {
+            Enumerations++;
+            return new(Paths.ToArray(), 0);
+        }
+    }
+
+    private sealed class CountingStore(IOwnedRunRootStore inner) : IOwnedRunRootStore
+    {
+        internal int ForeignScans { get; set; }
+        internal int Writes { get; set; }
+
+        public IReadOnlyList<OwnedRunRootEntry> ReadBatch(
+            long afterId, int maxCount, DateTimeOffset now, DotnetBuildStorageRoot? storageRoot = null) =>
+            inner.ReadBatch(afterId, maxCount, now, storageRoot);
+
+        public IReadOnlyList<OwnedRunRootEntry> ReadForeignBatch(DotnetBuildStorageRoot storageRoot, int maxCount)
+        {
+            ForeignScans++;
+            return inner.ReadForeignBatch(storageRoot, maxCount);
+        }
+
+        public IReadOnlySet<string> ReadRegisteredPaths(IReadOnlyList<string> paths) => inner.ReadRegisteredPaths(paths);
+
+        public void Register(string path, OwnedRunRootPurpose purpose, SpawnProcessIdentity owner,
+            string? goalId, string? dispatchId, DateTimeOffset now)
+        {
+            Writes++;
+            inner.Register(path, purpose, owner, goalId, dispatchId, now);
+        }
+
+        public void Release(string path, OwnedRunRootReleaseOutcome outcome, DateTimeOffset now)
+        {
+            Writes++;
+            inner.Release(path, outcome, now);
+        }
+
+        public void MarkRemoved(string path, DateTimeOffset now)
+        {
+            Writes++;
+            inner.MarkRemoved(path, now);
+        }
+
+        public void MarkCleanupFailure(string path, string evidence, DateTimeOffset nextAttemptAfter, DateTimeOffset now)
+        {
+            Writes++;
+            inner.MarkCleanupFailure(path, evidence, nextAttemptAfter, now);
+        }
+
+        public void RecordRetention(string path, string evidence, DateTimeOffset now)
+        {
+            Writes++;
+            inner.RecordRetention(path, evidence, now);
+        }
     }
 }
