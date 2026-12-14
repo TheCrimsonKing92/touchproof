@@ -13,16 +13,8 @@ internal sealed partial class ConductorBatchLoop
 
     internal SoloRepairBypassSeniority BypassSeniority { get; init; } = new();
 
-    internal static Goal? SelectOldestParallelAcceptanceWaiter(
-        IReadOnlyList<Goal> orderedEligible,
-        IReadOnlySet<string> liveAttemptGoalIds) =>
-        orderedEligible.FirstOrDefault(goal => !liveAttemptGoalIds.Contains(goal.Id.Value));
-
-    internal static ParallelAcceptanceOldestWaiterObservation ObserveOldestParallelAcceptanceWaiter(
-        IReadOnlyList<Goal> orderedEligible,
-        IReadOnlySet<string> liveAttemptGoalIds)
+    internal static ParallelAcceptanceOldestWaiterObservation ObserveOldestParallelAcceptanceWaiter(Goal? waiter)
     {
-        var waiter = SelectOldestParallelAcceptanceWaiter(orderedEligible, liveAttemptGoalIds);
         lock (FairnessGate)
         {
             if (waiter is null)
@@ -124,15 +116,21 @@ internal sealed partial class ConductorBatchLoop
     }
 
     private ParallelAcceptanceOldestWaiterObservation ObserveOldestWaiterForAdmission(
-        ParallelAcceptanceBatchState state, bool admissionSuppressed, int tick, List<string> progress)
+        ParallelAcceptanceBatchState state, ConductorDriver driver,
+        bool admissionSuppressed, int tick, List<string> progress)
     {
         if (BypassSeniority.GoalId is { } senior &&
             (admissionSuppressed || !state.OrderedEligible.Any(BypassSeniority.IsSenior)))
             BypassSeniority.ExpireIfDue(senior, tick, progress);
 
         return admissionSuppressed ? new(null, 0) : ConductorTickStepLedger.Measure("prep-oldest-waiter", () =>
-            ObserveOldestParallelAcceptanceWaiter(state.OrderedEligible, state.LiveAttemptGoalIds));
+            ObserveCurrentOldestWaiter(state, driver));
     }
+
+    private static ParallelAcceptanceOldestWaiterObservation ObserveCurrentOldestWaiter(
+        ParallelAcceptanceBatchState state, ConductorDriver driver) =>
+        ObserveOldestParallelAcceptanceWaiter(
+            ParallelAcceptanceWaiterSelection.SelectForAdmission(state.OrderedEligible, state.LiveAttemptGoalIds, driver));
 
     private static void RecordParallelAcceptanceProgress(string line, List<string> changedGoalLines) =>
         changedGoalLines.Add(line);

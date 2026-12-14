@@ -1029,10 +1029,13 @@ internal sealed class SoloBaselineRepairCoordinator(
             return evaluation.AffectedRetirements(scope).Count > 0;
         });
 
+    internal bool HasOperatorOwnedAdmissionHold(Goal goal, string? candidate, string? main) =>
+        SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is not null ||
+        SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value, candidate, main) is not null;
+
     internal bool TryDeclineAdmission(Goal goal, string? candidate, string? main, out string? reason)
     {
-        if (SoloBaselineRepairTransitions.ReadEscalatedRevisionWait(_store, goal.Id.Value) is not null ||
-            SoloBaselineRepairTransitions.ReadEscalatedAttribution(_store, goal.Id.Value, candidate, main) is not null)
+        if (HasOperatorOwnedAdmissionHold(goal, candidate, main))
         {
             reason = SoloHoldReasons.RepairEvidenceRequired;
             return true;
