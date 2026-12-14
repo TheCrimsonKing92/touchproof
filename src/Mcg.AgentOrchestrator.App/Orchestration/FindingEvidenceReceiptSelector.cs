@@ -8,6 +8,15 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Selects receipts from task evidence; verification mutation and dispatch stay with the conductor.
 internal static class FindingEvidenceReceiptSelector
 {
+    // The dispatch a verification came from: the one at DispatchAttemptAt when recorded, else the latest at or before the
+    // process start. DispatchStartedAt is the later process start and never equals a DispatchedAt (0 of 10,003 on 12-14).
+    internal static TaskDispatchRecord? DispatchRecordFor(TaskVerificationRecord record, TaskSpec task) =>
+        record.DispatchAttemptAt is { } attempt
+            ? task.DispatchHistory.LastOrDefault(dispatch => dispatch.DispatchedAt == attempt)
+            : record.DispatchStartedAt is { } started
+                ? task.DispatchHistory.Where(dispatch => dispatch.DispatchedAt <= started).MaxBy(dispatch => dispatch.DispatchedAt)
+                : null;
+
     internal static bool TrySelectReviewContinuation(Goal goal, TaskSpec reviewer, string candidateSha,
         CandidateIdentity identity, Func<FindingEvidenceRequest, FindingEvidenceRequest?> normalize,
         string executionBasis, out FindingEvidenceReviewContinuation? continuation, out string reason)
@@ -44,8 +53,8 @@ internal static class FindingEvidenceReceiptSelector
             reason = FormatPrerequisiteFailure("review-finding-round", null, "present");
             return false;
         }
-        var delivered = reviewer.DispatchHistory.SingleOrDefault(dispatch => dispatch.DispatchedAt == dispatchAt)
-            ?.FindingEvidenceReviewContext;
+        var deliveredDispatch = DispatchRecordFor(prior, reviewer);
+        var delivered = deliveredDispatch?.FindingEvidenceReviewContext;
         if (delivered is null)
         {
             reason = FormatPrerequisiteFailure("delivered-context", null, "present");
@@ -61,10 +70,10 @@ internal static class FindingEvidenceReceiptSelector
             reason = FormatPrerequisiteFailure("delivered-context-task", delivered.TaskId, reviewer.Id.Value);
             return false;
         }
-        if (delivered.DispatchAt != dispatchAt)
+        if (delivered.DispatchAt != deliveredDispatch!.DispatchedAt)
         {
             reason = FormatPrerequisiteFailure("delivered-context-dispatch-time",
-                delivered.DispatchAt.ToString("O", CultureInfo.InvariantCulture), dispatchAt.ToString("O", CultureInfo.InvariantCulture));
+                delivered.DispatchAt.ToString("O", CultureInfo.InvariantCulture), deliveredDispatch.DispatchedAt.ToString("O", CultureInfo.InvariantCulture));
             return false;
         }
         if (!string.Equals(delivered.CandidateSha, candidateSha, StringComparison.OrdinalIgnoreCase))
@@ -93,7 +102,7 @@ internal static class FindingEvidenceReceiptSelector
                 if (record?.DispatchStartedAt is not { } sourceDispatch ||
                     !string.Equals(record.ReviewedCommit, candidateSha, StringComparison.OrdinalIgnoreCase) ||
                     !CandidateIdentity.AreSameCandidate(record.CandidateIdentity, identity) ||
-                    !source.DispatchHistory.Any(dispatch => dispatch.DispatchedAt == sourceDispatch && dispatch.GoalId == goal.Id) ||
+                    DispatchRecordFor(record, source)?.GoalId != goal.Id ||
                     !WorkerResultBlockers.TryFindReviewFindingRound(record, out var round, out _, source.RequiredRole)) continue;
                 var sourceFinding = record.MergedReviewFindings?.SingleOrDefault(item => item.StableId == finding.StableId);
                 if (sourceFinding?.EvidenceRequest is null || normalize(sourceFinding.EvidenceRequest) is not { } sourceRequest ||
@@ -181,8 +190,7 @@ internal static class FindingEvidenceReceiptSelector
             var validatedReceipt = origin?.FindingEvidenceReceipts?.LastOrDefault(item => item.ReceiptId == equivalent?.ReceiptId);
             var executed = validatedReceipt?.RequestDispositions?.Where(item =>
                 item.Decision == FindingEvidenceRequestDecision.Executed).ToArray();
-            return origin is not null && source!.DispatchHistory.Any(dispatch =>
-                    dispatch.GoalId == goal.Id && dispatch.DispatchedAt == selection.SourceDispatchAt) &&
+            return origin is not null && DispatchRecordFor(origin, source!)?.GoalId == goal.Id &&
                 CandidateIdentity.AreSameCandidate(origin.CandidateIdentity, claimed.CandidateIdentity) &&
                 WorkerResultBlockers.TryFindReviewFindingRound(origin, out var round, out _, source.RequiredRole) &&
                 ConductorDriver.BuildFindingRoundFingerprint(source.Id, origin.CompletedAt, round) == selection.FindingRoundFingerprint &&
@@ -225,7 +233,7 @@ internal static class FindingEvidenceReceiptSelector
                 WorkerResultBlockers.TryFindReviewFindingRound(record, out var round, out _, source.RequiredRole) &&
                 ConductorDriver.BuildFindingRoundFingerprint(source.Id, record.CompletedAt, round) == receipt.FindingRoundFingerprint);
             if (origin?.DispatchStartedAt is not { } dispatchAt ||
-                !source.DispatchHistory.Any(dispatch => dispatch.DispatchedAt == dispatchAt && dispatch.GoalId == goal.Id)) return false;
+                DispatchRecordFor(origin, source)?.GoalId != goal.Id) return false;
             var executed = receipt.RequestDispositions?.FirstOrDefault(item => item.Decision == FindingEvidenceRequestDecision.Executed);
             if (executed is null || !Qualifies(receipt, executed.FindingStableId, executed.RequestIdentity,
                     receipt.FindingRoundFingerprint!, candidateSha, executionBasis, receipt.Request)) return false;

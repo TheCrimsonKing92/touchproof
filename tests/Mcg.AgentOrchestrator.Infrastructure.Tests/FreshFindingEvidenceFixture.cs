@@ -14,6 +14,8 @@ internal sealed class FreshFindingEvidenceFixture : IDisposable
     internal const string TestClass = "IsolatedProcessSpawningRemainderChainTests";
     internal const string Project = "Infrastructure.Tests";
     internal static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-10-27T18:28:26Z");
+    // Production records the worker process start seconds after the dispatch (median 6.6 s on 2026-12-14), never equal to it.
+    internal static readonly TimeSpan ProcessStartDelay = TimeSpan.FromSeconds(7);
     internal readonly CandidateIdentity Identity = new("patch", "base", "manifest");
     internal readonly string Root = Path.Combine(Path.GetTempPath(), "mcg-fresh-finding", Guid.NewGuid().ToString("N"));
     internal AgentOrchestratorKernel Kernel;
@@ -89,7 +91,7 @@ internal sealed class FreshFindingEvidenceFixture : IDisposable
         var output = $"WORKER_RESULT:\nfiles: none\ntests: deferred - {TestClass}\nblockers: none\n" +
             $"verdict: {verdict}\nfindings: {JsonSerializer.Serialize(findings)}\ntouched_anchors: []\nEND_WORKER_RESULT";
         Kernel.RecordTaskVerification(Goal.Id, task.Id, new TaskVerificationRecord("fixture", Root, 0, output, "", completedAt,
-            WorkerResultPresent: true, ReviewedCommit: Candidate, CandidateIdentity: Identity, DispatchStartedAt: dispatchAt));
+            WorkerResultPresent: true, ReviewedCommit: Candidate, CandidateIdentity: Identity, DispatchStartedAt: dispatchAt + ProcessStartDelay));
     }
 
     internal FindingEvidenceReceipt Receipt(string findingId = FindingId, string[]? methods = null,
