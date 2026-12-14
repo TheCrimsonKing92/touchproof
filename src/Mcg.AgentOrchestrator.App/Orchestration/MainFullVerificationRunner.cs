@@ -13,15 +13,24 @@ internal sealed class MainFullVerificationRunner(
     internal const string EscapedFailureRecordingFailedEvent = "MainFullVerificationEscapedFailureRecordingFailed";
     private static readonly JsonSerializerOptions AttemptJson = new(JsonSerializerDefaults.Web);
 
-    internal MainFullVerificationRun? TryReserve(string commit, CancellationToken cancellationToken)
+    internal MainFullVerificationRun? TryReserve(string commit, CancellationToken cancellationToken,
+        IReadOnlyList<MainVerificationShard>? plan = null)
     {
+        var shards = plan?.Select(shard => shard with { Classes = shard.Classes.ToArray() }).ToArray();
         var runId = RunId(commit);
         try
         {
             var lease = acceptance.AcquireCohortStableSlotLease(runId, cancellationToken,
                 timeout: TimeSpan.Zero, holderLabel: $"main-full-verification:{commit[..Math.Min(12, commit.Length)]}",
                 requesterKind: BuildSlotRequesterKind.MainFullVerification);
-            return new((previous, token) => Execute(commit, previous, lease, token), lease);
+            if (shards is not { Length: > 0 })
+                return new((previous, token) => Execute(commit, previous, lease, token), lease);
+
+            // Each shard uses the slot reserved for this admission, including during confirmation.
+            lease.RetainExecutionLockDuringVerification = true;
+            return new((previous, token) => Execute(commit, previous, lease, token), lease,
+                shards.Select<MainVerificationShard, Func<string?, CancellationToken, MainFullVerificationResult>>(
+                    shard => (previous, token) => Execute(commit, previous, lease, token, shard)).ToArray());
         }
         catch (DotnetBuildSlotsBusyException) { return null; }
     }
@@ -267,7 +276,7 @@ internal sealed class MainFullVerificationRunner(
     private static bool IsObjectId(string? revision) => revision is { Length: 40 } && revision.All(Uri.IsHexDigit);
 
     private MainFullVerificationResult Execute(string commit, string? lastPassed, DotnetBuildEnvironmentLease lease,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, MainVerificationShard? shard = null)
     {
         var root = workspace.ExecutionDirectory;
         var checkout = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("main-full-verification-worktrees"),
@@ -282,17 +291,24 @@ internal sealed class MainFullVerificationRunner(
             if (!string.Equals(GoalWorktrees.ResolveRequiredRef(checkout, "HEAD"), commit, StringComparison.OrdinalIgnoreCase))
                 return new("incomplete", "checkout-revision-mismatch");
 
-            var reuse = PlanTreeReuse(checkout, commit, Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts"),
-                readTrainSources, error ?? Console.Error.WriteLine);
             var slotRoot = DotnetBuildEnvironmentManager.StorageRootForExecutionLock(lease.Environment);
             var events = new ConductEventLogWriter(workspace.ConductEventsLogPath);
-            return ExecutePlan(reuse, exclusions => RunAttempt(verifier, checkout, commit, lease, cancellationToken, workspace, exclusions),
-                verification => ConcludeAndRecord(verification, tests => Attribute(landings, tests, checkout, commit, lastPassed),
+            MainFullVerificationResult ConcludeAttempt(AcceptanceVerificationResult verification) =>
+                ConcludeAndRecord(verification, tests => Attribute(landings, tests, checkout, commit, lastPassed),
                     (test, token) => MainFullVerificationConfirmation.RunWithSlot(lease, $"confirmation-rerun:{RunId(commit)}:{test}",
                         slotRoot, (rerunLease, waitToken) => MainFullVerificationConfirmation.RunFocused(verifier, checkout,
                             rerunLease, workspace, verification.Checks ?? [], test, waitToken), token, events),
                     commit, landings, escapedFailures, () => DateTimeOffset.UtcNow, error ?? Console.Error.WriteLine,
-                    cancellationToken));
+                    cancellationToken);
+
+            if (shard is not null)
+                return ExecuteShard(shard, classes => RunAttempt(verifier, checkout, commit, lease, cancellationToken,
+                    workspace, shardClasses: classes), ConcludeAttempt);
+
+            var reuse = PlanTreeReuse(checkout, commit, Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts"),
+                readTrainSources, error ?? Console.Error.WriteLine);
+            return ExecutePlan(reuse, exclusions => RunAttempt(verifier, checkout, commit, lease, cancellationToken,
+                workspace, exclusions), ConcludeAttempt);
         }
         finally
         {
@@ -307,12 +323,12 @@ internal sealed class MainFullVerificationRunner(
 
     internal static AcceptanceVerificationResult RunAttempt(IGoalAcceptanceVerifier verifier, string checkout,
         string commit, DotnetBuildEnvironmentLease? lease, CancellationToken cancellationToken,
-        OrchestratorWorkspace workspace, AcceptanceMainTreeReuse? exclusions = null) =>
+        OrchestratorWorkspace workspace, AcceptanceMainTreeReuse? exclusions = null, IReadOnlySet<string>? shardClasses = null) =>
         AcceptanceExecutionRunner.RunAttempt(verifier, checkout, goalId: null, changedFiles: null,
             lease?.Environment.BuildPermitIndex, lease, cancellationToken,
             AcceptanceExecutionRunner.WithWorkspaceBudget(workspace, new(RunId: RunId(commit),
                 ProjectHomeDirectory: workspace.ProjectHomeDirectoryOrNull, IntegrationBranch: workspace.IntegrationBranch,
-                PinnedMainCommit: commit) { MainTreeReuse = exclusions }));
+                PinnedMainCommit: commit) { MainTreeReuse = exclusions, MainShardClasses = shardClasses }));
 
     internal static MainFullVerificationResult ExecutePlan(
         IReadOnlyDictionary<string, MainFullVerificationClassEvidence> reuse,
@@ -328,11 +344,37 @@ internal sealed class MainFullVerificationRunner(
             ReusedClassCount = excluded.Count,
             ReusedFromAttempts = excluded.Count == 0 ? null : excluded.SelectMany(name => reuse[name].AttemptIds)
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
-            ExecutedClassCount = CountExecutedClasses(verification)
+            ExecutedClassCount = ReadExecutedClasses(verification)?.Count
         };
     }
 
-    private static int? CountExecutedClasses(AcceptanceVerificationResult verification)
+    internal static MainFullVerificationResult ExecuteShard(MainVerificationShard shard,
+        Func<IReadOnlySet<string>, AcceptanceVerificationResult> execute,
+        Func<AcceptanceVerificationResult, MainFullVerificationResult> conclude)
+    {
+        var planned = shard.Classes.ToHashSet(StringComparer.Ordinal);
+        var verification = execute(planned);
+        if (verification is { Passed: false, OutputTail: AcceptanceSelectedExecutionSession.MainShardSelectionUnavailable })
+            return new("incomplete", verification.OutputTail);
+
+        var executed = ReadExecutedClasses(verification);
+        MainFullVerificationResult result;
+        if (executed?.SetEquals(planned) == true)
+            result = conclude(verification);
+        else if (HasUnexpectedImpactSelection(ReadLanePlan(verification)))
+            result = new("incomplete", "unexpected-impact-selection");
+        else if (verification.Skipped)
+            result = new("incomplete", "verification-skipped");
+        else
+            result = new("incomplete", executed?.IsSubsetOf(planned) == false ? "shard-scope-exceeded" : "shard-execution-unproven");
+        return result with
+        {
+            ExecutedClassCount = executed?.Count,
+            ExecutedClasses = executed?.Order(StringComparer.Ordinal).ToArray()
+        };
+    }
+
+    private static HashSet<string>? ReadExecutedClasses(AcceptanceVerificationResult verification)
     {
         var classes = new HashSet<string>(StringComparer.Ordinal);
         var paths = verification.TestResultPaths ?? [];
@@ -345,7 +387,7 @@ internal sealed class MainFullVerificationRunner(
                  AcceptanceTrxOutcomeTaxonomy.IsFatal(row.Outcome) ||
                  string.Equals(row.Outcome, "Inconclusive", StringComparison.OrdinalIgnoreCase))).Select(row => row.ClassName));
         }
-        return paths.Count > 0 || verification.Passed && !verification.Skipped ? classes.Count : null;
+        return paths.Count > 0 || verification.Passed && !verification.Skipped ? classes : null;
     }
 
     internal static MainFullVerificationResult ConcludeAndRecord(AcceptanceVerificationResult verification,
@@ -393,16 +435,22 @@ internal sealed class MainFullVerificationRunner(
             Unconfirmed: confirmation.Unconfirmed);
     }
 
+    private static AcceptanceGateLanePlan? ReadLanePlan(AcceptanceVerificationResult verification) =>
+        verification.GateLanePlanPath is { } path && verification.AttemptId is { } attemptId
+            ? new OwnerConsoleGateLanePlanReader().Read(path, attemptId) : null;
+
+    private static bool HasUnexpectedImpactSelection(AcceptanceGateLanePlan? lanePlan) =>
+        lanePlan?.SelectedExecution is { Applied: true } or { StructuralCoverageScoped: true } ||
+        lanePlan?.Skipped.Any(skip => skip.Reason is AcceptanceGateLaneSkip.NoBuildSystemChange or
+            AcceptanceGateLaneSkip.OutsideChangeScope or AcceptanceGateLaneSkip.OutsideDependencyClosure or
+            AcceptanceGateLaneSkip.OutsideAttributionScope or AcceptanceGateLaneSkip.ReplacedByFocusedCheck or
+            AcceptanceGateLaneSkip.LaneNotSelected or AcceptanceGateLaneSkip.ClassNotSelected) == true;
+
     internal static MainFullVerificationResult Interpret(AcceptanceVerificationResult verification,
         Func<IReadOnlyList<string>, IReadOnlyList<MainFullVerificationFailure>> attribute)
     {
-        var lanePlan = verification.GateLanePlanPath is { } path && verification.AttemptId is { } attemptId
-            ? new OwnerConsoleGateLanePlanReader().Read(path, attemptId) : null;
-        if (lanePlan?.SelectedExecution is { Applied: true } or { StructuralCoverageScoped: true } ||
-            lanePlan?.Skipped.Any(skip => skip.Reason is AcceptanceGateLaneSkip.NoBuildSystemChange or
-                AcceptanceGateLaneSkip.OutsideChangeScope or AcceptanceGateLaneSkip.OutsideDependencyClosure or
-                AcceptanceGateLaneSkip.OutsideAttributionScope or AcceptanceGateLaneSkip.ReplacedByFocusedCheck or
-                AcceptanceGateLaneSkip.LaneNotSelected or AcceptanceGateLaneSkip.ClassNotSelected) == true)
+        var lanePlan = ReadLanePlan(verification);
+        if (HasUnexpectedImpactSelection(lanePlan))
             return new("incomplete", "unexpected-impact-selection");
         if (verification.Skipped) return new("incomplete", "verification-skipped");
 
@@ -464,7 +512,8 @@ internal sealed class MainFullVerificationRunner(
 }
 
 internal sealed record MainFullVerificationRun(
-    Func<string?, CancellationToken, MainFullVerificationResult> Execute, IDisposable? Lease = null);
+    Func<string?, CancellationToken, MainFullVerificationResult> Execute, IDisposable? Lease = null,
+    IReadOnlyList<Func<string?, CancellationToken, MainFullVerificationResult>>? ShardExecutions = null);
 
 internal sealed record MainFullVerificationReuseSource(string AttemptId, string TestedTree,
     IReadOnlyList<string> TrxPaths, IReadOnlyCollection<string>? ExpectedClasses);
