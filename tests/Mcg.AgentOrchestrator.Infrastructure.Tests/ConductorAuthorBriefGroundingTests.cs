@@ -84,15 +84,15 @@ public sealed class ConductorAuthorBriefGroundingTests
     }
 
     [Xunit.Fact]
-    public void Feasibility_reproducing_scenario_can_ground()
+    public void Feasibility_reproducing_scenario_never_grounds()
     {
         var item = Item() with { ForkKind = AcceptanceCriterionFeasibility.ForkKind };
         var answer = "supply-reproducing-scenario: " + Standing;
         var route = ConductorAuthorAnswerRouting.Decide(item, answer, null, Brief, [Standing]);
 
-        Xunit.Assert.Null(route.EscalationReason);
+        Xunit.Assert.Equal("missing-evidence", route.EscalationReason);
         Xunit.Assert.Equal(answer, route.SubmittedText);
-        Xunit.Assert.Equal(new[] { Standing }, route.GroundedCitations);
+        Xunit.Assert.Null(route.GroundedCitations);
     }
 
     [Xunit.Fact]
