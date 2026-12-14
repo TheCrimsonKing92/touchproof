@@ -12,7 +12,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
     private readonly WorkerBuildInvocationJournal _journal;
     private readonly WorkerBuildProcess _host;
     private readonly TimeProvider _time;
-    private readonly TimeSpan _budget;
+    private readonly TimeSpan? _budgetOverride;
     private readonly Action<WorkerBuildInvocation>? _observe;
     private readonly DotnetBuildStorageRoot _storageRoot;
     private readonly Func<int, uint, uint, bool>? _executionQosSetter;
@@ -43,7 +43,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         using var host = Process.GetCurrentProcess();
         _host = WorkerBuildRequestChannel.ReadIdentity(host);
         _time = time ?? TimeProvider.System;
-        _budget = budget ?? OrchestratorBuildEvidenceCheck.DefaultTimeout;
+        _budgetOverride = budget;
         _observe = observe;
         _executionQosSetter = executionQosSetter;
         _executionQosInterval = executionQosInterval;
@@ -83,7 +83,8 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         var targets = selection?.WithRequiredProjects(scope.Projects) ?? scope.Projects;
         if (selection?.AbsenceProof is { } proof && targets.Count == 0)
             return new("", WorkerBuildOutcome.Success, "worker_build_target_selection=NotApplicable; " + proof);
-        var (invocation, journalPath) = _journal.WithTaskLock<(WorkerBuildInvocation, string?)>(() =>
+        var (invocation, journalPath, sizedBudget) =
+            _journal.WithTaskLock<(WorkerBuildInvocation, string?, WorkerBuildBudgetSizing.Result?)>(() =>
         {
             var canonical = _operations.Load(_reference.GoalId);
             var currentTask = WorkerBuildInvocationOperations.RequireOrigin(canonical, _reference, _host, true);
@@ -91,17 +92,18 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             canonical.ReconcileWorkerBuildInvocations(goalId, currentTask.Id, _journal.ReadLatest());
             var replay = currentTask.WorkerBuildInvocations.SingleOrDefault(i =>
                 i.DispatchId == _reference.DispatchId && i.RequestKey == request.RequestKey);
-            if (replay is not null) return (replay, null);
+            if (replay is not null) return (replay, null, null);
 
+            var appliedBudget = ResolveBudget(root, scope.Projects);
             var requestedInvocation = new WorkerBuildInvocation(Guid.NewGuid().ToString("N"), request.RequestKey,
                 _reference.GoalId, _reference.TaskId, _reference.DispatchAt, _reference.DispatchId, root, digest,
-                scope.Identity, scope.Projects, request.Configuration, _time.GetUtcNow() + _budget, _host, worker,
+                scope.Identity, scope.Projects, request.Configuration, _time.GetUtcNow() + appliedBudget.Budget, _host, worker,
                 Path.GetFullPath(_reference.Admission!.StorePath), _reference.Admission.Version, 1,
                 [new(WorkerBuildPhase.Requested, _time.GetUtcNow())], StructuralPolicy: _reference.StructuralPolicy,
                 BuildTargets: selection is null ? null : targets);
             // Apply the existing first-record admission rules to the in-memory view.
             canonical.RecordWorkerBuildInvocation(goalId, currentTask.Id, requestedInvocation);
-            return (requestedInvocation, _journal.Start(requestedInvocation));
+            return (requestedInvocation, _journal.Start(requestedInvocation), appliedBudget);
         });
         if (journalPath is null)
         {
@@ -127,13 +129,14 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             }
             return new(previous.Id, previous.Outcome, previous.Diagnostic, previous.CompilerExitCode, evidence);
         }
+        var budget = sizedBudget ?? throw new InvalidOperationException("A new worker build invocation requires a budget.");
         _observe?.Invoke(invocation);
         var journalFailed = false;
         GoalEvidenceOperationScope? custody = null;
         DotnetBuildEnvironmentLease? slot = null;
         OwnedProcessGroup.SuspendedProcessStart? child = null;
         BuildLaunchQosSweep? qos = null;
-        using var queueDeadline = new CancellationTokenSource(_budget, _time);
+        using var queueDeadline = new CancellationTokenSource(budget.Budget, _time);
         using var compileDeadline = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _time);
         using var queueStop = CancellationTokenSource.CreateLinkedTokenSource(lifetime, queueDeadline.Token);
         using var compileStop = CancellationTokenSource.CreateLinkedTokenSource(lifetime, compileDeadline.Token);
@@ -197,7 +200,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                 Advance(WorkerBuildPhase.BuildSlotAcquired);
                 stop = compileStop;
                 queueDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
-                var remaining = invocation.Observations.Last(o => o.Phase == WorkerBuildPhase.BuildSlotAcquired).At + _budget - _time.GetUtcNow();
+                var remaining = invocation.Observations.Last(o => o.Phase == WorkerBuildPhase.BuildSlotAcquired).At + budget.Budget - _time.GetUtcNow();
                 if (remaining <= TimeSpan.Zero) compileDeadline.Cancel();
                 else compileDeadline.CancelAfter(remaining);
                 CheckCurrent();
@@ -333,7 +336,7 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
             qos?.Dispose();
             buildReceipt?.Record(invocation, invocation.Outcome == WorkerBuildOutcome.StaleCandidate
                 ? WorkerBuildOutputPublication.SkippedCandidateChanged : publication,
-                invocation.Outcome == WorkerBuildOutcome.StaleCandidate ? null : outputRestore, outputStoreMaxBytes);
+                invocation.Outcome == WorkerBuildOutcome.StaleCandidate ? null : outputRestore, outputStoreMaxBytes, budget);
             if (terminalSafe)
             {
                 child?.Dispose();
@@ -615,7 +618,8 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
         { Observations = invocation.Observations.Append(new(phase, _time.GetUtcNow())).ToArray() });
         void CompleteDecision(StopCause cause)
         {
-            var result = Decide(invocation.Observations, targets, exits, cause, _budget, _time.GetUtcNow(), worker.Pid, restoreFailure);
+            var result = Decide(invocation.Observations, targets, exits, cause, budget.Budget, _time.GetUtcNow(),
+                worker.Pid, restoreFailure, budget.Derivation);
             var diagnostic = compilerErrors is { Total: > 0 }
                 ? result.Diagnostic + Environment.NewLine + compilerErrors.Format(10)
                 : result.Diagnostic;
@@ -664,6 +668,27 @@ internal sealed class WorkerBuildRequestHost : IWorkerBuildRequestService
                 throw new InvalidOperationException("Owned compiler termination is unconfirmed; custody retained.");
             terminalSafe = true;
         }
+    }
+
+    private WorkerBuildBudgetSizing.Result ResolveBudget(string root, IReadOnlyList<string> requiredProjects)
+    {
+        if (_budgetOverride is { } budget) return WorkerBuildBudgetSizing.Override(budget);
+
+        var floor = OrchestratorBuildEvidenceCheck.DefaultTimeout;
+        if (_buildLedger is not null)
+        {
+            try
+            {
+                var lines = SharedJsonlFile.ReadLines(BuildReceiptLedger.ResolveStorePath(root));
+                return WorkerBuildBudgetSizing.Size(requiredProjects, lines, floor, WorkerBuildBudgetSizing.Ceiling);
+            }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+            {
+                try { Console.Error.WriteLine("warning: build receipt ledger read skipped: " + failure.GetType().Name); }
+                catch (IOException) { /* Diagnostics cannot change build results. */ }
+            }
+        }
+        return WorkerBuildBudgetSizing.Size(requiredProjects, [], floor, WorkerBuildBudgetSizing.Ceiling);
     }
 
     private static void CopyCompilerEnvironment(ProcessStartInfo compiler, ProcessStartInfo start)
