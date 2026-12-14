@@ -29,12 +29,12 @@ public sealed class GuidanceTextBudgetTests
         new("requirements/Researcher/Simple", 1370, () => Requirements(AgentRole.Researcher, TaskComplexity.Simple)),
         // Researcher Complex requirements are loaded in every complex Researcher brief.
         new("requirements/Researcher/Complex", 1949, () => Requirements(AgentRole.Researcher, TaskComplexity.Complex)),
-        // Reference discovery, criterion checks, and overflow instructions add 838 normalized chars.
-        new("requirements/Developer/Auto", 1921, () => Requirements(AgentRole.Developer, TaskComplexity.Auto)),
-        // Reference discovery, criterion checks, and overflow instructions add 838 normalized chars.
-        new("requirements/Developer/Simple", 1921, () => Requirements(AgentRole.Developer, TaskComplexity.Simple)),
-        // Reference discovery, criterion checks, and overflow instructions add 838 normalized chars.
-        new("requirements/Developer/Complex", 1974, () => Requirements(AgentRole.Developer, TaskComplexity.Complex)),
+        // Combined worker build request guidance adds 329 normalized chars, using 11 chars of headroom.
+        new("requirements/Developer/Auto", 2239, () => Requirements(AgentRole.Developer, TaskComplexity.Auto)),
+        // Combined worker build request guidance adds 329 normalized chars, using 11 chars of headroom.
+        new("requirements/Developer/Simple", 2239, () => Requirements(AgentRole.Developer, TaskComplexity.Simple)),
+        // Combined worker build request guidance adds 329 normalized chars, using 11 chars of headroom.
+        new("requirements/Developer/Complex", 2292, () => Requirements(AgentRole.Developer, TaskComplexity.Complex)),
         // Tester Auto requirements add the evidence-bound premise-invalid stop instruction (120 chars).
         new("requirements/Tester/Auto", 3521, () => Requirements(AgentRole.Tester, TaskComplexity.Auto)),
         // Tester Simple requirements add the evidence-bound premise-invalid stop instruction (120 chars).
