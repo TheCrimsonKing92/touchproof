@@ -102,6 +102,18 @@ public sealed class OutOfScopePathBriefSettlementTests
         AssertUnsettled(route);
     }
 
+    [Theory]
+    [InlineData("Should the directory docs get a Scope entry instead of `src/Other.cs`?")]
+    [InlineData("Should the folder docs be listed in Scope rather than `src/Other.cs`?")]
+    public void BareRootDirectoryBeforeScopePredicateStillCompetes(string question)
+    {
+        var brief = $"## Acceptance criteria\n{CriterionCitation}\n\n## Scope\n- `src/Service.cs`";
+
+        var route = Decide(question, brief);
+
+        AssertUnsettled(route);
+    }
+
     [Fact]
     public void DirectoryThatOnlySharesScopePrefixStillEscalates()
     {
