@@ -19,17 +19,20 @@ public sealed class RoleRequirementStackGuidanceTests
     private const string ComplexDescription =
         "Design and implement a production multi-tenant architecture with end-to-end distributed integration and horizontal scaling.";
 
-    private static readonly (string Source, string Go, string? Neutral)[] DeveloperTable =
+    private static readonly (string Source, string? Go, string? Neutral)[] DeveloperTable =
     [
         ("- Do not run tests. The conductor runs focused tests.",
             "- Report each go command and its result in `tests`.",
             "- Report each command and its result in `tests`."),
         ("- Build changed projects with the worker build check.",
             "- Run the Go commands listed in the Standing Rules.",
-            "- Build and test with the commands in the Standing Rules.")
+            "- Build and test with the commands in the Standing Rules."),
+        ("- After making all related edits, submit one combined worker build request covering those edits; keep its tool execution handle and wait on it. Treat worker_build_channel_wait or worker_build_channel_busy as a pending request from your own earlier invocation, not a compiler verdict, and do not start a second identical request.",
+            null,
+            null)
     ];
 
-    private static readonly (string Source, string Go, string? Neutral)[] TesterTable =
+    private static readonly (string Source, string? Go, string? Neutral)[] TesterTable =
     [
         ("- Name the test classes to run in evidence_request; never run tests.",
             "- Name the packages and tests to run in evidence_request.",
@@ -63,18 +66,20 @@ public sealed class RoleRequirementStackGuidanceTests
         var neutral = RoleRequirementStackGuidance.Apply(input, null);
         Assert.NotSame(input, go);
         Assert.NotSame(input, neutral);
-        Assert.Equal(input.Count, go.Count);
-        Assert.Equal(input.Count - (role == AgentRole.Tester ? 1 : 0), neutral.Count);
 
+        var expectedGo = new List<string>();
         var expectedNeutral = new List<string>();
-        for (var i = 0; i < input.Count; i++)
+        foreach (var line in input)
         {
-            var rowIndex = Array.FindIndex(table, row => row.Source == input[i]);
-            Assert.Equal(rowIndex < 0 ? input[i] : table[rowIndex].Go, go[i]);
-            var neutralLine = rowIndex < 0 ? input[i] : table[rowIndex].Neutral;
+            var rowIndex = Array.FindIndex(table, row => row.Source == line);
+            var goLine = rowIndex < 0 ? line : table[rowIndex].Go;
+            if (goLine is not null)
+                expectedGo.Add(goLine);
+            var neutralLine = rowIndex < 0 ? line : table[rowIndex].Neutral;
             if (neutralLine is not null)
                 expectedNeutral.Add(neutralLine);
         }
+        Assert.Equal(expectedGo, go);
         Assert.Equal(expectedNeutral, neutral);
         Assert.True(string.Join('\n', go).Length <= string.Join('\n', input).Length);
         Assert.True(string.Join('\n', neutral).Length <= string.Join('\n', input).Length);
@@ -161,7 +166,8 @@ public sealed class RoleRequirementStackGuidanceTests
         }
         foreach (var row in DeveloperTable.Concat(TesterTable))
         {
-            Assert.DoesNotContain(row.Go, lines);
+            if (row.Go is not null)
+                Assert.DoesNotContain(row.Go, lines);
             if (row.Neutral is not null)
                 Assert.DoesNotContain(row.Neutral, lines);
         }
