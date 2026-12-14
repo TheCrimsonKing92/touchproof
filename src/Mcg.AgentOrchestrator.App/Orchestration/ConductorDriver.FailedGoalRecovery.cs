@@ -130,8 +130,8 @@ internal sealed partial class ConductorDriver
                         return RouteAttributedFailure(goal, goalPrefix, policy, routed.Decision);
                     if (recovery is FailedTesterOutOfDiffRedDecision.Advance advance &&
                         FailedTesterOutOfDiffRedRecovery.TryAdvance(_conductorTickKernel ?? _cohortKernel, goal, tester, advance, worktree, _utcNow()))
-                        return MakeResult(goal.Id.Value, goalPrefix, policy, new ConductorAdvanceOutcome.Held(
-                            GoalLifecycle.ResolveState(goal, GetFacts(goal)), FailedTesterOutOfDiffRedRecovery.AdvanceReason));
+                        return MakeResult(goal.Id.Value, goalPrefix, policy,
+                            advance.ToAdvanceOutcome(GoalLifecycle.ResolveState(goal, GetFacts(goal)), goal.Id, tester.Id));
                 }
             }
             return EscalateFailedGoalRecovery(goal, goalPrefix, policy, state, decision,

@@ -1,11 +1,32 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal abstract record FailedTesterOutOfDiffRedDecision
 {
-    internal sealed record Advance(PreTesterEvidenceEntry Entry, PreTesterOutOfDiffRerunMarker Marker) : FailedTesterOutOfDiffRedDecision;
+    internal sealed record Advance(PreTesterEvidenceEntry Entry, PreTesterOutOfDiffRerunMarker Marker) : FailedTesterOutOfDiffRedDecision
+    {
+        private const string AdvanceEvidence = "pre-tester-out-of-diff-interference";
+        private const string AdvanceReason = $"Tester advanced: out-of-diff pre-Tester red passed isolated rerun ({AdvanceEvidence}).";
+
+        internal ConductorAdvanceOutcome.Held ToAdvanceOutcome(GoalLifecycleState state, GoalId goalId, TaskId testerTaskId) =>
+            new(state, AdvanceReason)
+            {
+                Decision = new PolicyDecisionRecord(
+                    "failed-tester-out-of-diff-red-recovery", nameof(FailedGoalRecoveryAction.Hold), 1, AdvanceEvidence, AdvanceReason,
+                    [
+                        new("goalId", goalId.Value),
+                        new("targetTaskId", testerTaskId.Value),
+                        new("candidateSha", Entry.CandidateSha),
+                        new("sourceReceipt", Entry.ReceiptId),
+                        new("rerunReceipt", Marker.RerunReceipt),
+                        new("failingTests", string.Join(',', Entry.FailingTests))
+                    ])
+            };
+    }
+
     internal sealed record Route(AttributedFailureRouteDecision Decision) : FailedTesterOutOfDiffRedDecision;
     internal sealed record Decline(string Reason) : FailedTesterOutOfDiffRedDecision;
 }
@@ -13,7 +34,6 @@ internal abstract record FailedTesterOutOfDiffRedDecision
 internal static class FailedTesterOutOfDiffRedRecovery
 {
     internal const string InterferencePrefix = "PRE_TESTER_OUT_OF_DIFF_INTERFERENCE ";
-    internal const string AdvanceReason = "Tester advanced: out-of-diff pre-Tester red passed isolated rerun (pre-tester-out-of-diff-interference).";
 
     internal static FailedTesterOutOfDiffRedDecision Decide(Goal goal, TaskSpec tester, string candidateSha,
         IReadOnlyList<string> changedPaths, string worktree, string? sourceRoot)

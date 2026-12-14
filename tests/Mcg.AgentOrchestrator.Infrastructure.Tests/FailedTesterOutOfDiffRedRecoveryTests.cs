@@ -29,6 +29,15 @@ public sealed class FailedTesterOutOfDiffRedRecoveryTests
         var result = fixture.Advance();
 
         var outcome = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        var decision = Assert.IsType<PolicyDecisionRecord>(outcome.Decision);
+        Assert.Equal("failed-tester-out-of-diff-red-recovery", decision.Stage);
+        Assert.Equal(nameof(FailedGoalRecoveryAction.Hold), decision.Action);
+        Assert.Equal("pre-tester-out-of-diff-interference", decision.DiscriminatingEvidence);
+        Assert.Contains(new PolicyDecisionFact("targetTaskId", fixture.Tester.Id.Value), decision.Facts);
+        Assert.Contains(new PolicyDecisionFact("candidateSha", Candidate), decision.Facts);
+        Assert.Contains(new PolicyDecisionFact("sourceReceipt", SourceReceipt), decision.Facts);
+        Assert.Contains(new PolicyDecisionFact("rerunReceipt", RerunReceipt), decision.Facts);
+        Assert.Contains(new PolicyDecisionFact("failingTests", string.Join(',', FailingTests)), decision.Facts);
         Assert.False(result.WasEscalated);
         Assert.Empty(fixture.Escalations);
         Assert.Equal(WorkTaskStatus.Completed, fixture.Tester.Status);
