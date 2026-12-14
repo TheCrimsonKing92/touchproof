@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.Core.Conductor;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit.Sdk;
@@ -26,6 +28,7 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         "ConductorDriver.PreReviewRepeatedFailure.cs : TryHoldRepeatedPreReviewFailure : Repeated evidence failure escalates without attribution.",
         "ConductorDriver.PreTesterDeferredEvidence.cs : TryEscalatePreTesterRedLoop : Repeated pre-tester red evidence escalates without attribution.",
         "ConductorDriver.PreTesterDeferredEvidence.cs : TryRunPreTesterDeferredEvidence : Pending focused evidence helper returns an undecided hold.",
+        "ConductorDriver.WorkerBuildCheckRecovery.cs : TryHoldWorkerBuildEvidence : Relaunch recovery can return a hold without a decision.",
         "ConductorDriver.cs : AdvanceCore : Awaiting verification and unknown lifecycle outcomes lack decisions.",
         "ConductorDriver.cs : ExecuteDispatchAndStart : Failed dispatch recovery escalates without a decision.",
         "ConductorParallelAcceptanceAttempts.cs : FromArtifact : Rehydrated held and escalated outcomes do not restore decisions.",
@@ -39,6 +42,20 @@ public sealed class WorkflowDecisionCoverageRatchetTests
     private static readonly Regex CallsAndConstructions = new(
         @"\bnew\s+ConductorAdvanceOutcome\s*\.\s*(?:Held|Escalated)\s*\(|\b(?<call>\w+)\s*\(",
         RegexOptions.CultureInvariant);
+
+    private static readonly SyntaxTree BindingUsings = CSharpSyntaxTree.ParseText("""
+        global using System;
+        global using System.Collections.Generic;
+        global using System.Linq;
+        """);
+
+    private static readonly MetadataReference[] BindingReferences =
+    [
+        MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+        MetadataReference.CreateFromFile(typeof(Enumerable).Assembly.Location),
+        MetadataReference.CreateFromFile(System.Reflection.Assembly.Load("System.Runtime").Location),
+        MetadataReference.CreateFromFile(typeof(ConductorAdvanceOutcome).Assembly.Location)
+    ];
 
     [Xunit.Fact]
     public void EveryUndecidedSite_IsAllowListedByFileAndMember() => AssertCoverage(Scan(ReadSources()), AllowList);
@@ -286,11 +303,18 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         IEnumerable<(string FileName, string Text)> sources, bool requireEscalationDecisionArgument = false)
     {
         var files = sources.Select(source => Parse(source.FileName, source.Text)).ToArray();
-        var helpers = files.SelectMany(file => file.Members.Where(member => ReturnsOutcome(member.Signature)))
+        // Resolve argument types for binding. Only declarations in the scanned files can supply decision evidence.
+        var compilation = CSharpCompilation.Create("WorkflowDecisionScan",
+            files.Select(file => file.Syntax.SyntaxTree).Append(BindingUsings), BindingReferences);
+        var models = compilation.SyntaxTrees.ToDictionary(tree => tree, tree => compilation.GetSemanticModel(tree));
+        var helpers = ClassifyHelpers(files, models);
+        var markedBodies = files.SelectMany(file => file.Members.Where(member => ReturnsOutcome(member.Signature)))
             .GroupBy(member => member.Name, StringComparer.Ordinal)
-            // A mixed overload set is conservatively undecided.
-            .ToDictionary(group => group.Key, group => group.All(member => DecisionMarker.IsMatch(member.Body)), StringComparer.Ordinal);
-        var attaching = helpers.Where(pair => pair.Value).Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
+            .Where(group => group.All(member => DecisionMarker.IsMatch(member.Body)))
+            .Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        // A transitive return proof alone supplies no marker for a separate outcome passed as an argument.
+        var attaching = markedBodies.Where(name => helpers.TryGetValue(name, out var group) && group.Decided)
+            .ToHashSet(StringComparer.Ordinal);
         var found = new List<string>();
         foreach (var file in files)
         {
@@ -305,7 +329,9 @@ public sealed class WorkflowDecisionCoverageRatchetTests
                 var direct = call.Length == 0;
                 var escalation = driver && call == "Escalate" &&
                     !Regex.IsMatch(file.Code[..site.Index], @"\bnew\s+(?:\w+\s*\.\s*)*$");
-                var helper = helpers.TryGetValue(call, out var decided) && !decided;
+                // Keep the established name-only inventory. Newly exposed calls still need an outcome-helper owner.
+                var helper = helpers.TryGetValue(call, out var group) && !group.Decided &&
+                    (!markedBodies.Contains(call) || CallsOutcomeHelper(file, site.Index, open, group, models[file.Syntax.SyntaxTree]));
                 var targetTyped = call == "new" && member is not null && Regex.IsMatch(member.Signature, @"\bConductorAdvanceOutcome\s*\.\s*(?:Held|Escalated)\??\s*$");
                 if (!direct && !escalation && !helper && !targetTyped) continue;
                 if (member is null) throw new XunitException($"Cannot attribute outcome site in {file.Name} at offset {site.Index} to a member.");
@@ -318,6 +344,124 @@ public sealed class WorkflowDecisionCoverageRatchetTests
             }
         }
         return found.Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private static Dictionary<string, HelperGroup> ClassifyHelpers(Source[] files,
+        IReadOnlyDictionary<SyntaxTree, SemanticModel> models)
+    {
+        var groups = files.SelectMany(file => file.Syntax.DescendantNodes().OfType<MethodDeclarationSyntax>())
+            .Where(method => ReturnsOutcome(method.ReturnType.ToString()))
+            .GroupBy(method => method.Identifier.ValueText, StringComparer.Ordinal).ToArray();
+        var helpers = groups.ToDictionary(group => group.Key, group => new HelperGroup(group
+            .Select(method => models[method.SyntaxTree].GetDeclaredSymbol(method))
+            .OfType<IMethodSymbol>().ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default)), StringComparer.Ordinal);
+        var decidedCount = 0;
+        int previousCount;
+        do
+        {
+            previousCount = decidedCount;
+            // Start without assumptions. Every overload must prove its returns before its name can supply evidence.
+            foreach (var group in groups)
+            {
+                var helper = helpers[group.Key];
+                if (helper.Decided || !group.All(method =>
+                    ReturnsAreDecided(method.Body, method.ExpressionBody, helpers, models[method.SyntaxTree], []))) continue;
+                helper.Decided = true;
+                decidedCount++;
+            }
+        } while (decidedCount != previousCount);
+
+        return helpers;
+    }
+
+    private static bool ReturnsAreDecided(BlockSyntax? body, ArrowExpressionClauseSyntax? expressionBody,
+        Dictionary<string, HelperGroup> helpers, SemanticModel model, HashSet<int> visitingLocals)
+    {
+        if (expressionBody is not null) return ReturnIsDecided(expressionBody.Expression, helpers, model, visitingLocals);
+        // Nested functions can supply evidence through a call. Their returns belong to their own bodies.
+        var returns = body?.DescendantNodes(node => node is not (LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax))
+            .OfType<ReturnStatementSyntax>().ToArray();
+        return returns is { Length: > 0 } && returns.All(statement =>
+            ReturnIsDecided(statement.Expression, helpers, model, visitingLocals));
+    }
+
+    private static bool ReturnIsDecided(ExpressionSyntax? expression, Dictionary<string, HelperGroup> helpers,
+        SemanticModel model, HashSet<int> visitingLocals)
+    {
+        switch (expression)
+        {
+            case LiteralExpressionSyntax { IsMissing: false } or DefaultExpressionSyntax or ThrowExpressionSyntax:
+                return true;
+            case ParenthesizedExpressionSyntax parenthesized:
+                return ReturnIsDecided(parenthesized.Expression, helpers, model, visitingLocals);
+            case PostfixUnaryExpressionSyntax suppression when suppression.Kind() == SyntaxKind.SuppressNullableWarningExpression:
+                return ReturnIsDecided(suppression.Operand, helpers, model, visitingLocals);
+            case ConditionalExpressionSyntax conditional:
+                return ReturnIsDecided(conditional.WhenTrue, helpers, model, visitingLocals) &&
+                       ReturnIsDecided(conditional.WhenFalse, helpers, model, visitingLocals);
+            case SwitchExpressionSyntax selection:
+                return selection.Arms.Count > 0 &&
+                       selection.Arms.All(arm => ReturnIsDecided(arm.Expression, helpers, model, visitingLocals));
+            case BinaryExpressionSyntax coalesce when coalesce.Kind() == SyntaxKind.CoalesceExpression:
+                return ReturnIsDecided(coalesce.Left, helpers, model, visitingLocals) &&
+                       ReturnIsDecided(coalesce.Right, helpers, model, visitingLocals);
+            case ObjectCreationExpressionSyntax { Type: QualifiedNameSyntax type } creation
+                when type.Left.GetLastToken().ValueText == "ConductorAdvanceOutcome":
+                return type.Right.Identifier.ValueText is "Executed" or "Done" ||
+                       (type.Right.Identifier.ValueText is "Held" or "Escalated" && ConstructionHasDecision(creation));
+            case ImplicitObjectCreationExpressionSyntax targetTyped:
+                return ConstructionHasDecision(targetTyped);
+            case WithExpressionSyntax copy:
+                return InitializerHasDecision(copy.Initializer) || ReturnIsDecided(copy.Expression, helpers, model, visitingLocals);
+            case InvocationExpressionSyntax invocation:
+                return ReturnedCallIsDecided(invocation, helpers, model, visitingLocals);
+            default:
+                return false;
+        }
+    }
+
+    private static bool ConstructionHasDecision(BaseObjectCreationExpressionSyntax creation) =>
+        InitializerHasDecision(creation.Initializer) || creation.ArgumentList?.Arguments.Any(argument =>
+            argument.Expression is InvocationExpressionSyntax
+            {
+                Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ToRecord" }
+            }) == true;
+
+    private static bool InitializerHasDecision(InitializerExpressionSyntax? initializer) =>
+        initializer?.Expressions.Any(expression => expression is AssignmentExpressionSyntax
+        {
+            Left: IdentifierNameSyntax { Identifier.ValueText: "Decision" }
+        }) == true;
+
+    private static bool ReturnedCallIsDecided(InvocationExpressionSyntax invocation, Dictionary<string, HelperGroup> helpers,
+        SemanticModel model, HashSet<int> visitingLocals)
+    {
+        if (model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol method) return false;
+        var declaration = method.OriginalDefinition;
+        if (method.MethodKind != MethodKind.LocalFunction)
+            return helpers.TryGetValue(method.Name, out var group) && group.Decided && group.Methods.Contains(declaration);
+
+        if (declaration.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not LocalFunctionStatementSyntax local)
+            return false;
+        if (!visitingLocals.Add(local.SpanStart)) return false;
+        var result = ReturnsAreDecided(local.Body, local.ExpressionBody, helpers, model, visitingLocals);
+        visitingLocals.Remove(local.SpanStart);
+        return result;
+    }
+
+    private static bool CallsOutcomeHelper(Source file, int start, int open, HelperGroup group, SemanticModel model)
+    {
+        var invocation = file.Syntax.FindToken(start).Parent?.AncestorsAndSelf().OfType<InvocationExpressionSyntax>()
+            .FirstOrDefault(call => call.ArgumentList.OpenParenToken.SpanStart == open);
+        return invocation is not null && MatchesScannedHelper(invocation, group, model);
+    }
+
+    private static bool MatchesScannedHelper(InvocationExpressionSyntax invocation, HelperGroup group, SemanticModel model)
+    {
+        // A method group can identify a site to report even when overload resolution failed.
+        var candidates = model.GetMemberGroup(invocation.Expression);
+        return !candidates.IsEmpty && candidates.All(candidate =>
+            candidate is IMethodSymbol method && group.Methods.Contains(method.OriginalDefinition));
     }
 
     internal static void AssertCoverage(IEnumerable<string> found, IEnumerable<string> entries)
@@ -492,7 +636,7 @@ public sealed class WorkflowDecisionCoverageRatchetTests
             else continue;
             members.Add(new(match.Groups["name"].Value, match.Groups["signature"].Value, open, bodyStart, end, code[bodyStart..end]));
         }
-        return new(name, text, code, pairs, members);
+        return new(name, text, code, pairs, members, CSharpSyntaxTree.ParseText(text).GetCompilationUnitRoot());
     }
 
     private static int SkipWhitespace(string text, int start)
@@ -564,6 +708,12 @@ public sealed class WorkflowDecisionCoverageRatchetTests
         throw new XunitException("Unterminated source literal.");
     }
 
-    private sealed record Source(string Name, string Text, string Code, Dictionary<int, int> Pairs, List<Member> Members);
+    private sealed record Source(string Name, string Text, string Code, Dictionary<int, int> Pairs, List<Member> Members,
+        CompilationUnitSyntax Syntax);
     private sealed record Member(string Name, string Signature, int ParameterOpen, int Start, int End, string Body);
+
+    private sealed record HelperGroup(HashSet<IMethodSymbol> Methods)
+    {
+        public bool Decided { get; set; }
+    }
 }
