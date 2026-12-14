@@ -270,7 +270,10 @@ public static partial class GoalWorktrees
                 var main = RunAdditiveGit(path, "show", $"{integratedMain}:{file}");
                 var goal = RunAdditiveGit(path, "show", $"{oldHead}:{file}");
                 if (!CompleteGit(baseline) || !CompleteGit(main) || !CompleteGit(goal)) { observationFailed = true; return false; }
-                var plan = RegistryAwareConflictMerge.TryPlan(file, baseline.Output, main.Output, goal.Output, bytes, out reason);
+                var plan = RegistryAwareConflictMerge.TryPlan(file, baseline.Output, main.Output, goal.Output, bytes, out reason,
+                    fileExists: relative => Path.IsPathRooted(relative) ||
+                        relative.Split('/', '\\').Contains("..", StringComparer.Ordinal) ||
+                        File.Exists(Path.Combine(path, relative)));
                 if (reason != "none") { hunks += RegistryAwareConflictMerge.CountHunks(bytes); return false; }
                 if (plan is not null)
                 {
