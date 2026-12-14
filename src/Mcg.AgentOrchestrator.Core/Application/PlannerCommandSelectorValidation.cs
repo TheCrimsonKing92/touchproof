@@ -15,17 +15,9 @@ internal static class PlannerCommandSelectorValidation
 
     internal static string? Refusal(IEnumerable<string> selectors, Goal goal, TaskSpec task,
         Func<Goal, TaskSpec, IReadOnlyList<DeclaredGateCheck>>? source,
-        IReadOnlyList<RunnerTestIdentity>? listing = null, IReadOnlyList<string>? classListing = null)
+        IReadOnlyList<RunnerTestIdentity>? listing = null)
     {
         var all = selectors.ToArray();
-        return CommandOrIdentityRefusal(all, goal, task, source, listing) ??
-            ClassRefusal(all, goal.AuthoritativeBrief.Text, classListing);
-    }
-
-    private static string? CommandOrIdentityRefusal(string[] all, Goal goal, TaskSpec task,
-        Func<Goal, TaskSpec, IReadOnlyList<DeclaredGateCheck>>? source,
-        IReadOnlyList<RunnerTestIdentity>? listing)
-    {
         var commands = all.Where(StartsWithRunner).ToArray();
         var unmatchedIdentities = listing is { Count: > 0 }
             ? all.Where(selector => !StartsWithRunner(selector) && !listing.Any(entry =>
@@ -53,7 +45,7 @@ internal static class PlannerCommandSelectorValidation
             (identityDiagnostic is null ? "" : " " + identityDiagnostic);
     }
 
-    private static string? ClassRefusal(string[] selectors, string brief, IReadOnlyList<string>? classListing)
+    internal static string? ClassRefusal(IEnumerable<string> selectors, string brief, IReadOnlyList<string>? classListing)
     {
         if (classListing is not { Count: > 0 }) return null;
 

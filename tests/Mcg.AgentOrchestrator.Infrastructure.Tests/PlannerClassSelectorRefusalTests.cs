@@ -21,8 +21,9 @@ public sealed class PlannerClassSelectorRefusalTests
             listingCalls++;
             return DotnetTestClassListing.Read(goal, task);
         });
-        var output = legacy ? Directive([Present, Absent]) :
-            Directive([Present], "present") + "\n" + Directive([Absent], "absent");
+        const string otherAbsent = "AbsentFixtureTests";
+        var output = legacy ? Directive([Present, Absent, otherAbsent, Absent]) :
+            Directive([Present, Absent], "first") + "\n" + Directive([otherAbsent, Absent], "second");
 
         fixture.Record(output, legacy);
 
@@ -31,7 +32,7 @@ public sealed class PlannerClassSelectorRefusalTests
         var verification = fixture.Planner.LastVerification!;
         Assert.Equal("planner-output-contract-rejected", verification.CompletionVerdictRule);
         var diagnostic = verification.OrchestratorFailureReason!;
-        Assert.Contains($"match no declared test class: '{Absent}'.", diagnostic);
+        Assert.Contains($"match no declared test class: '{Absent}', '{otherAbsent}'.", diagnostic);
         Assert.DoesNotContain(Present, diagnostic);
         Assert.EndsWith("then replan.", diagnostic);
         Assert.Empty(fixture.Goal.GateTestObligations);
@@ -80,13 +81,46 @@ public sealed class PlannerClassSelectorRefusalTests
         AssertRecorded(fixture, Absent);
     }
 
-    [Fact]
-    public void BriefExemption_DoesNotOverrideRunnerIdentityRefusal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SiblingRepositorySelector_RecordsOriginalObligation(bool includeHomeSelector)
+    {
+        using var fixture = new Fixture();
+        int listingCalls = 0;
+        fixture.Kernel.SetTestClassListingSource((goal, task) =>
+        {
+            listingCalls++;
+            return DotnetTestClassListing.Read(goal, task);
+        });
+        var output = Directive([Absent], "sibling", repository: "sibling");
+        if (includeHomeSelector) output += "\n" + Directive([Present], "home", repository: "default");
+
+        fixture.Record(output);
+
+        Assert.Equal(includeHomeSelector ? 1 : 0, listingCalls);
+        var obligations = fixture.Goal.GateTestObligations;
+        Assert.Equal(includeHomeSelector ? 2 : 1, obligations.Count);
+        var sibling = Assert.Single(obligations, item => item.RepositoryKey == "sibling");
+        Assert.Equal([Absent], sibling.Selectors);
+        if (includeHomeSelector)
+        {
+            var home = Assert.Single(obligations, item => item.RepositoryKey == "default");
+            Assert.Equal([Present], home.Selectors);
+        }
+        Assert.Empty(fixture.Kernel.ExportSnapshot().HumanInputRequests);
+        Assert.NotEqual(WorkTaskStatus.Failed, fixture.Planner.Status);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("sibling")]
+    public void BriefExemption_DoesNotOverrideRunnerIdentityRefusal(string? repository)
     {
         using var fixture = new Fixture($"Create {Absent}.");
         fixture.Kernel.SetTestIdentityListingSource((_, _) => [new("fixture::existing", Present)]);
 
-        fixture.Record(Directive([Absent]));
+        fixture.Record(Directive([Absent], repository: repository));
 
         Assert.Equal(WorkTaskStatus.Failed, fixture.Planner.Status);
         Assert.Contains($"match no runner-listed test identity: '{Absent}'.",
@@ -167,12 +201,12 @@ public sealed class PlannerClassSelectorRefusalTests
         Assert.NotEqual(WorkTaskStatus.Failed, fixture.Planner.Status);
     }
 
-    private static string Directive(string[] selectors, string key = "gate") =>
+    private static string Directive(string[] selectors, string key = "gate", string? repository = null) =>
         "PLANNER_EVIDENCE_REQUEST: " + JsonSerializer.Serialize(new
         {
             criterion_index = 1, evidence_key = key, availability = "post-implementation",
             owner = "acceptance-gate", tests = selectors, needed = "candidate receipt",
-            reason = "Acceptance executes the candidate"
+            reason = "Acceptance executes the candidate", repository
         });
 
     private sealed class Fixture : IDisposable

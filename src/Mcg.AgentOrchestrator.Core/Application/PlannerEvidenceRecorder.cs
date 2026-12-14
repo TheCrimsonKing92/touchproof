@@ -48,12 +48,15 @@ internal sealed class PlannerEvidenceRecorder(
             return "Planner evidence requires a Planner task.";
         if (batch.EvidenceLineCount > 1 && dispatchBriefVersion is null)
             return "Plural Planner evidence requires authoritative dispatch brief provenance; replan with a new dispatch.";
-        var gateSelectors = batch.Directives
-            .Where(directive => directive.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
-                GateTestObligation.IsAcceptanceGateOwner(directive.EvidenceOwner))
+        var gateDirectives = batch.Directives.Where(directive =>
+            directive.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
+            GateTestObligation.IsAcceptanceGateOwner(directive.EvidenceOwner));
+        var gateSelectors = gateDirectives.SelectMany(directive => directive.TestNames ?? []);
+        var homeGateSelectors = gateDirectives
+            .Where(directive => GateTestObligationRepositoryKey.IsHome(directive.PlannerEvidence?.Repository))
             .SelectMany(directive => directive.TestNames ?? []);
         var listing = PlannerTestIdentityListing.Snapshot(gateSelectors, goal, task, testIdentityListingSource);
-        var classListing = PlannerTestClassListing.Snapshot(gateSelectors, goal, task, testClassListingSource);
+        var classListing = PlannerTestClassListing.Snapshot(homeGateSelectors, goal, task, testClassListingSource);
         lock (requestLock)
         {
             if (dispatchBriefVersion is not null && dispatchBriefVersion != goal.AuthoritativeBrief.Version)
@@ -91,7 +94,8 @@ internal sealed class PlannerEvidenceRecorder(
             }
 
             var selectorDiagnostic = PlannerCommandSelectorValidation.Refusal(
-                gateSelectors, goal, task, declaredGateCheckSource, listing, classListing);
+                gateSelectors, goal, task, declaredGateCheckSource, listing) ??
+                PlannerCommandSelectorValidation.ClassRefusal(homeGateSelectors, goal.AuthoritativeBrief.Text, classListing);
             if (selectorDiagnostic is not null) return selectorDiagnostic;
 
             // Requests are not authority. Validate the entire ownership delta now,

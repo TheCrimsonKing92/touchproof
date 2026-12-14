@@ -28,10 +28,13 @@ internal sealed class PlannerEvidenceSources
         TestClasses = source;
     }
 
-    internal string? Refusal(IReadOnlyList<string> selectors, Goal goal, TaskSpec task) =>
-        PlannerCommandSelectorValidation.Refusal(selectors, goal, task, DeclaredChecks,
-            PlannerTestIdentityListing.Snapshot(selectors, goal, task, TestIdentities),
-            PlannerTestClassListing.Snapshot(selectors, goal, task, TestClasses));
+    internal string? Refusal(IReadOnlyList<string> selectors, Goal goal, TaskSpec task)
+    {
+        var listing = PlannerTestIdentityListing.Snapshot(selectors, goal, task, TestIdentities);
+        var classListing = PlannerTestClassListing.Snapshot(selectors, goal, task, TestClasses);
+        return PlannerCommandSelectorValidation.Refusal(selectors, goal, task, DeclaredChecks, listing) ??
+            PlannerCommandSelectorValidation.ClassRefusal(selectors, goal.AuthoritativeBrief.Text, classListing);
+    }
 }
 
 internal static class PlannerTestIdentityListing
