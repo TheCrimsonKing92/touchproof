@@ -1,12 +1,18 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-// A read-only projection of the shared classifier, TRX diagnostics and flake census.
+// A read-only projection of recorded gate diagnostics or stored merge-train receipts.
 internal sealed record GateFailureDetailReport(string AttemptId, string Cause, string VerdictLine,
     IReadOnlyList<GateFailureDetailReport.Test> Tests)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? FailedChecks { get; init; }
+
     internal sealed record RerunOutcome(int Run, string? Outcome);
     internal sealed record FlakeHistory(int Attempts, int Flakes, int HardFailures);
     internal sealed record Test(string FullTestName, string Lane, string? FailureMessage,
@@ -20,7 +26,11 @@ internal sealed record GateFailureDetailReport(string AttemptId, string Cause, s
         var attempt = GateFailureClassificationReader.ReadById(directory, attemptId, problems, out var prefix);
         foreach (var problem in problems) warnings.Add(problem);
         if (attempt is null)
+        {
+            if (problems.Count == 0 && TryReadTrainReceipt(directory, attemptId) is { } receipt)
+                return FromTrainReceipt(attemptId, receipt);
             throw new ArgumentException($"gate-stats failure: no recorded gate attempt matches id '{attemptId}'");
+        }
 
         foreach (var problem in attempt.Problems.Concat(attempt.ResultProblems))
         {
@@ -67,6 +77,70 @@ internal sealed record GateFailureDetailReport(string AttemptId, string Cause, s
                 trxPath, flake is null ? null : new FlakeHistory(flake.Attempts, flake.Flake, flake.Hard));
         }).OrderBy(test => test.Lane, StringComparer.Ordinal).ThenBy(test => test.FullTestName, StringComparer.Ordinal).ToArray();
         return new(attempt.Id, classified.Cause, Verdict(classified), tests);
+    }
+
+    private static MergeTrainReceipt? TryReadTrainReceipt(string directory, string attemptId)
+    {
+        var path = Path.Combine(directory, "merge-train-acceptance.db");
+        try { _ = File.GetAttributes(path); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
+
+        var store = MergeTrainAcceptanceStore.OpenReadOnly(path);
+        return store.TryReadReceipt(attemptId)
+            ?? TryReadGroupedTrainAttempt(store, directory, attemptId)
+            ?? store.TryReadReceiptByGateAttemptId(attemptId);
+    }
+
+    private static MergeTrainReceipt? TryReadGroupedTrainAttempt(
+        MergeTrainAcceptanceStore store, string directory, string attemptId)
+    {
+        if (!Guid.TryParseExact(attemptId, "N", out _)) return null;
+        var stem = Path.Combine(directory, "grouped-gate-attempts", attemptId, attemptId);
+        string receiptId;
+        ConductorGroupedGateAttempt attempt;
+        DateTimeOffset finishedAt;
+        try
+        {
+            attempt = ConductorGroupedGateAttemptCoordinator.Read(stem + ".attempt.json");
+            if (attempt.Kind != "train" || attempt.AttemptId != attemptId) return null;
+            using var stream = File.OpenRead(stem + ".result.json");
+            using var document = JsonDocument.Parse(stream);
+            var result = document.RootElement;
+            if (result.GetProperty("Status").GetString() != "completed" ||
+                result.GetProperty("IdentityValue").GetString() != attempt.IdentityValue ||
+                !result.TryGetProperty("ReceiptId", out var value) ||
+                value.GetString() is not { Length: > 0 } recordedId)
+                return null;
+            receiptId = recordedId;
+            finishedAt = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
+            if (attempt.ReconciledAt is { } reconciledAt && reconciledAt < finishedAt)
+                finishedAt = reconciledAt;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
+
+        var receipt = store.TryReadReceiptByReceiptId(receiptId);
+        // The child may name an older receipt it reused, but cannot name a later generation of that receipt id.
+        return receipt is not null && receipt.CompletedAt <= finishedAt ? receipt : null;
+    }
+
+    private static GateFailureDetailReport FromTrainReceipt(string attemptId, MergeTrainReceipt receipt)
+    {
+        var tests = (receipt.FailedCheckEvidence ?? []).OfType<MergeTrainFailedCheckEvidence>()
+            .SelectMany(check => (check.FatalTestIdentities ?? []).Where(name => !string.IsNullOrWhiteSpace(name))
+                .Select(name => (Lane: check.CheckName ?? "", Name: name)))
+            .Distinct()
+            .OrderBy(test => test.Lane, StringComparer.Ordinal)
+            .ThenBy(test => test.Name, StringComparer.Ordinal)
+            .Select(test => new Test(test.Name, test.Lane, null, [], null, [], null, null))
+            .ToArray();
+        var cause = tests.Length == 0 && receipt.Outcome == MergeTrainGateOutcome.InfrastructureFailure
+            ? "apparatus-or-environment" : "unattributed";
+        var verdict = $"{cause}: merge-train receipt {receipt.ReceiptId} train={receipt.Identity.Value} " +
+            $"gate_attempt={receipt.GateAttemptId ?? "unknown"} outcome={receipt.Outcome}";
+        return new(attemptId, cause, verdict, tests)
+        {
+            FailedChecks = MergeTrainUnattributedFailureSuppression.RecordedFailedChecks(receipt)
+        };
     }
 
     private static string? Recorded(string outcome) => outcome == "not-recorded" ? null : outcome;

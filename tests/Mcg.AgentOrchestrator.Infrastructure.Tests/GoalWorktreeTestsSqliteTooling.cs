@@ -362,6 +362,67 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
     }
 
     [Xunit.Fact]
+    public void RepoProcessAppOutputPathBudgetRejectsCheckoutNestedScratchUnderMainVerificationRoot()
+    {
+        const string tempPrefix = @"C:\Users\abcdefghijkl\AppData\Local\Temp";
+        Assert.Equal(40, tempPrefix.Length);
+        var checkout = $@"{tempPrefix}\{OrchestratorTempRoot.RootDirectoryName}\tmp\main-full-verification-worktrees\{new string('a', 32)}";
+        var oldScratchRoot = $@"{checkout}\.scratch\12345678.tmp";
+
+        var scratch = CreateRepoProcessScratchDirectory();
+        try
+        {
+            var appOutput = Path.Combine(scratch.FullName, "app");
+            CopyAppOutput(AppContext.BaseDirectory, appOutput);
+            var stagedFiles = RepoProcessAppOutputPathBudget.ListStagedFiles(appOutput).ToArray();
+            var newScratchRoot = $@"{tempPrefix}\{scratch.Name}";
+
+            var oldBudget = RepoProcessAppOutputPathBudget.Evaluate(oldScratchRoot.Length, stagedFiles);
+            var newBudget = RepoProcessAppOutputPathBudget.Evaluate(newScratchRoot.Length, stagedFiles);
+
+            Assert.False(oldBudget.WithinLimit,
+                $"Checkout-nested scratch projects {oldBudget.DeepestStagedFile} to {oldBudget.LongestFullPathLength} characters.");
+            Assert.True(newBudget.WithinLimit,
+                $"System temp scratch projects {newBudget.DeepestStagedFile} to {newBudget.LongestFullPathLength} characters.");
+        }
+        finally
+        {
+            DeleteDirectory(scratch.FullName);
+        }
+    }
+
+    [Xunit.Fact]
+    public void RepoProcessAppOutputPathBudgetReportsDeepestStagedFileAtExactLimit()
+    {
+        var scratch = CreateRepoProcessScratchDirectory();
+        try
+        {
+            var appOutput = Path.Combine(scratch.FullName, "app");
+            CopyAppOutput(AppContext.BaseDirectory, appOutput);
+            var stagedFiles = RepoProcessAppOutputPathBudget.ListStagedFiles(appOutput).ToArray();
+            var deepestFile = stagedFiles.OrderByDescending(path => path.Length).ThenBy(path => path, StringComparer.Ordinal).First();
+            var publishedFileSuffix = $@"\mcg-run\v2\{new string('a', 64)}\{deepestFile}";
+            var scratchLengthAtLimit = 260 - publishedFileSuffix.Length;
+
+            var atLimit = RepoProcessAppOutputPathBudget.Evaluate(scratchLengthAtLimit, stagedFiles);
+            Assert.Equal(260, atLimit.LongestFullPathLength);
+            Assert.Equal(deepestFile, atLimit.DeepestStagedFile);
+            Assert.False(atLimit.WithinLimit);
+
+            var belowLimit = RepoProcessAppOutputPathBudget.Evaluate(scratchLengthAtLimit - 1, stagedFiles);
+            Assert.Equal(259, belowLimit.LongestFullPathLength);
+            Assert.True(belowLimit.WithinLimit);
+
+            var shortRoot = RepoProcessAppOutputPathBudget.Evaluate(@"C:\Temp\mcg-rp-fixture".Length, stagedFiles);
+            Assert.True(shortRoot.WithinLimit);
+        }
+        finally
+        {
+            DeleteDirectory(scratch.FullName);
+        }
+    }
+
+    [Xunit.Fact]
     public void MissingAppArtifactRefusesWithoutPermittingARebuild()
     {
         if (!OperatingSystem.IsWindows())
@@ -1109,12 +1170,12 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         }
     }
 
+    private static DirectoryInfo CreateRepoProcessScratchDirectory() => Directory.CreateTempSubdirectory("mcg-rp-");
+
     private static PreparedAppOutput PrepareRepoProcessAppOutput(string repositoryRoot)
     {
-        // The runtime cache adds a digest and nested paths. The test host's TEMP can
-        // already be deep enough to exceed Windows PowerShell's path limit.
-        var tempDirectory = Directory.CreateDirectory(
-            Path.Combine(FindCurrentSourceRoot(), ".scratch", Path.GetRandomFileName())).FullName;
+        // Keep the runtime cache outside the checkout so its depth stays independent of the worktree.
+        var tempDirectory = CreateRepoProcessScratchDirectory().FullName;
         var appOutput = Path.Combine(tempDirectory, "app");
         try
         {
@@ -1124,6 +1185,13 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
 
             var repositoryHead = RunGitOutput(repositoryRoot, "rev-parse", "--verify", "HEAD");
             File.WriteAllText(appDll + ".git-head", repositoryHead, Encoding.ASCII);
+
+            var budget = RepoProcessAppOutputPathBudget.Evaluate(
+                tempDirectory.Length, RepoProcessAppOutputPathBudget.ListStagedFiles(appOutput));
+            Assert.True(budget.WithinLimit,
+                $"Staged App file '{budget.DeepestStagedFile}' under scratch root '{tempDirectory}' projects to " +
+                $"{budget.LongestFullPathLength} characters. Windows PowerShell 5.1 requires fewer than " +
+                $"{RepoProcessAppOutputPathBudget.WindowsPowerShellMaxPath} characters.");
 
             // Seal the private cache during setup. Each helper still resolves the App
             // through the real freshness check and cache lookup before launching it.

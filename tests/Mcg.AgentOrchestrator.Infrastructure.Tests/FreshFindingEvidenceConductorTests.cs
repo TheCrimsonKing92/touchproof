@@ -417,7 +417,7 @@ public sealed class FreshFindingEvidenceConductorTests
         using var fixture = new FreshFindingEvidenceFixture(retryReview: false);
         fixture.Attach(fixture.Receipt());
         Assert.True(fixture.Select(out _, out var baselineReason), baselineReason);
-        var dispatchAt = fixture.Reviewer.LastVerification!.DispatchStartedAt!.Value;
+        var dispatchAt = fixture.Reviewer.LastVerification!.DispatchStartedAt!.Value - FreshFindingEvidenceFixture.ProcessStartDelay;
         var wrongTime = dispatchAt.AddMinutes(1);
         fixture.UpdateReviewerSnapshot(snapshot => WithReviewerDelivery(snapshot, context => failure switch
         {

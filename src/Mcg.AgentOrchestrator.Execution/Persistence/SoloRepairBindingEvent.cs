@@ -20,7 +20,7 @@ internal abstract record SoloRepairBindingEvent(string GroupKey)
 }
 
 internal enum SoloRepairGoalFault { Missing, Abandoned }
-internal enum SoloRepairWithdrawalReason { ConflictingProof, SelfBinding }
+internal enum SoloRepairWithdrawalReason { ConflictingProof, SelfBinding, AbandonedRepairGoal }
 internal enum SoloRepairEscalatedReleaseReason { FixedOnMain, OperatorRetired }
 internal enum SoloRepairGroupState { Absent, Reserved, Bound, IntakeEscalated, Retired, RepairEscalated }
 internal enum SoloRepairLinkState { Absent, Linked, Withdrawn, Escalated }

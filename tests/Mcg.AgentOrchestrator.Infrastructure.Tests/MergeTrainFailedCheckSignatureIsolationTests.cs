@@ -218,7 +218,7 @@ public sealed class MergeTrainFailedCheckSignatureIsolationTests(CohortCandidate
         GateReadyCandidateProjection[] projections, int[] indices)
     {
         var result = driver.RunMergeTrain(new(indices.Select(index => projections[index]).ToArray()), goals, Policy, gateOnly: true);
-        Assert.Equal("outcome=Failed attempts=1 fallback=ordinary reason=inconclusive", result.Detail);
+        Assert.Equal($"outcome=Failed attempts=1 failed_checks=[\"{LaunchCheck}\"] fallback=ordinary reason=inconclusive", result.Detail);
         Assert.Empty(result.Ejections);
         var receipt = Assert.IsType<MergeTrainReceipt>(result.RecordedReceipt);
         Assert.Equal(MergeTrainGateOutcome.Failed, receipt.Outcome);

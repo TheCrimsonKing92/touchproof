@@ -98,10 +98,8 @@ public sealed class SoloBaselineRepairEscalatedLinkRecoveryTests
             });
             Store = new(StorePath);
             Store.Retain(Goal.Id.Value, [Finding]);
-            var repair = Kernel.CreateGoal("Cancelled canonical repair");
-            Kernel.CancelGoal(repair.Id, "Fixture cancelled repair");
             Store.ReserveGroup(Finding.GroupKey, "{}");
-            Store.AcknowledgeRepair(Finding.GroupKey, repair.Id.Value);
+            Store.AcknowledgeRepair(Finding.GroupKey, GoalId.New().Value);
 
             Verifier = new(_fixture.Root) { Finding = Finding, RefreshedBaselinePass = validationPasses };
             _coordinator = new(Workspace, Kernel, Verifier, _ => CurrentPair, _ => _fixture.Context,

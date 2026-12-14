@@ -156,10 +156,9 @@ internal static class ReviewerPassingFindingEvidenceRouter
                 item.State == ReviewFindingState.Open && item.Severity != FindingSeverity.Advisory);
             if (retained?.EvidenceRequest is null || normalize(retained.EvidenceRequest) is not { } priorRequest ||
                 BuildFindingEvidenceIdentity(priorRequest) != requestId) continue;
-            var dispatchAt = record.DispatchAttemptAt ?? record.DispatchStartedAt;
-            if (dispatchAt is null || record.CompletedAt < dispatchAt) continue;
-            var dispatch = task.DispatchHistory.SingleOrDefault(item => item.DispatchedAt == dispatchAt && item.GoalId == goal.Id);
-            if (dispatch is null || !string.Equals(dispatch.BaseCommit, candidate, StringComparison.OrdinalIgnoreCase)) continue;
+            var dispatch = FindingEvidenceReceiptSelector.DispatchRecordFor(record, task);
+            var dispatchAt = dispatch?.DispatchedAt;
+            if (dispatch is null || record.CompletedAt < dispatch.DispatchedAt || dispatch.GoalId != goal.Id || !string.Equals(dispatch.BaseCommit, candidate, StringComparison.OrdinalIgnoreCase)) continue;
             if (record.CandidateIdentity is not null && task.LastVerification?.CandidateIdentity is not null &&
                 !CandidateIdentity.AreSameCandidate(record.CandidateIdentity, task.LastVerification.CandidateIdentity)) continue;
             if (record.EvidenceSource == VerificationEvidenceSource.Unspecified &&

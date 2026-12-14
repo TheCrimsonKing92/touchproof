@@ -135,6 +135,8 @@ internal static class CliGateStatsQueryCommand
         Console.WriteLine($"attempt={report.AttemptId}");
         Console.WriteLine($"cause={report.Cause}");
         Console.WriteLine($"verdict={Cell(report.VerdictLine)}");
+        foreach (var check in report.FailedChecks ?? [])
+            Console.WriteLine($"failedCheck={Cell(check)}");
         if (report.Tests.Count == 0) Console.WriteLine("tests=none");
         foreach (var test in report.Tests)
         {

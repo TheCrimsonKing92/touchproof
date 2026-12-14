@@ -36,6 +36,38 @@ public sealed class BriefGapCheckTests
         "Repository path 'src/Other.cs' is outside every Scope entry. Which Scope entry should cover it, or what in-scope path should replace it?");
 
     [Fact]
+    public async Task BuildDirectoryContainingScopedFilesRaisesNoGap()
+    {
+        using var scenario = new Scenario(Scenario.CompleteBrief
+            .Replace("Update `src/Service.cs`.", "Update the scoped files in `src/`.", StringComparison.Ordinal)
+            .Replace("- `src/Service.cs`", "- `src/Service.cs`\n- `src/Other.cs`", StringComparison.Ordinal));
+
+        var result = await scenario.Refine();
+
+        Assert.Equal(RefinementOutcome.AutoRefined, result.Outcome);
+        Assert.Empty(result.Spec.OpenQuestions);
+        Assert.Empty(scenario.Collaboration.Items);
+    }
+
+    [Fact]
+    public async Task CriterionFileRaisesScopeGapOnlyWhenAlsoNamedInBuild()
+    {
+        var brief = Scenario.CompleteBrief.Replace(Scenario.CompletedCriterion,
+            "The result from `src/Other.cs` is returned.", StringComparison.Ordinal);
+        using var scenario = new Scenario(brief);
+
+        var result = await scenario.Refine();
+
+        Assert.Equal(RefinementOutcome.AutoRefined, result.Outcome);
+        Assert.Empty(result.Spec.OpenQuestions);
+        Assert.Empty(scenario.Collaboration.Items);
+
+        await AssertSingleGap(brief.Replace("Update `src/Service.cs`.", "Update `src/Other.cs`.", StringComparison.Ordinal),
+            "OutOfScopePath",
+            "Repository path 'src/Other.cs' is outside every Scope entry. Which Scope entry should cover it, or what in-scope path should replace it?");
+    }
+
+    [Fact]
     public async Task MarkedNewFilesInExplicitScopeDoNotRaiseGaps()
     {
         using var scenario = new Scenario(Scenario.CompleteBrief

@@ -52,7 +52,7 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImpactAttribution : Accept
     {
         WithTrain(ownership: false, (repo, driver, selection, goals, result, verifier) =>
         {
-            Assert.Equal("outcome=Failed attempts=1 fallback=ordinary reason=inconclusive", result.Detail);
+            Assert.Equal("""outcome=Failed attempts=1 failed_checks=["train"] fallback=ordinary reason=inconclusive""", result.Detail);
             Assert.Equal(1, verifier.RunCount);
             Assert.Empty(result.Ejections);
             Assert.Equal(selection.Members.SelectMany(member => member.LandingPaths), verifier.ChangedFiles[0]);

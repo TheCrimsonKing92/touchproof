@@ -34,7 +34,7 @@ public sealed class CliAttentionAgentReadEnvelopeContractTests : CliTaskQueryTes
             Assert.Equal(payload.GetRawText(), AssertEnvelope(list.RootElement, unlinked: true).GetRawText());
             var row = Assert.Single(payload.GetProperty("waits").EnumerateArray());
             Assert.Equal(new[] { "id", "goalId", "taskId", "kind", "question", "plannerIdentity", "plannerEvidence", "owner", "availability", "nextAction", "requestedAt",
-                "isAutoDefaultable", "isDismissible", "isAnswerRequired", "isExternallyBlocked", "resumeCommand" },
+                "isAutoDefaultable", "isDismissible", "isAnswerRequired", "isGateOwned", "isExternallyBlocked", "resumeCommand" },
                 row.EnumerateObject().Select(property => property.Name));
             Assert.Equal(wait.Id.Value, row.GetProperty("id").GetString());
             Assert.Equal(goal.Id.Value, row.GetProperty("goalId").GetString());
@@ -46,6 +46,7 @@ public sealed class CliAttentionAgentReadEnvelopeContractTests : CliTaskQueryTes
             Assert.True(row.GetProperty("isAutoDefaultable").GetBoolean());
             Assert.False(row.GetProperty("isDismissible").GetBoolean());
             Assert.True(row.GetProperty("isAnswerRequired").GetBoolean());
+            Assert.False(row.GetProperty("isGateOwned").GetBoolean());
             Assert.False(row.GetProperty("isExternallyBlocked").GetBoolean());
             Assert.Equal(wait.ResumeCommand, row.GetProperty("resumeCommand").GetString());
             var rows = payload.GetProperty("items").EnumerateArray().ToArray();
@@ -105,6 +106,61 @@ public sealed class CliAttentionAgentReadEnvelopeContractTests : CliTaskQueryTes
         var row = Assert.Single(payload.GetProperty("waits").EnumerateArray());
         Assert.Equal(wait.TaskId!.Value, row.GetProperty("taskId").GetString());
         Assert.Equal("2026-10-06T00:00:00.0000000Z", row.GetProperty("requestedAt").GetString());
+    }
+
+    [Fact]
+    public void GateOwnedProspectiveWaitsRenderGateOwnedNotAnswerRequired()
+    {
+        var goalId = new GoalId("d240dc0faaaaaaaaaaaaaaaaaaaaaaaa");
+        var time = new FixedTimeProvider();
+        const string gateOwner = "acceptance-gate";
+        string[] selectors = [nameof(CliAttentionAgentReadEnvelopeContractTests)];
+        var gateWaits = Enumerable.Range(1, 4).Select(index =>
+        {
+            var question = $"Verify acceptance criterion {index}.";
+            return new HumanInputRequest(new HumanInputRequestId($"gate-wait-{index}"),
+                goalId, null, question, time.GetUtcNow(),
+                kind: HumanWaitKind.ProspectiveAcceptanceEvidence, isAnswerRequired: true,
+                evidenceOwner: gateOwner, testNames: selectors,
+                plannerEvidence: new PlannerEvidencePayload(index, $"criterion-{index}", "post-implementation",
+                    gateOwner, question, "Candidate needs acceptance evidence.", null, null, selectors));
+        }).ToArray();
+        var operatorWait = new HumanInputRequest(new HumanInputRequestId("operator-wait"),
+            goalId, null, "Confirm the operator observation.", time.GetUtcNow(),
+            kind: HumanWaitKind.ProspectiveAcceptanceEvidence, isAnswerRequired: true, evidenceOwner: "operator");
+
+        using var json = JsonDocument.Parse(AttentionAgentReadView.Render([.. gateWaits, operatorWait], [], time));
+        var rows = AssertEnvelope(json.RootElement).GetProperty("waits").EnumerateArray().ToArray();
+        Assert.Equal(5, rows.Length);
+        foreach (var wait in gateWaits)
+        {
+            var row = Assert.Single(rows, candidate => candidate.GetProperty("id").GetString() == wait.Id.Value);
+            Assert.Equal(gateOwner, row.GetProperty("owner").GetString());
+            Assert.False(row.GetProperty("isAnswerRequired").GetBoolean());
+            Assert.True(row.GetProperty("isGateOwned").GetBoolean());
+        }
+
+        var operatorRow = Assert.Single(rows,
+            candidate => candidate.GetProperty("id").GetString() == operatorWait.Id.Value);
+        Assert.Equal("operator", operatorRow.GetProperty("owner").GetString());
+        Assert.True(operatorRow.GetProperty("isAnswerRequired").GetBoolean());
+        Assert.False(operatorRow.GetProperty("isGateOwned").GetBoolean());
+    }
+
+    [Fact]
+    public void GateOwnedWaitOfOtherKindKeepsAnswerRequired()
+    {
+        var time = new FixedTimeProvider();
+        var wait = new HumanInputRequest(new HumanInputRequestId("planner-wait"),
+            new GoalId("d240dc0faaaaaaaaaaaaaaaaaaaaaaaa"), null, "Confirm the planner prerequisite.", time.GetUtcNow(),
+            kind: HumanWaitKind.PlannerPrerequisiteEvidence, isAnswerRequired: true, evidenceOwner: "acceptance-gate");
+
+        using var json = JsonDocument.Parse(AttentionAgentReadView.Render([wait], [], time));
+        var row = Assert.Single(AssertEnvelope(json.RootElement).GetProperty("waits").EnumerateArray());
+        Assert.Equal(wait.Id.Value, row.GetProperty("id").GetString());
+        Assert.Equal("acceptance-gate", row.GetProperty("owner").GetString());
+        Assert.True(row.GetProperty("isAnswerRequired").GetBoolean());
+        Assert.False(row.GetProperty("isGateOwned").GetBoolean());
     }
 
     [Fact]

@@ -11,7 +11,7 @@ internal static class WorkerBuildTerminalDecision
     internal static (WorkerBuildOutcome Outcome, int? CompilerExitCode, string Diagnostic) Decide(
         IReadOnlyList<WorkerBuildObservation> observations, IReadOnlyList<string> projects,
         IReadOnlyList<int?> exits, StopCause cause, TimeSpan budget, DateTimeOffset now, int? workerPid = null,
-        WorkerBuildRestoreFailureReader.RestoreFailure? restoreFailure = null)
+        WorkerBuildRestoreFailureReader.RestoreFailure? restoreFailure = null, string? budgetDerivation = null)
     {
         var slot = observations.FirstOrDefault(o => o.Phase == WorkerBuildPhase.BuildSlotAcquired);
         if (cause == StopCause.QueueDeadline && slot is not null)
@@ -66,6 +66,7 @@ internal static class WorkerBuildTerminalDecision
             : $"before {project} launched";
         return (started ? WorkerBuildOutcome.TimeoutAfterStart : WorkerBuildOutcome.Interrupted, null,
             $"Compile deadline {bound} passed {detail}; {earlier} earlier projects exited 0; queue {queue} (custody {custodyTime}, slot {slotTime})."
+            + (budgetDerivation is null ? "" : $" Applied budget {bound} ({budgetDerivation}).")
             + (started ? PerProjectTiming(observations, projects, now) : ""));
     }
 

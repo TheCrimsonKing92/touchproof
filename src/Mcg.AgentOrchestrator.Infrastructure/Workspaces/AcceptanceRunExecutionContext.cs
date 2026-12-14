@@ -88,6 +88,8 @@ public sealed record AcceptanceRunExecutionOptions(
     string? PinnedMainCommit = null)
 {
     internal Action<AcceptanceSelectedExecutionRecord?>? GateOutcomeSelectionSink { get; init; }
+    internal Action<IReadOnlyList<AcceptanceLaneWaitOccurrence>, AcceptanceFailureTimeline?>? LaneWaitTimelineSink { get; init; }
+    internal Action? FailureTimelineFaultForTests { get; init; }
     internal bool RetainFocusedBaselineArtifacts { get; init; }
     internal long? TreeOutputStoreMaxBytes { get; init; }
     internal AcceptanceAttemptArtifactCustodyContext? ArtifactCustody { get; init; }
@@ -129,7 +131,8 @@ internal abstract class AcceptanceRunExecutionOwner : IAcceptanceRunExecutionCon
     private int _resourcesReleased;
     private protected AcceptanceLaneWaitCollector? _laneWaitCollector;
     public AcceptanceLaneWaitCollector GetLaneWaitCollector(TimeProvider clock) =>
-        LazyInitializer.EnsureInitialized(ref _laneWaitCollector, () => new AcceptanceLaneWaitCollector(RunId, clock));
+        LazyInitializer.EnsureInitialized(ref _laneWaitCollector, () => new AcceptanceLaneWaitCollector(RunId, clock,
+            _options.LaneWaitTimelineSink is not null, _options.FailureTimelineFaultForTests));
 
     protected AcceptanceRunExecutionOwner(
         string runId,
@@ -337,8 +340,13 @@ internal abstract class AcceptanceRunExecutionOwner : IAcceptanceRunExecutionCon
             return;
         try
         {
-            if (_laneWaitCollector is not null)
-                _options.LaneWaitSink?.Invoke(_laneWaitCollector.Snapshot());
+            if (_laneWaitCollector is { } collector)
+            {
+                if (_options.LaneWaitTimelineSink is { } sink)
+                    sink(collector.Snapshot(), collector.Timeline?.Snapshot());
+                else
+                    _options.LaneWaitSink?.Invoke(collector.Snapshot());
+            }
         }
         catch (Exception) { /* Optional diagnostics cannot fail teardown or acceptance. */ }
         var releaseOutcome = (OwnedRunRootReleaseOutcome)Volatile.Read(ref _releaseOutcome);

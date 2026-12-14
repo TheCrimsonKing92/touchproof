@@ -4,6 +4,10 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed class WorkerBuildReceiptObservationTests : IDisposable
 {
+    private const string LegacyRow = """
+        {"recorded_at":"2026-12-01T00:00:00Z","goal_id":"goal","origin":"worker-check","tree_digest":"digest","projects":["project.csproj"],"wall_ms":1000,"cpu_ms":null,"cpu_ms_unavailable_reason":"accounting-unavailable","cache":"none","version":1}
+        """;
+
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("worker-build-receipt-");
 
     [Theory]
@@ -41,7 +45,47 @@ public sealed class WorkerBuildReceiptObservationTests : IDisposable
         Assert.Equal(1000d, receipt.WallMs);
     }
 
-    private BuildReceipt Record(string publication, TreeBuildOutputRestore? restore, bool restored = false)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Record_AppliedBudget_RoundTripsForCompiledAndRestoredRows(bool restored)
+    {
+        var applied = TimeSpan.FromMilliseconds(720_125);
+        const string derivation = "projects=1 rows=3 factor=1.5 branch=sized";
+        var receipt = Record("test-publication", null, restored, new(applied, derivation, 3, []));
+
+        Assert.Equal(restored ? "hit" : "none", receipt.Cache);
+        Assert.Equal(new BuildReceiptBudget(applied.TotalMilliseconds, derivation), receipt.Budget);
+    }
+
+    [Fact]
+    public void TryParse_LegacyRowWithoutBudget_AcceptsAndOmitsBudgetOnWrite()
+    {
+        Assert.True(BuildReceipt.TryParse(LegacyRow, out var receipt));
+        Assert.NotNull(receipt);
+        Assert.Null(receipt.Budget);
+        Assert.DoesNotContain("\"budget\"", receipt.ToJson());
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("""{"derivation":"sized"}""")]
+    [InlineData("""{"budget_ms":1000}""")]
+    [InlineData("""{"budget_ms":-1,"derivation":"sized"}""")]
+    [InlineData("""{"budget_ms":1e309,"derivation":"sized"}""")]
+    [InlineData("""{"budget_ms":1000,"derivation":" "}""")]
+    [InlineData("""{"budget_ms":1000,"derivation":"first\nsecond"}""")]
+    public void TryParse_MalformedBudget_RejectsRow(string budgetJson)
+    {
+        var line = LegacyRow[..^1] + ",\"budget\":" + budgetJson + "}";
+
+        Assert.False(BuildReceipt.TryParse(line, out var receipt));
+        Assert.Null(receipt);
+    }
+
+    private BuildReceipt Record(string publication, TreeBuildOutputRestore? restore, bool restored = false,
+        WorkerBuildBudgetSizing.Result? budget = null)
     {
         var at = DateTimeOffset.UnixEpoch;
         var process = new WorkerBuildProcess(1, at, "dotnet");
@@ -59,7 +103,7 @@ public sealed class WorkerBuildReceiptObservationTests : IDisposable
         var rows = new List<string>();
         var observation = new WorkerBuildReceiptObservation(new BuildReceiptLedger((_, line) => rows.Add(line)));
 
-        observation.Record(invocation, publication, restore);
+        observation.Record(invocation, publication, restore, budget: budget);
 
         var row = Assert.Single(rows);
         Assert.True(BuildReceipt.TryParse(row, out var receipt));

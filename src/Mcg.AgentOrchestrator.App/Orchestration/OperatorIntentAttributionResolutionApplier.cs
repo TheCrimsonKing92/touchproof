@@ -26,8 +26,13 @@ internal sealed class OperatorIntentAttributionResolutionApplier(
 
         var current = readCurrentRevisions(goal);
         var store = new SoloBaselineRepairStore(storePath);
+        var finding = payload.Resolution == AttributionResolutionOperatorIntentPayload.Inherited &&
+            current is { BranchRevision: { } candidate, MainRevision: { } main }
+            ? store.ReadUnresolvedAttributionFinding(goal.Id.Value, candidate, main)
+            : null;
+        var signature = ReadCandidateFailureSignature(finding);
         var outcome = store.ResolveUnresolvedAttribution(goal.Id.Value, current?.BranchRevision, current?.MainRevision,
-            payload, intent.Id, now, out var retirement);
+            payload, intent.Id, now, out var retirement, signature, signatureSource: finding);
         switch (outcome)
         {
             case SoloRepairOperatorResolutionOutcome.Applied:
@@ -43,6 +48,25 @@ internal sealed class OperatorIntentAttributionResolutionApplier(
             default:
                 throw new ArgumentOutOfRangeException(nameof(outcome), outcome, null);
         }
+    }
+
+    private static SoloRepairFailureSignature? ReadCandidateFailureSignature(SoloRepairFinding? finding)
+    {
+        if (finding is not { Proof: { } proof, CandidateArtifacts: { Count: > 0 } artifacts }) return null;
+
+        string? resultsRoot;
+        try
+        {
+            resultsRoot = Path.GetDirectoryName(Path.GetFullPath(proof.Path));
+        }
+        catch (Exception ex) when (SoloAcceptanceFailureReceiptReader.IsRepairEvidenceError(ex))
+        {
+            return null;
+        }
+
+        return resultsRoot is null ? null : SoloAcceptanceFailureReceiptReader.ReadFocusedFailureSignature(
+            new SoloRepairCheckReceipt(AttributionResolutionOperatorIntentPayload.Inherited, "", [], artifacts),
+            finding.Identity, resultsRoot);
     }
 
     internal string? RecoverRetirementDetail(GoalId goal, string intentId) => DescribeRetirement(

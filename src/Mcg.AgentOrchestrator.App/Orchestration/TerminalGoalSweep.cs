@@ -1555,20 +1555,23 @@ internal static partial class TerminalGoalSweep
         GoalGitFactIndex branchFactIndex,
         GoalAcceptanceSummary? acceptance = null)
     {
-        if (acceptance is { PendingHumanInputCount: > 0 } &&
-            GoalAcceptanceStatusProjector.BuildPendingHumanWaitAttentionCommand(
-                kernel,
-                goal.Id,
-                prefix) is { } attentionCommand)
-        {
-            return TerminalGoalRemedy.OperatorOnly(goal.Id, prefix, attentionCommand);
-        }
-
         var branchHeadSha = branchFactIndex.TryGetGoalBranchTip(goal.Id);
         var journal = GoalOperationJournal.Read(executionDirectory, goal.Id);
         var passedGate = GoalOperationJournal.NewestPassedGateForBranch(
             journal,
             branchHeadSha);
+
+        // The conductor's acceptance gate can satisfy these prospective waits before landing.
+        if (acceptance is { PendingHumanInputCount: > 0 } &&
+            GoalAcceptanceStatusProjector.BuildPendingHumanWaitAttentionCommand(
+                kernel,
+                goal.Id,
+                prefix,
+                excludeGateSatisfiable: passedGate is null) is { } attentionCommand)
+        {
+            return TerminalGoalRemedy.OperatorOnly(goal.Id, prefix, attentionCommand);
+        }
+
         var newerGuardAbort = journal.Entries
             .Where(entry =>
                 !string.IsNullOrWhiteSpace(branchHeadSha) &&

@@ -241,11 +241,15 @@ internal static class MergeTrainReceiptTransitions
             return command.ExecuteNonQuery();
         }
 
+        // A replacement receipt generation takes the next rowid so lookups can use save order.
         internal static void SaveReceipt(SqliteConnection connection, SqliteTransaction transaction,
             string train, string receipt, string payload) => Write(connection, transaction, """
             INSERT INTO merge_train_receipts(train_id, receipt_id, payload_json)
             VALUES($train, $receipt, $payload)
-            ON CONFLICT(train_id) DO UPDATE SET receipt_id=excluded.receipt_id, payload_json=excluded.payload_json;
+            ON CONFLICT(train_id) DO UPDATE SET
+                receipt_id=excluded.receipt_id,
+                payload_json=excluded.payload_json,
+                rowid=(SELECT MAX(rowid) FROM merge_train_receipts) + 1;
             """, ("$train", train), ("$receipt", receipt), ("$payload", payload));
 
         internal static void UpdateReceipt(SqliteConnection connection, SqliteTransaction transaction,

@@ -15,7 +15,8 @@ internal static class TickStepLedgerReader
         ["owned_root_reap_steps"] = ConductorTickStepLedger.OwnedRootSubStepNames,
         ["kernel_reload_steps"] = ConductorTickStepLedger.KernelReloadNames,
         ["admission_steps"] = ConductorTickStepLedger.AdmissionNames,
-        ["board_fill_steps"] = ConductorTickStepLedger.BoardFillNames
+        ["board_fill_steps"] = ConductorTickStepLedger.BoardFillNames,
+        ["judge_panel_steps"] = ConductorJudgePanelStepNames.All
     };
 
     internal static IReadOnlyList<string> StepNames { get; } =

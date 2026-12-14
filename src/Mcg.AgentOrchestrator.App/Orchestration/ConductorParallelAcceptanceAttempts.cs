@@ -305,6 +305,9 @@ internal sealed record ConductorParallelAcceptanceAttempt(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonConverter(typeof(AcceptanceLaneWaitJsonConverter))]
     public IReadOnlyList<AcceptanceLaneWaitOccurrence>? LaneWaits { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(AcceptanceFailureTimelineJsonConverter))]
+    public AcceptanceFailureTimeline? FailureTimeline { get; init; }
     public string? IntegrationBranch { get; init; }
     public string? StateDirectory { get; init; }
     public string? ProjectName { get; init; }
@@ -2459,16 +2462,16 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 ResultsPrefix: prefix,
                 LivenessCheckHint: attempt.MetadataPath, AttemptMemberGoalIds: [candidate.Goal.Id],
                 MemberTestRemovals: MemberDeclaredTestRemovals.FromMembers([(candidate.Goal.Id, candidate.Goal.Objective)]),
-                LaneWaitSink: observations => PersistLaneWaits(attempt, observations),
                 PreReviewEvidenceReceipts: attempt.Kind == GateDispatchKind
                     ? SoloLandingGateExecutionOptions.SnapshotPreReviewEvidence(candidate.Goal) : null)
             {
-                GateOutcomeSelectionSink = attempt.Kind == GateDispatchKind ? captureGateSelection : null
+                GateOutcomeSelectionSink = attempt.Kind == GateDispatchKind ? captureGateSelection : null,
+                LaneWaitTimelineSink = (observations, timeline) => PersistLaneWaits(attempt, observations, timeline)
             });
     }
 
     internal void PersistLaneWaits(ConductorParallelAcceptanceAttempt attempt,
-        IReadOnlyList<AcceptanceLaneWaitOccurrence> observations)
+        IReadOnlyList<AcceptanceLaneWaitOccurrence> observations, AcceptanceFailureTimeline? timeline = null)
     {
         // Includes cancelled/faulted lanes without a result/TRX. Same metadata and write lock
         // as the existing lease receipts; this optional write cannot change a gate verdict.
@@ -2478,7 +2481,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             {
                 var current = TryReadAttemptFile(attempt.MetadataPath);
                 if (current?.AttemptId == attempt.AttemptId)
-                    WriteAttemptFile(current with { LaneWaits = observations });
+                    WriteAttemptFile(current with { LaneWaits = observations, FailureTimeline = timeline });
             }
         }
         catch (Exception) { /* Advisory diagnostics. */ }

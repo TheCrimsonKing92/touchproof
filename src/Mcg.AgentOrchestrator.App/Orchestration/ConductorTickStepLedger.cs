@@ -11,6 +11,7 @@ internal sealed partial class ConductorTickStepLedger
 {
     private const string KernelReloadStepName = "kernel-reload";
     private const string BoardFillStepName = "board-fill";
+    private const string JudgePanelStepName = "judge-panel";
 
     internal static readonly IReadOnlyList<string> WalkNames = Array.AsReadOnly(new[]
     {
@@ -53,7 +54,7 @@ internal sealed partial class ConductorTickStepLedger
     internal static readonly IReadOnlyList<string> PrewalkNames = Array.AsReadOnly(new[]
     {
         "retire-until-goal-lessons", "workspace-intents", "steward", "author", "store-evidence",
-        "judge-panel", BoardFillStepName, "eligibility"
+        JudgePanelStepName, BoardFillStepName, "eligibility"
     });
     private const string OwnedRootReap = "owned-root-reap";
     internal static readonly IReadOnlyList<string> OwnedRootSubStepNames = Array.AsReadOnly(new[]
@@ -483,7 +484,8 @@ internal sealed partial class ConductorTickStepLedger
     {
         lock (_gate)
         {
-            var unknown = UnknownStepNames(phase, names);
+            var known = ReferenceEquals(names, PrewalkNames) ? names.Concat(ConductorJudgePanelStepNames.All) : names;
+            var unknown = UnknownStepNames(phase, known);
             // Keep zero-millisecond child entries inline for their call counts.
             if (ReferenceEquals(names, SweepNames) && OwnedRootSubStepNames.Any(name =>
                 Step(phase, name).Ticks >= TimeSpan.TicksPerMillisecond))
@@ -501,15 +503,29 @@ internal sealed partial class ConductorTickStepLedger
         string FormatStep(string name)
         {
             var value = Step(phase, name);
-            var ticks = value.Ticks;
+            var ticks = name == JudgePanelStepName ? value.InclusiveTicks : value.Ticks;
             if (name == OwnedRootReap)
                 ticks += OwnedRootSubStepNames.Sum(child => Step(phase, child).Ticks);
             return FormatStepValue(name, ticks, value.Calls);
         }
-
-        static string FormatStepValue(string name, long ticks, long calls) =>
-            FormattableString.Invariant($"{name}:{ticks / TimeSpan.TicksPerMillisecond}:{calls}");
     }
+
+    internal string FormatJudgePanelSteps(string phase)
+    {
+        lock (_gate)
+        {
+            var own = Step(phase, JudgePanelStepName);
+            var children = ConductorJudgePanelStepNames.All.Select(name =>
+            {
+                var value = Step(phase, name);
+                return FormatStepValue(name, value.Ticks, value.Calls);
+            });
+            return $"{FormatStepValue("own", own.Ticks, own.Calls)},{string.Join(',', children)}";
+        }
+    }
+
+    private static string FormatStepValue(string name, long ticks, long calls) =>
+        FormattableString.Invariant($"{name}:{ticks / TimeSpan.TicksPerMillisecond}:{calls}");
 
     private StepTiming Step(string phase, string name) => _steps.GetValueOrDefault((phase, name));
 

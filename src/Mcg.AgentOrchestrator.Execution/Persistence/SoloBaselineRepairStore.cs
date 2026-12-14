@@ -24,7 +24,7 @@ internal sealed record SoloRepairFinding(string Candidate, string Main, string B
     public SoloRepairAttributionPair? OperatorAttributionPair { get; init; }
     internal string? RequestIdentity => LegacyRequest ?? Request;
     internal string GroupKey => SoloBaselineRepairStore.Key(Project, Identity);
-    internal string LegacyGroupKey => SoloBaselineRepairStore.Key(Baseline.ToLowerInvariant(), Check, Project,
+    internal string LegacyGroupKey => SoloBaselineRepairStore.Key((Baseline ?? string.Empty).ToLowerInvariant(), Check, Project,
         RequestIdentity, BaselineCheck, Identity);
     internal string Key => SoloBaselineRepairStore.Key(Candidate, Main, Check, Identity);
     internal bool HasSameSelection(SoloRepairFinding other) =>
@@ -63,6 +63,13 @@ internal sealed record SoloRepairEscalatedLinkRetirement(string FindingKey, int 
     SoloRepairOperatorResolution Resolution);
 internal enum SoloRepairOperatorResolutionOutcome { Applied, Replayed, NoUnresolvedAttribution, FindingNotRetained }
 
+[JsonConverter(typeof(JsonStringEnumConverter<SoloRepairCheckReason>))]
+internal enum SoloRepairCheckReason
+{
+    [JsonStringEnumMemberName("zero-selection")]
+    ZeroSelection
+}
+
 internal sealed record SoloRepairCheckReceipt(string Outcome, string Detail, IReadOnlyList<SoloAcceptanceArtifact> Artifacts,
     IReadOnlyList<SoloAcceptanceArtifact>? CandidateArtifacts = null, string? Feedback = null,
     SoloAcceptanceArtifact? Proof = null)
@@ -70,6 +77,8 @@ internal sealed record SoloRepairCheckReceipt(string Outcome, string Detail, IRe
     public bool LaneEnvironmentVerified { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SoloRepairCheckTiming? Timing { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SoloRepairCheckReason? Reason { get; init; }
 }
 internal sealed record SoloRepairVerifierResult(string Identity, SoloRepairCheckReceipt Receipt, bool ProjectBound = false)
 {
@@ -335,13 +344,22 @@ internal sealed class SoloBaselineRepairStore
                 SoloBaselineRepairTransitions.ReadLinkGeneration(transaction, groupKey, goal)), now);
     }
 
+    internal SoloRepairFinding? ReadUnresolvedAttributionFinding(string goal, string candidate, string main)
+    {
+        using var db = Open();
+        using var transaction = db.BeginTransaction(deferred: true);
+        var findingKey = SoloBaselineRepairTransitions.ReadUnresolvedAttribution(db, transaction, goal, candidate, main);
+        return findingKey is null ? null : ReadResolvableFinding(db, transaction, new(goal, findingKey, candidate, main)).Finding;
+    }
+
     internal SoloRepairOperatorResolutionOutcome ResolveUnresolvedAttribution(string goal, string? candidate, string? main,
         AttributionResolutionOperatorIntentPayload payload, string intentId, DateTimeOffset appliedAt) =>
         ResolveUnresolvedAttribution(goal, candidate, main, payload, intentId, appliedAt, out _);
 
     internal SoloRepairOperatorResolutionOutcome ResolveUnresolvedAttribution(string goal, string? candidate, string? main,
         AttributionResolutionOperatorIntentPayload payload, string intentId, DateTimeOffset appliedAt,
-        out SoloRepairEscalatedLinkRetirement? escalatedRetirement)
+        out SoloRepairEscalatedLinkRetirement? escalatedRetirement,
+        SoloRepairFailureSignature? failureSignature = null, SoloRepairFinding? signatureSource = null)
     {
         using var db = Open();
         using var transaction = db.BeginTransaction(deferred: false);
@@ -377,9 +395,16 @@ internal sealed class SoloBaselineRepairStore
         {
             OperatorAttributionPair = pair,
             Inherited = inherited,
+            Baseline = inherited ? pair.Main : finding.Baseline,
             Reason = null,
             Feedback = inherited ? null : finding.Feedback ?? payload.Explanation
         };
+        // Use the signature only if the retained finding and its candidate evidence still match the caller's read.
+        if (inherited && failureSignature is not null && signatureSource is not null &&
+            AttributionFindingKey(signatureSource) == findingKey && signatureSource.Proof == finding.Proof &&
+            finding.CandidateArtifacts is { } candidateArtifacts && candidateArtifacts.SequenceEqual(signatureSource.CandidateArtifacts))
+            classified = classified with { FailureSignature = failureSignature };
+
         using var update = retired
             ? Command(db, """
                 UPDATE solo_repair_finding SET retired_by_attempt = $attempt, focused_retirement = 0

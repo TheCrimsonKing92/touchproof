@@ -6,6 +6,9 @@ public sealed class ConductorAuthorAnswerRoutingTests
 {
     private const string Scenario = "Seed two goals in the fixture store and assert the stub flag.";
     private const string Canonical = "supply-reproducing-scenario: " + Scenario;
+    private const string SettlingSentence = "The typed exception must derive from InvalidDataException so existing handlers keep catching it.";
+    private const string ReplayBrief = "Add a typed exception for malformed input. " + SettlingSentence;
+    private const string QuotingAnswer = "supply-reproducing-scenario: " + SettlingSentence;
 
     [Xunit.Theory]
     [Xunit.InlineData(Canonical, null, Canonical)]
@@ -78,6 +81,56 @@ public sealed class ConductorAuthorAnswerRoutingTests
         Xunit.Assert.DoesNotContain("supply-reproducing-scenario", runtime);
         Xunit.Assert.Equal(runtime, feasibility.Replace("\n" + ConductorAuthorPrompt.FeasibilityDispositions, ""));
     }
+
+    [Xunit.Fact]
+    public void Feasibility_brief_quote_without_source_line_escalates()
+    {
+        var route = ConductorAuthorAnswerRouting.Decide(BriefQuoteItem(AcceptanceCriterionFeasibility.ForkKind),
+            QuotingAnswer, [], ReplayBrief, [SettlingSentence]);
+
+        Xunit.Assert.Equal("missing-evidence", route.EscalationReason);
+        Xunit.Assert.Null(route.GroundedCitations);
+    }
+
+    [Xunit.Fact]
+    public void Feasibility_brief_quote_with_source_line_is_accepted()
+    {
+        var item = BriefQuoteItem(AcceptanceCriterionFeasibility.ForkKind);
+        var route = ConductorAuthorAnswerRouting.Decide(item, QuotingAnswer, ["src/Runtime.cs:12"],
+            ReplayBrief, [SettlingSentence]);
+        var withoutSource = ConductorAuthorAnswerRouting.Decide(item, QuotingAnswer, [], ReplayBrief, [SettlingSentence]);
+
+        Xunit.Assert.Null(route.EscalationReason);
+        Xunit.Assert.Equal(QuotingAnswer, route.SubmittedText);
+        Xunit.Assert.Null(route.GroundedCitations);
+        Xunit.Assert.Equal("missing-evidence", withoutSource.EscalationReason);
+    }
+
+    [Xunit.Fact]
+    public void Non_feasibility_brief_quote_still_grounds()
+    {
+        var item = BriefQuoteItem("runtime");
+        var route = ConductorAuthorAnswerRouting.Decide(item, QuotingAnswer, [], ReplayBrief, [SettlingSentence]);
+        var feasibility = ConductorAuthorAnswerRouting.Decide(item with { ForkKind = AcceptanceCriterionFeasibility.ForkKind },
+            QuotingAnswer, [], ReplayBrief, [SettlingSentence]);
+
+        Xunit.Assert.Null(route.EscalationReason);
+        Xunit.Assert.Equal(new[] { SettlingSentence }, route.GroundedCitations);
+        Xunit.Assert.Null(feasibility.GroundedCitations);
+    }
+
+    [Xunit.Fact]
+    public void Feasibility_prompt_says_brief_quote_is_not_evidence()
+    {
+        const string guidance = "The question challenges the feasibility of the goal brief itself, so a brief quote is not evidence and you must cite a checked repository source line in evidenceReferences or choose `re-scope: <replacement criterion>`.";
+
+        Xunit.Assert.Contains(guidance, Render(AcceptanceCriterionFeasibility.ForkKind));
+        Xunit.Assert.DoesNotContain(guidance, Render("runtime"));
+        Xunit.Assert.DoesNotContain(guidance, Render(null));
+    }
+
+    private static ConductorAuthorItem BriefQuoteItem(string forkKind) =>
+        Item(forkKind) with { Question = "May the typed exception derive from Exception because InvalidDataException is sealed?" };
 
     private static string Render(string? forkKind) =>
         ConductorAuthorPrompt.Render(new ConductorAuthorRoundInput(Item(forkKind), "brief", "spec", null));

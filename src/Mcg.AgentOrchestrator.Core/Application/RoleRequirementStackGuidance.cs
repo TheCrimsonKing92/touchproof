@@ -32,6 +32,7 @@ internal static class RoleRequirementStackGuidance
                 SdlcRolePromptRequirements.DeveloperTestExecution =>
                     stack == ProjectStack.Go ? GoDeveloperReport : NeutralDeveloperReport,
                 DeveloperBuild => stack == ProjectStack.Go ? GoDeveloperBuild : NeutralDeveloperBuild,
+                SdlcRolePromptRequirements.DeveloperBuildRequestContinuation => null,
                 TesterEvidence => stack == ProjectStack.Go ? GoTesterEvidence : NeutralTesterEvidence,
                 TesterBuild => stack == ProjectStack.Go ? GoTesterBuild : NeutralTesterBuild,
                 TesterSelection => stack == ProjectStack.Go ? GoTesterSelection : null,

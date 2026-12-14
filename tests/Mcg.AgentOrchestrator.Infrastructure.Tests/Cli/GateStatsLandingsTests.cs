@@ -5,6 +5,7 @@ using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 using SoloOutcome = Mcg.AgentOrchestrator.App.Orchestration.ConductorParallelAcceptanceAttemptOutcome;
 
@@ -26,8 +27,85 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
         Assert.True(CliReadOnlyCommandRunner.IsReadOnlyCommand(args));
         CliCommandHelp.ThrowIfInvalidFlags(args);
         using var document = JsonDocument.Parse(CaptureConsole(() => CliGateStatsQueryCommand.Execute(args, workspace)));
+        AssertJson(HandComputedReportWithoutRemoteWork(), document.RootElement);
 
-        var expected = new
+        var text = CaptureConsole(() => CliGateStatsQueryCommand.Execute(["gate-stats", "landings"], workspace));
+        Assert.Contains("builds.gate.cpuSeconds.value=unknown\tbuilds.gate.cpuSeconds.unknownContributors=1", text);
+        Assert.Contains("builds.worker-check.cpuSeconds.partial=true", text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Landings_MissingOrEmptyRemoteStoreLeavesExistingValuesUnchanged(bool emptyStore)
+    {
+        var sources = IsolatedSources();
+        SeedTwoLandings(sources);
+        if (emptyStore)
+            File.WriteAllText(sources.RemoteHealthPath, "");
+        Assert.Equal(emptyStore, File.Exists(sources.RemoteHealthPath));
+
+        using var document = JsonDocument.Parse(Run(sources, ["--json"]));
+        AssertJson(HandComputedReportWithoutRemoteWork(), document.RootElement);
+    }
+
+    [Fact]
+    public void Landings_AllocatesRemoteLaneCpuAcrossSharedGatesAndGoals()
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(_root);
+        var sources = GateLandingsSources.FromWorkspace(workspace);
+        Assert.Equal(RemoteExecutorHealthLedger.ResolveStorePath(workspace.ExecutionDirectory), sources.RemoteHealthPath);
+        WriteEvents(sources, "a", Event("a", "GoalCreated", 0, 0), Event("a", "GoalLanded", 5, 1));
+        WriteEvents(sources, "b", Event("b", "GoalCreated", 0, 0), Event("b", "GoalLanded", 6, 1));
+        WriteGrouped(sources, "train-ab", ["a", "b"]);
+        WriteSolo(sources, "b", "solo-b", SoloOutcome.Passed, minute: 1);
+        WriteSolo(sources, "c", "solo-c", SoloOutcome.Passed, minute: 1);
+        Write(sources.RemoteHealthPath, "{malformed");
+        AppendRemote(sources, "train-ab", 8, goalId: "a", minute: 7);
+        AppendRemote(sources, "focused-a", 3, goalId: "a");
+        AppendRemote(sources, "orphan", 100);
+        AppendRemote(sources, "focused-c", 50, goalId: "c");
+        AppendRemote(sources, "solo-c", 40, goalId: "a");
+        AppendRemote(sources, "late-focused-a", 30, goalId: "a", minute: 7);
+
+        using var measured = JsonDocument.Parse(CaptureConsole(() =>
+            CliGateStatsQueryCommand.Execute(["gate-stats", "landings", "--json"], workspace)));
+        var rows = measured.RootElement.GetProperty("landings").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "b", "a" }, rows.Select(row => row.GetProperty("goalId").GetString()));
+        AssertJson(Remote(0.5, 4), rows[0].GetProperty("remote"));
+        AssertJson(Remote(1.5, 7), rows[1].GetProperty("remote"));
+        var fleet = measured.RootElement.GetProperty("fleet");
+        AssertJson(Stat(1, 1.5, 2), fleet.GetProperty("remote.recordCount"));
+        AssertJson(Stat(5.5, 7, 11), fleet.GetProperty("remote.cpuSeconds"));
+
+        using var filtered = JsonDocument.Parse(Run(sources, ["--last", "1", "--json"]));
+        var onlyLanding = Assert.Single(filtered.RootElement.GetProperty("landings").EnumerateArray());
+        Assert.Equal("b", onlyLanding.GetProperty("goalId").GetString());
+        AssertJson(Remote(0.5, 4), onlyLanding.GetProperty("remote"));
+        var filteredFleet = filtered.RootElement.GetProperty("fleet");
+        AssertJson(Stat(0.5, 0.5, 0.5), filteredFleet.GetProperty("remote.recordCount"));
+        AssertJson(Stat(4, 4, 4), filteredFleet.GetProperty("remote.cpuSeconds"));
+
+        AppendRemote(sources, "solo-b", null);
+        using var unknown = JsonDocument.Parse(Run(sources, ["--json"]));
+        var unknownRows = unknown.RootElement.GetProperty("landings").EnumerateArray().ToArray();
+        AssertJson(Remote(1.5, null, unknownContributors: 1), unknownRows[0].GetProperty("remote"));
+        AssertJson(Remote(1.5, 7), unknownRows[1].GetProperty("remote"));
+        var unknownFleet = unknown.RootElement.GetProperty("fleet");
+        AssertJson(Stat(1.5, 1.5, 3), unknownFleet.GetProperty("remote.recordCount"));
+        AssertJson(Stat(7, 7, null, unknown: 1, unknownContributors: 1), unknownFleet.GetProperty("remote.cpuSeconds"));
+
+        var text = Run(sources, []);
+        var textRows = text.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        var goalRow = Assert.Single(textRows, row => row.StartsWith("goalId=b\t", StringComparison.Ordinal));
+        Assert.Contains("remote.recordCount=1.5", goalRow, StringComparison.Ordinal);
+        Assert.Contains("remote.cpuSeconds.value=unknown", goalRow, StringComparison.Ordinal);
+        var cpuRow = Assert.Single(textRows, row => row.StartsWith("metric=remote.cpuSeconds\t", StringComparison.Ordinal));
+        Assert.Contains("\ttotal=unknown\tunknown=1\tunknownContributors=1", cpuRow, StringComparison.Ordinal);
+    }
+
+    private static object HandComputedReportWithoutRemoteWork() =>
+        new
         {
             durationUnit = "seconds",
             cpuUnit = "seconds",
@@ -42,7 +120,8 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
                         ["Developer"] = Dispatch(0, 0), ["Planner"] = Dispatch(1, 0), ["Reviewer"] = Dispatch(0, 0)
                     },
                     builds = new Dictionary<string, object> { ["gate"] = Build(1, 3, 0), ["worker-check"] = Build(0, 0, 0) },
-                    gates = new { passed = Gate(0.5, 5, 6), failed = Gate(0, 0, 0), unclassified = Gate(0, 0, 0) }
+                    gates = new { passed = Gate(0.5, 5, 6), failed = Gate(0, 0, 0), unclassified = Gate(0, 0, 0) },
+                    remote = Remote(0, 0)
                 },
                 new
                 {
@@ -52,7 +131,8 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
                         ["Developer"] = Dispatch(2, 1), ["Planner"] = Dispatch(0, 0), ["Reviewer"] = Dispatch(1, 0)
                     },
                     builds = new Dictionary<string, object> { ["gate"] = Build(1, null, 1), ["worker-check"] = Build(2, 2, 1) },
-                    gates = new { passed = Gate(1, 6, 8), failed = Gate(1, 4, 4), unclassified = Gate(0, 0, 0) }
+                    gates = new { passed = Gate(1, 6, 8), failed = Gate(1, 4, 4), unclassified = Gate(0, 0, 0) },
+                    remote = Remote(0, 0)
                 }
             },
             fleet = new Dictionary<string, object>
@@ -77,15 +157,17 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
                 ["gates.failed.processesCreated"] = Stat(2, 4, 4),
                 ["gates.unclassified.attemptCount"] = Stat(0, 0, 0),
                 ["gates.unclassified.jobCpuSeconds"] = Stat(0, 0, 0),
-                ["gates.unclassified.processesCreated"] = Stat(0, 0, 0)
+                ["gates.unclassified.processesCreated"] = Stat(0, 0, 0),
+                ["remote.recordCount"] = Stat(0, 0, 0),
+                ["remote.cpuSeconds"] = Stat(0, 0, 0)
             }
         };
+
+    private static void AssertJson(object expected, JsonElement actual)
+    {
         var expectedJson = JsonSerializer.SerializeToElement(expected, WebJson);
-        Assert.True(JsonElement.DeepEquals(expectedJson, document.RootElement),
-            $"Expected {expectedJson.GetRawText()}{Environment.NewLine}Actual {document.RootElement.GetRawText()}");
-        var text = CaptureConsole(() => CliGateStatsQueryCommand.Execute(["gate-stats", "landings"], workspace));
-        Assert.Contains("builds.gate.cpuSeconds.value=unknown\tbuilds.gate.cpuSeconds.unknownContributors=1", text);
-        Assert.Contains("builds.worker-check.cpuSeconds.partial=true", text);
+        Assert.True(JsonElement.DeepEquals(expectedJson, actual),
+            $"Expected {expectedJson.GetRawText()}{Environment.NewLine}Actual {actual.GetRawText()}");
     }
 
     [Fact]
@@ -107,6 +189,7 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
         Write(sources.HostSamplesPath,
             goals.Select(goal => Host($"solo-{goal}", "completed", 2, 3, 4))
                 .Concat(pairs.Select(pair => Host($"train-{pair[0]}", "completed", 4, 4, 8))).ToArray());
+        AppendRemote(sources, $"train-{pairs[0][0]}", 8);
 
         var files = SnapshotFiles();
         var directories = SnapshotDirectories();
@@ -121,7 +204,7 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
         using var document = JsonDocument.Parse(Run(sources, ["--last", "50", "--json"], CountedRead));
         Assert.Equal(goals, document.RootElement.GetProperty("landings").EnumerateArray()
             .Select(row => row.GetProperty("goalId").GetString()));
-        Assert.Equal(128, files.Length);
+        Assert.Equal(129, files.Length);
         Assert.Equal(files.Select(file => new KeyValuePair<string, int>(file.Path, 1)),
             reads.OrderBy(read => read.Key, StringComparer.Ordinal));
         Assert.Equal(files, SnapshotFiles());
@@ -129,12 +212,19 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Landings_RejectsDirectoryAtLedgerPath(bool buildLedger)
+    [InlineData("build")]
+    [InlineData("host")]
+    [InlineData("remote")]
+    public void Landings_RejectsDirectoryAtLedgerPath(string ledger)
     {
         var sources = IsolatedSources();
-        var path = buildLedger ? sources.BuildReceiptPaths[0] : sources.HostSamplesPath;
+        var path = ledger switch
+        {
+            "build" => sources.BuildReceiptPaths[0],
+            "host" => sources.HostSamplesPath,
+            "remote" => sources.RemoteHealthPath,
+            _ => throw new ArgumentOutOfRangeException(nameof(ledger))
+        };
         Directory.CreateDirectory(path);
 
         var error = Assert.Throws<IOException>(() => Run(sources, []));
@@ -216,7 +306,8 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
     private GateLandingsSources IsolatedSources() => new(
         [Path.Combine(_root, "build-receipts.jsonl"), Path.Combine(_root, "other-receipts.jsonl")],
         Path.Combine(_root, "gate-host-samples.jsonl"), Path.Combine(_root, "acceptance-gate-attempts"),
-        Path.Combine(_root, "grouped-gate-attempts"), Path.Combine(_root, "goal-events"));
+        Path.Combine(_root, "grouped-gate-attempts"), Path.Combine(_root, "goal-events"),
+        Path.Combine(_root, RemoteExecutorHealthLedger.FileName));
 
     private static string Run(GateLandingsSources sources, string[] flags, Func<string, IEnumerable<string>>? read = null)
     {
@@ -229,10 +320,12 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
     private static object Build(int receiptCount, double? cpu, int unknown) => new { receiptCount, cpuSeconds = Measure(cpu, unknown) };
     private static object Gate(double attemptCount, double cpu, double processes) =>
         new { attemptCount, jobCpuSeconds = Measure(cpu, 0), processesCreated = Measure(processes, 0) };
+    private static object Remote(double recordCount, double? cpu, int unknownContributors = 0) =>
+        new { recordCount, cpuSeconds = Measure(cpu, unknownContributors) };
     private static object Measure(double? value, int unknownContributors) =>
         new { value, unknownContributors, partial = value.HasValue && unknownContributors > 0 };
-    private static object Stat(double median, double p95, double total, int unknown = 0, int unknownContributors = 0) =>
-        new { median, p95, total, unknown, unknownContributors, partial = unknownContributors > 0 };
+    private static object Stat(double median, double p95, double? total, int unknown = 0, int unknownContributors = 0) =>
+        new { median, p95, total, unknown, unknownContributors, partial = total.HasValue && unknownContributors > 0 };
 
     private static Dictionary<string, string> JsonCells(JsonElement node, string prefix = "")
     {
@@ -264,6 +357,14 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
     private static string Receipt(string goal, string origin, double? cpu, int minute = 1) =>
         new BuildReceipt(Filed.AddMinutes(minute), goal, origin, "wbc1:git-tree:sample", ["App.csproj"], 3000, cpu,
             cpu is null ? "unavailable" : null, "miss").ToJson();
+
+    private static void AppendRemote(GateLandingsSources sources, string attemptId, double? cpu, string? goalId = null, int minute = 2)
+    {
+        var binding = new RemoteLaneBinding("executor", "lane", "commit", "tree", "main", "filter", "manifest");
+        RemoteExecutorHealthLedger.Append(sources.RemoteHealthPath,
+            new(Filed.AddMinutes(minute), binding.ExecutorId, attemptId, binding.Lane, RemoteLaneOutcomeCode.Accepted,
+                null, binding, binding, GoalId: goalId, RemoteTestHostCpuSeconds: cpu));
+    }
 
     private static string Host(string gateAttemptId, string outcome, long user, long kernel, long processes, int minute = 2) =>
         JsonSerializer.Serialize(new

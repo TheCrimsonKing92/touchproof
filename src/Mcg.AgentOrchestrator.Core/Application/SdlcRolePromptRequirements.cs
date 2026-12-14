@@ -51,6 +51,8 @@ internal static class SdlcRolePromptRequirements
         "- Extra classes (optional): `tests: deferred - ClassA, ClassB`.";
     internal const string DeveloperTestExecution =
         "- Do not run tests. The conductor runs focused tests.";
+    internal const string DeveloperBuildRequestContinuation =
+        "- After making all related edits, submit one combined worker build request covering those edits; keep its tool execution handle and wait on it. Treat worker_build_channel_wait or worker_build_channel_busy as a pending request from your own earlier invocation, not a compiler verdict, and do not start a second identical request.";
 
     public static IReadOnlyList<string> Build(AgentRole role)
     {
@@ -112,6 +114,7 @@ internal static class SdlcRolePromptRequirements
                 DeveloperTestExecution,
                 "- Report changed files and the behavior each change enables.",
                 "- Build changed projects with the worker build check.",
+                DeveloperBuildRequestContinuation,
                 "- Leave follow-up work explicit when the orchestrator blocks the ideal path."
             ],
             AgentRole.Tester =>
@@ -296,6 +299,7 @@ internal static class SdlcRolePromptRequirements
                 "- Keep edits scoped and report changed files plus behavior enabled.",
                 DeveloperTestExecution,
                 "- Build changed projects with the worker build check.",
+                DeveloperBuildRequestContinuation,
                 "- Call out blockers or follow-up work explicitly."
             ],
             AgentRole.Tester =>

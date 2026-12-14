@@ -92,6 +92,9 @@ public sealed class TesterPromptNoWorkerTestExecutionTests
     private const string DeveloperReachOverflow = "- Over limit, keep each subject and each updated or sibling production reference. Group only same-pattern hits by file/dir path or glob and disposition. If still over, omit reach_check and name overflowed subjects in prose.";
 
     // Literal role baselines, including the Developer premise-invalid contract and expanded constants.
+    private const string DeveloperBuildRequestGuidance =
+        "- After making all related edits, submit one combined worker build request covering those edits; keep its tool execution handle and wait on it. Treat worker_build_channel_wait or worker_build_channel_busy as a pending request from your own earlier invocation, not a compiler verdict, and do not start a second identical request.";
+
     private static string[] BaselineLines(AgentRole role, bool compact) => (role, compact) switch
     {
         (AgentRole.Developer, false) =>
@@ -108,6 +111,7 @@ public sealed class TesterPromptNoWorkerTestExecutionTests
             "- Do not run tests. The conductor runs focused tests.",
             "- Report changed files and the behavior each change enables.",
             "- Build changed projects with the worker build check.",
+            DeveloperBuildRequestGuidance,
             "- Leave follow-up work explicit when the orchestrator blocks the ideal path."
         ],
         (AgentRole.Developer, true) =>
@@ -123,6 +127,7 @@ public sealed class TesterPromptNoWorkerTestExecutionTests
             "- Keep edits scoped and report changed files plus behavior enabled.",
             "- Do not run tests. The conductor runs focused tests.",
             "- Build changed projects with the worker build check.",
+            DeveloperBuildRequestGuidance,
             "- Call out blockers or follow-up work explicitly."
         ],
         (AgentRole.Reviewer, false) =>
