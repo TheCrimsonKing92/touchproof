@@ -124,14 +124,13 @@ internal sealed partial class ConductorDriver
                 if (_executionDirectory is { } root)
                 {
                     var worktree = GoalWorktrees.WorktreePath(root, goal.Id);
-                    var recovery = FailedTesterOutOfDiffRedRecovery.Decide(goal, tester, candidate,
-                        _getLandingFileScopes(goal), worktree, root);
+                    (goal, var recovery) = FailedTesterOutOfDiffRedRecovery.DecideWithRerun(goal, tester, candidate, worktree, root,
+                        _getLandingFileScopes, OutOfDiffRerun, policy, GetCurrentGoal);
                     if (recovery is FailedTesterOutOfDiffRedDecision.Route routed)
                         return RouteAttributedFailure(goal, goalPrefix, policy, routed.Decision);
-                    if (recovery is FailedTesterOutOfDiffRedDecision.Advance advance &&
-                        FailedTesterOutOfDiffRedRecovery.TryAdvance(_conductorTickKernel ?? _cohortKernel, goal, tester, advance, worktree, _utcNow()))
-                        return MakeResult(goal.Id.Value, goalPrefix, policy,
-                            advance.ToAdvanceOutcome(GoalLifecycle.ResolveState(goal, GetFacts(goal)), goal.Id, tester.Id));
+                    if (FailedTesterOutOfDiffRedRecovery.TryApplyRecoveryHold(recovery, _conductorTickKernel ?? _cohortKernel,
+                        goal, tester.Id, worktree, state, _utcNow, GetFacts) is { } held)
+                        return MakeResult(goal.Id.Value, goalPrefix, policy, held);
                 }
             }
             return EscalateFailedGoalRecovery(goal, goalPrefix, policy, state, decision,

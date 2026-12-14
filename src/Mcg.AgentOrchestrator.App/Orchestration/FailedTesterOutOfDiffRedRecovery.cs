@@ -6,6 +6,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal abstract record FailedTesterOutOfDiffRedDecision
 {
+    internal const string RecoveryStage = "failed-tester-out-of-diff-red-recovery";
+
     internal sealed record Advance(PreTesterEvidenceEntry Entry, PreTesterOutOfDiffRerunMarker Marker) : FailedTesterOutOfDiffRedDecision
     {
         private const string AdvanceEvidence = "pre-tester-out-of-diff-interference";
@@ -33,34 +35,38 @@ internal abstract record FailedTesterOutOfDiffRedDecision
             return new(state, reason)
             {
                 Decision = new PolicyDecisionRecord(
-                    "failed-tester-out-of-diff-red-recovery", nameof(FailedGoalRecoveryAction.Hold), 1,
+                    RecoveryStage, nameof(FailedGoalRecoveryAction.Hold), 1,
                     Inherited ? InheritedEvidence : AdvanceEvidence, reason, facts)
             };
         }
     }
 
     internal sealed record Route(AttributedFailureRouteDecision Decision) : FailedTesterOutOfDiffRedDecision;
-    internal sealed record Decline(string Reason) : FailedTesterOutOfDiffRedDecision;
+    internal sealed record Pending(PreTesterEvidenceEntry Entry, FailedGoalFindingObservation Observation,
+        ConductorParallelAcceptanceAttemptDecisionKind? Kind) : FailedTesterOutOfDiffRedDecision;
+    internal sealed record Decline(string Reason, PreTesterEvidenceEntry? Entry = null) : FailedTesterOutOfDiffRedDecision;
 }
 
 internal static class FailedTesterOutOfDiffRedRecovery
 {
     internal const string InterferencePrefix = "PRE_TESTER_OUT_OF_DIFF_INTERFERENCE ";
     internal const string InheritedPrefix = "PRE_TESTER_OUT_OF_DIFF_INHERITED ";
+    private const string NoRerunMarker = "no-rerun-marker";
     private const string BaselineNotRecorded = "baseline-not-recorded";
     private const string BaselineNotConclusive = "baseline-not-conclusive";
 
     internal static FailedTesterOutOfDiffRedDecision Decide(Goal goal, TaskSpec tester, string candidateSha,
-        IReadOnlyList<string> changedPaths, string worktree, string? sourceRoot)
+        IReadOnlyList<string> changedPaths, string worktree, string? sourceRoot, string? expectedReceiptId = null)
     {
         if (tester is not { RequiredRole: AgentRole.Tester, Status: WorkTaskStatus.Failed })
             return new FailedTesterOutOfDiffRedDecision.Decline("not-failed-tester");
-        if (PreTesterEvidenceIndexLines.Latest(goal, tester.Id, candidateSha) is not { Outcome: "red", FailingTests.Count: > 0 } entry)
+        if (PreTesterEvidenceIndexLines.Latest(goal, tester.Id, candidateSha) is not { Outcome: "red", FailingTests.Count: > 0 } entry ||
+            (expectedReceiptId is not null && entry.ReceiptId != expectedReceiptId))
             return new FailedTesterOutOfDiffRedDecision.Decline("no-red-entry");
         if (PreTesterOutOfDiffRerunEligibility.Evaluate(entry, changedPaths, worktree, sourceRoot) is null)
             return new FailedTesterOutOfDiffRedDecision.Decline("not-eligible");
         if (PreTesterOutOfDiffRerunMarker.Latest(goal, tester.Id, entry.CandidateSha, entry.ReceiptId) is not { } marker)
-            return new FailedTesterOutOfDiffRedDecision.Decline("no-rerun-marker");
+            return new FailedTesterOutOfDiffRedDecision.Decline(NoRerunMarker, entry);
 
         if (marker.Rerun == "green")
             return new FailedTesterOutOfDiffRedDecision.Advance(entry, marker);
@@ -81,10 +87,51 @@ internal static class FailedTesterOutOfDiffRedRecovery
             : new FailedTesterOutOfDiffRedDecision.Decline(route.DeclineReason!);
     }
 
-    internal static bool TryAdvance(AgentOrchestratorKernel? kernel, Goal goal, TaskSpec tester,
+    internal static (Goal Goal, FailedTesterOutOfDiffRedDecision Decision) DecideWithRerun(
+        Goal goal, TaskSpec tester, string candidateSha, string worktree, string sourceRoot,
+        Func<Goal, IReadOnlyList<string>> changedPaths, Func<string, PreTesterOutOfDiffRerun> rerun,
+        ConductorAutonomyPolicy policy, Func<Goal, Goal> refreshGoal)
+    {
+        var decision = Decide(goal, tester, candidateSha, changedPaths(goal), worktree, sourceRoot);
+        if (decision is not FailedTesterOutOfDiffRedDecision.Decline { Reason: NoRerunMarker, Entry: { } entry })
+            return (goal, decision);
+
+        if (rerun(worktree).TryRun(goal, tester, entry, policy, out var observation, out var kind))
+            return (goal, new FailedTesterOutOfDiffRedDecision.Pending(entry, observation, kind));
+
+        goal = refreshGoal(goal);
+        tester = goal.FindTask(tester.Id);
+        return (goal, Decide(goal, tester, candidateSha, changedPaths(goal), worktree, sourceRoot, expectedReceiptId: entry.ReceiptId));
+    }
+
+    internal static ConductorAdvanceOutcome.Held? TryApplyRecoveryHold(FailedTesterOutOfDiffRedDecision decision,
+        AgentOrchestratorKernel? kernel, Goal goal, TaskId testerId, string worktree, GoalLifecycleState state,
+        Func<DateTimeOffset> utcNow, Func<Goal, GoalLifecycleFacts> getFacts)
+    {
+        if (decision is FailedTesterOutOfDiffRedDecision.Pending pending)
+            return ConductorDriver.FocusedEvidencePendingHeld(state, pending.Observation, pending.Kind) with
+            {
+                Decision = new PolicyDecisionRecord(FailedTesterOutOfDiffRedDecision.RecoveryStage, nameof(FailedGoalRecoveryAction.Hold), 1,
+                    "pre-tester-out-of-diff-rerun-pending", pending.Observation.Evidence,
+                    [
+                        new PolicyDecisionFact("goalId", goal.Id.Value),
+                        new PolicyDecisionFact("targetTaskId", testerId.Value),
+                        new PolicyDecisionFact("candidateSha", pending.Entry.CandidateSha),
+                        new PolicyDecisionFact("sourceReceipt", pending.Entry.ReceiptId)
+                    ])
+            };
+
+        if (decision is FailedTesterOutOfDiffRedDecision.Advance advance &&
+            TryAdvance(kernel, goal, testerId, advance, worktree, utcNow()))
+            return advance.ToAdvanceOutcome(GoalLifecycle.ResolveState(goal, getFacts(goal)), goal.Id, testerId);
+
+        return null;
+    }
+
+    private static bool TryAdvance(AgentOrchestratorKernel? kernel, Goal goal, TaskId testerId,
         FailedTesterOutOfDiffRedDecision.Advance advance, string worktree, DateTimeOffset now)
     {
-        if (kernel is null || kernel.GetTask(goal.Id, tester.Id).Status != WorkTaskStatus.Failed)
+        if (kernel is null || kernel.GetTask(goal.Id, testerId).Status != WorkTaskStatus.Failed)
             return false;
 
         var entry = advance.Entry;
@@ -93,11 +140,11 @@ internal static class FailedTesterOutOfDiffRedRecovery
         var baseline = advance.Inherited ? $" baseline=red baseline_receipt={marker.BaselineReceipt}" : "";
         var text = prefix + $"candidate_sha={entry.CandidateSha} source_receipt={entry.ReceiptId} " +
             $"rerun_receipt={marker.RerunReceipt} rerun={marker.Rerun}{baseline} failing_tests={string.Join(',', entry.FailingTests)}";
-        kernel.RecordTaskNote(goal.Id, tester.Id, text, correctionSource: CriteriaCorrectionSource.AgentIntent);
-        kernel.ReportTaskProgress(goal.Id, tester.Id, WorkTaskStatus.Completed, text,
+        kernel.RecordTaskNote(goal.Id, testerId, text, correctionSource: CriteriaCorrectionSource.AgentIntent);
+        kernel.ReportTaskProgress(goal.Id, testerId, WorkTaskStatus.Completed, text,
             observedCandidate: entry.CandidateSha, correctionSource: CriteriaCorrectionSource.AgentIntent);
-        kernel.RecordTaskVerification(goal.Id, tester.Id,
+        kernel.RecordTaskVerification(goal.Id, testerId,
             ManualVerificationRecorder.Create(true, text, worktree, now) with { ReviewedCommit = entry.CandidateSha });
-        return kernel.GetTask(goal.Id, tester.Id).Status == WorkTaskStatus.Completed;
+        return kernel.GetTask(goal.Id, testerId).Status == WorkTaskStatus.Completed;
     }
 }

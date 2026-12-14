@@ -544,6 +544,16 @@ internal sealed class SoloBaselineRepairCoordinator(
                 ObserveClassifiedAttribution(goal, finding, pass);
 
             var groups = _store.ReadTestGroups(finding, out var groupKeys, out var reservationKey);
+            var abandonedGroups = groups.Where(group =>
+                group is { State: SoloRepairGroupState.Retired, RepairGoal: { } repairGoal } &&
+                repairGoal != goal.Id.Value &&
+                SoloBaselineRepairTransitions.HasAbandonedRepairWithdrawal(_store, group.Key, repairGoal, goal.Id.Value))
+                .Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+            if (abandonedGroups.Count > 0)
+            {
+                groups = groups.Where(group => !abandonedGroups.Contains(group.Key)).ToArray();
+                groupKeys.ExceptWith(abandonedGroups);
+            }
             var group = groups.FirstOrDefault(group => group.RepairGoal == goal.Id.Value) ??
                 SoloBaselineRepairStore.PreferredGroup(groups);
             var validation = _store.ReadRepairValidation(finding, main, out var validationKey);
@@ -564,6 +574,11 @@ internal sealed class SoloBaselineRepairCoordinator(
                     _ => (false, $"Refreshed baseline {main}, check {finding.Check}, test {finding.Identity}: {validation.Detail}")
                 };
             });
+            if (repair.Group is { State: SoloRepairGroupState.Retired } replay && abandonedGroups.Contains(replay.Key))
+            {
+                // Intake can replay the original reservation key while the finding still needs repair.
+                repair = (null, null, false, $"Resolve the retained failure for check {finding.Check}, test {finding.Identity}.", null);
+            }
             var candidates = groups.Where(other => other.Key != repair.Group?.Key).ToList();
             if (repair.Group is { } selected) candidates.Insert(0, selected);
 
@@ -600,6 +615,9 @@ internal sealed class SoloBaselineRepairCoordinator(
                             var retired = ApplyBinding(new SoloRepairBindingEvent.RepairGoalInvalid(
                                 key, id, observedGroup.IntakeIdentity, invalid));
                             observedGroup = observedGroup with { State = retired.Group };
+                            if (invalid == SoloRepairGoalFault.Abandoned &&
+                                retired.Kind == SoloRepairCheckTransitionKind.Applied)
+                                link = link with { LinkedGeneration = null };
                         }
                     }
                     var outcome = ObserveBinding(observedGroup, key, bindingTick, goal.Id.Value, link.LinkedGeneration,
@@ -670,6 +688,12 @@ internal sealed class SoloBaselineRepairCoordinator(
             }
             if (validation?.Outcome == "passed")
             {
+                if (pass.HasValue && candidates.Count == 0 && abandonedGroups.Count > 0 &&
+                    main != finding.Baseline && observeRevisions(goal) == current)
+                {
+                    var abandonedGroup = abandonedGroups.Order(StringComparer.Ordinal).First();
+                    _store.Retire(goal.Id.Value, original, $"abandoned-repair-fixed-on-main:{abandonedGroup}:{main}:{validationKey}");
+                }
                 if (!pass.HasValue && !SoloBaselineRepairStore.AllowsStoredRepairBinding(candidates, now))
                     waiting ??= $"Waiting for owning reconciliation of the repair binding for {finding.Identity}.";
                 continue;

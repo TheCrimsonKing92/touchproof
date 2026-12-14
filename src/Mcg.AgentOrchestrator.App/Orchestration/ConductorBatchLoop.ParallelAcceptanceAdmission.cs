@@ -8,6 +8,7 @@ internal sealed partial class ConductorBatchLoop
 {
     private readonly PreLandingMergeConflictEscalationLedger _preLandingMergeConflictLedger = new();
     private readonly DeclaredTestInventoryRevisionStore _declaredInventoryStore = new();
+    private ProjectedSoloAcceptanceHolds _projectedSoloHolds = new([]);
     internal SoloRepairPassedPairReservation PassedPairReservation { get; init; } = new();
 
     private ParallelAcceptanceBatchState BeginParallelAcceptanceBatch(
@@ -23,13 +24,11 @@ internal sealed partial class ConductorBatchLoop
     {
         var state = new ParallelAcceptanceBatchState
         {
-            ConfiguredAcceptanceWidth = configuredAcceptanceWidth
+            ConfiguredAcceptanceWidth = configuredAcceptanceWidth,
+            Results = new(StringComparer.Ordinal)
         };
-        state.Results = new Dictionary<string, ParallelLandingOutcome>(StringComparer.Ordinal);
-        state.DeferredByAdmission = 0;
         state.OrderedEligible = OrderParallelAcceptanceEligibleGoals(eligible
-            .Where(goal => IsParallelAcceptanceInputEligible(goal, driver, kernel, completedGoals, escalatedGoals))
-            .ToArray());
+            .Where(goal => IsParallelAcceptanceInputEligible(goal, driver, kernel, completedGoals, escalatedGoals)).ToArray());
         BypassSeniority.BeginTick(state.OrderedEligible, tick, changedGoalLines);
         var activeReservations = BuildActiveParallelAcceptanceReservations(
             driver.ParallelAcceptanceAttemptCoordinator,
@@ -273,6 +272,7 @@ internal sealed partial class ConductorBatchLoop
         }
         var speculativeCandidates = ConductorTickStepLedger.Measure("prep-projection", () => GroupedAdmissionCandidateProjection.ProjectAll(
             driver.ProjectionCache.Retain(eligible, state.OrderedEligible), driver, policy, kernel, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines), scopedGoals.Where(goal => preWalkIntentChangedGoalIds.Contains(goal.Id)), CurrentConductEventLogWriter.Value?.ApprovalHolds));
+        _projectedSoloHolds = new(speculativeCandidates);
         state.OrderedEligible = AdmissionFactsPendingAdmission.Apply(state.OrderedEligible, speculativeCandidates, state.Results, policy, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines));
         state.ActiveCohortCapacity = driver.GetActiveAcceptanceCohortCapacity();
         state.AcceptanceCensus = ConductorTickStepLedger.Measure("prep-census", () => CaptureLiveAcceptanceCensus(
@@ -444,7 +444,7 @@ internal sealed partial class ConductorBatchLoop
                 if (soloAdmission.Kind == SoloAcceptanceAdmissionKind.Capacity) state.DeferredByAdmission++;
                 if (drainAdmissionOnly && soloAdmission.Kind is (SoloAcceptanceAdmissionKind.VerificationGate or SoloAcceptanceAdmissionKind.SlotSettings))
                     continue;
-                var hold = ApplySoloAcceptanceHold(soloAdmission, driver, goal, policy, changedGoalLines) ??
+                var hold = ApplySoloAcceptanceHold(_projectedSoloHolds.PreferSoloHold(goal.Id, soloAdmission), driver, goal, policy, changedGoalLines) ??
                     (reservation.IsReserved(goal) ? new(ParallelAcceptanceHeld(goal, policy, SoloRepairPassedPairReservation.CandidateUnavailableReason, ConductorHoldOwner.AcceptanceQueue), null) : null);
                 if (hold is not null) state.Results[goal.Id.Value] = hold;
                 continue;

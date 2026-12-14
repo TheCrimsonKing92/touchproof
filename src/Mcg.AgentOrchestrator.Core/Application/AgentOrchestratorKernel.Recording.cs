@@ -28,13 +28,17 @@ public sealed partial class AgentOrchestratorKernel
     public void SetTestIdentityListingSource(Func<Goal, TaskSpec, IReadOnlyList<RunnerTestIdentity>?> source) =>
         _plannerEvidenceSources.SetTestIdentities(source);
 
+    public void SetTestClassListingSource(Func<Goal, TaskSpec, IReadOnlyList<string>?> source) =>
+        _plannerEvidenceSources.SetTestClasses(source);
+
     public void SetDeclaredGateCheckSource(Func<Goal, TaskSpec, IReadOnlyList<DeclaredGateCheck>> source) =>
         _plannerEvidenceSources.SetDeclaredChecks(source);
 
     internal string? RecordPlannerEvidenceBatch(Goal goal, TaskSpec task,
         HumanInputDirectiveParseResult batch, int? dispatchBriefVersion, out bool blocksActiveWork) =>
         new PlannerEvidenceRecorder(this, _humanInputRequestLock, _clock,
-            (g, t, k, message) => Append(g, t, k, message), _plannerEvidenceSources.DeclaredChecks, _plannerEvidenceSources.TestIdentities)
+            (g, t, k, message) => Append(g, t, k, message), _plannerEvidenceSources.DeclaredChecks,
+            _plannerEvidenceSources.TestIdentities, _plannerEvidenceSources.TestClasses)
             .Record(goal, task, batch, dispatchBriefVersion, out blocksActiveWork);
 
     private const int ProviderConnectivityRetryLimit = 3;
@@ -277,12 +281,8 @@ public sealed partial class AgentOrchestratorKernel
                 ?? HumanInputRequest.BuildQuestionFingerprint(rawQuestion);
             if (kind == HumanWaitKind.ProspectiveAcceptanceEvidence && GateTestObligation.IsAcceptanceGateOwner(owner) && testNames is { Count: > 0 })
             {
-                var diagnostic = _plannerEvidenceSources.Refusal(testNames, goal, task);
-                if (diagnostic is not null)
-                {
-                    PlannerEvidenceCompletion.Reject(this, goal, task, verification, diagnostic);
-                    return;
-                }
+                if (!PlannerEvidenceRecorder.TryValidateLegacySelectors(this, _plannerEvidenceSources,
+                        goal, task, verification, testNames)) return;
                 var obligation = new GateTestObligation(fingerprint, goal.AuthoritativeBrief.Version,
                     testNames?.ToArray() ?? [], task.Id.Value, rawQuestion, _clock.UtcNow, RepositoryKey: parsedHumanInput.Directive?.PlannerEvidence?.Repository);
                 goal.RecordGateTestObligation(obligation);

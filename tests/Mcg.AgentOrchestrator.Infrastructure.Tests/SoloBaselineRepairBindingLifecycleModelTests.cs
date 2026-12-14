@@ -111,7 +111,9 @@ public sealed class SoloBaselineRepairBindingLifecycleModelTests
         model.Reopen();
         model.AssertReplay(invalid);
         Assert.Equal("repair", model.Store.ReadGroup("group")?.RepairGoal);
-        Assert.Equal(LinkState.Linked, model.Apply(model.Observation()).Link);
+        var abandoned = fault == "Abandoned";
+        var expectedLink = abandoned ? LinkState.Withdrawn : LinkState.Linked;
+        Assert.Equal(expectedLink, model.Apply(model.Observation()).Link);
 
         var rebind = new Binding.Rebind("group", "group", "new-intake", "successor");
         Assert.Equal(GroupState.Bound, model.Apply(rebind).Group);
@@ -119,11 +121,11 @@ public sealed class SoloBaselineRepairBindingLifecycleModelTests
         model.AssertReplay(rebind);
         model.AssertReplay(invalid);
         Assert.Equal("repair", model.Store.ReadGroup("group")?.RetiredGoal);
-        Assert.Equal(LinkState.Linked, model.Apply(model.Observation(identity: "new-intake")).Link);
+        Assert.Equal(expectedLink, model.Apply(model.Observation(identity: "new-intake")).Link);
         model.Clock.Advance(TimeSpan.FromDays(1));
         var expired = model.Apply(model.Observation(identity: "new-intake"));
         Assert.Equal(GroupState.Bound, expired.Group);
-        Assert.Equal(LinkState.Escalated, expired.Link);
+        Assert.Equal(abandoned ? LinkState.Withdrawn : LinkState.Escalated, expired.Link);
 
         model.Apply(new Binding.RepairGoalInvalid("group", "successor", "new-intake", SoloRepairGoalFault.Abandoned));
         Assert.Equal(GroupState.Bound, model.Apply(new Binding.Rebind("group", "new-intake", "third-intake", "third")).Group);
@@ -133,6 +135,34 @@ public sealed class SoloBaselineRepairBindingLifecycleModelTests
             SELECT json_extract(prior_intakes, '$[0].Goal'), json_extract(prior_intakes, '$[1].Goal')
             FROM solo_repair_group
             """));
+    }
+
+    [Fact]
+    public void Abandoned_retirement_withdraws_linked_dependents_and_leaves_other_link_states()
+    {
+        using var model = new BindingModel();
+        model.Bind();
+        model.Apply(model.Observation(dependent: null, validated: true));
+        model.Apply(new Binding.Link("group", "escalated"));
+        model.Clock.Advance(TimeSpan.FromDays(7));
+        Assert.Equal(LinkState.Escalated, model.Apply(model.Observation(dependent: "escalated")).Link);
+        Assert.Equal(LinkState.Linked, model.Apply(new Binding.Link("group", "dependent")).Link);
+        Assert.Equal(LinkState.Linked, model.Apply(new Binding.Link("group", "withdrawn")).Link);
+        Assert.Equal(LinkState.Withdrawn, model.Apply(new Binding.Withdraw(
+            "group", "withdrawn", SoloRepairWithdrawalReason.ConflictingProof)).Link);
+        const string escalatedQuery = "SELECT * FROM solo_repair_dependency WHERE goal = 'escalated'";
+        const string withdrawnQuery = "SELECT * FROM solo_repair_dependency WHERE goal = 'withdrawn'";
+        var escalated = model.Row(escalatedQuery);
+        var withdrawn = model.Row(withdrawnQuery);
+
+        var invalid = new Binding.RepairGoalInvalid("group", "repair", "group", SoloRepairGoalFault.Abandoned);
+        Assert.Equal(GroupState.Retired, model.Apply(invalid).Group);
+        model.Reopen();
+        model.AssertReplay(invalid);
+        Assert.Equal(LinkState.Withdrawn, model.Store.ReadDependencies("dependent")["group"].State);
+        Assert.Equal("[1]", model.Row("SELECT generation FROM solo_repair_dependency WHERE goal = 'dependent'"));
+        Assert.Equal(escalated, model.Row(escalatedQuery));
+        Assert.Equal(withdrawn, model.Row(withdrawnQuery));
     }
 
     [Theory]

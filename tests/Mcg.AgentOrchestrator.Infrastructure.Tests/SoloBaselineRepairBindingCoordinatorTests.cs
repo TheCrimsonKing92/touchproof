@@ -66,7 +66,8 @@ public sealed class SoloBaselineRepairBindingCoordinatorTests
 
         Assert.Equal(SoloRepairGroupState.Retired, binding.State);
         Assert.False(binding.SuppliesLandingEvidence);
-        Assert.Equal(SoloRepairLinkState.Linked, store.ReadDependencies(dependent.Id.Value)[finding.GroupKey].State);
+        Assert.Equal(scenario == "cancelled" ? SoloRepairLinkState.Withdrawn : SoloRepairLinkState.Linked,
+            store.ReadDependencies(dependent.Id.Value)[finding.GroupKey].State);
         var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result?.Outcome);
         Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, hold.Decision?.DiscriminatingEvidence);
         Assert.Contains("Retired repair", hold.Reason);
@@ -74,9 +75,130 @@ public sealed class SoloBaselineRepairBindingCoordinatorTests
         Assert.Contains("Retired repair", Assert.Single(deliveries));
 
         var next = coordinator.TryAdvance(dependent, dependent.Id.Value[..8], policy, pass: Guid.NewGuid());
+        if (scenario == "cancelled")
+        {
+            var evidenceHold = Assert.IsType<ConductorAdvanceOutcome.Held>(next?.Outcome);
+            Assert.DoesNotContain("Escalated repair link", evidenceHold.Reason, StringComparison.Ordinal);
+            Assert.DoesNotContain("Retired repair", evidenceHold.Reason, StringComparison.Ordinal);
+            Assert.Equal(SoloRepairLinkState.Withdrawn, store.ReadDependencies(dependent.Id.Value)[finding.GroupKey].State);
+            return;
+        }
         var escalatedLink = Assert.IsType<ConductorAdvanceOutcome.Held>(next?.Outcome);
         Assert.Contains("Escalated repair link", escalatedLink.Reason);
         Assert.Equal(SoloRepairLinkState.Escalated, store.ReadDependencies(dependent.Id.Value)[finding.GroupKey].State);
+    }
+
+    [Fact]
+    public async Task Abandoned_repair_withdraws_both_linked_dependents_and_observation_keeps_them_withdrawn()
+    {
+        using var scenario = new SharedRepairScenario();
+        await scenario.Arrange();
+        var group = Assert.IsType<SoloRepairGroup>(scenario.Store.ReadGroup(scenario.Finding.GroupKey));
+        var originalLinks = scenario.Dependents.Select(scenario.ReadLinkDisposition).ToArray();
+        scenario.Kernel.CancelGoal(scenario.Repair.Id, "Abandon the canonical repair");
+        var invalid = new SoloRepairBindingEvent.RepairGoalInvalid(group.Key, scenario.Repair.Id.Value,
+            group.IntakeIdentity, SoloRepairGoalFault.Abandoned);
+
+        var retired = SoloBaselineRepairTransitions.Apply(scenario.Store, invalid, TimeProvider.System);
+
+        Assert.Equal(SoloRepairGroupState.Retired, retired.Group);
+        foreach (var (goal, original) in scenario.Dependents.Zip(originalLinks))
+        {
+            Assert.Equal(SoloRepairLinkState.Withdrawn, scenario.ReadLink(goal).State);
+            var withdrawal = scenario.ReadLinkDisposition(goal);
+            Assert.Equal(original.Generation + 1, withdrawal.Generation);
+            Assert.Contains("Retired (Abandoned)", withdrawal.Detail, StringComparison.Ordinal);
+            Assert.Contains(scenario.Repair.Id.Value, withdrawal.Detail, StringComparison.Ordinal);
+            for (var i = 0; i < 2; i++)
+            {
+                var observation = new SoloRepairBindingEvent.DeadlineObserved(group.Key, Guid.NewGuid(),
+                    TimeProvider.System.GetUtcNow().UtcTicks, SoloRepairGroupState.Retired, group.IntakeIdentity,
+                    goal.Id.Value, LinkGeneration: null);
+                var observed = SoloBaselineRepairTransitions.Apply(scenario.Store, observation, TimeProvider.System);
+                Assert.Equal(SoloRepairCheckTransitionKind.Replayed, observed.Kind);
+                Assert.Equal(SoloRepairLinkState.Withdrawn, observed.Link);
+                Assert.Equal(SoloRepairLinkState.Withdrawn, scenario.ReadLink(goal).State);
+                Assert.Equal(withdrawal, scenario.ReadLinkDisposition(goal));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Withdrawn_dependents_of_an_abandoned_repair_are_not_held_by_its_group_on_the_next_pass()
+    {
+        using var scenario = new SharedRepairScenario();
+        await scenario.Arrange();
+        scenario.Kernel.CancelGoal(scenario.Repair.Id, "Abandon the canonical repair");
+        scenario.Tick(scenario.Dependents[0]);
+        Assert.Equal(SoloRepairGroupState.Retired, scenario.Store.ReadGroup(scenario.Finding.GroupKey)?.State);
+        Assert.All(scenario.Dependents, goal => Assert.Equal(SoloRepairLinkState.Withdrawn, scenario.ReadLink(goal).State));
+        scenario.AdvanceMain();
+        SoloRepairWorkflowTests.RecordPassedValidation(scenario.Store, scenario.Finding, scenario.Main);
+
+        foreach (var goal in scenario.Dependents)
+        {
+            Assert.True(scenario.DeclinesAdmission(goal));
+            Assert.Null(scenario.Tick(goal));
+            Assert.Equal(SoloRepairLinkState.Withdrawn, scenario.ReadLink(goal).State);
+            Assert.Empty(scenario.Store.ReadFindings(goal.Id.Value));
+            Assert.False(scenario.DeclinesAdmission(goal));
+        }
+    }
+
+    [Fact]
+    public async Task Active_repair_goal_keeps_both_dependents_linked_across_observation_passes()
+    {
+        using var scenario = new SharedRepairScenario();
+        await scenario.Arrange();
+        Assert.Equal(GoalStatus.Active, scenario.Repair.Status);
+        var before = scenario.Dependents.Select(scenario.ReadLink).ToArray();
+
+        for (var i = 0; i < 2; i++)
+        {
+            foreach (var goal in scenario.Dependents)
+            {
+                var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.Tick(goal)?.Outcome);
+                Assert.Contains($"Waiting for repair {scenario.Repair.Id.Value} to land", hold.Reason, StringComparison.Ordinal);
+            }
+            Assert.Equal(SoloRepairGroupState.Bound, scenario.Store.ReadGroup(scenario.Finding.GroupKey)?.State);
+            Assert.Equal(before, scenario.Dependents.Select(scenario.ReadLink).ToArray());
+        }
+    }
+
+    [Fact]
+    public async Task Width_held_goal_with_an_escalated_repair_link_reports_the_solo_hold_on_its_goal_line()
+    {
+        using var scenario = new SoloBaselineRepairEscalatedLinkRecoveryTests.Scenario();
+        await scenario.ArrangeEscalatedLink();
+        var goal = scenario.Goal;
+        var policy = ConductorAutonomyPolicy.Permissive;
+        var prefix = goal.Id.Value[..8];
+        var scope = RepositoryLandingScopeNormalization.Normalize(["README.md"]);
+        var ready = new GateReadyCandidateProjectionResult.Ready(new GateReadyCandidateProjection(
+            goal.Id, GoalLifecycleState.Verified, GateReadyVerificationState.Satisfied, ChangeRiskTier.Behavior,
+            ConductorTransitionDecision.Auto, scope.Paths, scope.ResourceKeys, new GateReadyMergeEvidence(
+                scenario.Finding.Candidate, scenario.Main, GateReadyMergeStatus.Clean, GateReadyMergeReason.NoConflictsDetected)));
+        var coordinator = new SoloBaselineRepairCoordinator(scenario.Workspace, scenario.Kernel, scenario.Verifier,
+            _ => scenario.CurrentPair, _ => null, () => throw new InvalidOperationException("Admission only."),
+            _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+            (_, _) => throw new InvalidOperationException("Admission only."));
+        var excluded = Assert.IsType<GateReadyCandidateProjectionResult.Excluded>(
+            GateReadyCandidateProjector.ApplyBaselineRepairHold(ready, goal, coordinator));
+        Assert.Equal(GateReadyCandidateExclusionReason.LandingHeld, excluded.Reason);
+        Assert.Equal(SoloHoldReasons.RepairPending, excluded.SoloHoldReason);
+        var width = ConductorBatchLoop.DecideLiveAcceptanceAdmission(new(["other attempt"]), 1);
+        Assert.False(width.IsAdmitted);
+        var widthOnly = ConductorBatchLoop.AdmissionDeniedHeld(goal, policy, width);
+        Assert.Contains("reason=acceptance_width_1_reached", ConductorBatchLoop.FormatGoalProgressLine(prefix, widthOnly.Outcome),
+            StringComparison.Ordinal);
+
+        var projectedHolds = new ProjectedSoloAcceptanceHolds([new(goal.Id, excluded)]);
+        var combined = projectedHolds.PreferSoloHold(
+            goal.Id, new(ConductorBatchLoop.SoloAcceptanceAdmissionKind.Capacity, CapacityDecision: width));
+        var result = ConductorBatchLoop.AdmissionDeniedHeld(goal, policy, combined.CapacityDecision!);
+        var line = ConductorBatchLoop.FormatGoalProgressLine(prefix, result.Outcome);
+        Assert.Contains("reason=solo-baseline-repair-pending", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("reason=acceptance_width_1_reached", line, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -303,5 +425,92 @@ public sealed class SoloBaselineRepairBindingCoordinatorTests
         fixture.Kernel.CompleteGoalFromMergeEvidence(repair.Id, main, "Fixture reached the integration branch.");
         Assert.Equal(GoalStatus.Completed, repair.Status);
         return repair.Id;
+    }
+
+    private sealed class SharedRepairScenario : IDisposable
+    {
+        private readonly SoloAttributedFailureRouteFixture _fixture = new();
+        private SoloBaselineRepairCoordinator _coordinator = null!;
+        internal AgentOrchestratorKernel Kernel { get; private set; } = null!;
+        internal Goal Repair { get; private set; } = null!;
+        internal Goal[] Dependents { get; private set; } = [];
+        internal SoloBaselineRepairStore Store { get; private set; } = null!;
+        internal SoloRepairFinding Finding { get; private set; } = null!;
+        internal string Main { get; private set; } = null!;
+
+        internal async Task Arrange()
+        {
+            var second = AttributedFailureDeveloperRouteTests.CompletedGoal(_fixture.Kernel);
+            await _fixture.Produce(baselineFails: true, singleRow: true);
+            _fixture.Record(_fixture.Summary);
+            Finding = Assert.Single(SoloRepairEvidenceTests.Read(_fixture).Findings);
+            // Acceptance proofs are goal-bound, even when both goals share the same failing selection.
+            await _fixture.Produce(baselineFails: true, singleRow: true, attemptId: "second-dependent", goal: second);
+            var summary = _fixture.Summary;
+            _fixture.Kernel.RecordAcceptanceFailure(second.Id, summary.FailedChecks!, summary.BranchHeadSha, summary.MainHeadSha,
+                summary.CheckAttributions, summary.BaselineAttestation, summary.AttemptId, summary.SoloFailureReceipt);
+            var partition = Assert.IsType<SoloRepairPartition>(
+                SoloAcceptanceFailureReceiptReader.ReadRepairPartition(second, _fixture.Context));
+            var secondFinding = Assert.Single(partition.Findings);
+            Assert.True(Finding.Inherited, Finding.Reason);
+            Assert.True(secondFinding.Inherited, secondFinding.Reason);
+            Assert.Equal(Finding.GroupKey, secondFinding.GroupKey);
+
+            var snapshot = _fixture.Kernel.ExportSnapshot();
+            Kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with
+            {
+                Goals = snapshot.Goals.Select(goal => goal with { Status = GoalStatus.Verified }).ToArray()
+            });
+            Dependents = [Kernel.GetGoal(_fixture.Goal.Id), Kernel.GetGoal(second.Id)];
+            Main = _fixture.Context.MainSha;
+            var workspace = SoloRepairWorkflowTests.Workspace(_fixture);
+            await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+            Store = new(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+            Repair = Kernel.CreateGoal("Canonical repair", [new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer)]);
+            Kernel.ActivateGoal(Repair.Id, AgentCatalog.Default().Agents);
+            Store.ReserveGroup(Finding.GroupKey, "{}");
+            Store.AcknowledgeRepair(Finding.GroupKey, Repair.Id.Value);
+            Store.Retain(Dependents[0].Id.Value, [Finding]);
+            Store.Retain(Dependents[1].Id.Value, [secondFinding]);
+            Assert.All(Dependents, goal =>
+            {
+                Assert.Equal(GoalStatus.Verified, goal.Status);
+                Assert.Equal(SoloRepairLinkState.Linked, ReadLink(goal).State);
+            });
+            _coordinator = new(workspace, Kernel, new SoloRepairWorkflowTests.ControlledVerifier(_fixture.Root),
+                _ => new(Finding.Candidate, Main), _ => _fixture.Context,
+                () => throw new InvalidOperationException("The fixture has inherited proof only."), _ => GoalLifecycleFacts.None,
+                (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+                (_, _) => throw new InvalidOperationException("Only retained validation is expected."));
+        }
+
+        internal ConductorAdvanceResult? Tick(Goal goal) =>
+            _coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive, pass: Guid.NewGuid());
+
+        internal bool DeclinesAdmission(Goal goal) =>
+            _coordinator.TryDeclineAdmission(goal, Finding.Candidate, Main, out _);
+
+        internal SoloRepairDependency ReadLink(Goal goal) => Store.ReadDependencies(goal.Id.Value)[Finding.GroupKey];
+
+        internal (long Generation, string? Detail) ReadLinkDisposition(Goal goal)
+        {
+            using var db = Store.Open();
+            using var command = SoloBaselineRepairStore.Command(db, """
+                SELECT COALESCE(generation, 0), disposition_detail FROM solo_repair_dependency WHERE goal = $goal AND group_key = $key
+                """, ("$goal", goal.Id.Value), ("$key", Finding.GroupKey));
+            using var row = command.ExecuteReader();
+            Assert.True(row.Read());
+            return (row.GetInt64(0), row.IsDBNull(1) ? null : row.GetString(1));
+        }
+
+        internal void AdvanceMain()
+        {
+            _fixture.Git("checkout", "main");
+            _fixture.Git("commit", "--allow-empty", "-m", "Advance main independently of the repair");
+            Main = _fixture.Git("rev-parse", "HEAD");
+            Assert.NotEqual(Finding.Baseline, Main);
+        }
+
+        public void Dispose() => _fixture.Dispose();
     }
 }

@@ -63,6 +63,13 @@ internal sealed record SoloRepairEscalatedLinkRetirement(string FindingKey, int 
     SoloRepairOperatorResolution Resolution);
 internal enum SoloRepairOperatorResolutionOutcome { Applied, Replayed, NoUnresolvedAttribution, FindingNotRetained }
 
+[JsonConverter(typeof(JsonStringEnumConverter<SoloRepairCheckReason>))]
+internal enum SoloRepairCheckReason
+{
+    [JsonStringEnumMemberName("zero-selection")]
+    ZeroSelection
+}
+
 internal sealed record SoloRepairCheckReceipt(string Outcome, string Detail, IReadOnlyList<SoloAcceptanceArtifact> Artifacts,
     IReadOnlyList<SoloAcceptanceArtifact>? CandidateArtifacts = null, string? Feedback = null,
     SoloAcceptanceArtifact? Proof = null)
@@ -70,6 +77,8 @@ internal sealed record SoloRepairCheckReceipt(string Outcome, string Detail, IRe
     public bool LaneEnvironmentVerified { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SoloRepairCheckTiming? Timing { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SoloRepairCheckReason? Reason { get; init; }
 }
 internal sealed record SoloRepairVerifierResult(string Identity, SoloRepairCheckReceipt Receipt, bool ProjectBound = false)
 {

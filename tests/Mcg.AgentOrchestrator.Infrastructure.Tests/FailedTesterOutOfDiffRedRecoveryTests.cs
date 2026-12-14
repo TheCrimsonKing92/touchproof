@@ -55,6 +55,210 @@ public sealed class FailedTesterOutOfDiffRedRecoveryTests
         Assert.Empty(MarkerRetries(fixture.Goal));
     }
 
+    [Fact]
+    public void OnDemandRerun_HoldsAndReusesAttemptUntilCompletion()
+    {
+        using var fixture = new Fixture(null);
+        var gate = new ConductorParallelAcceptanceAttemptCompletionGateForTests();
+        var coordinator = fixture.CreateRerunCoordinator(gate);
+        var runs = 0;
+
+        ConductorAdvanceResult Advance() => fixture.Advance(coordinator, request =>
+        {
+            runs++;
+            return fixture.RerunEvidence(request, true, FindingEvidenceArmDisposition.Green,
+                FindingEvidenceOutcomeReason.VacuousEvidence);
+        }, hasFailureHistory: true);
+
+        Assert.Null(fixture.RerunMarker);
+        try
+        {
+            var started = Assert.IsType<ConductorAdvanceOutcome.Held>(Advance().Outcome);
+            Assert.Equal(GoalLifecycleState.Failed, started.State);
+            Assert.Equal(ConductorHoldOwner.BackgroundAttempt, started.Owner);
+            var decision = Assert.IsType<PolicyDecisionRecord>(started.Decision);
+            Assert.Equal("failed-tester-out-of-diff-red-recovery", decision.Stage);
+            Assert.Equal(nameof(FailedGoalRecoveryAction.Hold), decision.Action);
+            Assert.Equal("pre-tester-out-of-diff-rerun-pending", decision.DiscriminatingEvidence);
+            Assert.Contains(new PolicyDecisionFact("candidateSha", Candidate), decision.Facts);
+            Assert.Contains(new PolicyDecisionFact("sourceReceipt", SourceReceipt), decision.Facts);
+            var handle = gate.RequiredHandleForTests(fixture.Goal.Id.Value);
+            Assert.Equal(Candidate, handle.Attempt.BranchHeadSha);
+            Assert.True(handle.Attempt.RunsFocusedEvidenceBaselineArm);
+            var request = Assert.Single(fixture.RerunRequests);
+            Assert.Null(fixture.RerunMarker);
+            Assert.Equal(WorkTaskStatus.Failed, fixture.Tester.Status);
+
+            var pending = Assert.IsType<ConductorAdvanceOutcome.Held>(Advance().Outcome);
+            Assert.Equal(GoalLifecycleState.Failed, pending.State);
+            Assert.Equal(ConductorHoldOwner.BackgroundAttempt, pending.Owner);
+            Assert.Equal(decision.DiscriminatingEvidence, pending.Decision!.DiscriminatingEvidence);
+            Assert.Contains(new PolicyDecisionFact("sourceReceipt", SourceReceipt), pending.Decision.Facts);
+            Assert.Equal(handle.Attempt.AttemptId, gate.RequiredHandleForTests(fixture.Goal.Id.Value).Attempt.AttemptId);
+            Assert.Equal(request, Assert.Single(fixture.RerunRequests));
+            Assert.Null(fixture.RerunMarker);
+            Assert.Equal(0, runs);
+
+            handle.CompleteForTests();
+            var advanced = Assert.IsType<ConductorAdvanceOutcome.Held>(Advance().Outcome);
+            Assert.Equal("pre-tester-out-of-diff-interference", advanced.Decision!.DiscriminatingEvidence);
+            Assert.Equal(WorkTaskStatus.Completed, fixture.Tester.Status);
+            var marker = Assert.IsType<PreTesterOutOfDiffRerunMarker>(fixture.RerunMarker);
+            Assert.Contains("rerun_receipt=" + marker.RerunReceipt, request.Message);
+            Assert.Equal(request, Assert.Single(fixture.RerunRequests));
+            Assert.Equal(1, runs);
+            Assert.Empty(fixture.Escalations);
+            Assert.All(fixture.Goal.Timeline, evt =>
+                Assert.DoesNotContain("operator action required", evt.Message, StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            gate.CompleteAllForTests();
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "pre-tester-out-of-diff-interference", FailedTesterOutOfDiffRedRecovery.InterferencePrefix)]
+    [InlineData(false, "pre-tester-out-of-diff-inherited", FailedTesterOutOfDiffRedRecovery.InheritedPrefix)]
+    public void OnDemandRerun_CompletesTesterWithAttributionNote(bool candidateGreen, string decisionEvidence, string notePrefix)
+    {
+        using var fixture = new Fixture(null);
+        Assert.Null(fixture.RerunMarker);
+        var runs = 0;
+
+        var result = fixture.Advance(fixture.CreateRerunCoordinator(), request =>
+        {
+            runs++;
+            return fixture.RerunEvidence(request, candidateGreen, FindingEvidenceArmDisposition.Red,
+                candidateGreen ? FindingEvidenceOutcomeReason.VacuousEvidence : FindingEvidenceOutcomeReason.CandidateRed);
+        }, hasFailureHistory: true);
+
+        var outcome = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.Equal(decisionEvidence, outcome.Decision!.DiscriminatingEvidence);
+        Assert.Equal(1, runs);
+        var marker = Assert.IsType<PreTesterOutOfDiffRerunMarker>(fixture.RerunMarker);
+        Assert.Equal(candidateGreen ? "green" : "red", marker.Rerun);
+        Assert.Equal("red", marker.Baseline);
+        var note = Assert.Single(fixture.Goal.Timeline, evt => evt.Kind == ProgressKind.TaskNote && evt.TaskId == fixture.Tester.Id &&
+            evt.Message.StartsWith(notePrefix, StringComparison.Ordinal));
+        Assert.Contains("source_receipt=" + SourceReceipt, note.Message);
+        Assert.Contains("rerun_receipt=" + marker.RerunReceipt, note.Message);
+        if (!candidateGreen)
+            Assert.Contains("baseline_receipt=" + marker.BaselineReceipt, note.Message);
+        Assert.Equal(WorkTaskStatus.Completed, fixture.Tester.Status);
+        Assert.Equal(Candidate, fixture.Tester.LastVerification!.ReviewedCommit);
+        Assert.Empty(MarkerRetries(fixture.Goal));
+        Assert.Empty(fixture.Escalations);
+    }
+
+    [Fact]
+    public void OnDemandRerun_CandidateOnlyRedRoutesDeveloperOnceForReceipt()
+    {
+        using var fixture = new Fixture(null);
+        var coordinator = fixture.CreateRerunCoordinator();
+        var runs = 0;
+
+        ConductorAdvanceResult Advance() => fixture.Advance(coordinator, request =>
+        {
+            runs++;
+            return fixture.RerunEvidence(request, false, FindingEvidenceArmDisposition.Green,
+                FindingEvidenceOutcomeReason.CandidateRed);
+        }, hasFailureHistory: true, dispatchDeveloper: true);
+
+        Assert.Null(fixture.RerunMarker);
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(Advance().Outcome);
+        Assert.Empty(fixture.Escalations);
+        var marker = Assert.IsType<PreTesterOutOfDiffRerunMarker>(fixture.RerunMarker);
+        var retry = Assert.Single(MarkerRetries(fixture.Goal));
+        Assert.Equal(fixture.Developer.Id, retry.TaskId);
+        Assert.All(FailingTests, identity => Assert.Contains(identity, retry.Message));
+        Assert.Contains("source_receipt=" + SourceReceipt, retry.Message);
+        Assert.Contains(marker.RerunReceipt, retry.Message);
+        Assert.Contains("baseline_receipt=" + marker.BaselineReceipt, retry.Message);
+        Assert.Equal(1, runs);
+        var started = Assert.Single(fixture.RerunRequests);
+
+        PassVerification(fixture.Kernel, fixture.Goal, fixture.Developer, hasCommittedChanges: true);
+        fixture.FailTester();
+
+        var repeated = Assert.IsType<ConductorAdvanceOutcome.Escalated>(Advance().Outcome);
+        Assert.Equal("failed-terminal-fallthrough", repeated.Decision!.DiscriminatingEvidence);
+        Assert.Equal(1, runs);
+        Assert.Equal(started, Assert.Single(fixture.RerunRequests));
+        Assert.Equal(retry, Assert.Single(MarkerRetries(fixture.Goal)));
+    }
+
+    [Fact]
+    public void OnDemandRerun_InDiffRedEscalatesAndOnlyOutOfDiffRedStartsRerun()
+    {
+        using var inDiff = new Fixture(null, inDiff: true);
+        using var outOfDiff = new Fixture(null);
+        var runs = 0;
+
+        ConductorAdvanceResult Advance(Fixture fixture) => fixture.Advance(fixture.CreateRerunCoordinator(), request =>
+        {
+            runs++;
+            return fixture.RerunEvidence(request, true, FindingEvidenceArmDisposition.Green,
+                FindingEvidenceOutcomeReason.VacuousEvidence);
+        }, hasFailureHistory: true);
+
+        var decline = Assert.IsType<FailedTesterOutOfDiffRedDecision.Decline>(inDiff.Decide());
+        Assert.Equal("not-eligible", decline.Reason);
+        var escalated = Assert.IsType<ConductorAdvanceOutcome.Escalated>(Advance(inDiff).Outcome);
+        Assert.Equal("failed-terminal-fallthrough", escalated.Decision!.DiscriminatingEvidence);
+        Assert.Equal(0, runs);
+        Assert.Empty(inDiff.RerunRequests);
+        Assert.Null(inDiff.RerunMarker);
+
+        var advanced = Assert.IsType<ConductorAdvanceOutcome.Held>(Advance(outOfDiff).Outcome);
+        Assert.Equal("pre-tester-out-of-diff-interference", advanced.Decision!.DiscriminatingEvidence);
+        Assert.Equal(1, runs);
+        Assert.Single(outOfDiff.RerunRequests);
+    }
+
+    [Fact]
+    public void OnDemandRerun_InconclusiveBaselineKeepsFallthroughEscalation()
+    {
+        using var fixture = new Fixture(null);
+        Assert.Null(fixture.RerunMarker);
+
+        var result = fixture.Advance(fixture.CreateRerunCoordinator(), request =>
+            fixture.RerunEvidence(request, false, FindingEvidenceArmDisposition.ApparatusFailure,
+                FindingEvidenceOutcomeReason.ApparatusFailure), hasFailureHistory: true);
+
+        var outcome = Assert.IsType<ConductorAdvanceOutcome.Escalated>(result.Outcome);
+        Assert.Equal("failed-terminal-fallthrough", outcome.Decision!.DiscriminatingEvidence);
+        var marker = Assert.IsType<PreTesterOutOfDiffRerunMarker>(fixture.RerunMarker);
+        Assert.Equal("red", marker.Rerun);
+        Assert.Equal(PreTesterOutOfDiffRerunMarker.BaselineNotConclusive, marker.Baseline);
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Tester.Status);
+        Assert.Empty(MarkerRetries(fixture.Goal));
+    }
+
+    [Fact]
+    public void OnDemandRerun_SupersededSourceDoesNotApplyAnotherReceiptsMarker()
+    {
+        using var fixture = new Fixture(null);
+        const string newerReceipt = "newer-source-receipt";
+
+        var result = fixture.Advance(fixture.CreateRerunCoordinator(), request =>
+        {
+            fixture.Kernel.RecordFindingEvidenceRun(fixture.Goal.Id, fixture.Tester.Id, PreTesterEvidenceIndexLines.FormatMarker(
+                new("red", Candidate, newerReceipt, ["Infrastructure.Tests:" + TestClass], [], null, FailingTests)));
+            fixture.Kernel.RecordFindingEvidenceRun(fixture.Goal.Id, fixture.Tester.Id, new PreTesterOutOfDiffRerunMarker(
+                Candidate, newerReceipt, RerunReceipt, "green", FailingTests,
+                new Dictionary<string, IReadOnlyList<string>>(), "non-blocking").Format());
+            return fixture.RerunEvidence(request, true, FindingEvidenceArmDisposition.Green,
+                FindingEvidenceOutcomeReason.VacuousEvidence);
+        }, hasFailureHistory: true);
+
+        var outcome = Assert.IsType<ConductorAdvanceOutcome.Escalated>(result.Outcome);
+        Assert.Equal("failed-terminal-fallthrough", outcome.Decision!.DiscriminatingEvidence);
+        Assert.NotNull(fixture.RerunMarker);
+        Assert.Equal(newerReceipt, Assert.IsType<FailedTesterOutOfDiffRedDecision.Advance>(fixture.Decide()).Entry.ReceiptId);
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Tester.Status);
+    }
+
     [Theory]
     [InlineData("green", true, "not-eligible")]
     [InlineData(null, false, "no-rerun-marker")]
@@ -71,6 +275,7 @@ public sealed class FailedTesterOutOfDiffRedRecoveryTests
         Assert.Contains("operator action required", outcome.Reason, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(outcome.Reason, Assert.Single(fixture.Escalations));
         Assert.Equal(WorkTaskStatus.Failed, fixture.Tester.Status);
+        Assert.Empty(fixture.RerunRequests);
         Assert.DoesNotContain(fixture.Goal.Timeline, evt =>
             evt.Message.StartsWith(FailedTesterOutOfDiffRedRecovery.InterferencePrefix, StringComparison.Ordinal));
         Assert.Empty(MarkerRetries(fixture.Goal));
@@ -236,6 +441,11 @@ public sealed class FailedTesterOutOfDiffRedRecoveryTests
         public TaskSpec Tester { get; } = new(TaskId.New(), "Verify", AgentRole.Tester);
         public Goal Goal { get; }
         public List<string> Escalations { get; } = [];
+        public IEnumerable<ProgressEvent> RerunRequests => Goal.Timeline.Where(evt => evt.TaskId == Tester.Id &&
+            evt.Kind == ProgressKind.FindingEvidenceRequestRecorded &&
+            evt.Message.StartsWith(PreTesterOutOfDiffRerunMarker.RequestPrefix, StringComparison.Ordinal));
+        public PreTesterOutOfDiffRerunMarker? RerunMarker =>
+            PreTesterOutOfDiffRerunMarker.Latest(Goal, Tester.Id, Candidate, SourceReceipt);
 
         public Fixture(string? rerun, bool inDiff = false, string? baseline = null, string? baselineReceipt = BaselineReceipt)
         {
@@ -277,6 +487,19 @@ public sealed class FailedTesterOutOfDiffRedRecoveryTests
         public FailedTesterOutOfDiffRedDecision Decide() =>
             FailedTesterOutOfDiffRedRecovery.Decide(Goal, Tester, Candidate, _changedPaths, _worktree, _root.FullName);
 
+        public ConductorParallelAcceptanceAttemptCoordinator CreateRerunCoordinator(
+            ConductorParallelAcceptanceAttemptCompletionGateForTests? gate = null)
+        {
+            var now = DateTimeOffset.UtcNow;
+            return new(Path.Combine(_root.FullName, "attempts"), TrunkBranchName.Default, executionDirectory: _root.FullName,
+                utcNow: () => now, runInline: gate is null, isProcessAlive: _ => true, attemptCompletionGateForTests: gate,
+                acquireStableSlotLease: (_, _) => null);
+        }
+
+        private static IReadOnlyDictionary<string, IReadOnlyList<string>> PriorFailureHistory(IReadOnlyList<string> identities) =>
+            identities.Select(CrossGoalTestFailureHistory.TestKey).OfType<string>()
+                .ToDictionary(key => key, _ => (IReadOnlyList<string>)["prior-goal"]);
+
         public PreTesterOutOfDiffRerunMarker RunRerun(bool candidateGreen, FindingEvidenceArmDisposition baselineDisposition,
             FindingEvidenceOutcomeReason combinedReason, bool candidateShaUnavailable)
         {
@@ -286,8 +509,7 @@ public sealed class FailedTesterOutOfDiffRedRecoveryTests
                 TrunkBranchName.Default, runInline: true, acquireStableSlotLease: (_, _) => null);
             var driver = MakeDriver(focusedEvidenceAttemptCoordinator: coordinator, runFocusedEvidence: (_, request) => Run(request));
             var rerun = new PreTesterOutOfDiffRerun(_worktree, _root.FullName, _ => _changedPaths,
-                (_, identities) => identities.Select(CrossGoalTestFailureHistory.TestKey).OfType<string>()
-                    .ToDictionary(key => key, _ => (IReadOnlyList<string>)["prior-goal"]),
+                (_, identities) => PriorFailureHistory(identities),
                 driver.TryReconcileFocusedEvidenceAttempt,
                 (gid, tid, message) => Kernel.RecordFindingEvidenceRequest(gid, tid, message),
                 (gid, tid, message) =>
@@ -317,27 +539,46 @@ public sealed class FailedTesterOutOfDiffRedRecoveryTests
             FocusedEvidenceRunResult Run(string request)
             {
                 runs++;
-                Assert.Equal("Infrastructure.Tests:" + TestClass, request);
-                var candidate = candidateGreen
-                    ? ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root.FullName, request, candidateSha)
-                        .Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate)
-                    : new FocusedEvidenceArmRunResult(FindingEvidenceArm.Candidate, candidateSha, FindingEvidenceArmDisposition.Red,
-                        true, false, "candidate failed", [new("candidate", false, 1, "candidate failed",
-                            FailingTestIdentities: FailingTests, ExecutedTestCount: FailingTests.Length)]);
-                var baseline = new FocusedEvidenceArmRunResult(FindingEvidenceArm.Baseline, "merge-base", baselineDisposition,
-                    true, baselineDisposition == FindingEvidenceArmDisposition.Green, "baseline completed", []);
-                return new(request, true, candidateGreen, "rerun completed", candidate.Checks,
-                    Arms: [candidate, baseline], OutcomeReason: combinedReason);
+                return RerunEvidence(request, candidateGreen, baselineDisposition, combinedReason, candidateSha);
             }
         }
 
-        public ConductorAdvanceResult Advance()
+        public FocusedEvidenceRunResult RerunEvidence(string request, bool candidateGreen,
+            FindingEvidenceArmDisposition baselineDisposition, FindingEvidenceOutcomeReason combinedReason, string candidateSha = Candidate)
         {
-            var policy = ConductorAutonomyPolicy.Permissive;
+            Assert.Equal("Infrastructure.Tests:" + TestClass, request);
+            var candidate = candidateGreen
+                ? ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root.FullName, request, candidateSha)
+                    .Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate)
+                : new FocusedEvidenceArmRunResult(FindingEvidenceArm.Candidate, candidateSha, FindingEvidenceArmDisposition.Red,
+                    true, false, "candidate failed", [new("candidate", false, 1, "candidate failed",
+                        FailingTestIdentities: FailingTests, ExecutedTestCount: FailingTests.Length)]);
+            var baseline = new FocusedEvidenceArmRunResult(FindingEvidenceArm.Baseline, "merge-base", baselineDisposition,
+                true, baselineDisposition == FindingEvidenceArmDisposition.Green, "baseline completed", []);
+            return new(request, true, candidateGreen, "rerun completed", candidate.Checks,
+                Arms: [candidate, baseline], OutcomeReason: combinedReason);
+        }
+
+        public ConductorAdvanceResult Advance(ConductorParallelAcceptanceAttemptCoordinator? coordinator = null,
+            Func<string, FocusedEvidenceRunResult>? run = null, bool hasFailureHistory = false, bool dispatchDeveloper = false)
+        {
+            var policy = ConductorAutonomyPolicy.Permissive with { AutomaticRetryOperatorRoutingHoldSeconds = 0 };
             var driver = MakeDriver(getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
                 getPreReviewEvidenceContext: _ => NoPreReviewContext(Candidate), getLandingFileScopes: _ => _changedPaths,
-                dispatchAndStart: _ => throw new InvalidOperationException("This recovery must not start a worker."),
+                dispatchAndStart: _ =>
+                {
+                    Assert.True(dispatchDeveloper, "This recovery must not start a worker.");
+                    Assert.Equal(RetryCause.NewTestFinding, Developer.PendingRetryCause);
+                    return DispatchStartOutcome.Started();
+                },
+                focusedEvidenceAttemptCoordinator: coordinator,
+                runFocusedEvidence: run is null ? null : (_, request) => run(request),
+                retryTaskWithCause: (gid, tid, feedback, roundKind, cause) =>
+                    Kernel.RetryTaskAutomatically(gid, tid, feedback, cause, retryRoundKind: roundKind),
+                recordFindingEvidenceRequest: (gid, tid, message) => Kernel.RecordFindingEvidenceRequest(gid, tid, message),
+                recordFindingEvidenceRun: (gid, tid, message) => Kernel.RecordFindingEvidenceRun(gid, tid, message),
                 executionDirectory: _root.FullName, writeEscalation: (_, _, reason) => Escalations.Add(reason));
+            driver.PreTesterFailureHistory = (_, identities) => PriorFailureHistory(hasFailureHistory ? identities : []);
             driver.BeginTick(Kernel, 1);
             var facts = driver.BuildFailedGoalRecoveryFacts(Goal, policy, GoalLifecycleState.Failed)
                 .WithReviewContractObservation(null).WithVerifyingFindingObservation(null);
