@@ -5,5 +5,6 @@ public enum BuildPermitClaimantKind
     Gate,
     WorkerBuild,
     FocusedEvidence,
-    BackgroundRepair
+    BackgroundRepair,
+    ConfirmationRerun
 }

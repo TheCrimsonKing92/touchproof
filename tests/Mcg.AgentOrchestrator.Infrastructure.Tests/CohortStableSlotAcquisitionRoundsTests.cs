@@ -160,7 +160,7 @@ public sealed class CohortStableSlotAcquisitionRoundsTests : DotnetBuildEnvironm
         Assert.Equal(0, reservation.HeldSlotCount);
         using var nextReservation = AcceptanceSlotPriorityReservation.Take(StorageRoot, clock,
             CohortStableSlotAcquisitionRounds.MaximumReservationHold, Delay);
-        Assert.Equal(2, nextReservation.HeldSlotCount);
+        Assert.Equal(DotnetBuildEnvironmentManager.StableSlotCount, nextReservation.HeldSlotCount);
     }
 
     [Theory]
@@ -290,10 +290,10 @@ public sealed class CohortStableSlotAcquisitionRoundsTests : DotnetBuildEnvironm
             .Select(line => JsonSerializer.Deserialize<JsonElement>(line))
             .Where(entry => entry.GetProperty("event").GetString() == GateSlotWaitRecord.EventName));
         Assert.Contains($"gate={identity} outcome={outcome}", line);
-        Assert.Contains($"waitMs={waitMs} reservedSlots=2", line);
+        Assert.Contains($"waitMs={waitMs} reservedSlots={DotnetBuildEnvironmentManager.StableSlotCount}", line);
         Assert.Equal(identity, journal.GetProperty("leaseId").GetString());
         Assert.Equal(outcome, journal.GetProperty("decision").GetString());
-        Assert.Contains($"waitMs={waitMs} reservedSlots=2", journal.GetProperty("reason").GetString());
+        Assert.Contains($"waitMs={waitMs} reservedSlots={DotnetBuildEnvironmentManager.StableSlotCount}", journal.GetProperty("reason").GetString());
         var busy = successfulRound == 1 ? "none" : "goal-first-1|goal-second-1";
         Assert.Contains($"busyLeases={busy}", line);
         Assert.Contains($"busyLeases={busy}", journal.GetProperty("reason").GetString());
@@ -309,6 +309,9 @@ public sealed class CohortStableSlotAcquisitionRoundsTests : DotnetBuildEnvironm
             with { LeaseId = "goal-original1" };
         using var holder0 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(worker0, timeout: TimeSpan.Zero);
         using var holder1 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(worker1, timeout: TimeSpan.Zero);
+        var worker2 = RootedDotnetBuildEnvironmentManager.CreateStableSlotAttempt(StorageRoot, 2)
+            with { LeaseId = "goal-original2" };
+        using var holder2 = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(worker2, timeout: TimeSpan.Zero);
         var rounds = new CohortStableSlotAcquisitionRounds(3, (duration, _) =>
         {
             holder0.Dispose();
@@ -335,10 +338,10 @@ public sealed class CohortStableSlotAcquisitionRoundsTests : DotnetBuildEnvironm
             .Select(line => JsonSerializer.Deserialize<JsonElement>(line))
             .Where(entry => entry.GetProperty("event").GetString() == GateSlotWaitRecord.EventName));
         Assert.Contains("outcome=acquired", line);
-        Assert.Contains("busyLeases=goal-original0|goal-original1", line);
+        Assert.Contains("busyLeases=goal-original0|goal-original1|goal-original2", line);
         Assert.Contains("waitMs=10000", line);
         Assert.Equal("acquired", journal.GetProperty("decision").GetString());
-        Assert.Contains("busyLeases=goal-original0|goal-original1", journal.GetProperty("reason").GetString());
+        Assert.Contains("busyLeases=goal-original0|goal-original1|goal-original2", journal.GetProperty("reason").GetString());
         Assert.Contains("waitMs=10000", journal.GetProperty("reason").GetString());
     }
 
@@ -363,7 +366,7 @@ public sealed class CohortStableSlotAcquisitionRoundsTests : DotnetBuildEnvironm
 
     private void AssertReservationHeld(AcceptanceSlotPriorityReservation reservation)
     {
-        Assert.Equal(2, reservation.HeldSlotCount);
+        Assert.Equal(DotnetBuildEnvironmentManager.StableSlotCount, reservation.HeldSlotCount);
         using var competitor = AcceptanceSlotPriorityReservation.Take(StorageRoot, new RecordingTimeProvider(),
             TimeSpan.FromSeconds(50), (_, _) => throw new InvalidOperationException("Unexpected reservation wait."));
         Assert.Equal(0, competitor.HeldSlotCount);

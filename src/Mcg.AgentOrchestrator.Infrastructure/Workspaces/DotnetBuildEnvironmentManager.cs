@@ -74,7 +74,10 @@ public abstract record DotnetBuildLeaseAcquisition
 
     public sealed record SlotsBusy(
         string WantedBy,
-        IReadOnlyList<DotnetBuildStableSlotWait> BusySlots) : DotnetBuildLeaseAcquisition;
+        IReadOnlyList<DotnetBuildStableSlotWait> BusySlots) : DotnetBuildLeaseAcquisition
+    {
+        public TimeSpan? WaitDuration { get; init; }
+    }
 
     public sealed record BuildLockBlocked(
         string WantedBy,
@@ -99,14 +102,13 @@ public static class DotnetBuildEnvironmentManager
     // Supported escape hatch for tests that need lease-root isolation.
     public const string IsolatedRootOverrideVariable = DotnetBuildStorageLayout.IsolatedRootOverrideVariable;
     public const string ForceCleanStaleLeaseArtifactsVariable = "MCG_DOTNET_FORCE_CLEAN_STALE_LEASE_ARTIFACTS";
-    // Invoke-WorkerBuildCheck.ps1 and Invoke-IsolatedDotnet.ps1 parse this literal.
-    public const int BuildConcurrencySlotCount = 2;
+    public const int BuildConcurrencySlotCount = DotnetBuildCapacity.BuildConcurrencySlotCount;
 
     // Share host cores across concurrent MSBuild invocations and bound their aggregate memory demand.
     public const int BuildThrottleLimit = BuildConcurrencySlotCount;
 
-    // Fixed artifact slot grid. Its capacity must cover every build permit.
-    public const int ArtifactRootCapacity = 2;
+    // Each build permit has its own stable artifact slot.
+    public const int ArtifactRootCapacity = BuildConcurrencySlotCount;
     public const int StableSlotCount = ArtifactRootCapacity;
     public static readonly TimeSpan DefaultSlotBusyPollTimeout = TimeSpan.FromSeconds(20);
     private const string LeaseDirectoryName = DotnetBuildStorageLayout.LeaseDirectoryName;
@@ -367,9 +369,11 @@ public static class DotnetBuildEnvironmentManager
         int slotCount = StableSlotCount,
         DotnetBuildStorageRoot? storageRoot = null,
         string? holderLabel = null,
-        BuildPermitClaimant? claimant = null)
+        BuildPermitClaimant? claimant = null,
+        BuildSlotWaitObservation? slotWait = null)
     {
-        return TryAcquireFirstAvailableStableSlotExecutionLock(timeout, onWait, cancellationToken, slotCount, storageRoot: storageRoot, holderLabel: holderLabel, claimant: claimant) switch
+        return TryAcquireFirstAvailableStableSlotExecutionLock(timeout, onWait, cancellationToken, slotCount,
+            storageRoot: storageRoot, holderLabel: holderLabel, claimant: claimant, slotWait: slotWait) switch
         {
             DotnetBuildLeaseAcquisition.Acquired acquired => acquired.Lease,
             DotnetBuildLeaseAcquisition.SlotsBusy busy => throw new DotnetBuildSlotsBusyException(busy),
@@ -387,23 +391,30 @@ public static class DotnetBuildEnvironmentManager
         Action<TimeSpan>? sleep = null,
         DotnetBuildStorageRoot? storageRoot = null,
         string? holderLabel = null,
-        BuildPermitClaimant? claimant = null)
+        BuildPermitClaimant? claimant = null,
+        BuildSlotWaitObservation? slotWait = null)
     {
         storageRoot ??= CaptureStorageRoot();
         ValidateRequestedSlotCount(slotCount);
         var clock = timeProvider ?? DefaultLeaseTimeProvider;
         var delay = sleep ?? DefaultLeaseSleep;
-        var waitTimeout = timeout ?? DefaultSlotBusyPollTimeout;
+        var confirmation = claimant?.Kind == BuildPermitClaimantKind.ConfirmationRerun;
+        var waitTimeout = timeout ?? (confirmation ? BuildPermitWaitQueue.ConfirmationWaitLimit : DefaultSlotBusyPollTimeout);
         var timeoutAt = clock.GetUtcNow().Add(waitTimeout);
         DateTimeOffset? waitStartedAt = null;
         var waitingReported = false;
+        using var wait = slotWait is not null || confirmation ? new BuildSlotWaitMeter(clock, cancellationToken, slotCount, slotWait) : null;
+        int CountUnheld() => Enumerable.Range(0, slotCount).Count(slot =>
+            !IsExecutionLockHeld(BuildSlotExecutionLockPath(slot, storageRoot)));
         using var queue = BuildPermitWaitQueue.CreateWaiter(claimant, storageRoot, clock,
             IsExecutionLockHeld, path => DotnetBuildLeaseInspection.TryReadExecutionLeaseMetadata(path)?.LeaseId);
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var admitted = queue?.CanScan(() => Enumerable.Range(0, slotCount).Count(slot =>
-                !IsExecutionLockHeld(CreateStableSlotEnvironment(slot, storageRoot, createArtifactsDirectory: false).ExecutionLockPath))) ?? true;
+            if (confirmation && wait!.Registered && wait.Elapsed >= waitTimeout)
+                return Busy(CreateSlotCandidateProcessSnapshot());
+            var admitted = queue?.CanScan(() => wait?.CountUnheld(CountUnheld) ?? CountUnheld()) ?? true;
+            if (wait is { Registered: false }) wait.CountUnheld(CountUnheld);
             var processSnapshot = CreateSlotCandidateProcessSnapshot();
             var scanStart = NextStableSlotScanStart(slotCount);
             for (var offset = 0; admitted && offset < slotCount; offset++)
@@ -415,18 +426,14 @@ public static class DotnetBuildEnvironmentManager
                     continue;
                 }
 
+                if (confirmation && wait!.Elapsed >= waitTimeout) return Busy(processSnapshot);
                 if (TryOpenLeaseExecutionLock(environment, out var stream, out var blockedAttribution))
                 {
-                    var result = new DotnetBuildLeaseAcquisition.Acquired(new DotnetBuildEnvironmentLease(
-                        environment,
-                        stream,
-                        waitStartedAt is null ? TimeSpan.Zero : clock.GetUtcNow() - waitStartedAt.Value,
-                        cancellationToken));
-                    return queue?.Complete(result) ?? result;
+                    return Acquired(environment, stream, processSnapshot);
                 }
                 if (blockedAttribution is not null)
                 {
-                    return EmitBuildLockBlocked(environment.LeaseId, blockedAttribution);
+                    return Finish(EmitBuildLockBlocked(environment.LeaseId, blockedAttribution));
                 }
             }
 
@@ -438,15 +445,8 @@ public static class DotnetBuildEnvironmentManager
                 waitingReported = true;
             }
 
-            var now = clock.GetUtcNow();
-            if (now >= timeoutAt)
-            {
-                return EmitSlotsBusy("first-available-stable-slot",
-                    slot => CreateStableSlotEnvironment(slot, storageRoot, createArtifactsDirectory: false),
-                    slotCount, processSnapshot);
-            }
-
-            var remaining = timeoutAt - now;
+            var remaining = confirmation ? waitTimeout - wait!.Elapsed : timeoutAt - clock.GetUtcNow();
+            if (remaining <= TimeSpan.Zero) return Busy(processSnapshot);
             var pollDelay = remaining < SlotBusyPollDelay ? remaining : SlotBusyPollDelay;
 
             var target = CreateStableSlotEnvironment(leastRecentlyLeased.SlotIndex, storageRoot) with { HolderLabel = holderLabel };
@@ -458,19 +458,42 @@ public static class DotnetBuildEnvironmentManager
 
             if (TryOpenLeaseExecutionLock(target, out var targetStream, out var targetBlockedAttribution))
             {
-                var result = new DotnetBuildLeaseAcquisition.Acquired(new DotnetBuildEnvironmentLease(
-                    target,
-                    targetStream,
-                    waitStartedAt is null ? TimeSpan.Zero : clock.GetUtcNow() - waitStartedAt.Value,
-                    cancellationToken));
-                return queue?.Complete(result) ?? result;
+                return Acquired(target, targetStream, processSnapshot);
             }
             if (targetBlockedAttribution is not null)
             {
-                return EmitBuildLockBlocked(target.LeaseId, targetBlockedAttribution);
+                return Finish(EmitBuildLockBlocked(target.LeaseId, targetBlockedAttribution));
             }
 
             delay(pollDelay);
+        }
+
+        DotnetBuildLeaseAcquisition Acquired(DotnetBuildEnvironment environment, FileStream stream,
+            ProcessCommandLineSnapshot? processSnapshot)
+        {
+            var lease = new DotnetBuildEnvironmentLease(environment, stream,
+                waitStartedAt is null ? TimeSpan.Zero : clock.GetUtcNow() - waitStartedAt.Value, cancellationToken);
+            if (confirmation && wait!.Elapsed >= waitTimeout)
+            {
+                lease.Dispose();
+                return Busy(processSnapshot);
+            }
+            return Finish(new DotnetBuildLeaseAcquisition.Acquired(lease));
+        }
+
+        DotnetBuildLeaseAcquisition Busy(ProcessCommandLineSnapshot? processSnapshot)
+        {
+            var elapsed = wait?.Elapsed;
+            var result = EmitSlotsBusy("first-available-stable-slot",
+                slot => CreateStableSlotEnvironment(slot, storageRoot, createArtifactsDirectory: false),
+                slotCount, processSnapshot);
+            return Finish(result with { WaitDuration = elapsed });
+        }
+
+        DotnetBuildLeaseAcquisition Finish(DotnetBuildLeaseAcquisition result)
+        {
+            result = wait?.Finish(result) ?? result;
+            return queue?.Complete(result) ?? result;
         }
     }
 
@@ -858,7 +881,8 @@ public static class DotnetBuildEnvironmentManager
         Action? onWait = null,
         TimeProvider? timeProvider = null,
         Action<TimeSpan>? sleep = null,
-        BuildPermitClaimant? claimant = null) =>
+        BuildPermitClaimant? claimant = null,
+        BuildSlotWaitObservation? slotWait = null) =>
         TryAcquireFirstAvailableBuildPermitCore(
             environment,
             timeout,
@@ -867,7 +891,8 @@ public static class DotnetBuildEnvironmentManager
             timeProvider,
             sleep,
             artifactCustody: null,
-            claimant);
+            claimant,
+            slotWait);
 
     internal static DotnetBuildLeaseAcquisition TryAcquireFirstAvailableBuildPermitOwned(
         DotnetBuildEnvironment environment,
@@ -877,7 +902,8 @@ public static class DotnetBuildEnvironmentManager
         Action? onWait = null,
         TimeProvider? timeProvider = null,
         Action<TimeSpan>? sleep = null,
-        BuildPermitClaimant? claimant = null) =>
+        BuildPermitClaimant? claimant = null,
+        BuildSlotWaitObservation? slotWait = null) =>
         TryAcquireFirstAvailableBuildPermitCore(
             environment,
             timeout,
@@ -886,7 +912,8 @@ public static class DotnetBuildEnvironmentManager
             timeProvider,
             sleep,
             artifactCustody,
-            claimant);
+            claimant,
+            slotWait);
 
     private static DotnetBuildLeaseAcquisition TryAcquireFirstAvailableBuildPermitCore(
         DotnetBuildEnvironment environment,
@@ -896,7 +923,8 @@ public static class DotnetBuildEnvironmentManager
         TimeProvider? timeProvider,
         Action<TimeSpan>? sleep,
         AcceptanceAttemptArtifactCustodyContext? artifactCustody,
-        BuildPermitClaimant? claimant)
+        BuildPermitClaimant? claimant,
+        BuildSlotWaitObservation? slotWait)
     {
         ArgumentNullException.ThrowIfNull(environment);
         var preferredPermit = environment.BuildPermitIndex ?? BuildSlotIndex(environment.SlotOwnerToken);
@@ -906,16 +934,18 @@ public static class DotnetBuildEnvironmentManager
         var timeoutAt = clock.GetUtcNow().Add(waitTimeout);
         var waitingReported = false;
         var priorityReservations = new FileStream?[BuildThrottleLimit];
-        using var queue = claimant is null ? null : BuildPermitWaitQueue.CreateWaiter(claimant,
-            new DotnetBuildStorageRoot(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(environment.ExecutionLockPath)))!),
+        using var wait = slotWait is null ? null : new BuildSlotWaitMeter(clock, cancellationToken, BuildThrottleLimit, slotWait);
+        int CountUnheld() => Enumerable.Range(0, BuildThrottleLimit).Count(permit =>
+            !IsExecutionLockHeld(WithBuildPermit(environment, permit).ExecutionLockPath));
+        using var queue = claimant is null ? null : BuildPermitWaitQueue.CreateWaiter(claimant, StorageRootForExecutionLock(environment),
             clock, IsExecutionLockHeld, path => DotnetBuildLeaseInspection.TryReadExecutionLeaseMetadata(path)?.LeaseId);
         try
         {
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var admitted = queue?.CanScan(() => Enumerable.Range(0, BuildThrottleLimit).Count(permit =>
-                    !IsExecutionLockHeld(WithBuildPermit(environment, permit).ExecutionLockPath))) ?? true;
+                var admitted = queue?.CanScan(() => wait?.CountUnheld(CountUnheld) ?? CountUnheld()) ?? true;
+                if (wait is { Registered: false }) wait.CountUnheld(CountUnheld);
                 if (!admitted)
                 {
                     ReleaseAcceptancePriorityReservations(priorityReservations);
@@ -957,7 +987,8 @@ public static class DotnetBuildEnvironmentManager
                         artifactCustody: artifactCustody);
                     if (acquisition is not DotnetBuildLeaseAcquisition.SlotsBusy)
                     {
-                        return queue?.Complete(acquisition) ?? acquisition;
+                        var result = wait?.Finish(acquisition) ?? acquisition;
+                        return queue?.Complete(result) ?? result;
                     }
                 }
 
@@ -975,8 +1006,9 @@ public static class DotnetBuildEnvironmentManager
 
                 if (clock.GetUtcNow() >= timeoutAt)
                 {
-                    return EmitSlotsBusy(environment.LeaseId,
+                    var result = EmitSlotsBusy(environment.LeaseId,
                         permit => CreatePermitDiagnosticEnvironment(environment, permit), BuildThrottleLimit);
+                    return wait?.Finish(result) ?? result;
                 }
 
                 delay(SlotBusyPollDelay);
@@ -1188,6 +1220,9 @@ public static class DotnetBuildEnvironmentManager
     public static DotnetBuildStorageRoot CaptureStorageRoot() => DotnetBuildStorageLayout.CaptureStorageRoot();
 
     internal static string ResolveIsolatedRootBase(string? overridden, string? localAppDataVariable, string? localAppDataKnownFolder, string tempPath, bool isWindows) => DotnetBuildStorageLayout.ResolveIsolatedRootBase(overridden, localAppDataVariable, localAppDataKnownFolder, tempPath, isWindows);
+
+    internal static DotnetBuildStorageRoot StorageRootForExecutionLock(DotnetBuildEnvironment environment) =>
+        new(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(environment.ExecutionLockPath)))!);
 
     internal static string BuildSlotExecutionLockPath(int slotIndex, DotnetBuildStorageRoot storageRoot)
     {
@@ -2011,6 +2046,7 @@ public sealed class DotnetBuildEnvironmentLease : IDisposable
     internal AcceptanceAttemptArtifactCustodyContext? ArtifactCustody { get; set; }
 
     internal bool IsExecutionLockHeld => Volatile.Read(ref _state) == 0;
+    internal bool RetainExecutionLockDuringVerification { get; set; }
 
     public void SetReleaseOutcome(OwnedRunRootReleaseOutcome outcome)
     {

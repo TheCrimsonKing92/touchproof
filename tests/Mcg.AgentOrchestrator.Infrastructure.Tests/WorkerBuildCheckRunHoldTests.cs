@@ -25,7 +25,7 @@ public sealed class WorkerBuildCheckRunHoldTests
         Assert.Equal("LEASE_HELD", r.GetProperty("event").GetString());
         Assert.Equal("released", r.GetProperty("decision").GetString());
         Assert.Equal("goal-manual", r.GetProperty("leaseId").GetString());
-        Assert.Equal("build-0", r.GetProperty("slot").GetString());
+        Assert.Equal("build-2", r.GetProperty("slot").GetString());
         var reason = r.GetProperty("reason").GetString()!;
         Assert.StartsWith("holder=worker-build-check:goal-manual:run-", reason);
         Assert.Matches(@"tree=wbc1:git-tree:[a-f0-9]{40}(?: |$)", reason);

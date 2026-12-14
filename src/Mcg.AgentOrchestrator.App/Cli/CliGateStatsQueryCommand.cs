@@ -41,17 +41,18 @@ internal static class CliGateStatsQueryCommand
                 Console.Out);
             return;
         }
-        if (form is not ("lanes" or "classes" or "compare" or "flakes" or "waits" or "failures" or "failure")) throw Usage();
+        if (form is not ("lanes" or "classes" or "compare" or "flakes" or "waits" or "slot-waits" or "failures" or "failure")) throw Usage();
         var flags = new Dictionary<string, string>(StringComparer.Ordinal);
         var json = false;
         for (var i = 2; i < args.Count; i++)
         {
             var flag = args[i];
             if (flag == "--json") { if (json) throw Usage(); json = true; continue; }
-            var allowed = (form != "failure" && flag == "--last") || (form == "failure" && flag == "--attempt") ||
+            var allowed = (form is not ("failure" or "slot-waits") && flag == "--last") || (form == "failure" && flag == "--attempt") ||
                 (form == "classes" && flag is "--lane" or "--top") ||
                 (form is "flakes" or "waits" && flag == "--top") ||
-                (form == "compare" && flag is "--before" or "--after");
+                (form == "compare" && flag is "--before" or "--after") ||
+                (form == "slot-waits" && flag is "--since" or "--until");
             if (!allowed || ++i >= args.Count || args[i].StartsWith("--", StringComparison.Ordinal) ||
                 !flags.TryAdd(flag, args[i]) || string.IsNullOrWhiteSpace(args[i])) throw Usage();
         }
@@ -68,6 +69,13 @@ internal static class CliGateStatsQueryCommand
         else if (form == "failures") report = GateFailureClassificationReport.Read(workspace.OrchestratorDirectory, last);
         else if (form == "waits") report = GateStatsReport.Waits(workspace.OrchestratorDirectory, last,
             Positive(flags, "--top", 20));
+        else if (form == "slot-waits")
+        {
+            var since = IsoTime(flags.GetValueOrDefault("--since"));
+            var until = IsoTime(flags.GetValueOrDefault("--until"));
+            if (since >= until) throw Usage();
+            report = GateStatsSlotWaitsReport.Read(workspace.ConductEventsLogPath, since, until);
+        }
         else if (form == "classes") report = GateStatsReport.Classes(workspace.OrchestratorDirectory, last,
             flags.GetValueOrDefault("--lane"), Positive(flags, "--top", 20));
         else if (form == "flakes") report = GateStatsReport.Flakes(workspace.OrchestratorDirectory, last,
@@ -83,6 +91,7 @@ internal static class CliGateStatsQueryCommand
         var serialized = JsonSerializer.Serialize(report, report.GetType(), new JsonSerializerOptions(JsonSerializerDefaults.Web)
         { PropertyNamingPolicy = form is "flakes" or "failures" or "failure" ? JsonNamingPolicy.CamelCase : JsonNamingPolicy.SnakeCaseLower });
         if (json) { Console.WriteLine(serialized); return; }
+        if (report is GateStatsSlotWaitsReport slotWaits) { slotWaits.Print(Console.Out); return; }
         if (report is GateFailureDetailReport detail) { PrintFailure(detail); return; }
         using var document = JsonDocument.Parse(serialized);
         if (form == "failures")

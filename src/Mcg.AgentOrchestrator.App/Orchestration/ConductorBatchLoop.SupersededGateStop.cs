@@ -38,7 +38,7 @@ internal sealed partial class ConductorBatchLoop
                 {
                     if (!mainResolved)
                     {
-                        currentMain = driver.ResolveCurrentMainHeadSha(goal);
+                        currentMain = driver.ResolveCurrentAcceptanceHeads(goal).MainHeadSha;
                         mainResolved = true;
                     }
                     if (attempt.MainHeadSha is null || currentMain is null ||

@@ -90,7 +90,8 @@ public sealed class PreReviewEvidenceLaunchCapacityTests
     public void RetainedTicket_CountsOnlyPredecessors(
         BuildPermitClaimantKind otherKind, bool ownFirst, int waiting, int waitingGates, bool mayStart)
     {
-        using var fixture = new Fixture(new(0, 2, 0, true));
+        const int slotCount = DotnetBuildEnvironmentManager.BuildConcurrencySlotCount;
+        using var fixture = new Fixture(new(0, slotCount, 0, true));
         var clock = new RecordingTimeProvider();
         var queue = new BuildPermitWaitQueue(fixture.Storage, clock);
         var ownKey = FocusedEvidencePermitTicket.Key(fixture.Goal.Id);
@@ -100,46 +101,53 @@ public sealed class PreReviewEvidenceLaunchCapacityTests
         clock.Advance(TimeSpan.FromSeconds(1));
         queue.Register(ownFirst ? other : own);
         var before = queue.Snapshot().ToArray();
-        var heldPath = DotnetBuildEnvironmentManager.BuildSlotExecutionLockPath(0, fixture.Storage);
+        var held = Enumerable.Range(0, slotCount - 1).Select(index =>
+            DotnetBuildEnvironmentManager.BuildSlotExecutionLockPath(index, fixture.Storage)).ToHashSet(StringComparer.Ordinal);
 
-        var snapshot = WorkerBuildCapacityGate.ReadHostSnapshot(fixture.Storage, clock, path => path == heldPath, ownKey);
+        var snapshot = WorkerBuildCapacityGate.ReadHostSnapshot(fixture.Storage, clock, held.Contains, ownKey);
 
-        Assert.Equal(new WorkerBuildCapacitySnapshot(1, 2, waiting, true, waitingGates), snapshot);
+        Assert.Equal(new WorkerBuildCapacitySnapshot(1, slotCount, waiting, true, waitingGates), snapshot);
         Assert.Equal(mayStart, PreReviewEvidenceLaunchCapacity.MayStart(snapshot));
-        var unclaimed = WorkerBuildCapacityGate.ReadHostSnapshot(fixture.Storage, clock, path => path == heldPath);
-        Assert.Equal(new WorkerBuildCapacitySnapshot(1, 2, 2, true, waitingGates), unclaimed);
+        var unclaimed = WorkerBuildCapacityGate.ReadHostSnapshot(fixture.Storage, clock, held.Contains);
+        Assert.Equal(new WorkerBuildCapacitySnapshot(1, slotCount, 2, true, waitingGates), unclaimed);
         Assert.False(PreReviewEvidenceLaunchCapacity.MayStart(unclaimed));
-        var absent = WorkerBuildCapacityGate.ReadHostSnapshot(fixture.Storage, clock, path => path == heldPath, "absent");
+        var absent = WorkerBuildCapacityGate.ReadHostSnapshot(fixture.Storage, clock, held.Contains, "absent");
         Assert.Equal(unclaimed, absent);
         Assert.Equal(before, queue.Snapshot().ToArray());
     }
 
     [Fact]
-    public void ProductionFactory_WithBothPermitsHeld_RefusesBeforeAttemptOrTicket()
+    public void ProductionFactory_WithAllPermitsHeld_RefusesBeforeAttemptOrTicket()
     {
-        using var fixture = new Fixture(new(0, 2, 0, true));
+        const int slotCount = DotnetBuildEnvironmentManager.BuildConcurrencySlotCount;
+        using var fixture = new Fixture(new(0, slotCount, 0, true));
         var workspace = new OrchestratorWorkspace(fixture.Root, fixture.Root, Path.Combine(fixture.Root, "state"),
             "default", false, "default", false, "", "", "", "", "", "", "");
         Directory.CreateDirectory(Path.Combine(fixture.Storage.RootPath, "build-slots"));
-        using var first = HoldPermit(0);
-        using var second = HoldPermit(1);
-        var coordinator = OwnedChildAttemptCoordinatorFactory.CreateFocusedEvidence(workspace, fixture.Storage);
-
-        var exception = Assert.Throws<PreReviewEvidenceBuildSlotsBusyException>(() =>
-            coordinator.EvaluateFocusedEvidence(fixture.Candidate, ConductorAutonomyPolicy.Permissive,
-                "focused tests", (_, _, _, _) => throw new InvalidOperationException("Evidence must not run.")));
-
-        Assert.Equal(0, exception.UnheldPermits);
-        Assert.Equal(0, exception.WaitingTickets);
-        Assert.Empty(coordinator.GetUnreconciledAttempts([fixture.Goal.Id.Value]));
-        fixture.AssertNoAttemptArtifacts();
-
-        FileStream HoldPermit(int index)
+        var heldPermits = new List<FileStream>();
+        try
         {
-            var stream = new FileStream(DotnetBuildEnvironmentManager.BuildSlotExecutionLockPath(index, fixture.Storage),
-                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-            stream.Lock(0, 1);
-            return stream;
+            for (var index = 0; index < slotCount; index++)
+            {
+                var path = DotnetBuildEnvironmentManager.BuildSlotExecutionLockPath(index, fixture.Storage);
+                var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+                heldPermits.Add(stream);
+                stream.Lock(0, 1);
+            }
+
+            var coordinator = OwnedChildAttemptCoordinatorFactory.CreateFocusedEvidence(workspace, fixture.Storage);
+            var exception = Assert.Throws<PreReviewEvidenceBuildSlotsBusyException>(() =>
+                coordinator.EvaluateFocusedEvidence(fixture.Candidate, ConductorAutonomyPolicy.Permissive,
+                    "focused tests", (_, _, _, _) => throw new InvalidOperationException("Evidence must not run.")));
+
+            Assert.Equal(0, exception.UnheldPermits);
+            Assert.Equal(0, exception.WaitingTickets);
+            Assert.Empty(coordinator.GetUnreconciledAttempts([fixture.Goal.Id.Value]));
+            fixture.AssertNoAttemptArtifacts();
+        }
+        finally
+        {
+            foreach (var stream in heldPermits) stream.Dispose();
         }
     }
 

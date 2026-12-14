@@ -15,12 +15,16 @@ public sealed class AcceptanceCohortWorkflowTestsCapacityIsolation : AcceptanceC
     {
         var root = Path.Combine(Path.GetTempPath(), $"cohort-slot-cap-{Guid.NewGuid():N}");
         var storageRoot = new DotnetBuildStorageRoot(root);
+        var leases = new List<DotnetBuildEnvironmentLease>();
         try
         {
-            using var first = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
-                DotnetBuildEnvironmentManager.TryAcquireStableSlotExecutionLock(0, TimeSpan.Zero, storageRoot: storageRoot)).Lease;
-            using var second = Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
-                DotnetBuildEnvironmentManager.TryAcquireStableSlotExecutionLock(1, TimeSpan.Zero, storageRoot: storageRoot)).Lease;
+            for (var slot = 0; slot < DotnetBuildEnvironmentManager.StableSlotCount; slot++)
+            {
+                leases.Add(Assert.IsType<DotnetBuildLeaseAcquisition.Acquired>(
+                    DotnetBuildEnvironmentManager.TryAcquireStableSlotExecutionLock(
+                        slot, TimeSpan.Zero, storageRoot: storageRoot)).Lease);
+            }
+
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(root, "attempts"), Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default,
                 runInline: true, buildStorageRoot: storageRoot);
@@ -30,6 +34,8 @@ public sealed class AcceptanceCohortWorkflowTestsCapacityIsolation : AcceptanceC
         }
         finally
         {
+            foreach (var lease in leases)
+                lease.Dispose();
             DeleteDirectory(root);
         }
     }

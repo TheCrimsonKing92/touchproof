@@ -112,8 +112,10 @@ public sealed class DotnetBuildEnvironmentManagerTestsIsolatedDotnetScript
             Assert.DoesNotContain("sandbox=1", log);
             Assert.DoesNotContain("account=sandbox-user", log);
             Assert.DoesNotContain("target=sandbox-target", log);
-            Assert.True(File.Exists(Path.Combine(root, "isolated-dotnet", "build-slots", "build-0.lock")));
-            Assert.False(File.Exists(Path.Combine(root, "isolated-dotnet", "build-slots", "build-1.lock")));
+            var slots = Path.Combine(root, "isolated-dotnet", "build-slots");
+            Assert.True(File.Exists(Path.Combine(slots, "build-2.lock")));
+            Assert.False(File.Exists(Path.Combine(slots, "build-0.lock")));
+            Assert.False(File.Exists(Path.Combine(slots, "build-1.lock")));
             Assert.Contains("Running managed test assembly", stdout, StringComparison.Ordinal);
             Assert.True(string.IsNullOrWhiteSpace(stderr), stderr);
         }

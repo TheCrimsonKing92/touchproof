@@ -173,7 +173,8 @@ public sealed class WorkerBuildCheckRecoveryTestsCapacityQueue
             File.WriteAllText(Path.Combine(worktree, "Fixture.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
         var root = new DotnetBuildStorageRoot(Path.Combine(repository.WorkingDirectory, "host-builds"));
         var clock = new RecordingTimeProvider();
-        var held = Enumerable.Range(0, 2).Select(index =>
+        const int slotCount = DotnetBuildEnvironmentManager.BuildConcurrencySlotCount;
+        var held = Enumerable.Range(0, slotCount).Select(index =>
             DotnetBuildEnvironmentManager.BuildSlotExecutionLockPath(index, root)).ToHashSet(StringComparer.Ordinal);
         var retries = new List<string>();
         var dispatches = 0;
@@ -193,7 +194,7 @@ public sealed class WorkerBuildCheckRecoveryTestsCapacityQueue
         var heldOutcome = Assert.IsType<ConductorAdvanceOutcome.Held>(first.Outcome);
         Assert.Equal("build-capacity-held", heldOutcome.Decision!.DiscriminatingEvidence);
         Assert.Equal(117, heldOutcome.Decision.Rung);
-        Assert.Equal("worker build capacity: waiting for a host build permit; unheld=0/2; waiting=0; capacity rounds=1/3",
+        Assert.Equal($"worker build capacity: waiting for a host build permit; unheld=0/{slotCount}; waiting=0; capacity rounds=1/3",
             heldOutcome.Reason);
         Assert.Empty(retries);
         Assert.Equal(0, dispatches);
