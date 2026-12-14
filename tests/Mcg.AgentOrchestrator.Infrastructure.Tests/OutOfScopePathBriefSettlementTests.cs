@@ -12,6 +12,7 @@ public sealed class OutOfScopePathBriefSettlementTests
     [InlineData("- `src/**/*.cs`", null)]
     [InlineData("- `src/Service.cs`", "Does src need a Scope entry?")]
     [InlineData("- `src/Service.cs`", "Does the root directory `src` need a Scope entry?")]
+    [InlineData("- `src/Service.cs`", "Which path needs Scope coverage, the root directory src?")]
     public void DirectoryContainingScopeEntriesSettlesFromBuildLine(string scope, string? question)
     {
         var brief = $"## What to build\n{BuildDirectoryCitation}\n\n## Scope\n{scope}";
@@ -24,6 +25,7 @@ public sealed class OutOfScopePathBriefSettlementTests
     [Theory]
     [InlineData("Repository path 'src/Other.cs' is outside every Scope entry. Which Scope entry should cover it, or what in-scope path should replace it?")]
     [InlineData("Does `src/Other.cs` need a Scope entry?")]
+    [InlineData("Does the directory contain `src/Other.cs`?")]
     public void CriterionOnlyFileSettlesFromFirstQualifyingBriefLine(string question)
     {
         var brief = $"## What to build\n- Update `src/Service.cs`.\n\n## Acceptance criteria\n- Check `src/Other.cs`.\n{CriterionCitation}\n" +
@@ -85,6 +87,8 @@ public sealed class OutOfScopePathBriefSettlementTests
     [InlineData("the `docs` directory", "\n\n## Notes\n- The repository directory is `docs`.")]
     [InlineData("the docs directory", "")]
     [InlineData("the directory `docs`", "")]
+    [InlineData("the directory docs", "")]
+    [InlineData("the root directory docs", "")]
     [InlineData("the 'docs' directory", "")]
     [InlineData("the `docs` root directory", "")]
     [InlineData("the docs root folder", "")]

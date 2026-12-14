@@ -19,9 +19,12 @@ internal static class BriefScopeReferenceClassifier
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex RootFile = new(
         @"^(?:[\w.-]+\.[a-z0-9]+|\.[a-z][a-z0-9-]*|README|LICENSE|Makefile|Dockerfile)$", RegexOptions.CultureInvariant);
+    // A bare name after "directory" or "folder" needs a choice or punctuation boundary.
     private static readonly Regex QuestionDirectoryName = new(
         """
-        \b(?:the\s+)?(?:root\s+)?(?:directory|folder)\s+(?<quote>[`'"])(?<path>[\w.-]+)\k<quote>
+        \b(?:the\s+)?(?:root\s+)?(?:directory|folder)\s+
+        (?: (?<quote>[`'"])(?<path>[\w.-]+)\k<quote>
+          | (?<path>[\w.-]+)(?=\s*(?:[,:;?!]|$)|\s+(?:and|or)\b) )
         | (?:(?<quote>[`'"])(?<path>[\w.-]+)\k<quote>|\bthe\s+(?<path>[\w.-]+))\s+(?:root\s+)?(?:directory|folder)\b
         """,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace);
