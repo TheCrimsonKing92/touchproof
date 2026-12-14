@@ -1,4 +1,3 @@
-using System.Reflection;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 using Poll = FakeSshRemoteLaneTransport.Poll;
@@ -6,8 +5,8 @@ using Probe = SshRemoteLaneHandleTestsQueuedLiveness.Probe;
 using TransportFixture = SshRemoteLaneHandleTestsQueuedLiveness.Fixture;
 using static SshRemoteLaneHandleTestsQueuedLiveness;
 
-// Parallel-safe: per-test directories, fake SSH transport and manually advanced clocks.
-public sealed class RemoteLaneLeaseFirstPollMissTests
+// Parallel-safe: per-test repositories and directories, fake SSH transport and manually advanced clocks.
+public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEvidenceFixture
 {
     private const string SiblingAttempt = "sibling-attempt";
 
@@ -127,11 +126,28 @@ public sealed class RemoteLaneLeaseFirstPollMissTests
         var decision = await lane.Expire();
         Assert.Equal(0, decision.Snapshot!.Poll.FailedPollCount);
 
-        // Call the private formatter so this test also compiles against the baseline source.
-        var focusedFormatter = typeof(RemoteFirstFocusedEvidence).GetMethod("LeaseReason", BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.NotNull(focusedFormatter);
-        Assert.Equal((expected, expected),
-            (Assert.Single(lane.Rows()).Reason, (string?)focusedFormatter.Invoke(null, [lane.Transport.Handle])));
+        using var focused = CreateScenario();
+        focused.Configure(lease: 5);
+        await using var transport = new TransportFixture();
+        await transport.Submit();
+        await transport.Poll(Sibling("sibling-1"), Unlisted(transport));
+        Assert.Equal(0, transport.Handle.Snapshot().Poll.FailedPollCount);
+        focused.Overrides.RemoteLaneExecutorForTests = new FakeRemoteLaneExecutor
+        {
+            Submit = (_, _) =>
+            {
+                focused.Clock.Advance(TimeSpan.FromSeconds(6));
+                return Task.FromResult(new RemoteLaneSubmission(transport.Handle));
+            }
+        };
+
+        var result = await Completed(focused.DirectAsync([FocusedCheck()], token: TestContext.Current.CancellationToken),
+            "focused lease expiry and local fallback");
+        Assert.Equal("local-passed", Assert.Single(result.Results).OutputTail);
+        var focusedRow = Assert.Single(focused.Health());
+        Assert.Equal(RemoteLaneOutcomeCode.LeaseExpired, focusedRow.Outcome);
+        Assert.Equal((expected, "remote-first-fallback: " + expected),
+            (Assert.Single(lane.Rows()).Reason, focusedRow.Reason));
     }
 
     private static Poll Own(string state, string beat) => new(FakeSshRemoteLaneTransport.Status(state), beat);
