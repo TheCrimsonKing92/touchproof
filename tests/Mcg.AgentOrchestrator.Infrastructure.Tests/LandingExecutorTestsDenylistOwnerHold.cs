@@ -153,14 +153,21 @@ public sealed class LandingExecutorTestsDenylistOwnerHold : Xunit.IClassFixture<
         var repo = CreateGitRepository();
         try
         {
-            AppendCommit(repo, "z.txt", "protected");
+            var main = ReadGit(repo, "rev-parse", "HEAD");
+            Git(repo, "config", "core.autocrlf", "false");
+            File.WriteAllBytes(Path.Combine(repo, "z.txt"), "protected\n"u8.ToArray());
+            Git(repo, "add", "--", "z.txt");
+            Git(repo, "commit", "-m", "Add protected content");
             var revision = ReadGit(repo, "rev-parse", "HEAD");
-            var blob = ReadGit(repo, "rev-parse", $"{revision}:z.txt");
-            var bytes = Encoding.UTF8.GetBytes($"a.txt\tabsent\nz.txt\t{blob}\n");
+            var patch = Convert.ToHexString(SHA256.HashData("mode 100644\n+protected\n"u8)).ToLowerInvariant();
+            var bytes = Encoding.UTF8.GetBytes($"landing-goal-patch-v2\na.txt\tunchanged\nz.txt\tpatch:{patch}\n");
             var expected = "v1:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-            Assert.Equal(expected, LandingDenylistOwnerGate.ContentFingerprint(repo, revision, ["z.txt", "a.txt", "z.txt"]));
+            Assert.Equal(expected, LandingDenylistOwnerGate.ContentFingerprint(repo, main, revision, ["z.txt", "a.txt", "z.txt"]));
+            var missing = new string('f', revision.Length);
             Assert.Throws<InvalidOperationException>(() =>
-                LandingDenylistOwnerGate.ContentFingerprint(repo, new string('f', 40), ["a.txt"]));
+                LandingDenylistOwnerGate.ContentFingerprint(repo, main, missing, ["a.txt"]));
+            Assert.Throws<InvalidOperationException>(() =>
+                LandingDenylistOwnerGate.ContentFingerprint(repo, missing, revision, ["a.txt"]));
         }
         finally { TryDeleteDirectory(repo); }
     }
