@@ -546,7 +546,24 @@ internal sealed class SoloBaselineRepairCoordinator(
             var groups = _store.ReadTestGroups(finding, out var groupKeys, out var reservationKey);
             var group = groups.FirstOrDefault(group => group.RepairGoal == goal.Id.Value) ??
                 SoloBaselineRepairStore.PreferredGroup(groups);
-            var repair = EnsureSoloRepair(goal, finding, group, reservationKey, pass);
+            var validation = _store.ReadRepairValidation(finding, main, out var validationKey);
+            SoloRepairCheckRunner.PublishTiming(workspace, _store, validationKey, goal.Id.Value, validation?.Timing);
+            var repair = EnsureSoloRepair(goal, finding, group, reservationKey, pass, () =>
+            {
+                // Automatic attribution already ran on the baseline. An operator ruling did not run the test.
+                if (validation is null && (main != finding.Baseline || finding.OperatorAttributionPair is not null))
+                    validation = RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
+
+                return validation switch
+                {
+                    null => null,
+                    { Outcome: "passed" } => (false, ""),
+                    { Outcome: "pending" } => (true, finding.Request ?? validation.Detail),
+                    { Outcome: "failed" } when !SoloRepairCheckRunner.IsMappedCheckFailure(validation) =>
+                        observeRevisions(goal) == current ? null : (true, "Rechecking a changed revision pair."),
+                    _ => (false, $"Refreshed baseline {main}, check {finding.Check}, test {finding.Identity}: {validation.Detail}")
+                };
+            });
             var candidates = groups.Where(other => other.Key != repair.Group?.Key).ToList();
             if (repair.Group is { } selected) candidates.Insert(0, selected);
 
@@ -559,8 +576,6 @@ internal sealed class SoloBaselineRepairCoordinator(
                     ResolveSoloRepairLanding(workspace, new GoalId(id), main) is not null)
                     landings.Add(candidateGroup.Key, id);
 
-            var validation = _store.ReadRepairValidation(finding, main, out var validationKey);
-            SoloRepairCheckRunner.PublishTiming(workspace, _store, validationKey, goal.Id.Value, validation?.Timing);
             List<SoloRepairGroup> unvalidatedBindings = [];
             string? escalatedLink = null;
             string? selectedGroupDisposition = null;
@@ -606,9 +621,10 @@ internal sealed class SoloBaselineRepairCoordinator(
                 if (repair.Group is { } selectedGroup && key == selectedGroup.Key)
                     selectedGroupDisposition = BindingHold(groupState, key, selectedGroup.RepairGoal);
             }
+            var missingBaseline = repair.Group is null && string.IsNullOrWhiteSpace(finding.Baseline);
             if (escalatedLink is not null)
             {
-                if (pass.HasValue && main != finding.Baseline)
+                if (!missingBaseline && pass.HasValue && main != finding.Baseline)
                 {
                     validation ??= RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
                     if (validation.Outcome == "passed" && observeRevisions(goal) == current &&
@@ -616,6 +632,11 @@ internal sealed class SoloBaselineRepairCoordinator(
                         continue;
                 }
                 bindingDisposition ??= LinkEscalationHold(escalatedLink);
+                continue;
+            }
+            if (missingBaseline)
+            {
+                missing ??= repair.Detail;
                 continue;
             }
             if (landings.Count == 0 && selectedGroupDisposition is not null)
@@ -798,16 +819,21 @@ internal sealed class SoloBaselineRepairCoordinator(
         $"Escalated repair link for group {key}. Restore a usable repair group or obtain a recovery decision for the dependent.";
 
     private (Goal? Goal, SoloRepairGroup? Group, bool Pending, string Detail, SoloRepairGoalFault? Fault) EnsureSoloRepair(
-        Goal dependent, SoloRepairFinding finding, SoloRepairGroup? group, string reservationKey, Guid? pass)
+        Goal dependent, SoloRepairFinding finding, SoloRepairGroup? group, string reservationKey, Guid? pass,
+        Func<(bool Pending, string Detail)?> validateNewRepair)
     {
         const string requestPrefix = "solo-baseline-repair-";
         if (group is null)
         {
+            if (string.IsNullOrWhiteSpace(finding.Baseline))
+                return (null, null, false, $"Record the missing baseline revision for {finding.Check}, {finding.Identity}.", null);
             var owners = new PortfolioStore(workspace.PortfolioStorePath).ListEpicsAsync().GetAwaiter().GetResult()
                 .Where(epic => epic.Title.Replace(' ', '-').Equals("baseline-maintenance", StringComparison.OrdinalIgnoreCase))
                 .ToArray();
             if (owners.Length != 1)
                 return (null, null, false, $"Designate one baseline-maintenance epic for {finding.Check}, {finding.Identity} on {finding.Baseline}.", null);
+            if (validateNewRepair() is { } validationHold)
+                return (null, null, validationHold.Pending, validationHold.Detail, null);
             var objective = SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request);
             var payload = RepairIntake.PrepareRepair(requestPrefix + reservationKey, objective, owners[0].Id);
             group = _store.ReserveGroup(reservationKey, JsonSerializer.Serialize(payload, OperatorIntentJson.Options), pass);

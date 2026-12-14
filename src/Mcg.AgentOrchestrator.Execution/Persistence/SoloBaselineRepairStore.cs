@@ -24,7 +24,7 @@ internal sealed record SoloRepairFinding(string Candidate, string Main, string B
     public SoloRepairAttributionPair? OperatorAttributionPair { get; init; }
     internal string? RequestIdentity => LegacyRequest ?? Request;
     internal string GroupKey => SoloBaselineRepairStore.Key(Project, Identity);
-    internal string LegacyGroupKey => SoloBaselineRepairStore.Key(Baseline.ToLowerInvariant(), Check, Project,
+    internal string LegacyGroupKey => SoloBaselineRepairStore.Key((Baseline ?? string.Empty).ToLowerInvariant(), Check, Project,
         RequestIdentity, BaselineCheck, Identity);
     internal string Key => SoloBaselineRepairStore.Key(Candidate, Main, Check, Identity);
     internal bool HasSameSelection(SoloRepairFinding other) =>
@@ -377,6 +377,7 @@ internal sealed class SoloBaselineRepairStore
         {
             OperatorAttributionPair = pair,
             Inherited = inherited,
+            Baseline = inherited ? pair.Main : finding.Baseline,
             Reason = null,
             Feedback = inherited ? null : finding.Feedback ?? payload.Explanation
         };
