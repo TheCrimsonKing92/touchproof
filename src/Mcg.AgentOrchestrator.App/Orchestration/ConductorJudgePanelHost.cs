@@ -39,11 +39,15 @@ internal sealed partial class ConductorJudgePanelHost
         _judges = _judgeLoader?.Invoke() ?? _judges;
         PanelJudgeAvailability.ValidateSeats(_judges);
         var now = _utcNow();
-        _store.Start(now, kernel.Goals.Select(goal => new PanelGoalEnrollment(goal.Id.Value,
-            goal.MetadataCreatedAt ?? goal.BriefVersions[0].RecordedAt)));
-        _store.ExpireStale(now - ConductorJudgePanelBudgets.ClaimExpiry, _running?.Id);
-        Harvest(kernel);
-        ReportTerminals();
+        ConductorTickStepLedger.Measure(ConductorJudgePanelStepNames.Enrolment, () =>
+            _store.Start(now, kernel.Goals.Select(goal => new PanelGoalEnrollment(goal.Id.Value,
+                goal.MetadataCreatedAt ?? goal.BriefVersions[0].RecordedAt))));
+        ConductorTickStepLedger.Measure(ConductorJudgePanelStepNames.Housekeeping, () =>
+        {
+            _store.ExpireStale(now - ConductorJudgePanelBudgets.ClaimExpiry, _running?.Id);
+            Harvest(kernel);
+            ReportTerminals();
+        });
         DetectTriggers(onlyGoalId);
         if (_round is not null) return;
         if (_judges.All(judge => judge.BindingError is not null))

@@ -41,13 +41,16 @@ internal sealed class ConductorJudgePanelTriggerDetector(
             _sourceState = PanelSourceState.Empty();
             _existing = null;
         }
-        var batch = sources.ReadSince(_sourceState);
+        var batch = ConductorTickStepLedger.Measure(ConductorJudgePanelStepNames.SourceRead,
+            () => sources.ReadSince(_sourceState));
         var retained = batch.State.Retained;
         var deferred = retained.Deferred.Values.Where(item => onlyGoalId is null || item.ResolvedGoalId == onlyGoalId).ToArray();
         var triggers = batch.Triggers.Concat(deferred.Select(item => item.Trigger)).ToArray();
         if (triggers.Length == 0)
         {
-            if (batch.Changed) store.CommitSourceAdvance(_sourceState, batch.State);
+            if (batch.Changed)
+                ConductorTickStepLedger.Measure(ConductorJudgePanelStepNames.CursorCommit,
+                    () => store.CommitSourceAdvance(_sourceState, batch.State));
             _sourceState = batch.State;
             return [];
         }
@@ -105,7 +108,11 @@ internal sealed class ConductorJudgePanelTriggerDetector(
                 store.RecordTriggerFailure(persisted.TriggerId, persisted.GoalId, exception);
             }
         }
-        store.CommitSourceAdvance(_sourceState, batch.State);
+        if (batch.Changed)
+            ConductorTickStepLedger.Measure(ConductorJudgePanelStepNames.CursorCommit,
+                () => store.CommitSourceAdvance(_sourceState, batch.State));
+        else
+            store.CommitSourceAdvance(_sourceState, batch.State); // Persist deferred-trigger changes with unchanged cursors.
         _sourceState = batch.State;
         return added;
     }
