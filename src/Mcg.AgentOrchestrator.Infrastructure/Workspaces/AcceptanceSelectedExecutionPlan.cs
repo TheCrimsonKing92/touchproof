@@ -4,7 +4,10 @@ using Mcg.AgentOrchestrator.Core;
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed record AcceptanceSelectedLaneCostInputs(IReadOnlyDictionary<string, double> ClassMedians,
-    Func<AcceptanceTestLane, double> LaneLevelSeconds, AcceptanceBalancedLanePoolSettings? Pool = null);
+    Func<AcceptanceTestLane, double> LaneLevelSeconds, AcceptanceBalancedLanePoolSettings? Pool = null)
+{
+    internal Func<IReadOnlyDictionary<string, AcceptanceLaneWallModel.Input>>? ModelInputs { get; init; }
+}
 
 // A complete, translated candidate plan, or a full-gate decision. Never a partial selection.
 internal sealed record AcceptanceSelectedExecutionPlan(
@@ -20,6 +23,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
     public IReadOnlyList<AssemblyScanningGuardTestClasses.SelectionReason>? AssemblyScanReasons { get; init; }
     public IReadOnlyList<ImpactReplayChangedSupportFileSummary>? SupportSelections { get; init; }
     internal IReadOnlyList<string> RepackedSourceLanes { get; init; } = [];
+    internal IReadOnlyList<AcceptanceSelectedExecutionLanePrediction> SelectedLanePredictions { get; init; } = [];
 
     internal bool HasPlan => Outcome == ReverseDependencySelectionOutcome.Resolved;
 
@@ -193,14 +197,17 @@ internal sealed record AcceptanceSelectedExecutionPlan(
             }
             records.Add(new(lane.Name, disposition, retained, skipped, filter ?? (whole ? lane.Filter : null)));
         }
-        var repackedSourceLanes = costInputs?.Pool is { } pool
-            ? RepackSelectedPools(execution, lanes, records, descriptors!, pool) : [];
+        (IReadOnlyList<string> repackedSourceLanes, IReadOnlyList<AcceptanceSelectedExecutionLanePrediction> selectedLanePredictions) =
+            costInputs?.Pool is { } pool
+            ? RepackSelectedPools(execution, lanes, records, descriptors!, pool, costInputs.ModelInputs)
+            : ([], []);
         return new(ReverseDependencySelectionOutcome.Resolved, supportReason, execution, records, floorLanes,
             guards.Order(StringComparer.Ordinal).ToArray(), obligations.Order(StringComparer.Ordinal).ToArray())
         {
             MethodFormResolutions = methodFormResolutions.ToArray(), WholeProjectCoverage = coverage.ToArray(),
             AssemblyScanReasons = assemblyScanReasons, SupportSelections = supportSelections,
             RepackedSourceLanes = repackedSourceLanes,
+            SelectedLanePredictions = selectedLanePredictions,
             UnresolvedObligationSelectors = unresolved.Select(item =>
                 AcceptanceUnresolvedObligationSelector.Create(item.Selector, classes, item.WellFormed)).ToArray(),
             ProjectChecks = selectableProjects.Select(CreateProjectEntry).ToArray()
@@ -230,16 +237,25 @@ internal sealed record AcceptanceSelectedExecutionPlan(
         return filter;
     }
 
-    private static IReadOnlyList<string> RepackSelectedPools(List<AcceptanceTestLane> execution, IReadOnlyList<AcceptanceTestLane> source,
-        IReadOnlyList<AcceptanceSelectedExecutionLane> records, IReadOnlyDictionary<string, AcceptanceTestClassDescriptor> descriptors,
-        AcceptanceBalancedLanePoolSettings pool)
+    private static (IReadOnlyList<string> SourceLanes, IReadOnlyList<AcceptanceSelectedExecutionLanePrediction> Predictions)
+        RepackSelectedPools(List<AcceptanceTestLane> execution, IReadOnlyList<AcceptanceTestLane> source,
+            IReadOnlyList<AcceptanceSelectedExecutionLane> records, IReadOnlyDictionary<string, AcceptanceTestClassDescriptor> descriptors,
+            AcceptanceBalancedLanePoolSettings pool, Func<IReadOnlyDictionary<string, AcceptanceLaneWallModel.Input>>? readModelInputs)
     {
         var names = source.Select(lane => lane.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var repacked = new List<string>();
+        var predictions = new List<AcceptanceSelectedExecutionLanePrediction>();
+        var wallInputs = new Lazy<(AcceptanceLaneWallModel Model, IReadOnlyDictionary<string, AcceptanceLaneWallModel.Input>? Inputs)>(() =>
+        {
+            var inputs = readModelInputs?.Invoke();
+            var slots = inputs?.Values.Where(input => input.SlotCount is > 0)
+                .Select(input => input.SlotCount!.Value).DefaultIfEmpty(1).Max() ?? 1;
+            return (new AcceptanceLaneWallModel(slots), inputs);
+        });
         Repack(pool.LaneNamePrefix, pool.LaneCount);
         foreach (var constraint in pool.IsolationConstraints ?? [])
             Repack(constraint.Name, constraint.LaneCount);
-        return repacked;
+        return (repacked, predictions);
 
         void Repack(string prefix, int count)
         {
@@ -281,9 +297,22 @@ internal sealed record AcceptanceSelectedExecutionPlan(
                         .Distinct(StringComparer.Ordinal).ToArray(),
                     RequiresBuildSystemChange = sources.Any(lane => lane.RequiresBuildSystemChange)
                 });
+                var (model, inputs) = wallInputs.Value;
+                var units = bin.ClassSeconds.GroupBy(item => AcceptanceBalancedLanePacker.CollectionGroup(descriptors[item.Key]))
+                    .Select(group => new AcceptanceLaneWallModel.Unit(group.Sum(item => item.Value),
+                        group.Sum(item => SlotHeldSeconds(inputs?.GetValueOrDefault(item.Key), item.Value)),
+                        group.Key.Collection is not null)).ToArray();
+                // An out-of-range sum cannot be represented in the lane plan.
+                if (units.Any(unit => !double.IsFinite(unit.SerialSeconds) || !double.IsFinite(unit.SlotHeldSeconds.GetValueOrDefault())))
+                    continue;
+                var predicted = model.Predict(units);
+                if (double.IsFinite(predicted)) predictions.Add(new(name, predicted));
             }
         }
     }
+
+    private static double SlotHeldSeconds(AcceptanceLaneWallModel.Input? input, double serialSeconds) =>
+        input?.SlotHeldSeconds is { } held && double.IsFinite(held) && held >= 0 ? held : serialSeconds;
 
     internal static bool IsDefaultFloor(string name) =>
         name.StartsWith("ProcessSpawningSerialized ", StringComparison.Ordinal) ||
