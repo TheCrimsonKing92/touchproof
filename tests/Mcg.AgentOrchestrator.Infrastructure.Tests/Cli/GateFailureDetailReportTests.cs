@@ -4,10 +4,11 @@ using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 
-// Parallel safe: private artifact trees, no processes or stores, AsyncLocal console capture.
+// Parallel safe: private artifact trees and stores, no processes, AsyncLocal console capture.
 public sealed class GateFailureDetailReportTests : CliTaskQueryTestSupport
 {
     private const string Lane = "infrastructure-tests-balanced-2";
@@ -362,6 +363,199 @@ public sealed class GateFailureDetailReportTests : CliTaskQueryTestSupport
         Assert.Empty(empty.SelectMany(attempt => attempt.Runs).SelectMany(run => run.Results));
     }
 
+    [Fact]
+    public void OrdinaryFallbackDetail_NamesEveryFailedCheckAndFatalTest()
+    {
+        var receipt = TrainReceipt("detail", null,
+            [new("zed", false, ["Tests.B", "Tests.A", "Tests.B", " "]),
+             new("alpha", true, ["Tests.A", "Tests.C(\",\\\n)"]), new(" ", false, [])])
+            with { FailedChecks = ["zed", "source-only", ""] };
+
+        Assert.Equal("""
+            outcome=InfrastructureFailure attempts=2 failed_checks=["alpha","source-only","zed"] fatal_tests=["Tests.A","Tests.B","Tests.C(\",\\\n)"] fallback=ordinary
+            """, MergeTrainUnattributedFailureSuppression.OrdinaryFallbackDetail(receipt, 1));
+    }
+
+    [Fact]
+    public void OrdinaryFallbackDetail_CapsEachListAtFiveWithOmittedCount()
+    {
+        var checks = Enumerable.Range(1, 7).Reverse().Select(index => $"check-{index}").ToArray();
+        var names = Enumerable.Range(1, 8).Reverse().Select(index => $"Tests.Fail{index}").ToArray();
+        var receipt = TrainReceipt("caps", null, [new("check-1", false, [.. names, names[0]])])
+            with { FailedChecks = checks };
+
+        Assert.Equal("""
+            outcome=InfrastructureFailure attempts=1 failed_checks=["check-1","check-2","check-3","check-4","check-5"](+2 omitted) fatal_tests=["Tests.Fail1","Tests.Fail2","Tests.Fail3","Tests.Fail4","Tests.Fail5"](+3 omitted) fallback=ordinary
+            """, MergeTrainUnattributedFailureSuppression.OrdinaryFallbackDetail(receipt, 0));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OrdinaryFallbackDetail_WithoutFailedCheckEvidenceIsLegacyText(bool emptyEvidence)
+    {
+        var receipt = TrainReceipt("legacy", null, emptyEvidence ? [] : null);
+
+        Assert.Equal("outcome=InfrastructureFailure attempts=1 fallback=ordinary",
+            MergeTrainUnattributedFailureSuppression.OrdinaryFallbackDetail(receipt, 0));
+    }
+
+    [Fact]
+    public void ReceiptFallback_TrainIdAndGateAttemptIdPrintEveryFatalTest()
+    {
+        using var fixture = new Fixture();
+        var names = Enumerable.Range(1, 6).Select(index => $"Tests.Fail{index}").ToArray();
+        var receipt = TrainReceipt("uncapped", "merge-train-attempt-uncapped",
+            [new("lane-b", false, [names[0], names[0], " "]), new("lane-a", true, names)]);
+        TrainStore(fixture).SaveGateReceipt(receipt);
+
+        foreach (var id in new[] { receipt.Identity.Value, receipt.GateAttemptId! })
+        {
+            var output = fixture.Run(id);
+            var lines = output.Split(Environment.NewLine);
+            Assert.Contains($"attempt={id}", lines);
+            Assert.Contains("cause=unattributed", lines);
+            Assert.Equal(new[] { $"failedCheck={Check}", "failedCheck=lane-a", "failedCheck=lane-b" },
+                lines.Where(line => line.StartsWith("failedCheck=", StringComparison.Ordinal)));
+            Assert.Equal(names.Select(name => $"test={name}").Append($"test={names[0]}"),
+                lines.Where(line => line.StartsWith("test=", StringComparison.Ordinal)));
+            Assert.Contains($"test={names[0]}{Environment.NewLine}  lane=lane-b", output);
+        }
+
+        var detail = MergeTrainUnattributedFailureSuppression.OrdinaryFallbackDetail(receipt, 0);
+        Assert.Contains("""fatal_tests=["Tests.Fail1","Tests.Fail2","Tests.Fail3","Tests.Fail4","Tests.Fail5"](+1 omitted)""",
+            detail);
+    }
+
+    [Fact]
+    public void ReceiptFallback_GateAttemptIdUsesMostRecentlySavedReceipt()
+    {
+        using var fixture = new Fixture();
+        var store = TrainStore(fixture);
+        const string id = "merge-train-attempt-shared";
+        var savedFirst = TrainReceipt("saved-first", id, [new("train", false, ["Tests.SavedFirst"])]);
+        var savedLast = TrainReceipt("saved-last", id, [new("train", false, ["Tests.SavedLast"])]);
+        store.SaveGateReceipt(savedFirst with { CompletedAt = savedLast.CompletedAt.AddSeconds(1) });
+        store.SaveGateReceipt(savedLast);
+
+        var output = fixture.Run(id);
+        Assert.Contains($"train={savedLast.Identity.Value} gate_attempt={id}", output);
+        Assert.Contains("test=Tests.SavedLast", output);
+        Assert.DoesNotContain("test=Tests.SavedFirst", output);
+    }
+
+    [Fact]
+    public void ReceiptFallback_TrainAttemptIdResolvesItsOwnReceipt()
+    {
+        using var fixture = new Fixture();
+        var store = TrainStore(fixture);
+        var initial = store.SaveGateReceipt(TrainReceipt("initial", "merge-train-attempt-other",
+            [new("other-check", false, ["Tests.Other"])]));
+        var selected = store.SaveGateReceipt(TrainReceipt("retry", "merge-train-attempt-own",
+            [new("own-check", true, ["Tests.Own"])]));
+        const string id = "41bad018c80c4b3c921ef89ee275471f";
+        WriteGroupedTrainAttempt(fixture, id, initial, selected, selected.CompletedAt.AddSeconds(1));
+
+        var output = fixture.Run(id);
+        Assert.Contains($"attempt={id}", output);
+        Assert.Contains($"train={selected.Identity.Value} gate_attempt={selected.GateAttemptId}", output);
+        Assert.Contains("failedCheck=own-check", output);
+        Assert.Contains("test=Tests.Own", output);
+        Assert.DoesNotContain("test=Tests.Other", output);
+
+        const string staleId = "42bad018c80c4b3c921ef89ee275471f";
+        WriteGroupedTrainAttempt(fixture, staleId, initial, selected, selected.CompletedAt.AddSeconds(-1));
+        var error = Assert.Throws<ArgumentException>(() => fixture.Run(staleId));
+        Assert.Equal($"gate-stats failure: no recorded gate attempt matches id '{staleId}'", error.Message);
+    }
+
+    [Fact]
+    public void ReceiptFallback_TrainAttemptIdResolvesReceiptReusedByCompletedChild()
+    {
+        using var fixture = new Fixture();
+        var store = TrainStore(fixture);
+        var reused = store.SaveGateReceipt(TrainReceipt("retry-reused", "merge-train-attempt-reused",
+            [new("reused-check", false, ["Tests.Reused"])]));
+        var startedAt = reused.CompletedAt.AddSeconds(1);
+        var initial = store.SaveGateReceipt(TrainReceipt("initial-fresh", "merge-train-attempt-fresh",
+            [new("fresh-check", false, ["Tests.Fresh"])]) with { CompletedAt = startedAt });
+        const string id = "43bad018c80c4b3c921ef89ee275471f";
+        WriteGroupedTrainAttempt(fixture, id, initial, reused, startedAt.AddSeconds(1), startedAt);
+
+        var output = fixture.Run(id);
+        Assert.Contains($"train={reused.Identity.Value} gate_attempt={reused.GateAttemptId}", output);
+        Assert.Contains("failedCheck=reused-check", output);
+        Assert.Contains("test=Tests.Reused", output);
+        Assert.DoesNotContain("test=Tests.Fresh", output);
+    }
+
+    [Fact]
+    public void ReceiptFallback_UnknownIdStillThrowsNotFound()
+    {
+        using var fixture = new Fixture();
+        var receipt = TrainReceipt("known", "merge-train-attempt-known", []);
+        TrainStore(fixture).SaveGateReceipt(receipt);
+        Assert.Contains("cause=apparatus-or-environment", fixture.Run(receipt.Identity.Value));
+
+        const string id = "merge-train-attempt-unknown";
+        var error = Assert.Throws<ArgumentException>(() => fixture.Run(id));
+        Assert.Equal($"gate-stats failure: no recorded gate attempt matches id '{id}'", error.Message);
+    }
+
+    [Fact]
+    public void ReceiptFallback_ClassifiedAttemptOutputIsUnchanged()
+    {
+        using var fixture = new Fixture();
+        fixture.Accepted(1);
+        fixture.Trx(1, Lane, 0, Name, "Failed");
+        var text = fixture.Run(1);
+        var json = fixture.Run(1, "--json");
+        using var classified = JsonDocument.Parse(json);
+        Assert.False(classified.RootElement.TryGetProperty("failedChecks", out _));
+        var receipt = TrainReceipt("collision", Fixture.Id(1), [new("train", false, ["Tests.TrainOnly"])]);
+        TrainStore(fixture).SaveGateReceipt(receipt);
+
+        Assert.Equal(text, fixture.Run(1));
+        Assert.Equal(json, fixture.Run(1, "--json"));
+        Assert.Contains("test=Tests.TrainOnly", fixture.Run(receipt.Identity.Value));
+    }
+
+    private static MergeTrainReceipt TrainReceipt(string label, string? gateAttemptId,
+        IReadOnlyList<MergeTrainFailedCheckEvidence>? evidence)
+    {
+        var revision = new string('a', 40);
+        var members = new[] { '1', '2' }.Select(id => new MergeTrainMemberBinding(new GoalId(new string(id, 32)),
+            revision, revision, [], [], ChangeRiskTier.Behavior, ConductorTransitionDecision.Auto,
+            "Clean", "NoConflictsDetected", revision)).ToArray();
+        var identity = MergeTrainIdentity.Create(members, revision, revision, label);
+        return new MergeTrainReceipt($"receipt-{label}", identity, MergeTrainGateOutcome.InfrastructureFailure,
+            DateTimeOffset.UnixEpoch.AddMinutes(1), 0, [Check], 1, [])
+        {
+            GateAttemptId = gateAttemptId,
+            FailedCheckEvidence = evidence
+        };
+    }
+
+    private static MergeTrainAcceptanceStore TrainStore(Fixture fixture) =>
+        new(Path.Combine(fixture.Workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
+
+    private static void WriteGroupedTrainAttempt(Fixture fixture, string id, MergeTrainReceipt initial,
+        MergeTrainReceipt selected, DateTimeOffset finishedAt, DateTimeOffset? startedAt = null)
+    {
+        var directory = Path.Combine(fixture.Workspace.OrchestratorDirectory, "grouped-gate-attempts", id);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, id + ".attempt.json"), JsonSerializer.Serialize(new
+        {
+            AttemptId = id,
+            Kind = "train",
+            IdentityValue = initial.Identity.Value,
+            StartedAt = startedAt ?? DateTimeOffset.UnixEpoch,
+            ReconciledAt = finishedAt
+        }));
+        File.WriteAllText(Path.Combine(directory, id + ".result.json"), GroupedGateChildResultDocument.Serialize(
+            initial.Identity.Value, new("infrastructure-failure", selected.ReceiptId)));
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = CreateTempDirectory();
@@ -408,7 +602,9 @@ public sealed class GateFailureDetailReportTests : CliTaskQueryTestSupport
             return document.RootElement.Clone();
         }
 
-        internal string Run(int index, params string[] options)
+        internal string Run(int index, params string[] options) => Run(Id(index), options);
+
+        internal string Run(string attemptId, params string[] options)
         {
             var before = Directory.GetFiles(_root, "*", SearchOption.AllDirectories).ToDictionary(path => path, File.ReadAllBytes);
             var directories = Directory.GetDirectories(_root, "*", SearchOption.AllDirectories).Order().ToArray();
@@ -416,7 +612,7 @@ public sealed class GateFailureDetailReportTests : CliTaskQueryTestSupport
             IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
             var profiles = WorkerProfileCatalog.Default();
             Goal? goal = null;
-            string[] args = ["gate-stats", "failure", "--attempt", Id(index), .. options];
+            string[] args = ["gate-stats", "failure", "--attempt", attemptId, .. options];
             Assert.Equal(CliCommandCapability.QueryOnly, CliCommandCapabilities.Classify(args));
             var text = CaptureConsole(() =>
             {

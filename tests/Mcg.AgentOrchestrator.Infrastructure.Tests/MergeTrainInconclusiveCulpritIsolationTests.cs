@@ -16,7 +16,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     private const string ReachOtherSource = "src/Mcg.AgentOrchestrator.Core/Domain/OtherReachSource.cs";
     private const string RemovedSource = "src/Mcg.AgentOrchestrator.App/Orchestration/RemovedReachSource.cs";
     private const string OtherTest = "UnownedTests.Other";
-    private const string Inconclusive = "outcome=Failed attempts=1 fallback=ordinary reason=inconclusive";
+    private const string Inconclusive = """outcome=Failed attempts=1 failed_checks=["train"] fallback=ordinary reason=inconclusive""";
     private const string SharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/Candidate0.cs";
     private const string RenamedSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/RenamedCandidate0.cs";
     private const string DuplicateSharedPath = "tests/Mcg.AgentOrchestrator.Core.Tests/TwinCandidate0.cs";

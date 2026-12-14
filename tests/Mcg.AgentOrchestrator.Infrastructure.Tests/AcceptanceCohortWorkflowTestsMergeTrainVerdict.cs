@@ -105,7 +105,7 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrainVerdict : AcceptanceC
                 Assert.Equal(expectedOutcome, recorded.Outcome);
                 Assert.Equal(store.TryReadReceipt(originalIdentity.Value)!.ReceiptId, recorded.ReceiptId);
                 Assert.Empty(result.MemberResults);
-                Assert.Equal("outcome=Failed attempts=1 fallback=ordinary reason=inconclusive", result.Detail);
+                Assert.Equal("""outcome=Failed attempts=1 failed_checks=["three-member train"] fallback=ordinary reason=inconclusive""", result.Detail);
                 Assert.Empty(result.Ejections);
                 Assert.Equal(expectedOutcome,
                     Assert.IsType<MergeTrainReceipt>(store.TryReadReceipt(originalIdentity.Value)).Outcome);

@@ -272,6 +272,37 @@ public sealed class MergeTrainAcceptanceStore
         return dto is { Invalidation: null, RecoveryEscalation: null } ? FromDto(dto) : null;
     }
 
+    public MergeTrainReceipt? TryReadReceiptByGateAttemptId(string gateAttemptId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gateAttemptId);
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT payload_json FROM merge_train_receipts
+            WHERE json_extract(payload_json, '$.gateAttemptId') = $id
+            ORDER BY rowid DESC, train_id COLLATE BINARY;
+            """;
+        command.Parameters.AddWithValue("$id", gateAttemptId);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var dto = DeserializeReceipt(reader.GetString(0));
+            if (dto is { Invalidation: null, RecoveryEscalation: null })
+                return FromDto(dto);
+        }
+        return null;
+    }
+
+    internal MergeTrainReceipt? TryReadReceiptByReceiptId(string receiptId)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT payload_json FROM merge_train_receipts WHERE receipt_id=$receipt;";
+        command.Parameters.AddWithValue("$receipt", receiptId);
+        var dto = command.ExecuteScalar() is string payload ? DeserializeReceipt(payload) : null;
+        return dto is { Invalidation: null, RecoveryEscalation: null } ? FromDto(dto) : null;
+    }
+
     public MergeTrainReceiptInvalidation? TryReadInvalidation(string trainId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(trainId);
@@ -290,11 +321,12 @@ public sealed class MergeTrainAcceptanceStore
         command.CommandText = "SELECT payload_json FROM merge_train_receipts WHERE train_id=$train;";
         command.Parameters.AddWithValue("$train", trainId);
         var payload = command.ExecuteScalar() as string;
-        return payload is null
-            ? null
-            : JsonSerializer.Deserialize<ReceiptDto>(payload, JsonOptions)
-                ?? throw new JsonException("Malformed train receipt payload.");
+        return payload is null ? null : DeserializeReceipt(payload);
     }
+
+    private static ReceiptDto DeserializeReceipt(string payload) =>
+        JsonSerializer.Deserialize<ReceiptDto>(payload, JsonOptions)
+            ?? throw new JsonException("Malformed train receipt payload.");
 
     internal static Generation GenerationOf(MergeTrainReceipt receipt) => new(receipt.ReceiptId, receipt.CompletedAt);
 
