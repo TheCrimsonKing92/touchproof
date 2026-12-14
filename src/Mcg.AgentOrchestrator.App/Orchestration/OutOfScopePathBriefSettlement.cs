@@ -12,10 +12,10 @@ internal static class OutOfScopePathBriefSettlement
             string.IsNullOrWhiteSpace(objective))
             return false;
 
-        var brief = BriefScopeReferenceClassifier.ReadBrief(objective);
-        if (BriefScopeReferenceClassifier.ReadQuestionPath(question, BriefGapCheck.ScopeQuestion, brief) is not { } path)
+        if (BriefScopeReferenceClassifier.ReadQuestionPath(question, BriefGapCheck.ScopeQuestion) is not { } path)
             return false;
 
+        var brief = BriefScopeReferenceClassifier.ReadBrief(objective);
         var explanation = BriefScopeReferenceClassifier.Classify(brief, path) switch
         {
             BriefScopeReference.DirectoryHoldingScopeEntry => "The referenced directory contains declared Scope entries.",

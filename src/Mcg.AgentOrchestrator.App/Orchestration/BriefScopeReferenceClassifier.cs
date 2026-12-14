@@ -19,16 +19,6 @@ internal static class BriefScopeReferenceClassifier
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex RootFile = new(
         @"^(?:[\w.-]+\.[a-z0-9]+|\.[a-z][a-z0-9-]*|README|LICENSE|Makefile|Dockerfile)$", RegexOptions.CultureInvariant);
-    // A bare name after "directory" or "folder" can also be the subject of a Scope predicate.
-    private static readonly Regex QuestionDirectoryName = new(
-        """
-        \b(?:the\s+)?(?:root\s+)?(?:directory|folder)\s+
-        (?: (?<quote>[`'"])(?<path>[\w.-]+)\k<quote>
-          | (?<path>[\w.-]+)(?=\s*(?:[,:;?!]|$)|\s+(?:and|or)\b
-                              |\s+(?:[\w-]+\s+)+(?:a|an|the|in|into|under|(?:its|their)(?:\s+own)?)\s+scope\b) )
-        | (?:(?<quote>[`'"])(?<path>[\w.-]+)\k<quote>|\bthe\s+(?<path>[\w.-]+))\s+(?:root\s+)?(?:directory|folder)\b
-        """,
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace);
 
     internal sealed record PathReference(string Path, bool IsDirectory, bool IsNew, bool IsPattern);
 
@@ -101,7 +91,7 @@ internal static class BriefScopeReferenceClassifier
     internal static IEnumerable<string> LinesMentioning(BriefReferences brief, string path) =>
         brief.PathLines.Where(line => line.Paths.Any(reference => reference.Path == path)).Select(line => line.Line);
 
-    internal static string? ReadQuestionPath(string? question, string template, BriefReferences brief)
+    internal static string? ReadQuestionPath(string? question, string template)
     {
         if (string.IsNullOrWhiteSpace(question))
             return null;
@@ -116,23 +106,9 @@ internal static class BriefScopeReferenceClassifier
             var target = NormalizePath(question[prefix.Length..^suffix.Length]);
             if (IsSafePath(target) && !target.Contains("//", StringComparison.Ordinal))
                 return target.TrimEnd('/');
-            return null;
         }
 
-        // A directory named in the question can compete even when the brief has no entries beneath it.
-        var namedDirectories = QuestionDirectoryName.Matches(question)
-            .Select(match => match.Groups["path"].Value).ToHashSet(StringComparer.Ordinal);
-        var paths = question.Split([' ', '\t', '\r', '\n', '`', '\'', '"', '(', ')', '[', ']', ',', ';'],
-                StringSplitOptions.RemoveEmptyEntries)
-            .Select(token => ReadPath(token.TrimEnd('.', '?', ':', '!'), isNew: false, scope: true,
-                isRootDirectory: IsQuestionDirectory))
-            .Where(reference => reference is { IsPattern: false })
-            .Select(reference => reference!.Path).Distinct(StringComparer.Ordinal).Take(2).ToArray();
-        return paths.Length == 1 ? paths[0] : null;
-
-        bool IsQuestionDirectory(string path) => namedDirectories.Contains(path) ||
-            brief.PathLines.Any(line => line.Paths.Any(reference =>
-                IsUnder(reference.Path, path) || (reference.IsDirectory && reference.Path == path)));
+        return null;
     }
 
     internal static bool Covers(PathReference scope, string path, HashSet<string> newPaths,
@@ -189,15 +165,14 @@ internal static class BriefScopeReferenceClassifier
         return paths;
     }
 
-    private static PathReference? ReadPath(string token, bool isNew, bool scope,
-        Func<string, bool>? isRootDirectory = null)
+    private static PathReference? ReadPath(string token, bool isNew, bool scope)
     {
         var path = NormalizePath(token);
         var pattern = scope && path.IndexOfAny(['*', '?']) >= 0;
         var probe = pattern ? path.Replace('*', 'w').Replace('?', 'w') : path;
         var directory = path.EndsWith('/');
         if (!IsSafePath(probe) || probe.Contains("//", StringComparison.Ordinal) ||
-            (!path.Contains('/') && (!scope || (!RootFile.IsMatch(probe) && isRootDirectory?.Invoke(path) != true))) ||
+            (!path.Contains('/') && (!scope || !RootFile.IsMatch(probe))) ||
             (!scope && !directory && !Path.HasExtension(path) && !RootFile.IsMatch(path)))
             return null;
 

@@ -8,30 +8,24 @@ public sealed class OutOfScopePathBriefSettlementTests
     private const string BuildDirectoryCitation = "- Update the scoped files in `src/`.";
 
     [Theory]
-    [InlineData("- `src/Service.cs`\n- `src/Other.cs`", null)]
-    [InlineData("- `src/**/*.cs`", null)]
-    [InlineData("- `src/Service.cs`", "Does src need a Scope entry?")]
-    [InlineData("- `src/Service.cs`", "Does the root directory `src` need a Scope entry?")]
-    [InlineData("- `src/Service.cs`", "Which path needs Scope coverage, the root directory src?")]
-    public void DirectoryContainingScopeEntriesSettlesFromBuildLine(string scope, string? question)
+    [InlineData("- `src/Service.cs`\n- `src/Other.cs`")]
+    [InlineData("- `src/**/*.cs`")]
+    public void DirectoryContainingScopeEntriesSettlesFromBuildLine(string scope)
     {
         var brief = $"## What to build\n{BuildDirectoryCitation}\n\n## Scope\n{scope}";
 
-        var route = Decide(question ?? QuestionFor("src"), brief);
+        var route = Decide(QuestionFor("src"), brief);
 
         AssertGrounded(route, BuildDirectoryCitation);
     }
 
-    [Theory]
-    [InlineData("Repository path 'src/Other.cs' is outside every Scope entry. Which Scope entry should cover it, or what in-scope path should replace it?")]
-    [InlineData("Does `src/Other.cs` need a Scope entry?")]
-    [InlineData("Does the directory contain `src/Other.cs`?")]
-    public void CriterionOnlyFileSettlesFromFirstQualifyingBriefLine(string question)
+    [Fact]
+    public void CriterionOnlyFileSettlesFromFirstQualifyingBriefLine()
     {
         var brief = $"## What to build\n- Update `src/Service.cs`.\n\n## Acceptance criteria\n- Check `src/Other.cs`.\n{CriterionCitation}\n" +
             "- The output from `src/Other.cs` has a stable format.\n\n## Scope\n- `src/Service.cs`";
 
-        var route = Decide(question, brief);
+        var route = Decide(QuestionFor("src/Other.cs"), brief);
 
         AssertGrounded(route, CriterionCitation);
     }
@@ -59,60 +53,20 @@ public sealed class OutOfScopePathBriefSettlementTests
         AssertUnsettled(route);
     }
 
-    [Fact]
-    public void CompetingTargetsStillEscalate()
-    {
-        var brief = $"## Acceptance criteria\n{CriterionCitation}\n\n## Scope\n- `src/Service.cs`";
-
-        var route = Decide("Which path needs Scope coverage, `src/Other.cs` or src/Service.cs?", brief);
-
-        AssertUnsettled(route);
-    }
-
     [Theory]
-    [InlineData("`src`")]
-    [InlineData("src")]
-    public void RootDirectoryCompetingWithFileTargetStillEscalates(string directory)
-    {
-        var brief = $"## What to build\n{BuildDirectoryCitation}\n\n" +
-            $"## Acceptance criteria\n{CriterionCitation}\n\n## Scope\n- `src/Service.cs`";
-
-        var route = Decide($"Which path needs Scope coverage, {directory} or `src/Other.cs`?", brief);
-
-        AssertUnsettled(route);
-    }
-
-    [Theory]
-    [InlineData("the `docs` directory", "")]
-    [InlineData("the `docs` directory", "\n\n## Notes\n- The repository directory is `docs`.")]
-    [InlineData("the docs directory", "")]
-    [InlineData("the directory `docs`", "")]
-    [InlineData("the directory docs", "")]
-    [InlineData("the root directory docs", "")]
-    [InlineData("the 'docs' directory", "")]
-    [InlineData("the `docs` root directory", "")]
-    [InlineData("the docs root folder", "")]
-    public void NamedRootDirectoryWithoutBriefEntriesStillCompetes(string directory, string notes)
-    {
-        var brief = $"## What to build\n{BuildDirectoryCitation}\n\n" +
-            $"## Acceptance criteria\n{CriterionCitation}\n\n## Scope\n- `src/Service.cs`{notes}";
-
-        var route = Decide($"Which path needs Scope coverage, {directory} or `src/Other.cs`?", brief);
-
-        AssertUnsettled(route);
-    }
-
-    [Theory]
+    [InlineData("Which path needs Scope coverage, `src` or `src/Other.cs`?")]
+    [InlineData("Which path needs Scope coverage, the `docs` directory or `src/Other.cs`?")]
+    [InlineData("Which path needs Scope coverage, the `docs` root directory or `src/Other.cs`?")]
+    [InlineData("Which path needs Scope coverage, the root directory docs or `src/Other.cs`?")]
     [InlineData("Should the directory docs get a Scope entry instead of `src/Other.cs`?")]
     [InlineData("Should the directory docs get its own Scope entry instead of `src/Other.cs`?")]
-    [InlineData("Should the folder docs be listed in Scope rather than `src/Other.cs`?")]
-    public void BareRootDirectoryBeforeScopePredicateStillCompetes(string question)
+    public void FreeFormQuestionHasNoTargetAndEscalates(string question)
     {
         var brief = $"## Acceptance criteria\n{CriterionCitation}\n\n## Scope\n- `src/Service.cs`";
 
-        var route = Decide(question, brief);
+        Assert.Null(BriefScopeReferenceClassifier.ReadQuestionPath(question, BriefGapCheck.ScopeQuestion));
 
-        AssertUnsettled(route);
+        AssertUnsettled(Decide(question, brief));
     }
 
     [Fact]
