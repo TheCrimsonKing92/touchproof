@@ -25,7 +25,7 @@ internal static class BriefScopeReferenceClassifier
         \b(?:the\s+)?(?:root\s+)?(?:directory|folder)\s+
         (?: (?<quote>[`'"])(?<path>[\w.-]+)\k<quote>
           | (?<path>[\w.-]+)(?=\s*(?:[,:;?!]|$)|\s+(?:and|or)\b
-                              |\s+(?:[\w-]+\s+)+(?:a|an|the|in|into|under)\s+scope\b) )
+                              |\s+(?:[\w-]+\s+)+(?:a|an|the|in|into|under|(?:its|their)(?:\s+own)?)\s+scope\b) )
         | (?:(?<quote>[`'"])(?<path>[\w.-]+)\k<quote>|\bthe\s+(?<path>[\w.-]+))\s+(?:root\s+)?(?:directory|folder)\b
         """,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace);

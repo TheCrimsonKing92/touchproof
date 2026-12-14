@@ -104,6 +104,7 @@ public sealed class OutOfScopePathBriefSettlementTests
 
     [Theory]
     [InlineData("Should the directory docs get a Scope entry instead of `src/Other.cs`?")]
+    [InlineData("Should the directory docs get its own Scope entry instead of `src/Other.cs`?")]
     [InlineData("Should the folder docs be listed in Scope rather than `src/Other.cs`?")]
     public void BareRootDirectoryBeforeScopePredicateStillCompetes(string question)
     {
