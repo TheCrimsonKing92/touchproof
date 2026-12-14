@@ -128,18 +128,34 @@ internal static class CliGateStatsLanePredictionCommand
 
             var scheduled = ReadScheduledLanes(Field(plan, "scheduled"));
             var skipped = ReadSkippedLanes(Field(plan, "skipped"));
-            var planned = new List<PlannedLane>();
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            var planned = new Dictionary<string, PlannedLane>(StringComparer.Ordinal);
             foreach (var lane in lanes.EnumerateArray())
             {
                 var name = String(lane, "name");
-                if (string.IsNullOrWhiteSpace(name) || !names.Add(name)) return ([], new("invalid-planned-lane-name"));
-                planned.Add(new(name, Seconds(Field(lane, "predictedWallSeconds")), LargestUnit(Field(lane, "units")),
-                    scheduled.Contains(name), skipped.GetValueOrDefault(name)));
+                if (string.IsNullOrWhiteSpace(name) || !planned.TryAdd(name,
+                    new(name, Seconds(Field(lane, "predictedWallSeconds")), LargestUnit(Field(lane, "units")),
+                        scheduled.Contains(name), skipped.GetValueOrDefault(name))))
+                    return ([], new("invalid-planned-lane-name"));
             }
+
+            var selected = Field(Field(plan, "selectedExecution"), "selectedLanePredictions");
+            if (selected.ValueKind == JsonValueKind.Array)
+            {
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var lane in selected.EnumerateArray())
+                {
+                    var name = String(lane, "laneName");
+                    if (string.IsNullOrWhiteSpace(name) || !names.Add(name)) continue;
+                    var seconds = Seconds(Field(lane, "predictedWallSeconds"));
+                    planned[name] = planned.TryGetValue(name, out var existing)
+                        ? existing with { PredictedWallSeconds = seconds }
+                        : new(name, seconds, null, scheduled.Contains(name), skipped.GetValueOrDefault(name));
+                }
+            }
+
             return planned.Count == 0
                 ? ([], new("no-balanced-lanes"))
-                : (planned.ToArray(), null);
+                : (planned.Values.ToArray(), null);
         }
         catch (FileNotFoundException) { return ([], new(AttemptWithoutLanePlan)); }
         catch (DirectoryNotFoundException) { return ([], new(AttemptWithoutLanePlan)); }
