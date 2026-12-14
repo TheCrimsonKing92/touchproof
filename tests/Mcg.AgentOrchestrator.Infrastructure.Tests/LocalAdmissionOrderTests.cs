@@ -274,6 +274,7 @@ public sealed class LocalAdmissionOrderTests : IDisposable
             Assert.Equal(off.RequiredCrosswalkChecks, on.RequiredCrosswalkChecks);
         }
 
+        [Xunit.Collection(TestCollections.JobAccounting)]
         private sealed class PassingGateScenario : GoalAcceptanceVerifierDotnetBuildSlotTests
         {
             private const string Project = "Mcg.AgentOrchestrator.Infrastructure.Tests";
