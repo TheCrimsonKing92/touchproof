@@ -53,6 +53,40 @@ internal sealed class MainFullVerificationCoordinator(
             return ServiceCore(waitingGoalGates, capacityAdmitted);
     }
 
+    // Waiting goal gates defer a due run only within this grace; past it the run takes the next free slot.
+    internal static readonly TimeSpan OverdueGrace = TimeSpan.FromMinutes(30);
+    private string? _overdueAnnounced;
+
+    // An overdue run keeps the tick's free slot: goal gate admission is suppressed so the run admits at tick end.
+    internal static Func<bool> GoalAdmissionHold(MainFullVerificationCoordinator? coordinator, Func<bool> suppress,
+        out bool overdue)
+    {
+        overdue = coordinator is not null && !suppress() && coordinator.IsOverdue();
+        return overdue ? () => true : suppress;
+    }
+
+    internal bool IsOverdue()
+    {
+        lock (_sync)
+        {
+            PollCore();
+            if (_active is not null || store.Latest("admitted") is not { } previous ||
+                store.Read(previous, "completed") is null)
+                return false;
+            var overdue = clock() - previous.AdmittedAt - TimeSpan.FromSeconds(intervalSeconds);
+            if (overdue < OverdueGrace || mainTip() is not { } commit ||
+                commit == previous.Commit || store.Contains(commit, "admitted"))
+                return false;
+            if (_overdueAnnounced != commit)
+            {
+                _overdueAnnounced = commit;
+                progress($"{Event} result=overdue-priority commit={commit} overdueSeconds={(long)overdue.TotalSeconds} " +
+                    $"graceSeconds={(long)OverdueGrace.TotalSeconds}");
+            }
+            return true;
+        }
+    }
+
     private MainFullVerificationScheduler.Decision ServiceCore(int waitingGoalGates, Func<bool> capacityAdmitted)
     {
         PollCore();

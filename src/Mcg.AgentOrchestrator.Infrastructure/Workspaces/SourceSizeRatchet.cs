@@ -228,7 +228,8 @@ internal static class SourceSizeRatchet
             // Goals e986e021 (observation-only conduct ticks) and f53529b7 (scheduled main verification).
             // Goal cdc5322a: the loop owns the pending relaunch, its drain clock, and the admission boundary.
             // Goal dfe3e2e6: wire acceptance-only admission and checkpointing into the relaunch drain.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs", 2588),
+            // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs", 2589),
             // Goal 354522f1 tick persistence partial measured at 467 lines.
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.TickPersistence.cs", 467),
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.DependencyReadmission.cs", 355),
@@ -750,7 +751,8 @@ internal static class SourceSizeRatchet
             // Goal cdc5322a: the relaunch drain samples the loop's active work and records the upgrade outcome.
             // Goal f0223769: report acceptance census read failures once per tick across batch and fallback admission.
             // Goal dfe3e2e6: wire the drain admission rule into the loop and share the acceptance batch phases.
-            new SourceClassCeiling("ConductorBatchLoop", 7544, 49),
+            // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
+            new SourceClassCeiling("ConductorBatchLoop", 7545, 49),
             // Goal ec8903af moved the goal-prefix parser to CliGoalPrefixArguments.
             // Goal cd1f6380 adds four lines at the owning transaction boundary, forwarding both
             // registrars and invoking actions after commit; list behavior lives in PostCommitActions.

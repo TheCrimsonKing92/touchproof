@@ -2453,17 +2453,18 @@ internal sealed partial class ConductorBatchLoop
                 _selectedExecutionBackstop?.ServiceAsync().GetAwaiter().GetResult();
                 return true;
             });
-        if (!suppressNewAcceptanceAdmission())
-            ConductorTickStepLedger.Measure("merge-train", () => { if (PairTrainAdmission.CanAdmitTrain(state.GroupedAdmissionOpen, suppressNewAcceptanceAdmission(), DecideLiveAcceptanceAdmission(state.AcceptanceCensus, configuredAcceptanceWidth).IsAdmitted)) AdmitMergeTrain(state, driver, kernel, policy, tick, changedGoalLines, drainAdmissionOnly); });
+        var suppressGoalAdmission = MainFullVerificationCoordinator.GoalAdmissionHold(drainAdmissionOnly ? null : _mainFullVerification, suppressNewAcceptanceAdmission, out var mainVerificationOverdue);
+        if (!suppressGoalAdmission())
+            ConductorTickStepLedger.Measure("merge-train", () => { if (PairTrainAdmission.CanAdmitTrain(state.GroupedAdmissionOpen, suppressGoalAdmission(), DecideLiveAcceptanceAdmission(state.AcceptanceCensus, configuredAcceptanceWidth).IsAdmitted)) AdmitMergeTrain(state, driver, kernel, policy, tick, changedGoalLines, drainAdmissionOnly); });
         ConductorTickStepLedger.Measure("pair-cohort", () => AdmitPairCohort(state, kernel, driver, policy, tick, changedGoalLines,
-            suppressNewAcceptanceAdmission, drainAdmissionOnly));
+            suppressGoalAdmission, drainAdmissionOnly));
         ConductorTickStepLedger.Measure("hold-cohort-members", () => HoldCohortMembers(state.OrderedEligible, state.Results, driver, policy, tick, changedGoalLines));
         if (suppressNewAcceptanceAdmission()) return state.Results;
         ConductorTickStepLedger.Measure("hold-lone-ready", () => HoldLoneReadyGoalForInReviewCohortPartner(kernel, scopedGoals, state.OrderedEligible, state.ProductionCandidates,
             state.AcceptanceCensus, driver, policy, state.Results, tick, changedGoalLines));
-        if (!suppressNewAcceptanceAdmission())
+        if (!suppressGoalAdmission())
             ConductorTickStepLedger.Measure("solo-admission", () => AdmitSoloAcceptance(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds,
-                suppressNewAcceptanceAdmission, drainAdmissionOnly));
+                suppressGoalAdmission, drainAdmissionOnly));
         ConductorTickStepLedger.Measure("priority-guard", () => _priorityStarvationGuard.ObserveGateTick(state.OrderedEligible, priorityBaseOrder, priorityOccupantsBefore, GoalPriorityStarvationGuard.GateOccupants(state.LiveAttempts.Select(attempt => attempt.GoalId), driver).Concat(state.Results.Where(pair => pair.Value.SlotIndex is not null && !priorityResultsBefore.Contains(pair.Key)).Select(pair => pair.Key)).ToHashSet(StringComparer.Ordinal), tick, changedGoalIds, changedGoalLines.Add));
         ConductorTickStepLedger.Measure("deferral-summary", () =>
         {
@@ -2475,7 +2476,7 @@ internal sealed partial class ConductorBatchLoop
         });
         if (!drainAdmissionOnly && _mainFullVerification is { } mainVerification && !suppressNewAcceptanceAdmission())
             RunJanitorialPhase("main-full-verification-admission", tick, () => mainVerification.Service(
-                Math.Max(state.DeferredByAdmission, state.Results.Values.Count(entry =>
+                mainVerificationOverdue ? 0 : Math.Max(state.DeferredByAdmission, state.Results.Values.Count(entry =>
                     entry.Result.Outcome is ConductorAdvanceOutcome.Held { Owner: ConductorHoldOwner.AcceptanceQueue })),
                 () => DecideLiveAcceptanceAdmission(state.AcceptanceCensus, configuredAcceptanceWidth).IsAdmitted));
 
