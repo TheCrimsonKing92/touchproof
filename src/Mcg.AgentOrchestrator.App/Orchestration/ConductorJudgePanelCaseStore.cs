@@ -11,7 +11,25 @@ internal sealed record PanelCase(string Id, PanelCaseKey Key, long EnqueueOrder,
     string Status, string? ClaimToken, PanelCaseTerminal? Terminal, string? Reason, string PacketHash);
 internal sealed record PanelGoalEnrollment(string GoalId, DateTimeOffset CreatedAt);
 internal sealed record PanelJudgeHealth(string Judge, int ConsecutiveFailures, PanelJudgeHealthState State,
-    string? SuspendedCaseId);
+    string? SuspendedCaseId, DateTimeOffset? SuspendedAt = null, int SuspensionCount = 0)
+{
+    internal string? SuspensionEpisode => State == PanelJudgeHealthState.Suspended
+        ? FormattableString.Invariant($"{SuspensionCount}:{SuspendedAt:O}:{SuspendedCaseId}")
+        : null;
+
+    internal DateTimeOffset? NextProbeAt
+    {
+        get
+        {
+            if (State != PanelJudgeHealthState.Suspended) return null;
+            if (SuspendedAt is not { } started) return DateTimeOffset.MinValue;
+            var cooldown = ConductorJudgePanelBudgets.SuspensionCooldown(SuspensionCount);
+            return started > DateTimeOffset.MaxValue - cooldown ? DateTimeOffset.MaxValue : started + cooldown;
+        }
+    }
+
+    internal bool IsProbeEligible(DateTimeOffset now) => NextProbeAt is { } deadline && now >= deadline;
+}
 
 // The ledger owns claims and call reservations. A reservation is never retried, even after a crash.
 internal sealed partial class ConductorJudgePanelCaseStore
@@ -109,7 +127,7 @@ internal sealed partial class ConductorJudgePanelCaseStore
     internal IReadOnlyList<PanelJudgeResult> Results(string id)
     {
         using var connection = Open();
-        return ReadResults(connection, null, id);
+        return ReadCompletedCalls(connection, null, id).Select(call => call.Result).ToArray();
     }
 
     private static PanelCase? ReadCase(SqliteConnection connection, SqliteTransaction? transaction, string id)
@@ -138,13 +156,19 @@ internal sealed partial class ConductorJudgePanelCaseStore
         return ids.Select(id => ReadCase(connection, null, id)!).ToArray();
     }
 
-    private static IReadOnlyList<PanelJudgeResult> ReadResults(SqliteConnection connection, SqliteTransaction? transaction, string id)
+    private static List<(PanelJudgeResult Result, bool Launched, string? ProbeEpisode)> ReadCompletedCalls(
+        SqliteConnection connection, SqliteTransaction? transaction, string id)
     {
-        var results = new List<PanelJudgeResult>();
+        var calls = new List<(PanelJudgeResult, bool, string?)>();
         using var command = Command(connection, transaction,
-            "SELECT result_json FROM panel_calls WHERE case_id = $id AND result_json IS NOT NULL ORDER BY judge", ("$id", id));
+            """
+            SELECT result_json, launched, probe_episode FROM panel_calls
+            WHERE case_id = $id AND result_json IS NOT NULL ORDER BY judge
+            """, ("$id", id));
         using var reader = command.ExecuteReader();
-        while (reader.Read()) results.Add(JsonSerializer.Deserialize<PanelJudgeResult>(reader.GetString(0))!);
-        return results;
+        while (reader.Read())
+            calls.Add((JsonSerializer.Deserialize<PanelJudgeResult>(reader.GetString(0))!,
+                reader.GetBoolean(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+        return calls;
     }
 }

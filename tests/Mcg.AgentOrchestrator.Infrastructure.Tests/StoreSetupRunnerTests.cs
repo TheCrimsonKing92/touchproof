@@ -156,7 +156,7 @@ public sealed class StoreSetupRunnerTests
         var judgePanel = Assert.Single(results, result => result.StoreName == "judge-panel");
         Assert.Equal(Path.Combine(workspace.OrchestratorDirectory, "judge-panel.db"), judgePanel.DatabasePath);
         Assert.True(File.Exists(judgePanel.DatabasePath));
-        Assert.Equal(1, judgePanel.Version);
+        Assert.Equal(2, judgePanel.Version);
         var boardFill = Assert.Single(results, result => result.StoreName == "board-fill");
         Assert.Equal(Path.Combine(workspace.OrchestratorDirectory, "board-fill.db"), boardFill.DatabasePath);
         Assert.True(File.Exists(boardFill.DatabasePath));

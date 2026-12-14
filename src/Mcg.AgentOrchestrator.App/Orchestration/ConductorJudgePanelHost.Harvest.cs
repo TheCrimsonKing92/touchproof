@@ -20,7 +20,7 @@ internal sealed partial class ConductorJudgePanelHost
             var suspended = results.Count == ConductorJudgePanelBudgets.MaxJudgeCallsPerCase &&
                             results.All(result => result.Outcome == PanelJudgeOutcome.Skipped && result.Reason == "judge-suspended");
             _store.Complete(claim, superseded ? PanelCaseTerminal.Superseded : suspended ?
-                PanelCaseTerminal.SuspendedSkip : PanelCaseTerminal.Completed, superseded ? "candidate-or-criteria-changed" : PanelJudgmentCompleteness.Evaluate(results).Reason);
+                PanelCaseTerminal.SuspendedSkip : PanelCaseTerminal.Completed, superseded ? "candidate-or-criteria-changed" : PanelJudgmentCompleteness.Evaluate(results).Reason, _utcNow());
         }
         _running = null;
         _round = null;
