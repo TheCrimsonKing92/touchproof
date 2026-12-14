@@ -20,8 +20,11 @@ internal static class BriefScopeReferenceClassifier
     private static readonly Regex RootFile = new(
         @"^(?:[\w.-]+\.[a-z0-9]+|\.[a-z][a-z0-9-]*|README|LICENSE|Makefile|Dockerfile)$", RegexOptions.CultureInvariant);
     private static readonly Regex QuestionDirectoryName = new(
-        """(?:(?<quote>[`'"])(?<path>[\w.-]+)\k<quote>|\bthe\s+(?<path>[\w.-]+))\s+(?:directory|folder)\b|\b(?:directory|folder)\s+(?<quote>[`'"])(?<path>[\w.-]+)\k<quote>""",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        """
+        \b(?:the\s+)?(?:root\s+)?(?:directory|folder)\s+(?<quote>[`'"])(?<path>[\w.-]+)\k<quote>
+        | (?:(?<quote>[`'"])(?<path>[\w.-]+)\k<quote>|\bthe\s+(?<path>[\w.-]+))\s+(?:root\s+)?(?:directory|folder)\b
+        """,
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace);
 
     internal sealed record PathReference(string Path, bool IsDirectory, bool IsNew, bool IsPattern);
 

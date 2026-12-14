@@ -11,6 +11,7 @@ public sealed class OutOfScopePathBriefSettlementTests
     [InlineData("- `src/Service.cs`\n- `src/Other.cs`", null)]
     [InlineData("- `src/**/*.cs`", null)]
     [InlineData("- `src/Service.cs`", "Does src need a Scope entry?")]
+    [InlineData("- `src/Service.cs`", "Does the root directory `src` need a Scope entry?")]
     public void DirectoryContainingScopeEntriesSettlesFromBuildLine(string scope, string? question)
     {
         var brief = $"## What to build\n{BuildDirectoryCitation}\n\n## Scope\n{scope}";
@@ -85,6 +86,8 @@ public sealed class OutOfScopePathBriefSettlementTests
     [InlineData("the docs directory", "")]
     [InlineData("the directory `docs`", "")]
     [InlineData("the 'docs' directory", "")]
+    [InlineData("the `docs` root directory", "")]
+    [InlineData("the docs root folder", "")]
     public void NamedRootDirectoryWithoutBriefEntriesStillCompetes(string directory, string notes)
     {
         var brief = $"## What to build\n{BuildDirectoryCitation}\n\n" +
