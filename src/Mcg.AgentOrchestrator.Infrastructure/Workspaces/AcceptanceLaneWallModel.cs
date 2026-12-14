@@ -1,7 +1,7 @@
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-// A scheduling lower-bound estimate, not a calibrated forecast. A class/collection
-// executes serially; run-alone collections cannot overlap any other collection.
+// Estimates lane wall time from the longest unit, slot occupancy, and serial work
+// at calibrated parallelism. Run-alone collections cannot overlap other units.
 internal sealed class AcceptanceLaneWallModel(int slotCount)
 {
     internal sealed record Input(double Seconds, double? SlotHeldSeconds = null, int? SlotCount = null);
@@ -10,7 +10,8 @@ internal sealed class AcceptanceLaneWallModel(int slotCount)
     internal double Predict(IEnumerable<Unit> units)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(slotCount, 1);
-        double alone = 0, longest = 0, held = 0;
+        double alone = 0, longest = 0, held = 0, serial = 0;
+        var parallelUnitCount = 0;
         foreach (var unit in units)
         {
             if (!double.IsFinite(unit.SerialSeconds) || unit.SerialSeconds < 0 ||
@@ -22,8 +23,11 @@ internal sealed class AcceptanceLaneWallModel(int slotCount)
                 longest = Math.Max(longest, unit.SerialSeconds);
                 // Legacy/missing telemetry assumes all serial work holds one slot.
                 held += unit.SlotHeldSeconds ?? unit.SerialSeconds;
+                serial += unit.SerialSeconds;
+                parallelUnitCount++;
             }
         }
-        return alone + Math.Max(longest, held / slotCount);
+        var serialBound = parallelUnitCount == 0 ? 0 : serial / AcceptanceLaneEffectiveParallelism.For(parallelUnitCount);
+        return alone + Math.Max(longest, Math.Max(held / slotCount, serialBound));
     }
 }
