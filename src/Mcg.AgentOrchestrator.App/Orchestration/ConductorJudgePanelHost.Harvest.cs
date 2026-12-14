@@ -9,7 +9,7 @@ internal sealed partial class ConductorJudgePanelHost
         if (_round is not { IsCompleted: true } || _running is null) return;
         var claim = _running;
         if (_round.IsFaulted || _round.IsCanceled)
-            _store.Preserve(claim, "case-runner-failed");
+            _store.Preserve(claim, "case-runner-failed", _utcNow());
         else
         {
             var goal = kernel.Goals.FirstOrDefault(goal => goal.Id.Value == claim.Key.GoalId);

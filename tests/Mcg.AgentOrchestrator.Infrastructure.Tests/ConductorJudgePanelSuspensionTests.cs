@@ -170,7 +170,7 @@ public sealed class ConductorJudgePanelSuspensionTests
     }
 
     [Fact]
-    public async Task Preserved_probe_blocks_a_second_reservation_and_applies_once()
+    public async Task Expired_probe_restarts_cooldown_and_a_watched_goal_can_probe_at_the_new_deadline()
     {
         using var h = new PanelTestHarness();
         var suspended = await SuspendSol(h);
@@ -180,30 +180,75 @@ public sealed class ConductorJudgePanelSuspensionTests
         Assert.Equal(first.Id, claim.Id);
         Assert.True(h.Store.ReserveCall(claim, "sol"));
         Assert.Equal(suspended, h.Store.Health("sol"));
-        h.Store.Preserve(claim, "claim-expired");
+        h.Time.UtcNow += ConductorJudgePanelBudgets.ClaimExpiry + TimeSpan.FromTicks(1);
+        h.Store.ExpireStale(h.Time.UtcNow, null);
+        Assert.Equal("ready", h.Store.Get(first.Id)!.Status);
+        var timeout = SolResult(h, first);
+        Assert.Equal(PanelJudgeOutcome.TimedOut, timeout.Outcome);
+        Assert.Equal("claim-expired", timeout.Reason);
+        var resuspended = h.Store.Health("sol");
+        Assert.Equal(h.Time.UtcNow, resuspended.SuspendedAt);
+        Assert.Equal(first.Id, resuspended.SuspendedCaseId);
+        Assert.Equal(2, resuspended.SuspensionCount);
+        Assert.Equal(3, resuspended.ConsecutiveFailures);
+        var deadline = h.Time.UtcNow.AddHours(1);
+        Assert.Equal(deadline, resuspended.NextProbeAt);
 
         const string otherGoal = "other-goal";
         h.Store.Start(h.Time.UtcNow, [new(otherGoal, h.Time.UtcNow)]);
-        var other = h.Store.Enqueue(first.Key with { GoalId = otherGoal });
-        var otherClaim = Assert.IsType<PanelCase>(h.Store.ClaimNext(h.Time.UtcNow, new HashSet<string> { otherGoal }));
-        Assert.Equal(other.Id, otherClaim.Id);
-        Assert.False(h.Store.ReserveCall(otherClaim, "sol"));
-        Assert.Equal("judge-suspended", SolResult(h, other).Reason);
-        h.Store.Complete(otherClaim, PanelCaseTerminal.Completed, null);
-        Assert.Equal(suspended, h.Store.Health("sol"));
+        var watched = new HashSet<string> { otherGoal };
+        h.Time.UtcNow = deadline.AddTicks(-1);
+        var skipped = h.Store.Enqueue(first.Key with { GoalId = otherGoal, TriggerId = "before-next-probe" });
+        var skippedClaim = Assert.IsType<PanelCase>(h.Store.ClaimNext(h.Time.UtcNow, watched));
+        Assert.Equal(skipped.Id, skippedClaim.Id);
+        Assert.False(h.Store.ReserveCall(skippedClaim, "sol"));
+        Assert.Equal("judge-suspended", SolResult(h, skipped).Reason);
+        h.Store.Complete(skippedClaim, PanelCaseTerminal.Completed, null, h.Time.UtcNow);
+        Assert.Equal(resuspended, h.Store.Health("sol"));
+
+        h.Time.UtcNow = deadline;
+        var probe = h.Store.Enqueue(first.Key with { GoalId = otherGoal, TriggerId = "next-probe" });
+        var probeClaim = Assert.IsType<PanelCase>(h.Store.ClaimNext(h.Time.UtcNow, watched));
+        Assert.Equal(probe.Id, probeClaim.Id);
+        Assert.True(h.Store.ReserveCall(probeClaim, "sol"));
+        h.Store.RecordResult(probeClaim, new("sol", PanelJudgeOutcome.Valid, 0, PanelTestHarness.Answer(probe.Id), ""));
+        h.Store.Complete(probeClaim, PanelCaseTerminal.Completed, null, h.Time.UtcNow);
+        var recovered = h.Store.Health("sol");
+        Assert.Equal(PanelJudgeHealthState.Active, recovered.State);
+        Assert.Equal(2, recovered.SuspensionCount);
 
         var reclaimed = Assert.IsType<PanelCase>(h.Store.ClaimNext(h.Time.UtcNow));
         Assert.Equal(claim.Id, reclaimed.Id);
         Assert.False(h.Store.ReserveCall(reclaimed, "sol"));
-        Assert.Equal(PanelJudgeOutcome.TimedOut, SolResult(h, first).Outcome);
-        h.Time.UtcNow = h.Time.UtcNow.AddMinutes(1);
+        Assert.Equal(timeout, SolResult(h, first));
+        h.Store.Complete(claim, PanelCaseTerminal.Completed, null, h.Time.UtcNow);
         h.Store.Complete(reclaimed, PanelCaseTerminal.Completed, null, h.Time.UtcNow);
-        var resuspended = h.Store.Health("sol");
-        Assert.Equal(h.Time.UtcNow, resuspended.SuspendedAt);
-        Assert.Equal(2, resuspended.SuspensionCount);
-        h.Store.Complete(claim, PanelCaseTerminal.Completed, null);
-        h.Store.Complete(reclaimed, PanelCaseTerminal.Completed, null);
-        Assert.Equal(resuspended, h.Store.Health("sol"));
+        Assert.Equal(recovered, h.Store.Health("sol"));
+    }
+
+    [Fact]
+    public async Task Shutdown_applies_a_recorded_valid_probe_before_releasing_its_case()
+    {
+        using var h = new PanelTestHarness();
+        var suspended = await SuspendSol(h);
+        h.Time.UtcNow = h.Time.UtcNow.AddMinutes(30);
+        h.Sol.Fault = null;
+        var probe = h.Enqueue("shutdown-probe");
+        h.Host.ServiceTick(h.Kernel);
+        await PanelTestHarness.Signal(Assert.IsAssignableFrom<Task>(h.Host.CurrentCase), "probe result recorded");
+        Assert.Equal(PanelJudgeOutcome.Valid, SolResult(h, probe).Outcome);
+        Assert.Equal(suspended, h.Store.Health("sol"));
+
+        h.Host.Stop();
+
+        Assert.Equal("ready", h.Store.Get(probe.Id)!.Status);
+        Assert.Equal(PanelJudgeOutcome.Valid, SolResult(h, probe).Outcome);
+        var recovered = h.Store.Health("sol");
+        Assert.Equal(PanelJudgeHealthState.Active, recovered.State);
+        Assert.Equal(0, recovered.ConsecutiveFailures);
+        Assert.Null(recovered.SuspendedAt);
+        Assert.Null(recovered.SuspendedCaseId);
+        Assert.Equal(suspended.SuspensionCount, recovered.SuspensionCount);
     }
 
     private static async Task<PanelJudgeHealth> SuspendSol(PanelTestHarness h)

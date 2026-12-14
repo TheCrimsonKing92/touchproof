@@ -44,7 +44,7 @@ internal sealed partial class ConductorJudgePanelHost
                 goal.MetadataCreatedAt ?? goal.BriefVersions[0].RecordedAt))));
         ConductorTickStepLedger.Measure(ConductorJudgePanelStepNames.Housekeeping, () =>
         {
-            _store.ExpireStale(now - ConductorJudgePanelBudgets.ClaimExpiry, _running?.Id);
+            _store.ExpireStale(now, _running?.Id);
             Harvest(kernel);
             ReportTerminals();
         });
@@ -90,7 +90,7 @@ internal sealed partial class ConductorJudgePanelHost
         // Shutdown may drain; the service tick never waits on the judge.
         try { _round?.Wait(ConductorJudgePanelBudgets.ShutdownDrain); }
         catch (AggregateException) { }
-        if (_running is { } claim) _store.Preserve(claim, "conductor-stop");
+        if (_running is { } claim) _store.Preserve(claim, "conductor-stop", _utcNow());
         _running = null;
         _round = null;
     }
