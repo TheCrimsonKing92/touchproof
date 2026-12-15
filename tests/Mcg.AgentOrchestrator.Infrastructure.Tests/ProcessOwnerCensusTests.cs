@@ -18,6 +18,7 @@ public sealed class ProcessOwnerCensusTests
             ["App/Cli/CliShadowStartCommand.cs"] = (3, "Shadow CLI owns a separate conductor process."),
             ["App/Orchestration/AcceptanceHolderLease.cs"] = (1, "Reserve and Adopt register the holder's job name."),
             ["App/Orchestration/CompletionBuildEvidenceCoordinator.cs"] = (1, "Registers the completion build as Evidence."),
+            ["App/Orchestration/MainFullVerificationAttemptCoordinator.cs"] = (1, "Registers the main full verification child as Gate."),
             ["App/Orchestration/NonHomeCompletionBuild.cs"] = (1, "Nested in the completion build's Evidence job."),
             ["App/Orchestration/PreTesterTestImpactPlanAttemptCoordinator.cs"] = (1, "Registers the planning child as Evidence."),
             ["App/Orchestration/SoloRepairCheckAttemptCoordinator.cs"] = (1, "Registers the repair child as Repair."),
@@ -67,6 +68,7 @@ public sealed class ProcessOwnerCensusTests
         AssertWiring("App/Orchestration/ConductorParallelAcceptanceAttempts.HolderLease.cs",
             "if (!HolderLease.Adopt(binding, _generationIdentity, AttributionOwner(attempt.Kind))) continue;");
         AssertWiring("App/Orchestration/CompletionBuildEvidenceCoordinator.cs", "StartSuppressed(info, ProcessOwnerKind.Evidence,");
+        AssertWiring("App/Orchestration/MainFullVerificationAttemptCoordinator.cs", "StartSuppressed(info, ProcessOwnerKind.Gate,");
         AssertWiring("App/Orchestration/PreTesterTestImpactPlanAttemptCoordinator.cs", "StartSuppressed(info, ProcessOwnerKind.Evidence,");
         AssertWiring("App/Orchestration/SoloRepairCheckAttemptCoordinator.cs", "StartSuppressed(info, ProcessOwnerKind.Repair,");
 

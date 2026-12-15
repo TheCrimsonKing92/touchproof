@@ -72,13 +72,13 @@ public sealed class PassedMergeTrainFullGateBindTests : AcceptanceCohortWorkflow
         var recovered = new List<GoalId>();
 
         Recovery.Recover(fixture.Kernel, fixture.Workspace, NullGoalLifecycleEventWriter.Instance,
-            fixture.Store, "main", (_, _) => new MemoryStream(), (_, _, _) => { },
+            fixture.Store, "main", (_, _) => new MemoryStream(), [],
             (goal, result) =>
             {
                 Assert.True(result.MainAdvanced);
                 Assert.Equal(fixture.Train.CommitRevision, result.MergeCommitSha);
                 recovered.Add(goal.Id);
-            });
+            }, index: null, utcNow: () => DateTimeOffset.UnixEpoch, sink: null);
 
         Assert.Equal(fixture.Goals.Select(goal => goal.Id), recovered);
         AssertDirectBinding(fixture);

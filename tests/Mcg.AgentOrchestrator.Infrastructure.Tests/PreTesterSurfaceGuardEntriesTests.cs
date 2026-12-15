@@ -8,9 +8,13 @@ public sealed class PreTesterSurfaceGuardEntriesTests
     {
         var entries = PreTesterAlwaysRunGuardTestClasses.Entries;
 
-        Assert.Equal(9, entries.Count);
+        Assert.Equal(10, entries.Count);
         Assert.Equal(
-            new[] { "RuntimeAssemblyArchitectureTests", "ProcessStartInfoSourceGuardTests", "CanaryEngineSurfaceCoverageTests" },
+            new[]
+            {
+                "RuntimeAssemblyArchitectureTests", "ProcessStartInfoSourceGuardTests", "CanaryEngineSurfaceCoverageTests",
+                "MessageTextControlSiteLedgerTests"
+            },
             entries.Skip(6).Select(entry => entry.TestClass));
         Assert.All(entries.Skip(6), entry => Assert.False(string.IsNullOrWhiteSpace(entry.Reason)));
     }
@@ -40,7 +44,8 @@ public sealed class PreTesterSurfaceGuardEntriesTests
             "ParallelSharedStateSourceGuardTests",
             "RuntimeAssemblyArchitectureTests",
             "ProcessStartInfoSourceGuardTests",
-            "CanaryEngineSurfaceCoverageTests"
+            "CanaryEngineSurfaceCoverageTests",
+            "MessageTextControlSiteLedgerTests"
         ];
         var root = ConductorDriverTests.CreateTempDirectory();
         try
@@ -54,7 +59,7 @@ public sealed class PreTesterSurfaceGuardEntriesTests
 
             var selections = PreTesterAlwaysRunGuardTestClasses.Select(root);
 
-            Assert.Equal(9, selections.Count);
+            Assert.Equal(10, selections.Count);
             Assert.Equal(PreTesterAlwaysRunGuardTestClasses.Entries.Select(entry => entry.TestClass),
                 selections.Select(selection => selection.TestClass));
             Assert.All(selections, selection => Assert.Equal(projectName, selection.TestProject));

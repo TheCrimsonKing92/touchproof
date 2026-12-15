@@ -99,7 +99,7 @@ internal static class AcceptanceFlakeLandingPolicy
         return EvaluateRecurrence(goalId, acceptance.AttemptId, acceptance.BranchHeadSha, flakes, census);
     }
 
-    private static string? ReadMergeBase(AcceptanceTestFailureAttribution? attribution)
+    internal static string? ReadMergeBase(AcceptanceTestFailureAttribution? attribution)
     {
         // The attribution planner emits this proof only from a passed focused run at the selected merge base.
         if (attribution is not { Origin: AcceptanceTestFailureOrigin.UnconfirmedIntroduced,
