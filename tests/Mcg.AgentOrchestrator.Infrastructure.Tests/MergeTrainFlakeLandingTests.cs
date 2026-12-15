@@ -436,7 +436,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(Workspace.OrchestratorDirectory, "parallel-attempts"), Workspace.IntegrationBranch,
                 buildStorageRoot: storage,
-                acquireCohortStableSlotRound: (_, _, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(storage.RootPath));
+                acquireCohortStableSlotRound: (_, _, _, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(storage.RootPath));
             return new(_kernel, Workspace, Verifier, AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(),
                 cleanupHooks: Cleanup, utcNow: () => Now, parallelAcceptanceAttemptCoordinator: coordinator)
             {
