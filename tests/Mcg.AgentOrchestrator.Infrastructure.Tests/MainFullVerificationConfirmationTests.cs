@@ -1,5 +1,6 @@
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static Mcg.AgentOrchestrator.App.Orchestration.MainFullVerificationRerunStatus;
 
@@ -8,22 +9,40 @@ public sealed class MainFullVerificationConfirmationTests
     private const string First = "Example.Tests.First";
     private const string Second = "Example.Tests.Second";
     private const string Third = "Example.Tests.Third";
+    private const string Fourth = "Example.Tests.Fourth";
     private static readonly DateTimeOffset Now = new(2026, 11, 27, 9, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public void EveryDistinctFailureIsRerunOnce()
+    public void EveryDistinctFailureIsRerunInOneBatch()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
-        var names = Enumerable.Range(1, 6).Select(i => $"Example.Tests.Failure{i}").ToArray();
-        var verification = ReadFailures(fixture, [.. names, names[0]]);
-        var reruns = new List<string>();
-        Conclude(verification, (test, _) =>
+        string[] names = [Fourth, Second, First, Third];
+        MainFullVerificationFailure[] failures = [new(Fourth, "landing", "goal"), new(Second), new(First), new(Third), new(Fourth)];
+        var reruns = new List<string[]>();
+        var result = MainFullVerificationConfirmation.Confirm(failures, (tests, token) =>
         {
-            reruns.Add(test);
-            return new(Confirmed);
-        });
+            reruns.Add(tests.ToArray());
+            return tests.ToDictionary(test => test, _ => new MainFullVerificationRerun(Confirmed));
+        }, CancellationToken.None);
 
-        Assert.Equal(names, reruns);
+        Assert.Equal(names, Assert.Single(reruns));
+        Assert.Equal("failed", result.Outcome);
+        Assert.Equal(failures[..4], result.Failures);
+    }
+
+    [Fact]
+    public void NoFailuresSkipTheRerun()
+    {
+        var calls = 0;
+        var result = MainFullVerificationConfirmation.Confirm([], (_, _) =>
+        {
+            calls++;
+            return new Dictionary<string, MainFullVerificationRerun>();
+        }, CancellationToken.None);
+
+        Assert.Equal(0, calls);
+        Assert.Equal("passed-with-unconfirmed", result.Outcome);
+        Assert.Empty(result.Failures!);
+        Assert.Empty(result.Unconfirmed!);
     }
 
     [Theory]
@@ -43,10 +62,10 @@ public sealed class MainFullVerificationConfirmationTests
 
         var result = MainFullVerificationRunner.Conclude(verification,
             tests => MainFullVerificationRunner.Attribute(landings, tests, workspace.ExecutionDirectory, "current", "previous"),
-            (test, _) =>
+            (tests, token) =>
             {
-                reruns.Add(test);
-                return new(Confirmed);
+                reruns.AddRange(tests);
+                return tests.ToDictionary(test => test, _ => new MainFullVerificationRerun(Confirmed));
             }, CancellationToken.None);
 
         Assert.Equal([First, Second], reruns);
@@ -59,7 +78,8 @@ public sealed class MainFullVerificationConfirmationTests
     {
         using var fixture = new ConductorVerbStartTests.Fixture();
         var verification = ReadFailures(fixture, First, Second, Third);
-        var result = Conclude(verification, (test, _) => new(test == Second ? Confirmed : Unconfirmed));
+        var result = Conclude(verification, (tests, _) => tests.ToDictionary(test => test,
+            test => new MainFullVerificationRerun(test == Second ? Confirmed : Unconfirmed)));
 
         Assert.Equal("failed", result.Outcome);
         Assert.Equal(new MainFullVerificationFailure(Second, "landing", "goal"), Assert.Single(result.Failures!));
@@ -71,7 +91,7 @@ public sealed class MainFullVerificationConfirmationTests
     {
         using var fixture = new ConductorVerbStartTests.Fixture();
         var verification = ReadFailures(fixture, First, Second);
-        var result = Conclude(verification, (_, _) => new(Unconfirmed));
+        var result = Conclude(verification, PassAll);
 
         Assert.Equal("passed-with-unconfirmed", result.Outcome);
         Assert.Empty(result.Failures!);
@@ -93,10 +113,10 @@ public sealed class MainFullVerificationConfirmationTests
         };
         var reruns = new List<string>();
 
-        var result = Conclude(verification, (test, _) =>
+        var result = Conclude(verification, (tests, token) =>
         {
-            reruns.Add(test);
-            return new(rerunFails ? Confirmed : Unconfirmed);
+            reruns.AddRange(tests);
+            return tests.ToDictionary(test => test, _ => new MainFullVerificationRerun(rerunFails ? Confirmed : Unconfirmed));
         });
 
         Assert.Equal("incomplete", result.Outcome);
@@ -114,7 +134,7 @@ public sealed class MainFullVerificationConfirmationTests
         var verification = ReadFailures(fixture, First, Second);
         var lines = new List<string>();
         using var coordinator = new MainFullVerificationCoordinator(store, items, 21600, () => "current",
-            (_, _) => new((_, token) => Conclude(verification, (_, _) => new(Unconfirmed), token)), () => Now, lines.Add);
+            (_, _) => new((_, token) => Conclude(verification, PassAll, token)), () => Now, lines.Add);
 
         Assert.Equal(MainFullVerificationScheduler.Decision.Admit, coordinator.Service(0, () => true));
         // An older failure can still be awaiting publication when the current run completes.
@@ -143,12 +163,16 @@ public sealed class MainFullVerificationConfirmationTests
         var verification = ReadFailures(fixture, First, Second, Third);
         var lines = new List<string>();
         using var coordinator = new MainFullVerificationCoordinator(store, items, 21600, () => "current",
-            (_, _) => new((_, token) => Conclude(verification, (test, _) => test switch
+            (_, _) => new((_, token) => Conclude(verification, (tests, _) =>
             {
-                First when executionThrows => throw new IOException("Rerun artifacts are unavailable."),
-                First => new(Unavailable, "no readable result"),
-                Second => new(Confirmed),
-                _ => new(Unconfirmed)
+                if (executionThrows)
+                    throw new IOException("Rerun artifacts are unavailable.");
+                return new Dictionary<string, MainFullVerificationRerun>
+                {
+                    [First] = new(Unavailable, "no readable result"),
+                    [Second] = new(Confirmed),
+                    [Third] = new(Unconfirmed)
+                };
             }, token)), () => Now, lines.Add);
 
         Assert.Equal(MainFullVerificationScheduler.Decision.Admit, coordinator.Service(0, () => true));
@@ -156,9 +180,11 @@ public sealed class MainFullVerificationConfirmationTests
 
         var result = store.Latest("completed")!.Result!;
         Assert.Equal("incomplete", result.Outcome);
-        Assert.Contains(First, result.Detail);
+        Assert.Equal(executionThrows
+            ? $"confirmation-unavailable: {First} (IOException), {Second} (IOException), {Third} (IOException)"
+            : $"confirmation-unavailable: {First} (no readable result)", result.Detail);
         Assert.Null(result.Failures);
-        Assert.Equal([Third], result.Unconfirmed);
+        Assert.Equal(executionThrows ? Array.Empty<string>() : [Third], result.Unconfirmed);
         Assert.DoesNotContain(lines, line => line.StartsWith("MAIN_FULL_VERIFICATION_HOLD ", StringComparison.Ordinal));
         var item = Assert.Single(await items.ListAsync());
         Assert.Equal(Mcg.AgentOrchestrator.Core.CollaborationItemType.Verify, item.Type);
@@ -180,7 +206,7 @@ public sealed class MainFullVerificationConfirmationTests
             (commit, _) => new((lastPassed, token) =>
             {
                 if (commit == "first")
-                    return Conclude(verification, (_, _) => new(Unconfirmed), token);
+                    return Conclude(verification, PassAll, token);
                 attributedFrom = lastPassed;
                 return new("passed");
             }), () => now, _ => { });
@@ -207,29 +233,180 @@ public sealed class MainFullVerificationConfirmationTests
         string reportedTest, string outcome, bool passed, string expected)
     {
         using var fixture = new ConductorVerbStartTests.Fixture();
-        var trx = WriteTrx(fixture, outcome, [reportedTest]);
-        var result = new FocusedEvidenceRunResult("request", true, passed, "focused",
-            [new("tests", passed, passed ? 0 : 1, null, TestResultPaths: [trx], ExecutedTestCount: 1)]);
+        var result = FocusedResult(fixture, passed, (reportedTest, outcome));
+        var confirmation = MainFullVerificationConfirmation.Classify(result, [First]);
 
-        var confirmation = MainFullVerificationConfirmation.Classify(result, new("request", [First]), First);
+        Assert.Equal(expected, confirmation[First].Status.ToString());
+    }
 
-        Assert.Equal(expected, confirmation.Status.ToString());
+    [Fact]
+    public void FocusedRunSubmitsOneRequestWithEverySelector()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var lease = AcquireFocusedSlot(fixture);
+        var workspace = fixture.Workspace;
+        var verification = ReadFailures(fixture, First, Second, Third, Fourth);
+        var focused = FocusedResult(fixture, true, (First, "Passed"), (Second, "Passed"), (Third, "Passed"), (Fourth, "Passed"));
+        var verifier = new RecordingVerifier(_ => focused);
+
+        var results = MainFullVerificationConfirmation.RunFocused(verifier, workspace.ExecutionDirectory, lease,
+            workspace, verification.Checks!, [First, Second, Third, Fourth], CancellationToken.None);
+
+        var call = Assert.Single(verifier.FocusedCalls);
+        Assert.Equal(new[] { First, Fourth, Second, Third }.Select(test => $"FullyQualifiedName~{test}"),
+            call.Request.Split("; "));
+        Assert.Equal(4, results.Count);
+        Assert.All(results.Values, result => Assert.Equal(Unconfirmed, result.Status));
+    }
+
+    [Fact]
+    public void MixedBatchMatchesEachIsolatedTestOutcome()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        string[] tests = [First, Second, Third, Fourth];
+        (string Test, string Outcome)[] rows = [(First, "Failed"), (Second, "Passed"), (Third, "Failed"), (Fourth, "Passed")];
+        var batch = MainFullVerificationConfirmation.Classify(FocusedResult(fixture, false, rows), tests);
+
+        Assert.Equal(new[] { Confirmed, Unconfirmed, Confirmed, Unconfirmed }, tests.Select(test => batch[test].Status));
+        foreach (var (test, outcome) in rows)
+        {
+            var isolated = MainFullVerificationConfirmation.Classify(
+                FocusedResult(fixture, outcome == "Passed", (test, outcome)), [test]);
+            Assert.Equal(isolated[test], batch[test]);
+        }
+    }
+
+    [Theory]
+    [InlineData("Passed", "Failed", false, "Confirmed")]
+    [InlineData("Failed", "Skipped", false, "Confirmed")]
+    [InlineData("Passed", "Skipped", true, "Unavailable")]
+    [InlineData("Passed", "Passed", true, "Unconfirmed")]
+    public void ClassificationConsidersEveryMatchingRow(string first, string second, bool passed, string expected)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var result = FocusedResult(fixture, passed, (First, first), (First, second));
+
+        var confirmation = MainFullVerificationConfirmation.Classify(result, [First]);
+
+        Assert.Equal(expected, confirmation[First].Status.ToString());
+    }
+
+    [Fact]
+    public void UnavailableSelectionPreservesTheDetailForEveryTest()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var lease = AcquireFocusedSlot(fixture);
+        var workspace = fixture.Workspace;
+        var verifier = new RecordingVerifier(_ => throw new InvalidOperationException("Selection should be unavailable."));
+        const string firstCase = First + "(value: 1)";
+        const string secondCase = Second + "(value: 2)";
+        MainFullVerificationFailure[] failures = [new(firstCase), new(secondCase)];
+
+        var result = MainFullVerificationConfirmation.Confirm(failures, (tests, token) =>
+            MainFullVerificationConfirmation.RunFocused(verifier, workspace.ExecutionDirectory, lease, workspace,
+                [], tests, token), CancellationToken.None);
+
+        Assert.Empty(verifier.FocusedCalls);
+        Assert.Equal("incomplete", result.Outcome);
+        Assert.Equal($"confirmation-unavailable: {firstCase} (focused selection unavailable), {secondCase} (focused selection unavailable)",
+            result.Detail);
+        Assert.Null(result.Failures);
+        Assert.Empty(result.Unconfirmed!);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingDecisiveRowPreservesTheDetailAndMakesTheBatchIncomplete(bool includeUnrelatedRow)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var focused = includeUnrelatedRow
+            ? FocusedResult(fixture, true, (First, "Passed"), (Second + "Extra", "Passed"))
+            : FocusedResult(fixture, true, (First, "Passed"));
+
+        var result = MainFullVerificationConfirmation.Confirm([new(First), new(Second)], (tests, _) =>
+            MainFullVerificationConfirmation.Classify(focused, tests), CancellationToken.None);
+
+        Assert.Equal("incomplete", result.Outcome);
+        Assert.Equal($"confirmation-unavailable: {Second} (focused result lacks a decisive outcome for the test)", result.Detail);
+        Assert.Null(result.Failures);
+        Assert.Equal([First], result.Unconfirmed);
+    }
+
+    [Theory]
+    [InlineData(FindingEvidenceOutcomeReason.ApparatusFailure)]
+    [InlineData(FindingEvidenceOutcomeReason.CandidateInconclusive)]
+    public void UnusableFocusedRunDoesNotConfirmPartialRows(FindingEvidenceOutcomeReason reason)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var focused = FocusedResult(fixture, false, (First, "Failed")) with { OutcomeReason = reason };
+        var results = MainFullVerificationConfirmation.Classify(focused, [First, Second]);
+
+        Assert.Equal(new MainFullVerificationRerun(Unavailable, focused.Summary), results[First]);
+        Assert.Equal(new MainFullVerificationRerun(Unavailable, focused.Summary), results[Second]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CancellationPropagatesBeforeOrDuringTheBatch(bool cancelBeforeRerun)
+    {
+        using var stop = new CancellationTokenSource();
+        if (cancelBeforeRerun) stop.Cancel();
+        var calls = 0;
+
+        Assert.Throws<OperationCanceledException>(() =>
+            MainFullVerificationConfirmation.Confirm([new(First), new(Second)], (tests, token) =>
+            {
+                calls++;
+                stop.Cancel();
+                return PassAll(tests, token);
+            }, stop.Token));
+        Assert.Equal(cancelBeforeRerun ? 0 : 1, calls);
+    }
+
+    [Fact]
+    public void CancellationExceptionFromTheRerunPropagates()
+    {
+        var cancelled = new OperationCanceledException();
+
+        Assert.Same(cancelled, Assert.Throws<OperationCanceledException>(() =>
+            MainFullVerificationConfirmation.Confirm([new(First)], (_, _) => throw cancelled, CancellationToken.None)));
     }
 
     private static MainFullVerificationResult Conclude(AcceptanceVerificationResult verification,
-        Func<string, CancellationToken, MainFullVerificationRerun> rerun, CancellationToken token = default) =>
+        Func<IReadOnlyList<string>, CancellationToken, IReadOnlyDictionary<string, MainFullVerificationRerun>> rerun,
+        CancellationToken token = default) =>
         MainFullVerificationRunner.Conclude(verification,
             tests => tests.Select(test => new MainFullVerificationFailure(test, "landing", "goal")).ToArray(), rerun, token);
 
-    private static AcceptanceVerificationResult ReadFailures(ConductorVerbStartTests.Fixture fixture, params string[] tests) =>
-        new(false, false, 1, null, Checks: [new("tests", false, 1, null, TestResultPaths: [WriteTrx(fixture, "Failed", tests)])]);
+    private static IReadOnlyDictionary<string, MainFullVerificationRerun> PassAll(
+        IReadOnlyList<string> tests, CancellationToken cancellationToken) =>
+        tests.ToDictionary(test => test, _ => new MainFullVerificationRerun(Unconfirmed));
 
-    private static string WriteTrx(ConductorVerbStartTests.Fixture fixture, string outcome, IReadOnlyList<string> tests)
+    private static DotnetBuildEnvironmentLease AcquireFocusedSlot(ConductorVerbStartTests.Fixture fixture) =>
+        DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(DotnetBuildEnvironmentManager.CreateStableSlotAttempt(
+            0, storageRoot: new(Path.Combine(fixture.Workspace.ExecutionDirectory, "build-storage"))), timeout: TimeSpan.Zero);
+
+    private static AcceptanceVerificationResult ReadFailures(ConductorVerbStartTests.Fixture fixture, params string[] tests) =>
+        new(false, false, 1, null, Checks: [new("tests", false, 1, null,
+            TestResultPaths: [WriteTrx(fixture, tests.Select(test => (test, "Failed")), "main.trx")])]);
+
+    private static FocusedEvidenceRunResult FocusedResult(ConductorVerbStartTests.Fixture fixture, bool passed,
+        params (string Test, string Outcome)[] rows)
     {
-        var path = Path.Combine(fixture.Workspace.ExecutionDirectory, "test-results.trx");
-        new XElement("TestRun", new XElement("Results", tests.Select((test, i) =>
-            new XElement("UnitTestResult", new XAttribute("testId", i), new XAttribute("testName", test),
-                new XAttribute("outcome", outcome))))).Save(path);
+        var path = WriteTrx(fixture, rows, "focused.trx");
+        return new("request", true, passed, "focused",
+            [new("tests", passed, passed ? 0 : 1, null, TestResultPaths: [path], ExecutedTestCount: rows.Length)]);
+    }
+
+    private static string WriteTrx(ConductorVerbStartTests.Fixture fixture, IEnumerable<(string Test, string Outcome)> rows,
+        string fileName)
+    {
+        var path = Path.Combine(fixture.Workspace.ExecutionDirectory, fileName);
+        new XElement("TestRun", new XElement("Results", rows.Select((row, i) =>
+            new XElement("UnitTestResult", new XAttribute("testId", i), new XAttribute("testName", row.Test),
+                new XAttribute("outcome", row.Outcome))))).Save(path);
         return path;
     }
 
@@ -246,5 +423,25 @@ public sealed class MainFullVerificationConfirmationTests
         await execution.WaitAsync(TimeSpan.FromSeconds(30));
         coordinator.Poll();
         coordinator.Poll();
+    }
+
+    internal sealed class RecordingVerifier(Func<string, FocusedEvidenceRunResult> focused,
+        Func<DotnetBuildEnvironmentLease, AcceptanceVerificationResult>? verify = null) : IGoalAcceptanceVerifier
+    {
+        internal List<(string Request, DotnetBuildEnvironmentLease? Lease, bool LockHeld)> FocusedCalls { get; } = [];
+
+        public Task<AcceptanceVerificationResult> RunOwnedAsync(string worktreePath, GoalId? goalId,
+            IReadOnlyList<string>? changedFiles, int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
+            IAcceptanceAttemptExecutionOwner executionOwner) =>
+            Task.FromResult((verify ?? throw new InvalidOperationException("Unexpected main verification."))(
+                stableSlotLease ?? throw new InvalidOperationException("Expected a reserved main verification slot.")));
+
+        public Task<FocusedEvidenceRunResult> RunFocusedEvidenceOwnedAsync(string worktreePath, GoalId? goalId,
+            string request, IAcceptanceFocusedVerificationOwner executionOwner, int? stableSlotIndex = null,
+            DotnetBuildEnvironmentLease? stableSlotLease = null, bool runBaselineArm = false)
+        {
+            FocusedCalls.Add((request, stableSlotLease, stableSlotLease?.IsExecutionLockHeld == true));
+            return Task.FromResult(focused(request));
+        }
     }
 }

@@ -253,6 +253,7 @@ internal static partial class WorktreeChangeSetScanner
     private sealed class Scan(string root, Func<string, bool>? ignoredFilePredicate, bool reportStatus,
         WorktreeScanDeadline deadline, bool combined = false)
     {
+        private const int EntryDeadlineBatch = 256;
         private readonly long scanStarted = deadline.Clock.GetTimestamp();
         private int entriesObserved;
         private const string UnsupportedGitlink = "unsupported gitlink worktree shape";
@@ -296,7 +297,7 @@ internal static partial class WorktreeChangeSetScanner
 
         private bool TryEnter()
         {
-            if (!WithinDeadline()) return false;
+            if (entriesObserved % EntryDeadlineBatch == 0 && !WithinDeadline()) return false;
             entriesObserved++;
             return true;
         }
