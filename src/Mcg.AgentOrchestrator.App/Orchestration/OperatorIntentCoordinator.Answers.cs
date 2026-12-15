@@ -130,8 +130,12 @@ internal sealed partial class OperatorIntentCoordinator
                 if (route is not null) ApplyAnswerRoute(kernel, goal, developer!, intent, route);
                 RequireIntegrationScopeAfterAnswer(kernel, goal, payload);
                 ReviseAnsweredBrief(kernel, goal, intent, payload, replayBrief);
+                var replayOutcome = route is null && replayRequest is not null &&
+                    string.Equals(replayRequest.Answer, payload.Text.Trim(), StringComparison.Ordinal)
+                    ? OperatorEvidenceWaitAnswerOutcome.Describe(goal, replayRequest)
+                    : null;
                 RecordAnswerTimeline(kernel, goal, intent, payload, priorReceipt,
-                    route is null ? "applied" : "applied; routed developer");
+                    route is null ? replayOutcome ?? "applied" : "applied; routed developer");
             }
             catch (Exception ex) when (ex is not PlannerBriefAmendmentAcceptRejectedException)
             {
@@ -147,6 +151,7 @@ internal sealed partial class OperatorIntentCoordinator
 
         var routeOnly = false;
         string? revisedBrief = null;
+        HumanInputRequest? answeredRequest = null;
         switch (payload.TargetKind)
         {
             case OperatorAnswerTargetKind.Clarification:
@@ -227,6 +232,7 @@ internal sealed partial class OperatorIntentCoordinator
                             throw new InvalidOperationException("grant-answer-already-recorded: a route-only answer cannot grant scope.");
                         throw new InvalidOperationException($"Human-input request '{payload.TargetId}' is already answered.");
                     }
+                    answeredRequest = request;
                     break;
                 }
                 var scopeGrantEdit = request.Kind == HumanWaitKind.PlannerBriefAmendment
@@ -236,6 +242,7 @@ internal sealed partial class OperatorIntentCoordinator
                 {
                     kernel.SubmitHumanInput(request.Id, payload.Text,
                         amendmentDisposition: payload.AmendmentDisposition, scopeGrantEdit: scopeGrantEdit);
+                    answeredRequest = request;
                 }
                 catch (Exception ex) when (ex is not PlannerBriefAmendmentAcceptRejectedException)
                 {
@@ -252,9 +259,12 @@ internal sealed partial class OperatorIntentCoordinator
             if (route is not null) ApplyAnswerRoute(kernel, goal, developer!, intent, route);
             RequireIntegrationScopeAfterAnswer(kernel, goal, payload);
             ReviseAnsweredBrief(kernel, goal, intent, payload, revisedBrief);
+            var obligationOutcome = route is null && answeredRequest is not null
+                ? OperatorEvidenceWaitAnswerOutcome.Describe(goal, answeredRequest)
+                : null;
             RecordAnswerTimeline(kernel, goal, intent, payload, receipt,
                 routeOnly ? "answer-already-recorded; routed developer" :
-                route is null ? "applied" : "applied; routed developer");
+                route is null ? obligationOutcome ?? "applied" : "applied; routed developer");
         }
         catch (Exception ex)
         {
