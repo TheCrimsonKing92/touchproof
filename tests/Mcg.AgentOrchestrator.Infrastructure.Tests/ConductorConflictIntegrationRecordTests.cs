@@ -28,13 +28,14 @@ public sealed class ConductorConflictIntegrationRecordTests
             Func<string, string?>? objectiveReader = null, bool failBuild = false,
             Func<string, OrchestratorBuildCheckResult>? buildCheck = null,
             Func<string, string[], GitCli.GitResult>? restoreGit = null,
-            Func<string, string[], GitCli.GitResult>? mergeGit = null)
+            Func<string, string[], GitCli.GitResult>? mergeGit = null, bool verifyDeveloper = true,
+            Func<AdditiveConflictGitFixture, DeveloperBranchIntegrationResult, DeveloperBranchIntegrationResult>? afterInner = null)
         {
             Goal = Kernel.CreateGoal("Keep the goal behavior", tester
                 ? [new(TaskId.New(), "Implement", AgentRole.Developer), new(TaskId.New(), "Verify", AgentRole.Tester)]
                 : [new(TaskId.New(), "Implement", AgentRole.Developer)]);
             Kernel.ActivateGoal(Goal.Id, DefaultAgents());
-            PassVerification(Kernel, Goal, Developer);
+            if (verifyDeveloper) PassVerification(Kernel, Goal, Developer);
             GitFixture = new(files ?? [new(WidgetPath, "base\n", "main\n", "goal\n")], Goal.Id,
                 mainCommitMessage: "Integrate goal/aaaaaaaa\n\nGoal: Landing A");
             var integration = new RatchetConflictDispatchIntegration(Kernel, GitFixture.Repository, "main",
@@ -42,7 +43,8 @@ public sealed class ConductorConflictIntegrationRecordTests
             Coordinator = new(Kernel, GitFixture.Repository, "main", Retry, goal =>
             {
                 InnerCalls++;
-                return InnerResult = integration.IntegrateMainBeforeDeveloperDispatch(goal);
+                var result = integration.IntegrateMainBeforeDeveloperDispatch(goal);
+                return InnerResult = afterInner?.Invoke(GitFixture, result) ?? result;
             }, path =>
             {
                 Assert.Equal(GitFixture.Worktree, path);
@@ -162,6 +164,80 @@ public sealed class ConductorConflictIntegrationRecordTests
         Assert.Equal(fixture.GitFixture.OriginalHead, Git(fixture.GitFixture.Worktree, "rev-parse", "HEAD").Trim());
         Assert.Equal(status, Git(fixture.GitFixture.Worktree, "status", "--porcelain=v1"));
         Assert.Equal(1, GitCli.Run(fixture.GitFixture.Worktree, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").ExitCode);
+    }
+
+    [Theory]
+    [InlineData("truncated")]
+    [InlineData("missing paths")]
+    [InlineData("dirty")]
+    [InlineData("detached")]
+    [InlineData("unexpected branch")]
+    [InlineData("merge in progress")]
+    [InlineData("repeat")]
+    public void Dispatch_IneligibleQueuedConflict_ReturnsGuardWithoutRecording(string kind)
+    {
+        var widget = new ConflictFile(WidgetPath, "base\n", "main\n", "goal\n");
+        const string otherPath = "src/Other.cs";
+        using var fixture = new Fixture(
+            files: kind == "truncated" ? [widget, new(otherPath, "base\n", "main\n", "goal\n")] : [widget],
+            afterInner: (git, result) =>
+            {
+                Assert.Equal(DeveloperBranchIntegrationStatus.Conflict, result.Status);
+                switch (kind)
+                {
+                    case "truncated":
+                        Assert.Equal(new[] { otherPath, WidgetPath }, result.ConflictPaths.Order(StringComparer.Ordinal));
+                        return result with { ConflictPaths = [WidgetPath] };
+                    case "missing paths":
+                        return result with { ConflictPaths = [] };
+                    case "dirty":
+                        File.WriteAllText(Path.Combine(git.Worktree, WidgetPath), "dirty\n");
+                        break;
+                    case "detached":
+                        Git(git.Worktree, "checkout", "--detach");
+                        break;
+                    case "unexpected branch":
+                        Git(git.Worktree, "checkout", "-b", "unexpected");
+                        break;
+                    case "merge in progress":
+                        Assert.Equal(1, GitCli.Run(git.Worktree, "merge", "--no-commit", git.MainHead).ExitCode);
+                        Git(git.Worktree, "checkout", "--ours", "--", WidgetPath);
+                        Git(git.Worktree, "add", "--", WidgetPath);
+                        Assert.Empty(Git(git.Worktree, "status", "--porcelain=v1"));
+                        break;
+                }
+                return result;
+            });
+        fixture.Kernel.RetryTaskAutomatically(fixture.Goal.Id, fixture.Developer.Id, "finding feedback",
+            RetryCause.NewSourceFinding, authoritativeRetryFeedback: true);
+        Assert.Equal(WorkTaskStatus.Assigned, fixture.Developer.Status);
+        var candidate = fixture.GitFixture;
+        if (kind == "repeat")
+        {
+            Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted,
+                fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal).Status);
+            Git(candidate.Worktree, "merge", "--abort");
+            ConductorConflictIntegrationMarker.Remove(candidate.Worktree);
+            fixture.RewriteRound(root => root, failed: true);
+            Assert.Equal(candidate.OriginalHead, Git(candidate.Worktree, "rev-parse", "HEAD").Trim());
+        }
+        var journalCount = GoalOperationJournal.Read(candidate.Repository, fixture.Goal.Id).Entries.Count;
+        var retryAt = fixture.Developer.LatestRetryAt;
+
+        var result = fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
+
+        Assert.Same(fixture.InnerResult, result);
+        Assert.Equal(DeveloperBranchIntegrationStatus.Conflict, result.Status);
+        Assert.False(result.CanDispatch);
+        var guard = ConductorConflictIntegrationAdmissionTests.GuardText(fixture.Goal);
+        if (kind == "truncated") guard = guard.Replace(WidgetPath, otherPath + ", " + WidgetPath, StringComparison.Ordinal);
+        Assert.Equal(guard, result.Message);
+        Assert.Equal(journalCount, GoalOperationJournal.Read(candidate.Repository, fixture.Goal.Id).Entries.Count);
+        Assert.Equal(0, fixture.RetryCalls);
+        Assert.Equal(retryAt, fixture.Developer.LatestRetryAt);
+        var mergeHead = GitCli.Run(candidate.Worktree, "rev-parse", "--verify", "--quiet", "MERGE_HEAD");
+        if (kind == "merge in progress") Assert.Equal(candidate.MainHead, mergeHead.Output.Trim());
+        else Assert.Equal(1, mergeHead.ExitCode);
     }
 
     [Fact]

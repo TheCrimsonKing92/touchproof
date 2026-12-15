@@ -34,6 +34,99 @@ public sealed class ConductorConflictIntegrationAdmissionTests
         Assert.True(ConductorConflictIntegrationMarker.Admits(fixture.Developer, git.Worktree));
     }
 
+    [Fact]
+    public void Dispatch_AssignedDeveloper_RecordsAndAdmitsQueuedRound()
+    {
+        using var fixture = new Fixture();
+        var git = fixture.GitFixture;
+        fixture.Kernel.RetryTaskAutomatically(fixture.Goal.Id, fixture.Developer.Id, "finding feedback",
+            RetryCause.NewSourceFinding, authoritativeRetryFeedback: true);
+        Assert.Equal(WorkTaskStatus.Assigned, fixture.Developer.Status);
+        var retryAt = fixture.Developer.LatestRetryAt;
+        var retryCause = fixture.Developer.PendingRetryCause;
+        var retryFeedback = fixture.Developer.AcceptedRetryFeedback;
+        Assert.NotNull(retryAt);
+
+        var result = fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
+
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted, result.Status);
+        Assert.True(result.CanDispatch);
+        Assert.Equal(1, fixture.InnerCalls);
+        Assert.Equal(GoalOperationStatus.Begin, fixture.Entry.Status);
+        using var journal = JsonDocument.Parse(fixture.Entry.Detail!);
+        var round = journal.RootElement;
+        Assert.Equal(fixture.Developer.Id.Value, round.GetProperty("DeveloperTaskId").GetString());
+        Assert.Equal(git.OriginalHead, round.GetProperty("OriginalHead").GetString());
+        Assert.Equal(git.MainHead, round.GetProperty("MainSha").GetString());
+        Assert.True(round.GetProperty("Admitted").GetBoolean());
+        Assert.Equal(retryAt, round.GetProperty("RetryAt").Deserialize<DateTimeOffset?>());
+        Assert.Equal(new[] { WidgetPath }, fixture.InnerResult!.ConflictPaths);
+        Assert.Equal(fixture.InnerResult.ConflictPaths, round.GetProperty("ConflictPaths").Deserialize<string[]>());
+        Assert.Equal(new[] { WidgetPath }, result.ConflictPaths);
+        Assert.Empty(result.ApprovedAdditionalPaths);
+        Assert.Equal(git.MainHead, Git(git.Worktree, "rev-parse", "MERGE_HEAD").Trim());
+        Assert.Equal(git.OriginalHead, Git(git.Worktree, "rev-parse", "HEAD").Trim());
+        Assert.Equal(WidgetPath, Git(git.Worktree, "diff", "--name-only", "--diff-filter=U").Trim());
+        Assert.Contains("||||||| ", git.Read());
+        Assert.True(ConductorConflictIntegrationMarker.Admits(fixture.Developer, git.Worktree));
+
+        ConductorConflictIntegrationMarker.Remove(git.Worktree);
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted,
+            fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal).Status);
+        Assert.Equal(1, fixture.InnerCalls);
+        Assert.True(ConductorConflictIntegrationMarker.Admits(fixture.Developer, git.Worktree));
+        Assert.Equal(0, fixture.RetryCalls);
+        Assert.Equal(retryAt, fixture.Developer.LatestRetryAt);
+        Assert.Equal(retryCause, fixture.Developer.PendingRetryCause);
+        Assert.Same(retryFeedback, fixture.Developer.AcceptedRetryFeedback);
+
+        using var timeline = JsonDocument.Parse(WorkerProfileDispatcher.SerializeSemanticTimeline(
+            fixture.Goal.Timeline, git.Worktree, Path.Combine(git.Worktree, ".orchestrator-context")));
+        var note = Assert.Single(timeline.RootElement.EnumerateArray(), evt =>
+            evt.GetProperty("TaskId").GetString() == fixture.Developer.Id.Value &&
+            evt.GetProperty("Kind").GetString() == nameof(ProgressKind.TaskNote));
+        Assert.EndsWith(ClosingProcedure, note.GetProperty("Message").GetString());
+        var brief = fixture.Kernel.BuildTaskBrief(fixture.Goal.Id, fixture.Developer.Id).Content;
+        Assert.Contains("finding feedback", brief);
+        Assert.Contains(ClosingProcedure, brief);
+    }
+
+    [Fact]
+    public void Dispatch_WithoutRetryTimestamp_LeavesWorktreeReadyForOperator()
+    {
+        using var fixture = new Fixture(verifyDeveloper: false);
+        Assert.Equal(WorkTaskStatus.Assigned, fixture.Developer.Status);
+        Assert.Null(fixture.Developer.LatestRetryAt);
+
+        var result = fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
+
+        Assert.Same(fixture.InnerResult, result);
+        Assert.Equal(GuardText(fixture.Goal), result.Message);
+        Assert.Empty(GoalOperationJournal.Read(fixture.GitFixture.Repository, fixture.Goal.Id).Entries);
+        fixture.GitFixture.AssertRestored();
+    }
+
+    [Fact]
+    public void Dispatch_QueuedRound_AllowsDispatchAndRejectsOutsideResolutionPath()
+    {
+        using var fixture = new Fixture();
+        fixture.Kernel.RetryTaskAutomatically(fixture.Goal.Id, fixture.Developer.Id, "finding feedback",
+            RetryCause.NewSourceFinding, authoritativeRetryFeedback: true);
+
+        var result = fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
+
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted, result.Status);
+        Assert.True(result.CanDispatch);
+        Assert.DoesNotContain("dispatch blocked", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(fixture.Kernel.HumanInputRequests);
+
+        fixture.Resolve(outside: true);
+        var failure = fixture.Coordinator.Validate(fixture.Goal);
+        Assert.Contains("scope check: changed outside recorded paths: src/Other.cs", failure);
+        Assert.Equal(0, fixture.BuildCalls);
+        fixture.GitFixture.AssertRestored();
+    }
+
     [Theory]
     [InlineData("no record")]
     [InlineData("wrong head")]
