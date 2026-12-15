@@ -821,6 +821,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                     TryAppendConductEvent(
                         $"LOOP_HANDOFF_STAGING attempt={attempt} repositoryHead=resolve-pending");
                     ConductorHandoffSchemaUpgrade.Outcome? upgradeOutcome = null;
+                    string? upgradeCommit = null;
                     try
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -843,6 +844,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                                         args[i].StartsWith("--repository-root=", StringComparison.Ordinal) ||
                                         args[i].StartsWith("--expected-state-directory=", StringComparison.Ordinal)) binding.Add(args[i]);
                                 }
+                                upgradeCommit = commit;
                                 upgradeOutcome = schemaUpgrade.Execute(dll, commit, binding,
                                     result.TerminationConfirmed, stdoutPath, token);
                                 if (upgradeOutcome.Before is null)
@@ -898,7 +900,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                             attempt,
                             $"LOOP_HANDOFF_FAILED attempt={attempt} phase={phase} " +
                             (upgradeOutcome is { Failed: true }
-                                ? $"reason={upgradeOutcome.Reason} stores={upgradeOutcome.Stores} {upgradeOutcome.CompatibilityFields} {upgradeOutcome.Progress} backup={upgradeOutcome.BackupDirectory} detail={Sanitize(upgradeOutcome.Detail)}" +
+                                ? $"reason={upgradeOutcome.Reason} stores={upgradeOutcome.Stores} {upgradeOutcome.CompatibilityFields} {upgradeOutcome.Progress} backup={upgradeOutcome.BackupDirectory} targetCommit={upgradeCommit} detail={Sanitize(upgradeOutcome.Detail)}" +
                                   $" recovery={Sanitize(HandoffRecoverySequence.Text)}"
                                 : $"reason={Sanitize($"{ex.GetType().Name}:{ex.Message}")}") +
                             (stagingDisabled ? " stagingDisabled=true" : string.Empty),
