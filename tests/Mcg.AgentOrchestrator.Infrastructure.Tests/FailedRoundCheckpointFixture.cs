@@ -7,7 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // process liveness/termination and time are injected, and no worker is spawned.
 internal sealed class FailedRoundCheckpointFixture : WorkerDispatchTestSupport, IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"failed-round-{Guid.NewGuid():N}");
+    private readonly string _root;
     internal string Repository { get; }
     internal string Worktree { get; }
     internal string StateDatabase => Path.Combine(_root, "state.db");
@@ -21,6 +21,7 @@ internal sealed class FailedRoundCheckpointFixture : WorkerDispatchTestSupport, 
 
     internal FailedRoundCheckpointFixture(AgentRole role = AgentRole.Developer, bool lowIntegrity = false)
     {
+        _root = Path.Combine(Path.GetTempPath(), $"failed-round-{Guid.NewGuid():N}");
         Repository = Path.Combine(_root, "repository");
         Directory.CreateDirectory(Repository);
         FailedRoundCheckpointRepositoryTemplate.CopyTo(Repository, Path.Combine(_root, "no-hooks"));
@@ -48,6 +49,25 @@ internal sealed class FailedRoundCheckpointFixture : WorkerDispatchTestSupport, 
             resolveWorkerBuildReceiptPath: _ => Path.Combine(_root, "absent-build-receipt.json"));
     }
 
+    internal FailedRoundCheckpointFixture(Action<string> writeAdditionalBuildEdits)
+    {
+        var build = new WorkerBuildApplicabilityFixture();
+        _root = build.Build.Root;
+        Repository = _root;
+        Worktree = build.Root;
+        var exclude = Path.GetFullPath(Git(Worktree, "rev-parse", "--git-path", "info/exclude"), Worktree);
+        File.AppendAllText(exclude, "\n/.orchestrator-context/\n");
+        writeAdditionalBuildEdits(Worktree);
+        build.SetInvocations(build.Invocation("00000001", WorkerBuildOutcome.CompilerFailure));
+        Clock = build.Build.Clock;
+        Kernel = build.Build.Kernel;
+        Goal = build.Build.Goal;
+        Worker = build.Task;
+        Process = Worker.LastProcess!;
+        DispatchedAt = Worker.LastDispatch!.DispatchedAt;
+        Runner = build.Runner();
+    }
+
     internal string DispatchId => BackgroundDispatchRunner.BuildDispatchId(
         Goal.Id, Worker.Id, Worker.DispatchHistory[^1]);
 
@@ -71,7 +91,8 @@ internal sealed class FailedRoundCheckpointFixture : WorkerDispatchTestSupport, 
     internal void Retry() => Kernel.RetryTask(Goal.Id, Worker.Id, "Resume preserved edits.",
         RetryCause.EnvironmentApparatusFailure);
 
-    internal ConductorDriver Driver(Action<Goal> onDispatch, Action<string>? onEscalation = null) => new(
+    internal ConductorDriver Driver(Action<Goal> onDispatch, Action<string>? onEscalation = null,
+        DispatchWorktreeCommitter? committer = null) => new(
         getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true), getRunningPaidWorkerCount: () => 0,
         createWorkspace: _ => "unused",
         dispatchAndStart: goal => { onDispatch(goal); return DispatchStartOutcome.Started(); },
@@ -87,7 +108,7 @@ internal sealed class FailedRoundCheckpointFixture : WorkerDispatchTestSupport, 
         cleanup: _ => new GoalWorktreeRemoveResult("clean", null, [], null),
         writeEscalation: (_, _, reason) => onEscalation?.Invoke(reason), classifyChangeRisk: _ => null,
         integrateMainBeforeDeveloperDispatch:
-            new FailedRoundCheckpointPreDispatch(Kernel, Repository, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default).IntegrateMainBeforeDeveloperDispatch);
+            new FailedRoundCheckpointPreDispatch(Kernel, Repository, TrunkBranchName.Default, committer).IntegrateMainBeforeDeveloperDispatch);
 
     internal static string Git(string path, params string[] arguments)
     {
