@@ -8,13 +8,20 @@ internal sealed class SupervisedPendingSchemaStepReader
     private const string RegistrySource = "src/Mcg.AgentOrchestrator.Execution/Persistence/StoreSchemaRegistry.cs";
     private const string StateMigrationSource = "src/Mcg.AgentOrchestrator.Execution/Persistence/StateDbMigrations.cs";
     private readonly Lazy<HashSet<string>> _declaringSources;
+    private readonly QuiescenceRequiredCommitRecord? _quiescenceRequired;
 
-    internal SupervisedPendingSchemaStepReader(Func<IEnumerable<string>>? declaringSources = null)
+    internal SupervisedPendingSchemaStepReader(
+        Func<IEnumerable<string>>? declaringSources = null,
+        QuiescenceRequiredCommitRecord? quiescenceRequired = null)
     {
         _declaringSources = new(() => (declaringSources ?? EnumerateDeclaringSources)()
             .Select(path => NormalizePath(path) ?? throw new InvalidOperationException($"Invalid store schema source path '{path}'."))
             .ToHashSet(StringComparer.OrdinalIgnoreCase));
+        _quiescenceRequired = quiescenceRequired;
     }
+
+    internal static SupervisedPendingSchemaStepReader ForWorkspace(OrchestratorWorkspace workspace) =>
+        new(quiescenceRequired: QuiescenceRequiredCommitRecord.ForOrchestratorDirectory(workspace.OrchestratorDirectory));
 
     internal IReadOnlyList<StateSchemaCompatibilityKind?>? Read(ConductorSelfRelaunchRequest request)
     {
@@ -24,14 +31,19 @@ internal sealed class SupervisedPendingSchemaStepReader
         try
         {
             var declaringSources = _declaringSources.Value;
+            var touchesDeclaringSource = false;
             foreach (var path in changedFiles)
             {
                 var normalized = NormalizePath(path);
-                if (normalized is null || declaringSources.Contains(normalized))
+                if (normalized is null)
                     return null;
+                touchesDeclaringSource |= declaringSources.Contains(normalized);
             }
 
-            return [];
+            if (!touchesDeclaringSource)
+                return [];
+
+            return _quiescenceRequired?.IsSet() == false ? [] : null;
         }
         catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException or StackOverflowException))
         {
