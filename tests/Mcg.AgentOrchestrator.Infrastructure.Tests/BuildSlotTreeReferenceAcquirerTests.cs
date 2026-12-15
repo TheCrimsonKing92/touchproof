@@ -1,0 +1,60 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
+
+public sealed class BuildSlotTreeReferenceAcquirerTests
+{
+    [Fact]
+    public async Task WorkerBuild_RecordsTheInvocationsWorktreeDigest()
+    {
+        using var fixture = new WorkerBuildRequestFixture();
+        using var current = Process.GetCurrentProcess();
+        var response = await fixture.Host().ExecuteAsync(
+            new WorkerBuildRequest(1, "tree-reference", [WorkerBuildRequestFixture.Project], "Debug"),
+            WorkerBuildRequestChannel.ReadIdentity(current), CancellationToken.None);
+
+        Assert.Equal(WorkerBuildOutcome.Success, response.Outcome);
+        var invocation = Assert.Single(fixture.ReadJournaledInvocations());
+        Assert.Matches(@"\Awbc1:git-tree:[0-9a-f]{40}\z", invocation.TreeDigest);
+        var journal = Assert.Single(Directory.EnumerateFiles(fixture.Storage.RootPath,
+            BuildSlotHoldRecord.JournalFileName, SearchOption.AllDirectories));
+        var reason = ReadHoldReason(journal);
+        Assert.StartsWith("holder=worker-build:", reason);
+        Assert.EndsWith(" tree=" + invocation.TreeDigest, reason);
+    }
+
+    [Fact]
+    public void MainFullVerification_RecordsTheReservedCommit()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var workspace = fixture.Workspace with { IntegrationBranch = "main" };
+        var root = workspace.ExecutionDirectory;
+        var events = new SqliteRunEventStore(workspace.RunEventStorePath);
+        var acceptance = new ConductorParallelAcceptanceAttemptCoordinator(workspace.OrchestratorDirectory,
+            "main", executionDirectory: root, buildStorageRoot: new(Path.Combine(root, "build-storage")));
+        var verifier = new MainFullVerificationConfirmationTests.RecordingVerifier(
+            _ => throw new InvalidOperationException("Reservation should not execute verification."));
+        var runner = new MainFullVerificationRunner(workspace, verifier, acceptance, new(events), new(events));
+        var commit = new string('a', 40);
+
+        var run = Assert.IsType<MainFullVerificationRun>(runner.TryReserve(commit, CancellationToken.None));
+        string journal;
+        using (var lease = Assert.IsType<DotnetBuildEnvironmentLease>(run.Lease))
+        {
+            Assert.Equal(commit, lease.Environment.TreeReference);
+            journal = Path.Combine(Path.GetDirectoryName(lease.Environment.ExecutionLockPath)!, BuildSlotHoldRecord.JournalFileName);
+        }
+        var reason = ReadHoldReason(journal);
+        Assert.StartsWith("holder=main-full-verification:", reason);
+        Assert.EndsWith(" head=" + commit, reason);
+    }
+
+    private static string ReadHoldReason(string journal)
+    {
+        using var entry = JsonDocument.Parse(Assert.Single(File.ReadAllLines(journal)));
+        Assert.Equal("LEASE_HELD", entry.RootElement.GetProperty("event").GetString());
+        return entry.RootElement.GetProperty("reason").GetString()!;
+    }
+}

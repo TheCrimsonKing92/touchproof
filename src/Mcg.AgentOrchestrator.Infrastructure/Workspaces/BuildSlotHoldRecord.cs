@@ -6,7 +6,8 @@ internal sealed record BuildSlotHoldRecord(
     string? HolderLabel,
     DateTimeOffset AcquiredAt,
     DateTimeOffset ReleasedAt,
-    IReadOnlyList<string>? CompiledProjects)
+    IReadOnlyList<string>? CompiledProjects,
+    string? TreeReference = null)
 {
     internal const string EventName = "LEASE_HELD";
     internal const string TimeoutEventName = "LEASE_WAIT_TIMEOUT";
@@ -48,7 +49,12 @@ internal sealed record BuildSlotHoldRecord(
         var heldMs = Math.Max(0, (long)Math.Floor((ReleasedAt - AcquiredAt).TotalMilliseconds));
         var compiled = CompiledProjects is null ? "unknown" :
             CompiledProjects.Count == 0 ? "none" : string.Join('|', CompiledProjects);
-        return $"holder={label} acquiredAt={AcquiredAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)} " +
+        var details = $"holder={label} acquiredAt={AcquiredAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)} " +
             $"heldMs={heldMs.ToString(CultureInfo.InvariantCulture)} compiled={compiled}";
+        if (string.IsNullOrWhiteSpace(TreeReference)) return details;
+
+        var key = TreeReference.StartsWith(WorktreeTreeDigest.Algorithm + ":", StringComparison.Ordinal) ? "tree" : "head";
+        var reference = new string(TreeReference.Select(c => char.IsWhiteSpace(c) ? '_' : c).ToArray());
+        return $"{details} {key}={reference}";
     }
 }

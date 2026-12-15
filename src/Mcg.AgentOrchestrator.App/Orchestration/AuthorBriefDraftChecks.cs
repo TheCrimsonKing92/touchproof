@@ -122,7 +122,8 @@ internal static class AuthorBriefDraftChecks
             AuthorBriefDraftMeasurementOnlyCheck.Run(markdown, measureTagged),
             AuthorBriefDraftSwitchEnablingPathCheck.Run(markdown),
             CostGoalOutcomeMetric.Check(markdown, costGoal),
-            NewTestClassNamedCheck.Run(markdown)
+            NewTestClassNamedCheck.Run(markdown),
+            AuthorBriefDraftScopeGapCheck.Run(markdown, mainHead, repository)
         ];
 
         string SectionText(string name)

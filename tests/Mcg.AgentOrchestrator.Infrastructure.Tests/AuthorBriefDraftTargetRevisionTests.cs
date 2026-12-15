@@ -11,9 +11,9 @@ public sealed class AuthorBriefDraftTargetRevisionTests
         using var fixture = new CliAuthorDraftCommandTests.Fixture();
         var valid = CliAuthorDraftCommandTests.ValidMarkdown;
         var invalid = valid.Replace("Implement the requested slice.", "Update `missing/target.cs`.");
-        var failed = Assert.Single(AuthorBriefDraftChecks.Run(invalid,
-            CliAuthorDraftCommandTests.Fixture.MainSha, fixture.Repository).Where(check => !check.Passed));
-        Assert.Equal("modification-targets", failed.Name);
+        var failed = AuthorBriefDraftChecks.Run(invalid,
+            CliAuthorDraftCommandTests.Fixture.MainSha, fixture.Repository).Where(check => !check.Passed).ToArray();
+        Assert.Equal(new[] { "modification-targets", "scope-coverage" }, failed.Select(check => check.Name));
         var requests = new List<WorkerProcessRunRequest>();
         var responses = new[] { Draft(invalid), Draft(valid) };
 
@@ -25,7 +25,7 @@ public sealed class AuthorBriefDraftTargetRevisionTests
 
         Assert.Equal(0, outcome.ExitCode);
         Assert.Equal(2, requests.Count);
-        Assert.Contains($"Failed modification-targets: {failed.Detail}", requests[1].StandardInput!);
+        Assert.Contains($"Failed modification-targets: {failed[0].Detail}", requests[1].StandardInput!);
         Assert.Equal(valid, File.ReadAllText(outcome.DraftPath!));
         Assert.All(outcome.Checks, check => Assert.True(check.Passed, check.Detail));
         using var receipt = fixture.Receipt();
@@ -33,7 +33,7 @@ public sealed class AuthorBriefDraftTargetRevisionTests
         var rounds = receipt.RootElement.GetProperty("rounds").EnumerateArray().ToArray();
         Assert.Equal(2, rounds.Length);
         Assert.True(rounds[0].GetProperty("checksRun").GetBoolean());
-        Assert.Equal(new[] { "modification-targets" }, rounds[0].GetProperty("failedChecks")
+        Assert.Equal(new[] { "modification-targets", "scope-coverage" }, rounds[0].GetProperty("failedChecks")
             .EnumerateArray().Select(check => check.GetString()).ToArray());
         Assert.Empty(rounds[1].GetProperty("failedChecks").EnumerateArray());
     }
