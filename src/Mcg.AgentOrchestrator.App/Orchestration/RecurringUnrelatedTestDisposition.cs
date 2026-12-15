@@ -102,6 +102,37 @@ internal sealed class RecurringUnrelatedTestDisposition(
         }
     }
 
+    internal static void TryFileStabilization(Func<RecurringUnrelatedTestDisposition?> getHandler,
+        Goal goal, AcceptanceVerificationSummary acceptance, AcceptanceFlakeLandingDecision.Refuse refusal)
+    {
+        try
+        {
+            if (getHandler()?.FileStabilization(goal, acceptance, refusal) is { } results)
+                Console.WriteLine($"Acceptance flake stabilization for {acceptance.AttemptId}: {string.Join(", ", results)}.");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Acceptance flake stabilization for {acceptance.AttemptId}: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private IReadOnlyList<string> FileStabilization(
+        Goal goal, AcceptanceVerificationSummary acceptance, AcceptanceFlakeLandingDecision.Refuse refusal)
+    {
+        var now = utcNow();
+        var results = new List<string>();
+        foreach (var identity in refusal.StabilizationCandidates.Distinct(StringComparer.Ordinal))
+        {
+            var check = acceptance.RequiredUnmetCriteria.FirstOrDefault(check => check.FailingTestIdentities?.Contains(identity) == true);
+            var test = new ApparatusRedFailingTest(check?.Name ?? "stabilization", identity, null, [], false, false,
+                FailureMessage: $"Flake landing refused (stabilization): {refusal.Reason}");
+            var result = TryFile(goal.Id.Value, test, [], acceptance.BranchHeadSha, now,
+                minimumGoals: 1, attemptId: acceptance.AttemptId);
+            results.Add($"{identity}: {result ?? "fix item not filed"}");
+        }
+        return results;
+    }
+
     internal static RecurringUnrelatedTestDisposition? Create(OrchestratorWorkspace? workspace, Func<DateTimeOffset> utcNow)
     {
         if (workspace is null) return null;

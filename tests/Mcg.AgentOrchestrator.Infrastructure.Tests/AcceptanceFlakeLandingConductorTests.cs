@@ -208,6 +208,146 @@ public sealed class AcceptanceFlakeLandingConductorTests
     }
 
     [Fact]
+    public void RecurrentRefusal_FilesStabilizationItemAndKeepsRoute()
+    {
+        var store = new RecurringTestFixItemFilerTests.FakeStore();
+        using var baseline = new Fixture();
+        using var fixture = new Fixture { StabilizationStore = store };
+        SeedRecurrentFlake(baseline);
+        SeedRecurrentFlake(fixture);
+
+        AssertSameRefusalRoute(baseline, fixture);
+
+        var item = Assert.Single(store.Items.Values);
+        Assert.StartsWith(RecurringTestFixItemFiler.Prefix(First), item.Id, StringComparison.Ordinal);
+        Assert.Equal(BacklogItemStatus.Open, item.Status);
+        Assert.Contains($"goal={fixture.GoalId} attempt={Attempt}", item.Body, StringComparison.Ordinal);
+        Assert.Contains("recurrence limit", item.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PerGateLimitRefusal_FilesOneItemPerFlakeWithoutLanding()
+    {
+        string[] identities = [
+            "Fixture.FirstTests.A", "Fixture.FirstTests.B", "Fixture.FirstTests.C",
+            "Fixture.SecondTests.A", "Fixture.SecondTests.B", "Fixture.SecondTests.C"];
+        var store = new RecurringTestFixItemFilerTests.FakeStore();
+        using var fixture = new Fixture { StabilizationStore = store };
+        fixture.Summary = Red(Attempt, Check("test lane", identities.Select(identity => Attribution(identity)).ToArray()),
+            Check("overlap", Attribution(identities[0])));
+
+        fixture.Advance();
+
+        Assert.Equal(identities.Length, store.Items.Count);
+        foreach (var identity in identities)
+        {
+            var prefix = RecurringTestFixItemFiler.Prefix(identity);
+            var item = Assert.Single(store.Items.Values.Where(item => item.Id.StartsWith(prefix, StringComparison.Ordinal)));
+            Assert.Equal(BacklogItemStatus.Open, item.Status);
+            Assert.Contains("flake limit", item.Body, StringComparison.Ordinal);
+        }
+        Assert.Empty(store.Notes);
+        Assert.Equal(0, fixture.LandCalls);
+        Assert.DoesNotContain(fixture.Index.Read(), row => row.Kind == AcceptanceFailingTestIndexKinds.FlakeLanded);
+    }
+
+    [Fact]
+    public void RepeatedRecurrentRefusal_AppendsNoteWithoutSecondItem()
+    {
+        const string secondAttempt = "fixture-gate-20261214180100000";
+        var store = new RecurringTestFixItemFilerTests.FakeStore();
+        using var fixture = new Fixture { StabilizationStore = store };
+        SeedRecurrentFlake(fixture);
+
+        AssertRegatesWithoutLanding(fixture);
+        var original = Assert.Single(store.Items.Values);
+        Assert.Equal(BacklogItemStatus.Open, original.Status);
+        Assert.Empty(store.Notes);
+
+        fixture.Summary = Red(secondAttempt, Check("test lane", Attribution(First)));
+        fixture.Advance();
+
+        Assert.Equal(original, Assert.Single(store.Items.Values));
+        var note = Assert.Single(store.Notes);
+        Assert.Contains($"goal={fixture.GoalId} attempt={secondAttempt}", note, StringComparison.Ordinal);
+        Assert.Contains("recurrence limit", note, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.LandCalls);
+    }
+
+    [Fact]
+    public void NoStabilizationCandidates_FileNoBacklogItem()
+    {
+        var store = new RecurringTestFixItemFilerTests.FakeStore();
+        using var qualifying = new Fixture { StabilizationStore = store };
+        using var incomplete = new Fixture { StabilizationStore = store };
+        incomplete.Summary = Red(Attempt, Check("test lane", Disqualify(Attribution(First), "missing baseline")));
+
+        var landed = Assert.IsType<ConductorAdvanceOutcome.Executed>(qualifying.Advance());
+        Assert.Contains("passed-with-flakes", landed.Description, StringComparison.Ordinal);
+        Assert.Equal(1, qualifying.LandCalls);
+        Assert.Empty(store.Items);
+        Assert.Empty(store.Notes);
+
+        AssertRegatesWithoutLanding(incomplete);
+        Assert.Empty(store.Items);
+        Assert.Empty(store.Notes);
+
+        // Positive control for the same store and filing path.
+        using var recurrent = new Fixture { StabilizationStore = store };
+        SeedRecurrentFlake(recurrent);
+        AssertRegatesWithoutLanding(recurrent);
+        Assert.Single(store.Items);
+    }
+
+    [Fact]
+    public void StabilizationStoreFailure_KeepsRouteAndDoesNotThrow()
+    {
+        var store = new RejectingStabilizationStore();
+        using var baseline = new Fixture();
+        using var fixture = new Fixture { StabilizationStore = store };
+        SeedRecurrentFlake(baseline);
+        SeedRecurrentFlake(fixture);
+
+        AssertSameRefusalRoute(baseline, fixture);
+
+        var attemptedItem = Assert.Single(store.InsertAttempts);
+        Assert.StartsWith(RecurringTestFixItemFiler.Prefix(First), attemptedItem.Id, StringComparison.Ordinal);
+    }
+
+    private static void SeedRecurrentFlake(Fixture fixture) =>
+        fixture.Index.Append(Enumerable.Range(1, 10).Select(index =>
+            Completion($"prior-goal-{index}", $"prior-attempt-{index}", Now.AddMinutes(-index),
+                index <= 3 ? [First] : [], fixture.CandidateSha)).ToArray(), Now);
+
+    private static void AssertSameRefusalRoute(Fixture baseline, Fixture withFiling)
+    {
+        var expected = Assert.IsType<ConductorAdvanceOutcome.Held>(baseline.Advance());
+        var actual = Assert.IsType<ConductorAdvanceOutcome.Held>(withFiling.Advance());
+        Assert.Contains(ApparatusRedClassifier.CandidateRerunEvidenceKind, expected.Reason, StringComparison.Ordinal);
+        Assert.Equal(expected.Decision!.Action, actual.Decision!.Action);
+        Assert.Equal(baseline.RetryCalls, withFiling.RetryCalls);
+        Assert.Equal(0, baseline.LandCalls);
+        Assert.Equal(0, withFiling.LandCalls);
+        Assert.Single(baseline.Index.Read().Where(row => row.Kind == AcceptanceFailingTestIndexKinds.ApparatusRegate));
+        Assert.Single(withFiling.Index.Read().Where(row => row.Kind == AcceptanceFailingTestIndexKinds.ApparatusRegate));
+    }
+
+    private sealed class RejectingStabilizationStore : IRecurringTestFixItemStore
+    {
+        internal List<BacklogItem> InsertAttempts { get; } = [];
+
+        public IReadOnlyList<BacklogItem> Find(string prefix) => [];
+
+        public bool Insert(BacklogItem item)
+        {
+            InsertAttempts.Add(item);
+            throw new IOException("fixture rejected the stabilization item");
+        }
+
+        public void AppendNote(string id, string text) => throw new InvalidOperationException("No open item exists.");
+    }
+
+    [Fact]
     public void HeldLandingDoesNotRecordFlakes()
     {
         using var fixture = new Fixture { LandingHeld = true };
@@ -327,6 +467,7 @@ public sealed class AcceptanceFlakeLandingConductorTests
             Red(Attempt, Check("test lane", Attribution(First)));
         internal IReadOnlyList<string> ChangedPaths { get; set; } = [ChangedPath];
         internal AcceptanceFailingTestIndex Index { get; }
+        internal GoalId GoalId => _goal.Id;
         internal string CandidateSha { get; }
         internal string MainSha { get; }
         internal bool IsPublished => _workspace is not null && FixtureRefFileReader.Read(_root, "main") != MainSha;
@@ -336,6 +477,7 @@ public sealed class AcceptanceFlakeLandingConductorTests
         internal int LandCalls { get; private set; }
         internal int RetryCalls { get; private set; }
         internal int GateCalls { get; private set; }
+        internal IRecurringTestFixItemStore? StabilizationStore { get; init; }
 
         internal ConductorAdvanceOutcome Advance()
         {
@@ -392,6 +534,9 @@ public sealed class AcceptanceFlakeLandingConductorTests
                     return new LandingResult(goal.Id.Value, goal.Id.Value[..8], decision, "integration",
                         MainAdvanced: !LandingHeld, Message: "fixture landing");
                 });
+            if (StabilizationStore is { } store)
+                driver.RecurringUnrelatedTests = new RecurringUnrelatedTestDisposition(_ => [], () => [],
+                    new RecurringTestFixItemFiler(store, (_, _) => { }, _ => { }), (_, _) => 0, (_, _, _) => true, () => Now);
             return driver.AdvanceOnce(_goal, ConductorAutonomyPolicy.Conservative).Outcome;
         }
 
