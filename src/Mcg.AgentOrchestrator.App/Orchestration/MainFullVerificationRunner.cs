@@ -22,7 +22,7 @@ internal sealed class MainFullVerificationRunner(
         {
             var lease = acceptance.AcquireCohortStableSlotLease(runId, cancellationToken,
                 timeout: TimeSpan.Zero, holderLabel: $"main-full-verification:{commit[..Math.Min(12, commit.Length)]}",
-                requesterKind: BuildSlotRequesterKind.MainFullVerification);
+                requesterKind: BuildSlotRequesterKind.MainFullVerification, treeReference: commit);
             // Keep the reserved slot through verification and confirmation.
             lease.RetainExecutionLockDuringVerification = true;
             if (shards is not { Length: > 0 })

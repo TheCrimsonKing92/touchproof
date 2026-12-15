@@ -50,4 +50,35 @@ public sealed class DotnetBuildEnvironmentManagerTestsLeaseHeldJournal : DotnetB
         Assert.StartsWith("holder=unlabeled ", reason);
         Assert.EndsWith("compiled=unknown", reason);
     }
+
+    [Theory]
+    [InlineData("wbc1:git-tree:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tree=", "head=")]
+    [InlineData("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "head=", "tree=")]
+    public void Release_RecordsOnlyTheCurrentLeasesReference(string reference, string key, string otherKey)
+    {
+        string lockPath;
+        using (var lease = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
+            TimeSpan.Zero, slotCount: 1, storageRoot: StorageRoot, treeReference: reference))
+        {
+            lockPath = lease.Environment.ExecutionLockPath;
+        }
+
+        using (var next = DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
+            TimeSpan.Zero, slotCount: 1, storageRoot: StorageRoot))
+        {
+            Assert.Equal(lockPath, next.Environment.ExecutionLockPath);
+        }
+
+        var lines = File.ReadAllLines(Path.Combine(Path.GetDirectoryName(lockPath)!, BuildSlotHoldRecord.JournalFileName));
+        Assert.Equal(2, lines.Length);
+        using var referenced = JsonDocument.Parse(lines[0]);
+        using var unreferenced = JsonDocument.Parse(lines[1]);
+        var reason = referenced.RootElement.GetProperty("reason").GetString()!;
+        Assert.EndsWith(" " + key + reference, reason);
+        Assert.DoesNotContain(otherKey, reason);
+        var nextReason = unreferenced.RootElement.GetProperty("reason").GetString()!;
+        Assert.DoesNotContain("tree=", nextReason);
+        Assert.DoesNotContain("head=", nextReason);
+        Assert.EndsWith("compiled=unknown", nextReason);
+    }
 }
