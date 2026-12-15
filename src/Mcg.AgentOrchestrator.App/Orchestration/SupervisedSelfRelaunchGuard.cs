@@ -61,10 +61,7 @@ internal static class SupervisedSelfRelaunchGuard
         {
             Console.Error.WriteLine($"[conduct] Could not raise supervisor attention: {ex.Message}");
         }
-        return new ConductorSelfRelaunchResult(false, "handoff", reason, IncumbentCanContinue: true)
-        {
-            HeldForSupervisor = true
-        };
+        return new ConductorSelfRelaunchResult(false, "handoff", reason, IncumbentCanContinue: true);
     };
 
     internal static Func<ConductorSelfRelaunchRequest, ConductorSelfRelaunchResult> ForWorkspace(

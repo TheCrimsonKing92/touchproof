@@ -598,8 +598,7 @@ internal sealed partial class ConductorBatchLoop
                         "Self-relaunch failed without confirming incumbent authority; refusing to continue the conductor loop.",
                         ex));
             }
-            failedRelaunchRetry = relaunchResult.HeldForSupervisor ? null :
-                (failedRelaunchRetry ?? new(pendingSelfRelaunch)).BeginAttempt();
+            failedRelaunchRetry = (failedRelaunchRetry ?? new(pendingSelfRelaunch)).BeginAttempt();
             if (relaunchResult.HandedOff)
             {
                 selfRelaunchHandoff = relaunchResult.Handoff;

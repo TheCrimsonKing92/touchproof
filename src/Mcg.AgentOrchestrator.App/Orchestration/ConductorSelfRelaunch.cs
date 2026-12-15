@@ -84,8 +84,6 @@ internal sealed record ConductorSelfRelaunchResult(
     ConductorPreparedSuccessor? Successor = null,
     bool IncumbentCanContinue = true)
 {
-    internal bool HeldForSupervisor { get; init; }
-
     public static ConductorSelfRelaunchResult PreparationFailed(string phase, string reason) =>
         new(false, phase, reason);
 }
