@@ -28,28 +28,28 @@ internal sealed partial class ConductorDriver
         if (allUnconfirmed && _executionDirectory is { } executionDirectory &&
             acceptance.MainHeadSha is { Length: > 0 } acceptedMainSha &&
             AcceptanceFlakeLandingPolicy.EvaluateForLanding(
-                goal.Id.Value, acceptance, apparatusRedReading, _apparatusRedGate?.Index) is { } flakeLanding &&
-            _resolveAcceptanceHeads(goal) == (flakeLanding.CandidateSha, acceptedMainSha))
+                goal.Id.Value, acceptance, apparatusRedReading, _apparatusRedGate?.Index) is { } flakeDecision)
         {
-            GoalOperationJournal.RecordAcceptanceFlakeExemption(executionDirectory, goal, acceptedMainSha, flakeLanding);
-            RestoreVerifiedAfterAcceptanceClassification(goal, "Restored Verified for acceptance passed-with-flakes.");
-            return CompleteLandingAfterAcceptance(goal, goalPrefix, policy, AcceptanceFlakeLandingPolicy.AsPassed(acceptance), flakeLanding);
+            if (flakeDecision is AcceptanceFlakeLandingDecision.Land flakeLanding &&
+                _resolveAcceptanceHeads(goal) == (flakeLanding.CandidateSha, acceptedMainSha))
+            {
+                GoalOperationJournal.RecordAcceptanceFlakeExemption(executionDirectory, goal, acceptedMainSha, flakeLanding);
+                RestoreVerifiedAfterAcceptanceClassification(goal, "Restored Verified for acceptance passed-with-flakes.");
+                return CompleteLandingAfterAcceptance(goal, goalPrefix, policy, AcceptanceFlakeLandingPolicy.AsPassed(acceptance), flakeLanding);
+            }
+            else if (flakeDecision is AcceptanceFlakeLandingDecision.Refuse { StabilizationCandidates.Count: > 0 } refusal)
+                RecurringUnrelatedTestDisposition.TryFileStabilization(() => RecurringUnrelatedHandler, goal, acceptance, refusal);
         }
         if (retainSoloFailureRoute)
             return null;
 
-        if (allUnconfirmed &&
-            TryDisposeApparatusRed(goal, goalPrefix, policy, acceptance, apparatusRedReading)
-                is { } candidateRerunRegate)
-        {
-            return candidateRerunRegate;
-        }
-
         if (allUnconfirmed)
         {
+            if (TryDisposeApparatusRed(goal, goalPrefix, policy, acceptance, apparatusRedReading) is { } candidateRerunRegate)
+                return candidateRerunRegate;
+
             // Without an apparatus disposition, fail closed through today's retry path.
-            retryDisposition = new AcceptanceRetryDisposition(
-                acceptance.RequiredUnmetCriteria, []);
+            retryDisposition = new AcceptanceRetryDisposition(acceptance.RequiredUnmetCriteria, []);
             return null;
         }
 

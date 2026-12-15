@@ -165,7 +165,7 @@ internal static class AcceptanceFlakeLandingPolicy
     private sealed record HistoricalCompletion(
         DateTimeOffset RecordedAt, int Position, IReadOnlyList<string> PassedTests, int MaxAttempts, bool UnknownPasses);
 
-    internal static AcceptanceFlakeLandingDecision.Land? EvaluateForLanding(
+    internal static AcceptanceFlakeLandingDecision? EvaluateForLanding(
         string goalId, AcceptanceVerificationSummary acceptance, ApparatusRedGateReading? reading,
         AcceptanceFailingTestIndex? index)
     {
@@ -175,7 +175,7 @@ internal static class AcceptanceFlakeLandingPolicy
         var decision = Evaluate(goalId, acceptance, reading, index.Read());
         if (decision is AcceptanceFlakeLandingDecision.Refuse { StabilizationCandidates.Count: > 0 } refusal)
             Console.WriteLine($"Acceptance flake exemption refused for {acceptance.AttemptId}: {refusal.Reason} Stabilization candidates: {string.Join(", ", refusal.StabilizationCandidates)}.");
-        return decision as AcceptanceFlakeLandingDecision.Land;
+        return decision;
     }
 
     internal static AcceptanceVerificationSummary AsPassed(AcceptanceVerificationSummary acceptance) =>

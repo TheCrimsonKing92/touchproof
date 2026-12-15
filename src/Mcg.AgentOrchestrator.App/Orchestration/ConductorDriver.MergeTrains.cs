@@ -224,7 +224,7 @@ internal sealed partial class ConductorDriver
                 {
                     toolResolution.Enter(workspace.Path);
                     stableSlotLease = _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLeaseInRounds(
-                        identity.Value, $"merge-train:{trainKey}", MergeTrainStableSlotRoundCount, cancellationToken);
+                        identity.Value, $"merge-train:{trainKey}", MergeTrainStableSlotRoundCount, cancellationToken, treeReference: workspace.CommitRevision);
                     if (stableSlotLease is null)
                     {
                         var detail = $"outcome={CohortStableSlotAcquisitionRounds.DeferredVerdict} train={identity.Value}";

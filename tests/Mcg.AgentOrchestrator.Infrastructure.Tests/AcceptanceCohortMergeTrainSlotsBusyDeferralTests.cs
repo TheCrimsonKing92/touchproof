@@ -52,7 +52,7 @@ public sealed class AcceptanceCohortMergeTrainSlotsBusyDeferralTests : Acceptanc
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(workspace.OrchestratorDirectory, "parallel-attempts"), workspace.IntegrationBranch,
                 buildStorageRoot: cleanup.BuildStorageRoot,
-                acquireCohortStableSlotRound: (trainId, label, token) =>
+                acquireCohortStableSlotRound: (trainId, label, _, token) =>
                 {
                     token.ThrowIfCancellationRequested();
                     identity ??= trainId;
