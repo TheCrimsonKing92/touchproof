@@ -106,7 +106,8 @@ internal sealed class FleetBuildAdoptionSummary : IDisposable
     private void Evaluate(DateTimeOffset now, List<(string Commit, string Pending, string Failed, string Stopped)> completed)
     {
         var states = Observe(_pending!, now);
-        if (states.All(state => state is ProjectState.Adopted or ProjectState.Stopped) || now - _pending!.StartedAt >= _deadline)
+        if (states.All(state => state is ProjectState.Adopted or ProjectState.Stopped or ProjectState.Failed)
+            || now - _pending!.StartedAt >= _deadline)
             FinalizePending(now, completed, states);
     }
 

@@ -8,9 +8,15 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // A named, non-breakaway job belongs to one acceptance holder, independently of its conductor.
 // The independent custodian keeps the name discoverable after conductor and holder death.
-internal sealed class DurableAcceptanceJob : IDisposable
+internal interface IAcceptanceJobCustody : IDisposable
+{
+    SpawnProcessIdentity CustodianIdentity { get; }
+}
+
+internal sealed class DurableAcceptanceJob : IAcceptanceJobCustody
 {
     internal SpawnProcessIdentity CustodianIdentity { get; }
+    SpawnProcessIdentity IAcceptanceJobCustody.CustodianIdentity => CustodianIdentity;
     internal Task CustodianCompletion { get; }
     private DurableAcceptanceJob(SpawnProcessIdentity custodianIdentity, Task custodianCompletion)
     {

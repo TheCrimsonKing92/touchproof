@@ -10,20 +10,20 @@ internal static class CostGoalCpuSampleReader
 
     internal static double? Sample(string gateId, string? className)
     {
-        var hasReadableSummary = false;
+        var hasCpuSample = false;
         double childMilliseconds = 0;
         foreach (var file in CostGoalLaunchSampleReader.Discover(gateId))
         {
             if (CostGoalLaunchSampleReader.ReadLines(file.Path) is not { } lines) continue;
-            hasReadableSummary = true;
             foreach (var line in lines)
             {
-                if (line.StartsWith(ClassMarker, StringComparison.Ordinal) && TryParse(line, out var record) &&
-                    (className is null || string.Equals(record.Class, className, StringComparison.Ordinal)))
+                if (!line.StartsWith(ClassMarker, StringComparison.Ordinal) || !TryParse(line, out var record)) continue;
+                hasCpuSample = true;
+                if (className is null || string.Equals(record.Class, className, StringComparison.Ordinal))
                     childMilliseconds += record.ChildMs;
             }
         }
-        return hasReadableSummary ? childMilliseconds / 1000.0 : null;
+        return hasCpuSample ? childMilliseconds / 1000.0 : null;
     }
 
     internal static bool TryParse(string line, out CpuClassRecord record)
