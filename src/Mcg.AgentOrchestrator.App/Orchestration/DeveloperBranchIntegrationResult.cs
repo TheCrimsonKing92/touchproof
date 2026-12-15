@@ -18,6 +18,7 @@ internal sealed record DeveloperBranchIntegrationResult(
     string? ResultingCandidateSha = null)
 {
     internal IReadOnlyList<string> ApprovedAdditionalPaths { get; init; } = [];
+    internal bool BlockedByWorktreeStatus { get; init; }
     internal bool CanDispatch =>
         Status is DeveloperBranchIntegrationStatus.Current or DeveloperBranchIntegrationStatus.Integrated or DeveloperBranchIntegrationStatus.ConflictAdmitted;
 }
