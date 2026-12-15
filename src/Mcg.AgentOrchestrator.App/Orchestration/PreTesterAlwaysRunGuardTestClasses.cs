@@ -17,7 +17,8 @@ internal static class PreTesterAlwaysRunGuardTestClasses
         new("ParallelSharedStateSourceGuardTests", "Keep parallel tests independent of shared mutable state."),
         new("RuntimeAssemblyArchitectureTests", "Keep process launches limited to sanctioned callers."),
         new("ProcessStartInfoSourceGuardTests", "Keep test process starts free of visible console windows."),
-        new("CanaryEngineSurfaceCoverageTests", "Keep the canary surface registry matched to acceptance collaborators.")
+        new("CanaryEngineSurfaceCoverageTests", "Keep the canary surface registry matched to acceptance collaborators."),
+        new("MessageTextControlSiteLedgerTests", "Census every Message match under src against its ledger.")
     ]);
 
     internal static IReadOnlyList<FindingEvidenceSelection> Select(string worktreePath) =>

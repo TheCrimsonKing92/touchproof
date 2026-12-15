@@ -126,6 +126,10 @@ public static IReadOnlyList<string> NormalizeArgs(string[] args)
     if (command.Equals("attention", StringComparison.OrdinalIgnoreCase))
     {
         if (args[1].Equals("answer", StringComparison.OrdinalIgnoreCase) &&
+            args.Skip(3).Any(AttentionAnswerMetadata.IsVerdictFlag))
+            return args;
+
+        if (args[1].Equals("answer", StringComparison.OrdinalIgnoreCase) &&
             args.Any(arg => arg.Equals("--json", StringComparison.OrdinalIgnoreCase)))
             return NormalizeAttentionAnswerJsonArgs(args);
 
