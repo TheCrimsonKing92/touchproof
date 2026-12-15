@@ -16,7 +16,9 @@ internal sealed class FailedRoundCheckpointPreDispatch(
                 $"Could not inspect the failed-round checkpoint worktree ({deadline.Failure.Describe()}).", []);
 
         var integration = ConductorDriver.IntegrateMainBeforeDeveloperDispatch(executionDirectory, goal, integrationBranch);
-        if (checkpoint is CheckpointResult.Declined declined && integration.BlockedByWorktreeStatus)
+        if (checkpoint is CheckpointResult.Declined declined &&
+            integration.FailureCause is DeveloperBranchIntegrationFailureCause.DirtyWorktree
+                or DeveloperBranchIntegrationFailureCause.WorktreeStatusUnavailable)
         {
             return integration with
             {

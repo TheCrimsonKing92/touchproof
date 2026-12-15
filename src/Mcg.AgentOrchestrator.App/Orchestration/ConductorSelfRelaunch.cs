@@ -90,6 +90,7 @@ internal sealed record ConductorSelfRelaunchResult(
 
 internal static partial class ConductorSelfRelaunch
 {
+    internal const int MaxHeadMovedStagingAttempts = 3;
     private static readonly TimeSpan DefaultBuildTimeout = TimeSpan.FromMinutes(10);
 
     internal static Func<ConductorSelfRelaunchRequest, ConductorSelfRelaunchResult> Create(
@@ -191,10 +192,167 @@ internal static partial class ConductorSelfRelaunch
                 ConductorSelfCheckProbe.SelfCheckTimeoutEnvironmentVariable))
             : options.SelfCheckTimeout;
 
+        var gitHead = ResolveRepositoryHead(options.RepositoryRoot, cancellationToken);
+        for (var attempt = 1; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (options.RequiredCheckoutBranch is { } requiredBranch)
+            {
+                var symbolicHead = RootCheckoutLandingGuard.ReadSymbolicHead(GitCli.Run, options.RepositoryRoot);
+                var changes = RootCheckoutLandingGuard.ReadTrackedChanges(GitCli.Run, options.RepositoryRoot);
+                if (!string.Equals(symbolicHead, $"refs/heads/{requiredBranch}", StringComparison.Ordinal) ||
+                    !changes.Succeeded || changes.Paths.Count > 0)
+                {
+                    var firstPath = changes.Paths.Count > 0
+                        ? $"; first changed path: {RootCheckoutLandingGuard.Escape(changes.Paths[0])}" : string.Empty;
+                    var inspectionFailure = changes.Succeeded ? string.Empty : $"; inspection failed: {changes.Failure}";
+                    throw new ConductorSelfRelaunchPreparationException("build",
+                        $"root checkout {RootCheckoutLandingGuard.Escape(options.RepositoryRoot)} must be on {requiredBranch} with no tracked changes before building the successor; found {symbolicHead ?? "detached HEAD or unavailable symbolic HEAD"}{firstPath}{inspectionFailure}");
+                }
+            }
+
+            var attemptOptions = options;
+            var fromStore = options.PrebuiltAppOutputDirectory is null && options.LandingAppBuildStore is not null;
+            if (fromStore)
+            {
+                try
+                {
+                    attemptOptions = options with
+                    {
+                        PrebuiltAppOutputDirectory = options.LandingAppBuildStore!.GetOrBuild(
+                            options.RepositoryRoot, gitHead, buildTimeout, cancellationToken)
+                    };
+                }
+                catch (LandingAppBuildFailedException ex)
+                {
+                    EnsureSucceeded("build", "build merged conductor", new CapturedProcessResult(
+                        ex.Result.ExitCode, ex.Result.Stdout, ex.Result.Stderr, ex.Result.TimedOut));
+                    throw;
+                }
+            }
+
+            var buildOutputDirectory = Path.Combine(
+                Path.GetDirectoryName(options.AppDllPath)
+                    ?? throw new ConductorSelfRelaunchPreparationException("build", "App output directory was not configured."),
+                $"{gitHead}-{Guid.NewGuid():N}");
+            var appDllPath = Path.Combine(buildOutputDirectory, Path.GetFileName(options.AppDllPath));
+            var appHeadMarkerPath = appDllPath + ".git-head";
+            FileStream? runDirectoryLease = null;
+            try
+            {
+                var build = ProduceBuildOutput(attemptOptions, buildOutputDirectory, buildTimeout, cancellationToken, fromStore);
+                EnsureSucceeded("build", "build merged conductor", build);
+
+                var marker = RunPowerShell(
+                    options,
+                    options.UpdateHeadMarkerScriptPath,
+                    [options.RepositoryRoot, appHeadMarkerPath],
+                    TimeSpan.FromMinutes(1),
+                    cancellationToken);
+                EnsureSucceeded("stage", "record conductor git HEAD", marker);
+
+                var resolve = RunPowerShell(
+                    options,
+                    options.ResolveRunDirectoryScriptPath,
+                    [appDllPath],
+                    TimeSpan.FromMinutes(2),
+                    cancellationToken);
+                EnsureSucceeded("stage", "publish content-addressed run directory", resolve);
+                var runDirectory = resolve.Stdout
+                    .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .LastOrDefault();
+                if (string.IsNullOrWhiteSpace(runDirectory))
+                {
+                    throw new ConductorSelfRelaunchPreparationException(
+                        "stage",
+                        "Run-directory resolver returned no content-addressed directory.");
+                }
+
+                var successorDll = Path.Combine(runDirectory, Path.GetFileName(appDllPath));
+                runDirectoryLease = File.Open(successorDll, FileMode.Open, FileAccess.Read, FileShare.Read);
+                WholeDirectoryRemoval.Remove(buildOutputDirectory, Path.GetFileName(appDllPath));
+                var stagedSourceCommit = ReadStagedMarker(runDirectory, Path.GetFileName(appDllPath));
+                if (!stagedSourceCommit.Equals(gitHead, StringComparison.OrdinalIgnoreCase))
+                {
+                    var refreshedHead = ResolveRepositoryHead(options.RepositoryRoot, cancellationToken);
+                    if (refreshedHead.Equals(gitHead, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw StagedSourceCommitMismatch(stagedSourceCommit, gitHead);
+                    }
+
+                    if (attempt == MaxHeadMovedStagingAttempts)
+                    {
+                        throw new ConductorSelfRelaunchPreparationException(
+                            "stage",
+                        $"Repository HEAD kept moving during successor staging after {attempt} attempts. Last heads: {gitHead} -> {refreshedHead}.");
+                    }
+
+                    gitHead = refreshedHead;
+                    continue;
+                }
+
+                beforeSelfCheck?.Invoke(successorDll, gitHead, cancellationToken);
+                var probe = ConductorSelfCheckProbe.Probe(
+                    probeRunner ?? ((arguments, workingDirectory, timeout, token) =>
+                    {
+                        var result = RunProcess(options.DotnetPath, arguments, workingDirectory, timeout, token);
+                        return new(result.ExitCode, result.Stdout, result.Stderr, result.TimedOut);
+                    }),
+                    [
+                        successorDll,
+                        ConductorSuccessorSelfCheck.SubcommandName,
+                        options.RepositoryRoot,
+                        options.StateStorePath,
+                        gitHead,
+                        options.AgentCatalogPath,
+                        options.WorkerProfilePath,
+                        options.ModelFunctionCatalogPath
+                    ],
+                    options.RepositoryRoot,
+                    selfCheckTimeout,
+                    recordEvent,
+                    cancellationToken);
+                if (probe.Result.ExitCode != 0 || probe.Result.TimedOut)
+                    throw new ConductorSelfRelaunchPreparationException("self-check", ConductorSelfCheckProbe.FormatFailure(probe));
+                var readiness = probe.Result.Stdout
+                    .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .LastOrDefault(line => line.StartsWith("LOOP_START ", StringComparison.Ordinal));
+                if (readiness is null ||
+                    !readiness.Contains($"gitHead={gitHead}", StringComparison.OrdinalIgnoreCase) ||
+                    !readiness.Contains($"runDir={Path.TrimEndingDirectorySeparator(runDirectory)}", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ConductorSelfRelaunchPreparationException(
+                        "self-check",
+                        "Successor did not return the compatible LOOP_START readiness contract.");
+                }
+
+                var prepared = new ConductorPreparedSuccessor(
+                    runDirectory,
+                    successorDll,
+                    gitHead,
+                    stagedSourceCommit,
+                    readiness,
+                    runDirectoryLease);
+                runDirectoryLease = null;
+                return prepared;
+            }
+            finally
+            {
+                runDirectoryLease?.Dispose();
+                WholeDirectoryRemoval.Remove(buildOutputDirectory, Path.GetFileName(appDllPath));
+                var repositoryBuildRoot = Path.GetDirectoryName(buildOutputDirectory)!;
+                WholeDirectoryRemoval.TryRemoveEmptyDirectory(repositoryBuildRoot);
+                WholeDirectoryRemoval.TryRemoveEmptyDirectory(Path.GetDirectoryName(repositoryBuildRoot)!);
+            }
+        }
+    }
+
+    private static string ResolveRepositoryHead(string repositoryRoot, CancellationToken cancellationToken)
+    {
         var gitHeadResult = RunProcess(
             "git",
-            ["-C", options.RepositoryRoot, "rev-parse", "HEAD"],
-            options.RepositoryRoot,
+            ["-C", repositoryRoot, "rev-parse", "HEAD"],
+            repositoryRoot,
             TimeSpan.FromSeconds(30),
             cancellationToken);
         EnsureSucceeded("build", "resolve merged git HEAD", gitHeadResult);
@@ -206,143 +364,24 @@ internal static partial class ConductorSelfRelaunch
                 "Merged git HEAD was empty.");
         }
 
-        if (options.RequiredCheckoutBranch is { } requiredBranch)
-        {
-            var symbolicHead = RootCheckoutLandingGuard.ReadSymbolicHead(GitCli.Run, options.RepositoryRoot);
-            var changes = RootCheckoutLandingGuard.ReadTrackedChanges(GitCli.Run, options.RepositoryRoot);
-            if (!string.Equals(symbolicHead, $"refs/heads/{requiredBranch}", StringComparison.Ordinal) ||
-                !changes.Succeeded || changes.Paths.Count > 0)
-            {
-                var firstPath = changes.Paths.Count > 0
-                    ? $"; first changed path: {RootCheckoutLandingGuard.Escape(changes.Paths[0])}" : string.Empty;
-                var inspectionFailure = changes.Succeeded ? string.Empty : $"; inspection failed: {changes.Failure}";
-                throw new ConductorSelfRelaunchPreparationException("build",
-                    $"root checkout {RootCheckoutLandingGuard.Escape(options.RepositoryRoot)} must be on {requiredBranch} with no tracked changes before building the successor; found {symbolicHead ?? "detached HEAD or unavailable symbolic HEAD"}{firstPath}{inspectionFailure}");
-            }
-        }
-
-        var fromStore = options.PrebuiltAppOutputDirectory is null && options.LandingAppBuildStore is not null;
-        if (fromStore)
-        {
-            try
-            {
-                options = options with
-                {
-                    PrebuiltAppOutputDirectory = options.LandingAppBuildStore!.GetOrBuild(
-                        options.RepositoryRoot, gitHead, buildTimeout, cancellationToken)
-                };
-            }
-            catch (LandingAppBuildFailedException ex)
-            {
-                EnsureSucceeded("build", "build merged conductor", new CapturedProcessResult(
-                    ex.Result.ExitCode, ex.Result.Stdout, ex.Result.Stderr, ex.Result.TimedOut));
-                throw;
-            }
-        }
-
-        var buildOutputDirectory = Path.Combine(
-            Path.GetDirectoryName(options.AppDllPath)
-                ?? throw new ConductorSelfRelaunchPreparationException("build", "App output directory was not configured."),
-            $"{gitHead}-{Guid.NewGuid():N}");
-        var appDllPath = Path.Combine(buildOutputDirectory, Path.GetFileName(options.AppDllPath));
-        var appHeadMarkerPath = appDllPath + ".git-head";
-        FileStream? runDirectoryLease = null;
-        try
-        {
-        var build = ProduceBuildOutput(options, buildOutputDirectory, buildTimeout, cancellationToken, fromStore);
-        EnsureSucceeded("build", "build merged conductor", build);
-
-        var marker = RunPowerShell(
-            options,
-            options.UpdateHeadMarkerScriptPath,
-            [options.RepositoryRoot, appHeadMarkerPath],
-            TimeSpan.FromMinutes(1),
-            cancellationToken);
-        EnsureSucceeded("stage", "record conductor git HEAD", marker);
-
-        var resolve = RunPowerShell(
-            options,
-            options.ResolveRunDirectoryScriptPath,
-            [appDllPath],
-            TimeSpan.FromMinutes(2),
-            cancellationToken);
-        EnsureSucceeded("stage", "publish content-addressed run directory", resolve);
-        var runDirectory = resolve.Stdout
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .LastOrDefault();
-        if (string.IsNullOrWhiteSpace(runDirectory))
-        {
-            throw new ConductorSelfRelaunchPreparationException(
-                "stage",
-                "Run-directory resolver returned no content-addressed directory.");
-        }
-
-        var successorDll = Path.Combine(runDirectory, Path.GetFileName(appDllPath));
-        runDirectoryLease = File.Open(successorDll, FileMode.Open, FileAccess.Read, FileShare.Read);
-        WholeDirectoryRemoval.Remove(buildOutputDirectory, Path.GetFileName(appDllPath));
-        var stagedSourceCommit = ReadStagedSourceCommit(
-            runDirectory,
-            Path.GetFileName(appDllPath),
-            gitHead);
-        beforeSelfCheck?.Invoke(successorDll, gitHead, cancellationToken);
-        var probe = ConductorSelfCheckProbe.Probe(
-            probeRunner ?? ((arguments, workingDirectory, timeout, token) =>
-            {
-                var result = RunProcess(options.DotnetPath, arguments, workingDirectory, timeout, token);
-                return new(result.ExitCode, result.Stdout, result.Stderr, result.TimedOut);
-            }),
-            [
-                successorDll,
-                ConductorSuccessorSelfCheck.SubcommandName,
-                options.RepositoryRoot,
-                options.StateStorePath,
-                gitHead,
-                options.AgentCatalogPath,
-                options.WorkerProfilePath,
-                options.ModelFunctionCatalogPath
-            ],
-            options.RepositoryRoot,
-            selfCheckTimeout,
-            recordEvent,
-            cancellationToken);
-        if (probe.Result.ExitCode != 0 || probe.Result.TimedOut)
-            throw new ConductorSelfRelaunchPreparationException("self-check", ConductorSelfCheckProbe.FormatFailure(probe));
-        var readiness = probe.Result.Stdout
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .LastOrDefault(line => line.StartsWith("LOOP_START ", StringComparison.Ordinal));
-        if (readiness is null ||
-            !readiness.Contains($"gitHead={gitHead}", StringComparison.OrdinalIgnoreCase) ||
-            !readiness.Contains($"runDir={Path.TrimEndingDirectorySeparator(runDirectory)}", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ConductorSelfRelaunchPreparationException(
-                "self-check",
-                "Successor did not return the compatible LOOP_START readiness contract.");
-        }
-
-        var prepared = new ConductorPreparedSuccessor(
-            runDirectory,
-            successorDll,
-            gitHead,
-            stagedSourceCommit,
-            readiness,
-            runDirectoryLease);
-        runDirectoryLease = null;
-        return prepared;
-        }
-        finally
-        {
-            runDirectoryLease?.Dispose();
-            WholeDirectoryRemoval.Remove(buildOutputDirectory, Path.GetFileName(appDllPath));
-            var repositoryBuildRoot = Path.GetDirectoryName(buildOutputDirectory)!;
-            WholeDirectoryRemoval.TryRemoveEmptyDirectory(repositoryBuildRoot);
-            WholeDirectoryRemoval.TryRemoveEmptyDirectory(Path.GetDirectoryName(repositoryBuildRoot)!);
-        }
+        return gitHead;
     }
 
     internal static string ReadStagedSourceCommit(
         string runDirectory,
         string dllFileName,
         string expectedRepositoryHead)
+    {
+        var stagedSourceCommit = ReadStagedMarker(runDirectory, dllFileName);
+        if (!stagedSourceCommit.Equals(expectedRepositoryHead, StringComparison.OrdinalIgnoreCase))
+        {
+            throw StagedSourceCommitMismatch(stagedSourceCommit, expectedRepositoryHead);
+        }
+
+        return stagedSourceCommit;
+    }
+
+    private static string ReadStagedMarker(string runDirectory, string dllFileName)
     {
         var markerPath = Path.Combine(runDirectory, dllFileName + ".git-head");
         string stagedSourceCommit;
@@ -364,15 +403,13 @@ internal static partial class ConductorSelfRelaunch
                 $"Staged source marker was empty at {markerPath}.");
         }
 
-        if (!stagedSourceCommit.Equals(expectedRepositoryHead, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ConductorSelfRelaunchPreparationException(
-                "stage",
-                $"Staged source commit {stagedSourceCommit} did not match repository HEAD {expectedRepositoryHead}.");
-        }
-
         return stagedSourceCommit;
     }
+
+    private static ConductorSelfRelaunchPreparationException StagedSourceCommitMismatch(
+        string stagedSourceCommit,
+        string expectedRepositoryHead) =>
+        new("stage", $"Staged source commit {stagedSourceCommit} did not match repository HEAD {expectedRepositoryHead}.");
 
     private static CapturedProcessResult RunPowerShell(
         ConductorSuccessorStagingOptions options,
