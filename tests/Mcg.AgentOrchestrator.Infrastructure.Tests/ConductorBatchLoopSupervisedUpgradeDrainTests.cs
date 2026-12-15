@@ -11,6 +11,7 @@ public sealed class ConductorBatchLoopSupervisedUpgradeDrainTests(ITestOutputHel
     private const string RegistrySource = "src/Mcg.AgentOrchestrator.Execution/Persistence/StoreSchemaRegistry.cs";
     private const string StateMigrationSource = "src/Mcg.AgentOrchestrator.Execution/Persistence/StateDbMigrations.cs";
     private const string TimelineSource = "src/Mcg.AgentOrchestrator.Execution/Persistence/GoalTimelineStore.cs";
+    private const string SuccessorCommit = "cccccccccccccccccccccccccccccccccccccccc";
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
@@ -31,6 +32,74 @@ public sealed class ConductorBatchLoopSupervisedUpgradeDrainTests(ITestOutputHel
     public void DeclaringSourceLanding_EmitsUpgradePendingThenDrainingAndAdmitsNoGate(string declaringSource)
     {
         AssertUpgradeDrain(RunLanding([ConductorSource, declaringSource], new SupervisedPendingSchemaStepReader().Read));
+    }
+
+    [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    [Xunit.InlineData(RegistrySource)]
+    [Xunit.InlineData(StateMigrationSource)]
+    [Xunit.InlineData(TimelineSource)]
+    public void UnrecordedDeclaringSourceLanding_StartsNoUpgradeDrainAndAdmitsVerifiedGate(string declaringSource)
+    {
+        WithQuiescenceRecord(record =>
+        {
+            record.Record(new string('d', 40));
+            var reader = new SupervisedPendingSchemaStepReader(
+                quiescenceRequiredCommits: record, resolveSuccessorCommit: () => SuccessorCommit);
+
+            var result = RunLanding([ConductorSource, declaringSource], reader.Read);
+
+            Assert.DoesNotContain("state=UpgradePending", result.Output, StringComparison.Ordinal);
+            Assert.Contains("active=1 admitting=false liveGates=1 admittedGates=1", result.Output, StringComparison.Ordinal);
+            Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, result.Attempt?.Outcome);
+        });
+    }
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public void RecordedDeclaringSourceLanding_EmitsUpgradePendingThenDrainingAndAdmitsNoGate()
+    {
+        WithQuiescenceRecord(record =>
+        {
+            record.Record(SuccessorCommit.ToUpperInvariant());
+            var reader = new SupervisedPendingSchemaStepReader(
+                quiescenceRequiredCommits: record, resolveSuccessorCommit: () => SuccessorCommit);
+
+            AssertUpgradeDrain(RunLanding([ConductorSource, RegistrySource], reader.Read));
+        });
+    }
+
+    [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    [Xunit.InlineData("{", SuccessorCommit)]
+    [Xunit.InlineData("""{"version":2,"commits":[]}""", SuccessorCommit)]
+    [Xunit.InlineData("""{"version":1,"commits":["abbreviated"]}""", SuccessorCommit)]
+    [Xunit.InlineData("""{"version":1,"commits":[]}""", null)]
+    public void UnreadableQuiescenceRecord_StartsUpgradeDrainAndAdmitsNoGate(string contents, string? commit)
+    {
+        WithQuiescenceRecord(record =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(record.Path)!);
+            File.WriteAllText(record.Path, contents);
+            var reader = new SupervisedPendingSchemaStepReader(
+                quiescenceRequiredCommits: record, resolveSuccessorCommit: () => commit);
+
+            AssertUpgradeDrain(RunLanding([RegistrySource], reader.Read));
+        });
+    }
+
+    [Xunit.Fact]
+    public void NonDeclaringLanding_DoesNotResolveCommitOrReadRecord()
+    {
+        WithQuiescenceRecord(record =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(record.Path)!);
+            File.WriteAllText(record.Path, "{");
+            var reader = new SupervisedPendingSchemaStepReader(quiescenceRequiredCommits: record,
+                resolveSuccessorCommit: () => throw new InvalidOperationException("Commit resolution was unnecessary."));
+
+            Assert.Empty(reader.Read(new("landing", 1, ChangedFiles: [ConductorSource]))!);
+        });
     }
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -58,6 +127,13 @@ public sealed class ConductorBatchLoopSupervisedUpgradeDrainTests(ITestOutputHel
         Assert.Contains("active=1 admitting=false liveGates=0 admittedGates=0", result.Output, StringComparison.Ordinal);
         Assert.DoesNotContain("admittedGates=1", result.Output, StringComparison.Ordinal);
         Assert.Null(result.Attempt);
+    }
+
+    private static void WithQuiescenceRecord(Action<QuiescenceRequiredCommitRecord> assertion)
+    {
+        var root = CreateTempDirectory("quiescence-required-record");
+        try { assertion(QuiescenceRequiredCommitRecord.ForOrchestratorDirectory(root)); }
+        finally { TryDeleteDirectory(root); }
     }
 
     private static (string Output, ConductorParallelAcceptanceAttempt? Attempt) RunLanding(

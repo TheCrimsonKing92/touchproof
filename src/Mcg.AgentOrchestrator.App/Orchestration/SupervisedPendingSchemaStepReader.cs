@@ -8,12 +8,35 @@ internal sealed class SupervisedPendingSchemaStepReader
     private const string RegistrySource = "src/Mcg.AgentOrchestrator.Execution/Persistence/StoreSchemaRegistry.cs";
     private const string StateMigrationSource = "src/Mcg.AgentOrchestrator.Execution/Persistence/StateDbMigrations.cs";
     private readonly Lazy<HashSet<string>> _declaringSources;
+    private readonly QuiescenceRequiredCommitRecord? _quiescenceRequiredCommits;
+    private readonly Func<string?>? _resolveSuccessorCommit;
 
-    internal SupervisedPendingSchemaStepReader(Func<IEnumerable<string>>? declaringSources = null)
+    internal SupervisedPendingSchemaStepReader(
+        Func<IEnumerable<string>>? declaringSources = null,
+        QuiescenceRequiredCommitRecord? quiescenceRequiredCommits = null,
+        Func<string?>? resolveSuccessorCommit = null)
     {
         _declaringSources = new(() => (declaringSources ?? EnumerateDeclaringSources)()
             .Select(path => NormalizePath(path) ?? throw new InvalidOperationException($"Invalid store schema source path '{path}'."))
             .ToHashSet(StringComparer.OrdinalIgnoreCase));
+        _quiescenceRequiredCommits = quiescenceRequiredCommits;
+        _resolveSuccessorCommit = resolveSuccessorCommit;
+    }
+
+    internal static SupervisedPendingSchemaStepReader ForWorkspace(OrchestratorWorkspace workspace)
+    {
+        var home = OrchestratorHome.ResolveForProcess();
+        return new(
+            quiescenceRequiredCommits: QuiescenceRequiredCommitRecord.ForOrchestratorDirectory(workspace.OrchestratorDirectory),
+            resolveSuccessorCommit: () =>
+            {
+                if (!home.IsHome(workspace))
+                    return null;
+
+                // Home staging builds from this checkout. Read its candidate as the drain is scheduled.
+                var head = GitCli.Run(workspace.ExecutionDirectory, 5_000, "rev-parse", "HEAD");
+                return head.Succeeded ? head.Output.Trim() : null;
+            });
     }
 
     internal IReadOnlyList<StateSchemaCompatibilityKind?>? Read(ConductorSelfRelaunchRequest request)
@@ -24,14 +47,20 @@ internal sealed class SupervisedPendingSchemaStepReader
         try
         {
             var declaringSources = _declaringSources.Value;
+            var touchesDeclaringSource = false;
             foreach (var path in changedFiles)
             {
                 var normalized = NormalizePath(path);
-                if (normalized is null || declaringSources.Contains(normalized))
+                if (normalized is null)
                     return null;
+                touchesDeclaringSource |= declaringSources.Contains(normalized);
             }
 
-            return [];
+            if (!touchesDeclaringSource)
+                return [];
+
+            var commit = _resolveSuccessorCommit?.Invoke();
+            return commit is not null && _quiescenceRequiredCommits?.Contains(commit) == false ? [] : null;
         }
         catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException or StackOverflowException))
         {
