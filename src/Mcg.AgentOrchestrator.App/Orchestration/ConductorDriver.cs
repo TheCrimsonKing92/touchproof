@@ -1162,9 +1162,9 @@ internal sealed partial class ConductorDriver
 
     internal int GetAcceptanceSlotCount(Goal goal) => _getAcceptanceSlotCount(goal);
 
-    internal void BeginTick(AgentOrchestratorKernel? kernel = null, int tick = 0)
+    internal void BeginTick(AgentOrchestratorKernel? kernel = null, int tick = 0, ISet<GoalId>? changedGoalIds = null)
     {
-        (_isConductorTick, _conductorTickKernel, _conductorTick) = (true, kernel, tick);
+        (_isConductorTick, _conductorTickKernel, _conductorTick, _changedGoalIdsThisTick) = (true, kernel, tick, changedGoalIds);
         _soloRepairTickRevisions.BeginTick(tick);
         if (kernel is not null)
             _recoveryFailureSourceChangedPaths.RetainLiveGoals(kernel.Goals);

@@ -204,6 +204,62 @@ public sealed class OperatorEvidenceWaitVerdictAnswerTests : CliCommandTestBase
     }
 
     [Theory]
+    [InlineData("passed", CriterionEvidenceState.Satisfied)]
+    [InlineData("failed", CriterionEvidenceState.Failed)]
+    public async Task ReconciledPassAfterRestartAppliesVerdictBeforeRepeatGateHold(
+        string verdict, CriterionEvidenceState expectedState)
+    {
+        using var scenario = new Scenario();
+        Submit(scenario, "--verdict", verdict);
+        var applied = await scenario.Apply();
+        scenario.Restart();
+        scenario.Goal.SetStatus(GoalStatus.Verified);
+        var directory = scenario.Workspace.OrchestratorDirectory;
+        File.WriteAllText(Path.Combine(directory, "acceptance-manifest.json"), """
+            { "version": 1, "checks": [{ "name": "check", "type": "command", "command": "git", "arguments": ["diff", "--check"] }] }
+            """);
+        var trx = Path.Combine(directory, "reconciled-pass.trx");
+        File.WriteAllText(trx, """
+            <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+              <Results><UnitTestResult testId="1" testName="Passes" outcome="Passed" /></Results>
+              <ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>
+            </TestRun>
+            """);
+        var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(Path.Combine(directory, "acceptance-gate-attempts"),
+            scenario.Workspace.IntegrationBranch, executionDirectory: scenario.Workspace.ExecutionDirectory,
+            utcNow: () => scenario.AfterAnswer, runInline: true, acquireStableSlotLease: (_, _) => null)
+        { ProjectHomeDirectory = directory };
+        var candidate = ConductorParallelAcceptanceCandidate.Create(scenario.Goal, 0, ["src/example.cs"], Candidate, OtherCandidate);
+        var policy = ConductorAutonomyPolicy.Conservative;
+        var decision = coordinator.Evaluate(candidate, policy, (current, _, _, _, _) =>
+            ConductorParallelAcceptanceRunResult.Accepted(current, new AcceptanceVerificationSummary(true, [],
+                TestResultPaths: [trx], BranchHeadSha: Candidate, MainHeadSha: OtherCandidate)));
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, decision.Kind);
+        // Drain retains the passed receipt without invoking landing completion.
+        coordinator.MarkReconciled(decision.Attempt);
+        Assert.Equal(decision.Attempt.AttemptId, coordinator.ReadHistoricalFullPass(candidate)?.AttemptId);
+        Assert.Equal(CriterionEvidenceState.Pending, scenario.CurrentObligation.State);
+
+        var changedGoalIds = new HashSet<GoalId>();
+        var hold = PassedAcceptanceReceiptReplay.TryHoldRepeatSoloAcceptance(scenario.Goal, policy, null,
+            coordinator, _ => (Candidate, OtherCandidate), _ => candidate, (_, _) => new MemoryStream(),
+            _ => throw new InvalidOperationException("The goal mutation lease should be available."),
+            scenario.Workspace.ExecutionDirectory, isConductorTick: true, bindingOnly: false, scenario.Kernel, directory,
+            changedGoalIds);
+
+        Assert.Equal(expectedState, scenario.CurrentObligation.State);
+        Assert.Equal(decision.Attempt.AttemptId, scenario.CurrentObligation.ReceiptId);
+        Assert.Equal(Answer, scenario.CurrentObligation.Detail);
+        Assert.Equal(scenario.Goal.Id, Assert.Single(changedGoalIds));
+        if (expectedState == CriterionEvidenceState.Satisfied)
+            Assert.Null(hold);
+        else
+            Assert.Contains($"{scenario.CurrentObligation.DisplayLabel}:Operator:Failed",
+                Assert.IsType<ConductorAdvanceOutcome.Held>(hold?.Outcome).Reason);
+        Assert.Equal(applied.Id, (await scenario.SingleIntent()).Id);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task VerdictlessAnswersPreserveEveryObligationAndExistingOutcome(bool operatorOwned)
