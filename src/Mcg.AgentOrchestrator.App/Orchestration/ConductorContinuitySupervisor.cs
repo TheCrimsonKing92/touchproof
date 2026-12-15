@@ -24,7 +24,10 @@ internal sealed record ConductorSupervisorProcessRequest(
     IReadOnlyList<string>? CommandPrefix = null,
     Action<string>? OnStandardOutputLine = null,
     Action<int>? OnProcessStarted = null,
-    IReadOnlyDictionary<string, string>? AdditionalEnvironment = null);
+    IReadOnlyDictionary<string, string>? AdditionalEnvironment = null)
+{
+    internal CancellationToken TickStallStop { get; init; }
+}
 
 internal sealed record ConductorSupervisorProcessResult(
     int ExitCode,
@@ -43,7 +46,8 @@ internal sealed record ConductorContinuityExitArtifact(
     bool RestartRequested,
     [property: JsonPropertyName("landedGoals")] int LandedGoals = 0,
     HomeBuildAdoptionRecord? HomeBuildTarget = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResolverObservationHandoff = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResolverObservationHandoff = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PendingSelfRelaunchState? PendingSelfRelaunch = null)
 {
     public static void Write(string path, ConductorContinuityExitArtifact artifact)
     {
@@ -237,6 +241,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                 attempt = inheritedActiveChild.Attempt - 1;
         }
         var resolverObservationHandoff = inherited?.ResolverObservationHandoff;
+        PendingSelfRelaunchState? carriedRelaunch = null;
         while (true)
         {
             attempt++;
@@ -348,6 +353,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                 }
                 break;
             }
+            var relaunchLaunchPath = activeChild is null && carriedRelaunch is not null
+                ? PendingSelfRelaunchState.LaunchPath(artifactPath) : null;
             var childArgs = ComposeChildArguments(args, projectName, tenantName, artifactPath,
                 homeBuildFollower is not null ? blockedActivationCommit : null,
                 requireCurrentStores: activeChild is null && pendingSuccessor is not null,
@@ -372,6 +379,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                     _dotnetPath,
                     successor.AppDllPath
                 };
+            using var tickStallStop = new CancellationTokenSource();
             var request = new ConductorSupervisorProcessRequest(
                 childArgs,
                 workingDirectory,
@@ -394,7 +402,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                     {
                         [ProtectedProcessIdentity.PidVariable] = identity.ProcessId.ToString(CultureInfo.InvariantCulture),
                         [ProtectedProcessIdentity.StartTicksVariable] = identity.StartTimeUtcTicks.ToString(CultureInfo.InvariantCulture)
-                    } : null);
+                    } : null) { TickStallStop = tickStallStop.Token };
             ConductorResolverObservationLaunch? resolverLaunch = null;
             if (activeChild is null && supervisorHandoff is { } launchAuthority)
             {
@@ -412,6 +420,8 @@ internal sealed partial class ConductorContinuitySupervisor(
             using var launchGrant = resolverLaunch;
             try
             {
+                if (relaunchLaunchPath is not null)
+                    carriedRelaunch!.WriteLaunch(relaunchLaunchPath);
                 if (activeChild is not null)
                 {
                     var watched = await ObserveInheritedChildAsync(activeChild, currentBuild,
@@ -483,8 +493,9 @@ internal sealed partial class ConductorContinuitySupervisor(
                         }
                         else
                         {
+                            using var stopOnStall = tickStallStop.Token.Register(restoreCts.Cancel);
                             var watched = await WatchTickProgressAsync(restoreTask, activationMonitor,
-                                () => Volatile.Read(ref liveProcessId), restoreCts, attempt, currentBuild,
+                                () => Volatile.Read(ref liveProcessId), tickStallStop, attempt, currentBuild,
                                 outputDirectory, cancellationToken).ConfigureAwait(false);
                             result = watched.Result;
                             stallFailure = watched.Failure;
@@ -499,8 +510,9 @@ internal sealed partial class ConductorContinuitySupervisor(
                     {
                         using var plainCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                         var plainTask = processHost.RunAsync(request, plainCts.Token);
+                        using var stopOnStall = tickStallStop.Token.Register(plainCts.Cancel);
                         var watched = await WatchTickProgressAsync(plainTask, activationMonitor,
-                            () => Volatile.Read(ref liveProcessId), plainCts, attempt, currentBuild,
+                            () => Volatile.Read(ref liveProcessId), tickStallStop, attempt, currentBuild,
                             outputDirectory, cancellationToken).ConfigureAwait(false);
                         result = watched.Result;
                         stallFailure = watched.Failure;
@@ -644,8 +656,9 @@ internal sealed partial class ConductorContinuitySupervisor(
                         }
                         else
                         {
+                            using var stopOnStall = tickStallStop.Token.Register(processCts.Cancel);
                             var watched = await WatchTickProgressAsync(runTask, activationMonitor,
-                                () => Volatile.Read(ref liveProcessId), processCts, attempt, currentBuild,
+                                () => Volatile.Read(ref liveProcessId), tickStallStop, attempt, currentBuild,
                                 outputDirectory, cancellationToken).ConfigureAwait(false);
                             result = watched.Result;
                             stallFailure = watched.Failure;
@@ -744,6 +757,11 @@ internal sealed partial class ConductorContinuitySupervisor(
                 launchFailure = $"launch={ex.GetType().Name}:{ex.Message}";
                 result = new ConductorSupervisorProcessResult(-1, 0, stdoutPath, stderrPath);
             }
+            finally
+            {
+                if (relaunchLaunchPath is not null)
+                    TryDeleteArtifact(relaunchLaunchPath);
+            }
             cancellationToken.ThrowIfCancellationRequested();
             var artifact = ConductorContinuityExitArtifact.TryRead(artifactPath);
             TryDeleteArtifact(artifactPath);
@@ -785,12 +803,20 @@ internal sealed partial class ConductorContinuitySupervisor(
                 if (stallFailure is null && observedCleanExit &&
                     artifact.StopReason is "max-duration" or "self-relaunch-handoff")
                     resolverObservationHandoff = artifact.ResolverObservationHandoff;
+                var handedOffRelaunch = artifact is { StopReason: "self-relaunch-handoff", HomeBuildTarget: null }
+                    ? artifact.PendingSelfRelaunch ?? (carriedRelaunch ?? new(new("self-relaunch-carry", artifact.Ticks))).BeginAttempt()
+                    : null;
+                if (artifact.StopReason == "max-duration")
+                    carriedRelaunch = artifact.PendingSelfRelaunch;
                 Func<Action<string, string, CancellationToken>, CancellationToken, ConductorPreparedSuccessor?>? prepareWithHook = followingHome
                     ? (hook, token) => homeBuildFollower!.Prepare(artifact.HomeBuildTarget!,
                         new ConductorSupervisorBuildIdentity(currentBuild.CommitSha, currentBuild.StagedBuildId),
                         blockedActivationCommit, hook, token)
                     : stageSuccessorWithHook;
-                if ((stageSuccessor is not null || prepareWithHook is not null) && (!stagingDisabled || followingHome))
+                var stagingFailed = false;
+                // The breaker still gates ordinary staging. An already scheduled retry can spend its remaining budget.
+                if ((stageSuccessor is not null || prepareWithHook is not null) &&
+                    (!stagingDisabled || followingHome || handedOffRelaunch is { RetriesUsed: > 0 }))
                 {
                     TryAppendConductEvent(
                         $"LOOP_HANDOFF_STAGING attempt={attempt} repositoryHead=resolve-pending");
@@ -838,6 +864,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                             }, cancellationToken);
                         }
                         else pendingSuccessor = stageSuccessor!(cancellationToken);
+                        if (pendingSuccessor is not null)
+                            carriedRelaunch = null;
                         if (pendingSuccessor is not null &&
                             string.Equals(pendingSuccessor.RepositoryHead, blockedActivationCommit,
                                 StringComparison.OrdinalIgnoreCase))
@@ -860,6 +888,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                     }
                     catch (Exception ex)
                     {
+                        stagingFailed = true;
                         if (followingHome) blockedActivationCommit = artifact.HomeBuildTarget!.AdoptedCommit;
                         consecutiveStagingFailures++;
                         stagingDisabled = consecutiveStagingFailures >= Math.Max(1, maxConsecutiveStagingFailures);
@@ -903,6 +932,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                 }
                 else if (stageSuccessor is not null || stageSuccessorWithHook is not null)
                 {
+                    stagingFailed = true;
                     EmitHandoff(
                         "failed",
                         attempt,
@@ -912,7 +942,9 @@ internal sealed partial class ConductorContinuitySupervisor(
                         stdoutPath,
                         stderrPath);
                 }
-                if (appliedUpgrade is null && await TryHandOffSupervisionAsync(args, workingDirectory, outputDirectory,
+                if (stagingFailed && handedOffRelaunch is not null)
+                    carriedRelaunch = handedOffRelaunch.ScheduleRetry($"attempt={attempt} carried=true", TryAppendConductEvent);
+                if (carriedRelaunch is null && appliedUpgrade is null && await TryHandOffSupervisionAsync(args, workingDirectory, outputDirectory,
                     pendingSuccessor, renewalsWithoutProgress, blockedActivationCommit,
                     cancellationToken, resolverObservationHandoff: resolverObservationHandoff).ConfigureAwait(false))
                     return 0;
@@ -1238,7 +1270,8 @@ internal sealed partial class ConductorContinuitySupervisor(
 }
 
 internal sealed class SystemConductorSupervisorProcessHost(
-    Func<ConductorSupervisorProcessRequest, ProcessStartInfo>? startInfoFactory = null)
+    Func<ConductorSupervisorProcessRequest, ProcessStartInfo>? startInfoFactory = null,
+    Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? liveGateHolders = null)
     : IConductorSupervisorProcessHost
 {
     public async Task<ConductorSupervisorProcessResult> RunAsync(
@@ -1326,9 +1359,18 @@ internal sealed class SystemConductorSupervisorProcessHost(
             {
                 if (!terminationConfirmed)
                 {
-                    process.Kill(entireProcessTree: true);
+                    if (request.TickStallStop.IsCancellationRequested && liveGateHolders is not null &&
+                        OperatingSystem.IsWindows() && processStartedAt is { } startedAt)
+                    {
+                        terminationConfirmed = ConductorForcedStop.Stop(process.Id, startedAt, () => process.Kill(),
+                            () => process.WaitForExit(5000), liveGateHolders);
+                    }
+                    else
+                    {
+                        process.Kill(entireProcessTree: true);
+                        terminationConfirmed = process.WaitForExit(5000);
+                    }
                     forcedStop = true;
-                    terminationConfirmed = process.WaitForExit(5000);
                 }
             }
             catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)

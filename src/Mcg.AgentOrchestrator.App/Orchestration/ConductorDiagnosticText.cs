@@ -22,6 +22,17 @@ internal static class ConductorDiagnosticText
     internal static string BoundSingleLine(string value) =>
         OneLineText.Flatten(value, new(CollapseCrLf: false, ReplaceTab: true, ReplaceNel: false, MaxLength: 512));
 
+    internal static string FormatContinuableRelaunchFailure(
+        int tick, string goalId, ConductorSelfRelaunchResult result, Func<string, string> sanitize) =>
+        string.Equals(result.FailedPhase, "handoff", StringComparison.Ordinal)
+            ? $"LOOP_HANDOFF_FAILED tick={tick} goal={goalId} phase=handoff rolledBack=true continuing=true reason={sanitize(result.Reason ?? "unknown")}"
+            : FormatRelaunchRollback(tick, goalId, result.FailedPhase ?? "build", result.Reason ?? "unknown", sanitize);
+
+    internal static string FormatRelaunchRollback(
+        int tick, string goalId, string phase, string reason, Func<string, string> sanitize) =>
+        $"LOOP_RELAUNCH_ROLLBACK tick={tick} goal={goalId} phase={sanitize(phase)} " +
+        $"rolledBack=true continuing=true reason={sanitize(reason)}";
+
     internal static string FormatSlotsBusy(DotnetBuildLeaseAcquisition.SlotsBusy slotsBusy)
     {
         var slots = string.Join(

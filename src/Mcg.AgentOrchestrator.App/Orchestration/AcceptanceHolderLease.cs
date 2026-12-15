@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -71,7 +72,11 @@ internal sealed record AcceptanceHolderTransition(string Transition, SpawnProces
     DateTimeOffset At, double DurationMilliseconds, string Reason);
 internal sealed record AcceptanceHolderLeaseRecord(AcceptanceHolderBinding Binding, string JobName,
     SpawnProcessIdentity Generation, SpawnProcessIdentity? Holder, string Phase,
-    IReadOnlyList<AcceptanceHolderTransition> Receipts);
+    IReadOnlyList<AcceptanceHolderTransition> Receipts)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SpawnProcessIdentity? Custodian { get; init; }
+}
 internal sealed record AcceptanceHolderObservation(bool ReservesCapacity, bool CanAdopt, string Reason)
 {
     internal bool LeaseAbsent { get; init; }
@@ -81,6 +86,8 @@ internal sealed record AcceptanceHolderObservation(bool ReservesCapacity, bool C
 // Ownership writes have their own lock and artifact. They never contend with result publication.
 internal sealed class AcceptanceHolderLease
 {
+    private static readonly JsonSerializerOptions AttemptJsonOptions = new(JsonSerializerDefaults.Web);
+
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly Func<SpawnProcessIdentity, SpawnTrackedProcessStatus> _classify;
     private readonly Func<string, SpawnProcessIdentity, SpawnTrackedProcessStatus, bool, AcceptanceJobObservation>? _job;
@@ -105,6 +112,73 @@ internal sealed class AcceptanceHolderLease
     internal static SpawnProcessIdentity CurrentGeneration() =>
         AcceptanceHolderIdentity.Capture(Environment.ProcessId) ??
         throw new InvalidOperationException("Acceptance conductor generation identity is unavailable.");
+
+    internal static IReadOnlyList<AcceptanceHolderLeaseRecord> LiveHolders(
+        string orchestratorDirectory, AcceptanceHolderLease? lease = null)
+    {
+        lease ??= new AcceptanceHolderLease();
+        var holders = new List<AcceptanceHolderLeaseRecord>();
+        foreach (var rootName in new[] { "acceptance-gate-attempts", "pre-review-evidence-attempts", "grouped-gate-attempts" })
+        {
+            var root = Path.Combine(orchestratorDirectory, rootName);
+            try
+            {
+                if (!Directory.Exists(root)) continue;
+                foreach (var path in AttemptReceiptEnumerator.Enumerate(root))
+                {
+                    if (!File.Exists(path + AttemptRecordGroup.LeaseSuffix)) continue;
+                    if (ReadAttemptBinding(path, rootName == "grouped-gate-attempts") is { } binding &&
+                        lease.LiveHolder(binding) is { } holder)
+                    {
+                        holders.Add(holder);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A root can disappear during retention. Preserve the proofs from the other roots.
+            }
+        }
+        return holders;
+    }
+
+    private static AcceptanceHolderBinding? ReadAttemptBinding(string path, bool grouped)
+    {
+        try
+        {
+            if (grouped)
+            {
+                var attempt = ConductorGroupedGateAttemptCoordinator.Read(path);
+                return attempt.HolderContractVersion == 1 &&
+                    string.Equals(attempt.MetadataPath, path, StringComparison.OrdinalIgnoreCase)
+                    ? AcceptanceHolderBinding.For(attempt) : null;
+            }
+
+            var solo = JsonSerializer.Deserialize<ConductorParallelAcceptanceAttempt>(File.ReadAllText(path), AttemptJsonOptions);
+            return solo is { HolderContractVersion: 1 } &&
+                string.Equals(solo.MetadataPath, path, StringComparison.OrdinalIgnoreCase)
+                ? AcceptanceHolderBinding.For(solo) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    private AcceptanceHolderLeaseRecord? LiveHolder(AcceptanceHolderBinding binding)
+    {
+        try
+        {
+            // Save publishes by atomic replacement, so the proof read does not need the writer's lock.
+            var record = Read(binding);
+            return record.Phase is "Claimed" or "Detached" or "Adopted" && record.Holder is { } holder &&
+                _classify(holder) == SpawnTrackedProcessStatus.LiveMatch ? record : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            return null;
+        }
+    }
 
     internal void Reserve(AcceptanceHolderBinding binding, SpawnProcessIdentity generation,
         ProcessOwnerKind owner = ProcessOwnerKind.Gate)
@@ -133,7 +207,11 @@ internal sealed class AcceptanceHolderLease
             var observation = ObserveJob(record, holder, _classify(holder), false);
             if (!observation.HolderMatches || observation.Settled)
                 throw new InvalidOperationException($"Acceptance containment claim failed: {observation.Detail}.");
-            Save(Transition(record with { Holder = holder }, "claim", record.Generation,
+            Save(Transition(record with
+                {
+                    Holder = holder,
+                    Custodian = (containment as IAcceptanceJobCustody)?.CustodianIdentity
+                }, "claim", record.Generation,
                 "Claimed", "job-custody-ready", started));
             return containment;
         }
@@ -324,8 +402,9 @@ internal sealed class AcceptanceHolderLease
         if (record.Binding != binding || record.JobName != binding.JobName ||
             record.Phase is not ("Reserved" or "Claimed" or "Detached" or "Adopted" or "Released" or "Cancelled") ||
             !ValidIdentity(record.Generation) || record.Receipts is null ||
-            record.Receipts.Any(receipt => !ValidIdentity(receipt.Generation)) ||
+            record.Receipts.Any(receipt => receipt is null || !ValidIdentity(receipt.Generation)) ||
             (record.Holder is not null && !ValidIdentity(record.Holder)) ||
+            (record.Custodian is not null && !ValidIdentity(record.Custodian)) ||
             (record.Phase is "Claimed" or "Detached" or "Adopted" or "Released" && record.Holder is null) ||
             (record.Phase == "Released" && record.Receipts.LastOrDefault()?.Transition != "release") ||
             (record.Phase == "Cancelled" && (record.Receipts.LastOrDefault()?.Transition != "cancel" ||
