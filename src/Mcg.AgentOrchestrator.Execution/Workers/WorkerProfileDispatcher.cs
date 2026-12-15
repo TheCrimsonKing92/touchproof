@@ -415,7 +415,7 @@ public static partial class WorkerProfileDispatcher
             ClaudeCredentialSourceDirectory: claudeCredentialSelection?.DirectoryPath,
             ClaudeApiHoldIdentity: claudeCredentialSelection?.ApiHoldIdentity,
             ClaudeCredentialSourceIsExplicit: claudeCredentialSelection?.IsExplicitSource ?? false,
-            FindingEvidenceReviewContext: reviewEvidenceContext,
+            FindingEvidenceReviewContext: reviewEvidenceContext, ReviewerIntegrationBranch: task.RequiredRole == AgentRole.Reviewer ? integrationBranch : null,
             FindingEvidenceReviewContinuation: FindingEvidenceDispatchContext.Continuation(task),
             ShadowDecision: shadowRecorder?.Record(task.RequiredRole, goal.Objective, task.Description, reviewerScopeChangedFiles, providerName, modelName, reasoningEffort), WorkerToolsDirectory: workerToolsDirectory,
             ReviewerScope: excerptScope is null ? null : new ReviewerDispatchScope(excerptScope,

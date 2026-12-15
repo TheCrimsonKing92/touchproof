@@ -71,7 +71,9 @@ public sealed class AcceptanceLaneWallModelPackerTests
         var model = new AcceptanceLaneWallModel(2);
         Assert.Equal(50, model.Predict([new(20, 20, true), new(10, 10, true), new(20, 20, false), new(20, 20, false)]));
         Assert.Equal(30, model.Predict([new(20, 20, false), new(20, 20, false), new(20, 20, false)]));
+        // The longest unit still determines the wall when the other unit is short.
         Assert.Equal(100, model.Predict([new(100, 0, false), new(10, 10, false)]));
+        Assert.True(model.Predict([new(60, 0, false), new(60, 0, false), new(60, 0, false)]) > 60);
         Assert.Equal(30, new AcceptanceLaneWallModel(1).Predict([new(10, null, false), new(20, null, false)]));
         Assert.Throws<ArgumentException>(() => model.Predict([new(1, double.NaN, false)]));
         Assert.Throws<ArgumentOutOfRangeException>(() => new AcceptanceLaneWallModel(0).Predict([]));
