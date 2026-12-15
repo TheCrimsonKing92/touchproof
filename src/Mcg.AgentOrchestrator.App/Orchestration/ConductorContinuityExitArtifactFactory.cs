@@ -14,5 +14,6 @@ internal static class ConductorContinuityExitArtifactFactory
                     summary.StopReason, "self-relaunch-handoff", StringComparison.Ordinal),
             LandedGoals: summary.LandedGoals,
             HomeBuildTarget: summary.HomeBuildTarget,
-            ResolverObservationHandoff: summary.ResolverObservationHandoff);
+            ResolverObservationHandoff: summary.ResolverObservationHandoff,
+            PendingSelfRelaunch: delegateSelfRelaunchToSupervisor ? summary.PendingSelfRelaunch : null);
 }

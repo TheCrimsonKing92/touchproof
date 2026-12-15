@@ -102,6 +102,7 @@ internal sealed partial class ConductorBatchLoop
 
     private readonly Func<AgentOrchestratorKernel, DateTimeOffset, IReadOnlyList<GoalId>>? _providerHoldProbe;
     internal ConductorApiHoldIdentityMigration HoldIdentityMigration { get; init; } = new();
+    private readonly PendingSelfRelaunchState? _initialPendingSelfRelaunch;
 
     public ConductorBatchLoop(
         Action<AgentOrchestratorKernel>? sweep = null,
@@ -144,7 +145,8 @@ internal sealed partial class ConductorBatchLoop
         TimeProvider? canaryDrainClock = null,
         TimeProvider? drainClock = null,
         Func<IReadOnlyList<string>>? reconcileDrainedSweepRemedies = null,
-        Func<ConductorSelfRelaunchRequest, IReadOnlyList<StateSchemaCompatibilityKind?>?>? readPendingSchemaStepKinds = null)
+        Func<ConductorSelfRelaunchRequest, IReadOnlyList<StateSchemaCompatibilityKind?>?>? readPendingSchemaStepKinds = null,
+        PendingSelfRelaunchState? initialPendingSelfRelaunch = null)
     {
         _sweep = measuredSweepWithCheckpointHolds is not null
             ? measuredSweepWithCheckpointHolds
@@ -169,7 +171,7 @@ internal sealed partial class ConductorBatchLoop
         _progressiveReviewSteering = progressiveReviewSteering;
         _handoffOnMaxDuration = handoffOnMaxDuration;
         _selfRelaunch = selfRelaunch;
-        _selfRelaunchEnabled = selfRelaunchEnabled;
+        (_selfRelaunchEnabled, _initialPendingSelfRelaunch) = (selfRelaunchEnabled, initialPendingSelfRelaunch);
         _homeBuildRelaunchCoordinator = homeBuildAdoption is not null && homeBuildRelaunch is not null
             ? new HomeBuildRelaunchCoordinator(homeBuildAdoption, homeBuildRelaunch) : null;
         _homeBuildIdleBlockers = homeBuildIdleBlockers;
@@ -347,6 +349,12 @@ internal sealed partial class ConductorBatchLoop
         ConductorSelfRelaunchRequest? pendingSelfRelaunch = null;
         (ConductorSelfRelaunchRequest Request, ConductorUpgradeDrainEpisode? UpgradeDrain)? deferredSelfRelaunch = null;
         int? selfRelaunchRetryAfterTick = null;
+        var failedRelaunchRetry = _selfRelaunchEnabled && _selfRelaunch is not null ? _initialPendingSelfRelaunch : null;
+        if (failedRelaunchRetry is { } carried)
+        {
+            deferredSelfRelaunch = (carried.Request, null);
+            selfRelaunchRetryAfterTick = 0;
+        }
         DateTimeOffset? selfRelaunchDrainStartedAt = null;
         var relaunchGateAdmission = new ConductorRelaunchDrainGateAdmission();
         var selfRelaunchDrainCap = new SelfRelaunchDrainCapState(
@@ -410,10 +418,11 @@ internal sealed partial class ConductorBatchLoop
             _landingRelaunchDecisions.Handle(tick, receipt, () =>
             {
                 selfRelaunchDrainCap.NoteLanding(receipt.ChangedFiles);
-                if (upgradeDrain is not null) return;
+                if (upgradeDrain is not null || failedRelaunchRetry?.Request.GoalId == receipt.GoalId) return;
                 pendingSelfRelaunch = ConductorSelfRelaunchRequest.ForLanding(receipt, tick, changedFilesAvailable);
                 deferredSelfRelaunch = null;
                 selfRelaunchRetryAfterTick = null;
+                failedRelaunchRetry = null;
                 var now = _utcNow();
                 selfRelaunchDrainStartedAt ??= now;
                 upgradeDrain = StartUpgradeDrain(pendingSelfRelaunch, kernel, tick,
@@ -449,6 +458,10 @@ internal sealed partial class ConductorBatchLoop
             $"{ConductorPolicyResolution.FormatStartupPolicyValues(policy)} gitPath={SanitizeReason(ConductorGitResolution.Current.LogValue)}" +
             (string.IsNullOrWhiteSpace(journalMode) ? string.Empty : $" journalMode={Sanitize(journalMode)}") +
             $" pid={Environment.ProcessId} resolverObservationLaunch={(resolverObservation is null ? "unverified" : "verified")}");
+        if (failedRelaunchRetry is { RetryScheduled: true } carriedRetry)
+            EmitProgress(carriedRetry.DescribePending("tick=0 carried=true"));
+        else if (_initialPendingSelfRelaunch is not null && failedRelaunchRetry is null)
+            EmitProgress("LOOP_RELAUNCH_CLEARED tick=0 reason=self-relaunch-disabled");
         void ReportUnverifiedResolverObservationRequest(Guid? request, int tick, Guid? previousRequest = null)
         {
             if (resolverObservation is null && request is { } windowId && request != previousRequest)
@@ -571,6 +584,7 @@ internal sealed partial class ConductorBatchLoop
             EmitProgress(
                 $"LOOP_RELAUNCH_REBUILD tick={totalTicks} goal={pendingSelfRelaunch.GoalId} active=0 admitting=false");
             ConductorSelfRelaunchResult relaunchResult;
+            failedRelaunchRetry = (failedRelaunchRetry ?? new(pendingSelfRelaunch)).BeginAttempt();
             try
             {
                 relaunchResult = _selfRelaunch!(pendingSelfRelaunch);
@@ -604,21 +618,10 @@ internal sealed partial class ConductorBatchLoop
                         "Self-relaunch rollback did not confirm incumbent authority; refusing to continue the conductor loop."));
             }
 
-            if (string.Equals(relaunchResult.FailedPhase, "handoff", StringComparison.Ordinal))
-            {
-                EmitProgress(
-                    $"LOOP_HANDOFF_FAILED tick={totalTicks} goal={pendingSelfRelaunch.GoalId} phase=handoff " +
-                    $"rolledBack=true continuing=true reason={SanitizeHandoffDetail(relaunchResult.Reason ?? "unknown")}");
-            }
-            else
-            {
-                EmitSelfRelaunchRollback(
-                    totalTicks,
-                    pendingSelfRelaunch.GoalId,
-                    relaunchResult.FailedPhase ?? "build",
-                    relaunchResult.Reason ?? "unknown");
-            }
-
+            EmitProgress(ConductorDiagnosticText.FormatContinuableRelaunchFailure(totalTicks, pendingSelfRelaunch.GoalId, relaunchResult, SanitizeHandoffDetail));
+            failedRelaunchRetry = failedRelaunchRetry.ScheduleRetry($"tick={tick}", line => EmitProgress(line));
+            deferredSelfRelaunch = failedRelaunchRetry is { } retry ? (retry.Request, null) : null;
+            selfRelaunchRetryAfterTick = failedRelaunchRetry is not null ? tick : null;
             (pendingSelfRelaunch, upgradeDrain) = (null, null);
             selfRelaunchDrainStartedAt = null;
             relaunchGateAdmission.Reset();
@@ -739,7 +742,8 @@ internal sealed partial class ConductorBatchLoop
                 RunJanitorialPhase("main-full-verification-poll", totalTicks + 1, () => { mainVerification.Poll(); return true; });
             if (pendingSelfRelaunch is null &&
                 deferredSelfRelaunch is { } retry &&
-                totalTicks >= selfRelaunchRetryAfterTick)
+                totalTicks >= selfRelaunchRetryAfterTick &&
+                (failedRelaunchRetry is not { RetryScheduled: true } || maxIterations is null || totalTicks < maxIterations))
             {
                 (pendingSelfRelaunch, upgradeDrain) = retry;
                 deferredSelfRelaunch = null;
@@ -1132,7 +1136,8 @@ internal sealed partial class ConductorBatchLoop
                     !admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()))
                     RunJanitorialPhase("main-full-verification-idle", nextTick, () => idleVerification.Service(0,
                         () => CanAdmitIdleMainVerification(driver, policy.AcceptanceWidth, nextTick)));
-                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 || changedGoalIds.Count > 0)
+                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 || changedGoalIds.Count > 0 ||
+                    failedRelaunchRetry is { RetryScheduled: true })
                 {
                     totalTicks++;
                     var intentTickLines = new List<string>();
@@ -1222,7 +1227,7 @@ internal sealed partial class ConductorBatchLoop
                     ObserveDrain();
                     CompleteActivationTick(totalTicks);
                     resolverTick?.Complete();
-                    if (drain.IsDraining)
+                    if (drain.IsDraining || failedRelaunchRetry is { RetryScheduled: true })
                         continue;
                     if (!(keepAliveWhenIdle && watchInterval is not null))
                     {
@@ -1910,7 +1915,7 @@ internal sealed partial class ConductorBatchLoop
                 resolverTick?.Complete();
                 break;
             }
-            if (drain.IsDraining || (tickAdvanced == 0 && tickDone == 0))
+            if (drain.IsDraining || (tickAdvanced == 0 && tickDone == 0 && failedRelaunchRetry is not { RetryScheduled: true }))
             {
                 if (watchInterval is null && !drain.IsDraining)
                 {
@@ -2030,7 +2035,8 @@ internal sealed partial class ConductorBatchLoop
         return new BatchLoopSummary(totalTicks, totalAdvanced, totalHeld, totalEscalated, totalRetried, totalDone, stopRequested, handoff, stopReason, totalBlockedRechecks, GetSuccessfulLandingCount(landedGoalIds))
         {
             HomeBuildTarget = handedOffHomeBuild,
-            ResolverObservationHandoff = observationRenewal ? resolverObservation?.CloseForRenewal(_utcNow) : null
+            ResolverObservationHandoff = observationRenewal ? resolverObservation?.CloseForRenewal(_utcNow) : null,
+            PendingSelfRelaunch = observationRenewal && handedOffHomeBuild is null ? failedRelaunchRetry : null
         };
         }
         catch (Exception ex)
@@ -2241,14 +2247,8 @@ internal sealed partial class ConductorBatchLoop
         Console.WriteLine($"[conduct --loop] Handoff skipped: {handoff.Reason ?? "not-started"}");
     }
 
-    private static void EmitSelfRelaunchRollback(
-        int tick,
-        string goalId,
-        string phase,
-        string reason) =>
-        EmitProgress(
-            $"LOOP_RELAUNCH_ROLLBACK tick={tick} goal={goalId} phase={SanitizeHandoffDetail(phase)} " +
-            $"rolledBack=true continuing=true reason={SanitizeHandoffDetail(reason)}");
+    private static void EmitSelfRelaunchRollback(int tick, string goalId, string phase, string reason) =>
+        EmitProgress(ConductorDiagnosticText.FormatRelaunchRollback(tick, goalId, phase, reason, SanitizeHandoffDetail));
 
     private T? RunJanitorialPhase<T>(string phase, int tick, Func<T> action, bool isolateFailures = true) =>
         _janitorialPhases.Run(phase, tick, action, isolateFailures);

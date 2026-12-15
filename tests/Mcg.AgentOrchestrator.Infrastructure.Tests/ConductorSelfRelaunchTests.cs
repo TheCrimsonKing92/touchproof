@@ -1,11 +1,84 @@
 using System.Diagnostics;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 [Xunit.Collection("ProcessSpawningHostBound")]
 [Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
-public sealed class ConductorSelfRelaunchTests
+public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
+    [Xunit.Fact]
+    public void FailedContinuableRelaunchStaysPendingAndRetriesOnLaterTick()
+    {
+        var handoff = ConductorSelfRelaunch.CreateSupervisorDelegated();
+        var run = RunLandingRelaunch((attempt, request) => attempt == 1
+            ? ConductorSelfRelaunchResult.PreparationFailed("build", "temporary build failure")
+            : handoff(request));
+
+        Assert.Equal(1, run.Landings);
+        Assert.Equal(2, run.Requests.Count);
+        Assert.Same(run.Requests[0], run.Requests[1]);
+        var ticks = run.Lines.Where(line => line.StartsWith("LOOP_RELAUNCH_REBUILD tick=", StringComparison.Ordinal))
+            .Select(line => int.Parse(line.Split(' ')[1]["tick=".Length..], System.Globalization.CultureInfo.InvariantCulture))
+            .ToArray();
+        Assert.Equal(2, ticks.Length);
+        Assert.True(ticks[1] > ticks[0]);
+        Assert.Contains(run.Lines, line => line.StartsWith("LOOP_RELAUNCH_PENDING ", StringComparison.Ordinal)
+            && line.EndsWith($"retry=1/{PendingSelfRelaunchState.MaxSelfRelaunchRetries}", StringComparison.Ordinal));
+        Assert.Equal("self-relaunch-handoff", run.Summary.StopReason);
+        Assert.True(run.Summary.Handoff?.Started);
+    }
+
+    [Xunit.Fact]
+    public void FailedRelaunchRetriesStopAtNamedBoundAndReportGivenUp()
+    {
+        var run = RunLandingRelaunch((_, _) => ConductorSelfRelaunchResult.PreparationFailed("build", "persistent build failure"));
+
+        var retryBound = PendingSelfRelaunchState.MaxSelfRelaunchRetries;
+        Assert.Equal(1, run.Landings);
+        Assert.Equal(retryBound, run.Requests.Count - 1);
+        var givenUp = Assert.Single(run.Lines, line => line.StartsWith("LOOP_RELAUNCH_GIVEN_UP ", StringComparison.Ordinal));
+        Assert.EndsWith($"retries={retryBound}/{retryBound} pending=cleared", givenUp, StringComparison.Ordinal);
+        var givenUpIndex = Array.IndexOf(run.Lines, givenUp);
+        Assert.Equal(retryBound, run.Lines.Take(givenUpIndex)
+            .Count(line => line.StartsWith("LOOP_RELAUNCH_PENDING ", StringComparison.Ordinal)));
+        Assert.DoesNotContain(run.Lines.Skip(givenUpIndex + 1), line =>
+            line.StartsWith("LOOP_RELAUNCH_PENDING ", StringComparison.Ordinal) ||
+            line.StartsWith("LOOP_RELAUNCH_REBUILD ", StringComparison.Ordinal));
+        Assert.Null(run.Summary.PendingSelfRelaunch);
+    }
+
+    private static (BatchLoopSummary Summary, int Landings, List<ConductorSelfRelaunchRequest> Requests, string[] Lines)
+        RunLandingRelaunch(Func<int, ConductorSelfRelaunchRequest, ConductorSelfRelaunchResult> relaunch)
+    {
+        var kernel = new AgentOrchestratorKernel();
+        CreateVerifiedSimpleGoal(kernel, "Update verifier");
+        var landings = 0;
+        var requests = new List<ConductorSelfRelaunchRequest>();
+        var driver = MakeDriver(
+            getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true,
+                IsMerged: landings > 0, IsRecorded: landings > 0, IsCleanedUp: landings > 0),
+            land: candidate =>
+            {
+                landings++;
+                return new LandingResult(candidate.Id.Value, candidate.Id.Value[..8],
+                    new LandingDecision.Promote(), "integration", true, "Landed");
+            },
+            getLandingFileScopes: _ => ["src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalAcceptanceVerifier.cs"]);
+        var loop = new ConductorBatchLoop(selfRelaunch: request =>
+        {
+            requests.Add(request);
+            return relaunch(requests.Count, request);
+        }, selfRelaunchEnabled: true);
+
+        var summary = default(BatchLoopSummary)!;
+        var log = AsyncLocalConsoleRouter.Capture(() => summary = loop.Run(kernel, driver,
+            ConductorAutonomyPolicy.Conservative, NoStopPath(), maxIterations: 12));
+        return (summary, landings, requests, log.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+    }
+
     [Xunit.Fact]
     public void HomeStagingPreservesProjectScriptsBuildKeyAndWorkspaceStores()
     {

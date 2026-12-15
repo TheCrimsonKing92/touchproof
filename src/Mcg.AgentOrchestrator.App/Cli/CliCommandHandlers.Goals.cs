@@ -1631,8 +1631,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     : null;
                 var supervisorSetup = ConductorSupervisorLoopSetup.Create(supervisedChild,
                     context.Workspace, GetFlagValue(parts, "--home-build-blocked-commit"));
-                var conductorOutputLogPath = Environment.GetEnvironmentVariable(
-                    ConductorContinuitySupervisor.StdoutLogPathEnvironmentVariable);
+                var conductorOutputLogPath = Environment.GetEnvironmentVariable(ConductorContinuitySupervisor.StdoutLogPathEnvironmentVariable);
                 var conductorDiagnosticPath = string.IsNullOrWhiteSpace(conductorOutputLogPath)
                     ? Path.Combine(context.Workspace.LogDirectory,
                         $"conduct-loop-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Environment.ProcessId}.crash.log")
@@ -1688,7 +1687,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                             adoptInheritedWorkers: noDispatch ? null : WorkerAdoptionTransfer.CreateDefault(context.Workspace.SqliteStatePath,
                                 goalIds => context.ReloadKernel(goalIds))),
                         blockedRecheckHeartbeatInterval: reconcileSweepOptions.HeartbeatInterval, countLiveGroupedGates: () => loopDriver.CountLiveGroupedGateAttempts(relaunchBlockingOnly: supervisorSetup.HomeBuildAdoption is null),
-                        workspace: context.Workspace).WithUnintendedExitDiagnostics(conductorDiagnosticPath, conductorOutputLogPath);
+                        workspace: context.Workspace, initialPendingSelfRelaunch: PendingSelfRelaunchState.ReadLaunch(parts, continuityExitArtifactPath))
+                        .WithUnintendedExitDiagnostics(conductorDiagnosticPath, conductorOutputLogPath);
                     if (!noDispatch)
                         batchLoop.WithSteward(ConductorStewardHost.CreateDefault(context.Workspace, loopPolicy.Features.Steward, () => ResolveConductorPolicy(loopPolicyName, context.Workspace.OrchestratorDirectory).Policy))
                         .WithJudgePanel(ConductorJudgePanelHost.CreateDefault(context.Workspace))
