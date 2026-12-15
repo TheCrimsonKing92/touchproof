@@ -3,6 +3,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class CostGoalOutcomeBackScore
 {
     private const string ProcessLaunches = "process-launches";
+    private const string GateTestCpuSeconds = "gate-test-cpu-seconds";
     private const string BaselineUnavailable = "baseline-unavailable";
     private const string Marker = "back-scored";
     private const string WholeGateReason = "whole-gate totals";
@@ -57,6 +58,6 @@ internal static class CostGoalOutcomeBackScore
         record.FinalVerdicts.Where(result =>
             result is { State: CostGoalOutcomeState.InsufficientData, Reason: BaselineUnavailable } &&
             record.Filing.Baselines[result.LineIndex] is
-                { Line.Name: ProcessLaunches, Value: null, Reason: "no-gate-source" or BaselineUnavailable } &&
+                { Line.Name: ProcessLaunches or GateTestCpuSeconds, Value: null, Reason: "no-gate-source" or BaselineUnavailable } &&
             !record.BackScored.Any(entry => entry.LineIndex == result.LineIndex));
 }
