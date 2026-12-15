@@ -15,13 +15,13 @@ public sealed class ConductorBatchLoopSupervisedUpgradeDrainTests(ITestOutputHel
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
-    public void NoDeclaringSourceLanding_StartsNoUpgradeDrainAndAdmitsVerifiedGate()
+    public void NoDeclaringSourceLanding_StartsNoUpgradeDrainAndAdmitsNoGate()
     {
         var result = RunLanding([ConductorSource], new SupervisedPendingSchemaStepReader().Read);
 
         Assert.DoesNotContain("state=UpgradePending", result.Output, StringComparison.Ordinal);
-        Assert.Contains("active=1 admitting=false liveGates=1 admittedGates=1", result.Output, StringComparison.Ordinal);
-        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, result.Attempt?.Outcome);
+        Assert.Contains("active=1 admitting=false liveGates=0", result.Output, StringComparison.Ordinal);
+        Assert.Null(result.Attempt);
     }
 
     [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -39,15 +39,15 @@ public sealed class ConductorBatchLoopSupervisedUpgradeDrainTests(ITestOutputHel
     [Xunit.InlineData(RegistrySource)]
     [Xunit.InlineData(StateMigrationSource)]
     [Xunit.InlineData(TimelineSource)]
-    public void UnrecordedDeclaringSourceLanding_StartsNoUpgradeDrainAndAdmitsVerifiedGate(string declaringSource)
+    public void UnrecordedDeclaringSourceLanding_StartsNoUpgradeDrainAndAdmitsNoGate(string declaringSource)
     {
         WithQuiescenceRecord((_, reader) =>
         {
             var result = RunLanding([ConductorSource, declaringSource], reader.Read);
 
             Assert.DoesNotContain("state=UpgradePending", result.Output, StringComparison.Ordinal);
-            Assert.Contains("active=1 admitting=false liveGates=1 admittedGates=1", result.Output, StringComparison.Ordinal);
-            Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, result.Attempt?.Outcome);
+            Assert.Contains("active=1 admitting=false liveGates=0", result.Output, StringComparison.Ordinal);
+            Assert.Null(result.Attempt);
         });
     }
 
@@ -119,8 +119,7 @@ public sealed class ConductorBatchLoopSupervisedUpgradeDrainTests(ITestOutputHel
         Assert.True(pending >= 0, result.Output);
         Assert.True(result.Output.IndexOf("LOOP_UPGRADE_DRAIN state=Draining from=UpgradePending", StringComparison.Ordinal) > pending,
             result.Output);
-        Assert.Contains("active=1 admitting=false liveGates=0 admittedGates=0", result.Output, StringComparison.Ordinal);
-        Assert.DoesNotContain("admittedGates=1", result.Output, StringComparison.Ordinal);
+        Assert.Contains("active=1 admitting=false liveGates=0", result.Output, StringComparison.Ordinal);
         Assert.Null(result.Attempt);
     }
 

@@ -58,4 +58,22 @@ internal static class ParallelLandingAcceptanceExecutor
 
         return result;
     }
+
+    internal static ConductorAdvanceOutcome.Held? HoldIfCandidateHeadMoved(string? gatedBranchHead, string? observedBranchHead)
+    {
+        if (!ConductorGitRevisionReader.TryNormalize(gatedBranchHead, out var gatedHead) ||
+            !ConductorGitRevisionReader.TryNormalize(observedBranchHead, out var observedHead) ||
+            gatedHead == observedHead)
+        {
+            return null;
+        }
+
+        const string reason = "candidate-head-moved-before-gate";
+        return new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, reason)
+        {
+            Decision = new PolicyDecisionRecord("parallel-landing-preparation", "Hold", 1, reason,
+                "The goal branch head changed after solo gate admission.",
+                [new PolicyDecisionFact("gatedHead", gatedHead), new PolicyDecisionFact("observedHead", observedHead)])
+        };
+    }
 }
