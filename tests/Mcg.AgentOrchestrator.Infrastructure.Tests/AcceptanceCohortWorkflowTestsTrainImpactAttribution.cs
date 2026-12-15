@@ -167,7 +167,7 @@ public sealed class AcceptanceCohortWorkflowTestsTrainImpactAttribution : Accept
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(workspace.OrchestratorDirectory, "parallel-attempts"), workspace.IntegrationBranch,
                 buildStorageRoot: storageRoot,
-                acquireCohortStableSlotRound: (_, _, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(storageRoot.RootPath));
+                acquireCohortStableSlotRound: (_, _, _, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(storageRoot.RootPath));
             var driver = new ConductorDriver(kernel, workspace, verifier, AgentCatalog.Default().Agents,
                 WorkerProfileCatalog.Default(), cleanupHooks: cleanup.Hooks, parallelAcceptanceAttemptCoordinator: coordinator);
             if (ambiguousImpact)
