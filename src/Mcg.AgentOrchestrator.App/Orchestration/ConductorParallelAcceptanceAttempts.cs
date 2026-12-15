@@ -2350,7 +2350,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             $"{purpose}-{attempt.AttemptId}",
             storageRoot: _buildStorageRoot) with
         {
-            HolderLabel = $"{purpose}:goal-{candidate.Goal.Id.Value[..8]}:attempt-{attempt.AttemptId}"
+            HolderLabel = $"{purpose}:goal-{candidate.Goal.Id.Value[..8]}:attempt-{attempt.AttemptId}",
+            TreeReference = string.IsNullOrEmpty(candidate.BranchHeadSha) ? null : candidate.BranchHeadSha
         };
         var claimant = new BuildPermitClaimant(
             focusedEvidence ? FocusedEvidencePermitTicket.Key(candidate.Goal.Id) : GateBuildSlotWait.TicketKey(candidate.Goal.Id),

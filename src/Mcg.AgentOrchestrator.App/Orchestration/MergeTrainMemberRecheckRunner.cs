@@ -10,7 +10,7 @@ internal static class MergeTrainMemberRecheckRunner
         string observedMainRevision, ConductorCohortFocusedSelection selection, CancellationToken token);
 
     internal static Runner Create(IGoalAcceptanceVerifier verifier, OrchestratorWorkspace workspace,
-        GoalWorktreeCleanupHooks cleanupHooks, Func<string, CancellationToken, DotnetBuildEnvironmentLease> acquireLease) =>
+        GoalWorktreeCleanupHooks cleanupHooks, Func<string, string?, CancellationToken, DotnetBuildEnvironmentLease> acquireLease) =>
         (member, main, selection, token) =>
         {
             using var partition = GoalWorktrees.CreateAcceptancePartitionWorkspace(workspace.ExecutionDirectory, main,
@@ -19,7 +19,8 @@ internal static class MergeTrainMemberRecheckRunner
                     member.MergeStatus, member.MergeReason, member.BriefVersion),
                 workspace.IntegrationBranch, cleanupHooks, requireCurrentMain: false);
             var runId = "train-member-recheck-" + Guid.NewGuid().ToString("N");
-            using var lease = AcquireLease(acquireLease, runId, token);
+            using var lease = AcquireLease((id, cancellationToken) =>
+                acquireLease(id, partition.TreeRevision, cancellationToken), runId, token);
             using var build = new MergeTrainReproductionBuildScope(lease.Environment);
             var tree = MergeTrainReproductionTree.Read(partition.Path);
             if (tree != partition.TreeRevision)
