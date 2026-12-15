@@ -98,11 +98,9 @@ public sealed partial class AgentOrchestratorKernel
         RefreshGoalStatus(goal);
     }
 
-    public void RecordDispatchExecutionResult(
-        GoalId goalId,
-        TaskId taskId,
-        TaskVerificationRecord verification,
-        ProviderFailureKind providerFailureKind = ProviderFailureKind.Unknown, Func<string, string, bool>? reviewerEvidenceAncestry = null)
+    public void RecordDispatchExecutionResult(GoalId goalId, TaskId taskId, TaskVerificationRecord verification,
+        ProviderFailureKind providerFailureKind = ProviderFailureKind.Unknown, Func<string, string, bool>? reviewerEvidenceAncestry = null,
+        Func<string, string, bool>? reviewerEvidenceMainIntegration = null)
     {
         var goal = GetGoal(goalId);
         var task = goal.FindTask(taskId);
@@ -584,8 +582,10 @@ public sealed partial class AgentOrchestratorKernel
         if (task.RequiredRole == AgentRole.Developer && outcome.Kind == DispatchOutcomeKind.VerifiedSuccess)
             DeveloperReachCheck.RecordWithCriteriaSelfCheck(task, verification, note => Append(goal, taskId, ProgressKind.TaskNote, note));
 
-        if (task.RequiredRole == AgentRole.Reviewer && outcome.Kind == DispatchOutcomeKind.VerifiedSuccess)
-            new ReviewerVerdictEvidenceClosure(_humanInputRequestLock, _clock, (g, t, k, m) => Append(g, t, k, m)).Close(goal, task, verification, HumanInputRequests, ReviewerEvidenceAncestry.Bind(task.LastDispatch.WorkingDirectory, reviewerEvidenceAncestry));
+        if (task.RequiredRole == AgentRole.Reviewer && verifiedSuccess)
+            new ReviewerVerdictEvidenceClosure(_humanInputRequestLock, _clock, (g, t, k, m) => Append(g, t, k, m))
+                .Close(goal, task, verification, HumanInputRequests, ReviewerEvidenceAncestry.Bind(task.LastDispatch.WorkingDirectory, reviewerEvidenceAncestry),
+                    ReviewerEvidenceMainIntegration.Bind(task.LastDispatch, reviewerEvidenceMainIntegration));
         ProgressFailurePayload? failure = null;
         ReportWorkerTaskProgress(goalId, taskId,
             outcome.Kind == DispatchOutcomeKind.VerifiedSuccess ? WorkTaskStatus.Completed : WorkTaskStatus.Failed,
