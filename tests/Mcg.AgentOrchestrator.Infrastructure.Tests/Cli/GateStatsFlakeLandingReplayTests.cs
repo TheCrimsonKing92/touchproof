@@ -182,6 +182,88 @@ public sealed class GateStatsFlakeLandingReplayTests : CliTaskQueryTestSupport, 
     }
 
     [Fact]
+    public void Replay_CancelledAttemptAfterFilledWindow_DecidesLaterFailure()
+    {
+        FillHistoryWindow();
+        WriteCancelled("operator", Now.AddHours(-2), ConductorParallelAcceptanceAttemptOutcome.Cancelled,
+            "operator-cancelled intent=candidate-superseded");
+        WriteCancelled("untimed", null, null, null);
+        WriteFailure("current", Now, Attribution(First));
+
+        Assert.Collection(JsonReport().GetProperty("rows").EnumerateArray(), untimed =>
+        {
+            Assert.Equal("untimed", untimed.GetProperty("attempt").GetString());
+            AssertSkipped(untimed, "cancelled");
+        }, cancelled =>
+        {
+            Assert.Equal("operator", cancelled.GetProperty("attempt").GetString());
+            AssertSkipped(cancelled, "cancelled");
+        }, current =>
+        {
+            Assert.Equal("current", current.GetProperty("attempt").GetString());
+            Assert.Contains(current.GetProperty("outcome").GetString(), new[] { "would-land", "refused" });
+            Assert.NotEqual("historical-census-unavailable", current.GetProperty("reason").GetString());
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Replay_CancelledAttempts_SkippedAsCancelledWithAgreeingTotals(bool writeReadableResults)
+    {
+        var operatorPrefix = WriteCancelled("operator", Now.AddHours(-2),
+            ConductorParallelAcceptanceAttemptOutcome.Cancelled, "operator-cancelled intent=candidate-superseded");
+        var holderPrefix = WriteCancelled("holder", Now.AddHours(-1),
+            ConductorParallelAcceptanceAttemptOutcome.ProcessDied, "holder-tree-settled:Cancelled");
+        if (writeReadableResults)
+        {
+            var withoutVerdict = new ConductorParallelAcceptanceRunArtifact("accepted", null, null, null, null,
+                null, null, null, null, null);
+            AcceptanceAttemptResultRecord.Write(operatorPrefix + ".result.json", withoutVerdict);
+            AcceptanceAttemptResultRecord.Write(holderPrefix + ".result.json", withoutVerdict);
+        }
+        WriteFailure("current", Now, Attribution(First));
+
+        var report = JsonReport();
+        var rows = report.GetProperty("rows").EnumerateArray().ToDictionary(row => row.GetProperty("attempt").GetString()!);
+        AssertSkipped(rows["operator"], "cancelled");
+        AssertSkipped(rows["holder"], "cancelled");
+        Assert.DoesNotContain(report.GetProperty("skipReasons").EnumerateArray(),
+            reason => reason.GetProperty("reason").GetString() == "result-unreadable");
+        AssertReason(report, "skipReasons", "cancelled", 2);
+
+        var totals = report.GetProperty("totals");
+        var examined = totals.GetProperty("examined").GetInt32();
+        var lands = totals.GetProperty("wouldLand").GetInt32();
+        var refused = totals.GetProperty("refused").GetInt32();
+        var skipped = totals.GetProperty("skipped").GetInt32();
+        Assert.Equal((3, 1, 0, 2), (examined, lands, refused, skipped));
+        var plain = Report();
+        Assert.Contains($"examined={examined}\twould_land={lands}\trefused={refused}\tskipped={skipped}", plain);
+        Assert.Contains("skip_reason=cancelled\tcount=2", plain);
+        Assert.DoesNotContain("result-unreadable", plain);
+    }
+
+    [Fact]
+    public void Replay_DamagedResultAfterFilledWindow_SkipsHistoricalCensus()
+    {
+        FillHistoryWindow();
+        var prefix = WriteCancelled("damaged", Now.AddHours(-2), ConductorParallelAcceptanceAttemptOutcome.Cancelled,
+            "operator-cancelled intent=candidate-superseded");
+        WriteFailure("current", Now, Attribution(First));
+
+        var beforeDamage = JsonReport().GetProperty("rows").EnumerateArray().ToDictionary(row => row.GetProperty("attempt").GetString()!);
+        AssertSkipped(beforeDamage["damaged"], "cancelled");
+        Assert.Equal("would-land", beforeDamage["current"].GetProperty("outcome").GetString());
+
+        File.WriteAllText(prefix + ".result.json", "{invalid");
+
+        var afterDamage = JsonReport().GetProperty("rows").EnumerateArray().ToDictionary(row => row.GetProperty("attempt").GetString()!);
+        AssertSkipped(afterDamage["damaged"], "result-unreadable");
+        AssertSkipped(afterDamage["current"], "historical-census-unavailable");
+    }
+
+    [Fact]
     public void Replay_DispatchesFromGateStats()
     {
         var result = CaptureConsole(() =>
@@ -209,6 +291,32 @@ public sealed class GateStatsFlakeLandingReplayTests : CliTaskQueryTestSupport, 
 
     private string WriteFailure(string id, DateTimeOffset start, params AcceptanceTestFailureAttribution[] attributions) =>
         WriteAttempt(Failure(id, FixtureCandidate, Check(attributions)), start);
+
+    private void FillHistoryWindow()
+    {
+        var prefix = WriteFailure("older", Now.AddDays(-8), Attribution(First));
+        File.WriteAllText(prefix + ".result.json", "{invalid");
+        for (var i = 0; i < AcceptanceFlakeLandingPolicy.RecurrenceWindowGateCompletions; i++)
+        {
+            WriteAttempt(new AcceptanceVerificationSummary(true, [], BranchHeadSha: FixtureCandidate, AttemptId: $"pass-{i}"),
+                Now.AddHours(-20 + i));
+        }
+    }
+
+    private string WriteCancelled(string id, DateTimeOffset? start, ConductorParallelAcceptanceAttemptOutcome? outcome,
+        string? detail)
+    {
+        var directory = Path.Combine(Workspace.OrchestratorDirectory, AcceptanceGateOutcomeLedger.AttemptRoot, Goal);
+        Directory.CreateDirectory(directory);
+        var prefix = Path.Combine(directory, id);
+        var metadata = new
+        {
+            GoalId = Goal, AttemptId = id, StartedAt = start, CompletedAt = start,
+            Kind = AcceptanceAttemptResultRecord.GateDispatchKind, Outcome = outcome, Detail = detail
+        };
+        File.WriteAllText(prefix + ".attempt.json", JsonSerializer.Serialize(metadata, Json));
+        return prefix;
+    }
 
     private static AcceptanceTestFailureAttribution Attribution(string identity) =>
         new(identity, AcceptanceTestFailureOrigin.UnconfirmedIntroduced, $"focused identity was green at merge-base {MergeBase}",
