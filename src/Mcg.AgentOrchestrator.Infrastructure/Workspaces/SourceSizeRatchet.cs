@@ -307,7 +307,7 @@ internal static class SourceSizeRatchet
             // Goal 231af3a4 moved declared-repository commit verification into its owning preparation collaborator;
             // dispatch orchestration remains above the prior ceiling by 21 lines after that extraction.
             // Goal 20accfa0 moved completed-process outcome building to CompletedProcessOutcomeBuilder.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Execution/Processes/BackgroundDispatchRunner.cs", 1870),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Execution/Processes/BackgroundDispatchRunner.cs", 1849),
             // Goal 5a75fed0 extracted typed projection parsing and literal restoration into
             // WorkerContextProjectionResidual, leaving the dispatcher to sequence package assembly.
             // Goal fd252fe4 adds retry fingerprints for the resolved provider, model, paid route, and
@@ -642,7 +642,7 @@ internal static class SourceSizeRatchet
             // Measured 11024 lines across the existing 30 partials, with no extra headroom.
             // Goal a1a4aff1 adds three loop lifetime wiring lines. Notice processing lives in ProcessErrorModeEventObserver.
             // Goal cdc5322a: the loop host distinguishes a supervised relaunch with an unavailable upgrade plan.
-            new SourceClassCeiling("CliCommandHandlers", 10711, 30),
+            new SourceClassCeiling("CliCommandHandlers", 10710, 30),
             // Goal ae77554f extracts bounded remote offer history parsing into RemoteLaneOfferHistoryReader.
             // Measured 9053 total lines across the existing 32 partial files; no extra headroom.
             // Goal 03580ad1 extracts source-mutation edits to AcceptanceSourceMutation; measured 8938 lines in 31 partials.

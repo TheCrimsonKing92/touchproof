@@ -218,7 +218,8 @@ public sealed class ConductorReservationExpiryStartTests
                 .StartDispatches(Kernel, _workspace, goal,
                     refreshBeforeStart: refreshBeforeStart,
                     checkpointBeforeWorkerStart: (kernel, _, _, _) => Repository.SaveAsync(kernel).GetAwaiter().GetResult(),
-                    runner: new BackgroundDispatchRunner(clock: Clock, disableProcessStart: false, startProcess: StartGatedProcess),
+                    runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                        clock: Clock, disableProcessStart: false, startProcess: StartGatedProcess),
                     sandboxOptions: new WorkerSandboxOptions(false, WorkerSandboxOptions.DefaultAccount,
                         WorkerSandboxOptions.DefaultCredentialTarget));
 

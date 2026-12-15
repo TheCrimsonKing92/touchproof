@@ -859,6 +859,7 @@ public sealed class PlannerSamplingDispatchTests : WorkerDispatchTestSupport
         var simulatedLiveProcessIds = new HashSet<int>();
         var invocation = 0;
         var runner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             isStillRunning: simulatedLiveProcessIds.Contains,
             disableProcessStart: false,
             startProcess: startInfo =>
@@ -944,6 +945,7 @@ public sealed class PlannerSamplingDispatchTests : WorkerDispatchTestSupport
         var killCalls = new List<int>();
         var invocation = 0;
         var runner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             tryKillOwnedProcess: processId =>
             {
                 killCalls.Add(processId);
@@ -1020,6 +1022,7 @@ public sealed class PlannerSamplingDispatchTests : WorkerDispatchTestSupport
         string? primaryStartGatePath = null;
         var killCalls = new List<int>();
         var runner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             tryKillOwnedProcess: processId =>
             {
                 killCalls.Add(processId);
@@ -1102,6 +1105,7 @@ public sealed class PlannerSamplingDispatchTests : WorkerDispatchTestSupport
         var invocation = 0;
         var runner = new BackgroundDispatchRunner(
             clock,
+            launchGate: TestDispatchLaunchGates.AllowAll,
             isStillRunning: _ => false,
             disableProcessStart: false,
             startProcess: startInfo =>
@@ -1200,6 +1204,7 @@ public sealed class PlannerSamplingDispatchTests : WorkerDispatchTestSupport
         DispatchProcessHost.DispatchRunParameters? sampleParameters = null;
         var invocation = 0;
         var runner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             isStillRunning: processId => startedProcessIds.Skip(1).Contains(processId),
             disableProcessStart: false,
             startProcess: startInfo =>
@@ -1306,6 +1311,7 @@ public sealed class PlannerSamplingDispatchTests : WorkerDispatchTestSupport
         var invocation = 0;
         var runner = new BackgroundDispatchRunner(
             clock,
+            launchGate: TestDispatchLaunchGates.AllowAll,
             isStillRunning: processId => startedProcessIds.Skip(1).Contains(processId),
             tryKillOwnedProcess: processId =>
             {

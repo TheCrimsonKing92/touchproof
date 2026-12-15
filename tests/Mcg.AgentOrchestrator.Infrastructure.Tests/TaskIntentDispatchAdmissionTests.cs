@@ -58,7 +58,8 @@ public sealed class TaskIntentDispatchAdmissionTests
                 persisted = seed.Store.EnqueueAsync(seed.ManualVerification()).GetAwaiter().GetResult();
                 var selected = new GoalDispatchOperations().StartSubscriptionReadyTasks(
                     seed.Kernel, seed.Workspace, seed.Goal, seed.Agents,
-                    WorkerProfileCatalog.Default(), runner: new BackgroundDispatchRunner(disableProcessStart: false,
+                    WorkerProfileCatalog.Default(), runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                        disableProcessStart: false,
                         startProcess: _ => throw new InvalidOperationException("Held selection attempted a worker host.")), commandExists: _ => true);
                 Xunit.Assert.Empty(selected.Dispatches);
                 Xunit.Assert.Empty(selected.Processes.Tasks);

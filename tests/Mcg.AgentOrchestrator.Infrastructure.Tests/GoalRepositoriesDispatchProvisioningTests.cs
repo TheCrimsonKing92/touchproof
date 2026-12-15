@@ -20,7 +20,8 @@ public sealed class GoalRepositoriesDispatchProvisioningTests
 
         var error = Assert.Throws<InvalidOperationException>(() => new GoalDispatchOperations().StartDispatches(
             fixture.Kernel, fixture.Workspace, goal, fixture.Agents, fixture.Profiles,
-            refreshBeforeStart: false, runner: new BackgroundDispatchRunner(disableProcessStart: false),
+            refreshBeforeStart: false, runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                disableProcessStart: false),
             sandboxOptions: GoalRepositoriesTestFixture.DisabledSandbox,
             checkpointBeforeWorkerStart: (_, _, _, phase) =>
             {
@@ -58,7 +59,7 @@ public sealed class GoalRepositoriesDispatchProvisioningTests
 
         var result = new GoalDispatchOperations().StartDispatches(fixture.Kernel, fixture.Workspace,
             goal, fixture.Agents, fixture.Profiles, refreshBeforeStart: false,
-            runner: new BackgroundDispatchRunner(disableProcessStart: true),
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
             sandboxOptions: GoalRepositoriesTestFixture.DisabledSandbox);
 
         Assert.StartsWith("crosswalk:layout-conflict", Assert.Single(result.StartFailures!).Reason);

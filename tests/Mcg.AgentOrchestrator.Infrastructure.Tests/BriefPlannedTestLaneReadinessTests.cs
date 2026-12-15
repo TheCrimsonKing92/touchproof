@@ -112,7 +112,7 @@ public sealed class BriefPlannedTestLaneReadinessTests
             throw new InvalidOperationException("Preparation reached home resolution.");
         });
         var launchCalls = 0;
-        var runner = new BackgroundDispatchRunner(startProcess: _ =>
+        var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, startProcess: _ =>
         {
             launchCalls++;
             throw new InvalidOperationException("Unexpected worker launch.");
@@ -253,7 +253,7 @@ public sealed class BriefPlannedTestLaneReadinessTests
         Assert.Contains(fixture.Kernel.BuildProcessBatchPlan(fixture.Goal.Id, ProcessBatchActionKind.StartDispatches).Items,
             item => item.TaskId == fixture.Developer.Id && item.Status == ProcessBatchItemStatus.Ready);
         var launchCalls = 0;
-        var runner = new BackgroundDispatchRunner(startProcess: _ =>
+        var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, startProcess: _ =>
         {
             launchCalls++;
             throw new InvalidOperationException("Unexpected worker launch.");

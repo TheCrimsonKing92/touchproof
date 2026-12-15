@@ -14,7 +14,7 @@ public sealed class AdvanceLoopTestsDispatchProcessLeakGuard
         var root = InfrastructureTestSupport.CreateTempDirectory();
         var (kernel, goal, task) = PrepareDispatch(root);
         using var owned = new TestOwnedDispatchProcesses(kernel, goal);
-        var record = new BackgroundDispatchRunner().StartLatestDispatch(
+        var record = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(
             kernel, goal.Id, task.Id, OrchestratorWorkspace.ForDirectory(root).LogDirectory);
         using var host = Process.GetProcessById(record.ProcessId);
         var dispatchFile = DispatchFile(record);
@@ -40,7 +40,7 @@ public sealed class AdvanceLoopTestsDispatchProcessLeakGuard
         var root = InfrastructureTestSupport.CreateTempDirectory();
         var (kernel, goal, task) = PrepareDispatch(root);
         using var owned = new TestOwnedDispatchProcesses(kernel, goal);
-        var record = new BackgroundDispatchRunner().StartLatestDispatch(
+        var record = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(
             kernel, goal.Id, task.Id, OrchestratorWorkspace.ForDirectory(root).LogDirectory);
         var test = Assert.IsAssignableFrom<IXunitTest>(TestContext.Current.Test);
         Assert.Same(record, task.LastProcess);
@@ -71,7 +71,7 @@ public sealed class AdvanceLoopTestsDispatchProcessLeakGuard
             using var owned = new TestOwnedDispatchProcesses(kernel, goal);
             try
             {
-                var record = new BackgroundDispatchRunner().StartLatestDispatch(
+                var record = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(
                     kernel, goal.Id, task.Id, OrchestratorWorkspace.ForDirectory(root).LogDirectory);
                 Assert.True(DispatchProcessLeakGuard.HasHost(scopeId, record.ProcessId, DispatchFile(record)));
                 leakingReady.SetResult(record);
@@ -100,7 +100,7 @@ public sealed class AdvanceLoopTestsDispatchProcessLeakGuard
             using var owned = new TestOwnedDispatchProcesses(kernel, goal);
             try
             {
-                var record = new BackgroundDispatchRunner().StartLatestDispatch(
+                var record = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(
                     kernel, goal.Id, task.Id, OrchestratorWorkspace.ForDirectory(root).LogDirectory);
                 Assert.True(DispatchProcessLeakGuard.HasHost(scopeId, record.ProcessId, DispatchFile(record)));
                 var peer = await TestHangGuard.WaitAsync(leakingReady.Task.WaitAsync(cancellation.Token), "leaking peer launch");
@@ -137,7 +137,7 @@ public sealed class AdvanceLoopTestsDispatchProcessLeakGuard
         var root = InfrastructureTestSupport.CreateTempDirectory();
         var (kernel, goal, task) = PrepareDispatch(root);
         using var owned = new TestOwnedDispatchProcesses(kernel, goal);
-        var record = new BackgroundDispatchRunner().StartLatestDispatch(
+        var record = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(
             kernel, goal.Id, task.Id, OrchestratorWorkspace.ForDirectory(root).LogDirectory);
         using var host = Process.GetProcessById(record.ProcessId);
         Assert.Null(record.ProcessIdentityStartedAt);
@@ -154,7 +154,7 @@ public sealed class AdvanceLoopTestsDispatchProcessLeakGuard
         var root = InfrastructureTestSupport.CreateTempDirectory();
         var (kernel, goal, task) = PrepareDispatch(root);
         using var owned = new TestOwnedDispatchProcesses(kernel, goal);
-        var record = new BackgroundDispatchRunner().StartLatestDispatch(
+        var record = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(
             kernel, goal.Id, task.Id, OrchestratorWorkspace.ForDirectory(root).LogDirectory);
         using var host = Process.GetProcessById(record.ProcessId);
         Assert.Null(record.ProcessIdentityStartedAt);
@@ -184,7 +184,7 @@ public sealed class AdvanceLoopTestsDispatchProcessLeakGuard
                 throw new InvalidOperationException("ownership observation failed");
             });
             var failure = Assert.Throws<InvalidOperationException>(() =>
-                new BackgroundDispatchRunner().StartLatestDispatch(
+                new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(
                     kernel, goal.Id, task.Id, OrchestratorWorkspace.ForDirectory(root).LogDirectory));
             Assert.Equal("ownership observation failed", failure.Message);
             Assert.NotNull(startedHost);

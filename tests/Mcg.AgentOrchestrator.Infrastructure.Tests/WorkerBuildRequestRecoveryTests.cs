@@ -173,7 +173,8 @@ public sealed class WorkerBuildRequestRecoveryTests(ITestOutputHelper output)
         Process? compiler = null;
         SpawnProcessIdentity? hostIdentity = null;
         string? hostDiagnosticPath = null;
-        var runner = new BackgroundDispatchRunner(disableProcessStart: false, startProcess: start =>
+        var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+            disableProcessStart: false, startProcess: start =>
         {
             hostDiagnosticPath = DispatchProcessHost.ReadParameters(start.ArgumentList[^1]).HostDiagnosticPath;
             host = Process.Start(start);

@@ -333,7 +333,9 @@ internal sealed partial class GoalDispatchOperations
             safeBatch.Plan,
             OrderReadyBlockedDiagnostics(
                 [.. batch.Blocked.Where(item => !inventory.Blocked.ContainsKey(new TaskId(item.TaskId))),
-                 .. dispatchBlocks, .. offlineAssignments.Blocked, .. inventory.Blocked.Values], safeBatch.Blocked));
+                 .. dispatchBlocks, .. offlineAssignments.Blocked, .. inventory.Blocked.Values,
+                 .. (processes.StartRefusals ?? []).Select(refusal => refusal.ProviderHold).OfType<ReadyBlockedDiagnostic>()],
+                safeBatch.Blocked));
     }
 
     private static string? DrainBlockedProvider(GoalDrainPolicy? policy, string profileName, string? fallbackProvider)
@@ -432,7 +434,9 @@ internal sealed partial class GoalDispatchOperations
         ProviderAvailabilityResolver? providerAvailability = null,
         GoalDrainPolicy? drainPolicy = null)
     {
-        runner ??= OperatorCancelAwareDispatchRunner.ForWorkspace(workspace, completionBuildEvidence: null, conductorPolicy: conductorPolicy);
+        runner ??= OperatorCancelAwareDispatchRunner.ForWorkspace(workspace, completionBuildEvidence: null,
+            conductorPolicy: conductorPolicy,
+            launchGate: ProviderHoldDispatchLaunchGate.ForWorkspace(workspace, profiles, providerAvailability));
         var logRoot = workspace.LogDirectory;
         var intentStore = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, logRoot);
         var plan = kernel.BuildProcessBatchPlan(goal.Id, ProcessBatchActionKind.StartDispatches);
@@ -676,6 +680,15 @@ internal sealed partial class GoalDispatchOperations
                         return true;
                     },
                 taskIntentAdmission: intentAdmission);
+            if (startResult.LaunchRefusal is { } refusal)
+            {
+                startRefusals.Add(new DispatchProcessStartRefusal(task.Id, refusal.Reason)
+                {
+                    ProviderHold = (refusal as ProviderHoldLaunchRefusal)?.Diagnostic
+                });
+                continue;
+            }
+
             if (startResult.RecoveryAction is { } action)
             {
                 recoveryActions.Add(action);

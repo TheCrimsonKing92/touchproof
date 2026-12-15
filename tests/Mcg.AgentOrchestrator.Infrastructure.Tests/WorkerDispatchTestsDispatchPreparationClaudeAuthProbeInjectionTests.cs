@@ -28,7 +28,8 @@ public sealed class WorkerDispatchTestsDispatchPreparationClaudeAuthProbeInjecti
                 if (phase == DispatchRecordCheckpointPhase.BeforeProcessStart) processStartCheckpoints++;
                 fixture.Repository.SaveAsync(kernel).GetAwaiter().GetResult();
             },
-            runner: new BackgroundDispatchRunner(disableProcessStart: true, startProcess: _ =>
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                disableProcessStart: true, startProcess: _ =>
             {
                 processStartCalls++;
                 throw new InvalidOperationException("Prevented retry reached the process launch seam.");
@@ -70,7 +71,8 @@ public sealed class WorkerDispatchTestsDispatchPreparationClaudeAuthProbeInjecti
                 if (phase == DispatchRecordCheckpointPhase.BeforeProcessStart) processStartCheckpoints++;
                 fixture.Repository.SaveAsync(kernel).GetAwaiter().GetResult();
             },
-            runner: new BackgroundDispatchRunner(disableProcessStart: true, startProcess: _ =>
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                disableProcessStart: true, startProcess: _ =>
             {
                 processStartCalls++;
                 throw new InvalidOperationException("Disabled start reached the process launch seam.");

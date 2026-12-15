@@ -166,7 +166,7 @@ public sealed class DeveloperReducedPackageTests : WorkerDispatchTestSupport
                 var stopAtCheckpoint = new InvalidOperationException("Prepared dispatch reached the process checkpoint.");
                 var observed = Assert.Throws<InvalidOperationException>(() => operations.StartSubscriptionReadyTasks(
                     kernel, workspace, goal, agents, profiles, conductorPolicy: policy,
-                    runner: new BackgroundDispatchRunner(disableProcessStart: true),
+                    runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
                     sandboxOptions: new WorkerSandboxOptions(false, WorkerSandboxOptions.DefaultAccount,
                         WorkerSandboxOptions.DefaultCredentialTarget),
                     commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,

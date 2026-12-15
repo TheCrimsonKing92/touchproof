@@ -122,7 +122,8 @@ public sealed class ConductorMissingWorktreeRecoveryTests : GoalWorktreeRecovery
             // The real recorded-start path must restore artifacts itself. Stop at the
             // controlled process boundary; never launch a subscription CLI in this fixture.
             var stop = Assert.Throws<InvalidOperationException>(() => operations.StartDispatches(
-                f.Kernel, workspace, goal, runner: new BackgroundDispatchRunner(disableProcessStart: true),
+                f.Kernel, workspace, goal, runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                    disableProcessStart: true),
                 sandboxOptions: sandbox));
             Assert.Contains("process start is disabled", stop.Message, StringComparison.OrdinalIgnoreCase);
             reachedStart = true;
@@ -210,7 +211,8 @@ public sealed class ConductorMissingWorktreeRecoveryTests : GoalWorktreeRecovery
             f.AssertRestored();
             Assert.False(operations.ShouldRefreshPreparedDispatchBeforeStart(task, refreshBeforeStart: true));
             var stop = Assert.Throws<InvalidOperationException>(() => operations.StartDispatches(
-                f.Kernel, workspace, goal, runner: new BackgroundDispatchRunner(disableProcessStart: true),
+                f.Kernel, workspace, goal, runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                    disableProcessStart: true),
                 sandboxOptions: sandbox));
             Assert.Contains("process start is disabled", stop.Message, StringComparison.OrdinalIgnoreCase);
             // The real start path restored both inputs before reaching its disabled process boundary.
