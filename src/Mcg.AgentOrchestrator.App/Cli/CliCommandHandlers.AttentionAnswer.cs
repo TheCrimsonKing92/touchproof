@@ -18,7 +18,7 @@ internal static partial class CliCommandHandlers
         parts = OperatorIntentSubmissionWait.Strip(parts, out var waitSeconds);
         if (waitSeconds.HasValue && emitAgentReadEnvelope)
             throw new ArgumentException(CliCommandHelp.AttentionUsage);
-        var answerParts = AttentionAnswerMetadata.WithoutAnswerMetadataFlags(parts);
+        var answerParts = AttentionAnswerMetadata.WithoutAnswerMetadataFlags(parts, out var verdict);
         var amendmentDisposition = PlannerBriefAmendmentDispositions.ParseFlag(GetFlagValue(parts, "--amendment"));
         var (route, cause) = AttentionAnswerMetadata.GetAnswerRoute(parts);
         if (answerParts.Count < 4)
@@ -81,12 +81,12 @@ internal static partial class CliCommandHandlers
             goal ??= context.Kernel.Goals.FirstOrDefault(candidate =>
                 string.Equals(candidate.Id.Value, clarification!.GoalId, StringComparison.OrdinalIgnoreCase))
                 ?? throw new KeyNotFoundException($"Goal '{clarification!.GoalId}' for clarification '{id}' was not found.");
-            target = (OperatorAnswerTargetKind.Clarification, Orchestration.FeasibilityAnswerForm.RequireSubmittable(clarification!, answer, route is not null).Id);
+            target = (OperatorAnswerTargetKind.Clarification, AttentionAnswerMetadata.ResolveClarificationTarget(clarification!, answer, route is not null, verdict));
         }
 
     Submit:
-        AttentionAnswerMetadata.ValidateBriefEdits(context, goal!, target, scopeGrant, amendmentDisposition,
-            clarification, criterionOwnerMapping);
+        AttentionAnswerMetadata.ValidateAnswerMetadata(context, goal!, target, scopeGrant, amendmentDisposition,
+            clarification, criterionOwnerMapping, verdict, route, answer);
         if (amendmentDisposition is not null && (target.Kind != OperatorAnswerTargetKind.HumanInput ||
             !context.Kernel.HumanInputRequests.Any(request => request.Id.Value == target.Id && request.Amendment is not null)))
             throw new ArgumentException("--amendment requires a request carrying a Planner brief amendment payload.");
@@ -95,7 +95,7 @@ internal static partial class CliCommandHandlers
         var intentId = Guid.NewGuid().ToString("N");
         var payload = new AnswerOperatorIntentPayload(target.Kind, target.Id, goal!.Id.Value, answer,
             attribution.ActorKind, AttentionAnswerMetadata.GetAnswerEvidence(parts), GetFlagValue(parts, "--precedent"),
-            route, cause, amendmentDisposition, scopeGrant, criterionOwnerMapping);
+            route, cause, amendmentDisposition, scopeGrant, criterionOwnerMapping, Verdict: verdict);
         var intent = new OperatorIntentRecord(
             intentId, GetFlagValue(parts, "--idempotency-key") ?? intentId,
             OperatorIntentVerbs.Answer, goal.Id.Value, TaskId: null,

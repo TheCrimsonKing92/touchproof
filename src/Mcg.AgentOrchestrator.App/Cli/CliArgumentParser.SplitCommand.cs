@@ -123,10 +123,12 @@ public static IReadOnlyList<string> SplitCommand(string line)
     {
         if (remainder.StartsWith("answer ", StringComparison.OrdinalIgnoreCase))
         {
-            var jsonFlag = System.Text.RegularExpressions.Regex.Matches(remainder,
-                "\"(?:\\\\.|[^\"\\\\])*\"|(?<json>(?:^|\\s)--json(?=\\s|$))",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase)
-                .FirstOrDefault(match => match.Groups["json"].Success);
+            var flags = System.Text.RegularExpressions.Regex.Matches(remainder,
+                "\"(?:\\\\.|[^\"\\\\])*\"|(?<json>(?:^|\\s)--json(?=\\s|$))|(?<verdict>(?:^|\\s)--verdict(?=[=\\s]|$))",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (flags.Any(match => match.Groups["verdict"].Success))
+                return [command, .. TokenizeQuotedArguments(remainder)];
+            var jsonFlag = flags.FirstOrDefault(match => match.Groups["json"].Success);
             if (jsonFlag is not null)
                 return [.. SplitCommand($"{command} {remainder.Remove(jsonFlag.Index, jsonFlag.Length)}"), "--json"];
         }
