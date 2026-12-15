@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -19,47 +20,51 @@ public sealed class ConductorSupervisorQuiescenceRecordTests
     public async Task QuiescenceRefusal_RecordsSuccessorCommitAndEmitsOneEvent(string drain, string reason)
     {
         using var fixture = new Fixture();
-        var record = fixture.Record;
-        record.Record(OtherCommit);
 
         for (var refusal = 1; refusal <= 2; refusal++)
         {
+            fixture.SuccessorCommit = refusal == 1 ? Successor : OtherCommit;
             Assert.Equal(0, await fixture.RunAsync(drain));
             Assert.False(fixture.SuccessorLaunched);
             Assert.Equal(0, fixture.SetupCalls);
-            Assert.True(fixture.Record.Contains(Successor));
-            Assert.True(fixture.Record.Contains(OtherCommit));
+            Assert.True(fixture.Record.IsSet());
+            AssertRecordedDiagnostics(fixture.Record, fixture.SuccessorCommit, fixture.UtcNow);
             var events = fixture.Events.Where(line => line.StartsWith(RecordedEvent, StringComparison.Ordinal)).ToArray();
             Assert.Equal(refusal, events.Length);
-            Assert.Contains($"successor={Successor} reason={reason}", events[^1], StringComparison.Ordinal);
-            Assert.Contains(fixture.Events, line => line.Contains("phase=schema-upgrade reason=" + reason, StringComparison.Ordinal));
+            Assert.Contains($"successor={fixture.SuccessorCommit} reason={reason}", events[^1], StringComparison.Ordinal);
+            Assert.Contains(fixture.Events, line => line.Contains($"phase=schema-upgrade reason={reason} ", StringComparison.Ordinal) &&
+                line.Contains("detail=Exited child's relaunch log does not prove quiescence. recovery=", StringComparison.Ordinal));
         }
     }
 
     [Xunit.Fact]
-    public async Task RecordedCommit_QuiescedHandoffAppliesAndClearsRecord()
+    public async Task RecordedCommit_DifferentQuiescedSuccessorAppliesAndClearsRecord()
     {
         using var fixture = new Fixture();
-        fixture.Record.Record(OtherCommit);
         Assert.Equal(0, await fixture.RunAsync(BusyDrain));
-        Assert.True(fixture.Record.Contains(Successor));
+        Assert.True(fixture.Record.IsSet());
+        AssertRecordedDiagnostics(fixture.Record, Successor, fixture.UtcNow);
         Assert.False(fixture.SuccessorLaunched);
 
+        fixture.SuccessorCommit = OtherCommit;
         Assert.Equal(0, await fixture.RunAsync(QuietDrain));
 
         Assert.Equal(1, fixture.SetupCalls);
         Assert.True(fixture.SuccessorLaunched);
-        Assert.False(fixture.Record.Contains(Successor));
-        Assert.True(fixture.Record.Contains(OtherCommit));
+        Assert.False(fixture.Record.IsSet());
         Assert.Contains(fixture.Events, line => line.Contains("path=quiesced result=applied", StringComparison.Ordinal));
         var cleared = Assert.Single(fixture.Events, line => line.StartsWith(ClearedEvent, StringComparison.Ordinal));
-        Assert.Contains($"successor={Successor}", cleared, StringComparison.Ordinal);
+        Assert.Contains($"successor={OtherCommit}", cleared, StringComparison.Ordinal);
     }
 
-    [Xunit.Fact]
-    public async Task ExpandOnlyPlan_AppliesOnlineAndRecordsNothing()
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task ExpandOnlyPlan_AppliesOnlineAndLeavesFlagClear(bool previouslySet)
     {
         using var fixture = new Fixture { Expand = true };
+        if (previouslySet)
+            fixture.Record.Set(OtherCommit, fixture.UtcNow);
 
         Assert.Equal(0, await fixture.RunAsync(BusyDrain));
 
@@ -67,16 +72,41 @@ public sealed class ConductorSupervisorQuiescenceRecordTests
         Assert.True(fixture.SuccessorLaunched);
         Assert.Contains(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE_ONLINE ", StringComparison.Ordinal));
         Assert.DoesNotContain(fixture.Events, line => line.StartsWith(RecordedEvent, StringComparison.Ordinal));
-        Assert.False(File.Exists(fixture.Record.Path));
+        Assert.False(fixture.Record.IsSet());
+        Assert.Equal(previouslySet ? 1 : 0,
+            fixture.Events.Count(line => line.StartsWith(ClearedEvent, StringComparison.Ordinal)));
+    }
+
+    [Xunit.Fact]
+    public async Task UnchangedSchemaStep_ClearsFlagBeforeSuccessorLaunch()
+    {
+        using var fixture = new Fixture { StoresCurrent = true };
+        fixture.Record.Set(OtherCommit, fixture.UtcNow);
+
+        Assert.Equal(0, await fixture.RunAsync(BusyDrain));
+
+        Assert.Equal(0, fixture.SetupCalls);
+        Assert.True(fixture.SuccessorLaunched);
+        Assert.False(fixture.FlagSetAfterSchemaStep);
+        Assert.False(fixture.Record.IsSet());
+        Assert.Contains(fixture.Events, line => line.Contains("path=unchanged result=unchanged", StringComparison.Ordinal));
+        Assert.Single(fixture.Events, line => line.StartsWith(ClearedEvent, StringComparison.Ordinal));
+        Assert.DoesNotContain(fixture.Events, line => line.StartsWith(RecordedEvent, StringComparison.Ordinal));
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData("held-lock", "quiescence")]
-    [Xunit.InlineData("plan-unavailable", "plan-unavailable")]
-    [Xunit.InlineData("backup", "backup")]
-    public async Task UnrelatedHandoffFailure_RecordsNothing(string failure, string expectedReason)
+    [Xunit.InlineData("held-lock", "quiescence", false)]
+    [Xunit.InlineData("plan-unavailable", "plan-unavailable", false)]
+    [Xunit.InlineData("backup", "backup", false)]
+    [Xunit.InlineData("held-lock", "quiescence", true)]
+    [Xunit.InlineData("plan-unavailable", "plan-unavailable", true)]
+    [Xunit.InlineData("backup", "backup", true)]
+    public async Task UnrelatedHandoffFailure_PreservesFlag(string failure, string expectedReason, bool previouslySet)
     {
         using var fixture = new Fixture { PlanUnavailable = failure == "plan-unavailable" };
+        var recordedAt = fixture.UtcNow;
+        if (previouslySet)
+            fixture.Record.Set(OtherCommit, recordedAt);
         if (failure == "backup")
             File.WriteAllText(Path.Combine(fixture.StateDirectory, "backups"), "blocks backup directory creation");
         using var heldLease = failure == "held-lock" ? ConductorLoopLease.Acquire(fixture.StateDirectory) : null;
@@ -87,27 +117,31 @@ public sealed class ConductorSupervisorQuiescenceRecordTests
         Assert.False(fixture.SuccessorLaunched);
         Assert.Contains(fixture.Events, line => line.Contains($"phase=schema-upgrade reason={expectedReason} ", StringComparison.Ordinal));
         Assert.DoesNotContain(fixture.Events, line => line.StartsWith(RecordedEvent, StringComparison.Ordinal));
-        Assert.False(File.Exists(fixture.Record.Path));
+        Assert.DoesNotContain(fixture.Events, line => line.StartsWith(ClearedEvent, StringComparison.Ordinal));
+        Assert.Equal(previouslySet, fixture.Record.IsSet());
+        if (previouslySet)
+            AssertRecordedDiagnostics(fixture.Record, OtherCommit, recordedAt);
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData(BusyDrain, "LOOP_HANDOFF_QUIESCENCE_RECORD_FAILED ", false)]
-    [Xunit.InlineData(QuietDrain, "LOOP_HANDOFF_QUIESCENCE_CLEAR_FAILED ", true)]
-    public async Task PersistenceFailure_PreservesHandoffOutcome(string drain, string failureEvent, bool applied)
+    [Xunit.InlineData(false, "LOOP_HANDOFF_QUIESCENCE_RECORD_FAILED ", "schema-upgrade")]
+    [Xunit.InlineData(true, "LOOP_HANDOFF_QUIESCENCE_CLEAR_FAILED ", "stage")]
+    public async Task PersistenceFailure_ReportsFailureAndFallsBack(bool storesCurrent, string failureEvent, string phase)
     {
-        using var fixture = new Fixture();
-        Directory.CreateDirectory(Path.GetDirectoryName(fixture.Record.Path)!);
-        File.WriteAllText(fixture.Record.Path, "{");
+        using var fixture = new Fixture { StoresCurrent = storesCurrent };
+        Directory.CreateDirectory(fixture.Record.Path);
 
-        Assert.Equal(0, await fixture.RunAsync(drain));
+        Assert.Equal(0, await fixture.RunAsync(BusyDrain));
 
-        Assert.Equal(applied, fixture.SuccessorLaunched);
-        Assert.Equal(applied ? 1 : 0, fixture.SetupCalls);
+        Assert.False(fixture.SuccessorLaunched);
+        Assert.Equal(0, fixture.SetupCalls);
         var failed = Assert.Single(fixture.Events, line => line.StartsWith(failureEvent, StringComparison.Ordinal));
         Assert.Contains($"successor={Successor}", failed, StringComparison.Ordinal);
+        Assert.Contains(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_FAILED ", StringComparison.Ordinal) &&
+            line.Contains($"phase={phase} ", StringComparison.Ordinal));
         Assert.DoesNotContain(fixture.Events, line => line.StartsWith(RecordedEvent, StringComparison.Ordinal));
         Assert.DoesNotContain(fixture.Events, line => line.StartsWith(ClearedEvent, StringComparison.Ordinal));
-        Assert.Equal("{", File.ReadAllText(fixture.Record.Path));
+        Assert.True(Directory.Exists(fixture.Record.Path));
     }
 
     [Xunit.Fact]
@@ -117,48 +151,47 @@ public sealed class ConductorSupervisorQuiescenceRecordTests
         var reader = fixture.Record;
         var writer = QuiescenceRequiredCommitRecord.ForContinuityDirectory(Path.GetDirectoryName(reader.Path)!);
         Assert.Equal(reader.Path, writer.Path);
-        Assert.False(reader.Contains(Successor));
-        Assert.False(writer.Clear(Successor));
+        Assert.False(reader.IsSet());
+        Assert.False(writer.Clear());
         Assert.False(File.Exists(reader.Path));
 
-        writer.Record(Successor.ToUpperInvariant());
-        writer.Record(OtherCommit);
-        writer.Record(Successor);
-        Assert.True(reader.Contains(Successor));
-        Assert.True(writer.Clear(Successor));
-        Assert.False(writer.Clear(Successor));
-        Assert.False(reader.Contains(Successor));
-        Assert.True(reader.Contains(OtherCommit));
-
+        writer.Set(Successor, fixture.UtcNow);
+        Assert.True(reader.IsSet());
+        AssertRecordedDiagnostics(reader, Successor, fixture.UtcNow);
         using var other = new Fixture();
-        Assert.False(other.Record.Contains(OtherCommit));
+        Assert.False(other.Record.IsSet());
+
+        Assert.True(writer.Clear());
+        Assert.False(writer.Clear());
+        Assert.False(reader.IsSet());
+        Assert.False(File.Exists(reader.Path));
     }
 
-    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
-    public async Task ConcurrentRecordAndClear_PreserveUnrelatedEntries()
+    [Xunit.Fact]
+    public void Set_ReplacesAnUnreadableRecordAndPublishesOnlyTheFlag()
     {
         using var fixture = new Fixture();
-        var unchanged = new string('d', 40);
-        fixture.Record.Record(Successor);
-        fixture.Record.Record(unchanged);
-        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var record = Task.Run(async () =>
-        {
-            await start.Task;
-            fixture.Record.Record(OtherCommit);
-        });
-        var clear = Task.Run(async () =>
-        {
-            await start.Task;
-            Assert.True(fixture.Record.Clear(Successor));
-        });
-        start.SetResult();
+        var record = fixture.Record;
+        var directory = Path.GetDirectoryName(record.Path)!;
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(record.Path, "{");
+        Assert.Throws<InvalidDataException>(() => record.IsSet());
 
-        await Task.WhenAll(record, clear);
+        record.Set(OtherCommit, fixture.UtcNow.ToOffset(TimeSpan.FromHours(-6)));
 
-        Assert.False(fixture.Record.Contains(Successor));
-        Assert.True(fixture.Record.Contains(OtherCommit));
-        Assert.True(fixture.Record.Contains(unchanged));
+        Assert.True(record.IsSet());
+        AssertRecordedDiagnostics(record, OtherCommit, fixture.UtcNow);
+        Assert.Equal(record.Path, Assert.Single(Directory.EnumerateFileSystemEntries(directory)));
+    }
+
+    private static void AssertRecordedDiagnostics(QuiescenceRequiredCommitRecord record, string commit, DateTimeOffset utcNow)
+    {
+        using var contents = JsonDocument.Parse(File.ReadAllText(record.Path));
+        Assert.Equal(1, contents.RootElement.GetProperty("version").GetInt32());
+        Assert.Equal(commit, contents.RootElement.GetProperty("commit").GetString());
+        var recordedAt = contents.RootElement.GetProperty("recordedAtUtc").GetDateTimeOffset();
+        Assert.Equal(TimeSpan.Zero, recordedAt.Offset);
+        Assert.Equal(utcNow, recordedAt);
     }
 
     private sealed class Fixture : IDisposable
@@ -167,6 +200,9 @@ public sealed class ConductorSupervisorQuiescenceRecordTests
         private int _version = 1;
         internal bool Expand { get; init; }
         internal bool PlanUnavailable { get; init; }
+        internal bool StoresCurrent { get => _version == 2; init => _version = value ? 2 : 1; }
+        internal string SuccessorCommit { get; set; } = Successor;
+        internal DateTimeOffset UtcNow { get; private set; } = DateTimeOffset.UnixEpoch;
         internal string StateDirectory { get; }
         private string ContinuityDirectory => Path.Combine(StateDirectory, "continuity");
         private string SuccessorDll => Path.Combine(_root, "successor", "Mcg.AgentOrchestrator.App.dll");
@@ -176,19 +212,22 @@ public sealed class ConductorSupervisorQuiescenceRecordTests
         internal List<string> Events { get; } = [];
         internal int SetupCalls { get; private set; }
         internal bool SuccessorLaunched { get; private set; }
+        internal bool FlagSetAfterSchemaStep { get; private set; }
 
         internal Fixture() => StateDirectory = Directory.CreateDirectory(Path.Combine(_root, ".orchestrator")).FullName;
 
         internal Task<int> RunAsync(string drain)
         {
             SuccessorLaunched = false;
+            UtcNow = UtcNow.AddSeconds(1);
             var upgrade = new ConductorHandoffSchemaUpgrade(StateDirectory, _root, RunSetupCommand);
             var supervisor = new ConductorContinuitySupervisor(new ChildHost(this, drain), new RecordingEvents(),
-                schemaUpgrade: upgrade, stageSuccessorWithHook: (hook, token) =>
+                timeProvider: new FixedTime(UtcNow), schemaUpgrade: upgrade, stageSuccessorWithHook: (hook, token) =>
                 {
-                    hook(SuccessorDll, Successor, token);
+                    hook(SuccessorDll, SuccessorCommit, token);
+                    FlagSetAfterSchemaStep = Record.IsSet();
                     Assert.Equal(2, _version);
-                    return new(Path.GetDirectoryName(SuccessorDll)!, SuccessorDll, Successor, Successor, "fixture self-check passed");
+                    return new(Path.GetDirectoryName(SuccessorDll)!, SuccessorDll, SuccessorCommit, SuccessorCommit, "fixture self-check passed");
                 },
                 inspectStores: () => [new(Store, StorePath, _version, 1)],
                 appendConductEvent: (_, _, detail) => Events.Add(detail),
@@ -247,6 +286,11 @@ public sealed class ConductorSupervisorQuiescenceRecordTests
                 return Task.FromResult(new ConductorSupervisorProcessResult(0, 101));
             }
         }
+    }
+
+    private sealed class FixedTime(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
     }
 
     private sealed class RecordingEvents : IRunEventStore

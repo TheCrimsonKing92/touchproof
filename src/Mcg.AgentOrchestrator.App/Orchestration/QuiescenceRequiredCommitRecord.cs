@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 
@@ -22,80 +20,7 @@ internal sealed class QuiescenceRequiredCommitRecord
     internal static QuiescenceRequiredCommitRecord ForContinuityDirectory(string directory) =>
         new(System.IO.Path.Combine(directory, FileName));
 
-    internal bool Contains(string commit)
-    {
-        var normalized = NormalizeCommit(commit);
-        return Read().Contains(normalized);
-    }
-
-    internal void Record(string commit) => Update(commit, add: true);
-
-    internal bool Clear(string commit) => Update(commit, add: false);
-
-    internal void ObserveHandoff(ConductorHandoffSchemaUpgrade.Outcome outcome, string commit, int attempt,
-        Action<string> emit)
-    {
-        if (outcome is { Failed: true, SetupStarted: false, Online: false, Detail: QuiescenceRefusal })
-        {
-            try
-            {
-                Record(commit);
-                emit($"LOOP_HANDOFF_QUIESCENCE_REQUIRED_RECORDED attempt={attempt} successor={commit} reason={outcome.Reason}");
-            }
-            catch (Exception error) when (IsPersistenceFailure(error))
-            {
-                emit($"LOOP_HANDOFF_QUIESCENCE_RECORD_FAILED attempt={attempt} successor={commit} error={Describe(error)}");
-            }
-        }
-        else if (outcome.Applied)
-        {
-            try
-            {
-                if (Clear(commit))
-                    emit($"LOOP_HANDOFF_QUIESCENCE_REQUIRED_CLEARED attempt={attempt} successor={commit}");
-            }
-            catch (Exception error) when (IsPersistenceFailure(error))
-            {
-                emit($"LOOP_HANDOFF_QUIESCENCE_CLEAR_FAILED attempt={attempt} successor={commit} error={Describe(error)}");
-            }
-        }
-    }
-
-    private bool Update(string commit, bool add)
-    {
-        var normalized = NormalizeCommit(commit);
-        var identity = OperatingSystem.IsWindows() ? Path.ToUpperInvariant() : Path;
-        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
-        var prefix = OperatingSystem.IsWindows() ? @"Global\" : "";
-        using var writer = new Mutex(false, prefix + "mcg-quiescence-required-commits-" + key);
-        try
-        {
-            if (!writer.WaitOne(TimeSpan.FromSeconds(5)))
-                throw new TimeoutException("Timed out waiting for the quiescence record writer.");
-        }
-        catch (AbandonedMutexException)
-        {
-            // The previous writer exited. Only the published version is authoritative.
-        }
-
-        try
-        {
-            var commits = Read();
-            var changed = add ? commits.Add(normalized) : commits.Remove(normalized);
-            if (changed)
-            {
-                var contents = new Contents(Version, commits.Order(StringComparer.Ordinal).ToArray());
-                AtomicFile.WriteAllBytes(Path, JsonSerializer.SerializeToUtf8Bytes(contents, JsonOptions), flushToDisk: true);
-            }
-            return changed;
-        }
-        finally
-        {
-            writer.ReleaseMutex();
-        }
-    }
-
-    private HashSet<string> Read()
+    internal bool IsSet()
     {
         FileStream stream;
         try
@@ -104,30 +29,92 @@ internal sealed class QuiescenceRequiredCommitRecord
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new(StringComparer.Ordinal);
+            return false;
         }
 
         using (stream)
         {
-            var contents = JsonSerializer.Deserialize<Contents>(stream, JsonOptions);
-            if (contents is not { Version: Version, Commits: not null })
+            Contents? contents;
+            try
+            {
+                contents = JsonSerializer.Deserialize<Contents>(stream, JsonOptions);
+            }
+            catch (JsonException error)
+            {
+                throw new InvalidDataException("Invalid or unsupported quiescence record.", error);
+            }
+
+            if (contents is not { Version: Version, RecordedAtUtc: { } recordedAtUtc } ||
+                recordedAtUtc.Offset != TimeSpan.Zero)
                 throw new InvalidDataException("Invalid or unsupported quiescence record.");
 
-            return contents.Commits.Select(NormalizeCommit).ToHashSet(StringComparer.Ordinal);
+            ValidateCommit(contents.Commit);
+            return true;
         }
     }
 
-    private static string NormalizeCommit(string? commit) =>
-        commit is { Length: 40 or 64 } && commit.All(char.IsAsciiHexDigit)
-            ? commit.ToLowerInvariant()
-            : throw new InvalidDataException("The quiescence record requires a full Git commit ID.");
+    internal void Set(string commit, DateTimeOffset recordedAt)
+    {
+        ValidateCommit(commit);
+        var contents = new Contents(Version, commit, recordedAt.ToUniversalTime());
+        AtomicFile.WriteAllBytes(Path, JsonSerializer.SerializeToUtf8Bytes(contents, JsonOptions), flushToDisk: true);
+    }
+
+    internal bool Clear()
+    {
+        try
+        {
+            _ = File.GetAttributes(Path);
+            File.Delete(Path);
+            return true;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    internal void ObserveHandoff(ConductorHandoffSchemaUpgrade.Outcome outcome, string commit, int attempt,
+        DateTimeOffset utcNow, Action<string> emit)
+    {
+        if (outcome is { Failed: true, SetupStarted: false, Online: false, Detail: QuiescenceRefusal })
+        {
+            try
+            {
+                Set(commit, utcNow);
+                emit($"LOOP_HANDOFF_QUIESCENCE_REQUIRED_RECORDED attempt={attempt} successor={commit} reason={outcome.Reason}");
+            }
+            catch (Exception error) when (IsPersistenceFailure(error))
+            {
+                emit($"LOOP_HANDOFF_QUIESCENCE_RECORD_FAILED attempt={attempt} successor={commit} error={Describe(error)}");
+            }
+        }
+        else if (!outcome.Failed)
+        {
+            try
+            {
+                if (Clear())
+                    emit($"LOOP_HANDOFF_QUIESCENCE_REQUIRED_CLEARED attempt={attempt} successor={commit}");
+            }
+            catch (Exception error) when (IsPersistenceFailure(error))
+            {
+                emit($"LOOP_HANDOFF_QUIESCENCE_CLEAR_FAILED attempt={attempt} successor={commit} error={Describe(error)}");
+                throw;
+            }
+        }
+    }
+
+    private static void ValidateCommit(string? commit)
+    {
+        if (commit is not { Length: 40 or 64 } || !commit.All(char.IsAsciiHexDigit))
+            throw new InvalidDataException("The quiescence record requires a full Git commit ID.");
+    }
 
     private static bool IsPersistenceFailure(Exception error) =>
-        error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or
-            TimeoutException or System.Security.SecurityException or WaitHandleCannotBeOpenedException;
+        error is IOException or UnauthorizedAccessException or InvalidDataException or System.Security.SecurityException;
 
     private static string Describe(Exception error) =>
         $"{error.GetType().Name}:{OneLineText.Flatten(error.Message, new(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false)).Trim()}";
 
-    private sealed record Contents(int Version, string[] Commits);
+    private sealed record Contents(int Version, string? Commit, DateTimeOffset? RecordedAtUtc);
 }
