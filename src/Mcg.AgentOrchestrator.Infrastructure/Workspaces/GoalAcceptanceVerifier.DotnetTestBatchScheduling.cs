@@ -9,15 +9,13 @@ public sealed partial class GoalAcceptanceVerifier
         int? slotIndex,
         DotnetBuildEnvironmentLease? lease,
         DotnetTestBuildPhase? buildPhase,
-        int budget)
-    {
-        return AcceptanceDotnetTestBatchScheduler.CanOverlap(checks,
+        int budget) =>
+        AcceptanceDotnetTestBatchScheduler.CanOverlap(checks,
             slotIndex is not null && lease is not null && buildPhase is not null, budget,
             check => check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
                      UsesMicrosoftTestingPlatform(check),
             check => TryGetInfrastructurePartitionId(check, out _, out _),
-            check => check.ExclusiveResourceKeys.Count > 0);
-    }
+            check => check.ExclusiveResourceKeys);
 
     private async Task<CheckBatchResult> RunOverlappedDotnetTestBatchAsync(
         IReadOnlyList<AcceptanceManifestCheck> checks,
@@ -47,7 +45,8 @@ public sealed partial class GoalAcceptanceVerifier
                     stopToken).ConfigureAwait(false);
                 return (new CheckBatchResult([run.Result], run.Retried),
                     !run.Result.Passed && !continueAfterFailure && ShouldStopAfterFailedCheck(cacheContext, check));
-            }, cancellationToken, check => LaneWaitCollector?.Begin(check.Name)).ConfigureAwait(false);
+            }, cancellationToken, check => LaneWaitCollector?.Begin(check.Name),
+            exclusiveResourceKeys: check => check.ExclusiveResourceKeys).ConfigureAwait(false);
         var results = parts.Where(part => part is not null).SelectMany(part => part!.Results).ToArray();
         return new CheckBatchResult(cacheContext?.ApplySharedApparatusInvalidation(results) ?? results,
             parts.Any(part => part?.Retried == true));

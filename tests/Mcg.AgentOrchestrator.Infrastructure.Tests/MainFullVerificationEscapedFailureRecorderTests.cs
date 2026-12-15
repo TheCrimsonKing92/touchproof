@@ -118,7 +118,8 @@ public sealed class MainFullVerificationEscapedFailureRecorderTests
 
         var result = MainFullVerificationRunner.ConcludeAndRecord(
             FailingVerification(fixture, Failure, SecondFailure), Attribute,
-            (test, _) => new(test == Failure ? Confirmed : Unconfirmed), Main,
+            (tests, _) => tests.ToDictionary(test => test,
+                test => new MainFullVerificationRerun(test == Failure ? Confirmed : Unconfirmed)), Main,
             fixture.Store, ledger, () => fixture.Now, errors.Add, TestContext.Current.CancellationToken);
 
         Assert.Equal("failed", result.Outcome);
@@ -140,7 +141,8 @@ public sealed class MainFullVerificationEscapedFailureRecorderTests
         var errors = new List<string>();
 
         var result = MainFullVerificationRunner.ConcludeAndRecord(
-            FailingVerification(fixture, Failure), Attribute, (_, _) => new(unavailable ? Unavailable : Unconfirmed),
+            FailingVerification(fixture, Failure), Attribute, (tests, token) => tests.ToDictionary(test => test,
+                _ => new MainFullVerificationRerun(unavailable ? Unavailable : Unconfirmed)),
             Main, fixture.Store, ledger, () => fixture.Now, errors.Add, TestContext.Current.CancellationToken);
 
         Assert.Equal(outcome, result.Outcome);
@@ -175,9 +177,9 @@ public sealed class MainFullVerificationEscapedFailureRecorderTests
         var errors = new List<string>();
         var verification = FailingVerification(fixture, Failure);
         var token = TestContext.Current.CancellationToken;
-        var expected = MainFullVerificationRunner.Conclude(verification, Attribute, (_, _) => new(Confirmed), token);
+        var expected = MainFullVerificationRunner.Conclude(verification, Attribute, ConfirmAll, token);
 
-        var actual = MainFullVerificationRunner.ConcludeAndRecord(verification, Attribute, (_, _) => new(Confirmed),
+        var actual = MainFullVerificationRunner.ConcludeAndRecord(verification, Attribute, ConfirmAll,
             Main, fixture.Store, ledger, () => fixture.Now, errors.Add, token);
 
         Assert.Equal(expected.Outcome, actual.Outcome);
@@ -193,6 +195,10 @@ public sealed class MainFullVerificationEscapedFailureRecorderTests
             expected, Main, fixture.Store, ledger, fixture.Now, errors.Add));
         AssertRecordingError(Assert.Single(errors));
     }
+
+    private static IReadOnlyDictionary<string, MainFullVerificationRerun> ConfirmAll(
+        IReadOnlyList<string> tests, CancellationToken cancellationToken) =>
+        tests.ToDictionary(test => test, _ => new MainFullVerificationRerun(Confirmed));
 
     private static MainFullVerificationResult Failed() => new("failed", Failures: [new(Failure, Landing, Goal)]);
 
