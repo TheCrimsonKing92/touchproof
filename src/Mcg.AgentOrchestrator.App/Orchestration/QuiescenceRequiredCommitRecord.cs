@@ -127,7 +127,7 @@ internal sealed class QuiescenceRequiredCommitRecord
             TimeoutException or System.Security.SecurityException or WaitHandleCannotBeOpenedException;
 
     private static string Describe(Exception error) =>
-        $"{error.GetType().Name}:{error.Message.Replace('\r', ' ').Replace('\n', ' ').Trim()}";
+        $"{error.GetType().Name}:{OneLineText.Flatten(error.Message, new(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false)).Trim()}";
 
     private sealed record Contents(int Version, string[] Commits);
 }
