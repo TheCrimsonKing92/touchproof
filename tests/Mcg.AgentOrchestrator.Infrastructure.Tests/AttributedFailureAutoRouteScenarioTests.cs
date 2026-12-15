@@ -103,7 +103,7 @@ public sealed class AttributedFailureAutoRouteScenarioTests : AcceptanceCohortWo
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(workspace.OrchestratorDirectory, "parallel-attempts"), workspace.IntegrationBranch,
                 buildStorageRoot: cleanup.Hooks.BuildStorageRoot,
-                acquireCohortStableSlotRound: (identity, label, token) =>
+                acquireCohortStableSlotRound: (identity, label, _, token) =>
                 {
                     token.ThrowIfCancellationRequested();
                     Assert.StartsWith("merge-train:", label);
