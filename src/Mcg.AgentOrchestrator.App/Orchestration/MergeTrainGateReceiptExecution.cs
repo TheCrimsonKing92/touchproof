@@ -13,7 +13,8 @@ internal static class MergeTrainGateReceiptExecution
         MergeTrainIdentity identity, IReadOnlyList<string> changedFiles, MergeTrainAcceptanceStore store,
         DotnetBuildEnvironmentLease stableSlotLease, ConductorAutonomyPolicy policy,
         Stopwatch clock, Func<DateTimeOffset> utcNow, CancellationToken cancellationToken, string attemptId,
-        DotnetBuildStorageRoot? storageRoot, AcceptanceRunExecutionOptions options)
+        DotnetBuildStorageRoot? storageRoot, AcceptanceRunExecutionOptions options,
+        MergeTrainFlakeLandingContext? flakeLanding = null)
     {
         var members = identity.Members;
         var executionOwner = AcceptanceExecutionOwners.CreateAttempt(
@@ -56,7 +57,8 @@ internal static class MergeTrainGateReceiptExecution
         var receiptId = $"merge-train-receipt-{identity.Value[(MergeTrainIdentity.Version.Length + 1)..]}";
         var receiptPaths = GroupedReceiptTestResultPaths.Apply(Console.Out, "train", receiptId, verification, resultPaths);
         var failedChecks = verification.Checks?.Where(check => !check.Passed && !check.Advisory).ToArray() ?? [];
-        return store.SaveGateReceipt(new MergeTrainReceipt(
+        var owner = ((AcceptanceAttemptExecutionOwner)executionOwner).Identity;
+        var raw = new MergeTrainReceipt(
             receiptId,
             identity,
             outcome,
@@ -68,9 +70,42 @@ internal static class MergeTrainGateReceiptExecution
             ValidForLanding: outcome == MergeTrainGateOutcome.Passed)
         {
             GateAttemptId = attemptId,
-            GateLanePlanPath = ((AcceptanceAttemptExecutionOwner)executionOwner).Identity.ResultsPrefix + AcceptanceGateLanePlan.ArtifactSuffix,
+            GateLanePlanPath = owner.ResultsPrefix + AcceptanceGateLanePlan.ArtifactSuffix,
             FailedCheckEvidence = failedChecks.Select(check => ReadFailedCheckEvidence(check, receiptPaths)).ToArray()
-        });
+        };
+        if (flakeLanding is not null)
+        {
+            MergeTrainReceipt? approved = null;
+            try
+            {
+                if (MergeTrainFlakeLandingPolicy.TryAccept(raw, verification, owner, workspacePath,
+                    changedFiles, flakeLanding, utcNow) is { } exemption)
+                {
+                    // Publish the evidence before making the receipt eligible for landing.
+                    MergeTrainFlakeLandingPolicy.Write(raw, exemption);
+                    approved = raw with
+                    {
+                        Outcome = MergeTrainGateOutcome.Passed,
+                        ValidForLanding = true,
+                        GateExitCode = 0,
+                        // Retain evidence of the waived checks so recovery can require the sidecar even if it is missing.
+                        FailedChecks = []
+                    };
+                }
+            }
+            catch (Exception ex) when (ex is not (OutOfMemoryException or OperationCanceledException))
+            {
+                // Optional exemption evidence cannot replace the original gate verdict on failure.
+            }
+
+            if (approved is not null)
+            {
+                try { return store.SaveGateReceipt(approved); }
+                catch (ArgumentException) { /* The store refused the passing evidence. */ }
+            }
+        }
+
+        return store.SaveGateReceipt(raw);
     }
 
     private static MergeTrainFailedCheckEvidence ReadFailedCheckEvidence(

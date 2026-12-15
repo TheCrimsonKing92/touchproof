@@ -84,10 +84,7 @@ public sealed class ConductorConflictIntegrationAdmissionTests
 
         using var timeline = JsonDocument.Parse(WorkerProfileDispatcher.SerializeSemanticTimeline(
             fixture.Goal.Timeline, git.Worktree, Path.Combine(git.Worktree, ".orchestrator-context")));
-        var note = Assert.Single(timeline.RootElement.EnumerateArray().Skip(timelineCountBeforeIntegration), evt =>
-            evt.GetProperty("TaskId").GetString() == fixture.Developer.Id.Value &&
-            evt.GetProperty("Kind").GetString() == nameof(ProgressKind.TaskNote));
-        Assert.EndsWith(ClosingProcedure, note.GetProperty("Message").GetString());
+        AssertQueuedNotes(fixture, timeline.RootElement.EnumerateArray().Skip(timelineCountBeforeIntegration));
         var brief = fixture.Kernel.BuildTaskBrief(fixture.Goal.Id, fixture.Developer.Id).Content;
         Assert.Contains("finding feedback", brief);
         Assert.Contains($"Conflicted path: {WidgetPath}", brief);
@@ -128,10 +125,46 @@ public sealed class ConductorConflictIntegrationAdmissionTests
         Assert.Equal(RetryCause.Unknown, fixture.Developer.PendingRetryCause);
         using var timeline = JsonDocument.Parse(WorkerProfileDispatcher.SerializeSemanticTimeline(
             fixture.Goal.Timeline, git.Worktree, Path.Combine(git.Worktree, ".orchestrator-context")));
-        var note = Assert.Single(timeline.RootElement.EnumerateArray(), evt =>
-            evt.GetProperty("TaskId").GetString() == fixture.Developer.Id.Value &&
+        AssertQueuedNotes(fixture, timeline.RootElement.EnumerateArray());
+    }
+
+    private static void AssertQueuedNotes(Fixture fixture, IEnumerable<JsonElement> events)
+    {
+        var notes = events.Where(evt => evt.GetProperty("TaskId").GetString() == fixture.Developer.Id.Value &&
             evt.GetProperty("Kind").GetString() == nameof(ProgressKind.TaskNote));
-        Assert.EndsWith(ClosingProcedure, note.GetProperty("Message").GetString());
+        Assert.Collection(notes,
+            instruction => Assert.StartsWith(PromptContextFormatter.ConflictRoundInstructionPrefix, instruction.GetProperty("Message").GetString()),
+            diff => Assert.StartsWith($"Conflicted path: {WidgetPath}", diff.GetProperty("Message").GetString()));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Dispatch_TwoPathRound_BriefCarriesFullInstruction(bool retryPath)
+    {
+        using var fixture = new Fixture(files: TwoConflictFiles(), verifyDeveloper: retryPath);
+        if (retryPath)
+        {
+            fixture.Admit();
+        }
+        else
+        {
+            var result = fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
+            Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted, result.Status);
+        }
+
+        var git = fixture.GitFixture;
+        Assert.Equal(new[] { GadgetPath, WidgetPath }, Git(git.Worktree, "diff", "--name-only", "--diff-filter=U").Trim().ReplaceLineEndings("\n").Split('\n'));
+        var instruction = RecordedInstruction(fixture);
+        Assert.True(instruction.Length > 240);
+        Assert.DoesNotContain("[truncated", instruction);
+        var brief = fixture.Kernel.BuildTaskBrief(fixture.Goal.Id, fixture.Developer.Id).Content.ReplaceLineEndings("\n");
+        var sections = brief.Split("## Recent Timeline\n", StringSplitOptions.None);
+        Assert.Equal(2, sections.Length);
+        var timeline = sections[1].Split("\n## ", 2, StringSplitOptions.None)[0] + "\n";
+        Assert.Contains($" TaskNote: {instruction}\n", timeline);
+        var diffKind = retryPath ? ProgressKind.TaskRetried : ProgressKind.TaskNote;
+        Assert.Matches($@"(?s) {diffKind}: Conflicted path: {GadgetPath}.*? \.\.\.\[truncated \d+ chars\]\.\.\. ", timeline);
     }
 
     [Theory]

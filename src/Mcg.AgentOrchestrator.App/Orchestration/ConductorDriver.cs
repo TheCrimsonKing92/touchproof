@@ -143,6 +143,7 @@ internal sealed partial class ConductorDriver
     private readonly bool _parallelAcceptanceEnabled;
     private readonly List<(ConductorLandingReceipt Receipt, string TrainId, string ReceiptId)>
         _pendingRecoveredMergeTrainLandingReceipts = [];
+    private bool _mergeTrainCensusRecoveryPending;
     private Action<ConductorLandingReceipt>? _successfulLandingSink;
     internal bool _buildServerShutdownRanThisTick;
     private bool _isConductorTick;
@@ -157,20 +158,7 @@ internal sealed partial class ConductorDriver
         set
         {
             _successfulLandingSink = value;
-            if (value is null || _pendingRecoveredMergeTrainLandingReceipts.Count == 0)
-            {
-                return;
-            }
-            foreach (var pending in _pendingRecoveredMergeTrainLandingReceipts)
-            {
-                value(pending.Receipt);
-            }
-            foreach (var pending in _pendingRecoveredMergeTrainLandingReceipts
-                         .DistinctBy(item => item.TrainId))
-            {
-                _mergeTrainAcceptanceStore?.CompleteLandingEffects(pending.TrainId, pending.ReceiptId);
-            }
-            _pendingRecoveredMergeTrainLandingReceipts.Clear();
+            MergeTrainLandingRecovery.Flush(_pendingRecoveredMergeTrainLandingReceipts, _mergeTrainAcceptanceStore, value);
         }
     }
     internal Action<GoalId>? DispatchRecordWriteSucceededSink { get; set; }
@@ -1183,6 +1171,9 @@ internal sealed partial class ConductorDriver
         _buildServerShutdownRanThisTick = false;
         SliceBatchParentExecutionGuard?.BeginTick();
         SliceBatchAdmissionEvaluator?.BeginTick();
+        if (_mergeTrainCensusRecoveryPending && _cohortKernel is { } cohort &&
+            _cohortWorkspace is { } workspace && _cohortEventWriter is { } writer && _mergeTrainAcceptanceStore is { } store)
+            RecoverMergeTrainLandingEffects(cohort, workspace, writer, store);
     }
 
     internal IDisposable BeginTestImpactPlanTick() => _soloRepairTickRevisions.ActivateForTick(TestImpactPlanMemoFactory(), memo => _testImpactPlanMemo = memo);

@@ -247,7 +247,7 @@ internal sealed partial class ConductorDriver
                     if (receipt is null)
                         receipt = MergeTrainGateReceiptExecution.Run(_cohortAcceptanceVerifier, workspace.Path, identity, changedFiles,
                             _mergeTrainAcceptanceStore, stableSlotLease, policy, clock, _utcNow, cancellationToken, attemptId, _cohortCleanupHooks.BuildStorageRoot,
-                            CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId));
+                            CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId), _apparatusRedGate is { } gate ? new(gate.Index, goalsById[members[0].GoalId]) : null);
                 }
                 catch (AcceptanceInfrastructureDeferredException ex)
                     when (ex.ReasonCode == GateToolResolutionPreflight.MissingToolsReasonCode)
@@ -284,7 +284,7 @@ internal sealed partial class ConductorDriver
                 {
                     return new ConductorMergeTrainRunResult(receipt,
                         new Dictionary<string, ConductorAdvanceResult>(StringComparer.Ordinal),
-                        allEjections, $"outcome=gate-passed receipt={receipt.ReceiptId}");
+                        allEjections, MergeTrainChildOutcome.GateDetail(receipt));
                 }
                 var goals = members.Select(member => goalsById[member.GoalId]).ToArray();
                 if (MergeTrainPostGateProjection.InvalidateIfChanged(_mergeTrainAcceptanceStore, identity.Value,
@@ -338,9 +338,16 @@ internal sealed partial class ConductorDriver
                     return new ConductorMergeTrainRunResult(receipt, Hold(goals, landing.Message, decision), allEjections,
                         landing.Message, landing.Outcome);
                 }
-                return MergeTrainLandingCompletion.Complete(receipt, landing, goals, changedFiles,
-                    _mergeTrainAcceptanceStore, policy, attempt, allEjections,
-                    item => SuccessfulLandingSink?.Invoke(item), _afterSuccessfulLanding);
+                if (!MergeTrainFlakeLandingPolicy.TryRecordLanded(receipt, _apparatusRedGate?.Index, _utcNow, out var exemption))
+                {
+                    _mergeTrainCensusRecoveryPending = true;
+                    var hold = AcceptanceFlakeLandingPolicy.HoldForCensusRecovery(GoalLifecycleState.Verified);
+                    return new(receipt, Hold(goals, hold.Reason, hold.Decision!), allEjections,
+                        MergeTrainChildOutcome.Describe(hold.Reason, exemption), landing.Outcome);
+                }
+                var completed = MergeTrainLandingCompletion.Complete(receipt, landing, goals, changedFiles, _mergeTrainAcceptanceStore,
+                    policy, attempt, allEjections, item => SuccessfulLandingSink?.Invoke(item), _afterSuccessfulLanding);
+                return completed with { Detail = MergeTrainChildOutcome.Describe(completed.Detail, exemption) };
             }
 
             var attributed = MergeTrainRedAttribution.TryAttribute(receipt, workspace.Path, members, out var subjects);
@@ -500,9 +507,8 @@ internal sealed partial class ConductorDriver
         OrchestratorWorkspace workspace,
         IGoalLifecycleEventWriter eventWriter,
         MergeTrainAcceptanceStore store) =>
-        MergeTrainLandingRecovery.Recover(kernel, workspace, eventWriter, store, _integrationBranch,
-            _tryAcquireEvidenceMutationLease,
-            (receipt, identity, receiptId) => _pendingRecoveredMergeTrainLandingReceipts.Add((receipt, identity, receiptId)),
-            _afterSuccessfulLanding);
+        _mergeTrainCensusRecoveryPending = MergeTrainLandingRecovery.Recover(kernel, workspace, eventWriter, store, _integrationBranch,
+            _tryAcquireEvidenceMutationLease, _pendingRecoveredMergeTrainLandingReceipts,
+            _afterSuccessfulLanding, _apparatusRedGate?.Index, _utcNow, SuccessfulLandingSink);
 
 }

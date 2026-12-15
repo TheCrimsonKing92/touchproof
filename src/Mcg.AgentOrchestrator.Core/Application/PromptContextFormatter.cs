@@ -2,6 +2,8 @@ namespace Mcg.AgentOrchestrator.Core;
 
 internal static class PromptContextFormatter
 {
+    internal const string ConflictRoundInstructionPrefix = "Conflict-round instruction:";
+
     private const int PromptBlockMaxChars = 1200;
     private const int PromptBlockHeadChars = 800;
     private const int PromptBlockTailChars = 400;
@@ -140,9 +142,7 @@ internal static class PromptContextFormatter
     public static string FormatTimelineEvent(ProgressEvent evt, bool includeTimestamp, TaskComplexity complexity)
     {
         var timestamp = includeTimestamp ? $"{evt.OccurredAt:u} " : string.Empty;
-        var message = evt.Kind == ProgressKind.OperatorTaskNote
-            ? evt.Message
-            : TrimTimelineMessage(evt.Message, complexity);
+        var message = TrimTimelineMessage(evt.Message, evt.Kind, complexity);
         return $"- {timestamp}{evt.Kind}: {message}";
     }
 
@@ -161,8 +161,14 @@ internal static class PromptContextFormatter
         return selected.TakeLast(maxEvents).ToList();
     }
 
-    private static string TrimTimelineMessage(string message, TaskComplexity complexity)
+    private static string TrimTimelineMessage(string message, ProgressKind kind, TaskComplexity complexity)
     {
+        if (kind == ProgressKind.OperatorTaskNote ||
+            (kind == ProgressKind.TaskNote && message.StartsWith(ConflictRoundInstructionPrefix, StringComparison.Ordinal)))
+        {
+            return message;
+        }
+
         var trimmed = message.Trim();
         var maxChars = complexity == TaskComplexity.Complex
             ? TimelineMessageMaxChars

@@ -60,11 +60,11 @@ public static partial class GoalWorktrees
                 return Fail("dirty-worktree", out failureReason);
             if (!TryResolveCandidateMergeBase(worktreePath, integrationBranch, out var baseSha))
                 return Fail("missing-merge-base", out failureReason);
-            var changed = GitCli.Run(worktreePath, CandidateGitTimeoutMilliseconds,
-                "diff", "--name-only", "--no-ext-diff", baseSha, "HEAD");
-            if (!IsUsable(changed))
+            var changed = CommitPairReadMemo.Shared.ChangedFilesBetweenCommits(worktreePath, baseSha, "HEAD",
+                static (directory, args) => GitCli.Run(directory, CandidateGitTimeoutMilliseconds, args));
+            if (changed.UncacheableCommand is { } command && !IsUsable(command))
                 return Fail("changed-files-unavailable", out failureReason);
-            var changedFiles = changed.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var changedFiles = changed.Value;
             if (changedFiles.Length == 0)
                 return Fail("empty-change", out failureReason);
             if (!TryComputeStablePatchId(worktreePath, baseSha, "HEAD", out var patchId, out failureReason))
@@ -115,19 +115,28 @@ public static partial class GoalWorktrees
     internal static bool TryComputeStablePatchId(string directory, string baseSha, string revision,
         out string patchId, out string failureReason, params string[] paths)
     {
-        patchId = failureReason = string.Empty;
+        var result = paths.Length == 0
+            ? CommitPairReadMemo.Shared.StablePatchId(directory, baseSha, revision,
+                (first, second) => ComputeStablePatchIdUncached(directory, first, second, paths))
+            : ComputeStablePatchIdUncached(directory, baseSha, revision, paths);
+        (patchId, failureReason) = result.Value;
+        return result.UncacheableCommand is null;
+    }
+
+    private static CommitPairReadMemo.Answer<(string PatchId, string FailureReason)> ComputeStablePatchIdUncached(
+        string directory, string baseSha, string revision, string[] paths)
+    {
         var diff = GitCli.Run(directory, CandidateGitTimeoutMilliseconds,
             ["diff", "--binary", "--no-color", "--no-ext-diff", baseSha, revision, .. paths]);
         if (!IsUsable(diff) || string.IsNullOrEmpty(diff.Output))
-            return Fail("diff-unavailable", out failureReason);
+            return new((string.Empty, "diff-unavailable"), diff);
         var patch = GitCli.RunWithStandardInput(directory, CandidateGitTimeoutMilliseconds,
             diff.Output, "patch-id", "--stable");
-        if (!IsUsable(patch)) return Fail("patch-id-unavailable", out failureReason);
+        if (!IsUsable(patch)) return new((string.Empty, "patch-id-unavailable"), patch);
         var value = patch.Output.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
         if (value is null || value.Length != 40 || !value.All(Uri.IsHexDigit))
-            return Fail("patch-id-malformed", out failureReason);
-        patchId = value;
-        return true;
+            return new((string.Empty, "patch-id-malformed"), patch);
+        return new((value, string.Empty), null);
     }
 
     private static bool TryHashBaseClosure(
