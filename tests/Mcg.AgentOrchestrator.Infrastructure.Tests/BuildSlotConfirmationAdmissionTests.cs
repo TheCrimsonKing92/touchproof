@@ -96,10 +96,12 @@ public sealed class BuildSlotConfirmationAdmissionTests : DotnetBuildEnvironment
         var clock = new RecordingTimeProvider();
         var path = Path.Combine(StorageRoot.RootPath, ConductEventLogWriter.CurrentFileName);
         const string key = "confirmation-rerun:timeout";
+        string[] tests = ["Tests.Fixture.First", "Tests.Fixture.Second"];
         var polls = 0;
 
         var result = MainFullVerificationConfirmation.RunWithSlot(null, key, StorageRoot,
-            (_, _) => throw new InvalidOperationException("Rerun started without a slot."),
+            tests.Select(test => new MainFullVerificationFailure(test)).ToArray(),
+            (_, _, _) => throw new InvalidOperationException("Rerun started without a slot."),
             CancellationToken.None, new ConductEventLogWriter(path), clock, _ =>
             {
                 Assert.Equal(1, ++polls);
@@ -107,8 +109,9 @@ public sealed class BuildSlotConfirmationAdmissionTests : DotnetBuildEnvironment
             });
 
         Assert.Equal(1, polls);
-        Assert.Equal(MainFullVerificationRerunStatus.Unavailable, result.Status);
-        Assert.Equal("slot-wait-timeout waitedMs=1800000 limitMs=1800000", result.Detail);
+        Assert.Equal("incomplete", result.Outcome);
+        const string detail = "slot-wait-timeout waitedMs=1800000 limitMs=1800000";
+        Assert.Equal($"confirmation-unavailable: {tests[0]} ({detail}), {tests[1]} ({detail})", result.Detail);
         AssertWait(Assert.Single(ReadEvents(path)), "confirmation-rerun", 1800000, "timed-out");
         Assert.Empty(new BuildPermitWaitQueue(StorageRoot, clock).Snapshot());
     }

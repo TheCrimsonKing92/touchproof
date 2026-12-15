@@ -13,17 +13,21 @@ internal static class AcceptanceDotnetTestBatchScheduler
         int budget,
         Func<TCheck, bool> isMtpDotnetTest,
         Func<TCheck, bool> isInfrastructurePartition,
-        Func<TCheck, bool> hasExclusiveResourceKeys)
+        Func<TCheck, IReadOnlyCollection<string>> exclusiveResourceKeys)
     {
         if (!slotLeaseAndBuildPhasePresent || budget <= 1 || checks.Any(check => !isMtpDotnetTest(check)))
             return false;
 
         var partitions = checks.Select((check, index) => (check, index))
             .Where(item => isInfrastructurePartition(item.check)).ToArray();
-        return partitions.Length > 0 && partitions.Length < checks.Count &&
-               partitions[^1].index - partitions[0].index + 1 == partitions.Length &&
-               checks.Where(check => !isInfrastructurePartition(check))
-                   .All(check => !hasExclusiveResourceKeys(check));
+        if (partitions.Length == 0 || partitions.Length == checks.Count ||
+            partitions[^1].index - partitions[0].index + 1 != partitions.Length)
+            return false;
+
+        var partitionKeys = partitions.SelectMany(item => exclusiveResourceKeys(item.check))
+            .Select(key => key.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return !checks.Where(check => !isInfrastructurePartition(check))
+            .SelectMany(exclusiveResourceKeys).Any(key => partitionKeys.Contains(key.Trim()));
     }
 
     internal static IReadOnlyList<AcceptanceDotnetTestBatchGroup<TCheck>> Group<TCheck>(
@@ -52,13 +56,16 @@ internal static class AcceptanceDotnetTestBatchScheduler
         Func<AcceptanceDotnetTestBatchGroup<TCheck>, SemaphoreSlim, CancellationToken, Task<TPart>> runPartitionGroup,
         Func<TCheck, CancellationToken, Task<(TPart Part, bool StopBatch)>> runSingleCheck,
         CancellationToken cancellationToken,
-        Func<TCheck, AcceptanceLaneWaitCollector.Occurrence?>? observe = null)
+        Func<TCheck, AcceptanceLaneWaitCollector.Occurrence?>? observe = null,
+        Func<TCheck, IReadOnlyCollection<string>>? exclusiveResourceKeys = null)
         where TPart : class
     {
         using var slots = new SemaphoreSlim(budget);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var failures = new ConcurrentQueue<Exception>();
         var parts = new TPart?[groups.Sum(group => group.Checks.Length)];
+        var keyGates = new Dictionary<string, SemaphoreSlim>(StringComparer.OrdinalIgnoreCase);
+        var keyGatesByGroup = new IReadOnlyList<SemaphoreSlim>?[parts.Length];
         var followersEligible = false;
 
         async Task RunGroupAsync(AcceptanceDotnetTestBatchGroup<TCheck> group)
@@ -88,10 +95,22 @@ internal static class AcceptanceDotnetTestBatchScheduler
                     wait?.Ready();
                     wait?.Start("scheduler-slot");
                 }
-                await slots.WaitAsync(stop.Token).ConfigureAwait(false);
-                wait?.End("scheduler-slot", "slot-acquired");
+                var groupKeyGates = keyGatesByGroup[group.Index] ?? [];
+                var acquiredKeys = 0;
+                var acquiredSlot = false;
                 try
                 {
+                    // A check waiting for an exclusive key leaves the shared slots available.
+                    foreach (var keyGate in groupKeyGates)
+                    {
+                        await keyGate.WaitAsync(stop.Token).ConfigureAwait(false);
+                        acquiredKeys++;
+                    }
+
+                    await slots.WaitAsync(stop.Token).ConfigureAwait(false);
+                    acquiredSlot = true;
+                    wait?.End("scheduler-slot", "slot-acquired");
+
                     stop.Token.ThrowIfCancellationRequested();
                     if (sharedApparatusInvalidated())
                         return;
@@ -102,7 +121,10 @@ internal static class AcceptanceDotnetTestBatchScheduler
                 }
                 finally
                 {
-                    slots.Release();
+                    if (acquiredSlot)
+                        slots.Release();
+                    while (acquiredKeys > 0)
+                        groupKeyGates[--acquiredKeys].Release();
                 }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -117,27 +139,64 @@ internal static class AcceptanceDotnetTestBatchScheduler
             finally { wait?.Stop(stop.IsCancellationRequested ? "cancelled" : "scheduler-ended"); }
         }
 
-        // Preserve the first plan entry's build attribution and prevent a second consumer
-        // from building in the same artifacts while the shared prebuild is still running.
-        var owner = RunGroupAsync(groups[0]);
-        await Task.WhenAny(buildCompleted, owner).ConfigureAwait(false);
-        if (prebuildPassed() && !stop.IsCancellationRequested)
+        var started = new List<Task>(groups.Count);
+        try
         {
-            followersEligible = true;
-            var started = new List<Task> { owner };
-            foreach (var group in groups.Skip(1))
-                started.Add(RunGroupAsync(group));
-            await Task.WhenAll(started).ConfigureAwait(false);
-        }
-        else
-        {
-            // A failed or absent prebuild retains the serial failure path and its receipts.
-            await owner.ConfigureAwait(false);
-            foreach (var group in groups.Skip(1))
+            if (exclusiveResourceKeys is not null)
             {
-                if (stop.IsCancellationRequested || sharedApparatusInvalidated())
-                    break;
-                await RunGroupAsync(group).ConfigureAwait(false);
+                foreach (var group in groups.Where(group => !group.IsInfrastructurePartition))
+                {
+                    var keys = exclusiveResourceKeys(group.Checks[0]);
+                    if (keys.Count == 0)
+                        continue;
+
+                    var groupKeyGates = new List<SemaphoreSlim>(keys.Count);
+                    foreach (var key in InfrastructureShardResources.OrderKeys(keys).Distinct(StringComparer.OrdinalIgnoreCase))
+                    {
+                        if (!keyGates.TryGetValue(key, out var keyGate))
+                        {
+                            keyGate = new SemaphoreSlim(1, 1);
+                            keyGates.Add(key, keyGate);
+                        }
+                        groupKeyGates.Add(keyGate);
+                    }
+                    keyGatesByGroup[group.Index] = groupKeyGates;
+                }
+            }
+
+            // Preserve the first plan entry's build attribution and prevent a second consumer
+            // from building in the same artifacts while the shared prebuild is still running.
+            var owner = RunGroupAsync(groups[0]);
+            started.Add(owner);
+            await Task.WhenAny(buildCompleted, owner).ConfigureAwait(false);
+            if (prebuildPassed() && !stop.IsCancellationRequested)
+            {
+                followersEligible = true;
+                foreach (var group in groups.Skip(1))
+                    started.Add(RunGroupAsync(group));
+            }
+            else
+            {
+                // A failed or absent prebuild retains the serial failure path and its receipts.
+                await owner.ConfigureAwait(false);
+                foreach (var group in groups.Skip(1))
+                {
+                    if (stop.IsCancellationRequested || sharedApparatusInvalidated())
+                        break;
+                    await RunGroupAsync(group).ConfigureAwait(false);
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                await Task.WhenAll(started).ConfigureAwait(false);
+            }
+            finally
+            {
+                foreach (var keyGate in keyGates.Values)
+                    keyGate.Dispose();
             }
         }
 

@@ -805,7 +805,7 @@ internal sealed class WorkerGitContext
         GitCli.GitResult result;
         scanDeadline = null;
         if (!scanStatus || arguments is not ["status", "--short"] ||
-            !WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "WorkerGitContext.TryRunGit",
+            !WorktreeChangeSetScanner.TryReadTickStatusOutput(workingDirectory, "WorkerGitContext.TryRunGit",
                 WorktreeChangeSetScanner.StatusUntracked.Normal, nulDelimited: false, out result, out scanDeadline))
         {
             if (scanDeadline is not null)

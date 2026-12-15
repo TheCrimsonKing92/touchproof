@@ -136,6 +136,110 @@ public sealed class AcceptanceDotnetTestBatchSchedulerRunTests
     }
 
     [Fact]
+    public async Task KeyedSingleCheckStartsBeforeThePartitionGroupFinishes()
+    {
+        string[] checks = ["p1", "p2", "k"];
+        static IReadOnlyCollection<string> Keys(string check) => check == "k" ? ["host:X"] : [];
+        Assert.True(AcceptanceDotnetTestBatchScheduler.CanOverlap(checks, true, 2,
+            _ => true, check => check.StartsWith('p'), Keys));
+
+        await using var fixture = new RunFixture(checks);
+        var events = new ConcurrentQueue<string>();
+        var partitionStarted = Gate();
+        var singleFinished = Gate();
+        fixture.Start(
+            single: async (check, token) =>
+            {
+                events.Enqueue("k-start");
+                var index = fixture.Index(check);
+                fixture.Started[index].SetResult();
+                await fixture.Release[index].Task.WaitAsync(token);
+                events.Enqueue("k-finish");
+                singleFinished.SetResult();
+                return (check, false);
+            },
+            partition: async (_, _, token) =>
+            {
+                events.Enqueue("partition-start");
+                partitionStarted.SetResult();
+                await fixture.Release[0].Task.WaitAsync(token);
+                events.Enqueue("partition-finish");
+                return "partitions";
+            },
+            keys: Keys);
+
+        await Observe(partitionStarted.Task, "partition group entry");
+        fixture.Build.SetResult();
+        await Observe(fixture.Started[2].Task, "keyed check entry with the partition group held");
+        fixture.Release[2].SetResult();
+        await Observe(singleFinished.Task, "keyed check finish with the partition group held");
+        fixture.Release[0].SetResult();
+
+        Assert.Equal(new[] { "partitions", "k" }, await fixture.Results());
+        Assert.Equal(new[] { "partition-start", "k-start", "k-finish", "partition-finish" }, events.ToArray());
+    }
+
+    [Fact]
+    public async Task SharedKeySingleChecksRunOneAtATimeWhileADifferentKeyOverlapsThePartitionGroup()
+    {
+        await using var fixture = new RunFixture("p1", "p2", "k1", "k2", "m");
+        SemaphoreSlim? sharedSlots = null;
+        var partitionFinished = Gate();
+        var sharedKeyHolders = 0;
+        var sharedKeyEntries = new ConcurrentQueue<int>();
+        fixture.Build.SetResult();
+        fixture.Start(
+            single: async (check, token) =>
+            {
+                var holdsSharedKey = check is "k1" or "k2";
+                if (holdsSharedKey)
+                    sharedKeyEntries.Enqueue(Interlocked.Increment(ref sharedKeyHolders));
+                var index = fixture.Index(check);
+                fixture.Started[index].SetResult();
+                try
+                {
+                    await fixture.Release[index].Task.WaitAsync(token);
+                    return (check, false);
+                }
+                finally
+                {
+                    if (holdsSharedKey)
+                        Interlocked.Decrement(ref sharedKeyHolders);
+                }
+            },
+            partition: async (_, slots, token) =>
+            {
+                sharedSlots = slots;
+                await fixture.Release[0].Task.WaitAsync(token);
+                partitionFinished.SetResult();
+                return "partitions";
+            },
+            budget: 3,
+            keys: check => check switch
+            {
+                "k1" => ["host:X", "host:A", " HOST:x "],
+                "k2" => ["host:B", " host:x "],
+                "m" => ["host:Y"],
+                _ => []
+            });
+
+        // Prebuild was complete before Start, so every follower has reached its first wait.
+        await Observe(fixture.Started[2].Task, "first shared-key check entry");
+        await Observe(fixture.Started[4].Task, "different-key check entry");
+        Assert.False(partitionFinished.Task.IsCompleted);
+        Assert.Equal(1, sharedSlots!.CurrentCount);
+        Assert.False(fixture.Started[3].Task.IsCompleted);
+
+        fixture.Release[2].SetResult();
+        await Observe(fixture.Started[3].Task, "second shared-key check entry after the first releases");
+        Assert.False(partitionFinished.Task.IsCompleted);
+        fixture.ReleaseAll();
+
+        Assert.Equal(new[] { "partitions", "k1", "k2", "m" }, await fixture.Results());
+        Assert.Equal(new[] { 1, 1 }, sharedKeyEntries.ToArray());
+    }
+
+    [Fact]
     public async Task StopBatchDropsAGroupWaitingForASlotAndDrainsStartedGroups()
     {
         await using var fixture = new RunFixture("a", "b", "c");
@@ -235,8 +339,10 @@ public sealed class AcceptanceDotnetTestBatchSchedulerRunTests
         Assert.False(fixture.Started[2].Task.IsCompleted);
     }
 
-    [Fact]
-    public async Task CallerCancellationIsRethrownAfterDraining()
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 3)]
+    public async Task CallerCancellationIsRethrownAfterDraining(bool waitForKey, int budget)
     {
         await using var fixture = new RunFixture("a", "b", "c");
         var finished = new ConcurrentQueue<string>();
@@ -254,9 +360,15 @@ public sealed class AcceptanceDotnetTestBatchSchedulerRunTests
             {
                 finished.Enqueue(check);
             }
+        }, budget: budget, keys: check => (waitForKey, check) switch
+        {
+            (true, "a") => ["host:X"],
+            (true, "c") => ["host:A", "host:X"],
+            _ => []
         });
 
         await Observe(fixture.Started[1].Task, "started groups before caller cancellation");
+        Assert.False(fixture.Started[2].Task.IsCompleted);
         fixture.Cancellation.Cancel();
         var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Results());
         Assert.Equal(fixture.Cancellation.Token, thrown.CancellationToken);
@@ -293,15 +405,17 @@ public sealed class AcceptanceDotnetTestBatchSchedulerRunTests
         internal void Start(
             Func<string, CancellationToken, Task<(string Part, bool StopBatch)>>? single = null,
             Func<AcceptanceDotnetTestBatchGroup<string>, SemaphoreSlim, CancellationToken, Task<string>>? partition = null,
-            Func<bool>? invalidated = null)
+            Func<bool>? invalidated = null,
+            int budget = 2,
+            Func<string, IReadOnlyCollection<string>>? keys = null)
         {
             Run = AcceptanceDotnetTestBatchScheduler.RunAsync(
                 AcceptanceDotnetTestBatchScheduler.Group(checks, check => check.StartsWith('p')),
-                2, Build.Task,
+                budget, Build.Task,
                 () => { Interlocked.Increment(ref PrebuildReads); return PrebuildPassed; },
                 invalidated ?? (() => false),
                 partition ?? ((_, _, _) => throw new InvalidOperationException("Unexpected partition group.")),
-                single ?? RunSingle, Cancellation.Token);
+                single ?? RunSingle, Cancellation.Token, exclusiveResourceKeys: keys);
         }
 
         private async Task<(string Part, bool StopBatch)> RunSingle(string check, CancellationToken token)
