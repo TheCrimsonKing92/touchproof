@@ -18,11 +18,14 @@ internal sealed partial class ConductorConflictIntegration(
     Func<string, string[], GitCli.GitResult>? mergeGit = null, string? statePath = null)
 {
     internal const string OperationName = "conductor:conflict-integration";
+    private const string BlockerRetryOperation = "conductor:conflict-round-blocker-retry";
     private sealed record Round(string OriginalHead, string MainSha, string[] ConflictPaths,
         string DeveloperTaskId, string[] LandingGoalPrefixes, DateTimeOffset? RetryAt = null, bool Admitted = false,
         string? BuildCheck = null, string? RoundId = null, ScopeDecision[]? ScopeDecisions = null,
         bool ScopeRequired = false, AdmissionScope? Admission = null, bool QueuedDispatch = false);
     private sealed record RoundNotes(string Instruction, string Diff);
+    private sealed record BlockerRetryClaim(string DeveloperTaskId, DateTimeOffset? RetryAt = null,
+        DateTimeOffset? OriginalRetryAt = null, AdmissionScope? Admission = null);
 
     internal (bool Started, string Detail) TryRecord(Goal goal)
     {
@@ -76,8 +79,27 @@ internal sealed partial class ConductorConflictIntegration(
     {
         ReconcileScopeRequirements(goal);
         var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
-        var round = worktree is null ? null : RetireStaleRound(goal, worktree, "dispatch");
+        var round = worktree is null ? null : OpenRound(goal);
         var task = goal.Tasks.FirstOrDefault(item => item.RequiredRole == AgentRole.Developer && item.Status == WorkTaskStatus.Assigned);
+        if (round is { Admitted: true, RoundId: { } roundId } && worktree is not null &&
+            task?.Id.Value == round.DeveloperTaskId && task.PendingRetryCause == RetryCause.MainDriftConflict &&
+            task.LatestRetryAt is { } retryAt && FindBlockerRetry(goal, roundId) is { } claim &&
+            claim.DeveloperTaskId == task.Id.Value && claim.RetryAt == retryAt &&
+            ConductorConflictIntegrationMarker.AdmitsBlockerRetry(task, worktree, claim.OriginalRetryAt, round.OriginalHead, round.MainSha) &&
+            ReadRef(worktree, "refs/heads/" + GoalWorktrees.BranchName(goal.Id)) == round.OriginalHead)
+        {
+            // Resume the recorded merge even if main has advanced since its original admission.
+            var resumed = round with { RetryAt = retryAt, Admission = claim.Admission };
+            if (!IsCurrentAdmission(resumed, task))
+            {
+                if (NeedsScopeDecision(goal, round, task)) return RequireScope(goal, round);
+                resumed = resumed with { Admission = CaptureAdmissionScope(goal, task, round) };
+                SaveBlockerRetry(goal, roundId, claim with { Admission = resumed.Admission });
+                RecordAdmittedScopeNote(goal, task, round, resumed.Admission!);
+            }
+            return AdmittedResult(round, resumed.Admission!);
+        }
+        if (round is not null && worktree is not null) round = RetireStaleRound(goal, worktree, "dispatch", round);
         if (round is not null && task?.Id.Value == round.DeveloperTaskId && worktree is not null &&
             ReadRef(worktree, "HEAD") == round.OriginalHead && ReadRef(worktree, integrationBranch) == round.MainSha)
         {
@@ -111,6 +133,117 @@ internal sealed partial class ConductorConflictIntegration(
             return result;
         return StartAdmissionMerge(goal, task, worktree, round, result);
     }
+
+    internal void ReconcileOpenRound(Goal goal)
+    {
+        ReconcileScopeRequirements(goal);
+        TryRedispatchMisreportedBlocker(goal);
+    }
+
+    internal bool TryRedispatchMisreportedBlocker(Goal goal)
+    {
+        if (goal.Status is GoalStatus.Completed or GoalStatus.Failed or GoalStatus.Cancelled or GoalStatus.Superseded or GoalStatus.Parked ||
+            !goal.Tasks.Any(task => task.RequiredRole == AgentRole.Developer && task.Status == WorkTaskStatus.Failed))
+            return false;
+
+        try
+        {
+            if (OpenRound(goal) is not { Admitted: true, RoundId: { } roundId } round ||
+                goal.Tasks.FirstOrDefault(task => task.Id.Value == round.DeveloperTaskId) is not { } developer ||
+                FindBlockerRetry(goal, roundId) is not null ||
+                developer.LatestRetryAt != round.RetryAt ||
+                GoalWorktrees.TryResolve(executionDirectory, goal.Id) is not { } worktree ||
+                !ConductorConflictRoundBlockerClassifier.BlamesOwnRound(developer, round.DeveloperTaskId, round.Admitted,
+                    round.MainSha, round.ConflictPaths, worktree, path => ReadRef(path, "MERGE_HEAD"), out var blocker) ||
+                ReadRef(worktree, "HEAD") != round.OriginalHead)
+                return false;
+
+            var mergeBase = Run(worktree, "merge-base", round.OriginalHead, round.MainSha).Trim();
+            var instruction = RenderConflictRoundInstruction(worktree, round.ConflictPaths, round.OriginalHead, round.MainSha, mergeBase);
+            var note = instruction + "\nThe previous result wrongly reported this round's own merge markers as pre-existing: " + blocker;
+            var claim = new BlockerRetryClaim(developer.Id.Value, OriginalRetryAt: developer.LatestRetryAt);
+            if (!TryClaimBlockerRetry(goal, roundId, claim)) return false;
+
+            try
+            {
+                var retried = retry(goal.Id, developer.Id, note, RetryRoundKind.Standard, RetryCause.MainDriftConflict);
+                SaveBlockerRetry(goal, roundId, claim with { RetryAt = retried.LatestRetryAt });
+                kernel.RecordTaskNote(goal.Id, developer.Id, note);
+                return true;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                kernel.RecordGoalPolicyDecision(goal.Id, $"Conflict round {roundId} blocker retry failed: {exception.Message}");
+                return false;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    private bool TryClaimBlockerRetry(Goal goal, string roundId, BlockerRetryClaim claim)
+    {
+        var prefix = OperatingSystem.IsWindows() ? @"Global\mcg-" : "mcg-";
+        using var mutex = new Mutex(false, $"{prefix}conflict-round-blocker-retry-{goal.Id.Value}-{roundId}");
+        try { if (!mutex.WaitOne(TimeSpan.FromSeconds(1))) return false; }
+        catch (AbandonedMutexException) { /* Re-read the journal after acquiring ownership. */ }
+        try
+        {
+            if (FindBlockerRetry(goal, roundId) is not null) return false;
+            SaveBlockerRetry(goal, roundId, claim);
+            return true;
+        }
+        finally { mutex.ReleaseMutex(); }
+    }
+
+    private BlockerRetryClaim? FindBlockerRetry(Goal goal, string roundId) =>
+        FindBlockerRetry(GoalOperationJournal.Read(executionDirectory, goal.Id), roundId);
+
+    private static BlockerRetryClaim? FindBlockerRetry(GoalOperationJournalSummary journal, string roundId) =>
+        journal.Entries.LastOrDefault(entry =>
+            entry.Operation == BlockerRetryOperation && entry.OperationInstanceId == roundId) is { } entry
+            ? JsonSerializer.Deserialize<BlockerRetryClaim>(entry.Detail ?? "null") ??
+                throw new InvalidOperationException("Malformed conflict-round blocker retry claim.")
+            : null;
+
+    private void SaveBlockerRetry(Goal goal, string roundId, BlockerRetryClaim claim) =>
+        GoalOperationJournal.Completed(executionDirectory, goal, BlockerRetryOperation, JsonSerializer.Serialize(claim),
+            operationInstanceId: roundId);
+
+    internal static bool AdmitsBlockerRetry(string executionDirectory, Goal goal, TaskSpec task, string worktree)
+    {
+        if (task.RequiredRole != AgentRole.Developer || task.PendingRetryCause != RetryCause.MainDriftConflict ||
+            task.LatestRetryAt is null) return false;
+        try
+        {
+            var journal = GoalOperationJournal.Read(executionDirectory, goal.Id);
+            return OpenRound(goal, journal) is { Admitted: true, RoundId: { } roundId } round &&
+                task.Id.Value == round.DeveloperTaskId &&
+                FindBlockerRetry(journal, roundId) is { } claim &&
+                CurrentBlockerRetryAdmission(round, task, claim) is not null &&
+                ConductorConflictIntegrationMarker.AdmitsBlockerRetry(task, worktree, claim.OriginalRetryAt, round.OriginalHead, round.MainSha);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static Round? CurrentBlockerRetryAdmission(Round round, TaskSpec task, BlockerRetryClaim? claim)
+    {
+        if (claim?.Admission is null || claim.DeveloperTaskId != task.Id.Value || claim.RetryAt != task.LatestRetryAt)
+            return null;
+        var resumed = round with { RetryAt = claim.RetryAt, Admission = claim.Admission };
+        return IsCurrentAdmission(resumed, task) ? resumed : null;
+    }
+
+    private Round AdmissionForTask(Goal goal, Round round, TaskSpec task) =>
+        round.RoundId is { } roundId && task.PendingRetryCause == RetryCause.MainDriftConflict &&
+        task.LatestRetryAt is not null && !IsCurrentAdmission(round, task)
+            ? CurrentBlockerRetryAdmission(round, task, FindBlockerRetry(goal, roundId)) ?? round
+            : round;
 
     private (Round Round, RoundNotes Notes)? TryRecordQueued(Goal goal, TaskSpec task, string worktree, DeveloperBranchIntegrationResult result)
     {
@@ -186,6 +319,8 @@ internal sealed partial class ConductorConflictIntegration(
     {
         var round = OpenRound(goal);
         if (round is null || !round.Admitted) return null;
+        if (goal.Tasks.FirstOrDefault(item => item.Id.Value == round.DeveloperTaskId) is { } task)
+            round = AdmissionForTask(goal, round, task);
         var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id)
             ?? throw new InvalidOperationException("Admitted integration worktree disappeared.");
         var candidate = ReadRevision(worktree, "HEAD").Trim();
@@ -247,18 +382,10 @@ internal sealed partial class ConductorConflictIntegration(
 
     private DeveloperBranchIntegrationResult Admit(Goal goal, TaskSpec task, string worktree, Round round, RoundNotes? queuedNotes = null)
     {
-        var admission = IsCurrentAdmission(round, task) ? round.Admission! :
-            new AdmissionScope(goal.Id.Value, round.RoundId, round.OriginalHead, round.MainSha, task.LatestRetryAt,
-                ActiveApprovals(round).Select(item => item.IntentId).ToArray(),
-                ActiveApprovals(round).SelectMany(item => item.Request.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
-                task.DispatchHistory.Count + 1);
+        var admission = IsCurrentAdmission(round, task) ? round.Admission! : CaptureAdmissionScope(goal, task, round);
         round = round with { Admitted = true, Admission = admission };
         Save(goal, round, GoalOperationStatus.Begin);
-        if (admission.Paths.Length > 0)
-            kernel.RecordTaskNote(goal.Id, task.Id, $"Integration scope amendment for round {round.RoundId}: " +
-                "the earlier edit-only limit now also permits these exact adjacent files: " + string.Join(", ", admission.Paths) +
-                ". Resolve the original conflicts and preserve all merge, clean-tree and build requirements. " +
-                "This admission's captured authority is recorded in the integration journal.");
+        RecordAdmittedScopeNote(goal, task, round, admission);
         ConductorConflictIntegrationMarker.Write(task, worktree, round.OriginalHead, round.MainSha);
         if (round.QueuedDispatch)
         {
@@ -270,20 +397,40 @@ internal sealed partial class ConductorConflictIntegration(
             if (!recordedNotes.Contains(queuedNotes.Diff))
                 kernel.RecordTaskNote(goal.Id, task.Id, queuedNotes.Diff);
         }
-        return new(DeveloperBranchIntegrationStatus.ConflictAdmitted, "Conductor admitted integration merge; edit only " +
-            string.Join(", ", round.ConflictPaths.Concat(admission.Paths)),
-            round.ConflictPaths, round.OriginalHead, round.MainSha, round.OriginalHead) { ApprovedAdditionalPaths = admission.Paths };
+        return AdmittedResult(round, admission);
     }
 
-    private Round? OpenRound(Goal goal)
+    private void RecordAdmittedScopeNote(Goal goal, TaskSpec task, Round round, AdmissionScope admission)
     {
-        var journal = GoalOperationJournal.Read(executionDirectory, goal.Id);
+        if (admission.Paths.Length > 0)
+            kernel.RecordTaskNote(goal.Id, task.Id, $"Integration scope amendment for round {round.RoundId}: " +
+                "the earlier edit-only limit now also permits these exact adjacent files: " + string.Join(", ", admission.Paths) +
+                ". Resolve the original conflicts and preserve all merge, clean-tree and build requirements. " +
+                "This admission's captured authority is recorded in the integration journal.");
+    }
+
+    private static AdmissionScope CaptureAdmissionScope(Goal goal, TaskSpec task, Round round) =>
+        new(goal.Id.Value, round.RoundId, round.OriginalHead, round.MainSha, task.LatestRetryAt,
+            ActiveApprovals(round).Select(item => item.IntentId).ToArray(),
+            ActiveApprovals(round).SelectMany(item => item.Request.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
+            task.DispatchHistory.Count + 1);
+
+    private static DeveloperBranchIntegrationResult AdmittedResult(Round round, AdmissionScope admission) =>
+        new(DeveloperBranchIntegrationStatus.ConflictAdmitted, "Conductor admitted integration merge; edit only " +
+            string.Join(", ", round.ConflictPaths.Concat(admission.Paths)),
+            round.ConflictPaths, round.OriginalHead, round.MainSha, round.OriginalHead) { ApprovedAdditionalPaths = admission.Paths };
+
+    private Round? OpenRound(Goal goal) =>
+        OpenRound(goal, GoalOperationJournal.Read(executionDirectory, goal.Id), round => Save(goal, round, GoalOperationStatus.Failed));
+
+    private static Round? OpenRound(Goal goal, GoalOperationJournalSummary journal, Action<Round>? retire = null)
+    {
         var entry = journal.LatestByOperation.SingleOrDefault(item => item.Operation == OperationName);
         if (entry?.Status != GoalOperationStatus.Begin) return null;
         var round = ReadRound(entry);
         if (goal.Status is GoalStatus.Completed or GoalStatus.Failed or GoalStatus.Cancelled or GoalStatus.Superseded)
         {
-            Save(goal, round, GoalOperationStatus.Failed);
+            retire?.Invoke(round);
             return null;
         }
         return journal.Entries.Any(item => item.Operation == OperationName &&
@@ -292,18 +439,24 @@ internal sealed partial class ConductorConflictIntegration(
             ? null : round;
     }
 
-    private Round? RetireStaleRound(Goal goal, string worktree, string site)
+    private Round? RetireStaleRound(Goal goal, string worktree, string site, Round? observed = null)
     {
-        var round = OpenRound(goal);
+        var round = observed ?? OpenRound(goal);
         if (round is null) return null;
         var head = ReadRef(worktree, "refs/heads/" + GoalWorktrees.BranchName(goal.Id));
         if (!OwnsHead(worktree, round, head)) Retire(goal, round, head ?? "missing", site);
         else if (ReadRef(worktree, integrationBranch) != round.MainSha &&
-            !IsCurrentAdmission(round, goal.Tasks.Single(item => item.Id.Value == round.DeveloperTaskId)))
+            !HasCurrentAdmission(goal, round))
             Save(goal, round, GoalOperationStatus.Failed);
         else return round;
         ConductorConflictIntegrationMarker.Remove(worktree);
         return null;
+    }
+
+    private bool HasCurrentAdmission(Goal goal, Round round)
+    {
+        var task = goal.Tasks.Single(item => item.Id.Value == round.DeveloperTaskId);
+        return IsCurrentAdmission(AdmissionForTask(goal, round, task), task);
     }
 
     private void Retire(Goal goal, Round round, string head, string site)

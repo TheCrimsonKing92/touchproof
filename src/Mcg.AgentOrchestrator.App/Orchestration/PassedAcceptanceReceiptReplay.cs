@@ -7,6 +7,15 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Owns application of reconciled passes; receipt custody and current-goal checks remain in the driver.
 internal static class PassedAcceptanceReceiptReplay
 {
+    internal static ConductorParallelAcceptanceCandidate ReadAcceptanceCandidate(Goal goal,
+        Func<Goal, (string? BranchHeadSha, string? MainHeadSha)> resolveHeads,
+        Func<Goal, IReadOnlyList<string>> getLandingFileScopes)
+    {
+        var heads = resolveHeads(goal);
+        return ConductorParallelAcceptanceCandidate.Create(goal, 0, getLandingFileScopes(goal),
+            heads.BranchHeadSha, heads.MainHeadSha);
+    }
+
     internal static ConductorAdvanceResult? TryHoldRepeatSoloAcceptance(
         Goal goal, ConductorAutonomyPolicy policy, AcceptanceEngineHealthSnapshot? health,
         ConductorParallelAcceptanceAttemptCoordinator coordinator,
@@ -14,7 +23,8 @@ internal static class PassedAcceptanceReceiptReplay
         Func<Goal, ConductorParallelAcceptanceCandidate> readCandidate,
         Func<Goal, string, IDisposable?> tryAcquireMutationLease,
         Func<Goal, ConductorAdvanceResult> leaseHeld,
-        string? executionDirectory, bool isConductorTick, bool bindingOnly)
+        string? executionDirectory, bool isConductorTick, bool bindingOnly,
+        AgentOrchestratorKernel? kernel, string? orchestratorDirectory, ISet<GoalId>? changedGoalIds)
     {
         if (goal.Status is not (GoalStatus.Verified or GoalStatus.Verifying) ||
             MultiRepositoryGoal.Applies(goal) ||
@@ -54,6 +64,18 @@ internal static class PassedAcceptanceReceiptReplay
         if (blockers.Length == 0) return null;
         var pass = coordinator.ReadHistoricalFullPass(candidate);
         if (pass is null) return null;
+
+        // Drain can reconcile a pass before landing completion records deferred evidence.
+        if (kernel is not null)
+        {
+            DeferredOperatorVerdictRecorder.Record(goal, kernel, candidate.BranchHeadSha, pass.AttemptId, orchestratorDirectory);
+            var remainingBlockers = AcceptanceCriterionEvidence.OperatorPreLandingBlockers(goal, candidate.BranchHeadSha);
+            if (changedGoalIds is not null && !blockers.SequenceEqual(remainingBlockers))
+                changedGoalIds.Add(goal.Id);
+            blockers = remainingBlockers;
+            if (blockers.Length == 0) return null;
+        }
+
         var directory = executionDirectory ??
             throw new InvalidOperationException("Repeat gate deferral requires a durable execution directory.");
         GoalOperationJournal.RepeatGateDeferred(directory, goal, pass, blockers);
