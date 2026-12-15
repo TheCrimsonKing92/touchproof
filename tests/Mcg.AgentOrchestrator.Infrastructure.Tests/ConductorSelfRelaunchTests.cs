@@ -52,6 +52,94 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
         Assert.Null(run.Summary.PendingSelfRelaunch);
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public void RetryEntersUpgradeDrainAndWaitsForRunningWorker(bool carriedFromSupervisor)
+    {
+        using var directory = new PreTesterReverseDependencySelectionFixture();
+        var kernel = new AgentOrchestratorKernel();
+        var landing = carriedFromSupervisor ? null : CreateVerifiedSimpleGoal(kernel, "Land a schema upgrade");
+        var carried = carriedFromSupervisor
+            ? new PendingSelfRelaunchState(new ConductorSelfRelaunchRequest("prior-landing", 7), RetryScheduled: true)
+            : null;
+        var now = new DateTimeOffset(2026, 9, 28, 0, 0, 0, TimeSpan.Zero);
+        Goal? worker = null;
+        var stopPath = Path.Combine(directory.Root, "stop");
+        var waits = 0;
+        var workerWaits = 0;
+        var workerCompleted = false;
+        void StartWorker()
+        {
+            worker = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Running worker");
+            var task = worker.Tasks.Single();
+            const string command = "worker Developer";
+            var root = directory.Root;
+            kernel.RecordTaskDispatch(worker.Id, task.Id, new TaskDispatchRecord("test-worker", command, root, now, BaseCommit: "abc123"));
+            kernel.RecordTaskProcessStarted(worker.Id, task.Id, new TaskProcessRecord(100, command, root,
+                Path.Combine(root, "out"), Path.Combine(root, "err"), Path.Combine(root, "exit"),
+                now, null, null, OwnedProcessIds: [100], ProcessIdentityStartedAt: now));
+        }
+
+        if (carriedFromSupervisor)
+            StartWorker();
+
+        var landed = false;
+        var driver = MakeDriver(
+            getFacts: goal => new GoalLifecycleFacts(WorkspaceExists: true,
+                IsMerged: goal.Id == landing?.Id && landed, IsRecorded: goal.Id == landing?.Id && landed,
+                IsCleanedUp: goal.Id == landing?.Id && landed),
+            land: goal =>
+            {
+                landed = true;
+                return new LandingResult(goal.Id.Value, goal.Id.Value[..8],
+                    new LandingDecision.Promote(), "integration", true, "Landed");
+            },
+            getLandingFileScopes: _ => ["src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs"]);
+        var handoff = ConductorSelfRelaunch.CreateSupervisorDelegated();
+        var relaunchCalls = 0;
+        var workerCompletedAtHandoff = false;
+        var loop = new ConductorBatchLoop(utcNow: () => now, readRelaunchDrainCap: () => "1",
+            readPendingSchemaStepKinds: _ => [StateSchemaCompatibilityKind.Breaking],
+            selfRelaunchEnabled: true, initialPendingSelfRelaunch: carried,
+            selfRelaunch: request =>
+            {
+                if (++relaunchCalls == 1 && !carriedFromSupervisor)
+                {
+                    StartWorker();
+                    return ConductorSelfRelaunchResult.PreparationFailed("build", "temporary build failure");
+                }
+
+                workerCompletedAtHandoff = workerCompleted;
+                return handoff(request);
+            });
+        var summary = default(BatchLoopSummary)!;
+        var log = AsyncLocalConsoleRouter.Capture(() => summary = loop.Run(kernel, driver,
+            ConductorAutonomyPolicy.Conservative, stopPath, maxIterations: 12, sleepFunc: _ =>
+            {
+                now += TimeSpan.FromMinutes(1);
+                if (worker is not null && ++workerWaits == 3)
+                {
+                    CompleteDispatchedTask(kernel, worker, worker.Tasks.Single(), now, "def456");
+                    workerCompleted = true;
+                }
+                if (++waits == 8)
+                    File.WriteAllText(stopPath, "upgrade drain scenario did not hand off");
+                return false;
+            }));
+
+        Assert.Equal(carriedFromSupervisor ? 1 : 2, relaunchCalls);
+        Assert.Equal(carriedFromSupervisor ? 0 : 1, summary.LandedGoals);
+        var lines = log.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(carriedFromSupervisor ? 1 : 2,
+            lines.Count(line => line.StartsWith("LOOP_UPGRADE_DRAIN state=UpgradePending ", StringComparison.Ordinal)));
+        var drain = Assert.Single(lines, line => line.StartsWith("LOOP_UPGRADE_DRAIN state=Escalated ", StringComparison.Ordinal));
+        Assert.Contains($"running=dispatch:{worker!.Id.Value}:1", drain, StringComparison.Ordinal);
+        Assert.DoesNotContain("LOOP_RELAUNCH_DETACH ", log, StringComparison.Ordinal);
+        Assert.True(workerCompletedAtHandoff);
+        Assert.Equal("self-relaunch-handoff", summary.StopReason);
+    }
+
     private static (BatchLoopSummary Summary, int Landings, List<ConductorSelfRelaunchRequest> Requests, string[] Lines)
         RunLandingRelaunch(Func<int, ConductorSelfRelaunchRequest, ConductorSelfRelaunchResult> relaunch)
     {

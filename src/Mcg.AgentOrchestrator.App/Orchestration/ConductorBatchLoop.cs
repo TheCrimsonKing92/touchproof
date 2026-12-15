@@ -347,12 +347,12 @@ internal sealed partial class ConductorBatchLoop
         DateTimeOffset? maxDurationDeferralStartedAt = null;
         HashSet<string>? maxDurationDeferredAttemptIds = null;
         ConductorSelfRelaunchRequest? pendingSelfRelaunch = null;
-        (ConductorSelfRelaunchRequest Request, ConductorUpgradeDrainEpisode? UpgradeDrain)? deferredSelfRelaunch = null;
+        (ConductorSelfRelaunchRequest Request, ConductorUpgradeDrainEpisode? UpgradeDrain, bool RecheckUpgradeDrain)? deferredSelfRelaunch = null;
         int? selfRelaunchRetryAfterTick = null;
         var failedRelaunchRetry = _selfRelaunchEnabled && _selfRelaunch is not null ? _initialPendingSelfRelaunch : null;
         if (failedRelaunchRetry is { } carried)
         {
-            deferredSelfRelaunch = (carried.Request, null);
+            deferredSelfRelaunch = (carried.Request, null, RecheckUpgradeDrain: true);
             selfRelaunchRetryAfterTick = 0;
         }
         DateTimeOffset? selfRelaunchDrainStartedAt = null;
@@ -538,7 +538,7 @@ internal sealed partial class ConductorBatchLoop
                     (ConductorUpgradeDrainMachine.State.UpgradePending or ConductorUpgradeDrainMachine.State.Draining))
                 {
                     EmitSelfRelaunchRollback(totalTicks, pendingSelfRelaunch!.GoalId, "drain", drainHold.TimeoutReason);
-                    deferredSelfRelaunch = (pendingSelfRelaunch!, upgradeDrain);
+                    deferredSelfRelaunch = (pendingSelfRelaunch!, upgradeDrain, RecheckUpgradeDrain: false);
                     selfRelaunchRetryAfterTick = totalTicks + 1;
                     (pendingSelfRelaunch, upgradeDrain) = (null, null);
                     selfRelaunchDrainStartedAt = null;
@@ -619,7 +619,7 @@ internal sealed partial class ConductorBatchLoop
 
             EmitProgress(ConductorDiagnosticText.FormatContinuableRelaunchFailure(totalTicks, pendingSelfRelaunch.GoalId, relaunchResult, SanitizeHandoffDetail));
             failedRelaunchRetry = failedRelaunchRetry?.ScheduleRetry($"tick={tick}", line => EmitProgress(line));
-            deferredSelfRelaunch = failedRelaunchRetry is { } retry ? (retry.Request, null) : null;
+            deferredSelfRelaunch = failedRelaunchRetry is { } retry ? (retry.Request, null, RecheckUpgradeDrain: true) : null;
             selfRelaunchRetryAfterTick = failedRelaunchRetry is not null ? tick : null;
             (pendingSelfRelaunch, upgradeDrain) = (null, null);
             selfRelaunchDrainStartedAt = null;
@@ -744,7 +744,8 @@ internal sealed partial class ConductorBatchLoop
                 totalTicks >= selfRelaunchRetryAfterTick &&
                 (failedRelaunchRetry is not { RetryScheduled: true } || maxIterations is null || totalTicks < maxIterations))
             {
-                (pendingSelfRelaunch, upgradeDrain) = retry;
+                (pendingSelfRelaunch, upgradeDrain) = (retry.Request, retry.RecheckUpgradeDrain
+                    ? StartUpgradeDrain(retry.Request, kernel, totalTicks + 1, TimeSpan.Zero) : retry.UpgradeDrain);
                 deferredSelfRelaunch = null;
                 selfRelaunchRetryAfterTick = null;
                 selfRelaunchDrainStartedAt = _utcNow();
