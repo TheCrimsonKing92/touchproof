@@ -37,7 +37,11 @@ internal sealed record ConductorSupervisorReadyRecord(
 
 internal sealed record ConductorSupervisorActiveChild(
     ConductorSupervisorProcessIdentity Process, string ExitArtifactPath,
-    string StdoutPath, string StderrPath, int Attempt);
+    string StdoutPath, string StderrPath, int Attempt)
+{
+    [JsonIgnore]
+    internal CancellationToken TickStallStop { get; init; }
+}
 
 internal interface IConductorSupervisorHandoffSeam
 {
@@ -73,11 +77,14 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
     private readonly string _leasePath;
     private readonly Dictionary<int, DateTimeOffset> _launched = [];
     private readonly Action<int>? _leaseRetryDelay;
+    private readonly Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? _liveGateHolders;
     internal const int LeaseOpenAttempts = 40;
 
-    internal SystemConductorSupervisorHandoffSeam(string directory, Action<int>? leaseRetryDelay = null)
+    internal SystemConductorSupervisorHandoffSeam(string directory, Action<int>? leaseRetryDelay = null,
+        Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? liveGateHolders = null)
     {
         _leaseRetryDelay = leaseRetryDelay;
+        _liveGateHolders = liveGateHolders;
         _directory = directory;
         _leasePath = Path.Combine(directory, "conduct-supervisor.lock");
         IncomingRecordPath = Environment.GetEnvironmentVariable(InboundEnvironmentVariable);
@@ -225,6 +232,12 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
             catch (OperationCanceledException)
             {
                 var forcedStop = !process.HasExited;
+                if (forcedStop && child.TickStallStop.IsCancellationRequested &&
+                    OperatingSystem.IsWindows() && _liveGateHolders is not null)
+                {
+                    return MissingExitCode(ConductorForcedStop.Stop(process.Id, child.Process.StartedAt,
+                        () => process.Kill(), () => process.WaitForExit(5000), _liveGateHolders), forcedStop);
+                }
                 if (forcedStop)
                     process.Kill(entireProcessTree: true);
                 return MissingExitCode(!forcedStop || process.WaitForExit(5000), forcedStop);
@@ -292,4 +305,88 @@ internal sealed class SystemConductorSupervisorHandoffSeam : IConductorSuperviso
 
     private sealed record LeaseOwner(ConductorSupervisorProcessIdentity Process,
         ConductorSupervisorBuildIdentity Build);
+}
+
+internal static class ConductorForcedStop
+{
+    internal static bool Stop(int conductorPid, DateTimeOffset conductorStartedAt, Action killConductor,
+        Func<bool> confirmExit, Func<IReadOnlyList<AcceptanceHolderLeaseRecord>> liveGateHolders)
+    {
+        var initial = WindowsNativeProcessInspection.ReadIdentityBoundDescendants(conductorPid);
+        killConductor();
+        var terminated = confirmExit();
+
+        var holders = liveGateHolders();
+        var parents = new Dictionary<int, DateTimeOffset> { [conductorPid] = conductorStartedAt };
+        var known = new Dictionary<int, ProcessInspectionRecord>(initial.Records);
+        var attempted = new HashSet<(int, DateTimeOffset)>();
+        while (true)
+        {
+            // Keep exited intermediates as anchors. A child born just before its parent's
+            // termination can first appear on the next enumeration.
+            foreach (var item in known.Values)
+                if (item.StartedAt is { } startedAt)
+                    parents.TryAdd(item.ProcessId, startedAt);
+
+            var sweep = WindowsNativeProcessInspection.ReadDescendantsOfRetainedParents(parents);
+            foreach (var item in sweep.Records.Values)
+                known[item.ProcessId] = item;
+
+            var protectedIds = ProtectedGateProcesses(known, holders);
+            var attemptedAny = false;
+            foreach (var item in known.Values)
+            {
+                if (item.StartedAt is { } startedAt && !protectedIds.Contains(item.ProcessId) &&
+                    attempted.Add((item.ProcessId, startedAt)))
+                {
+                    attemptedAny = true;
+                    WindowsNativeProcessInspection.TryTerminateIfMatches(item);
+                }
+            }
+            if (!attemptedAny) return terminated;
+        }
+    }
+
+    private static HashSet<int> ProtectedGateProcesses(Dictionary<int, ProcessInspectionRecord> descendants,
+        IReadOnlyList<AcceptanceHolderLeaseRecord> leases)
+    {
+        var protectedIds = new HashSet<int>();
+        foreach (var lease in leases)
+        {
+            if (lease.Holder is not { } holder ||
+                !descendants.TryGetValue(holder.ProcessId, out var root) || !Matches(root, holder) ||
+                AcceptanceHolderIdentity.Classify(holder.ProcessId, holder.StartedAt, holder.ImagePath) !=
+                    SpawnTrackedProcessStatus.LiveMatch)
+                continue;
+
+            protectedIds.Add(holder.ProcessId);
+            using var job = ProcessOwnerJobReader.Open(lease.JobName);
+            var jobMatches = !job.IsInvalid && ProcessOwnerJobReader.Contains(job, holder.ProcessId);
+            foreach (var child in descendants.Values)
+            {
+                if (jobMatches && ProcessOwnerJobReader.Contains(job, child.ProcessId))
+                    protectedIds.Add(child.ProcessId);
+
+                if (child.ParentProcessId == holder.ProcessId &&
+                    ProcessTreeEdgeEligibility.Evaluate(holder.ProcessId, holder.StartedAt, child).Decision ==
+                        ProcessTreeEdgeDecision.Eligible &&
+                    (lease.Custodian is { } custodian ? Matches(child, custodian) :
+                        jobMatches && IsLegacyCustodian(child)))
+                {
+                    protectedIds.Add(child.ProcessId);
+                }
+            }
+        }
+        return protectedIds;
+    }
+
+    private static bool Matches(ProcessInspectionRecord process, SpawnProcessIdentity identity) =>
+        process.ProcessId == identity.ProcessId && process.StartedAt == identity.StartedAt &&
+        string.Equals(process.ExecutablePath, identity.ImagePath, StringComparison.OrdinalIgnoreCase);
+
+    // Older leases predate Custodian. The verified job's holder launched this host before
+    // entering the job. The internal subcommand is the final argument of that launch.
+    private static bool IsLegacyCustodian(ProcessInspectionRecord process) =>
+        process.CommandLine?.TrimEnd().EndsWith(" " + AcceptanceJobCustodianHost.Subcommand,
+            StringComparison.Ordinal) == true;
 }

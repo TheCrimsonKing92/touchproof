@@ -9,14 +9,17 @@ internal sealed partial class ConductorContinuitySupervisor
         string outputDirectory, CancellationToken cancellationToken)
     {
         var monitor = new ActivationMonitor(_timeProvider.GetUtcNow);
+        using var tickStallStop = new CancellationTokenSource();
         using var processCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var stopOnStall = tickStallStop.Token.Register(processCts.Cancel);
         using var tailCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var childTask = supervisorHandoff!.Seam.ObserveChildAsync(child, processCts.Token);
+        var childTask = supervisorHandoff!.Seam.ObserveChildAsync(
+            child with { TickStallStop = tickStallStop.Token }, processCts.Token);
         var tailTask = TailInheritedOutputAsync(child.StdoutPath, monitor, tailCts.Token);
         try
         {
             return await WatchTickProgressAsync(childTask, monitor,
-                () => child.Process.ProcessId, processCts, child.Attempt, build,
+                () => child.Process.ProcessId, tickStallStop, child.Attempt, build,
                 outputDirectory, cancellationToken).ConfigureAwait(false);
         }
         finally

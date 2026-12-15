@@ -24,7 +24,10 @@ internal sealed record ConductorSupervisorProcessRequest(
     IReadOnlyList<string>? CommandPrefix = null,
     Action<string>? OnStandardOutputLine = null,
     Action<int>? OnProcessStarted = null,
-    IReadOnlyDictionary<string, string>? AdditionalEnvironment = null);
+    IReadOnlyDictionary<string, string>? AdditionalEnvironment = null)
+{
+    internal CancellationToken TickStallStop { get; init; }
+}
 
 internal sealed record ConductorSupervisorProcessResult(
     int ExitCode,
@@ -376,6 +379,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                     _dotnetPath,
                     successor.AppDllPath
                 };
+            using var tickStallStop = new CancellationTokenSource();
             var request = new ConductorSupervisorProcessRequest(
                 childArgs,
                 workingDirectory,
@@ -398,7 +402,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                     {
                         [ProtectedProcessIdentity.PidVariable] = identity.ProcessId.ToString(CultureInfo.InvariantCulture),
                         [ProtectedProcessIdentity.StartTicksVariable] = identity.StartTimeUtcTicks.ToString(CultureInfo.InvariantCulture)
-                    } : null);
+                    } : null) { TickStallStop = tickStallStop.Token };
             ConductorResolverObservationLaunch? resolverLaunch = null;
             if (activeChild is null && supervisorHandoff is { } launchAuthority)
             {
@@ -489,8 +493,9 @@ internal sealed partial class ConductorContinuitySupervisor(
                         }
                         else
                         {
+                            using var stopOnStall = tickStallStop.Token.Register(restoreCts.Cancel);
                             var watched = await WatchTickProgressAsync(restoreTask, activationMonitor,
-                                () => Volatile.Read(ref liveProcessId), restoreCts, attempt, currentBuild,
+                                () => Volatile.Read(ref liveProcessId), tickStallStop, attempt, currentBuild,
                                 outputDirectory, cancellationToken).ConfigureAwait(false);
                             result = watched.Result;
                             stallFailure = watched.Failure;
@@ -505,8 +510,9 @@ internal sealed partial class ConductorContinuitySupervisor(
                     {
                         using var plainCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                         var plainTask = processHost.RunAsync(request, plainCts.Token);
+                        using var stopOnStall = tickStallStop.Token.Register(plainCts.Cancel);
                         var watched = await WatchTickProgressAsync(plainTask, activationMonitor,
-                            () => Volatile.Read(ref liveProcessId), plainCts, attempt, currentBuild,
+                            () => Volatile.Read(ref liveProcessId), tickStallStop, attempt, currentBuild,
                             outputDirectory, cancellationToken).ConfigureAwait(false);
                         result = watched.Result;
                         stallFailure = watched.Failure;
@@ -650,8 +656,9 @@ internal sealed partial class ConductorContinuitySupervisor(
                         }
                         else
                         {
+                            using var stopOnStall = tickStallStop.Token.Register(processCts.Cancel);
                             var watched = await WatchTickProgressAsync(runTask, activationMonitor,
-                                () => Volatile.Read(ref liveProcessId), processCts, attempt, currentBuild,
+                                () => Volatile.Read(ref liveProcessId), tickStallStop, attempt, currentBuild,
                                 outputDirectory, cancellationToken).ConfigureAwait(false);
                             result = watched.Result;
                             stallFailure = watched.Failure;
@@ -1261,7 +1268,8 @@ internal sealed partial class ConductorContinuitySupervisor(
 }
 
 internal sealed class SystemConductorSupervisorProcessHost(
-    Func<ConductorSupervisorProcessRequest, ProcessStartInfo>? startInfoFactory = null)
+    Func<ConductorSupervisorProcessRequest, ProcessStartInfo>? startInfoFactory = null,
+    Func<IReadOnlyList<AcceptanceHolderLeaseRecord>>? liveGateHolders = null)
     : IConductorSupervisorProcessHost
 {
     public async Task<ConductorSupervisorProcessResult> RunAsync(
@@ -1349,9 +1357,18 @@ internal sealed class SystemConductorSupervisorProcessHost(
             {
                 if (!terminationConfirmed)
                 {
-                    process.Kill(entireProcessTree: true);
+                    if (request.TickStallStop.IsCancellationRequested && liveGateHolders is not null &&
+                        OperatingSystem.IsWindows() && processStartedAt is { } startedAt)
+                    {
+                        terminationConfirmed = ConductorForcedStop.Stop(process.Id, startedAt, () => process.Kill(),
+                            () => process.WaitForExit(5000), liveGateHolders);
+                    }
+                    else
+                    {
+                        process.Kill(entireProcessTree: true);
+                        terminationConfirmed = process.WaitForExit(5000);
+                    }
                     forcedStop = true;
-                    terminationConfirmed = process.WaitForExit(5000);
                 }
             }
             catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
