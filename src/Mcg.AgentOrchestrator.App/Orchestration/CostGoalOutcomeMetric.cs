@@ -77,6 +77,7 @@ internal static class CostGoalOutcomeMetric
     internal const string EscapedFailureCount = "escaped-failure-count";
     internal const string FullGateRate = "full-gate-rate";
     private const string ProcessLaunches = "process-launches";
+    private const string GateTestCpuSeconds = "gate-test-cpu-seconds";
     internal const string MeanStatistic = "mean";
     internal const string MedianStatistic = "median";
     private const string GateUnit = "gates";
@@ -86,14 +87,14 @@ internal static class CostGoalOutcomeMetric
     internal static IReadOnlyList<string> WindowUnits { get; } = Array.AsReadOnly(new[] { GateUnit, TickUnit, SessionUnit });
     internal static IReadOnlyList<string> MetricNames { get; } = Array.AsReadOnly(new[]
     {
-        "selection-milliseconds", "executed-class-count", "gate-test-cpu-seconds",
+        "selection-milliseconds", "executed-class-count", GateTestCpuSeconds,
         FullGateRate, ProcessLaunches, ReplaySelectedClasses, ReplayMissedFailures,
         WorkerTurns, WorkerInput, EscapedFailureCount, TickStepPrefix + "<step>"
     });
     private const string LineFormat = "metric: <name>; direction: decrease|increase; target: <value or percent>; window: <N gates>" +
         "; optional guard: <metric>; must-not-increase|must-not-decrease. Tick-step metrics require window: <N ticks> and omit the guard. " +
         "Worker usage metrics accept window: <N sessions> and optional role: <worker role>. " +
-        "Process-launches accepts optional class: <test class name>";
+        "The process-launches and gate-test-cpu-seconds metrics accept optional class: <test class name>";
     private static readonly Regex Heading = new(@"^##[ \t]+([^\r\n]+)", RegexOptions.CultureInvariant);
     private static readonly Regex Number = new(@"^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)%?$", RegexOptions.CultureInvariant);
     private static readonly Regex Gates = new($@"^([0-9]+)(?:[ \t]+{GateUnit}?)?$", RegexOptions.CultureInvariant);
@@ -218,7 +219,7 @@ internal static class CostGoalOutcomeMetric
             }
             if (className is not null)
             {
-                if (name != ProcessLaunches) defects.Add($"metric '{name}' does not accept class");
+                if (name is not (ProcessLaunches or GateTestCpuSeconds)) defects.Add($"metric '{name}' does not accept class");
                 else if (className.Length == 0 || className.Any(char.IsWhiteSpace))
                     defects.Add($"metric '{name}' requires a nonempty class name without whitespace");
             }
@@ -362,7 +363,7 @@ internal static class CostGoalOutcomeMetric
     }
 
     internal static bool HasGateSource(string? metric) =>
-        metric is "selection-milliseconds" or "executed-class-count" or FullGateRate or ProcessLaunches;
+        metric is "selection-milliseconds" or "executed-class-count" or FullGateRate or ProcessLaunches or GateTestCpuSeconds;
 
     internal static bool IsReplayMetric(string? metric) =>
         metric is ReplaySelectedClasses or ReplayMissedFailures;
@@ -383,6 +384,7 @@ internal static class CostGoalOutcomeMetric
                 => gate.SelectionMilliseconds,
             "executed-class-count" => gate.ExecutedClassCount,
             ProcessLaunches => CostGoalLaunchSampleReader.Sample(gate.Id, className),
+            GateTestCpuSeconds => CostGoalCpuSampleReader.Sample(gate.Id, className),
             _ => null
         };
     }

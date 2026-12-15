@@ -1382,7 +1382,7 @@ internal sealed partial class ConductorBatchLoop
             var dispatchRecordWriteSkippedGoals = new HashSet<string>(StringComparer.Ordinal);
             var dispatchRecordWriteBoundGoalIds = new HashSet<GoalId>();
             using var testImpactPlanMemoScope = driver.BeginTestImpactPlanTick();
-            ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks));
+            ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks, changedGoalIds));
             var drainGoals = drain.IsDraining ? kernel.Goals.Where(goal =>
                 (onlyGoalId is null || goal.Id.Value == onlyGoalId) &&
                 !checkpointHeldGoals.ContainsKey(goal.Id.Value)).ToArray() : [];
@@ -1408,7 +1408,7 @@ internal sealed partial class ConductorBatchLoop
             driver.PhaseTimingSink = line => perGoalPhaseTimingLines.Add($"PHASE_TIMING tick={totalTicks} {line}");
             var goalWalkTimings = new List<GoalWalkTiming>();
             // Batch reconciliation needs tick context; its admission observations must not leak into the walk.
-            ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks));
+            ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks, changedGoalIds));
             admissionClock.Stop();
             _stepLedger.LeavePhase();
             EmitProgress(FormatPhaseTiming(totalTicks, "acceptance-admission", admissionClock.Elapsed,

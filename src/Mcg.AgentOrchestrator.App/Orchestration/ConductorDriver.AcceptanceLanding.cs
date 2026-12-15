@@ -11,6 +11,7 @@ internal sealed partial class ConductorDriver
     internal MultiRepositoryAcceptanceGate? RepositoryAcceptanceGate { get; set; }
     internal MultiRepositoryTupleLanding? RepositoryTupleLanding { get; set; }
     private readonly Func<AcceptanceEngineHealthSnapshot?> _readAcceptanceEngineHealth;
+    private ISet<GoalId>? _changedGoalIdsThisTick;
     private readonly Action<TimeSpan> _noTickAcceptancePollDelay;
     private readonly TimeSpan _noTickAcceptancePollTimeout;
     internal static readonly TimeSpan DefaultNoTickAcceptancePollTimeout = TimeSpan.FromHours(2);
@@ -21,15 +22,11 @@ internal sealed partial class ConductorDriver
         PassedAcceptanceReceiptReplay.TryHoldRepeatSoloAcceptance(GetCurrentGoal(goal), policy, health,
             _parallelAcceptanceAttemptCoordinator, _resolveAcceptanceHeads, ReadAcceptanceCandidate, _tryAcquireEvidenceMutationLease,
             current => ReplacementEvidenceMutationHeld(current, current.Id.Value[..8], policy),
-            _executionDirectory, _isConductorTick, bindingOnly);
+            _executionDirectory, _isConductorTick, bindingOnly, _cohortKernel ?? _conductorTickKernel,
+            _cohortWorkspace?.OrchestratorDirectory, _changedGoalIdsThisTick);
 
-    internal ConductorParallelAcceptanceCandidate ReadAcceptanceCandidate(Goal goal)
-    {
-        goal = GetCurrentGoal(goal);
-        var heads = _resolveAcceptanceHeads(goal);
-        return ConductorParallelAcceptanceCandidate.Create(goal, 0, _getLandingFileScopes(goal),
-            heads.BranchHeadSha, heads.MainHeadSha);
-    }
+    internal ConductorParallelAcceptanceCandidate ReadAcceptanceCandidate(Goal goal) =>
+        PassedAcceptanceReceiptReplay.ReadAcceptanceCandidate(GetCurrentGoal(goal), _resolveAcceptanceHeads, _getLandingFileScopes);
 
     internal ConductorAdvanceResult? TryReplayPassedAcceptance(Goal suppliedGoal, ConductorAutonomyPolicy policy)
     {

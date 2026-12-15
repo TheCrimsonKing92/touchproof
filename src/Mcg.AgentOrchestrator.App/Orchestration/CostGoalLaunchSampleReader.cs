@@ -52,17 +52,22 @@ internal static class CostGoalLaunchSampleReader
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    internal static double? Sample(string gateId, string? className)
+    internal static List<SummaryEntry> Discover(string gateId)
     {
         if (!Path.IsPathFullyQualified(gateId) || Path.GetDirectoryName(gateId) is not { } directory)
-            return null;
+            return [];
 
         var files = new List<SummaryEntry>();
         var skipped = 0;
         DiscoverDirectory(directory, files, ref skipped, Path.GetFileName(gateId));
+        return files;
+    }
+
+    internal static double? Sample(string gateId, string? className)
+    {
         var hasReadableSummary = false;
         decimal launches = 0;
-        foreach (var file in files)
+        foreach (var file in Discover(gateId))
         {
             if (ReadLines(file.Path) is not { } lines) continue;
             hasReadableSummary = true;
