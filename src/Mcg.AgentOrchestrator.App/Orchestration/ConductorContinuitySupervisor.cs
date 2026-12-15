@@ -828,6 +828,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                                     appliedUpgrade = upgradeOutcome;
                                 if (upgradeOutcome is { Applied: true, Online: true })
                                     TryAppendConductEvent($"LOOP_HANDOFF_SCHEMA_UPGRADE_ONLINE attempt={attempt} stores={upgradeOutcome.Stores} fallback=retained");
+                                QuiescenceRequiredCommitRecord.ForContinuityDirectory(artifactDirectory)
+                                    .ObserveHandoff(upgradeOutcome, commit, attempt, _timeProvider.GetUtcNow(), TryAppendConductEvent);
                                 if (upgradeOutcome.Failed)
                                     throw new ConductorSelfRelaunchPreparationException("schema-upgrade",
                                         $"reason={upgradeOutcome.Reason} {upgradeOutcome.Progress} backup={upgradeOutcome.BackupDirectory} {upgradeOutcome.Detail}");
