@@ -17,6 +17,15 @@ public sealed class GateStatsFlakeLandingReplayTests : CliTaskQueryTestSupport, 
     private const string FlakeLimit = "The gate exceeds the 5-test flake limit.";
     private static readonly DateTimeOffset Now = new(2001, 1, 25, 12, 0, 0, TimeSpan.Zero);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly IReadOnlyDictionary<string, string> FixtureGitEnvironment = new Dictionary<string, string>
+    {
+        ["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null",
+        ["GIT_CONFIG_NOSYSTEM"] = "1",
+        ["GIT_AUTHOR_NAME"] = "Replay Fixture",
+        ["GIT_AUTHOR_EMAIL"] = "replay@example.test",
+        ["GIT_COMMITTER_NAME"] = "Replay Fixture",
+        ["GIT_COMMITTER_EMAIL"] = "replay@example.test"
+    };
     private readonly string _root = CreateTempDirectory();
     private string? _candidate;
 
@@ -252,8 +261,7 @@ public sealed class GateStatsFlakeLandingReplayTests : CliTaskQueryTestSupport, 
             WriteSource(ChangedPath, "namespace Fixture; public class CandidateChanged { }");
             WriteSource("tests/Fixture.Tests/FirstTests.cs", "namespace Fixture; public class FirstTests { }");
             Git("add", "--", "src", "tests");
-            Git("-c", "user.name=Replay Fixture", "-c", "user.email=replay@example.test",
-                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Record candidate sources");
+            Git("-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Record candidate sources");
             _candidate = Git("rev-parse", "HEAD");
             return _candidate;
         }
@@ -261,8 +269,9 @@ public sealed class GateStatsFlakeLandingReplayTests : CliTaskQueryTestSupport, 
 
     private string Git(params string[] args)
     {
-        var result = GitCli.Run(Workspace.ExecutionDirectory, args);
-        Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
+        var result = GitCli.RunWithEnvironment(Workspace.ExecutionDirectory, FixtureGitEnvironment, args);
+        Assert.True(result.ProcessStarted && result.Succeeded && !result.DrainTimedOut,
+            $"Fixture git {string.Join(' ', args)} failed (exit={result.ExitCode}): {result.Error}");
         return result.Output.Trim();
     }
 
@@ -291,5 +300,5 @@ public sealed class GateStatsFlakeLandingReplayTests : CliTaskQueryTestSupport, 
         Assert.Equal(reason, row.GetProperty("reason").GetString());
     }
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => RecursiveDirectoryRemoval.Delete(_root);
 }
