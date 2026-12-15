@@ -122,7 +122,7 @@ public sealed class CostGoalOutcomeMetricGoalVerbTests : CliCommandTestBase
             row => Assert.Equal(new(new("executed-class-count", "increase", "6", 3), 6, 3, null), row),
             row => Assert.Equal(new(new("full-gate-rate", "decrease", ".4", 3), 2d / 3, 3, null), row),
             row => Assert.Equal(new(new("gate-test-cpu-seconds", "decrease", "5%", 5), null, 0, "no-gate-source"), row),
-            row => Assert.Equal(new(new("process-launches", "decrease", "5", 8), null, 0, "no-gate-source"), row),
+            row => Assert.Equal(new(new("process-launches", "decrease", "5", 8), null, 0, "baseline-unavailable"), row),
             row => Assert.Equal(new(new("replay-selected-classes", "decrease", "20%", 3,
                 new("replay-missed-failures", "must-not-increase")), null, 0, "replay-reports-unavailable"), row));
     }

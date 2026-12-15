@@ -55,6 +55,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var operatorVerdictLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(OperatorEvidenceWaitVerdictAnswerTests).FullName!));
         Assert.StartsWith("Balanced ", operatorVerdictLane.Name, StringComparison.Ordinal);
+        var reviewerMainIntegrationLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ReviewerEvidenceMainIntegrationTests).FullName!));
+        Assert.StartsWith("Balanced ", reviewerMainIntegrationLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,
