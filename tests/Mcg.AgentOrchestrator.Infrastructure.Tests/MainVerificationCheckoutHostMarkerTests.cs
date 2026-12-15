@@ -146,9 +146,9 @@ public sealed class MainVerificationCheckoutHostMarkerTests : IDisposable
 
     private static double ReadMedian(string path, string className)
     {
-        var inputs = AcceptanceClassDurationHistoryStore.ReadModelInputs(path, 5, out var failureReason);
+        var medians = AcceptanceClassDurationHistoryStore.ReadMedians(path, 5, out var failureReason);
         Assert.Null(failureReason);
-        return Assert.Contains(className, inputs).Seconds;
+        return Assert.Contains(className, medians);
     }
 
     public void Dispose()

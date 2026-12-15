@@ -333,7 +333,13 @@ internal sealed partial class OperatorIntentCoordinator
     {
         var attemptId = gate.ReceiptId[VerdictGateReferencePrefix.Length..];
         if (attemptId.Length == 0)
-            return OperatorEvidenceWaitAnswerOutcome.DescribeNotRecorded(obligation);
+        {
+            // Verdict answers complete the wait. A later answer revision must not inherit the verdict on replay.
+            var answer = kernel.GetHumanInputRequest(new HumanInputRequestId(payload.TargetId)).AnswerHistory.FirstOrDefault();
+            if (answer is null || !string.Equals(answer.Text, payload.Text.Trim(), StringComparison.Ordinal))
+                throw new InvalidOperationException("The deferred operator verdict no longer matches its original answer.");
+            return OperatorEvidenceWaitAnswerOutcome.DescribeDeferred(obligation, payload.Verdict!.Value, answer);
+        }
 
         var recorded = kernel.RecordCriterionEvidence(goal.Id, obligation.Id, obligation.Owner,
             obligation.ExpectedCandidateSha!, attemptId, obligation.RequiredScope,

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: each case uses its own workspace, attempt files and intent store.
@@ -72,28 +73,190 @@ public sealed class OperatorEvidenceWaitVerdictAnswerTests : CliCommandTestBase
     }
 
     [Fact]
-    public async Task WithoutPassedGateAnswerAppliesAndLaterGateCannotChangeItsOutcome()
+    public async Task PassedVerdictRecordsAgainstNextGateAndReleasesEvidenceHold()
     {
         using var scenario = new Scenario();
-        scenario.WriteGate("failed-gate", FirstGate, passed: false);
-        scenario.WriteGate("other-candidate", FirstGate, candidate: OtherCandidate);
+        Submit(scenario, "--verdict", "passed");
+        var applied = await scenario.Apply();
+        Assert.Equal(CriterionEvidenceState.Pending, scenario.CurrentObligation.State);
+        Assert.Null(scenario.CurrentObligation.ReceiptId);
+
+        scenario.WriteGate("next-pass", scenario.AfterAnswer, includeTestResults: false);
+        Assert.Null(scenario.RunGate("next-pass"));
+
+        Assert.Equal(CriterionEvidenceState.Satisfied, scenario.CurrentObligation.State);
+        Assert.Equal("next-pass", scenario.CurrentObligation.ReceiptId);
+        Assert.Equal(Answer, scenario.CurrentObligation.Detail);
+        Assert.Empty(scenario.Goal.GetLandingPrerequisiteObligations(Candidate));
+        Assert.Equal(applied.Id, (await scenario.SingleIntent()).Id);
+    }
+
+    [Fact]
+    public async Task FailedVerdictRecordsAgainstNextGateAndKeepsEvidenceHold()
+    {
+        using var scenario = new Scenario();
+        Submit(scenario, "--verdict", "failed");
+        await scenario.Apply();
+        Assert.Equal(CriterionEvidenceState.Pending, scenario.CurrentObligation.State);
+        Assert.Null(scenario.CurrentObligation.ReceiptId);
+
+        scenario.WriteGate("next-pass", scenario.AfterAnswer);
+        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(scenario.RunGate("next-pass"));
+
+        Assert.Equal(CriterionEvidenceState.Failed, scenario.CurrentObligation.State);
+        Assert.Equal("next-pass", scenario.CurrentObligation.ReceiptId);
+        Assert.Equal(Answer, scenario.CurrentObligation.Detail);
+        Assert.Contains($"{scenario.CurrentObligation.DisplayLabel}:Operator:Failed", hold.Reason);
+    }
+
+    [Fact]
+    public async Task AppliedOutcomePromisesNextPassedGateWithoutManualRecordCommand()
+    {
+        using var scenario = new Scenario();
         var before = scenario.Goal.CriterionEvidenceObligations.ToArray();
         Submit(scenario, "--idempotency-key", "same-answer", "--verdict", "passed");
         var first = await scenario.Apply(complete: false);
         Assert.True(scenario.Request.IsCompleted);
         Assert.Equal(before, scenario.Goal.CriterionEvidenceObligations.ToArray());
-        scenario.WriteGate("later-pass", FirstGate.AddMinutes(1));
+        var firstOutcome = Assert.Single(scenario.Goal.Timeline, entry => entry.OperatorIntentApplied?.IntentId == first.Id)
+            .OperatorIntentApplied!.Outcome;
+        Assert.Contains("state=Pending", firstOutcome);
+        Assert.Contains($"will be recorded against the next passed gate for candidate {Candidate}", firstOutcome);
+        Assert.DoesNotContain("criterion-evidence-record", firstOutcome);
+
+        scenario.WriteGate("later-pass", scenario.AfterAnswer);
         scenario.RestoreWithoutTimelineMarker(first.Id);
 
         var applied = await scenario.Apply();
         Submit(scenario, "--idempotency-key", "same-answer", "--verdict", "passed");
         Assert.Equal(first.Id, (await scenario.SingleIntent()).Id);
-
+        Assert.EndsWith(firstOutcome!, applied.Outcome, StringComparison.Ordinal);
         Assert.Equal(CriterionEvidenceState.Pending, scenario.CurrentObligation.State);
         Assert.Null(scenario.CurrentObligation.ReceiptId);
-        Assert.Contains("operator verdict not recorded", applied.Outcome);
-        Assert.Contains($"no passed gate attempt exists for candidate {Candidate}", applied.Outcome);
-        Assert.Contains("obligation remains pending", applied.Outcome);
+    }
+
+    [Fact]
+    public async Task DeferredVerdictIgnoresFailedAndUnrelatedAttemptsAndRecordsOnce()
+    {
+        using var scenario = new Scenario();
+        Submit(scenario, "--verdict", "passed");
+        await scenario.Apply();
+        var pending = scenario.CurrentObligation;
+
+        scenario.WriteGate("failed-gate", scenario.AfterAnswer, passed: false);
+        scenario.WriteGate("other-candidate", scenario.AfterAnswer, candidate: OtherCandidate);
+        Assert.NotNull(scenario.RunGate("failed-gate", passed: false));
+        Assert.NotNull(scenario.RunGate("failed-gate"));
+        Assert.NotNull(scenario.RunGate("other-candidate"));
+        Assert.Equal(pending, scenario.CurrentObligation);
+
+        scenario.WriteGate("next-pass", scenario.AfterAnswer.AddMinutes(1));
+        Assert.Null(scenario.RunGate("next-pass"));
+        var recorded = scenario.CurrentObligation;
+        Assert.Equal(CriterionEvidenceState.Satisfied, recorded.State);
+        Assert.Equal("next-pass", recorded.ReceiptId);
+        Assert.Null(scenario.RunGate("next-pass"));
+        Assert.Equal(recorded, scenario.CurrentObligation);
+        Assert.True(scenario.CurrentObligation.PriorReceipts is null or { Count: 0 });
+    }
+
+    [Fact]
+    public async Task DeferredVerdictDoesNotFollowReboundObligation()
+    {
+        using var scenario = new Scenario();
+        Submit(scenario, "--verdict", "passed");
+        await scenario.Apply();
+        var original = scenario.CurrentObligation;
+        var rebound = scenario.Kernel.MapCriterionEvidenceOwner(scenario.Goal.Id, original.CriterionIndex,
+            original.CriterionVersion, CriterionEvidenceOwner.Operator, "operator", Scope, expectedCandidateSha: OtherCandidate);
+        Assert.Equal(original.Id, rebound.Id);
+        Assert.Equal(OtherCandidate, rebound.ExpectedCandidateSha);
+
+        scenario.WriteGate("replacement-pass", scenario.AfterAnswer, candidate: OtherCandidate);
+        Assert.NotNull(scenario.RunGate("replacement-pass", candidate: OtherCandidate));
+        Assert.Equal(rebound, scenario.CurrentObligation);
+        Assert.Null(scenario.CurrentObligation.ReceiptId);
+    }
+
+    [Fact]
+    public async Task RestartRecordsOneReceiptFromEarliestPassedGateAfterAnswer()
+    {
+        using var scenario = new Scenario();
+        Submit(scenario, "--verdict", "passed");
+        var applied = await scenario.Apply();
+        Assert.Null(scenario.CurrentObligation.ReceiptId);
+        scenario.Restart();
+        Assert.Equal(Answer, scenario.Request.Answer);
+
+        scenario.WriteGate("later-pass", scenario.AfterAnswer.AddMinutes(1));
+        scenario.WriteGate("first-pass", scenario.AfterAnswer);
+        scenario.WriteGate("backfilled-earlier-pass", scenario.AfterAnswer.AddMinutes(-2));
+        Assert.Null(scenario.RunGate("later-pass"));
+        var recorded = scenario.CurrentObligation;
+        Assert.Equal(CriterionEvidenceState.Satisfied, recorded.State);
+        Assert.Equal("first-pass", recorded.ReceiptId);
+        Assert.Equal(Answer, recorded.Detail);
+
+        Assert.Null(scenario.RunGate("first-pass"));
+        Assert.Equal(recorded, scenario.CurrentObligation);
+        Assert.True(recorded.PriorReceipts is null or { Count: 0 });
+        Assert.Equal(applied.Id, (await scenario.SingleIntent()).Id);
+    }
+
+    [Theory]
+    [InlineData("passed", CriterionEvidenceState.Satisfied)]
+    [InlineData("failed", CriterionEvidenceState.Failed)]
+    public async Task ReconciledPassAfterRestartAppliesVerdictBeforeRepeatGateHold(
+        string verdict, CriterionEvidenceState expectedState)
+    {
+        using var scenario = new Scenario();
+        Submit(scenario, "--verdict", verdict);
+        var applied = await scenario.Apply();
+        scenario.Restart();
+        scenario.Goal.SetStatus(GoalStatus.Verified);
+        var directory = scenario.Workspace.OrchestratorDirectory;
+        File.WriteAllText(Path.Combine(directory, "acceptance-manifest.json"), """
+            { "version": 1, "checks": [{ "name": "check", "type": "command", "command": "git", "arguments": ["diff", "--check"] }] }
+            """);
+        var trx = Path.Combine(directory, "reconciled-pass.trx");
+        File.WriteAllText(trx, """
+            <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+              <Results><UnitTestResult testId="1" testName="Passes" outcome="Passed" /></Results>
+              <ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>
+            </TestRun>
+            """);
+        var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(Path.Combine(directory, "acceptance-gate-attempts"),
+            scenario.Workspace.IntegrationBranch, executionDirectory: scenario.Workspace.ExecutionDirectory,
+            utcNow: () => scenario.AfterAnswer, runInline: true, acquireStableSlotLease: (_, _) => null)
+        { ProjectHomeDirectory = directory };
+        var candidate = ConductorParallelAcceptanceCandidate.Create(scenario.Goal, 0, ["src/example.cs"], Candidate, OtherCandidate);
+        var policy = ConductorAutonomyPolicy.Conservative;
+        var decision = coordinator.Evaluate(candidate, policy, (current, _, _, _, _) =>
+            ConductorParallelAcceptanceRunResult.Accepted(current, new AcceptanceVerificationSummary(true, [],
+                TestResultPaths: [trx], BranchHeadSha: Candidate, MainHeadSha: OtherCandidate)));
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, decision.Kind);
+        // Drain retains the passed receipt without invoking landing completion.
+        coordinator.MarkReconciled(decision.Attempt);
+        Assert.Equal(decision.Attempt.AttemptId, coordinator.ReadHistoricalFullPass(candidate)?.AttemptId);
+        Assert.Equal(CriterionEvidenceState.Pending, scenario.CurrentObligation.State);
+
+        var changedGoalIds = new HashSet<GoalId>();
+        var hold = PassedAcceptanceReceiptReplay.TryHoldRepeatSoloAcceptance(scenario.Goal, policy, null,
+            coordinator, _ => (Candidate, OtherCandidate), _ => candidate, (_, _) => new MemoryStream(),
+            _ => throw new InvalidOperationException("The goal mutation lease should be available."),
+            scenario.Workspace.ExecutionDirectory, isConductorTick: true, bindingOnly: false, scenario.Kernel, directory,
+            changedGoalIds);
+
+        Assert.Equal(expectedState, scenario.CurrentObligation.State);
+        Assert.Equal(decision.Attempt.AttemptId, scenario.CurrentObligation.ReceiptId);
+        Assert.Equal(Answer, scenario.CurrentObligation.Detail);
+        Assert.Equal(scenario.Goal.Id, Assert.Single(changedGoalIds));
+        if (expectedState == CriterionEvidenceState.Satisfied)
+            Assert.Null(hold);
+        else
+            Assert.Contains($"{scenario.CurrentObligation.DisplayLabel}:Operator:Failed",
+                Assert.IsType<ConductorAdvanceOutcome.Held>(hold?.Outcome).Reason);
+        Assert.Equal(applied.Id, (await scenario.SingleIntent()).Id);
     }
 
     [Theory]
@@ -122,6 +285,66 @@ public sealed class OperatorEvidenceWaitVerdictAnswerTests : CliCommandTestBase
         Assert.Equal(timeline, marker.OperatorIntentApplied!.Outcome);
         Assert.Equal($"Applied answer to goal {scenario.Goal.Id.Value[..8]}." + (operatorOwned ? " " + timeline : ""),
             applied.Outcome);
+
+        scenario.WriteGate("next-pass", scenario.AfterAnswer);
+        var hold = scenario.RunGate("next-pass");
+        if (operatorOwned)
+        {
+            Assert.NotNull(hold);
+            Assert.Equal(before.Single(item => item.Id == scenario.ObligationId), scenario.CurrentObligation);
+        }
+        else
+        {
+            // The gate-owned obligation records the same evidence as it would without an operator answer.
+            Assert.Null(hold);
+            Assert.Equal(CriterionEvidenceState.Satisfied, scenario.CurrentObligation.State);
+            Assert.Equal($"full-acceptance:{Candidate}", scenario.CurrentObligation.ReceiptId);
+            Assert.NotEqual(Answer, scenario.CurrentObligation.Detail);
+        }
+    }
+
+    [Fact]
+    public async Task AppliedClarificationAnswerDoesNotRecordOperatorEvidence()
+    {
+        using var scenario = new Scenario(requestKind: HumanWaitKind.SpecClarification);
+        var before = scenario.CurrentObligation;
+        Submit(scenario);
+        await scenario.Apply();
+        Assert.Equal(Answer, scenario.Request.Answer);
+
+        scenario.WriteGate("next-pass", scenario.AfterAnswer);
+        Assert.NotNull(scenario.RunGate("next-pass"));
+        Assert.Equal(before, scenario.CurrentObligation);
+    }
+
+    [Fact]
+    public async Task LatestAppliedVerdictlessAnswerSupersedesDeferredVerdict()
+    {
+        using var scenario = new Scenario();
+        Submit(scenario, "--verdict", "passed");
+        var first = await scenario.Apply();
+        var before = scenario.CurrentObligation;
+        const string evidenceKey = "updated-observation";
+        var replacement = scenario.Kernel.RequestHumanInputDeduplicated(scenario.Goal.Id, null,
+            "Provide the updated observation.", kind: HumanWaitKind.ProspectiveAcceptanceEvidence,
+            evidenceOwner: "operator",
+            plannerIdentity: scenario.Request.PlannerIdentity! with { EvidenceKey = evidenceKey },
+            plannerEvidence: scenario.Request.PlannerEvidence! with { EvidenceKey = evidenceKey }).Request;
+        Assert.NotEqual(scenario.Request.Id, replacement.Id);
+
+        ExecuteCliAndCapture(CliArgumentParser.NormalizeArgs(
+            ["attention", "answer", replacement.Id.Value, "The observation is still in progress."]),
+            scenario.Kernel, scenario.Workspace);
+        var coordinator = OperatorIntentCoordinator.CreateDefault(scenario.Workspace);
+        Assert.True(coordinator.ExecutePending(scenario.Kernel, scenario.Goal).MutatedGoalState);
+        coordinator.CompletePersisted([scenario.Goal.Id]);
+        var latest = Assert.Single(await scenario.Intents.ListForGoalAsync(scenario.Goal.Id.Value), item => item.Id != first.Id);
+        Assert.Equal(OperatorIntentStatus.Applied, latest.Status);
+        Assert.Contains("criterion-evidence-record", latest.Outcome);
+
+        scenario.WriteGate("next-pass", replacement.AnsweredAt!.Value.AddMinutes(1));
+        Assert.NotNull(scenario.RunGate("next-pass"));
+        Assert.Equal(before, scenario.CurrentObligation);
     }
 
     [Theory]
@@ -311,7 +534,7 @@ public sealed class OperatorEvidenceWaitVerdictAnswerTests : CliCommandTestBase
         private readonly GoalId _goalId;
         private readonly HumanInputRequestId _requestId;
 
-        internal Scenario(bool operatorOwned = true)
+        internal Scenario(bool operatorOwned = true, HumanWaitKind requestKind = HumanWaitKind.ProspectiveAcceptanceEvidence)
         {
             Workspace = InfrastructureTestSupport.CreateSetUpWorkspace(_root);
             Intents = SqliteOperatorIntentStore.ForDirectories(Workspace.OrchestratorDirectory, Workspace.LogDirectory);
@@ -337,9 +560,10 @@ public sealed class OperatorEvidenceWaitVerdictAnswerTests : CliCommandTestBase
                 evidenceOwner, criterion, "Collect evidence for the candidate", null, null, null);
             var identity = new PlannerEvidenceIdentity(_goalId.Value, planner.Id.Value, Goal.AuthoritativeBrief.Version,
                 criterionNumber, evidenceKey);
-            _requestId = Kernel.RequestHumanInputDeduplicated(_goalId, null, "Provide evidence for the second criterion.",
-                kind: HumanWaitKind.ProspectiveAcceptanceEvidence, evidenceOwner: evidenceOwner,
-                plannerIdentity: identity, plannerEvidence: evidence).Request.Id;
+            _requestId = requestKind == HumanWaitKind.ProspectiveAcceptanceEvidence
+                ? Kernel.RequestHumanInputDeduplicated(_goalId, null, "Provide evidence for the second criterion.",
+                    kind: requestKind, evidenceOwner: evidenceOwner, plannerIdentity: identity, plannerEvidence: evidence).Request.Id
+                : Kernel.RequestHumanInputDeduplicated(_goalId, null, "Clarify the second criterion.", kind: requestKind).Request.Id;
         }
 
         internal AgentOrchestratorKernel Kernel { get; private set; } = new();
@@ -350,12 +574,15 @@ public sealed class OperatorEvidenceWaitVerdictAnswerTests : CliCommandTestBase
         internal string ObligationId { get; }
         internal CriterionEvidenceObligation CurrentObligation =>
             Goal.CriterionEvidenceObligations.Single(item => item.Id == ObligationId);
+        internal DateTimeOffset AfterAnswer => Request.AnsweredAt!.Value.AddMinutes(1);
 
-        internal void WriteGate(string attemptId, DateTimeOffset completedAt, bool passed = true, string candidate = Candidate)
+        internal void WriteGate(
+            string attemptId, DateTimeOffset completedAt, bool passed = true, string candidate = Candidate, bool includeTestResults = true)
         {
             var directory = Path.Combine(Workspace.OrchestratorDirectory, "acceptance-gate-attempts", _goalId.Value);
             Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, $"{attemptId}.trx"), "<TestRun />");
+            if (includeTestResults)
+                File.WriteAllText(Path.Combine(directory, $"{attemptId}.trx"), "<TestRun />");
             File.WriteAllText(Path.Combine(directory, $"{attemptId}.attempt.json"), JsonSerializer.Serialize(new
             {
                 attemptId,
@@ -363,10 +590,18 @@ public sealed class OperatorEvidenceWaitVerdictAnswerTests : CliCommandTestBase
                 kind = "gate",
                 branchHeadSha = candidate,
                 outcome = passed ? ConductorParallelAcceptanceAttemptOutcome.Passed : ConductorParallelAcceptanceAttemptOutcome.Failed,
-                testResultPaths = new[] { $"{attemptId}.trx" },
+                testResultPaths = includeTestResults ? new[] { $"{attemptId}.trx" } : [],
                 completedAt
             }));
         }
+
+        internal ConductorAdvanceOutcome.Held? RunGate(string attemptId, bool passed = true, string candidate = Candidate) =>
+            AcceptanceCriterionEvidence.RecordAndCreateHold(Goal,
+                new AcceptanceVerificationSummary(passed, [], BranchHeadSha: candidate, AttemptId: attemptId),
+                Kernel, Workspace.IntegrationBranch, executionDirectory: null, resolveHeads: _ => (candidate, null),
+                orchestratorDirectory: Workspace.OrchestratorDirectory);
+
+        internal void Restart() => Kernel = AgentOrchestratorKernel.FromSnapshot(Kernel.ExportSnapshot());
 
         internal async Task<OperatorIntentRecord> SingleIntent() =>
             Assert.Single(await Intents.ListForGoalAsync(_goalId.Value));

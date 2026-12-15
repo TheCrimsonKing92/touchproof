@@ -16,6 +16,8 @@ internal sealed class StoreInspectionSnapshot : IDisposable
     // exclusively prevents a new transaction while a quiet database is copied.
     private const long LockOffset = 0x40000000;
     private const long LockLength = 512;
+    private const string StagingPurpose = "store-inspection";
+    private const string JournalSuffix = "-journal";
     private readonly bool _ownsDirectory;
     internal SqliteConnection Connection { get; }
     internal static event Action<SqliteConnection, string>? ConnectionOpenedForDiagnostics;
@@ -23,7 +25,8 @@ internal sealed class StoreInspectionSnapshot : IDisposable
     internal StoreInspectionSnapshot(string source, TimeProvider? timeProvider = null,
         Action<TimeSpan>? waitForLockRetry = null, string? stagingDirectory = null,
         Func<string, FileStream>? createStagedFile = null, Action<string>? prepareStagedDatabase = null,
-        int busyTimeoutMilliseconds = StateDbConnectionFactory.DefaultBusyTimeoutMilliseconds)
+        int busyTimeoutMilliseconds = StateDbConnectionFactory.DefaultBusyTimeoutMilliseconds,
+        string? tempPath = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(busyTimeoutMilliseconds);
         _ownsDirectory = stagingDirectory is null;
@@ -70,23 +73,44 @@ internal sealed class StoreInspectionSnapshot : IDisposable
                     else waitForLockRetry(delay);
                 }
             }
+            string stagedDatabase;
             try
             {
-                _directory = stagingDirectory ??
-                    Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("store-inspection"), Guid.NewGuid().ToString("N"));
+                var directory = stagingDirectory;
+                if (directory is null)
+                {
+                    // GetPurposeDirectory creates directories. Resolve its path before checking the length.
+                    var tempRoot = OrchestratorTempRoot.GetRoot(tempPath);
+                    tempPath ??= Path.GetDirectoryName(tempRoot);
+                    directory = Path.Combine(tempRoot, "tmp", StagingPurpose,
+                        Guid.NewGuid().ToString("N")[..12]);
+                }
+
+                stagedDatabase = Path.Combine(directory, _ownsDirectory ? "s.db" : Path.GetFileName(source));
+                var longestStagedPath = stagedDatabase + JournalSuffix;
+                if (OperatingSystem.IsWindows() && longestStagedPath.Length >= 260)
+                    throw new PathTooLongException(
+                        $"The staged store inspection path '{longestStagedPath}' has length {longestStagedPath.Length.ToString(CultureInfo.InvariantCulture)}. Windows requires fewer than 260 characters.");
+
+                if (_ownsDirectory)
+                    OrchestratorTempRoot.GetPurposeDirectory(StagingPurpose, tempPath);
+                _directory = directory;
                 Directory.CreateDirectory(_directory);
+
                 // The database lock also prevents an orphaned WAL from being adopted
                 // during copying. Preserve a crash journal so SQLite refuses an
                 // unrecovered read rather than treating uncommitted pages as current.
-                foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+                var stagedFiles = new List<(FileStream Source, string Destination)> { (sourceHandle, stagedDatabase) };
+                foreach (var suffix in new[] { "-wal", "-shm", JournalSuffix })
                 {
                     var path = source + suffix;
                     if (!StoreSetupRunner.TargetExists(path)) continue;
-                    _handles.Add(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                    var sidecar = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    _handles.Add(sidecar);
+                    stagedFiles.Add((sidecar, stagedDatabase + suffix));
                 }
-                foreach (var handle in _handles)
+                foreach (var (handle, path) in stagedFiles)
                 {
-                    var path = Path.Combine(_directory, Path.GetFileName(handle.Name));
                     using var destination = createStagedFile?.Invoke(path) ??
                         new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                     handle.CopyTo(destination);
@@ -94,7 +118,6 @@ internal sealed class StoreInspectionSnapshot : IDisposable
             }
             finally { sourceHandle.Unlock(LockOffset, LockLength); }
             ReleaseHandles();
-            var stagedDatabase = Path.Combine(_directory, Path.GetFileName(source));
             prepareStagedDatabase?.Invoke(stagedDatabase);
             Connection = Open(stagedDatabase, busyTimeoutMilliseconds);
             ConnectionOpenedForDiagnostics?.Invoke(Connection, source);
