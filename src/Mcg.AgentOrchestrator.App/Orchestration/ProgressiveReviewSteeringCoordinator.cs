@@ -545,7 +545,8 @@ internal sealed class ProgressiveReviewSteeringCoordinator
             ReviewFindingTouchedAnchors: originalDispatch.ReviewFindingTouchedAnchors,
             ReviewFindingTouchProofDiagnostic: originalDispatch.ReviewFindingTouchProofDiagnostic,
             ReviewRetryCap: originalDispatch.ReviewRetryCap,
-            ContextPackageReceipt: contextPackageReceipt));
+            ContextPackageReceipt: contextPackageReceipt,
+            ReviewerIntegrationBranch: _workspace.IntegrationBranch));
     }
 
     private static string? CaptureRenderedContextPackage(TaskDispatchRecord originalDispatch)

@@ -336,6 +336,9 @@ public sealed record TaskDispatchSnapshot(
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ReviewerDispatchScope? ReviewerScope { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReviewerIntegrationBranch { get; init; }
 }
 
 public sealed record TaskProcessSnapshot(

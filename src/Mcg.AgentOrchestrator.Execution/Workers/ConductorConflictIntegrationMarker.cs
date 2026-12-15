@@ -16,16 +16,26 @@ internal static class ConductorConflictIntegrationMarker
         File.WriteAllText(MarkerPath(worktree), JsonSerializer.Serialize(marker));
     }
 
-    internal static bool Admits(TaskSpec task, string worktree)
+    internal static bool Admits(TaskSpec task, string worktree) =>
+        MatchesMarker(task, worktree, marker => marker.RetryAt == task.LatestRetryAt &&
+            task.PendingRetryCause == (marker.PendingRetryCause ??
+                (marker.RetryCauseRecorded ? RetryCause.Unknown : RetryCause.MainDriftConflict)));
+
+    // The caller binds the current retry to a journaled admission for the original marker.
+    internal static bool AdmitsBlockerRetry(TaskSpec task, string worktree, DateTimeOffset? originalRetryAt,
+        string originalHead, string mainSha) =>
+        task.PendingRetryCause == RetryCause.MainDriftConflict &&
+        MatchesMarker(task, worktree, marker => marker.RetryAt == originalRetryAt &&
+            marker.OriginalHead == originalHead && marker.MainSha == mainSha);
+
+    private static bool MatchesMarker(TaskSpec task, string worktree, Func<Marker, bool> matchesAttempt)
     {
         if (task.RequiredRole != AgentRole.Developer)
             return false;
         try
         {
             var marker = JsonSerializer.Deserialize<Marker>(File.ReadAllText(MarkerPath(worktree)));
-            return marker is not null && task.PendingRetryCause == (marker.PendingRetryCause ??
-                (marker.RetryCauseRecorded ? RetryCause.Unknown : RetryCause.MainDriftConflict)) &&
-                marker.TaskId == task.Id.Value && marker.RetryAt == task.LatestRetryAt &&
+            return marker is not null && marker.TaskId == task.Id.Value && matchesAttempt(marker) &&
                 Matches(worktree, "HEAD", marker.OriginalHead) && Matches(worktree, "MERGE_HEAD", marker.MainSha);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)

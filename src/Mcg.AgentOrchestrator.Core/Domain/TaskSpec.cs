@@ -1518,7 +1518,8 @@ public sealed partial class TaskSpec
         dispatch.PlannerEvidenceCriteriaVersionHash, FindingContractVersion: dispatch.FindingContractVersion, WorkerToolsDirectory: dispatch.WorkerToolsDirectory, ClaudeApiHoldIdentity: dispatch.ClaudeApiHoldIdentity)
     {
         ReachCheck = dispatch.ReachCheck,
-        ReviewerScope = dispatch.ReviewerScope
+        ReviewerScope = dispatch.ReviewerScope,
+        ReviewerIntegrationBranch = dispatch.ReviewerIntegrationBranch
     };
 
     private static TaskDispatchRecord FromDispatchSnapshot(TaskDispatchSnapshot dispatch) => new(
@@ -1567,7 +1568,8 @@ public sealed partial class TaskSpec
         dispatch.PlannerEvidenceCriteriaVersionHash, dispatch.FindingContractVersion, dispatch.WorkerToolsDirectory, ClaudeApiHoldIdentity: dispatch.ClaudeApiHoldIdentity)
     {
         ReachCheck = dispatch.ReachCheck,
-        ReviewerScope = dispatch.ReviewerScope
+        ReviewerScope = dispatch.ReviewerScope,
+        ReviewerIntegrationBranch = dispatch.ReviewerIntegrationBranch
     };
 
     private static string? NormalizeOptional(string? value) =>

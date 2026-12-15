@@ -1209,7 +1209,7 @@ internal sealed partial class ConductorDriver
         var goalPrefix = goalId[..8];
         ConductorTickStepLedger.MeasureWithinWalk("walk-hold-lifecycle-reconcile", () =>
         {
-            _conflictIntegration?.ReconcileScopeRequirements(goal);
+            _conflictIntegration?.ReconcileOpenRound(goal);
             FindingStagnationDecisionRecorder.ReconcileResets(_findingStagnationKernel ?? _conductorTickKernel, goal);
             _normalizeLifecycleState(goal,
                 $"Conductor reconciled stale goal/task lifecycle state before lifecycle resolution for goal {goalPrefix}.");

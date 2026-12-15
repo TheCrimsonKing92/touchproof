@@ -285,5 +285,123 @@ public sealed class ConductorConflictIntegrationAdmissionTests
         fixture.GitFixture.AssertRestored();
     }
 
+    [Theory]
+    [InlineData("Pre-existing unmerged files cause CS8300 at src/Gadget.cs:1", false)]
+    [InlineData(@"CS8300 at .\src\Gadget.cs:1", true)]
+    [InlineData("The conflict markers were PREEXISTING", false)]
+    public void BlockerRecovery_OwnRound_RedispatchesWithFullInstruction(string blocker, bool advanceMain)
+    {
+        using var fixture = new Fixture(files: TwoConflictFiles());
+        fixture.Admit();
+        var git = fixture.GitFixture;
+        Assert.Equal(new[] { GadgetPath, WidgetPath }, Git(git.Worktree, "diff", "--name-only", "--diff-filter=U")
+            .Trim().ReplaceLineEndings("\n").Split('\n'));
+        var taskId = fixture.Developer.Id;
+        RecordDeveloperBlocker(fixture, blocker);
+        if (advanceMain)
+        {
+            File.WriteAllText(Path.Combine(git.Repository, "src/Other.cs"), "later main\n");
+            Commit(git.Repository, "Main moved during admitted merge");
+        }
+
+        fixture.Coordinator.ReconcileOpenRound(fixture.Goal);
+
+        Assert.Equal(2, fixture.RetryCalls);
+        Assert.Equal(taskId, fixture.Developer.Id);
+        Assert.Equal(WorkTaskStatus.Assigned, fixture.Developer.Status);
+        Assert.Equal(RetryCause.MainDriftConflict, fixture.Developer.PendingRetryCause);
+        Assert.NotEqual(GoalStatus.Failed, fixture.Goal.Status);
+        var note = Assert.IsType<string>(fixture.Note);
+        Assert.StartsWith(PromptContextFormatter.ConflictRoundInstructionPrefix, note);
+        Assert.Contains("is in progress in this worktree", note);
+        Assert.Contains($"\n- {GadgetPath}\n- {WidgetPath}\n", note);
+        Assert.Contains("The round succeeds only when every listed path is resolved", note);
+        Assert.Contains("wrongly reported this round's own merge markers as pre-existing", note);
+        Assert.Contains(fixture.Goal.Timeline, evt => evt.TaskId == taskId && evt.Kind == ProgressKind.TaskNote && evt.Message == note);
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted, fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal).Status);
+        var findings = new List<string>();
+        WorkerProfileDispatcher.AddWorktreeCleanlinessFinding(findings, fixture.Developer, git.Worktree,
+            () => ConductorConflictIntegration.AdmitsBlockerRetry(git.Repository, fixture.Goal, fixture.Developer, git.Worktree));
+        Assert.Equal("ok: worktree holds the conductor-admitted integration merge", Assert.Single(findings));
+    }
+
+    [Fact]
+    public void BlockerRecovery_SecondReport_FailsAndFirstRetryPreservesMergeArtifacts()
+    {
+        using var fixture = new Fixture(files: TwoConflictFiles());
+        fixture.Admit();
+        var git = fixture.GitFixture;
+        var mergeHead = Path.GetFullPath(Git(git.Worktree, "rev-parse", "--git-path", "MERGE_HEAD").Trim(), git.Worktree);
+        var marker = ConductorConflictIntegrationValidateTests.MarkerPath(git.Worktree);
+        var originalMergeHead = File.ReadAllBytes(mergeHead);
+        var originalMarker = File.ReadAllBytes(marker);
+        var originalEntry = fixture.Entry;
+        RecordDeveloperBlocker(fixture, $"CS8300 at {Path.Combine(git.Worktree, GadgetPath)}:1");
+
+        Assert.True(fixture.Coordinator.TryRedispatchMisreportedBlocker(fixture.Goal));
+        Assert.Equal(originalMergeHead, File.ReadAllBytes(mergeHead));
+        Assert.Equal(originalMarker, File.ReadAllBytes(marker));
+        Assert.Equal(originalEntry, fixture.Entry);
+
+        // Recreate the coordinator so the second decision must use the durable journal claim.
+        var reloaded = new ConductorConflictIntegration(fixture.Kernel, git.Repository, "main", fixture.Retry,
+            _ => throw new InvalidOperationException("Expected to resume the journaled merge."));
+        Assert.False(ConductorConflictIntegration.AdmitsBlockerRetry(git.Repository, fixture.Goal, fixture.Developer, git.Worktree));
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted, reloaded.IntegrateMainBeforeDeveloperDispatch(fixture.Goal).Status);
+        Assert.True(ConductorConflictIntegration.AdmitsBlockerRetry(git.Repository, fixture.Goal, fixture.Developer, git.Worktree));
+        Assert.Equal(originalMergeHead, File.ReadAllBytes(mergeHead));
+        Assert.Equal(originalMarker, File.ReadAllBytes(marker));
+        Assert.Equal(originalEntry, fixture.Entry);
+        RecordDeveloperBlocker(fixture, "Pre existing unmerged files");
+
+        Assert.False(reloaded.TryRedispatchMisreportedBlocker(fixture.Goal));
+        Assert.Equal(2, fixture.RetryCalls);
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Developer.Status);
+    }
+
+    [Theory]
+    [InlineData(true, "NuGet feed unavailable")]
+    [InlineData(true, "CS8300 at another/src/Gadget.cs:1 and src/Widget.cs.bak")]
+    [InlineData(true, "The conflict markers are not pre-existing")]
+    [InlineData(false, "Preexisting unmerged files cause CS8300 at src/Widget.cs:1")]
+    public void BlockerRecovery_IneligibleBlocker_KeepsExistingFailure(bool admitted, string blocker)
+    {
+        using var fixture = new Fixture(files: TwoConflictFiles(), verifyDeveloper: admitted);
+        if (admitted) fixture.Admit();
+        var retryCalls = fixture.RetryCalls;
+        RecordDeveloperBlocker(fixture, blocker);
+
+        Assert.False(fixture.Coordinator.TryRedispatchMisreportedBlocker(fixture.Goal));
+        Assert.Equal(retryCalls, fixture.RetryCalls);
+        Assert.Equal(WorkTaskStatus.Failed, fixture.Developer.Status);
+    }
+
+    private static void RecordDeveloperBlocker(Fixture fixture, string blocker)
+    {
+        var developer = fixture.Developer;
+        var git = fixture.GitFixture;
+        var output = $"""
+            WORKER_RESULT:
+            files: none
+            commands: none
+            tests: not-run
+            commit: none
+            blockers: exact-blocker - {blocker}
+            model_fit: OpenAI/test - adequate - deterministic fixture
+            skills: none
+            confidence: high
+            END_WORKER_RESULT
+            """;
+        fixture.Kernel.RecordTaskDispatch(fixture.Goal.Id, developer.Id,
+            new TaskDispatchRecord("Developer", "worker", git.Worktree, DateTimeOffset.UtcNow));
+        fixture.Kernel.RecordDispatchBaseCommit(fixture.Goal.Id, developer.Id, git.OriginalHead);
+        fixture.Kernel.RecordDispatchExecutionResult(fixture.Goal.Id, developer.Id,
+            new TaskVerificationRecord("worker", git.Worktree, 1, output, string.Empty, DateTimeOffset.UtcNow,
+                WorkerResultPresent: true, HeartbeatStandardOutputBytes: output.Length));
+        Assert.Equal(WorkTaskStatus.Failed, developer.Status);
+        Assert.Contains(fixture.Goal.Timeline, evt => evt.TaskId == developer.Id && evt.Kind == ProgressKind.TaskFailed &&
+            evt.Message == $"WORKER_RESULT reported blocker: exact-blocker - {blocker}");
+    }
+
     internal static string GuardText(Goal goal) => $"Developer dispatch blocked: main conflicts with {GoalWorktrees.BranchName(goal.Id)} in src/Widget.cs. Conflict resolution requires semantic ownership and must be performed by the conductor or operator; do not instruct a worker to rebase or resolve the branch integration.";
 }
