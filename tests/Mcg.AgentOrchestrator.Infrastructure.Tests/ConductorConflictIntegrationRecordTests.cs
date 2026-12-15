@@ -174,11 +174,13 @@ public sealed class ConductorConflictIntegrationRecordTests
     [InlineData("unexpected branch")]
     [InlineData("merge in progress")]
     [InlineData("repeat")]
+    [InlineData("no tester")]
     public void Dispatch_IneligibleQueuedConflict_ReturnsGuardWithoutRecording(string kind)
     {
         var widget = new ConflictFile(WidgetPath, "base\n", "main\n", "goal\n");
         const string otherPath = "src/Other.cs";
         using var fixture = new Fixture(
+            tester: kind != "no tester",
             files: kind == "truncated" ? [widget, new(otherPath, "base\n", "main\n", "goal\n")] : [widget],
             verifyDeveloper: kind != "repeat",
             afterInner: (git, result) =>

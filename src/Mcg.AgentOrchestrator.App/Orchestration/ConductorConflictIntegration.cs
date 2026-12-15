@@ -116,6 +116,10 @@ internal sealed partial class ConductorConflictIntegration(
             result.Status != DeveloperBranchIntegrationStatus.Conflict || result.ConflictPaths.Count == 0)
             return null;
 
+        // The pre-Tester structural check validates the Developer's resolution commit.
+        if (!goal.Tasks.SkipWhile(candidate => candidate.Id != task.Id).Skip(1).Any(candidate => candidate.RequiredRole == AgentRole.Tester))
+            return null;
+
         var status = GitCli.InspectWorktreeStatus(worktree);
         if (!status.Succeeded || status.IsDirty || ReadRef(worktree, "MERGE_HEAD") is not null)
             return null;
