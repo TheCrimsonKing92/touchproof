@@ -16,6 +16,7 @@ internal static class CompletedGoalDeferredWaitAnswer
         internal sealed record Confirm : Decision;
         internal sealed record Apply(HumanInputRequest Wait, AnswerOperatorIntentPayload Payload) : Decision;
         internal sealed record Ambiguous(IReadOnlyList<string> WaitIds) : Decision;
+        internal sealed record RejectVerdict : Decision;
     }
 
     internal sealed record ServiceResult(
@@ -30,7 +31,15 @@ internal static class CompletedGoalDeferredWaitAnswer
         try { payload = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, OperatorIntentJson.Options); }
         catch (JsonException) { return new Decision.NotApplicable(); }
         if (payload is null || payload.GoalId != intent.GoalId || payload.GoalId != goal.Id.Value ||
-            payload.ActorKind != intent.ActorKind || payload.RouteRole is not null || payload.AmendmentDisposition is not null)
+            payload.ActorKind != intent.ActorKind)
+            return new Decision.NotApplicable();
+        if (payload.Verdict is not null)
+        {
+            var appliedVerdict = goal.Timeline.Any(entry => entry.OperatorIntentApplied is { } applied &&
+                applied.IntentId == intent.Id && applied.Outcome != "rejected");
+            return appliedVerdict ? new Decision.Confirm() : new Decision.RejectVerdict();
+        }
+        if (payload.RouteRole is not null || payload.AmendmentDisposition is not null)
             return new Decision.NotApplicable();
 
         if (goal.Timeline.Any(entry => entry.OperatorIntentApplied is { } applied &&
@@ -93,6 +102,11 @@ internal static class CompletedGoalDeferredWaitAnswer
                     lines.AddRange(intents.RejectPending(goal.Id.Value,
                         "Answer target is ambiguous; specify one of the open deferred wait ids: " + string.Join(", ", ambiguous.WaitIds),
                         AmbiguousTargetReasonCode, new HashSet<string>(StringComparer.Ordinal) { intent.Id }));
+                    handled.Add(intent.Id);
+                    break;
+                case Decision.RejectVerdict:
+                    lines.AddRange(intents.RejectPending(goal.Id.Value, OperatorEvidenceWaitAnswerOutcome.VerdictTargetError,
+                        intentIds: new HashSet<string>(StringComparer.Ordinal) { intent.Id }));
                     handled.Add(intent.Id);
                     break;
             }

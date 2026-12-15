@@ -4,23 +4,36 @@ using PreparedLanding = Mcg.AgentOrchestrator.Infrastructure.MergeTrainLandingRe
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-// Restores landed effects only after every member's evidence mutation lease is held.
+// Restores goal effects only after every member's evidence mutation lease is held.
 internal static class MergeTrainLandingRecovery
 {
-    internal static void Recover(
+    internal static bool Recover(
         AgentOrchestratorKernel kernel,
         OrchestratorWorkspace workspace,
         IGoalLifecycleEventWriter eventWriter,
         MergeTrainAcceptanceStore store,
         string integrationBranch,
         Func<Goal, string, IDisposable?> tryAcquireEvidenceMutationLease,
-        Action<ConductorLandingReceipt, string, string> recordRecoveredLanding,
-        Action<Goal, LandingResult> afterSuccessfulLanding)
+        List<(ConductorLandingReceipt Receipt, string TrainId, string ReceiptId)> pending,
+        Action<Goal, LandingResult> afterSuccessfulLanding,
+        AcceptanceFailingTestIndex? index, Func<DateTimeOffset> utcNow, Action<ConductorLandingReceipt>? sink)
     {
+        var censusPending = false;
         var goalsById = kernel.Goals.ToDictionary(goal => goal.Id);
         foreach (var recovery in store.RecoverPreparedLandings(
                      workspace.ExecutionDirectory, workspace.IntegrationBranch, LandingExecutor.IntegrationBranchName, Console.WriteLine))
         {
+            if (pending.Any(item => item.TrainId == recovery.Receipt.Identity.Value && item.ReceiptId == recovery.Receipt.ReceiptId))
+                continue;
+
+            // The prepared commit is reachable on main. Keep the intent recoverable until its census rows are durable.
+            if (!MergeTrainFlakeLandingPolicy.TryRecordLanded(recovery.Receipt, index, utcNow, out var exemption))
+            {
+                censusPending = true;
+                Console.WriteLine(AcceptanceFlakeLandingPolicy.CensusRecoveryPending);
+                continue;
+            }
+
             var goals = recovery.Receipt.Identity.Members
                 .Select(member => goalsById.TryGetValue(member.GoalId, out var goal) ? goal : null)
                 .ToArray();
@@ -45,6 +58,7 @@ internal static class MergeTrainLandingRecovery
                 }
                 if (evidenceMutationLeases.Count != resolvedGoals.Length)
                 {
+                    censusPending |= exemption is not null;
                     ReportBlockedRecovery(recovery, "An evidence mutation lease is unavailable.");
                     continue;
                 }
@@ -97,13 +111,13 @@ internal static class MergeTrainLandingRecovery
                         "Recovered exact tested merge train landing after main advanced.",
                         recovery.CommitRevision,
                         changedFiles);
-                    recordRecoveredLanding(
-                        new ConductorLandingReceipt(goal.Id.Value, changedFiles, recovery.CommitRevision,
-                            GateLanePlanPath: recovery.Receipt.GateLanePlanPath, PreviousMainSha: recovery.Receipt.Identity.ObservedMainRevision),
-                        recovery.Receipt.Identity.Value,
-                        recovery.Receipt.ReceiptId);
                     afterSuccessfulLanding(goal, landingResult);
                 }
+                pending.AddRange(resolvedGoals.Select(goal => (
+                    new ConductorLandingReceipt(goal.Id.Value, changedFiles, recovery.CommitRevision,
+                        GateLanePlanPath: recovery.Receipt.GateLanePlanPath, PreviousMainSha: recovery.Receipt.Identity.ObservedMainRevision),
+                    recovery.Receipt.Identity.Value,
+                    recovery.Receipt.ReceiptId)));
             }
             finally
             {
@@ -113,6 +127,8 @@ internal static class MergeTrainLandingRecovery
                 }
             }
         }
+        Flush(pending, store, sink);
+        return censusPending;
 
         bool ReportBlockedRecovery(PreparedLanding recovery, string detail)
         {
@@ -120,5 +136,18 @@ internal static class MergeTrainLandingRecovery
             Console.WriteLine(escalation);
             return true;
         }
+    }
+
+    internal static void Flush(
+        List<(ConductorLandingReceipt Receipt, string TrainId, string ReceiptId)> pending,
+        MergeTrainAcceptanceStore? store, Action<ConductorLandingReceipt>? sink)
+    {
+        if (sink is null)
+            return;
+        foreach (var item in pending)
+            sink(item.Receipt);
+        foreach (var item in pending.DistinctBy(item => item.TrainId))
+            store?.CompleteLandingEffects(item.TrainId, item.ReceiptId);
+        pending.Clear();
     }
 }

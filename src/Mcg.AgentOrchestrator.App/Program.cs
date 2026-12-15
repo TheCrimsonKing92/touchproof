@@ -57,6 +57,12 @@ if (args.Length == 3 && args[0] == PreTesterTestImpactPlanAttemptCoordinator.Own
     return PreTesterTestImpactPlanAttemptCoordinator.RunOwnedProcess(args[1], preTesterPlanLaunchId);
 }
 
+if (args.Length == 3 && args[0] == MainFullVerificationAttemptCoordinator.OwnedProcessSubcommandName &&
+    Guid.TryParseExact(args[2], "D", out var mainFullVerificationLaunchId))
+{
+    return MainFullVerificationAttemptCoordinator.RunOwnedProcess(args[1], mainFullVerificationLaunchId);
+}
+
 if (args.Length >= 1 && args[0] == ConductorSuccessorSelfCheck.SubcommandName)
 {
     return ConductorSuccessorSelfCheck.Run(args);

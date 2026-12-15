@@ -86,6 +86,12 @@ public enum OperatorAnswerTargetKind
 
 public sealed record HumanInputDismissOperatorIntentPayload(string RequestId);
 
+public enum OperatorEvidenceVerdict
+{
+    Passed = 1,
+    Failed = 2
+}
+
 public sealed record AnswerOperatorIntentPayload(
     OperatorAnswerTargetKind TargetKind,
     string TargetId,
@@ -99,7 +105,8 @@ public sealed record AnswerOperatorIntentPayload(
     PlannerBriefAmendmentDisposition? AmendmentDisposition = null,
     OperatorScopeGrant? ScopeGrant = null,
     OperatorCriterionOwnerMapping? CriterionOwnerMapping = null,
-    IReadOnlyList<OperatorScopeGrant>? AdditionalScopeGrants = null);
+    IReadOnlyList<OperatorScopeGrant>? AdditionalScopeGrants = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OperatorEvidenceVerdict? Verdict = null);
 
 public sealed record AdjudicateOperatorIntentPayload(
     string Shape,

@@ -3,11 +3,12 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 using GitLaunches = GoalRepositoryWorktreeProvisionerFixtureSeedTests.GitLaunches;
 
+[Collection(CommitPairReadMemoGitConfigCollection.Name)]
 public sealed class CandidateIdentityGitLaunchBudgetTests
 {
-    // Warmup fills the merge-base and base-closure memos. The warm path launches
-    // diff (paths), diff (patch), patch-id and, on scanner decline, status.
-    private const int WarmCandidateIdentityLaunches = 4;
+    // Warmup fills the commit-pair and base-closure memos. Only a scanner decline
+    // launches Git status on the warm path.
+    private const int WarmCandidateIdentityLaunches = 1;
     private const string Manifest = """
         {
           "version": 1,
@@ -19,8 +20,10 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
     [Fact]
     public void WarmCandidate_MemoMissAndHit_AddNoGitLaunches()
     {
+        using var gitConfig = CommitFactMemoRepository.UseDefaultGitConfig();
         using var policy = AcceptanceShardPolicySwitches.Use(new(FullShards: false, ChangeScoped: true));
         using var fixture = new WorktreeTreeDigestFixture();
+        using var xdgConfig = new FixtureXdgConfigScope(fixture.Root);
         File.WriteAllText(Path.Combine(fixture.Root, "acceptance-manifest.json"), Manifest);
         fixture.Git("checkout", "-b", "fixture-candidate");
         File.AppendAllText(Path.Combine(fixture.Repo, "tracked.txt"), "candidate\n");
@@ -55,9 +58,9 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
         var (hit, hitCommands) = Measure("memo hit", null, memo);
 
         Assert.DoesNotContain("merge-base", baselineCommands.Concat(missCommands).Concat(hitCommands));
-        Assert.Equal(2, baselineCommands.Count(command => command == "diff"));
-        Assert.Single(baselineCommands, command => command == "patch-id");
-        Assert.InRange(baselineCommands.Length, 3, WarmCandidateIdentityLaunches);
+        Assert.DoesNotContain("diff", baselineCommands);
+        Assert.DoesNotContain("patch-id", baselineCommands);
+        Assert.InRange(baselineCommands.Length, 0, WarmCandidateIdentityLaunches);
         Assert.InRange(missCommands.Length, 0, WarmCandidateIdentityLaunches);
         Assert.InRange(hitCommands.Length, 0, WarmCandidateIdentityLaunches);
         Assert.Equal(baseline, miss);
@@ -87,6 +90,183 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
             Assert.True(GoalWorktrees.TryComputeCandidateIdentity(fixture.Repo, "fixture-main", out var identity,
                 out var failure, manifestIdentity, fixture.Root, memo), failure);
             return Assert.IsType<CandidateIdentity>(identity);
+        }
+    }
+
+    [Fact]
+    public void RepeatedIdentity_UnchangedCommitPair_LaunchesNoDiffOrPatchId()
+    {
+        using var gitConfig = CommitFactMemoRepository.UseDefaultGitConfig();
+        using var fixture = new WorktreeTreeDigestFixture();
+        using var xdgConfig = new FixtureXdgConfigScope(fixture.Root);
+        fixture.Git("checkout", "-b", "fixture-candidate");
+        CommitCandidateChange(fixture, "initial candidate\n");
+
+        CandidateIdentity first;
+        using (var cold = new GitLaunches())
+        {
+            first = ReadIdentity(fixture);
+            Assert.Equal(2, cold.Commands.Count(command => command == "diff"));
+            Assert.Single(cold.Commands, command => command == "patch-id");
+        }
+
+        using var warm = new GitLaunches();
+        Assert.Equal(first, ReadIdentity(fixture));
+        Assert.DoesNotContain("diff", warm.Commands);
+        Assert.DoesNotContain("patch-id", warm.Commands);
+    }
+
+    [Fact]
+    public void NewCandidateCommit_RelaunchesDiffAndPatchId_ChangesPatchId()
+    {
+        using var gitConfig = CommitFactMemoRepository.UseDefaultGitConfig();
+        using var fixture = new WorktreeTreeDigestFixture();
+        using var xdgConfig = new FixtureXdgConfigScope(fixture.Root);
+        fixture.Git("checkout", "-b", "fixture-candidate");
+        CommitCandidateChange(fixture, "initial candidate\n");
+        var first = ReadIdentity(fixture);
+
+        using (var warm = new GitLaunches())
+        {
+            Assert.Equal(first, ReadIdentity(fixture));
+            Assert.DoesNotContain("diff", warm.Commands);
+            Assert.DoesNotContain("patch-id", warm.Commands);
+        }
+
+        CommitCandidateChange(fixture, "new candidate content\n");
+        using var launches = new GitLaunches();
+        var updated = ReadIdentity(fixture);
+
+        Assert.Equal(2, launches.Commands.Count(command => command == "diff"));
+        Assert.Single(launches.Commands, command => command == "patch-id");
+        Assert.Matches("^[0-9a-fA-F]{40}$", updated.PatchId);
+        Assert.NotEqual(first.PatchId, updated.PatchId);
+    }
+
+    [Fact]
+    public void IgnoredRevisionOperandPaths_PreserveGitDiffDisambiguation()
+    {
+        using var gitConfig = CommitFactMemoRepository.UseDefaultGitConfig();
+        using var fixture = new WorktreeTreeDigestFixture();
+        using var xdgConfig = new FixtureXdgConfigScope(fixture.Root);
+        fixture.Git("checkout", "-b", "fixture-candidate");
+        CommitCandidateChange(fixture, "initial candidate\n");
+
+        var head = fixture.Git("rev-parse", "--verify", "HEAD").Trim();
+        var info = Directory.CreateDirectory(Path.Combine(fixture.Repo, ".git", "info"));
+        File.AppendAllText(Path.Combine(info.FullName, "exclude"), $"\n/{head}\n/HEAD\n");
+        var resolvedPath = Path.Combine(fixture.Repo, head);
+        File.WriteAllText(resolvedPath, "ignored");
+        var expected = ReadIdentity(fixture);
+
+        File.Delete(resolvedPath);
+        Assert.Equal(expected, ReadIdentity(fixture));
+        using (var warm = new GitLaunches())
+        {
+            Assert.Equal(expected, ReadIdentity(fixture));
+            Assert.DoesNotContain("diff", warm.Commands);
+            Assert.DoesNotContain("patch-id", warm.Commands);
+        }
+
+        File.WriteAllText(Path.Combine(fixture.Repo, "HEAD"), "ignored");
+        using var ambiguous = new GitLaunches();
+        Assert.False(GoalWorktrees.TryComputeCandidateIdentity(fixture.Repo, "fixture-main", out var identity,
+            out var failure, static (_, _) => "fixture-manifest"));
+        Assert.Null(identity);
+        Assert.Equal("changed-files-unavailable", failure);
+        Assert.Single(ambiguous.Commands, command => command == "diff");
+        Assert.DoesNotContain("patch-id", ambiguous.Commands);
+    }
+
+    [Fact]
+    public void RepositoryAttributes_ChangedAfterWarmup_RelaunchDiffAndPatchId()
+    {
+        using var gitConfig = CommitFactMemoRepository.UseDefaultGitConfig();
+        using var fixture = new WorktreeTreeDigestFixture();
+        using var xdgConfig = new FixtureXdgConfigScope(fixture.Root);
+        AssertAttributesChangeRelaunches(fixture, Path.Combine(fixture.Repo, ".git", "info", "attributes"));
+    }
+
+    [Fact]
+    public void DefaultUserAttributes_AddedAfterWarmup_RelaunchDiffAndPatchId()
+    {
+        using var gitConfig = CommitFactMemoRepository.UseDefaultGitConfig();
+        using var fixture = new WorktreeTreeDigestFixture();
+        using var xdgConfig = new FixtureXdgConfigScope(fixture.Root);
+        AssertAttributesChangeRelaunches(fixture, Path.Combine(fixture.Root, "git", "attributes"));
+    }
+
+    [Fact]
+    public void IgnoredNestedAttributes_AddedAfterWarmup_RelaunchDiffAndPatchId()
+    {
+        using var gitConfig = CommitFactMemoRepository.UseDefaultGitConfig();
+        using var fixture = new WorktreeTreeDigestFixture();
+        using var xdgConfig = new FixtureXdgConfigScope(fixture.Root);
+        var ignoredDirectory = Directory.CreateDirectory(Path.Combine(fixture.Repo, "ignored")).FullName;
+        const string trackedPath = "ignored/tracked.txt";
+        fixture.Git("mv", "tracked.txt", trackedPath);
+        fixture.Git("commit", "-m", "Move tracked file under ignored directory");
+
+        AssertAttributesChangeRelaunches(fixture, Path.Combine(ignoredDirectory, ".gitattributes"), trackedPath);
+    }
+
+    private static void AssertAttributesChangeRelaunches(WorktreeTreeDigestFixture fixture, string attributesPath,
+        string trackedPath = "tracked.txt")
+    {
+        fixture.Git("checkout", "-b", "fixture-candidate");
+        CommitCandidateChange(fixture, "initial candidate\n", trackedPath);
+        var first = ReadIdentity(fixture);
+
+        using (var warm = new GitLaunches())
+        {
+            Assert.Equal(first, ReadIdentity(fixture));
+            Assert.DoesNotContain("diff", warm.Commands);
+            Assert.DoesNotContain("patch-id", warm.Commands);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(attributesPath)!);
+        File.WriteAllText(attributesPath, "tracked.txt -diff\n");
+
+        using var launches = new GitLaunches();
+        var updated = ReadIdentity(fixture);
+        Assert.Equal(2, launches.Commands.Count(command => command == "diff"));
+        Assert.Single(launches.Commands, command => command == "patch-id");
+        Assert.Matches("^[0-9a-fA-F]{40}$", updated.PatchId);
+        Assert.NotEqual(first.PatchId, updated.PatchId);
+    }
+
+    private static void CommitCandidateChange(WorktreeTreeDigestFixture fixture, string content, string trackedPath = "tracked.txt")
+    {
+        File.AppendAllText(Path.Combine(fixture.Repo, trackedPath), content);
+        fixture.Git("add", "--update", "--", trackedPath);
+        fixture.Git("commit", "-m", content.TrimEnd());
+    }
+
+    private static CandidateIdentity ReadIdentity(WorktreeTreeDigestFixture fixture)
+    {
+        Assert.True(GoalWorktrees.TryComputeCandidateIdentity(fixture.Repo, "fixture-main", out var identity,
+            out var failure, static (_, _) => "fixture-manifest"), failure);
+        return Assert.IsType<CandidateIdentity>(identity);
+    }
+
+    private sealed class FixtureXdgConfigScope : IDisposable
+    {
+        private readonly string? previous = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        private readonly string? previousSystemAttributes = Environment.GetEnvironmentVariable("GIT_ATTR_NOSYSTEM");
+
+        internal FixtureXdgConfigScope(string directory)
+        {
+            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", directory);
+            // The fixture disables system attributes in Git children. Match that setting on hosts
+            // that discover the file through Git itself.
+            if (!OperatingSystem.IsWindows()) Environment.SetEnvironmentVariable("GIT_ATTR_NOSYSTEM", "1");
+        }
+
+        public void Dispose()
+        {
+            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", previous);
+            if (!OperatingSystem.IsWindows())
+                Environment.SetEnvironmentVariable("GIT_ATTR_NOSYSTEM", previousSystemAttributes);
         }
     }
 }

@@ -4,6 +4,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class MergeTrainChildOutcome
 {
+    internal const string PassedWithFlakes = "passed-with-flakes";
     internal const string InfrastructureFailure = "infrastructure-failure";
     internal const string Invalidated = "invalidated";
     internal const string NoReceipt = "no-receipt";
@@ -12,6 +13,9 @@ internal static class MergeTrainChildOutcome
     {
         if (result.RecordedReceipt is { } receipt)
         {
+            if (MergeTrainFlakeLandingPolicy.TryRead(receipt) is { } exemption)
+                return new(PassedWithFlakes, receipt.ReceiptId) { Detail = Describe(result.Detail, exemption) };
+
             var verdict = receipt.Outcome switch
             {
                 MergeTrainGateOutcome.Passed => "passed",
@@ -29,4 +33,12 @@ internal static class MergeTrainChildOutcome
 
         return new(NoReceipt, null) { Detail = result.Detail };
     }
+
+    internal static string GateDetail(MergeTrainReceipt receipt) =>
+        Describe($"outcome=gate-passed receipt={receipt.ReceiptId}", MergeTrainFlakeLandingPolicy.TryRead(receipt));
+
+    internal static string Describe(string detail, MergeTrainFlakeLanding? exemption) =>
+        exemption is null || detail.StartsWith(exemption.OutcomeDescription, StringComparison.Ordinal)
+            ? detail
+            : $"{exemption.OutcomeDescription} | {detail}";
 }
