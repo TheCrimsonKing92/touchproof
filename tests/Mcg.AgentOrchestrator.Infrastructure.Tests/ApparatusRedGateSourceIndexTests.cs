@@ -53,7 +53,9 @@ public sealed class ApparatusRedGateSourceIndexTests
         var aggregate = new AcceptanceCheckResult("infrastructure tests", false, 2, "assembly failure",
             CoveredBy: [original.Name], FailingTestIdentities: original.FailingTestIdentities,
             FailureClassification: AcceptanceFailureClassifications.SharedGateApparatusInvalidated);
-        var reading = fixture.Record(original, aggregate);
+        var reading = Assert.IsType<ApparatusRedGateReading>(fixture.Gate.RecordGateCompletion(
+            fixture.Goal, fixture.Summary(original, aggregate) with { AttemptId = Fixture.Attempt },
+            new Lazy<IReadOnlyList<string>>(() => ["src/Changed.cs"])));
         Assert.Empty(reading.FailingTests);
         var cleanup = Assert.Single(reading.AssemblyCleanupFailures!);
         Assert.False(cleanup.Passed);
@@ -68,7 +70,12 @@ public sealed class ApparatusRedGateSourceIndexTests
         Assert.Null(cleanup.WithinAttemptRerun); // A green probe does not invent pass evidence for cleanup.
         Assert.Equal(0, reading.SourceEnumerationCount);
         Assert.Equal(0, reading.SourceReadCount);
-        Assert.Equal("unrelated-goal", Assert.Single(fixture.Index.Read()).GoalId);
+        var census = fixture.Index.Read();
+        Assert.Equal("unrelated-goal", Assert.Single(census.Where(row =>
+            row.Kind == AcceptanceFailingTestIndexKinds.GateFailure)).GoalId);
+        var completion = Assert.Single(census.Where(row => row.Kind == AcceptanceFailingTestIndexKinds.GateCompleted));
+        Assert.Equal(Fixture.Attempt, completion.GateAttemptId);
+        Assert.Empty(completion.CandidateRerunPassedTests!);
         Assert.IsType<ApparatusRedDisposition.Genuine>(fixture.Gate.Classify(fixture.Goal, reading));
         Assert.True(ConductorDriver.IsEnvironmentalApparatusAcceptanceRun(fixture.Summary(original, aggregate)));
     }

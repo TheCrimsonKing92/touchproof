@@ -518,6 +518,7 @@ internal static partial class TerminalGoalSweep
         }
 
         var goalsTiming = System.Diagnostics.Stopwatch.StartNew();
+        var flakeCensus = new AcceptanceFailingTestIndex(AcceptanceFailingTestIndex.PathForOrchestratorDirectory(orchestratorDirectory));
         foreach (var originalGoal in kernel.Goals.Where(goal => onlyGoalId is null || goal.Id == onlyGoalId).ToArray())
         {
             var cacheEvidenceKey = string.Empty;
@@ -559,6 +560,15 @@ internal static partial class TerminalGoalSweep
 
             var goalPendingRecovery = kernel.GetGoal(originalGoal.Id);
             var recoveryJournal = GoalOperationJournal.Read(executionDirectory, originalGoal.Id);
+            if (!AcceptanceFlakeLandingPolicy.RecoverLandingCensus(flakeCensus, executionDirectory, goalPendingRecovery,
+                    recoveryJournal, branchFactIndex.MainSha, gitRunner, DateTimeOffset.UtcNow))
+            {
+                blockers.Add(new TerminalGoalSweepBlocker("flake-census-recovery-pending",
+                    AcceptanceFlakeLandingPolicy.CensusRecoveryPending,
+                    $"goal-diagnostics {prefix}", originalGoal.Id, prefix));
+                results.Add(new TerminalGoalSweepGoalResult(originalGoal.Id, prefix, repairs, blockers));
+                continue;
+            }
             var boundGraphs = new[] { GoalOperationJournal.TryGetLatestLandingIntent(recoveryJournal)?.TaskGraphIdentity,
                 GoalOperationJournal.TryGetLatestTerminalDisposition(recoveryJournal)?.TaskGraphIdentity };
             var authoritativeGraph = TaskGraphIdentity.Compute(goalPendingRecovery);

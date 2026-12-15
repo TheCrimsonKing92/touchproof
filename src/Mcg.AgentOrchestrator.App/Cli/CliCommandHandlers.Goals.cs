@@ -1675,7 +1675,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                                 ? SupervisedSelfRelaunchGuard.ForWorkspace(context.Workspace)
                                 : selfRelaunch,
                         selfRelaunchEnabled: !noDispatch && loopPolicy.Features.SelfRelaunch,
-                        readPendingSchemaStepKinds: supervisorSetup.DelegateSelfRelaunchToSupervisor ? _ => null : null,
+                        readPendingSchemaStepKinds: supervisorSetup.DelegateSelfRelaunchToSupervisor ? new SupervisedPendingSchemaStepReader().Read : null,
                         homeBuildAdoption: noDispatch ? null : supervisorSetup.HomeBuildAdoption,
                         homeBuildRelaunch: noDispatch || supervisorSetup.HomeBuildAdoption is null ? null : SupervisedSelfRelaunchGuard.ForWorkspace(context.Workspace),
                         postLandingCanary: postLandingCanary,

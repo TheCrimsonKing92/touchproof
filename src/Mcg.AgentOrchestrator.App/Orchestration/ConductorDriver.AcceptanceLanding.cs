@@ -54,7 +54,9 @@ internal sealed partial class ConductorDriver
         var facts = GetFacts(goal);
         if (goal.Status == GoalStatus.Completed || facts.IsMerged)
             return MakeResult(goal.Id.Value, candidate.GoalPrefix, policy,
-                new ConductorAdvanceOutcome.Done(GoalLifecycle.ResolveState(goal, facts)));
+                RecoverFlakeLandingCensus(goal)
+                    ? new ConductorAdvanceOutcome.Done(GoalLifecycle.ResolveState(goal, facts))
+                    : AcceptanceFlakeLandingPolicy.HoldForCensusRecovery(GoalLifecycle.ResolveState(goal, facts)));
         if (GoalLifecycle.ResolveState(goal, facts) is not (GoalLifecycleState.Verified or GoalLifecycleState.Verifying) ||
             !AcceptancePrecheck.HasCompletedPassedVerificationForAllTasks(goal) ||
             ((_cohortKernel ?? _conductorTickKernel)?.BuildVerificationGate(goal.Id).IsSatisfied == false) ||

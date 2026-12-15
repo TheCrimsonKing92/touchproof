@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -60,7 +61,12 @@ internal sealed partial record ConductorSuccessorStagingOptions(
 internal sealed record ConductorSelfRelaunchRequest(
     string GoalId,
     int Tick,
-    HomeBuildAdoptionRecord? HomeBuildTarget = null);
+    HomeBuildAdoptionRecord? HomeBuildTarget = null,
+    IReadOnlyList<string>? ChangedFiles = null)
+{
+    internal static ConductorSelfRelaunchRequest ForLanding(ConductorLandingReceipt receipt, int tick, bool changedFilesAvailable) =>
+        new(receipt.GoalId, tick, ChangedFiles: changedFilesAvailable ? receipt.ChangedFiles.ToImmutableArray() : null);
+}
 
 internal sealed record ConductorPreparedSuccessor(
     string RunDirectory,

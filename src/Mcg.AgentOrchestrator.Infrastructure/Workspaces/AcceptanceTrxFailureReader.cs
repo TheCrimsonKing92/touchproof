@@ -22,7 +22,10 @@ internal sealed record AcceptanceTrxReadResult(
     string Path,
     AcceptanceTrxReadStatus Status,
     IReadOnlyList<AcceptanceTrxFailure> Failures,
-    string? Detail = null);
+    string? Detail = null)
+{
+    internal bool HasCompleteResultSet { get; init; }
+}
 
 internal sealed record AcceptanceTrxClassOutcome(string ClassName, string? TestName, string Outcome,
     string? DeclaredClass = null, string? Method = null, string? DisplayName = null);
@@ -153,8 +156,47 @@ internal static class AcceptanceTrxFailureReader
             })
             .ToArray();
 
-        return new AcceptanceTrxReadResult(path, AcceptanceTrxReadStatus.Readable, failures);
+        return new AcceptanceTrxReadResult(path, AcceptanceTrxReadStatus.Readable, failures)
+        {
+            HasCompleteResultSet = HasCompleteResults(document)
+        };
     }
+
+    internal static bool HasCompleteResults(XDocument? document) =>
+        document?.Root is { Name.LocalName: "TestRun" } root &&
+        root.Element(root.Name.Namespace + "Results") is { } results &&
+        ResultsMatchSummary(root, results);
+
+    private static bool ResultsMatchSummary(XElement root, XElement results)
+    {
+        var ns = root.Name.Namespace;
+        var summary = root.Element(ns + "ResultSummary");
+        var counters = summary?.Element(ns + "Counters");
+        var rows = results.Descendants(ns + "UnitTestResult").ToArray();
+        var passed = rows.Count(row => string.Equals(
+            row.Attribute("outcome")?.Value.Trim(), "Passed", StringComparison.OrdinalIgnoreCase));
+        var failed = rows.Count(row => string.Equals(
+            row.Attribute("outcome")?.Value.Trim(), "Failed", StringComparison.OrdinalIgnoreCase));
+        var summaryOutcome = summary?.Attribute("outcome")?.Value.Trim();
+
+        // A flake can explain failed test rows. Other fatal counters or run-level
+        // errors leave part of the gate failure unexplained by those rows.
+        return passed + failed == rows.Length &&
+            CounterMatches(counters?.Attribute("total"), rows.Length) &&
+            CounterMatches(counters?.Attribute("executed"), rows.Length) &&
+            CounterMatches(counters?.Attribute("passed"), passed) &&
+            CounterMatches(counters?.Attribute("failed"), failed) &&
+            !AcceptanceTrxOutcomeTaxonomy.HasFatalCounter(name =>
+                name == "failed" || CounterMatches(counters?.Attribute(name), 0) ? 0 : 1) &&
+            summary?.Descendants(ns + "RunInfo").Any(info =>
+                AcceptanceTrxOutcomeTaxonomy.IsFatal(info.Attribute("outcome")?.Value)) != true &&
+            (summaryOutcome is null ||
+                string.Equals(summaryOutcome, "Completed", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(summaryOutcome, failed == 0 ? "Passed" : "Failed", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool CounterMatches(XAttribute? counter, int actual) =>
+        counter is null || (int.TryParse(counter.Value, out var expected) && expected == actual);
 
     private static Dictionary<string, XElement> DefinitionsByTestId(XDocument document) => document
         .Descendants()

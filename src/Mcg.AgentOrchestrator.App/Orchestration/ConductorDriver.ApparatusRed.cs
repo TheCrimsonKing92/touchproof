@@ -11,11 +11,6 @@ internal sealed partial class ConductorDriver
     private RecurringUnrelatedTestDisposition? RecurringUnrelatedHandler =>
         RecurringUnrelatedTests ??= RecurringUnrelatedTestDisposition.Create(_cohortWorkspace, _utcNow);
 
-    private static string FormatExcludedAcceptanceFailure(ExcludedAcceptanceFailure failure) =>
-        failure.Kind == AcceptanceRetryExclusionKind.UnconfirmedIntroduced
-            ? $"{failure.Identity} (candidate rerun passed; unconfirmed introduction; receipt: {failure.ReceiptPointer})"
-            : $"{failure.Identity} (pre-existing/main-red)";
-
     private ConductorAdvanceResult? TryDisposeExcludedAcceptanceFailures(
         Goal goal,
         string goalPrefix,
@@ -23,12 +18,26 @@ internal sealed partial class ConductorDriver
         AcceptanceVerificationSummary acceptance,
         ApparatusRedGateReading? apparatusRedReading,
         ref AcceptanceRetryDisposition retryDisposition,
-        out bool attemptedAllFlakyDisposition)
+        out bool attemptedAllFlakyDisposition,
+        bool retainSoloFailureRoute = false)
     {
         var allUnconfirmed = retryDisposition.ExcludedFailures.Count > 0 &&
             retryDisposition.ExcludedFailures.All(failure =>
                 failure.Kind == AcceptanceRetryExclusionKind.UnconfirmedIntroduced);
-        attemptedAllFlakyDisposition = allUnconfirmed;
+        attemptedAllFlakyDisposition = allUnconfirmed && !retainSoloFailureRoute;
+        if (allUnconfirmed && _executionDirectory is { } executionDirectory &&
+            acceptance.MainHeadSha is { Length: > 0 } acceptedMainSha &&
+            AcceptanceFlakeLandingPolicy.EvaluateForLanding(
+                goal.Id.Value, acceptance, apparatusRedReading, _apparatusRedGate?.Index) is { } flakeLanding &&
+            _resolveAcceptanceHeads(goal) == (flakeLanding.CandidateSha, acceptedMainSha))
+        {
+            GoalOperationJournal.RecordAcceptanceFlakeExemption(executionDirectory, goal, acceptedMainSha, flakeLanding);
+            RestoreVerifiedAfterAcceptanceClassification(goal, "Restored Verified for acceptance passed-with-flakes.");
+            return CompleteLandingAfterAcceptance(goal, goalPrefix, policy, AcceptanceFlakeLandingPolicy.AsPassed(acceptance), flakeLanding);
+        }
+        if (retainSoloFailureRoute)
+            return null;
+
         if (allUnconfirmed &&
             TryDisposeApparatusRed(goal, goalPrefix, policy, acceptance, apparatusRedReading)
                 is { } candidateRerunRegate)
@@ -73,7 +82,7 @@ internal sealed partial class ConductorDriver
 
         var excludedSummary = string.Join(
             ", ",
-            retryDisposition.ExcludedFailures.Select(FormatExcludedAcceptanceFailure));
+            retryDisposition.ExcludedFailures.Select(ApparatusRedGate.FormatExcludedAcceptanceFailure));
         var reason =
             $"Acceptance gate failures are all outside this goal's attributable scope: {excludedSummary}. " +
             "The candidate remains held at Verified for operator/main-red routing; no worker was reopened.";
@@ -82,7 +91,7 @@ internal sealed partial class ConductorDriver
             branchHeadSha, mainHeadSha, apparatusRedReading?.ChangedPaths);
         return MakeResult(goal.Id.Value, goalPrefix, policy,
             new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, reason,
-                StableIdentity: BuildUnattributableAcceptanceIdentity(branchHeadSha, mainHeadSha, retryDisposition.ExcludedFailures))
+                StableIdentity: ApparatusRedGate.BuildUnattributableAcceptanceIdentity(branchHeadSha, mainHeadSha, retryDisposition.ExcludedFailures))
             { Decision = AcceptanceApparatusDispositionPolicy.ExcludedHold(goal.Id.Value, reason,
                     branchHeadSha, mainHeadSha, retryDisposition.ExcludedFailures.Select(failure => failure.Identity)).ToRecord()
             });

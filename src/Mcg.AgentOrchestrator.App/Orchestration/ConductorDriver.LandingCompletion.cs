@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -37,20 +35,14 @@ internal sealed partial class ConductorDriver
         var rebase = _rebaseOntoMain(goal);
         rebaseStatus = rebase.Status;
 
-        // No retry here, deliberately. An earlier version of this method retried a non-conflict failure once,
-        // on the theory that those failures were transient races against main advancing. That theory was
-        // WRONG: the nine occurrences that motivated it were a deterministic git exit 128, because the
-        // pre-landing rebase runs inside the hermetic acceptance child, which had no git identity and so
-        // could not create the commits a rebase replays. Retrying a deterministic failure cannot help, and it
-        // doubled the cost of every genuine one. The identity fix belongs in the environment, not here.
+        // A repeat rebase cannot repair deterministic failures such as missing Git identity.
         return CreateLandingRebaseOutcome(goal, goalPrefix, policy, phase, applySideEffects, rebase, out earlyOutcome);
     }
-
     private ConductorAdvanceResult CompleteLandingAfterAcceptance(
         Goal goal,
         string goalPrefix,
         ConductorAutonomyPolicy policy,
-        AcceptanceVerificationSummary acceptance)
+        AcceptanceVerificationSummary acceptance, AcceptanceFlakeLandingDecision.Land? flakeLanding = null)
     {
         goal = GetCurrentGoal(goal);
         if (_soloBaselineRepair?.ObserveAcceptedPair(goal, goalPrefix, policy, acceptance) is { } repairHold)
@@ -63,11 +55,9 @@ internal sealed partial class ConductorDriver
             return MakeResult(goal.Id.Value, goalPrefix, policy,
                 new ConductorAdvanceOutcome.Held(GoalLifecycleState.WorkspaceReady, decision.Reason) { Decision = decision.ToRecord() });
 
-        // Terminal replay returns before census to avoid counting the same failed gate twice.
-        // Census every new gate completion, including apparatus and unattributable early returns.
-        // Lazy keeps the changed-path git call at one per advance and off paths that never need it.
+        // A flake exemption re-enters with the same already-recorded completion.
         var landingFileScopes = new Lazy<IReadOnlyList<string>>(() => _getLandingFileScopes(goal));
-        var apparatusRedReading = _apparatusRedGate?.RecordGateCompletion(goal, acceptance, landingFileScopes);
+        var apparatusRedReading = flakeLanding is null ? _apparatusRedGate?.RecordGateCompletion(goal, acceptance, landingFileScopes) : null;
         if (!acceptance.Passed && acceptance is { RequiresSoloFailureReceipt: true, SoloFailureReceipt: null })
             _soloBaselineRepair?.RetainUnresolvedCompletion(goal, acceptance);
         if (TryDisposeWithinAttemptRerunApparatus(goal, goalPrefix, policy, acceptance) is { } rerunApparatus)
@@ -107,9 +97,10 @@ internal sealed partial class ConductorDriver
             var retryDisposition = AcceptanceRetryClassifier.Classify(acceptance.RequiredUnmetCriteria);
             var attemptedAllFlakyDisposition = false;
             if (acceptance.RequiredUnmetCriteria.Count > 0 && retryDisposition.ActionableCriteria.Count == 0 &&
-                acceptance.SoloFailureReceipt is null && TryDisposeExcludedAcceptanceFailures(
+                !preferSoloRepair && TryDisposeExcludedAcceptanceFailures(
                     goal, goalPrefix, policy, acceptance, apparatusRedReading,
-                    ref retryDisposition, out attemptedAllFlakyDisposition) is { } excludedResult)
+                    ref retryDisposition, out attemptedAllFlakyDisposition,
+                    retainSoloFailureRoute: acceptance.SoloFailureReceipt is not null) is { } excludedResult)
                 return excludedResult;
 
             // Attempt IDs also identify legacy and background completions. Only
@@ -257,6 +248,8 @@ internal sealed partial class ConductorDriver
             return landingOutcome;
         }
 
+        var flakeOutcome = flakeLanding is null ? "" : AcceptanceFlakeLandingPolicy.RecordPublishedLanding(
+            _apparatusRedGate!.Index, _executionDirectory!, goal, landResult, _utcNow);
         RecordAdvisoryAcceptanceNotes(goal, acceptance.AdvisoryUnmetCriteria);
 
         if (landResult.MainAdvanced)
@@ -275,8 +268,14 @@ internal sealed partial class ConductorDriver
         }
 
         return MakeResult(goal.Id.Value, goalPrefix, policy,
-            new ConductorAdvanceOutcome.Executed(GoalLifecycleState.Verified, $"Landed: {landResult.Message}"));
+            new ConductorAdvanceOutcome.Executed(GoalLifecycleState.Verified, $"Landed: {landResult.Message}{flakeOutcome}"));
     }
+
+    private bool RecoverFlakeLandingCensus(Goal goal) =>
+        _executionDirectory is not { } executionDirectory || _apparatusRedGate is null ||
+        AcceptanceFlakeLandingPolicy.RecoverLandingCensus(
+            _apparatusRedGate.Index, executionDirectory, goal, GoalOperationJournal.Read(executionDirectory, goal.Id),
+            _integrationBranch, GoalGitFactIndex.RunGitCli, _utcNow());
 
     private ConductorAdvanceResult ExecuteRecord(Goal goal, string goalPrefix, ConductorAutonomyPolicy policy)
     {
@@ -431,22 +430,6 @@ internal sealed partial class ConductorDriver
         }
 
         return scopes.Order(StringComparer.OrdinalIgnoreCase).ToArray();
-    }
-
-    private static string BuildUnattributableAcceptanceIdentity(
-        string? branchHeadSha,
-        string? mainHeadSha,
-        IReadOnlyList<ExcludedAcceptanceFailure> excludedFailures)
-    {
-        var fingerprintSource = string.Join(
-            "|",
-            excludedFailures
-                .OrderBy(failure => failure.Identity, StringComparer.Ordinal)
-                .ThenBy(failure => failure.Kind)
-                .Select(failure => $"{failure.Kind}:{failure.Identity}"));
-        var fingerprint = Convert.ToHexString(
-            SHA256.HashData(Encoding.UTF8.GetBytes(fingerprintSource))).ToLowerInvariant()[..16];
-        return $"acceptance-unattributable:{branchHeadSha ?? "unknown"}:{mainHeadSha ?? "unknown"}:{fingerprint}";
     }
 
     private static string[] FormatCriterionRetryFeedback(IReadOnlyList<AcceptanceCheckResult> criteria)
