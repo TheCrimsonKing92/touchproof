@@ -275,6 +275,8 @@ internal static partial class WorktreeChangeSetScanner
         private bool fileMode = true;
         private bool? symlinks = OperatingSystem.IsWindows() ? null : true;
         private bool ignoreCase;
+        private bool autoCrlf;
+        private GitCleanEolConversion? cleanEolConversion;
         private bool worktreeConfigEnabled;
 
         internal string? Reason { get; private set; }
@@ -391,6 +393,10 @@ internal static partial class WorktreeChangeSetScanner
             if (IsIndexedPath(".gitignore") && observed[Path.Combine(root, ".gitignore")].State.Kind == FileKind.Missing)
                 return Decline("missing tracked root ignore source");
 
+            cleanEolConversion = new(root, common, environment, trackedFiles,
+                path => (IsIndexedPath(path) || headEntries.ContainsKey(path)) &&
+                    observed[FullPath(path)].State.Kind == FileKind.Missing,
+                ignoreCase, autoCrlf, ReadConversionAttributes, WithinDeadline);
             if (!Walk(rules, headEntries, head.Length)) return false;
             foreach (var path in trackedFiles)
             {
@@ -406,7 +412,7 @@ internal static partial class WorktreeChangeSetScanner
                 if (reportStatus && StatusProblem is null)
                 {
                     statusRead = special ? DeclineStatus("status gitlink or symbolic link")
-                        : ReadStatusEntry(path, fullPath, current, indexState, entry, baseline, head.Length, out worktreeChange);
+                        : ReadStatusEntry(path, fullPath, current, indexState, entry, baseline, out worktreeChange);
                     if (!statusRead && !combined) return false;
                 }
                 if (!CollectPlanning) continue;
@@ -434,7 +440,7 @@ internal static partial class WorktreeChangeSetScanner
                     continue;
                 }
                 if (entry.StatMatches(current, indexState)) continue;
-                if (!WorktreeDirtyTreeHasher.TryHashBlob(fullPath, head.Length, out var id))
+                if (!TryHashTrackedBlob(path, fullPath, entry, mode, current.Length, out var id))
                     return Decline("tracked blob hash or carriage return");
                 if (id != entry.Id) touched[path] = mode;
             }
@@ -493,8 +499,20 @@ internal static partial class WorktreeChangeSetScanner
             return false;
         }
 
+        private bool TryHashTrackedBlob(string path, string fullPath, IndexEntry index, string mode,
+            long worktreeSize, out string id)
+        {
+            if (!WorktreeDirtyTreeHasher.TryHashBlob(fullPath, index.Id.Length, out id,
+                cleanEolConversion, path, index.Id, out var hasCarriageReturn)) return false;
+            // Some Git versions use the nonzero index size before comparing clean-side bytes.
+            if (hasCarriageReturn && id == index.Id && index.Size != 0 && worktreeSize != index.Size) return false;
+            // Only the CR-bearing entries need the hash carried into the HEAD-seeded digest.
+            if (CollectPlanning && hasCarriageReturn && id != index.Id) preparedEntries[path] = new(mode, id);
+            return true;
+        }
+
         private bool ReadStatusEntry(string path, string fullPath, FileState current, FileState indexState,
-            IndexEntry? index, WorktreeDirtyTreeHasher.Entry? baseline, int idLength, out char y)
+            IndexEntry? index, WorktreeDirtyTreeHasher.Entry? baseline, out char y)
         {
             var x = index is null ? 'D' : baseline is null ? 'A' :
                 index.Id != baseline.Id || index.Mode != baseline.Mode ? 'M' : ' ';
@@ -509,7 +527,7 @@ internal static partial class WorktreeChangeSetScanner
                     if (mode != index.Mode) y = 'M';
                     else if (!index.StatMatches(current, indexState))
                     {
-                        if (!WorktreeDirtyTreeHasher.TryHashBlob(fullPath, idLength, out var id))
+                        if (!TryHashTrackedBlob(path, fullPath, index, mode, current.Length, out var id))
                             return DeclineStatus("tracked blob hash or carriage return");
                         if (id != index.Id) y = 'M';
                     }
@@ -602,9 +620,10 @@ internal static partial class WorktreeChangeSetScanner
                     case ConfigSetting.FileMode when local && boolean.HasValue: fileMode = boolean.Value; break;
                     case ConfigSetting.IgnoreCase when local && boolean.HasValue: ignoreCase = boolean.Value; break;
                     case ConfigSetting.Bare when boolean == false: break;
-                    // Every worktree blob we hash rejects CR bytes, so autocrlf cannot change its ID.
                     case ConfigSetting.AutoCrlf when boolean.HasValue ||
-                        string.Equals(value, "input", StringComparison.OrdinalIgnoreCase): break;
+                        string.Equals(value, "input", StringComparison.OrdinalIgnoreCase):
+                        autoCrlf = boolean != false;
+                        break;
                     case ConfigSetting.Boolean when boolean.HasValue:
                         if (assignment.Name.Equals("core.symlinks", StringComparison.OrdinalIgnoreCase)) symlinks = boolean;
                         break;
@@ -905,6 +924,30 @@ internal static partial class WorktreeChangeSetScanner
                 if (rule.Pattern.IsMatch(relative)) return !rule.Negated;
             }
             return false;
+        }
+
+        private bool ReadConversionAttributes(string path, out string text)
+        {
+            var previousProblem = Problem;
+            var previousReason = Reason;
+            try
+            {
+                return ReadText(path, out text);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DecoderFallbackException)
+            {
+                text = "";
+                return false;
+            }
+            finally
+            {
+                // The tracked-blob caller owns the decline unless the scan reached its deadline.
+                if (DeadlineFailure is null)
+                {
+                    Problem = previousProblem;
+                    Reason = previousReason;
+                }
+            }
         }
 
         private bool ReadText(string path, out string text)

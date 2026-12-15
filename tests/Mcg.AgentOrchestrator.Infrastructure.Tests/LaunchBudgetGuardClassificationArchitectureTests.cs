@@ -38,6 +38,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(FailedRoundCheckpointRepositoryTemplateTests), "Pins the probe savings from copying the failed-round checkpoint fixture repository."),
         new(typeof(FastForwardEqualCommitSkipTests), "Checks that base-equal worktrees skip status and merge and that a behind-base worktree still fast-forwards."),
         new(typeof(FixtureRepositoryWriterTests), "Checks the probes made when the fixture writer constructs Git objects and refs."),
+        new(typeof(GitCleanEolConversionParityTests), "Pins zero status launches and at most one ls-tree launch for modeled EOL conversion fixtures."),
         new(typeof(GitCliTestsSeededRepositoryTemplate), "Pins seed-copy and isolated commit probe counts for the Git CLI fixture."),
         new(typeof(GitCommitLaunchCountRepositoryTemplateTests), "Compares warm copying with the four probes needed to construct its fixture seed."),
         new(typeof(GitCommitLaunchCountSeededRepositoryTemplateTests), "Pins warm seed-copy probes and the shape of isolated commit operations."),
