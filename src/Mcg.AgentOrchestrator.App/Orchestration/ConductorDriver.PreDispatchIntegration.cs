@@ -28,8 +28,8 @@ internal sealed partial class ConductorDriver
                 ? " Dirty paths: " + string.Join(", ", status.CommitWorthyPaths.Take(20)) +
                   (status.CommitWorthyPaths.Count > 20 ? $" (+{status.CommitWorthyPaths.Count - 20} more)" : "")
                 : "";
-            return DeveloperIntegrationFailure($"Goal branch {branch} has uncommitted changes; " +
-                "conductor integration cannot start from a dirty worktree." + paths) with { BlockedByWorktreeStatus = true };
+            return DeveloperBranchIntegrationResult.RejectWorktreeStatus(status.Succeeded,
+                $"Goal branch {branch} has uncommitted changes; conductor integration cannot start from a dirty worktree." + paths);
         }
 
         var currentBranch = GitCli.Run(worktreePath, "branch", "--show-current");

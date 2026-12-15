@@ -6,14 +6,14 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // A conductor-owned reference to one pending retry, validated against live git state.
 internal static class ConductorConflictIntegrationMarker
 {
-    private sealed record Marker(string TaskId, DateTimeOffset RetryAt, string OriginalHead, string MainSha,
-        RetryCause? PendingRetryCause = null);
+    private sealed record Marker(string TaskId, DateTimeOffset? RetryAt, string OriginalHead, string MainSha,
+        RetryCause? PendingRetryCause = null, bool RetryCauseRecorded = false);
 
     internal static void Write(TaskSpec task, string worktree, string originalHead, string mainSha)
     {
-        if (task.LatestRetryAt is not { } retryAt)
-            throw new InvalidOperationException("Conductor integration requires a recorded retry time.");
-        File.WriteAllText(MarkerPath(worktree), JsonSerializer.Serialize(new Marker(task.Id.Value, retryAt, originalHead, mainSha, task.PendingRetryCause)));
+        var marker = new Marker(task.Id.Value, task.LatestRetryAt, originalHead, mainSha,
+            task.PendingRetryCause == RetryCause.Unknown ? null : task.PendingRetryCause, RetryCauseRecorded: true);
+        File.WriteAllText(MarkerPath(worktree), JsonSerializer.Serialize(marker));
     }
 
     internal static bool Admits(TaskSpec task, string worktree)
@@ -23,7 +23,8 @@ internal static class ConductorConflictIntegrationMarker
         try
         {
             var marker = JsonSerializer.Deserialize<Marker>(File.ReadAllText(MarkerPath(worktree)));
-            return marker is not null && task.PendingRetryCause == (marker.PendingRetryCause ?? RetryCause.MainDriftConflict) &&
+            return marker is not null && task.PendingRetryCause == (marker.PendingRetryCause ??
+                (marker.RetryCauseRecorded ? RetryCause.Unknown : RetryCause.MainDriftConflict)) &&
                 marker.TaskId == task.Id.Value && marker.RetryAt == task.LatestRetryAt &&
                 Matches(worktree, "HEAD", marker.OriginalHead) && Matches(worktree, "MERGE_HEAD", marker.MainSha);
         }

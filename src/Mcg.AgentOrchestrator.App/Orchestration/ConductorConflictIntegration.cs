@@ -21,7 +21,7 @@ internal sealed partial class ConductorConflictIntegration(
     private sealed record Round(string OriginalHead, string MainSha, string[] ConflictPaths,
         string DeveloperTaskId, string[] LandingGoalPrefixes, DateTimeOffset? RetryAt = null, bool Admitted = false,
         string? BuildCheck = null, string? RoundId = null, ScopeDecision[]? ScopeDecisions = null,
-        bool ScopeRequired = false, AdmissionScope? Admission = null);
+        bool ScopeRequired = false, AdmissionScope? Admission = null, bool QueuedDispatch = false);
 
     internal (bool Started, string Detail) TryRecord(Goal goal)
     {
@@ -89,18 +89,67 @@ internal sealed partial class ConductorConflictIntegration(
             }
         }
         if (round is null || worktree is null || task is null || task.Id.Value != round.DeveloperTaskId ||
-            (task.PendingRetryCause != RetryCause.MainDriftConflict && round.ScopeDecisions is not { Length: > 0 }) ||
-            round.RetryAt is null || task.LatestRetryAt != round.RetryAt ||
+            (!round.QueuedDispatch && (round.RetryAt is null ||
+                (task.PendingRetryCause != RetryCause.MainDriftConflict && round.ScopeDecisions is not { Length: > 0 }))) ||
+            task.LatestRetryAt != round.RetryAt ||
             ReadRef(worktree, "HEAD") != round.OriginalHead || ReadRef(worktree, integrationBranch) != round.MainSha)
         {
             if (worktree is not null) RetireStaleRound(goal, worktree, "dispatch");
-            return inner(goal);
+            var guarded = inner(goal);
+            if (task is null || worktree is null || TryRecordQueued(goal, task, worktree, guarded) is not { } queued)
+                return guarded;
+            if (NeedsScopeDecision(goal, queued.Round, task))
+                return RequireScope(goal, queued.Round);
+            return StartAdmissionMerge(goal, task, worktree, queued.Round, guarded, queued.Note);
         }
         if (ReadRef(worktree, "MERGE_HEAD") == round.MainSha)
             return Admit(goal, task, worktree, round);
         var result = inner(goal);
         if (result.Status != DeveloperBranchIntegrationStatus.Conflict || !SamePaths(result.ConflictPaths, round.ConflictPaths))
             return result;
+        return StartAdmissionMerge(goal, task, worktree, round, result);
+    }
+
+    private (Round Round, string Note)? TryRecordQueued(Goal goal, TaskSpec task, string worktree, DeveloperBranchIntegrationResult result)
+    {
+        if (task.PendingRetryCause == RetryCause.MainDriftConflict ||
+            result.Status != DeveloperBranchIntegrationStatus.Conflict || result.ConflictPaths.Count == 0)
+            return null;
+
+        // The pre-Tester structural check validates the Developer's resolution commit.
+        if (!goal.Tasks.SkipWhile(candidate => candidate.Id != task.Id).Skip(1).Any(candidate => candidate.RequiredRole == AgentRole.Tester))
+            return null;
+
+        var status = GitCli.InspectWorktreeStatus(worktree);
+        if (!status.Succeeded || status.IsDirty || ReadRef(worktree, "MERGE_HEAD") is not null)
+            return null;
+        var attached = GitCli.Run(worktree, "symbolic-ref", "--quiet", "HEAD");
+        if (!attached.Succeeded || attached.DrainTimedOut || attached.Output.Trim() != "refs/heads/" + GoalWorktrees.BranchName(goal.Id))
+            return null;
+        var original = ReadRef(worktree, "HEAD");
+        var main = ReadRef(worktree, integrationBranch);
+        if (original is null || main is null || GoalOperationJournal.Read(executionDirectory, goal.Id).Entries
+            .Any(entry => entry.Operation == OperationName && ReadRound(entry).OriginalHead == original))
+            return null;
+
+        // The guard result carries paths without a completeness flag. Check them against the candidate merge tree.
+        ReviewerMergeTreeStatus tree;
+        try { tree = new WorkerGitContext().ReadReviewerMergeTreeStatus(worktree, main, original); }
+        catch (ReviewerMergeTreeStatusException) { return null; }
+        if (tree.IsClean || tree.Truncated || !SamePaths(tree.ConflictPaths, result.ConflictPaths))
+            return null;
+
+        var paths = result.ConflictPaths.Order(StringComparer.Ordinal).ToArray();
+        var note = BuildNote(worktree, original, main, paths, objectiveReader ?? ReadObjective, out var prefixes);
+        var round = new Round(original, main, paths, task.Id.Value, prefixes, RetryAt: task.LatestRetryAt,
+            RoundId: Guid.NewGuid().ToString("N"), QueuedDispatch: true);
+        Save(goal, round, GoalOperationStatus.Begin);
+        return (round, note);
+    }
+
+    private DeveloperBranchIntegrationResult StartAdmissionMerge(
+        Goal goal, TaskSpec task, string worktree, Round round, DeveloperBranchIntegrationResult result, string? queuedNote = null)
+    {
         // Recheck after the inner guard: an inner integration or a moved ref cannot authorize this merge.
         if (ReadRef(worktree, "HEAD") != round.OriginalHead || ReadRef(worktree, integrationBranch) != round.MainSha || GitCli.IsWorktreeDirty(worktree))
         {
@@ -128,7 +177,7 @@ internal sealed partial class ConductorConflictIntegration(
                 throw new InvalidOperationException("Conductor integration admission failed to restore the candidate.");
             return result;
         }
-        return Admit(goal, task, worktree, round);
+        return Admit(goal, task, worktree, round, queuedNote);
     }
 
     internal string? Validate(Goal goal)
@@ -194,7 +243,7 @@ internal sealed partial class ConductorConflictIntegration(
         return ReadRef(worktree, "HEAD") == head ? null : "candidate moved during build check";
     }
 
-    private DeveloperBranchIntegrationResult Admit(Goal goal, TaskSpec task, string worktree, Round round)
+    private DeveloperBranchIntegrationResult Admit(Goal goal, TaskSpec task, string worktree, Round round, string? queuedNote = null)
     {
         var admission = IsCurrentAdmission(round, task) ? round.Admission! :
             new AdmissionScope(goal.Id.Value, round.RoundId, round.OriginalHead, round.MainSha, task.LatestRetryAt,
@@ -209,6 +258,12 @@ internal sealed partial class ConductorConflictIntegration(
                 ". Resolve the original conflicts and preserve all merge, clean-tree and build requirements. " +
                 "This admission's captured authority is recorded in the integration journal.");
         ConductorConflictIntegrationMarker.Write(task, worktree, round.OriginalHead, round.MainSha);
+        if (round.QueuedDispatch)
+        {
+            queuedNote ??= BuildNote(worktree, round.OriginalHead, round.MainSha, round.ConflictPaths, objectiveReader ?? ReadObjective, out _);
+            if (!goal.Timeline.Any(evt => evt.TaskId == task.Id && evt.Kind == ProgressKind.TaskNote && evt.Message == queuedNote))
+                kernel.RecordTaskNote(goal.Id, task.Id, queuedNote);
+        }
         return new(DeveloperBranchIntegrationStatus.ConflictAdmitted, "Conductor admitted integration merge; edit only " +
             string.Join(", ", round.ConflictPaths.Concat(admission.Paths)),
             round.ConflictPaths, round.OriginalHead, round.MainSha, round.OriginalHead) { ApprovedAdditionalPaths = admission.Paths };
