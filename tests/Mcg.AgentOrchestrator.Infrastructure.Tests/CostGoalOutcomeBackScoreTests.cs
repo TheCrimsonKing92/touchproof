@@ -15,6 +15,9 @@ public sealed class CostGoalOutcomeBackScoreTests : IDisposable
     private const string Adopted = "adopted-commit";
     private const string VerdictEvent = "cost-goal-outcome-verdict";
     private const string BaselineUnavailable = "baseline-unavailable";
+    private const string TargetClass = "SoloRepairWorkflowTests";
+    private const string OtherClass = "OtherTests";
+    private const string LaterClass = "LaterTests";
 
     private readonly string root = Directory.CreateTempSubdirectory("cost-goal-backscore-").FullName;
     private readonly CostGoalOutcomeStore store;
@@ -27,8 +30,145 @@ public sealed class CostGoalOutcomeBackScoreTests : IDisposable
     {
         store = new(root);
         events = new(Path.Combine(root, "conduct-events.log"));
-        var backlog = new BacklogStore(Path.Combine(root, "backlog.db"));
-        sweep = new(root, store, () => (backlog, events), _ => null, () => [], (_, _) => false, failures.Add);
+        sweep = CreateSweep();
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("Reduce launches across the gate.", null)]
+    [InlineData("Reduce launches in `SoloRepairWorkflowTests.cs`.", TargetClass)]
+    [InlineData("Tune SoloRepairWorkflowTests and rerun SoloRepairWorkflowTests.", TargetClass)]
+    [InlineData("Tune SoloRepairWorkflowTests and OtherTests.", null)]
+    [InlineData("Tune PrefixSoloRepairWorkflowTests, SoloRepairWorkflowTests_Extra, or otherTests.", null)]
+    [InlineData("## Outcome metric\nclass: SoloRepairWorkflowTests\n### Notes\nOtherTests", null)]
+    [InlineData("~~~text\nSoloRepairWorkflowTests\n~~~\n```text\nOtherTests\n```", null)]
+    [InlineData("## OUTCOME METRIC\nclass: OtherTests\n## Scope\nTune SoloRepairWorkflowTests.", TargetClass)]
+    [InlineData("Tune SoloRepairWorkflowTests.\n```\n## Scope\nLaterTests\n```\n## Outcome metric\nOtherTests", TargetClass)]
+    public void ClassNamedInBrief_ReturnsOnlyUniqueCandidateInProse(string? brief, string? expected)
+    {
+        Assert.Equal(expected, CostGoalOutcomeBackScore.ClassNamedInBrief(brief, [TargetClass, OtherClass, LaterClass]));
+    }
+
+    [Theory]
+    [InlineData(700, true)]
+    [InlineData(800, false)]
+    public void Run_BackScoresLaunchesForClassNamedInGoalBrief(int after, bool met)
+    {
+        var originalBaseline = new OutcomeMetricBaseline(Launches, null, 0, "no-gate-source");
+        var goal = WriteFinalizedRecord(originalBaseline);
+        WriteWindow(FiledAt.AddHours(-1), 1000, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        WriteWindow(AdoptedAt, after, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        List<GoalId> briefRequests = [];
+        var briefSweep = CreateSweep(id =>
+        {
+            briefRequests.Add(id);
+            return $"Reduce launches in `{TargetClass}`.";
+        });
+
+        Run(briefSweep);
+
+        Assert.Equal(goal, Assert.Single(briefRequests));
+        var scored = store.Read(goal)!;
+        var scoped = Launches with { Class = TargetClass };
+        var baseline = new OutcomeMetricBaseline(scoped, 1000, 3, null);
+        var verdict = new CostGoalOutcomeResult(0, scoped,
+            met ? CostGoalOutcomeState.Met : CostGoalOutcomeState.Missed, 1000, after, 3, 3, null);
+        Assert.Equal(baseline, Assert.Single(scored.Filing.Baselines));
+        Assert.Equal(verdict, Assert.Single(scored.FinalVerdicts));
+        var entry = Assert.Single(scored.BackScored);
+        Assert.Equal(originalBaseline, entry.OriginalBaseline);
+        Assert.Equal(baseline, entry.Recomputed);
+        Assert.Equal(verdict, entry.Replacement);
+        AssertNoRewrite(goal, briefSweep);
+        Assert.Equal(goal, Assert.Single(briefRequests));
+    }
+
+    [Theory]
+    [InlineData(6000, true)]
+    [InlineData(8000, false)]
+    public void Run_BackScoresCpuForClassNamedInGoalBrief(int afterMs, bool met)
+    {
+        var goal = WriteFinalizedRecord(new OutcomeMetricBaseline(Cpu, null, 0, "no-gate-source"));
+        WriteWindow(FiledAt.AddHours(-1), null, cpuMilliseconds: (10000, 5000),
+            className: TargetClass, otherClassName: OtherClass);
+        WriteWindow(AdoptedAt, null, cpuMilliseconds: (afterMs, 5000),
+            className: TargetClass, otherClassName: OtherClass);
+
+        Run(CreateSweep(_ => $"Reduce CPU in {TargetClass}."));
+
+        var scored = store.Read(goal)!;
+        var scoped = Cpu with { Class = TargetClass };
+        Assert.Equal(new OutcomeMetricBaseline(scoped, 10, 3, null), Assert.Single(scored.Filing.Baselines));
+        Assert.Equal(new CostGoalOutcomeResult(0, scoped, met ? CostGoalOutcomeState.Met : CostGoalOutcomeState.Missed,
+            10, afterMs / 1000.0, 3, 3, null), Assert.Single(scored.FinalVerdicts));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Reduce launches across the gate.")]
+    [InlineData("Reduce launches in SoloRepairWorkflowTests and OtherTests.")]
+    [InlineData("Reduce launches in LaterTests.")]
+    public void Run_WithoutUniquePriorClass_BackScoresWholeGate(string? brief)
+    {
+        var goal = WriteFinalizedRecord(new OutcomeMetricBaseline(Launches, null, 0, "no-gate-source"));
+        WriteWindow(FiledAt.AddHours(-1), 1000, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        WriteGate(FiledAt, 1000, className: LaterClass);
+        WriteWindow(AdoptedAt, 700, other: 1000, className: TargetClass, otherClassName: OtherClass);
+
+        Run(brief is null ? sweep : CreateSweep(_ => brief));
+
+        var scored = store.Read(goal)!;
+        Assert.Equal(new OutcomeMetricBaseline(Launches, 2000, 3, null), Assert.Single(scored.Filing.Baselines));
+        Assert.Equal(new CostGoalOutcomeResult(0, Launches, CostGoalOutcomeState.Missed, 2000, 1700, 3, 3,
+            "whole-gate totals"), Assert.Single(scored.FinalVerdicts));
+    }
+
+    [Fact]
+    public void Run_WhenBriefNamesDifferentClass_KeepsDeclaredClass()
+    {
+        var declared = Launches with { Class = OtherClass };
+        var inferred = Launches with { Class = TargetClass };
+        var goal = WriteFinalizedRecord(new(declared, null, 0, BaselineUnavailable),
+            new(Launches, null, 0, BaselineUnavailable));
+        WriteWindow(FiledAt.AddHours(-1), 1000, other: 1200, className: TargetClass, otherClassName: OtherClass);
+        WriteWindow(AdoptedAt, 700, other: 1200, className: TargetClass, otherClassName: OtherClass);
+
+        Run(CreateSweep(_ => $"Reduce launches in {TargetClass}."));
+
+        var scored = store.Read(goal)!;
+        Assert.Collection(scored.Filing.Baselines,
+            baseline => Assert.Equal(new OutcomeMetricBaseline(declared, 1200, 3, null), baseline),
+            baseline => Assert.Equal(new OutcomeMetricBaseline(inferred, 1000, 3, null), baseline));
+        Assert.Collection(scored.FinalVerdicts,
+            final => Assert.Equal(new CostGoalOutcomeResult(0, declared, CostGoalOutcomeState.Missed, 1200, 1200, 3, 3, null), final),
+            final => Assert.Equal(new CostGoalOutcomeResult(1, inferred, CostGoalOutcomeState.Met, 1000, 700, 3, 3, null), final));
+    }
+
+    [Fact]
+    public void Run_WithBriefAndNonNullBaseline_LeavesRecordByteIdentical()
+    {
+        var goal = WriteFinalizedRecord(new OutcomeMetricBaseline(Launches, 42, 3, BaselineUnavailable));
+        WriteWindow(FiledAt.AddHours(-1), 1000, className: TargetClass);
+        WriteWindow(AdoptedAt, 700, className: TargetClass);
+
+        AssertNoRewrite(goal, CreateSweep(_ => $"Reduce launches in {TargetClass}."));
+        Assert.Empty(store.Read(goal)!.BackScored);
+    }
+
+    [Fact]
+    public void Run_WithOnlyDeclaredClass_RecoversWithoutReadingBrief()
+    {
+        var declared = Launches with { Class = TargetClass };
+        var goal = WriteFinalizedRecord(new OutcomeMetricBaseline(declared, null, 0, BaselineUnavailable));
+        WriteWindow(FiledAt.AddHours(-1), 1000, className: TargetClass);
+        WriteWindow(AdoptedAt, 700, className: TargetClass);
+
+        Run(CreateSweep(_ => throw new InvalidOperationException("Brief source should not be called.")));
+
+        var scored = store.Read(goal)!;
+        Assert.Equal(new OutcomeMetricBaseline(declared, 1000, 3, null), Assert.Single(scored.Filing.Baselines));
+        Assert.Equal(new CostGoalOutcomeResult(0, declared, CostGoalOutcomeState.Met, 1000, 700, 3, 3, null),
+            Assert.Single(scored.FinalVerdicts));
     }
 
     [Theory]
@@ -126,10 +266,10 @@ public sealed class CostGoalOutcomeBackScoreTests : IDisposable
         {
             FinalVerdicts = record.FinalVerdicts.Select(final => final with { State = verdict, Reason = reason }).ToArray()
         });
-        WriteWindow(FiledAt.AddHours(-1), 1000, cpuMilliseconds: (10000, 0));
-        WriteWindow(AdoptedAt, 700, cpuMilliseconds: (6000, 0));
+        WriteWindow(FiledAt.AddHours(-1), 1000, cpuMilliseconds: (10000, 0), className: TargetClass);
+        WriteWindow(AdoptedAt, 700, cpuMilliseconds: (6000, 0), className: TargetClass);
 
-        AssertNoRewrite(goal);
+        AssertNoRewrite(goal, CreateSweep(_ => $"Reduce launches and CPU in {TargetClass}."));
         Assert.Empty(store.Read(goal)!.BackScored);
         Assert.Empty(ReadVerdictEvents());
     }
@@ -289,14 +429,14 @@ public sealed class CostGoalOutcomeBackScoreTests : IDisposable
     }
 
     private void WriteWindow(DateTimeOffset first, int? launches, int other = 0,
-        (int ClassC, int LowercaseC)? cpuMilliseconds = null)
+        (int ClassC, int LowercaseC)? cpuMilliseconds = null, string className = "C", string otherClassName = "c")
     {
         for (var i = 0; i < 3; i++)
-            WriteGate(first.AddMinutes(i), launches, other, cpuMilliseconds);
+            WriteGate(first.AddMinutes(i), launches, other, cpuMilliseconds, className, otherClassName);
     }
 
     private void WriteGate(DateTimeOffset time, int? launches, int other = 0,
-        (int ClassC, int LowercaseC)? cpuMilliseconds = null)
+        (int ClassC, int LowercaseC)? cpuMilliseconds = null, string className = "C", string otherClassName = "c")
     {
         var attempt = FormattableString.Invariant($"fixture-gate-{time:yyyyMMddHHmmssfff}-{++gateNumber:x32}");
         var directory = Directory.CreateDirectory(Path.Combine(root, "acceptance-gate-attempts", "fixture"));
@@ -320,9 +460,9 @@ public sealed class CostGoalOutcomeBackScoreTests : IDisposable
 
         List<string> lines = [];
         if (launches is { } count)
-            lines.AddRange([ClassRecord("C", count), ClassRecord("c", other)]);
+            lines.AddRange([ClassRecord(className, count), ClassRecord(otherClassName, other)]);
         if (cpuMilliseconds is { } cpu)
-            lines.AddRange([CpuClassRecord("C", cpu.ClassC), CpuClassRecord("c", cpu.LowercaseC)]);
+            lines.AddRange([CpuClassRecord(className, cpu.ClassC), CpuClassRecord(otherClassName, cpu.LowercaseC)]);
         if (lines.Count > 0)
             File.WriteAllLines(prefix + ".test-lane.launch-lock-summary.txt", lines);
     }
@@ -344,13 +484,17 @@ public sealed class CostGoalOutcomeBackScoreTests : IDisposable
 
     private string RecordPath(GoalId goal) => Path.Combine(root, "cost-goal-outcomes", $"{goal}.json");
 
-    private void Run()
+    private CostGoalOutcomeSweep CreateSweep(Func<GoalId, string?>? readBrief = null) =>
+        new(root, store, () => (new BacklogStore(Path.Combine(root, "backlog.db")), events),
+            _ => null, () => [], (_, _) => false, failures.Add, readBrief: readBrief);
+
+    private void Run(CostGoalOutcomeSweep? selectedSweep = null)
     {
-        sweep.Run(() => EvaluatedAt);
+        (selectedSweep ?? sweep).Run(() => EvaluatedAt);
         Assert.Empty(failures);
     }
 
-    private void AssertNoRewrite(GoalId goal)
+    private void AssertNoRewrite(GoalId goal, CostGoalOutcomeSweep? selectedSweep = null)
     {
         var path = RecordPath(goal);
         File.SetLastWriteTimeUtc(path, FiledAt.UtcDateTime);
@@ -358,7 +502,7 @@ public sealed class CostGoalOutcomeBackScoreTests : IDisposable
         var contents = File.ReadAllBytes(path);
         var previousEvents = ReadVerdictEvents();
 
-        Run();
+        Run(selectedSweep);
 
         Assert.Equal(contents, File.ReadAllBytes(path));
         Assert.Equal(modified, File.GetLastWriteTimeUtc(path));
