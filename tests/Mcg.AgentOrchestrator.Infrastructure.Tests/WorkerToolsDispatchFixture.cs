@@ -74,7 +74,8 @@ internal sealed class WorkerToolsDispatchFixture : IDisposable
     internal ProcessStartInfo CaptureStart(AgentOrchestratorKernel kernel, Goal goal, TaskSpec task)
     {
         ProcessStartInfo? captured = null;
-        var runner = new BackgroundDispatchRunner(disableProcessStart: false, startProcess: info =>
+        var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+            disableProcessStart: false, startProcess: info =>
         {
             captured = info;
             throw new LaunchCapturedException();

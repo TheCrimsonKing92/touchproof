@@ -36,12 +36,6 @@ public sealed partial class BackgroundDispatchRunner
         "Write-Output 'skills: none'; " +
         "Write-Output 'confidence: high'; " +
         "Write-Output 'END_WORKER_RESULT'";
-    private sealed record DispatchSpawnReceipt(
-        string Command,
-        string? ProviderSessionId,
-        string? WorktreeHeadSha,
-        string? DirtyStateHash);
-
     private readonly IClock _clock;
     private readonly ConductorGenerationInterruptionEvidence _generationInterruption;
     private readonly TimeSpan _postOutputIdleTimeout;
@@ -50,6 +44,7 @@ public sealed partial class BackgroundDispatchRunner
     private readonly Func<int, bool> _isStillRunning;
     private readonly Func<int, bool> _tryKillOwnedProcess;
     private readonly bool _processStartDisabled;
+    private readonly IDispatchLaunchGate? _launchGate;
     private readonly Func<string, IReadOnlyList<ProcessInspectionRecord>> _findBuildDaemons;
     private readonly Func<ProcessInspectionRecord, bool> _tryKillBuildDaemon;
     private readonly IDispatchDiagnosticWriter _diagnosticWriter;
@@ -71,6 +66,7 @@ public sealed partial class BackgroundDispatchRunner
     public Func<string, NodeDependencyInstall?>? NodeDependencyInstall { get; init; }
     internal IWorkerIntegrityLabeler WriteIntegrityLabeler { get; init; } = new IcaclsIntegrityLabeler();
 
+    /// <summary>Creates a runner with launch capability only when a launch gate is supplied.</summary>
     public BackgroundDispatchRunner(
         IClock? clock = null,
         TimeSpan? postOutputIdleTimeout = null,
@@ -92,7 +88,8 @@ public sealed partial class BackgroundDispatchRunner
         Func<ProcessCommandLineSnapshot>? processCommandLineSnapshotFactory = null,
         Func<GoalId, string>? resolveWorkerBuildReceiptPath = null,
         ICompletionBuildEvidenceOperation? completionBuildEvidence = null,
-        ConductorGenerationInterruptionEvidence? generationInterruption = null)
+        ConductorGenerationInterruptionEvidence? generationInterruption = null,
+        IDispatchLaunchGate? launchGate = null)
     {
         _clock = clock ?? new SystemClock();
         _generationInterruption = generationInterruption ?? new ConductorGenerationInterruptionEvidence(_clock);
@@ -102,6 +99,7 @@ public sealed partial class BackgroundDispatchRunner
         _isStillRunning = isStillRunning ?? IsStillRunning;
         _tryKillOwnedProcess = tryKillOwnedProcess ?? TryKillProcess;
         _processStartDisabled = disableProcessStart ?? IsDispatchStartDisabledByEnvironment();
+        _launchGate = launchGate;
         _findBuildDaemons = findBuildDaemons ?? WorktreeBuildDaemonReaper.Find;
         _tryKillBuildDaemon = tryKillBuildDaemon ?? WorktreeBuildDaemonReaper.TryKill;
         _diagnosticWriter = diagnosticWriter ?? new FileDiagnosticWriter();
@@ -199,6 +197,11 @@ public sealed partial class BackgroundDispatchRunner
     {
         var result = TryStartLatestDispatch(kernel, goalId, taskId, logRoot, checkpointBeforeWorkerStart,
             taskIntentAdmission: taskIntentAdmission);
+        if (result.LaunchRefusal is { } refusal)
+        {
+            throw new DispatchLaunchRefusedException(refusal);
+        }
+
         if (result.RecoveryAction is { } action)
         {
             throw new InvalidOperationException(action.Reason);
@@ -247,6 +250,17 @@ public sealed partial class BackgroundDispatchRunner
         if (task.LastProcess is not null)
         {
             throw new InvalidOperationException($"Task '{taskId}' already has a dispatch process record; refresh, cancel, or retry before starting it again.");
+        }
+
+        if (_launchGate is null)
+        {
+            return DispatchProcessStartResult.Refused(new DispatchLaunchRefusal(
+                DispatchLaunchRefusal.GateMissingReasonCode, "Starting a dispatch requires a launch gate."));
+        }
+
+        if (_launchGate.Evaluate(kernel, goalId, taskId, dispatch).Refusal is { } refusal)
+        {
+            return DispatchProcessStartResult.Refused(refusal);
         }
 
         if (_processStartDisabled)
@@ -1128,41 +1142,6 @@ public sealed partial class BackgroundDispatchRunner
 
     internal static string? TryGetWorktreeHead(string workingDirectory) =>
         DispatchWorktreeRevision.TryReadHead(workingDirectory);
-
-    private static DispatchSpawnReceipt BuildDispatchSpawnReceipt(TaskDispatchRecord dispatch, IWorkerProvider provider)
-    {
-        var command = dispatch.Command;
-        string? providerSessionId = null;
-
-        if (provider.Identity.Kind == ProviderKind.AnthropicClaudeCli)
-        {
-            providerSessionId = TryReadClaudeSessionId(command) ?? Guid.NewGuid().ToString();
-            if (!ContainsClaudeSessionIdOption(command))
-            {
-                command = $"{command} --session-id {providerSessionId}";
-            }
-        }
-
-        return new DispatchSpawnReceipt(
-            command,
-            providerSessionId,
-            TryGetWorktreeHead(dispatch.WorkingDirectory),
-            TryGetDirtyStateHash(dispatch.WorkingDirectory));
-    }
-
-    private static bool ContainsClaudeSessionIdOption(string command) =>
-        Regex.IsMatch(command, @"(?<!\S)--session-id(?!\S)", RegexOptions.CultureInvariant);
-
-    private static string? TryReadClaudeSessionId(string command)
-    {
-        var match = Regex.Match(
-            command,
-            @"(?<!\S)--session-id\s+(?:""(?<id>[^""]+)""|'(?<id>[^']+)'|(?<id>\S+))",
-            RegexOptions.CultureInvariant);
-        return match.Success && match.Groups["id"].Value is { Length: > 0 } value
-            ? value
-            : null;
-    }
 
     internal static IReadOnlyList<string> CommitRepositoryWorktreeEdits(
         Goal goal, TaskSpec task, bool shouldCommitDirtyWorktree,

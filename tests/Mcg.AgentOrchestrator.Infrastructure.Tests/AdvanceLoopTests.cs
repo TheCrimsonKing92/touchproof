@@ -237,7 +237,7 @@ public sealed class AdvanceLoopTests
         goal.Id,
         task.Id,
         new TaskDispatchRecord("local", "Write-Output ok", workspace.ExecutionDirectory, DateTimeOffset.UtcNow));
-    new BackgroundDispatchRunner().StartLatestDispatch(kernel, goal.Id, task.Id, workspace.LogDirectory);
+    new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(kernel, goal.Id, task.Id, workspace.LogDirectory);
 
     var startedProcess = task.LastProcess!;
     Assert.True(startedProcess.IsRunning);

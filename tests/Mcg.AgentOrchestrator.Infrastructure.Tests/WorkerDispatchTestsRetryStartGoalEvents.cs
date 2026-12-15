@@ -46,7 +46,8 @@ public sealed class WorkerDispatchTestsRetryStartGoalEvents : WorkerDispatchTest
         var profiles = new WorkerProfileCatalog([
             new WorkerProfile("codex-cli", "fake-worker --model {subscriptionModelName} -c model_reasoning_effort={subscriptionReasoningEffort} --sandbox {sandboxMode} --cd {workingDirectory}")]);
         var launches = 0;
-        var runner = new BackgroundDispatchRunner(disableProcessStart: false, startProcess: startInfo =>
+        var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+            disableProcessStart: false, startProcess: startInfo =>
         {
             launches++;
             var parameters = DispatchProcessHost.ReadParameters(startInfo.ArgumentList.Last());
@@ -126,6 +127,7 @@ public sealed class WorkerDispatchTestsRetryStartGoalEvents : WorkerDispatchTest
         Task<string>? stderrDrain = null;
         var checkpoints = new List<DispatchRecordCheckpointPhase>();
         var runner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             disableProcessStart: false,
             startProcess: startInfo =>
             {
@@ -260,7 +262,7 @@ public sealed class WorkerDispatchTestsRetryStartGoalEvents : WorkerDispatchTest
             kernel, workspace, goal, agents, profiles,
             checkpointBeforeWorkerStart: (checkpointKernel, _, _, _) =>
                 repository.SaveAsync(checkpointKernel).GetAwaiter().GetResult(),
-            runner: new BackgroundDispatchRunner(disableProcessStart: true,
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true,
                 startProcess: _ => throw new InvalidOperationException("Denied retry must not spawn a process.")),
             sandboxOptions: DisabledSandbox,
             commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,

@@ -46,6 +46,12 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var leaseFirstPollLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(RemoteLaneLeaseFirstPollMissTests).FullName!));
         Assert.StartsWith("Balanced ", leaseFirstPollLane.Name, StringComparison.Ordinal);
+        var heldProviderLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(HeldProviderLaunchGateTests).FullName!));
+        Assert.StartsWith("Balanced ", heldProviderLane.Name, StringComparison.Ordinal);
+        var launchCallerGuardLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(DispatchLaunchCallerGuardTests).FullName!));
+        Assert.StartsWith("Balanced ", launchCallerGuardLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,

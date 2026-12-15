@@ -400,7 +400,7 @@ private static bool HasSubscriptionStartChanges(SubscriptionStartResult result) 
     result.Dispatches.Count > 0 || result.Processes.Tasks.Count > 0 ||
     result.BlockedDiagnostics.Any(diagnostic => diagnostic.Reason == ProviderUnavailableHold.ReasonCode);
 
-private static void LaunchLatestDispatch(CliExecutionContext context, Goal goal, TaskSpec task, IReadOnlyList<string> parts, string commandName, bool refreshBeforeStart = true)
+internal static void LaunchLatestDispatch(CliExecutionContext context, Goal goal, TaskSpec task, IReadOnlyList<string> parts, string commandName, bool refreshBeforeStart = true)
 {
     var policy = ResolveCliAutonomyPolicy(parts);
     policy.ThrowIfDisallowed(AutonomyAction.DispatchStart, commandName);
@@ -408,20 +408,11 @@ private static void LaunchLatestDispatch(CliExecutionContext context, Goal goal,
     SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
         SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(context.Kernel, goal, task),
         HasCliConfirmation(parts, SubscriptionPromptCostGuard.CliConfirmationFlag));
-    if (refreshBeforeStart)
-    {
-        new GoalDispatchOperations().RefreshPreparedDispatchBeforeStart(
-            context.Kernel,
-            context.Workspace,
-            goal,
-            task,
-            context.Agents,
-            context.WorkerProfiles,
-            context.Providers,
-            providerAvailability: ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles));
-        goal = context.Kernel.GetGoal(goal.Id);
-        task = context.Kernel.GetTask(goal.Id, task.Id);
-    }
+    var availability = refreshBeforeStart
+        ? ProviderAvailabilityResolver.ForWorkspace(context.Workspace, context.WorkerProfiles)
+        : null;
+    if (availability is not null)
+        (goal, task) = CliWorkerDispatchPreparation.RefreshBeforeLaunch(context, goal, task, availability);
 
     SubscriptionPromptCostGuard.ThrowIfConfirmationRequired(
         SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(context.Kernel, goal, task),
@@ -431,13 +422,21 @@ private static void LaunchLatestDispatch(CliExecutionContext context, Goal goal,
         context.FailAfterCommit(provisioningFailure);
         return;
     }
-    var startResult = CliWorkerDispatchRunnerFactory.Create(context.Workspace).TryStartLatestDispatch(
+    var launchGate = ProviderHoldDispatchLaunchGate.ForWorkspace(context.Workspace, context.WorkerProfiles, availability);
+    var startResult = CliWorkerDispatchRunnerFactory.Create(context.Workspace, launchGate).TryStartLatestDispatch(
         context.Kernel,
         goal.Id,
         task.Id,
         context.Workspace.LogDirectory,
         taskIntentAdmission: SqliteOperatorIntentStore.ForDirectories(context.Workspace.OrchestratorDirectory, context.Workspace.LogDirectory)
             .GetPreparedAdmission(goal.Id.Value, task.Id.Value, task.LastDispatch!.DispatchedAt));
+    if (startResult.LaunchRefusal is { } refusal)
+    {
+        throw refusal is ProviderHoldLaunchRefusal hold
+            ? new ProviderUnavailableDispatchException(hold.Diagnostic)
+            : new DispatchLaunchRefusedException(refusal);
+    }
+
     if (startResult.RecoveryAction is { } recoveryAction)
     {
         throw new InvalidOperationException(recoveryAction.Reason);

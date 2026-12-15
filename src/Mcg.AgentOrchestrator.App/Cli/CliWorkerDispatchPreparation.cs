@@ -32,6 +32,15 @@ internal static class CliWorkerDispatchPreparation
         return true;
     }
 
+    internal static (Goal Goal, TaskSpec Task) RefreshBeforeLaunch(
+        CliExecutionContext context, Goal goal, TaskSpec task, ProviderAvailabilityResolver availability)
+    {
+        new GoalDispatchOperations().RefreshPreparedDispatchBeforeStart(
+            context.Kernel, context.Workspace, goal, task, context.Agents, context.WorkerProfiles,
+            context.Providers, providerAvailability: availability);
+        return (context.Kernel.GetGoal(goal.Id), context.Kernel.GetTask(goal.Id, task.Id));
+    }
+
     internal static string? ResolveWorkerTools(CliExecutionContext context, TaskSpec task) =>
         GoalDispatchOperations.CreateWorkerToolsInstaller(OrchestratorHome.ResolveForLaunch(context.Workspace.ExecutionDirectory))
             ?.ResolveForDispatch(context.Kernel, context.CurrentGoal!.Id, task);

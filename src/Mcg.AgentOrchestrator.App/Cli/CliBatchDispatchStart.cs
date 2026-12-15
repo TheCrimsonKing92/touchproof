@@ -93,11 +93,16 @@ internal static class CliBatchDispatchStart
             recordDurableGoalBaseline: context.RecordDurableGoalBaseline,
             taskIdsToStart: refreshedTaskIds);
         DispatchResultTextView.PrintProcessBatchResult(context.CurrentGoal!, started);
+        var providerHolds = (started.StartRefusals ?? [])
+            .Select(refusal => refusal.ProviderHold)
+            .OfType<ReadyBlockedDiagnostic>()
+            .ToArray();
+        ReadyBlockedDiagnosticsEmitter.Emit(providerHolds);
         if (started.StartFailures?.FirstOrDefault() is { } batchStartFailure)
         {
             context.FailAfterCommit(batchStartFailure.Reason);
         }
 
-        return started.Tasks.Count > 0 || started.StartFailures?.Count > 0;
+        return started.Tasks.Count > 0 || started.StartFailures?.Count > 0 || providerHolds.Length > 0;
     }
 }

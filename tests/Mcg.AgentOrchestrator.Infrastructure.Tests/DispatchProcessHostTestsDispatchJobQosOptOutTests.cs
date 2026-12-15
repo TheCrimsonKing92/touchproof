@@ -90,7 +90,8 @@ public sealed class DispatchProcessHostTestsDispatchJobQosOptOutTests : WorkerDi
                 kernel.RecordTaskDispatch(goal.Id, task.Id, new TaskDispatchRecord(
                     "local", "Write-Output fixture", root, DateTimeOffset.Parse("2026-10-25T12:29:00Z")));
                 DispatchProcessHost.DispatchRunParameters? captured = null;
-                var runner = new BackgroundDispatchRunner(isStillRunning: _ => false, disableProcessStart: false,
+                var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                    isStillRunning: _ => false, disableProcessStart: false,
                     startProcess: info =>
                     {
                         captured = DispatchProcessHost.ReadParameters(info.ArgumentList.Last());

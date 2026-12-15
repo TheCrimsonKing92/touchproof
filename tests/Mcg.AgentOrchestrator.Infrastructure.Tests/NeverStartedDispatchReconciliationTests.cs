@@ -82,7 +82,8 @@ public sealed class NeverStartedDispatchReconciliationTests
             Assert.Null(recovery); // The start path retains ownership of the hold and its diagnostic.
             var processes = new GoalDispatchOperations(resolveHome: _ => throw new InvalidOperationException("Unexpected refresh"))
                 .StartDispatches(kernel, workspace, goal, refreshBeforeStart: false,
-                    runner: new BackgroundDispatchRunner(startProcess: _ => throw new InvalidOperationException("Unexpected worker")));
+                    runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                        startProcess: _ => throw new InvalidOperationException("Unexpected worker")));
             var refusal = Assert.Single(processes.StartRefusals!);
             Assert.Equal(task.Id, refusal.TaskId);
             if (mechanism == "retired-model")
@@ -117,7 +118,8 @@ public sealed class NeverStartedDispatchReconciliationTests
 
             var processes = new GoalDispatchOperations().StartDispatches(f.Kernel, f.Workspace, f.Goal,
                 refreshBeforeStart: false,
-                runner: new BackgroundDispatchRunner(startProcess: _ => throw new InvalidOperationException("Unexpected worker")));
+                runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                    startProcess: _ => throw new InvalidOperationException("Unexpected worker")));
 
             Assert.Equal("Pending operator intent holds task dispatch admission.", Assert.Single(processes.StartRefusals!).Reason);
             Assert.Equal(WorkTaskStatus.Assigned, f.Task.Status);

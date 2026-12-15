@@ -175,7 +175,8 @@ public sealed class ProviderSignInFailoverScenarioTests
                     using var worker = new PreparationWorker();
                     var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(Kernel, Workspace, goal, Agents, _profiles,
                         checkpointBeforeWorkerStart: (kernel, _, _, _) => repository.SaveAsync(kernel).GetAwaiter().GetResult(),
-                        runner: new BackgroundDispatchRunner(disableProcessStart: false, startProcess: worker.Start),
+                        runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                            disableProcessStart: false, startProcess: worker.Start),
                         sandboxOptions: _sandbox, commandExists: _ => true, cascadeTesterCheapFirst: false,
                         utcNow: () => Clock.UtcNow);
                     Starts[goal.Id] = result;
