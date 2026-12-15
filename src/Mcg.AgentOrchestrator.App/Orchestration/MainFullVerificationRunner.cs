@@ -23,11 +23,11 @@ internal sealed class MainFullVerificationRunner(
             var lease = acceptance.AcquireCohortStableSlotLease(runId, cancellationToken,
                 timeout: TimeSpan.Zero, holderLabel: $"main-full-verification:{commit[..Math.Min(12, commit.Length)]}",
                 requesterKind: BuildSlotRequesterKind.MainFullVerification);
+            // Keep the reserved slot through verification and confirmation.
+            lease.RetainExecutionLockDuringVerification = true;
             if (shards is not { Length: > 0 })
                 return new((previous, token) => Execute(commit, previous, lease, token), lease);
 
-            // Each shard uses the slot reserved for this admission, including during confirmation.
-            lease.RetainExecutionLockDuringVerification = true;
             return new((previous, token) => Execute(commit, previous, lease, token), lease,
                 shards.Select<MainVerificationShard, Func<string?, CancellationToken, MainFullVerificationResult>>(
                     shard => (previous, token) => Execute(commit, previous, lease, token, shard)).ToArray());
@@ -306,11 +306,11 @@ internal sealed class MainFullVerificationRunner(
             var events = new ConductEventLogWriter(workspace.ConductEventsLogPath);
             MainFullVerificationResult ConcludeAttempt(AcceptanceVerificationResult verification) =>
                 ConcludeAndRecord(verification, tests => Attribute(landings, tests, checkout, commit, lastPassed),
-                    (test, token) => MainFullVerificationConfirmation.RunWithSlot(lease, $"confirmation-rerun:{RunId(commit)}:{test}",
-                        slotRoot, (rerunLease, waitToken) => MainFullVerificationConfirmation.RunFocused(verifier, checkout,
-                            rerunLease, workspace, verification.Checks ?? [], test, waitToken), token, events),
-                    commit, landings, escapedFailures, () => DateTimeOffset.UtcNow, error ?? Console.Error.WriteLine,
-                    cancellationToken);
+                    failures => MainFullVerificationConfirmation.RunWithSlot(lease, $"confirmation-rerun:{RunId(commit)}",
+                        slotRoot, failures, (rerunLease, tests, token) => MainFullVerificationConfirmation.RunFocused(
+                            verifier, checkout, rerunLease, workspace, verification.Checks ?? [], tests, token),
+                        cancellationToken, events),
+                    commit, landings, escapedFailures, () => DateTimeOffset.UtcNow, error ?? Console.Error.WriteLine);
 
             if (shard is not null)
                 return ExecuteShard(shard, classes => RunAttempt(verifier, checkout, commit, lease, cancellationToken,
@@ -414,11 +414,19 @@ internal sealed class MainFullVerificationRunner(
 
     internal static MainFullVerificationResult ConcludeAndRecord(AcceptanceVerificationResult verification,
         Func<IReadOnlyList<string>, IReadOnlyList<MainFullVerificationFailure>> attribute,
-        Func<string, CancellationToken, MainFullVerificationRerun> rerun, string commit,
+        Func<IReadOnlyList<string>, CancellationToken, IReadOnlyDictionary<string, MainFullVerificationRerun>> rerun, string commit,
         SelectedExecutionBackstopStore landings, EscapedFailureLedger ledger, Func<DateTimeOffset> clock,
         Action<string> error, CancellationToken cancellationToken) =>
-        RecordEscapedFailures(Conclude(verification, attribute, rerun, cancellationToken), commit, landings, ledger,
-            clock(), error);
+        ConcludeAndRecord(verification, attribute,
+            failures => MainFullVerificationConfirmation.Confirm(failures, rerun, cancellationToken),
+            commit, landings, ledger, clock, error);
+
+    private static MainFullVerificationResult ConcludeAndRecord(AcceptanceVerificationResult verification,
+        Func<IReadOnlyList<string>, IReadOnlyList<MainFullVerificationFailure>> attribute,
+        Func<IReadOnlyList<MainFullVerificationFailure>, MainFullVerificationResult> confirm, string commit,
+        SelectedExecutionBackstopStore landings, EscapedFailureLedger ledger, Func<DateTimeOffset> clock,
+        Action<string> error) =>
+        RecordEscapedFailures(Conclude(verification, attribute, confirm), commit, landings, ledger, clock(), error);
 
     internal static MainFullVerificationResult RecordEscapedFailures(MainFullVerificationResult result, string commit,
         SelectedExecutionBackstopStore landings, EscapedFailureLedger ledger, DateTimeOffset now, Action<string> error)
@@ -443,13 +451,20 @@ internal sealed class MainFullVerificationRunner(
 
     internal static MainFullVerificationResult Conclude(AcceptanceVerificationResult verification,
         Func<IReadOnlyList<string>, IReadOnlyList<MainFullVerificationFailure>> attribute,
-        Func<string, CancellationToken, MainFullVerificationRerun> rerun, CancellationToken cancellationToken)
+        Func<IReadOnlyList<string>, CancellationToken, IReadOnlyDictionary<string, MainFullVerificationRerun>> rerun,
+        CancellationToken cancellationToken) =>
+        Conclude(verification, attribute,
+            failures => MainFullVerificationConfirmation.Confirm(failures, rerun, cancellationToken));
+
+    private static MainFullVerificationResult Conclude(AcceptanceVerificationResult verification,
+        Func<IReadOnlyList<string>, IReadOnlyList<MainFullVerificationFailure>> attribute,
+        Func<IReadOnlyList<MainFullVerificationFailure>, MainFullVerificationResult> confirm)
     {
         var result = Interpret(verification, attribute);
         if (result.Failures is not { Count: > 0 } failures)
             return result;
 
-        var confirmation = MainFullVerificationConfirmation.Confirm(failures, rerun, cancellationToken);
+        var confirmation = confirm(failures);
         if (result.Outcome != "incomplete")
             return confirmation;
 

@@ -50,7 +50,11 @@ internal static class ConductorAcceptanceCohortFocusedAttribution
     }
 
     internal static ConductorCohortFocusedPassResult Interpret(
-        FocusedEvidenceRunResult result, ConductorCohortFocusedSelection selection)
+        FocusedEvidenceRunResult result, ConductorCohortFocusedSelection selection) =>
+        Interpret(result, selection.Identities.Count);
+
+    internal static ConductorCohortFocusedPassResult Interpret(
+        FocusedEvidenceRunResult result, int minimumExecutedTestCount)
     {
         if (!result.Accepted || result.Rejection is not null)
             return Unusable(ConductorCohortFocusedPassKind.SelectionRejected, result.Summary);
@@ -60,7 +64,7 @@ internal static class ConductorAcceptanceCohortFocusedAttribution
                 check.CompletionDecision is { TimedOut: true } ||
                 check.CompletionDecision?.FailedPredicate is AcceptanceShardCompletionPredicates.IncompleteExecution or
                     AcceptanceShardCompletionPredicates.MissingTrx or AcceptanceShardCompletionPredicates.MalformedTrx) ||
-            result.Checks.Sum(check => check.ExecutedTestCount ?? 0) < selection.Identities.Count)
+            result.Checks.Sum(check => check.ExecutedTestCount ?? 0) < minimumExecutedTestCount)
             return Unusable(ConductorCohortFocusedPassKind.InfrastructureFailure, result.Summary);
 
         var paths = result.Checks.SelectMany(check => check.TestResultPaths ?? []).Distinct(StringComparer.Ordinal).ToArray();

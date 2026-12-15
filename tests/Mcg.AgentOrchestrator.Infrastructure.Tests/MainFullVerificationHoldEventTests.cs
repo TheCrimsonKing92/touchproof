@@ -50,10 +50,10 @@ public sealed class MainFullVerificationHoldEventTests
                         "unreadable" => null,
                         _ => new HashSet<string> { "OtherTests" }
                     };
-                }, sha => sha == "newest" ? "goal-1" : "goal-2"), (test, _) =>
+                }, sha => sha == "newest" ? "goal-1" : "goal-2"), (tests, rerunToken) =>
                 {
-                    reruns.Add(test);
-                    return new(Confirmed);
+                    reruns.AddRange(tests);
+                    return tests.ToDictionary(test => test, test => new MainFullVerificationRerun(Confirmed));
                 }, token)), () => Now, lines.Add);
 
         Assert.Equal(MainFullVerificationScheduler.Decision.Admit, coordinator.Service(0, () => true));

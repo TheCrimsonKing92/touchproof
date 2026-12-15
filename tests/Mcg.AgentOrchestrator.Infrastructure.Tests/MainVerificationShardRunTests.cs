@@ -61,11 +61,11 @@ public sealed class MainVerificationShardRunTests
                 var result = MainFullVerificationRunner.ExecuteShard(new([Red], 1),
                     _ => Verification(root, false, Red), verification => MainFullVerificationRunner.ConcludeAndRecord(
                         verification, tests => MainFullVerificationRunner.Attribute(landings, tests, root, commit, previous),
-                        (test, _) =>
+                        (tests, _) =>
                         {
-                            Assert.Equal(Red + ".Runs", test);
+                            Assert.Equal(Red + ".Runs", Assert.Single(tests));
                             timeline.Enqueue("confirmation:1");
-                            return new(MainFullVerificationRerunStatus.Confirmed);
+                            return tests.ToDictionary(test => test, test => new MainFullVerificationRerun(MainFullVerificationRerunStatus.Confirmed));
                         }, commit, landings, ledger, () => Now, line => throw new InvalidOperationException(line), token));
                 timeline.Enqueue("completed:1");
                 return result;
