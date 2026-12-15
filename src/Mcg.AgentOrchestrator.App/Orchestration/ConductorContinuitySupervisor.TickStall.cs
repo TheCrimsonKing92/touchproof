@@ -45,7 +45,13 @@ internal sealed partial class ConductorContinuitySupervisor
 
             var snapshot = monitor.Snapshot();
             var lastEnd = monitor.LastTickEnd();
-            var remaining = _tickStallBudget - (_timeProvider.GetUtcNow() - (lastEnd.EndedAt ?? watchStartedAt));
+            var lastLiveGateDrainAt = monitor.LastLiveGateDrainAt();
+            var tickBaseline = lastEnd.EndedAt ?? watchStartedAt;
+            if (lastLiveGateDrainAt is { } drainAt && drainAt > tickBaseline)
+            {
+                tickBaseline = drainAt;
+            }
+            var remaining = _tickStallBudget - (_timeProvider.GetUtcNow() - tickBaseline);
             var lastLineAt = monitor.LastLineAt();
             var silenceRemaining = _outputSilenceBudget - (_timeProvider.GetUtcNow() - lastLineAt);
             var silenceFirst = silenceRemaining < remaining;
@@ -68,6 +74,11 @@ internal sealed partial class ConductorContinuitySupervisor
             cancellationToken.ThrowIfCancellationRequested();
             var currentEnd = monitor.LastTickEnd();
             if (currentEnd.EndedAt != lastEnd.EndedAt)
+            {
+                continue;
+            }
+
+            if (!silenceFirst && monitor.LastLiveGateDrainAt() != lastLiveGateDrainAt)
             {
                 continue;
             }
