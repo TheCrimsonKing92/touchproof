@@ -137,6 +137,13 @@ internal sealed class CostGoalOutcomeSweep(
     {
         var record = store.Read(goalId);
         if (record is null) return;
+        if (CostGoalOutcomeBackScore.HasEligibleLine(record))
+        {
+            var recovered = CostGoalOutcomeBackScore.Recover(record, gates.Value);
+            if (!ReferenceEquals(recovered, record))
+                store.Write(goalId, record = recovered);
+        }
+
         var allFinal = record.FinalVerdicts.Count == record.Filing.Baselines.Count;
         if (allFinal && (record.Adoption is null ||
             record.FinalVerdicts.All(result => record.EmittedLines.Contains(result.LineIndex)) &&

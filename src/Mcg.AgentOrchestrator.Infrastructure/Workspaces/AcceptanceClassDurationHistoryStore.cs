@@ -31,7 +31,7 @@ internal static class AcceptanceClassDurationHistoryStore
                         .Select(sample => sample.SlotHeldSeconds!.Value).ToArray();
                     var slots = samples.Where(sample => sample.SlotCount.HasValue)
                         .Select(sample => (double)sample.SlotCount!.Value).ToArray();
-                    return new AcceptanceLaneWallModel.Input(AcceptanceBalancedLanePacker.Median(samples.Select(sample => sample.Seconds)),
+                    return new AcceptanceLaneWallModel.Input(NearestRankP75(samples.Select(sample => sample.Seconds)),
                         held.Length == 0 ? null : AcceptanceBalancedLanePacker.Median(held),
                         slots.Length == 0 ? null : (int)Math.Ceiling(AcceptanceBalancedLanePacker.Median(slots)));
                 }, StringComparer.Ordinal);
@@ -41,6 +41,14 @@ internal static class AcceptanceClassDurationHistoryStore
             failureReason = "class-history-read:" + error.GetType().Name;
             return new Dictionary<string, AcceptanceLaneWallModel.Input>(StringComparer.Ordinal);
         }
+    }
+
+    private static double NearestRankP75(IEnumerable<double> values)
+    {
+        var sorted = values.Order().ToArray();
+        if (sorted.Length == 0) throw new ArgumentException("A percentile requires observations.", nameof(values));
+        var rank = (int)Math.Ceiling(0.75 * sorted.Length);
+        return sorted[rank - 1];
     }
 
     private static bool ValidModelFields(Sample sample) =>

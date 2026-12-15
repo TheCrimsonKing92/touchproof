@@ -26,11 +26,39 @@ public sealed class AcceptanceClassDurationHistoryModelInputTests : IDisposable
         Record("c", 30, 0, 4);
         var inputs = AcceptanceClassDurationHistoryStore.ReadModelInputs(root, 3, out var failure);
         Assert.Null(failure);
-        Assert.Equal(new AcceptanceLaneWallModel.Input(20, 4, 3), inputs["A"]);
+        Assert.Equal(new AcceptanceLaneWallModel.Input(30, 4, 3), inputs["A"]);
         var latest = AcceptanceClassDurationHistoryStore.ReadModelInputs(root, 2, out failure)["A"];
         Assert.Null(failure);
-        Assert.Equal(new AcceptanceLaneWallModel.Input(25, 0, 4), latest);
+        Assert.Equal(new AcceptanceLaneWallModel.Input(30, 0, 4), latest);
         Assert.Equal(20, AcceptanceClassDurationHistoryStore.ReadMedians(root, 3)["A"]);
+    }
+
+    [Theory]
+    [InlineData(5, 40, 30)]
+    [InlineData(4, 30, 25)]
+    public void ReadModelInputs_UsesWindowedP75_WhileMedianReadersUseSameWindow(
+        int window, double expectedP75, double expectedMedian)
+    {
+        const int recordingWindow = 5;
+        Record("a", 40, null, null, recordingWindow);
+        Record("b", 500, null, null, recordingWindow);
+        Record("c", 10, null, null, recordingWindow);
+        Record("d", 30, null, null, recordingWindow);
+        Assert.Null(AcceptanceClassDurationHistoryStore.RecordAttempt(root, "e",
+            [new("e", "L", "A", 20), new("e", "L", "B", 42)], recordingWindow, completed: true, passed: true));
+
+        var inputs = AcceptanceClassDurationHistoryStore.ReadModelInputs(root, window, out var failure);
+        Assert.Null(failure);
+        Assert.Equal(expectedP75, inputs["A"].Seconds);
+        Assert.Equal(42, inputs["B"].Seconds);
+
+        var medians = AcceptanceClassDurationHistoryStore.ReadMedians(root, window, out failure);
+        Assert.Null(failure);
+        Assert.Equal(expectedMedian, medians["A"]);
+
+        var observations = AcceptanceClassDurationHistoryStore.ReadMedianObservations(root, window, out failure);
+        Assert.Null(failure);
+        Assert.Equal(new AcceptanceClassDurationHistoryStore.MedianObservation(expectedMedian, window), observations["A"]);
     }
 
     [Theory]
@@ -102,9 +130,9 @@ public sealed class AcceptanceClassDurationHistoryModelInputTests : IDisposable
         Assert.Null(failure);
     }
 
-    private void Record(string attempt, double seconds, double? held, int? slots) =>
+    private void Record(string attempt, double seconds, double? held, int? slots, int window = 3) =>
         Assert.Null(AcceptanceClassDurationHistoryStore.RecordAttempt(root, attempt,
-            [new(attempt, "L", "A", seconds, held, slots)], 3, true, true));
+            [new(attempt, "L", "A", seconds, held, slots)], window, true, true));
 
     private void Write(string text)
     {

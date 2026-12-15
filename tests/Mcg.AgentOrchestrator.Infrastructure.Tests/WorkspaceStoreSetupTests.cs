@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -209,6 +210,102 @@ public sealed class WorkspaceStoreSetupTests
             StoreSchemaVersions.Read(inspection.Connection, StoreSchemaRegistry.Backlog.StoreName));
         write.CommandText = "UPDATE store_schema_versions SET applied_at = 'writer-still-writable'";
         Assert.Equal(1, write.ExecuteNonQuery());
+    }
+
+    [Fact]
+    public void LongStoreNameUnderRehearsalTempRootStagesShortNameAndReadsVersion()
+    {
+        using var fixture = new Fixture();
+        var root = fixture.Workspace.RootDirectory;
+        var backupDirectory = Path.Combine(root, "backup").PadRight(150, 'b');
+        var tempPath = Path.Combine(backupDirectory, "rehearsal", "temp");
+        var purposeDirectory = Path.Combine(OrchestratorTempRoot.GetRoot(tempPath), "tmp", "store-inspection");
+        var formerStagingDirectory = Path.Combine(purposeDirectory, new string('0', 32));
+        var nameLength = Math.Max(1, 260 - Path.Combine(formerStagingDirectory, ".db").Length);
+        var fileName = new string('s', nameLength) + ".db";
+        var path = Path.Combine(root, fileName);
+
+        Assert.True(Path.Combine(formerStagingDirectory, fileName).Length >= 260);
+        Assert.True((path + "-journal").Length < 260);
+        BacklogStore.Setup(path);
+        Assert.False(File.Exists(path + "-wal"));
+        Assert.False(File.Exists(path + "-shm"));
+
+        string? stagedDatabase = null;
+        using var inspection = new StoreInspectionSnapshot(path,
+            prepareStagedDatabase: staged => stagedDatabase = staged, tempPath: tempPath);
+
+        Assert.NotNull(stagedDatabase);
+        Assert.Equal("s.db", Path.GetFileName(stagedDatabase));
+        Assert.True((stagedDatabase + "-journal").Length < 260);
+        var stagingDirectory = Path.GetDirectoryName(stagedDatabase)!;
+        Assert.Equal(purposeDirectory, Path.GetDirectoryName(stagingDirectory));
+        Assert.Matches("^[0-9a-f]{1,12}$", Path.GetFileName(stagingDirectory));
+        Assert.Equal(StoreSchemaRegistry.Backlog.CurrentVersion,
+            StoreSchemaVersions.Read(inspection.Connection, StoreSchemaRegistry.Backlog.StoreName));
+    }
+
+    [Fact]
+    public void OverLongSuppliedStagingDirectoryThrowsWithPathAndLengthBeforeCreation()
+    {
+        if (!OperatingSystem.IsWindows())
+            Assert.Skip("Staged path length is enforced only on Windows.");
+
+        using var fixture = new Fixture();
+        var path = fixture.Workspace.BacklogStorePath;
+        BacklogStore.Setup(path);
+        Execute(path, "PRAGMA journal_mode=DELETE;");
+        Assert.False(File.Exists(path + "-wal"));
+        Assert.False(File.Exists(path + "-shm"));
+
+        var fileName = Path.GetFileName(path);
+        var stagingDirectory = Path.Combine(fixture.Workspace.RootDirectory, "staging")
+            .PadRight(260 - fileName.Length - 1, 'x');
+        var stagedDatabase = Path.Combine(stagingDirectory, fileName);
+        var checkedPath = stagedDatabase + "-journal";
+        Assert.True(stagedDatabase.Length >= 260);
+        Assert.False(Directory.Exists(stagingDirectory));
+        var before = fixture.Snapshot();
+
+        var error = Assert.Throws<PathTooLongException>(() =>
+        {
+            using var inspection = new StoreInspectionSnapshot(path, stagingDirectory: stagingDirectory);
+        });
+
+        Assert.Contains(checkedPath, error.Message);
+        Assert.Contains(checkedPath.Length.ToString(CultureInfo.InvariantCulture), error.Message);
+        Assert.False(Directory.Exists(stagingDirectory));
+        Assert.Equal(before, fixture.Snapshot());
+    }
+
+    [Fact]
+    public void QuietSnapshotStagesJournalSidecarUnderShortBaseNameAndPreservesSource()
+    {
+        using var fixture = new Fixture();
+        var path = fixture.Workspace.BacklogStorePath;
+        BacklogStore.Setup(path);
+        Execute(path, "PRAGMA journal_mode=DELETE;");
+        Assert.False(File.Exists(path + "-wal"));
+        Assert.False(File.Exists(path + "-shm"));
+        File.WriteAllBytes(path + "-journal", []);
+        var tempPath = Path.Combine(fixture.Workspace.RootDirectory, "temp");
+        OrchestratorTempRoot.GetPurposeDirectory("store-inspection", tempPath);
+        var before = fixture.Snapshot();
+
+        string? stagedDirectory = null;
+        using (var inspection = new StoreInspectionSnapshot(path, prepareStagedDatabase: staged =>
+        {
+            stagedDirectory = Path.GetDirectoryName(staged)!;
+            var stagedFiles = Directory.EnumerateFileSystemEntries(stagedDirectory)
+                .Select(file => Path.GetFileName(file)).Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(new[] { "s.db", "s.db-journal" }, stagedFiles);
+            Assert.Empty(File.ReadAllBytes(Path.Combine(stagedDirectory, "s.db-journal")));
+        }, tempPath: tempPath))
+        {
+            Assert.NotNull(stagedDirectory);
+        }
+
+        Assert.Equal(before, fixture.Snapshot());
     }
 
     [Fact]

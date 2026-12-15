@@ -51,7 +51,7 @@ public sealed class CostGoalOutcomeBaselineTests
             row => Assert.Equal(new(classes, null, 2, "baseline-unavailable"), row),
             row => Assert.Equal(new(rate, 0.6, 5, null), row),
             row => Assert.Equal(new(launches, null, 0, "baseline-unavailable"), row),
-            row => Assert.Equal(new(cpu, null, 0, "no-gate-source"), row));
+            row => Assert.Equal(new(cpu, null, 0, "baseline-unavailable"), row));
     }
 
     [Fact]
