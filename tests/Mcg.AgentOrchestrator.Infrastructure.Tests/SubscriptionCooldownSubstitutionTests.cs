@@ -718,7 +718,8 @@ public sealed class SubscriptionCooldownSubstitutionTests
             var repository = InfrastructureTestSupport.CreateMigratedStateRepository(Workspace.SqliteStatePath);
             return new GoalDispatchOperations().StartSubscriptionReadyTasks(Kernel, Workspace, goal, Agents, Profiles,
                 checkpointBeforeWorkerStart: (kernel, _, _, _) => repository.SaveAsync(kernel).GetAwaiter().GetResult(),
-                runner: new BackgroundDispatchRunner(clock: Clock, disableProcessStart: false, startProcess: launcher),
+                runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                    clock: Clock, disableProcessStart: false, startProcess: launcher),
                 sandboxOptions: Sandbox, commandExists: CommandExists, claudeAuthProbe: ProbeAuth,
                 cascadeTesterCheapFirst: false, utcNow: () => Clock.UtcNow, excludedTaskIds: excludedTaskIds);
         }

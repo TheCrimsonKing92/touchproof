@@ -591,7 +591,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var infrastructureTestLanes = effectivePlan.InfrastructureTestLanes;
         var policyShardPlan = effectivePlan.PolicyShardPlan;
         var policyRequiredChecks = effectivePlan.PolicyRequiredChecks;
-        var (effectiveChecks, structuralCoverageApplies) = AcceptanceAttributionLaneScope.Apply(effectivePlan.Checks,
+        var (effectiveChecks, wholeSuiteStructuralCoverage) = AcceptanceAttributionLaneScope.Apply(effectivePlan.Checks,
             executionOwner.AttributionLaneScope is null ? [] : ExpandBroadInfrastructureChecks(manifest.Checks, effectivePlan.CandidateLanes), effectivePlan.StructuralCoverageApplies && !selectedExecution.Applied, executionOwner.AttributionLaneScope, Console.Out);
         // The solution can supply results for project checks without launching them.
         var solutionCheck = effectiveChecks.FirstOrDefault(c =>
@@ -602,13 +602,14 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         var deferredChecks = solutionCheck is not null && scopedChecks is null
             ? BuildDeferredChecks(solutionCheck, effectiveChecks, worktreePath, focusedExpansion?.FullGateReason is not null)
             : [];
-        var scopedNames = scopedChecks?.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
-        var scopedDispatch = scopedNames is null ? effectiveChecks : effectiveChecks.Where(check =>
-            !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) || scopedNames.Contains(check.Name)).ToArray();
-        var deferredNames = deferredChecks.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
-        var executableChecks = deferredNames.Count == 0 ? scopedDispatch : scopedDispatch.Where(check => !deferredNames.Contains(check.Name)).ToArray();
-        var (dispatchedChecks, dispatchedLanes) = selectedExecution.RemoveClassOverlap(executableChecks,
-            infrastructureTestLanes, policyRequiredChecks, structuralCoverageApplies, executionOwner.MainTreeReuse);
+        var dispatch = selectedExecution.PrepareDispatch(effectiveChecks, scopedChecks, deferredChecks,
+            infrastructureTestLanes, policyRequiredChecks, wholeSuiteStructuralCoverage, executionOwner, LoadAdvisoryChecks);
+        if (dispatch is null)
+        {
+            phaseAccountant.MarkCompleted(passed: false);
+            return new(false, false, 1, AcceptanceSelectedExecutionSession.MainShardSelectionUnavailable);
+        }
+        var (dispatchedChecks, dispatchedLanes, advisoryChecks, structuralCoverageApplies, checksRewritten) = dispatch.Value;
         var (partitionVerdictCache, remoteLanes) = CreatePartitionVerdictCacheAndRemoteLanes(
             goalId, worktreePath, dispatchedChecks, engineSettings, executionOwner,
             engineSettings.BalancedLanePool is null ? null : ComputeEffectiveAcceptancePlanIdentity(
@@ -622,14 +623,13 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             ? CreateDotnetTestBuildPhase(worktreePath, dispatchedChecks, changedFiles, policyShardPlan)
             : null;
 
-        var advisoryChecks = LoadAdvisoryChecks(worktreePath);
         var sanctionedRemovedTests = ResolveSanctionedTestRemovals(worktreePath, executionOwner);
         if (structuralCoverageApplies)
         {
             _coverageHasIndependentChecks = dispatchedChecks.Any(check =>
                 !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase));
             _coveragePreparationFactory = token => PrepareStructuralCoverageCheckAsync(
-                ReferenceEquals(dispatchedChecks, executableChecks) ? effectiveChecks : dispatchedChecks.Concat(deferredChecks).ToArray(),
+                checksRewritten ? dispatchedChecks.Concat(deferredChecks).ToArray() : effectiveChecks,
                 dispatchedLanes, worktreePath, goalId, stableSlotIndex,
                 stableSlotLease, partitionVerdictCache?.AttemptId, sanctionedRemovedTests,
                 manifest.Checks, engineSettings, ownerProtectedDecision.OwnerApprovalSatisfied, token, selectedExecution);

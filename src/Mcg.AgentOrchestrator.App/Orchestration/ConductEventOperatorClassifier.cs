@@ -34,6 +34,8 @@ internal static class ConductEventOperatorClassifier
             "host-health" when StartsWithToken("HOST_HEALTH_RECOVERED") => Outcome,
             "program-health" when StartsWithToken("PROGRAM_HEALTH_ALERT") => Decision,
             "program-health" when StartsWithToken("PROGRAM_HEALTH_CLEARED") => Outcome,
+            CapabilityHealthMonitor.EventKind when StartsWithToken(CapabilityHealthMonitor.DegradedEvent) => Decision,
+            CapabilityHealthMonitor.EventKind when StartsWithToken(CapabilityHealthMonitor.RestoredEvent) => Outcome,
             "invariant-breach" when StartsWithToken("INVARIANT_BREACH") => Decision,
             "invariant-breach" when StartsWithToken("INVARIANT_CLEARED") => Outcome,
             "remote-executor-health" when StartsWithToken("REMOTE_EXECUTOR_WARNING") => Decision,

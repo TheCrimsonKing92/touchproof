@@ -548,7 +548,7 @@ public sealed class GoalAdvancementOperations
             SubscriptionPromptCostGuard.EvaluatePreparedDispatchStart(kernel, goal, task),
             allowLargePaidSubscriptionStart);
 
-        return AdvanceStartRecordedDispatch(kernel, workspace, goal, taskId, refreshBeforeStart: false);
+        return AdvanceStartRecordedDispatch(kernel, workspace, goal, taskId, refreshBeforeStart: false, profiles: profiles);
     }
 
     private static bool CanFallBackToApiAfterSubscriptionFailure(TaskSpec task)
@@ -591,7 +591,8 @@ public sealed class GoalAdvancementOperations
         OrchestratorWorkspace workspace,
         Goal goal,
         TaskId taskId,
-        bool refreshBeforeStart = true)
+        bool refreshBeforeStart = true,
+        WorkerProfileCatalog? profiles = null)
     {
         if (refreshBeforeStart)
         {
@@ -602,7 +603,8 @@ public sealed class GoalAdvancementOperations
             .GetPreparedAdmission(goal.Id.Value, taskId.Value, kernel.GetTask(goal.Id, taskId).LastDispatch!.DispatchedAt);
         if (!GoalRepositoryDispatchProvisioning.TryProvision(goal, kernel.GetTask(goal.Id, taskId), out var provisioningFailure))
             throw new DurableDispatchStartFailureException(new DispatchProcessStartFailure(taskId, provisioningFailure));
-        var startResult = new BackgroundDispatchRunner
+        var startResult = new BackgroundDispatchRunner(
+            launchGate: ProviderHoldDispatchLaunchGate.ForWorkspace(workspace, profiles))
         {
             RetryCorrectionConditionOracle = SourceSizeRatchetObligationOracle.Evaluate,
             NodeDependencyInstall = WorkerNodeDependencyInstallSource.For(workspace.ProjectHomeDirectoryOrNull),
@@ -610,6 +612,13 @@ public sealed class GoalAdvancementOperations
                 workspace.RootDirectory, workspace.ProjectHomeDirectoryOrNull).DeclaredToolHomes
         }.TryStartLatestDispatch(kernel, goal.Id, taskId, workspace.LogDirectory,
             taskIntentAdmission: admission);
+        if (startResult.LaunchRefusal is { } refusal)
+        {
+            throw refusal is ProviderHoldLaunchRefusal hold
+                ? new ProviderUnavailableDispatchException(hold.Diagnostic)
+                : new DispatchLaunchRefusedException(refusal);
+        }
+
         if (startResult.RecoveryAction is { } recoveryAction)
         {
             throw new InvalidOperationException(recoveryAction.Reason);

@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Text;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -10,6 +12,63 @@ public sealed class ProspectiveEvidenceGateResolverClassLineageTests
     private const string AnchorSource = "namespace Before; public class Anchor { }";
     private const string NewSource = "namespace After; public class NewTests { public void Check(int value) { } private void Helper() { } public void Extra() { } }";
 
+    [Fact]
+    public void ExtractionRewriteAndRead_UseOneObjectSessionAndBatchedGreps()
+    {
+        using var fixture = new Repository(("Old.cs", OldSource));
+        fixture.CandidateFiles(("Old.cs", AnchorSource),
+            ("tests/New.cs", "namespace After; public partial class NewTests { public void Check() { } }"),
+            ("tests/Part.cs", "namespace After; public partial class NewTests { private void Helper() { } }"),
+            ("tests/Tests.csproj", "<Project />"));
+        var searched = new List<string>();
+        using var launches = new GitLaunches();
+        using var evidence = new TestClassExtractionEvidence(fixture.Root, "main", fixture.Candidate, (root, args) =>
+        {
+            if (args[0] == "grep") searched.Add(args[^3]);
+            return GitCli.Run(root, args);
+        });
+
+        var rewrite = evidence.Rewrite("Before.OldTests.Check", []);
+        var old = Assert.Single(evidence.Classes(evidence.MergeBase, "OldTests"));
+        var extraction = evidence.Read(old);
+
+        Assert.Equal(("After.NewTests.Check", "Before.OldTests", "After.NewTests", "extraction"), rewrite!.Value);
+        Assert.NotNull(extraction);
+        Assert.Equal("After.NewTests", extraction.NewClass);
+        Assert.Equal(fixture.Candidate, extraction.CandidateSha);
+        evidence.Dispose();
+        var commands = launches.Commands;
+        Assert.DoesNotContain("show", commands);
+        Assert.DoesNotContain("ls-tree", commands);
+        Assert.DoesNotContain("rev-parse", commands);
+        Assert.Single(commands, command => command == "cat-file");
+        Assert.InRange(commands.Count(command => command == "merge-base"), 0, 1);
+        Assert.Equal(searched.Count, commands.Count(command => command == "grep"));
+        Assert.InRange(searched.Count, 2, 3);
+        Assert.Single(searched, revision => revision == evidence.MergeBase);
+        Assert.InRange(searched.Count(revision => revision == evidence.CandidateSha), 1, 2);
+        Assert.All(searched, revision => Assert.Contains(revision, new[] { evidence.MergeBase, evidence.CandidateSha }));
+    }
+
+    [Fact]
+    public void RepositoryFixture_CopiesTemplateWithinThreeLaunchesAndKeepsBranchReachability()
+    {
+        Repository.EnsureTemplate();
+        using var launches = new GitLaunches();
+        using var fixture = new Repository(("Old.cs", OldSource));
+        fixture.CandidateFiles(("Old.cs", AnchorSource), ("New.cs", NewSource));
+        var count = launches.Commands.Length;
+        launches.Dispose();
+
+        Assert.InRange(count, 0, 3);
+        Assert.Equal(fixture.Baseline, RunNativeGit(fixture.Root, "rev-parse", "refs/heads/main"));
+        Assert.Equal(fixture.Candidate, RunNativeGit(fixture.Root, "rev-parse", "refs/heads/goal"));
+        Assert.Equal(fixture.Baseline, RunNativeGit(fixture.Root, "rev-parse", "goal^"));
+        Assert.Equal(OldSource, RunNativeGit(fixture.Root, "show", "main:Old.cs"));
+        Assert.Equal(NewSource, RunNativeGit(fixture.Root, "show", "goal:New.cs"));
+        Assert.Empty(RunNativeGit(fixture.Root, "status", "--porcelain"));
+    }
+
     [Theory]
     [InlineData("Before.OldTests.Check(value: 1)")]
     [InlineData("OldTests.Check(value: 1)")]
@@ -19,7 +78,7 @@ public sealed class ProspectiveEvidenceGateResolverClassLineageTests
     {
         using var fixture = Extracted();
         Assert.Empty(TestClassRenameEvidence.Read(fixture.Root, "main", fixture.Candidate));
-        var evidence = new TestClassExtractionEvidence(fixture.Root, "main", fixture.Candidate);
+        using var evidence = new TestClassExtractionEvidence(fixture.Root, "main", fixture.Candidate);
         Assert.Equal(selector.StartsWith("Before.", StringComparison.Ordinal)
             ? selector.Replace("Before.OldTests", "After.NewTests", StringComparison.Ordinal)
             : selector.Replace("OldTests", "NewTests", StringComparison.Ordinal), evidence.Rewrite(selector, [])?.Selector);
@@ -121,7 +180,7 @@ public sealed class ProspectiveEvidenceGateResolverClassLineageTests
     public void CompleteNameSet_AfterOldClassDisappears_AllowsChangedSignatures()
     {
         using var fixture = Extracted();
-        var evidence = new TestClassExtractionEvidence(fixture.Root, "main", fixture.Candidate);
+        using var evidence = new TestClassExtractionEvidence(fixture.Root, "main", fixture.Candidate);
         var old = Assert.Single(evidence.Classes(evidence.MergeBase, "OldTests"));
 
         var link = evidence.Read(old);
@@ -203,7 +262,7 @@ public sealed class ProspectiveEvidenceGateResolverClassLineageTests
         using var fixture = new Repository(("Old.cs", "namespace Before; public class Outer { public class OldTests { public void Check() { } } }"));
         fixture.CandidateFiles(("Old.cs", AnchorSource),
             ("New.cs", "namespace After; public class Container { public class NewTests { public void Check() { } } }"));
-        var evidence = new TestClassExtractionEvidence(fixture.Root, "main", fixture.Candidate);
+        using var evidence = new TestClassExtractionEvidence(fixture.Root, "main", fixture.Candidate);
         var rewritten = evidence.Rewrite(selector, []);
         var expected = selector.StartsWith("Before.", StringComparison.Ordinal) ? "After.Container+NewTests.Check"
             : selector.StartsWith("Outer+", StringComparison.Ordinal) ? "Container+NewTests.Check" : "NewTests.Check";
@@ -405,39 +464,111 @@ public sealed class ProspectiveEvidenceGateResolverClassLineageTests
         Assert.Equal([selector], unresolved.MissingOrFailedTestNames);
     }
 
+    private static string RunNativeGit(string root, params string[] args)
+    {
+        var result = GitCli.Run(root, args);
+        Assert.True(result.Succeeded && !result.DrainTimedOut, $"git {string.Join(' ', args)}: {result.Error}");
+        return result.Output.Trim();
+    }
+
+    internal sealed class GitLaunches : IDisposable
+    {
+        private readonly AsyncLocal<bool> active = new();
+        private readonly ConcurrentQueue<string> commands = new();
+        private readonly Action<string>? previous;
+        private readonly Action<string> observer;
+
+        internal string[] Commands => commands.ToArray();
+
+        internal GitLaunches()
+        {
+            Action<string>? prior;
+            Action<string> wrapper;
+            do
+            {
+                prior = Volatile.Read(ref GitCli.LaunchObserver);
+                var captured = prior;
+                wrapper = command =>
+                {
+                    if (active.Value) commands.Enqueue(command);
+                    captured?.Invoke(command);
+                };
+            } while (!ReferenceEquals(Interlocked.CompareExchange(ref GitCli.LaunchObserver, wrapper, prior), prior));
+            previous = prior;
+            observer = wrapper;
+            active.Value = true;
+        }
+
+        public void Dispose()
+        {
+            active.Value = false;
+            // A later subscriber may still be forwarding through our observer.
+            Interlocked.CompareExchange(ref GitCli.LaunchObserver, previous, observer);
+        }
+    }
+
     private sealed class Repository : IDisposable
     {
+        private const string Name = "Class Lineage Test";
+        private const string Email = "lineage@example.invalid";
+        private const string CommitMessage = "Class lineage fixture";
+        private static readonly Lazy<string> Template = new(CreateTemplate);
+        private readonly FixtureRepositoryWriter writer;
+        private readonly Dictionary<string, byte[]> tracked = new(StringComparer.Ordinal);
+
         internal ProspectiveEvidenceGateFixture Gate { get; } = new();
         internal string Root { get; }
+        internal string Baseline { get; }
         internal string Candidate { get; private set; } = "";
 
         internal Repository(params (string Path, string Source)[] baseline)
         {
             Root = Path.Combine(Gate.Root, "repository");
-            Directory.CreateDirectory(Root);
-            Git("init", "-b", "main");
-            Git("config", "user.name", "Class Lineage Test");
-            Git("config", "user.email", "lineage@example.invalid");
-            Git("config", "core.hooksPath", Path.Combine(Root, "no-hooks"));
+            var template = Template.Value;
+            foreach (var directory in Directory.EnumerateDirectories(template, "*", SearchOption.AllDirectories))
+                Directory.CreateDirectory(Path.Combine(Root, Path.GetRelativePath(template, directory)));
+            foreach (var file in Directory.EnumerateFiles(template, "*", SearchOption.AllDirectories))
+                File.Copy(file, Path.Combine(Root, Path.GetRelativePath(template, file)));
+            writer = new(Root);
             foreach (var (path, source) in baseline) Write(path, source);
-            Commit();
-            Git("checkout", "-b", "goal");
+            Baseline = Commit([], "main");
+            writer.WriteRef("refs/heads/goal", Baseline);
+            writer.WriteHead("goal");
+        }
+
+        internal static void EnsureTemplate() => _ = Template.Value;
+
+        private static string CreateTemplate()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "mcg-prospective-evidence", $"template-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(root);
+            RunNativeGit(root, "init", "-b", "main", "--template=");
+            RunNativeGit(root, "config", "user.name", Name);
+            RunNativeGit(root, "config", "user.email", Email);
+            RunNativeGit(root, "config", "core.hooksPath", "no-hooks");
+            RunNativeGit(root, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", CommitMessage);
+            return root;
         }
 
         internal void Write(string path, string source)
         {
             var full = Path.Combine(Root, path);
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, source);
+            var bytes = Encoding.UTF8.GetBytes(source);
+            File.WriteAllBytes(full, bytes);
+            tracked[path] = bytes;
         }
 
-        internal void Remove(string path) => File.Delete(Path.Combine(Root, path));
+        internal void Remove(string path)
+        {
+            File.Delete(Path.Combine(Root, path));
+            tracked.Remove(path);
+        }
 
         internal void CandidateFiles(params (string Path, string Source)[] files)
         {
             foreach (var (path, source) in files) Write(path, source);
-            Commit();
-            Candidate = Git("rev-parse", "HEAD").Trim();
+            Candidate = Commit([Candidate.Length == 0 ? Baseline : Candidate], "goal");
         }
 
         internal void Attempt((string Class, string Method, string Outcome)[] rows, string? candidate = null)
@@ -457,17 +588,14 @@ public sealed class ProspectiveEvidenceGateResolverClassLineageTests
             ProspectiveEvidenceGateResolver.Resolve(Gate.Kernel, Gate.Goal, Gate.OrchestratorDirectory, Candidate,
                 withScope ? new(Root, branch) : null);
 
-        private void Commit()
+        private string Commit(IReadOnlyList<string> parents, string branch)
         {
-            Git("add", "--all");
-            Git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Class lineage fixture");
-        }
-
-        private string Git(params string[] args)
-        {
-            var result = GitCli.Run(Root, args);
-            Assert.True(result.Succeeded && !result.DrainTimedOut, $"git {string.Join(' ', args)}: {result.Error}");
-            return result.Output;
+            var identity = new FixtureRepositoryWriter.Identity(Name, Email, DateTimeOffset.Now);
+            var files = tracked.ToDictionary(item => item.Key, item => writer.WriteBlob(item.Value), StringComparer.Ordinal);
+            var commit = writer.WriteCommit(writer.WriteTree(files), parents, CommitMessage, identity, identity);
+            writer.WriteIndex(files);
+            writer.WriteRef($"refs/heads/{branch}", commit);
+            return commit;
         }
 
         public void Dispose()

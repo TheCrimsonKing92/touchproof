@@ -707,7 +707,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
             goal,
             [agent],
             profiles,
-            runner: new BackgroundDispatchRunner(disableProcessStart: true),
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
             sandboxOptions: DisabledSandbox));
 
     var refreshedPromptPath = developer.LastDispatch!.PromptPath!;
@@ -775,7 +775,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
                 profiles,
                 refreshBeforeStart: false,
                 checkpointBeforeWorkerStart: (_, _, _, _) => { },
-                runner: new BackgroundDispatchRunner(disableProcessStart: true),
+                runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
                 sandboxOptions: DisabledSandbox));
         Assert.Contains("process start is disabled", ex.Message, StringComparison.OrdinalIgnoreCase);
 
@@ -969,7 +969,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
                 goal,
                 [agent],
                 profiles,
-                runner: new BackgroundDispatchRunner(disableProcessStart: true),
+                runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
                 sandboxOptions: DisabledSandbox,
                 conductorPolicy: runPolicy);
         });
@@ -1013,7 +1013,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
                 Assert.Equal(planner.Id, checkpointTaskId);
                 throw new InvalidOperationException("dispatch checkpoint failed");
             },
-            runner: new BackgroundDispatchRunner(disableProcessStart: true),
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
             sandboxOptions: DisabledSandbox));
 
     Assert.Contains("dispatch checkpoint failed", ex.Message, StringComparison.Ordinal);
@@ -1061,7 +1061,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
                 [agent],
                 DispatchTestProfiles(),
                 checkpointBeforeWorkerStart: (_, _, _, _) => checkpointCalls++,
-                runner: new BackgroundDispatchRunner(disableProcessStart: true),
+                runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
                 sandboxOptions: DisabledSandbox));
 
         Assert.Contains("Durable retry-admission reservation", ex.Message, StringComparison.Ordinal);
@@ -1170,7 +1170,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
             agents,
             profiles,
             checkpointBeforeWorkerStart: (_, _, _, _) => checkpointCalls++,
-            runner: new BackgroundDispatchRunner(disableProcessStart: true),
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
             sandboxOptions: DisabledSandbox,
             commandExists: _ => true,
             claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
@@ -1328,6 +1328,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
         var startedDispatchIdentities = new List<DateTimeOffset>();
         var checkpointPhases = new List<DispatchRecordCheckpointPhase>();
         var runner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             startProcess: startInfo =>
             {
                 processStartCalls++;
@@ -1468,7 +1469,8 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
         var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(kernel, workspace, kernel.GetGoal(goal.Id),
             agents, DispatchTestProfiles(), checkpointBeforeWorkerStart: (_, _, _, _) => checkpoints++,
             readCurrentInterruptedDispatchState: (_, _) => new InterruptedDispatchStateRead(GoalStatus.Cancelled, WorkTaskStatus.Cancelled),
-            runner: new BackgroundDispatchRunner(startProcess: _ => { starts++; return null; }), sandboxOptions: DisabledSandbox);
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                startProcess: _ => { starts++; return null; }), sandboxOptions: DisabledSandbox);
         Assert.Equal(0, starts);
         Assert.Equal(0, checkpoints);
         Assert.Equal(1, result.Processes.RequeueSkippedCount);
@@ -1544,7 +1546,8 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
                     if (++reservations == 1 && firstIsRetry)
                         kernel.RecordTaskNote(goal.Id, first.Id, between);
                 },
-                runner: new BackgroundDispatchRunner(disableProcessStart: true), sandboxOptions: DisabledSandbox));
+                runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                    disableProcessStart: true), sandboxOptions: DisabledSandbox));
         Assert.Contains("process start is disabled", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(firstIsRetry ? 2 : 1, reservations);
         Assert.Equal(reservations, checkpoints);
@@ -1602,7 +1605,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
                             baselines[result.GoalId] = result.PersistedSnapshot;
                     }
                 }) : null;
-        var runner = new BackgroundDispatchRunner(disableProcessStart: hasCheckpoint,
+        var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: hasCheckpoint,
             startProcess: _ => { starts++; return null; });
         var exception = Assert.Throws<InvalidOperationException>(() =>
         {
@@ -1664,7 +1667,8 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
             },
             readCurrentInterruptedDispatchState: (_, _) =>
                 new InterruptedDispatchStateRead(GoalStatus.Active, WorkTaskStatus.Cancelled),
-            runner: new BackgroundDispatchRunner(startProcess: _ => { starts++; return null; }),
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                startProcess: _ => { starts++; return null; }),
             sandboxOptions: DisabledSandbox);
 
         Assert.Equal(0, starts);
@@ -1707,6 +1711,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
         var processStartCalls = 0;
         const string operatorNote = "operator-change-after-tick-baseline";
         var runner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             startProcess: startInfo =>
             {
                 processStartCalls++;
@@ -1785,6 +1790,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
         var durableBaselines = new List<GoalSnapshot>();
         var processStartCalls = 0;
         var runner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             startProcess: startInfo =>
             {
                 processStartCalls++;
@@ -1884,6 +1890,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
         try
         {
             var runner = new BackgroundDispatchRunner(
+                launchGate: TestDispatchLaunchGates.AllowAll,
                 clock: new TestClock(at.AddSeconds(1)),
                 disableProcessStart: false,
                 startProcess: _ =>
@@ -1994,6 +2001,7 @@ public sealed class WorkerDispatchTestsDispatchPreparation : WorkerDispatchTestS
         try
         {
             var runner = new BackgroundDispatchRunner(
+                launchGate: TestDispatchLaunchGates.AllowAll,
                 clock: new TestClock(at.AddSeconds(1)),
                 disableProcessStart: false,
                 startProcess: _ =>

@@ -16,6 +16,54 @@ public sealed class SoloRepairWorkflowTests
     private const string LandingBlocker = "fixture stops at landing mutation";
 
     [Fact]
+    public void InProcessRefReadsAndNewCandidate_LaunchNoRevParseAddOrCommit()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        NativeGit(fixture.Repo, "checkout", "main");
+        var baseline = NativeGit(fixture.Repo, "rev-parse", "main");
+        Goal goal;
+        using (var launches = new ProspectiveEvidenceGateResolverClassLineageTests.GitLaunches())
+        {
+            goal = NewCandidate(fixture, fixture.Kernel);
+            Assert.DoesNotContain("add", launches.Commands);
+            Assert.DoesNotContain("commit", launches.Commands);
+        }
+
+        var checkout = Worktree(fixture, goal);
+        var candidate = NativeGit(checkout, "rev-parse", "HEAD");
+        Assert.True(File.Exists(Path.Combine(checkout, ".git")));
+        Assert.Equal(candidate, NativeGit(fixture.Repo, "rev-parse", $"refs/heads/{GoalWorktrees.BranchName(goal.Id)}"));
+        Assert.Equal(baseline, NativeGit(checkout, "rev-parse", "HEAD^"));
+        Assert.Equal(goal.Id.Value, NativeGit(checkout, "show", "HEAD:README.md"));
+        Assert.Empty(NativeGit(checkout, "status", "--porcelain"));
+        NativeGit(fixture.Repo, "branch", "packed", baseline);
+        NativeGit(fixture.Repo, "pack-refs", "--all");
+        NativeGit(fixture.Repo, "branch", "loose", baseline);
+        var refs = Path.Combine(fixture.Repo, ".git", "refs", "heads");
+        Assert.True(File.Exists(Path.Combine(refs, "loose")));
+        Assert.False(File.Exists(Path.Combine(refs, "packed")));
+        Assert.Contains(" refs/heads/packed", File.ReadAllText(Path.Combine(fixture.Repo, ".git", "packed-refs")),
+            StringComparison.Ordinal);
+        (string Directory, string Revision)[] cases =
+        [
+            (fixture.Repo, "loose"), (fixture.Repo, "packed"),
+            (checkout, "HEAD"), (checkout, candidate + "^{tree}")
+        ];
+        var expected = cases.Select(probe => NativeGit(probe.Directory, "rev-parse", probe.Revision)).ToArray();
+
+        using var reads = new ProspectiveEvidenceGateResolverClassLineageTests.GitLaunches();
+        Assert.Equal(expected, cases.Select(probe => RunGit(probe.Directory, "rev-parse", probe.Revision)).ToArray());
+        Assert.DoesNotContain("rev-parse", reads.Commands);
+
+        static string NativeGit(string directory, params string[] args)
+        {
+            var result = GitCli.Run(directory, args);
+            Assert.True(result.Succeeded, result.Error);
+            return result.Output.Trim();
+        }
+    }
+
+    [Fact]
     public async Task CliAdmission_BlocksLegacyRepairObligationAfterReload()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
@@ -2177,9 +2225,9 @@ public sealed class SoloRepairWorkflowTests
         var taskId = goal.Tasks.Single().Id;
         kernel.RecordDispatchBaseCommit(goal.Id, taskId, RunGit(worktree, "rev-parse", "HEAD"));
         File.WriteAllText(Path.Combine(worktree, "README.md"), goal.Id.Value);
-        RunGit(worktree, "add", "README.md");
-        RunGit(worktree, "commit", "-m", "Candidate changes");
-        kernel.RecordDispatchResultCommit(goal.Id, taskId, RunGit(worktree, "rev-parse", "HEAD"));
+        var identity = new FixtureRepositoryWriter.Identity("Solo Route Fixture", "solo@example.invalid", DateTimeOffset.Now);
+        var candidate = new FixtureRepositoryWriter(worktree).CommitFiles(["README.md"], "Candidate changes", identity);
+        kernel.RecordDispatchResultCommit(goal.Id, taskId, candidate);
         return goal;
     }
 
@@ -2188,6 +2236,8 @@ public sealed class SoloRepairWorkflowTests
 
     internal static string RunGit(string directory, params string[] arguments)
     {
+        if (arguments is ["rev-parse", var revision] && !revision.StartsWith('-') &&
+            GitRefFileResolver.TryResolve(directory, revision, out var id)) return id;
         var result = GitCli.Run(directory, arguments);
         Assert.True(result.Succeeded, result.Error);
         return result.Output.Trim();

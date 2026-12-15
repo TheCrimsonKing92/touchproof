@@ -374,6 +374,8 @@ internal static partial class LandingExecutor
 
         try
         {
+            var flakeExemption = AcceptanceFlakeLandingPolicy.ReadApprovedExemption(
+                GoalOperationJournal.Read(executionDirectory, goal.Id), evidenceCandidateSha, boundMainRevision);
             GoalOperationJournal.RecordLandingIntent(
                 executionDirectory,
                 goal,
@@ -382,7 +384,8 @@ internal static partial class LandingExecutor
                 candidateRevision!,
                 "LandingExecutor",
                 boundMainRevision: boundMainRevision,
-                previousIntegrationRevision: previousIntegrationRevision);
+                previousIntegrationRevision: previousIntegrationRevision,
+                flakeExemption: flakeExemption);
         }
         catch
         {

@@ -28,12 +28,12 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
 
         Assert.True(File.Exists(Db));
         using var connection = Open(Db);
-        Assert.Equal(1, StoreSchemaVersions.Read(connection, "judge-panel"));
+        Assert.Equal(2, StoreSchemaVersions.Read(connection, "judge-panel"));
         var schema = Schema(connection);
         foreach (var row in LegacyRows())
         {
             Assert.Contains(schema, entry => entry.StartsWith($"table|{row.Table}|", StringComparison.Ordinal));
-            Assert.Equal(row.Columns, Columns(connection, row.Table));
+            Assert.Equal(CurrentColumns(row), Columns(connection, row.Table));
         }
         Assert.Contains("index|panel_queue|panel_cases|CREATE INDEX panel_queue ON panel_cases(status)", schema);
     }
@@ -43,7 +43,6 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
     {
         SetupLegacy();
         string[] schema;
-        string rows;
         using (var connection = Open(Db, SqliteOpenMode.ReadWrite))
         {
             InsertLegacyRows(connection);
@@ -51,20 +50,19 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
             schema = Schema(connection);
             Assert.DoesNotContain(schema, entry => entry.StartsWith("table|store_schema_versions|", StringComparison.Ordinal));
             AssertLegacyRows(connection);
-            rows = ContentRows(connection, includeVersions: false);
         }
 
         JudgePanelStoreSetup.Setup(Db);
 
         using (var connection = Open(Db))
         {
-            Assert.Equal(1, StoreSchemaVersions.Read(connection, "judge-panel"));
+            Assert.Equal(2, StoreSchemaVersions.Read(connection, "judge-panel"));
             var after = Schema(connection);
-            var added = Assert.Single(after.Except(schema));
-            Assert.StartsWith("table|store_schema_versions|", added);
-            Assert.Equal(schema, after.Where(entry => entry != added).ToArray());
-            AssertLegacyRows(connection);
-            Assert.Equal(rows, ContentRows(connection, includeVersions: false));
+            var added = after.Except(schema).Select(entry => entry.Split('|')[1]).Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(new[] { "panel_calls", "panel_judge_health", "store_schema_versions" }, added);
+            Assert.Equal(schema.Except(after).Select(entry => entry.Split('|')[1]).Order(StringComparer.Ordinal).ToArray(),
+                added.Where(name => name != StoreSchemaVersions.TableName).ToArray());
+            AssertLegacyRows(connection, upgraded: true);
         }
 
         var store = new ConductorJudgePanelCaseStore(Db);
@@ -77,6 +75,57 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
     }
 
     [Fact]
+    public void Setup_Version1SuspendedJudge_PreservesRowAndEnablesProbeAfterCooldown()
+    {
+        SetupLegacy();
+        using (var connection = Open(Db, SqliteOpenMode.ReadWrite))
+        {
+            InsertLegacyRows(connection);
+            RunNonQuery(connection, """
+                INSERT INTO panel_judge_health (judge, consecutive_failures, state) VALUES ('active-judge', 1, 'active');
+                CREATE TABLE store_schema_versions (
+                    store_name TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL, applied_at TEXT NOT NULL
+                ) WITHOUT ROWID;
+                INSERT INTO store_schema_versions VALUES ('judge-panel', 1, 'legacy');
+                """);
+            Assert.Equal(1, StoreSchemaVersions.Read(connection, "judge-panel"));
+        }
+
+        JudgePanelStoreSetup.Setup(Db);
+
+        using (var connection = Open(Db))
+            Assert.Equal(2, StoreSchemaVersions.Read(connection, "judge-panel"));
+        var store = new ConductorJudgePanelCaseStore(Db);
+        var suspended = store.Health(Result.Judge);
+        Assert.Equal(PanelJudgeHealthState.Suspended, suspended.State);
+        Assert.Equal(2, suspended.ConsecutiveFailures);
+        Assert.Equal("suspended-case", suspended.SuspendedCaseId);
+        Assert.Equal(1, suspended.SuspensionCount);
+        var started = Assert.IsType<DateTimeOffset>(suspended.SuspendedAt);
+        Assert.Equal(TimeSpan.Zero, started.Offset);
+        var deadline = started.AddMinutes(30);
+        Assert.Equal(deadline, suspended.NextProbeAt);
+        var before = store.Enqueue(Key with { TriggerId = "before-legacy-probe" });
+        var earlyClaim = Assert.IsType<PanelCase>(store.ClaimNext(deadline.AddTicks(-1)));
+        Assert.Equal(before.Id, earlyClaim.Id);
+        Assert.False(store.ReserveCall(earlyClaim, Result.Judge));
+        Assert.Equal("judge-suspended", Assert.Single(store.Results(earlyClaim.Id)).Reason);
+        store.Complete(earlyClaim, PanelCaseTerminal.Completed, null);
+
+        var probe = store.Enqueue(Key with { TriggerId = "legacy-probe" });
+        var probeClaim = Assert.IsType<PanelCase>(store.ClaimNext(deadline));
+        Assert.Equal(probe.Id, probeClaim.Id);
+        Assert.True(store.ReserveCall(probeClaim, Result.Judge));
+        Assert.Equal(suspended, store.Health(Result.Judge));
+
+        var active = store.Health("active-judge");
+        Assert.Equal(PanelJudgeHealthState.Active, active.State);
+        Assert.Equal(1, active.ConsecutiveFailures);
+        Assert.Equal(0, active.SuspensionCount);
+        Assert.Null(active.SuspendedAt);
+    }
+
+    [Fact]
     public async Task StoreWrite_Start_RecordsVersionAndOwnerDigestAbsentReadCreatesNothing()
     {
         var store = new ConductorJudgePanelCaseStore(Db);
@@ -86,7 +135,7 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
 
         using (var connection = Open(Db))
         {
-            Assert.Equal(1, StoreSchemaVersions.Read(connection, "judge-panel"));
+            Assert.Equal(2, StoreSchemaVersions.Read(connection, "judge-panel"));
             Assert.Equal(Now.ToUniversalTime().ToString("O"),
                 Scalar(connection, "SELECT value FROM panel_meta WHERE key = 'first-start'"));
         }
@@ -144,7 +193,7 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
         JudgePanelStoreSetup.Setup(Db);
 
         using var current = Open(Db);
-        Assert.Equal(1, StoreSchemaVersions.Read(current, "judge-panel"));
+        Assert.Equal(2, StoreSchemaVersions.Read(current, "judge-panel"));
         Assert.Equal("original", Scalar(current, "SELECT applied_at FROM store_schema_versions WHERE store_name = 'judge-panel'"));
         Assert.Equal(schema, Schema(current));
         Assert.Equal(rows, ContentRows(current));
@@ -217,11 +266,18 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
         }
     }
 
-    private static void AssertLegacyRows(SqliteConnection connection)
+    private static string[] CurrentColumns(SeedRow row) => row.Table switch
+    {
+        "panel_calls" => [.. row.Columns, "probe_episode"],
+        "panel_judge_health" => [.. row.Columns, "suspended_at", "suspension_count"],
+        _ => row.Columns
+    };
+
+    private static void AssertLegacyRows(SqliteConnection connection, bool upgraded = false)
     {
         foreach (var row in LegacyRows())
         {
-            Assert.Equal(row.Columns, Columns(connection, row.Table));
+            Assert.Equal(upgraded ? CurrentColumns(row) : row.Columns, Columns(connection, row.Table));
             var expected = row.Values.Select(value =>
                 (value is int ? "integer:" : "text:") + Convert.ToHexString(Encoding.UTF8.GetBytes(
                     Convert.ToString(value, CultureInfo.InvariantCulture)!))).ToArray();
@@ -261,7 +317,7 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
         return rows.ToArray();
     }
 
-    private static string ContentRows(SqliteConnection connection, bool includeVersions = true)
+    private static string ContentRows(SqliteConnection connection)
     {
         var tables = new List<string>();
         using (var command = connection.CreateCommand())
@@ -271,8 +327,7 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
             while (reader.Read())
                 tables.Add(reader.GetString(0));
         }
-        var rows = tables.Where(table => includeVersions || table != StoreSchemaVersions.TableName)
-            .ToDictionary(table => table, table => RawRows(connection, table, Columns(connection, table)));
+        var rows = tables.ToDictionary(table => table, table => RawRows(connection, table, Columns(connection, table)));
         return JsonSerializer.Serialize(rows);
     }
 

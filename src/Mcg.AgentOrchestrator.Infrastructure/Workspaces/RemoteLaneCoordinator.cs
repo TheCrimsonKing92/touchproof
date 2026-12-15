@@ -408,7 +408,8 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 {
                     leaseDecision = new(now, submittedAt, heartbeat, heartbeatAge, entry.LeaseSeconds,
                         request.ExecutorId, entry.RunnerAlias, request.Lane, request.AttemptId, Snapshot());
-                    return await Fallback(RemoteLaneOutcomeCode.LeaseExpired).ConfigureAwait(false);
+                    return await Fallback(RemoteLaneOutcomeCode.LeaseExpired,
+                        reason: RemoteLaneQueuedLiveness.LeaseReason(leaseDecision.Snapshot?.Poll)).ConfigureAwait(false);
                 }
                 occupancy?.Beat(request.Lane, heartbeat, now);
                 if (handle.TryGetResult() is { } result)

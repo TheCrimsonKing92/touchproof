@@ -434,7 +434,8 @@ public sealed class SubscriptionCooldownSubstitutionScenarioTests
         return new GoalDispatchOperations().StartSubscriptionReadyTasks(scenario.Kernel, scenario.Workspace,
             goal, scenario.Agents, scenario.Profiles,
             checkpointBeforeWorkerStart: (kernel, _, _, _) => repository.SaveAsync(kernel).GetAwaiter().GetResult(),
-            runner: new BackgroundDispatchRunner(clock: scenario.Clock, disableProcessStart: false, startProcess: launcher),
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                clock: scenario.Clock, disableProcessStart: false, startProcess: launcher),
             sandboxOptions: scenario.Sandbox, commandExists: scenario.CommandExists,
             claudeAuthProbe: scenario.ProbeAuth, cascadeTesterCheapFirst: false, utcNow: () => scenario.Clock.UtcNow,
             excludedTaskIds: excludedTaskIds);

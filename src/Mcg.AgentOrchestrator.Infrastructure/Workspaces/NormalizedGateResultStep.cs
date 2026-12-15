@@ -1,3 +1,5 @@
+using System.Xml.Linq;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class NormalizedGateResultStep
@@ -29,11 +31,14 @@ internal static class NormalizedGateResultStep
         }
     }
 
-    internal static TestResultReadResult? ReadProjection(string trxPath)
+    internal static TestResultReadResult? ReadProjection(string trxPath) => ReadProjection(trxPath, out _);
+
+    internal static TestResultReadResult? ReadProjection(string trxPath, out XDocument? document)
     {
+        document = null;
         try
         {
-            var trx = new TrxTestResultSource().Read(trxPath);
+            var trx = new TrxTestResultSource().Read(trxPath, out document);
             if (trx.Status != TestResultReadStatus.Readable)
                 return null;
 

@@ -9,9 +9,10 @@ public static class OperatorCancelAwareDispatchRunner
         ForWorkspace(workspace, null);
 
     internal static BackgroundDispatchRunner ForWorkspace(OrchestratorWorkspace workspace,
-        ICompletionBuildEvidenceOperation? completionBuildEvidence, ConductorAutonomyPolicy? conductorPolicy = null) =>
+        ICompletionBuildEvidenceOperation? completionBuildEvidence, ConductorAutonomyPolicy? conductorPolicy = null,
+        IDispatchLaunchGate? launchGate = null) =>
         new(completionBuildEvidence: completionBuildEvidence ?? new CompletionBuildEvidenceCoordinator(
-            workspace.SqliteStatePath, workspace.ExecutionDirectory))
+            workspace.SqliteStatePath, workspace.ExecutionDirectory), launchGate: launchGate)
         {
             RetryCorrectionConditionOracle = SourceSizeRatchetObligationOracle.Evaluate,
             WorkerBuildInvocations = WorkerBuildInvocationOperations.ForWorkspace(

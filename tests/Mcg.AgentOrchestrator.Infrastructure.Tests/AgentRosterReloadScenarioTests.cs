@@ -193,7 +193,8 @@ public sealed class AgentRosterReloadScenarioTests
                     var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(_kernel,
                         Workspace, goal, agents, _profiles,
                         checkpointBeforeWorkerStart: (kernel, _, _, _) => repository.SaveAsync(kernel).GetAwaiter().GetResult(),
-                        runner: new BackgroundDispatchRunner(disableProcessStart: false, startProcess: worker.Start),
+                        runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                            disableProcessStart: false, startProcess: worker.Start),
                         sandboxOptions: _sandbox, commandExists: _ => true, cascadeTesterCheapFirst: false,
                         claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
                     Assert.Equal(result.Dispatches.Count, result.Processes.Tasks.Count);

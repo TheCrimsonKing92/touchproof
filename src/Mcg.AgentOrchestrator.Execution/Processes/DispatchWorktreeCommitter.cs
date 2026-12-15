@@ -327,7 +327,7 @@ internal sealed class DispatchWorktreeCommitter
         GitCli.GitResult status;
         WorktreeScanDeadlineFailure? statusDeadline = null;
         if (!_useInProcessStatus ||
-            !WorktreeChangeSetScanner.TryReadStatusOutput(workingDirectory, "DispatchWorktreeCommitter.InspectGoalWorktreeCore",
+            !WorktreeChangeSetScanner.TryReadTickStatusOutput(workingDirectory, "DispatchWorktreeCommitter.InspectGoalWorktreeCore",
                 WorktreeChangeSetScanner.StatusUntracked.All, nulDelimited: false, out status, out statusDeadline))
         {
             if (statusDeadline is { } deadline)

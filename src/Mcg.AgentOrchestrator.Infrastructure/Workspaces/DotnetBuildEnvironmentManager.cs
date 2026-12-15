@@ -17,6 +17,7 @@ public sealed record DotnetBuildEnvironment(
 {
     internal IOwnedRunRootRegistrar? OwnedRootRegistrar { get; init; }
     public string? HolderLabel { get; init; }
+    public string? TreeReference { get; init; }
 
     internal DotnetBuildEnvironment DeriveArtifactsPath(string artifactsPath)
     {
@@ -370,10 +371,12 @@ public static class DotnetBuildEnvironmentManager
         DotnetBuildStorageRoot? storageRoot = null,
         string? holderLabel = null,
         BuildPermitClaimant? claimant = null,
-        BuildSlotWaitObservation? slotWait = null)
+        BuildSlotWaitObservation? slotWait = null,
+        string? treeReference = null)
     {
         return TryAcquireFirstAvailableStableSlotExecutionLock(timeout, onWait, cancellationToken, slotCount,
-            storageRoot: storageRoot, holderLabel: holderLabel, claimant: claimant, slotWait: slotWait) switch
+            storageRoot: storageRoot, holderLabel: holderLabel, claimant: claimant, slotWait: slotWait,
+            treeReference: treeReference) switch
         {
             DotnetBuildLeaseAcquisition.Acquired acquired => acquired.Lease,
             DotnetBuildLeaseAcquisition.SlotsBusy busy => throw new DotnetBuildSlotsBusyException(busy),
@@ -392,7 +395,8 @@ public static class DotnetBuildEnvironmentManager
         DotnetBuildStorageRoot? storageRoot = null,
         string? holderLabel = null,
         BuildPermitClaimant? claimant = null,
-        BuildSlotWaitObservation? slotWait = null)
+        BuildSlotWaitObservation? slotWait = null,
+        string? treeReference = null)
     {
         storageRoot ??= CaptureStorageRoot();
         ValidateRequestedSlotCount(slotCount);
@@ -420,7 +424,11 @@ public static class DotnetBuildEnvironmentManager
             for (var offset = 0; admitted && offset < slotCount; offset++)
             {
                 var slot = (scanStart + offset) % slotCount;
-                var environment = CreateStableSlotEnvironment(slot, storageRoot) with { HolderLabel = holderLabel };
+                var environment = CreateStableSlotEnvironment(slot, storageRoot) with
+                {
+                    HolderLabel = holderLabel,
+                    TreeReference = treeReference
+                };
                 if (DotnetBuildLockAttribution.IsSlotArtifactsBusy(environment, processSnapshot))
                 {
                     continue;
@@ -449,7 +457,11 @@ public static class DotnetBuildEnvironmentManager
             if (remaining <= TimeSpan.Zero) return Busy(processSnapshot);
             var pollDelay = remaining < SlotBusyPollDelay ? remaining : SlotBusyPollDelay;
 
-            var target = CreateStableSlotEnvironment(leastRecentlyLeased.SlotIndex, storageRoot) with { HolderLabel = holderLabel };
+            var target = CreateStableSlotEnvironment(leastRecentlyLeased.SlotIndex, storageRoot) with
+            {
+                HolderLabel = holderLabel,
+                TreeReference = treeReference
+            };
             if (!admitted || DotnetBuildLockAttribution.IsSlotArtifactsBusy(target, processSnapshot))
             {
                 delay(pollDelay);
@@ -1989,7 +2001,8 @@ public static class DotnetBuildEnvironmentManager
                         {
                             var now = DateTimeOffset.UtcNow;
                             hold = new BuildSlotHoldRecord(_environment.HolderLabel, _acquiredAt, now,
-                                BuildSlotHoldRecord.WitnessCompiledProjects(_environment.ArtifactsPath, _acquiredAt, now));
+                                BuildSlotHoldRecord.WitnessCompiledProjects(_environment.ArtifactsPath, _acquiredAt, now),
+                                _environment.TreeReference);
                         }
                         catch (Exception) { } // Keep the existing release path independent of diagnostics.
                         TryDeleteExecutionLeaseMetadata(_environment.ExecutionLockPath);

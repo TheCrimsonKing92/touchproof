@@ -1013,15 +1013,17 @@ public sealed class ProviderUnavailableSeatSubstitutionTests : WorkerDispatchTes
             IReadOnlySet<string>? providersStartedInCrossGoalBatch = null)
         {
             state ??= _kernel;
+            var availability = new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => DispatchNow);
             return new GoalDispatchOperations().StartSubscriptionReadyTasks(
                 state, _workspace, state.GetGoal(_goalId), roster ?? _agents, _profiles,
                 checkpointBeforeWorkerStart: (kernel, _, _, _) => Evidence.SaveAsync(kernel).GetAwaiter().GetResult(),
-                runner: new BackgroundDispatchRunner(disableProcessStart: false, startProcess: _worker.Start),
+                runner: new BackgroundDispatchRunner(disableProcessStart: false, startProcess: _worker.Start,
+                    launchGate: new ProviderHoldDispatchLaunchGate(() => availability)),
                 sandboxOptions: _sandbox,
                 commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
                 claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli, utcNow: () => DispatchNow,
                 admitProviderBudgetProbe: admitProviderBudgetProbe,
-                providerAvailability: new ProviderAvailabilityResolver(Evidence, _adapter, _profiles, () => DispatchNow),
+                providerAvailability: availability,
                 drainPolicy: drainPolicy, paidPromptCostConfirmed: paidPromptCostConfirmed,
                 providersStartedInCrossGoalBatch: providersStartedInCrossGoalBatch);
         }

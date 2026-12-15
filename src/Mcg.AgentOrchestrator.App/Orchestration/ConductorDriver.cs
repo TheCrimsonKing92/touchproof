@@ -143,6 +143,7 @@ internal sealed partial class ConductorDriver
     private readonly bool _parallelAcceptanceEnabled;
     private readonly List<(ConductorLandingReceipt Receipt, string TrainId, string ReceiptId)>
         _pendingRecoveredMergeTrainLandingReceipts = [];
+    private bool _mergeTrainCensusRecoveryPending;
     private Action<ConductorLandingReceipt>? _successfulLandingSink;
     internal bool _buildServerShutdownRanThisTick;
     private bool _isConductorTick;
@@ -157,20 +158,7 @@ internal sealed partial class ConductorDriver
         set
         {
             _successfulLandingSink = value;
-            if (value is null || _pendingRecoveredMergeTrainLandingReceipts.Count == 0)
-            {
-                return;
-            }
-            foreach (var pending in _pendingRecoveredMergeTrainLandingReceipts)
-            {
-                value(pending.Receipt);
-            }
-            foreach (var pending in _pendingRecoveredMergeTrainLandingReceipts
-                         .DistinctBy(item => item.TrainId))
-            {
-                _mergeTrainAcceptanceStore?.CompleteLandingEffects(pending.TrainId, pending.ReceiptId);
-            }
-            _pendingRecoveredMergeTrainLandingReceipts.Clear();
+            MergeTrainLandingRecovery.Flush(_pendingRecoveredMergeTrainLandingReceipts, _mergeTrainAcceptanceStore, value);
         }
     }
     internal Action<GoalId>? DispatchRecordWriteSucceededSink { get; set; }
@@ -221,13 +209,7 @@ internal sealed partial class ConductorDriver
         _parallelAcceptanceAttemptCoordinator = parallelAcceptanceAttemptCoordinator ?? OwnedChildAttemptCoordinatorFactory.CreateGate(
             workspace, _cohortCleanupHooks.BuildStorageRoot,
             RunParallelLandingAcceptancePreSlot, runAcceptanceAttemptsInCurrentProcess);
-        _apparatusRedGate = new ApparatusRedGate(
-            Path.Combine(
-                workspace.OrchestratorDirectory,
-                "acceptance-gate-attempts",
-                AcceptanceFailingTestIndex.FileName),
-            goal => GoalWorktrees.TryResolve(dir, goal.Id) ?? dir,
-            landingAttributor: new GateFailureLandingAttributor(dir));
+        _apparatusRedGate = ApparatusRedGate.ForWorkspace(workspace);
         (_acceptanceEventSink, _noTickAcceptancePollDelay, _noTickAcceptancePollTimeout) = CreateProductionAcceptanceWaitConfiguration(workspace);
         _focusedEvidenceAttemptCoordinator = OwnedChildAttemptCoordinatorFactory.CreateFocusedEvidence(
             workspace, _cohortCleanupHooks.BuildStorageRoot);
@@ -1189,6 +1171,9 @@ internal sealed partial class ConductorDriver
         _buildServerShutdownRanThisTick = false;
         SliceBatchParentExecutionGuard?.BeginTick();
         SliceBatchAdmissionEvaluator?.BeginTick();
+        if (_mergeTrainCensusRecoveryPending && _cohortKernel is { } cohort &&
+            _cohortWorkspace is { } workspace && _cohortEventWriter is { } writer && _mergeTrainAcceptanceStore is { } store)
+            RecoverMergeTrainLandingEffects(cohort, workspace, writer, store);
     }
 
     internal IDisposable BeginTestImpactPlanTick() => _soloRepairTickRevisions.ActivateForTick(TestImpactPlanMemoFactory(), memo => _testImpactPlanMemo = memo);
@@ -1231,6 +1216,10 @@ internal sealed partial class ConductorDriver
         });
         var state = ConductorTickStepLedger.MeasureWithinWalk("walk-hold-lifecycle-facts", () => GoalLifecycle.ResolveState(goal, GetFacts(goal)));
         using var walkSteps = ConductorTickStepLedger.BeginWalkSteps("walk-hold-entry-holds");
+        if (state is GoalLifecycleState.Merged or GoalLifecycleState.Recorded or GoalLifecycleState.CleanedUp &&
+            !RecoverFlakeLandingCensus(goal))
+            return MakeResult(goalId, goalPrefix, policy,
+                AcceptanceFlakeLandingPolicy.HoldForCensusRecovery(state));
         if (goal.Status == GoalStatus.Parked)
             return MakeResult(goalId, goalPrefix, policy,
                 new ConductorAdvanceOutcome.Held(state, "Goal is parked; explicit unpark is required before admission."));

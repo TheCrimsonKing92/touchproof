@@ -187,7 +187,8 @@ public sealed class ProviderUsageHoldEventsScenarioTests
                     using var worker = new PreparationWorker();
                     var result = new GoalDispatchOperations().StartSubscriptionReadyTasks(Kernel, Workspace, goal, Agents, Profiles,
                         checkpointBeforeWorkerStart: (kernel, _, _, _) => repository.SaveAsync(kernel).GetAwaiter().GetResult(),
-                        runner: new BackgroundDispatchRunner(disableProcessStart: false, startProcess: worker.Start),
+                        runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                            disableProcessStart: false, startProcess: worker.Start),
                         sandboxOptions: _sandbox, commandExists: _ => true, cascadeTesterCheapFirst: false,
                         admitProviderBudgetProbe: true, utcNow: () => Clock.UtcNow);
                     Starts[goal.Id] = result;

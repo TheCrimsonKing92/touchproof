@@ -1027,7 +1027,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         CancellationToken cancellationToken = default,
         TimeSpan? timeout = null,
         string? holderLabel = null,
-        BuildSlotRequesterKind requesterKind = BuildSlotRequesterKind.Cohort)
+        BuildSlotRequesterKind requesterKind = BuildSlotRequesterKind.Cohort,
+        string? treeReference = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cohortId);
         var claimant = new BuildPermitClaimant("gate:" + (holderLabel ?? cohortId),
@@ -1039,7 +1040,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             storageRoot: _buildStorageRoot,
             holderLabel: holderLabel,
             claimant: claimant,
-            slotWait: BuildSlotWaitConductEvents.CreateObservation(_conductEventLogWriter, null, requesterKind, claimant.Key));
+            slotWait: BuildSlotWaitConductEvents.CreateObservation(_conductEventLogWriter, null, requesterKind, claimant.Key),
+            treeReference: treeReference);
         Console.WriteLine(
             $"ACCEPTANCE_LEASE_ACQUIRE cohort={cohortId} permit=acceptance-{lease.Environment.BuildPermitIndex?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"} holderPid={Environment.ProcessId}");
         return lease;

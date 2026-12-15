@@ -5,8 +5,8 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class WorktreeChangeSetScannerDeadlineTests
 {
     [Theory]
-    [InlineData(3, 2)]
-    [InlineData(6, 5)]
+    [InlineData(0, 0)]
+    [InlineData(1, 0)]
     public void ScanStopsAtInjectedDeadlineWithEntryCount(int successfulChecks, int entries)
     {
         using var fixture = new WorktreeTreeDigestFixture();
@@ -25,6 +25,55 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
     }
 
     [Fact]
+    public void EntryDeadlineSamplesOncePerBatchOfEntries()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        AddRootEntries(fixture.Repo);
+        var clock = new ScanClock(successfulChecks: 2);
+        var resolveHead = Assert.IsType<Func<string, Func<string, string?>, string?>>(
+            WorktreeCleanTreeFastPath.HeadTreeResolver);
+
+        Assert.False(WorktreeChangeSetScanner.TryScan(fixture.Repo, fixture.ReadEnvironment, resolveHead,
+            id => WorktreeDirtyTreeHasher.ReadHead(fixture.Repo, id, WorktreeTreeDigest.Run),
+            out var changeSet, out var failure, deadline: new(clock, TimeSpan.FromSeconds(60))));
+
+        Assert.Null(changeSet);
+        Assert.Equal(new WorktreeScanDeadlineFailure(256, 60_000), failure);
+        Assert.Contains(": scan-deadline", WorktreeChangeSetScanner.LastDeclineReason);
+        Assert.Equal(4, clock.Reads);
+        Assert.True(clock.Reads < failure!.EntriesObserved);
+    }
+
+    [Fact]
+    public void DeadlinePassedMidBatchDeclinesAtNextRequiredCheck()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        AddRootEntries(fixture.Repo);
+        File.AppendAllText(Path.Combine(fixture.Repo, ".gitignore"), "entry-*.txt\n");
+        Directory.CreateDirectory(Path.Combine(fixture.Repo, "queued"));
+        var rootEntries = Directory.GetFileSystemEntries(fixture.Repo).Length;
+        var clock = new DiscoveryClock();
+        var ignoredEntries = 0;
+        var resolveHead = Assert.IsType<Func<string, Func<string, string?>, string?>>(
+            WorktreeCleanTreeFastPath.HeadTreeResolver);
+
+        Assert.False(WorktreeChangeSetScanner.TryScan(fixture.Repo, fixture.ReadEnvironment, resolveHead,
+            id => WorktreeDirtyTreeHasher.ReadHead(fixture.Repo, id, WorktreeTreeDigest.Run),
+            out var changeSet, out var failure, ignoredFilePredicate: _ =>
+            {
+                // Expire after the second entry sample and before dequeuing the next directory.
+                if (++ignoredEntries == 270) clock.Timestamp = TimeSpan.FromSeconds(60).Ticks;
+                return false;
+            }, deadline: new(clock, TimeSpan.FromSeconds(60))));
+
+        Assert.Null(changeSet);
+        Assert.Equal(300, ignoredEntries);
+        Assert.Equal(new WorktreeScanDeadlineFailure(rootEntries, 60_000), failure);
+        Assert.Contains(": scan-deadline", WorktreeChangeSetScanner.LastDeclineReason);
+        Assert.Equal(5, clock.Reads);
+    }
+
+    [Fact]
     public void ScanChecksDeadlineBetweenQueuedEmptyDirectories()
     {
         using var fixture = new WorktreeTreeDigestFixture();
@@ -34,10 +83,10 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
         var resolveHead = Assert.IsType<Func<string, Func<string, string?>, string?>>(
             WorktreeCleanTreeFastPath.HeadTreeResolver);
 
-        // Allow the root, all its entries, and one empty directory before expiring.
+        // Allow the root dequeue, the first entry sample, and one empty directory dequeue.
         Assert.False(WorktreeChangeSetScanner.TryScan(fixture.Repo, fixture.ReadEnvironment, resolveHead,
             id => WorktreeDirtyTreeHasher.ReadHead(fixture.Repo, id, WorktreeTreeDigest.Run),
-            out var changeSet, out var failure, deadline: DeadlineAfter(rootEntries + 2)));
+            out var changeSet, out var failure, deadline: DeadlineAfter(3)));
 
         Assert.Null(changeSet);
         Assert.Equal(new WorktreeScanDeadlineFailure(rootEntries, 60_000), failure);
@@ -141,13 +190,13 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
             buildOutcome = "success", generatedAtUtc = "2026-01-01T00:00:00Z",
             worktreeRoot = fixture.Repo, configuration = "Debug", projects = Array.Empty<string>()
         }));
-        using var deadline = WorktreeScanDeadline.UseFactory((_, _) => DeadlineAfter(3));
+        using var deadline = WorktreeScanDeadline.UseFactory((_, _) => DeadlineAfter(1));
 
         var verdict = WorkerBuildReceipt.Evaluate(receipt, fixture.Repo);
 
         Assert.False(verdict.Matches);
         Assert.Equal("digest-unavailable", verdict.Reason);
-        Assert.Equal("step=scan-deadline exit=-1 entries=2 elapsed_ms=60000", verdict.Detail);
+        Assert.Equal("step=scan-deadline exit=-1 entries=0 elapsed_ms=60000", verdict.Detail);
     }
 
     [Fact]
@@ -168,14 +217,25 @@ public sealed class WorktreeChangeSetScannerDeadlineTests
     internal static WorktreeScanDeadline DeadlineAfter(int successfulChecks) =>
         new(new ScanClock(successfulChecks), TimeSpan.FromSeconds(60));
 
-    private sealed class DiscoveryClock : TimeProvider
+    private static void AddRootEntries(string root)
     {
-        internal long Timestamp { get; set; }
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => Timestamp;
+        for (var i = 0; i < 300; i++)
+            File.WriteAllText(Path.Combine(root, $"entry-{i}.txt"), "untracked\n");
     }
 
-    private sealed class ScanClock(int successfulChecks) : TimeProvider
+    private sealed class DiscoveryClock : TimeProvider
+    {
+        internal int Reads { get; private set; }
+        internal long Timestamp { get; set; }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp()
+        {
+            Reads++;
+            return Timestamp;
+        }
+    }
+
+    internal sealed class ScanClock(int successfulChecks) : TimeProvider
     {
         internal int Reads { get; private set; }
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;

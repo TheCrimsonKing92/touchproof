@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -20,6 +21,14 @@ public static class JudgePanelStoreSetup
         RunNonQuery(connection, "BEGIN IMMEDIATE");
         try
         {
+            // A concurrent setup may have upgraded the store while this connection waited for the lock.
+            state = StoreSchemaVersions.Verify(connection, StoreSchemaRegistry.JudgePanel);
+            if (state is StoreSchemaState.Current or StoreSchemaState.Newer)
+            {
+                RunNonQuery(connection, "COMMIT");
+                return;
+            }
+
             RunNonQuery(connection, """
                 CREATE TABLE IF NOT EXISTS panel_cases (
                     case_id TEXT PRIMARY KEY, goal_id TEXT NOT NULL, candidate_sha TEXT NOT NULL,
@@ -41,6 +50,7 @@ public static class JudgePanelStoreSetup
                 CREATE TABLE IF NOT EXISTS panel_goals (ordinal INTEGER PRIMARY KEY,
                     goal_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
                 """);
+            UpgradeSuspensionMetadata(connection);
             StoreSchemaVersions.UpgradeToCurrent(connection, StoreSchemaRegistry.JudgePanel);
             RunNonQuery(connection, "COMMIT");
         }
@@ -49,6 +59,33 @@ public static class JudgePanelStoreSetup
             try { RunNonQuery(connection, "ROLLBACK"); } catch { }
             throw;
         }
+    }
+
+    private static void UpgradeSuspensionMetadata(SqliteConnection connection)
+    {
+        EnsureColumn(connection, "panel_calls", "probe_episode", "TEXT");
+        EnsureColumn(connection, "panel_judge_health", "suspended_at", "TEXT");
+        EnsureColumn(connection, "panel_judge_health", "suspension_count",
+            "INTEGER NOT NULL DEFAULT 0 CHECK (suspension_count >= 0)");
+
+        using var backfill = connection.CreateCommand();
+        backfill.CommandText = """
+            UPDATE panel_judge_health SET suspended_at = $now, suspension_count = 1
+            WHERE state = 'suspended' AND suspended_at IS NULL
+            """;
+        backfill.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        backfill.ExecuteNonQuery();
+    }
+
+    private static void EnsureColumn(SqliteConnection connection, string table, string column, string definition)
+    {
+        using var inspect = connection.CreateCommand();
+        inspect.CommandText = $"PRAGMA table_info({table})";
+        using var reader = inspect.ExecuteReader();
+        while (reader.Read())
+            if (reader.GetString(1).Equals(column, StringComparison.OrdinalIgnoreCase)) return;
+        reader.Close();
+        RunNonQuery(connection, $"ALTER TABLE {table} ADD COLUMN {column} {definition}");
     }
 
     private static void RunNonQuery(SqliteConnection connection, string sql)

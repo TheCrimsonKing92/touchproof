@@ -63,7 +63,7 @@ public sealed class WorkerDispatchTestsModelSelectionEnvMutation : WorkerDispatc
         goal,
         [agent],
         missingProfiles,
-        runner: new BackgroundDispatchRunner(disableProcessStart: true),
+        runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
         sandboxOptions: DisabledSandbox);
 
     var refusal = Assert.Single(result.StartRefusals!);
@@ -132,7 +132,7 @@ public sealed class WorkerDispatchTestsModelSelectionEnvMutation : WorkerDispatc
                 goal,
                 [firstAgent, reassignedAgent],
                 assignmentProfiles,
-                runner: new BackgroundDispatchRunner(disableProcessStart: true),
+                runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
                 sandboxOptions: DisabledSandbox));
 
         Assert.Contains("Background dispatch process start is disabled", ex.Message);

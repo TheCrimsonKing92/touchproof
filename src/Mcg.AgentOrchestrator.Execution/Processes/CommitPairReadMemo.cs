@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -9,13 +11,20 @@ internal sealed class CommitPairReadMemo
 {
     private static readonly StringComparer DirectoryComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private static readonly Lazy<string?> SystemAttributesPath = new(() =>
+    {
+        var command = GitCli.Run(AppContext.BaseDirectory, "var", "GIT_ATTR_SYSTEM");
+        var path = command.Output?.TrimEnd('\r', '\n') ?? string.Empty;
+        return command is { Succeeded: true, ProcessStarted: true, DrainTimedOut: false } &&
+            Path.IsPathFullyQualified(path) && !path.Any(char.IsControl) ? path : null;
+    });
     internal static CommitPairReadMemo Shared { get; } = new(4096);
 
     private readonly int _capacity;
     private readonly object _gate = new();
     private readonly Dictionary<Key, LinkedListNode<Entry>> _completed = new(new KeyComparer());
     private readonly LinkedList<Entry> _recency = new();
-    private readonly Dictionary<Key, Lazy<object>> _inFlight = new(new KeyComparer());
+    private readonly Dictionary<Key, PendingRead> _inFlight = new(new KeyComparer());
 
     internal CommitPairReadMemo(int capacity)
     {
@@ -30,9 +39,22 @@ internal sealed class CommitPairReadMemo
         Func<string, string[], GitCli.GitResult>? runner = null) =>
         Read(directory, baseline, candidate, Operation.ChangedFiles, runner ?? GitCli.Run,
             static (first, second) => ["diff", "--name-only", $"{first}...{second}"],
-            static result => (result.Succeeded, (result.Output ?? string.Empty)
-                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToImmutableArray()));
+            DecodeChangedFiles);
+
+    internal Answer<ImmutableArray<string>> ChangedFilesBetweenCommits(string directory, string baseline, string candidate,
+        Func<string, string[], GitCli.GitResult> runner) =>
+        Read(directory, baseline, candidate, Operation.ChangedFilesBetweenCommits, runner,
+            static (first, second) => ["diff", "--name-only", "--no-ext-diff", first, second],
+            DecodeChangedFiles);
+
+    private static (bool Valid, ImmutableArray<string> Value) DecodeChangedFiles(GitCli.GitResult result) =>
+        (result.Succeeded, (result.Output ?? string.Empty)
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToImmutableArray());
+
+    internal Answer<(string PatchId, string FailureReason)> StablePatchId(string directory, string baseline, string candidate,
+        Func<string, string, Answer<(string PatchId, string FailureReason)>> compute) =>
+        Read(directory, baseline, candidate, Operation.StablePatchId, compute);
 
     internal Answer<string> MergeBase(string directory, string first, string second,
         Func<string, string[], GitCli.GitResult>? runner = null) =>
@@ -71,50 +93,73 @@ internal sealed class CommitPairReadMemo
 
     private Answer<T> Read<T>(string directory, string first, string second, Operation operation,
         Func<string, string[], GitCli.GitResult> run, Func<string, string, string[]> arguments,
-        Func<GitCli.GitResult, (bool Valid, T Value)> decode)
+        Func<GitCli.GitResult, (bool Valid, T Value)> decode) =>
+        Read(directory, first, second, operation, (left, right) =>
+        {
+            var command = run(directory, arguments(left, right));
+            var (valid, value) = decode(command);
+            return new Answer<T>(value, valid && command.ProcessStarted && !command.DrainTimedOut ? null : command);
+        });
+
+    private Answer<T> Read<T>(string directory, string first, string second, Operation operation,
+        Func<string, string, Answer<T>> execute)
     {
-        var common = EligibleCommonDirectory(directory, operation, out var objectIdLength);
+        var checkAttributes = operation is Operation.ChangedFilesBetweenCommits or Operation.StablePatchId;
+        var common = EligibleCommonDirectory(directory, operation, checkAttributes, out var objectIdLength, out var git);
         if (common is null ||
             !TryResolveCommit(directory, first, objectIdLength, out var firstId) ||
             !TryResolveCommit(directory, second, objectIdLength, out var secondId))
-            return Execute(first, second);
+            return execute(first, second);
+
+        // These diff commands let Git distinguish revisions from paths. Even an ignored
+        // path can change that decision, so use the original operands and skip the memo.
+        if (checkAttributes &&
+            (HasDiffOperandPath(directory, first, firstId) || HasDiffOperandPath(directory, second, secondId)))
+            return execute(first, second);
+
+        // Candidate diffs also depend on mutable attributes, even for an unchanged, clean HEAD.
+        var attributes = checkAttributes ? ReadDiffAttributes(directory, common, git) : null;
+        if (checkAttributes && attributes is null) return execute(first, second);
 
         var key = new Key(operation, common, firstId, secondId);
-        Lazy<object> pending;
+        PendingRead pending;
         lock (_gate)
         {
             if (_completed.TryGetValue(key, out var hit))
             {
                 _recency.Remove(hit);
-                _recency.AddFirst(hit);
-                return (Answer<T>)hit.Value.Answer;
+                if (hit.Value.Attributes == attributes)
+                {
+                    _recency.AddFirst(hit);
+                    return (Answer<T>)hit.Value.Answer;
+                }
+                _completed.Remove(key);
             }
             if (!_inFlight.TryGetValue(key, out pending!))
             {
-                pending = new Lazy<object>(() => ExecuteAndPublish(key, () => Execute(firstId, secondId)));
+                pending = new(attributes, new Lazy<object>(() => ExecuteAndPublish(key, attributes,
+                    () => execute(firstId, secondId),
+                    () => !checkAttributes || ReadDiffAttributes(directory, common, git) == attributes)));
                 _inFlight.Add(key, pending);
             }
         }
-        return (Answer<T>)pending.Value;
-
-        Answer<T> Execute(string left, string right)
-        {
-            var command = run(directory, arguments(left, right));
-            var (valid, value) = decode(command);
-            return new(value, valid && command.ProcessStarted && !command.DrainTimedOut ? null : command);
-        }
+        return pending.Attributes == attributes ? (Answer<T>)pending.Answer.Value : execute(first, second);
     }
 
-    private Answer<T> ExecuteAndPublish<T>(Key key, Func<Answer<T>> execute)
+    private static bool HasDiffOperandPath(string directory, string revision, string resolvedId) =>
+        Path.Exists(Path.Combine(directory, revision)) ||
+        (revision != resolvedId && Path.Exists(Path.Combine(directory, resolvedId)));
+
+    private Answer<T> ExecuteAndPublish<T>(Key key, string? attributes, Func<Answer<T>> execute, Func<bool> canPublish)
     {
         try
         {
             var answer = execute();
-            if (answer.UncacheableCommand is null)
+            if (answer.UncacheableCommand is null && canPublish())
             {
                 lock (_gate)
                 {
-                    _completed.Add(key, _recency.AddFirst(new Entry(key, answer)));
+                    _completed.Add(key, _recency.AddFirst(new Entry(key, attributes, answer)));
                     if (_completed.Count > _capacity)
                     {
                         _completed.Remove(_recency.Last!.Value.Key);
@@ -144,9 +189,11 @@ internal sealed class CommitPairReadMemo
     private static bool IsFullCommitId(string id) => id.Length is 40 or 64 &&
         id.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
 
-    private static string? EligibleCommonDirectory(string directory, Operation operation, out int objectIdLength)
+    private static string? EligibleCommonDirectory(string directory, Operation operation, bool checkAttributes,
+        out int objectIdLength, out string git)
     {
         objectIdLength = 0;
+        git = string.Empty;
         // These controls are inherited by worker sessions and have no effect on
         // repository selection or on read-only queries with redirected streams.
         var environment = new Dictionary<string, string>(DirectoryComparer);
@@ -154,6 +201,7 @@ internal sealed class CommitPairReadMemo
         {
             var name = (string)entry.Key;
             var canonical = OperatingSystem.IsWindows() ? name.ToUpperInvariant() : name;
+            if (checkAttributes && canonical == "GIT_ATTR_NOSYSTEM" && (string)entry.Value! == "1") continue;
             if (canonical.StartsWith("GIT_", StringComparison.Ordinal) && canonical is not
                 ("GIT_EDITOR" or "GIT_ASKPASS" or "GIT_PAGER" or "GIT_OPTIONAL_LOCKS"))
                 environment[name] = (string)entry.Value!;
@@ -171,7 +219,8 @@ internal sealed class CommitPairReadMemo
                 !GitRefStoreReader.TryReadPackedRefs(common, out var packed) ||
                 packed.Any(entry => entry.Name.StartsWith("refs/replace/", StringComparison.Ordinal)) ||
                 !GitRevisionReader.HasConclusiveWorkTreeConfig(Path.Combine(common, "config"), out objectIdLength) ||
-                operation == Operation.ChangedFiles && !HasStableDiffConfiguration(directory, common))
+                (operation is Operation.ChangedFiles or Operation.ChangedFilesBetweenCommits or Operation.StablePatchId &&
+                    !HasStableDiffConfiguration(directory, common, operation, out git)))
                 return null;
             return Path.TrimEndingDirectorySeparator(Path.GetFullPath(common));
         }
@@ -181,16 +230,30 @@ internal sealed class CommitPairReadMemo
         }
     }
 
-    // The unmodified diff command honors path quoting, rename detection, ordering and
-    // submodule settings. With any of those overrides, preserve the invocation as-is.
-    private static bool HasStableDiffConfiguration(string directory, string common)
+    // Diff commands honor attributes, path quoting, rename detection, ordering and submodule settings.
+    // Repository-local and user attributes can change without a commit.
+    private static bool HasStableDiffConfiguration(string directory, string common, Operation operation, out string git)
     {
-        if (!WorktreeDirtyTreeHasher.TryGetConfigurationSources(Environment.GetEnvironmentVariable, out var sources) ||
+        git = string.Empty;
+        if (GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "info", "attributes")) ||
+            !WorktreeDirtyTreeHasher.TryGetConfigurationSources(Environment.GetEnvironmentVariable, out var sources) ||
             GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(directory, ".gitmodules")))
             return false;
 
+        // GIT_CONFIG_GLOBAL replaces user config files only. Git still reads its default attributes.
+        var userConfigDirectory = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        if (string.IsNullOrEmpty(userConfigDirectory))
+        {
+            var home = WorktreeDirtyTreeHasher.EffectiveHome(Environment.GetEnvironmentVariable);
+            if (string.IsNullOrEmpty(home)) return false;
+            userConfigDirectory = Path.Combine(home, ".config");
+        }
+        var userAttributes = Path.Combine(userConfigDirectory, "git", "attributes");
+        if (!Path.IsPathFullyQualified(userAttributes) || GitRevisionReader.WorkTreeMetadataEntryExists(userAttributes))
+            return false;
+
         sources.Add(Path.Combine(common, "config"));
-        if (!GitRevisionReader.TryLocateRefStore(directory, Environment.GetEnvironmentVariable, out var git, out _))
+        if (!GitRevisionReader.TryLocateRefStore(directory, Environment.GetEnvironmentVariable, out git, out _))
             return false;
         sources.Add(Path.Combine(git, "config.worktree"));
 
@@ -214,15 +277,78 @@ internal sealed class CommitPairReadMemo
                     setting.Kind == GitScanConfigRelevance.Setting.Include ||
                     (setting.Section, setting.Key) is ("core", "quotepath" or "attributesfile") or
                         ("diff", "renames" or "renamelimit" or "orderfile" or "ignoresubmodules" or "algorithm") or
-                        ("submodule", "ignore") or ("feature", "manyfiles")))
+                        ("submodule", "ignore") or ("feature", "manyfiles") ||
+                    (operation == Operation.StablePatchId && setting.Section is "diff" or "patchid")))
                 return false;
         }
         return true;
     }
 
-    private enum Operation { ChangedFiles, MergeBase, IsAncestor, MergeCommitCount }
+    private static string? ReadDiffAttributes(string directory, string common, string git)
+    {
+        try
+        {
+            if (Directory.EnumerateFiles(git, "sharedindex.*").Any()) return null;
+            var sources = new List<(string Path, string Name)> { (Path.Combine(git, "index"), "index") };
+            // System config and system attributes are independent Git inputs.
+            if (Environment.GetEnvironmentVariable("GIT_ATTR_NOSYSTEM") != "1")
+            {
+                var system = WorktreeDirtyTreeHasher.TryGetAttributeSources(common, Environment.GetEnvironmentVariable,
+                    out var defaults, out _) && defaults.Count == 2 ? defaults[0] : SystemAttributesPath.Value;
+                if (system is null) return null;
+                sources.Add((system, "system"));
+            }
+
+            // Git uses the index when a worktree .gitattributes is missing. Include the index
+            // and walk ignored directories too, since status omits their attribute files.
+            var directories = new Stack<DirectoryInfo>();
+            directories.Push(new DirectoryInfo(directory));
+            const int maxDirectories = 2048;
+            var directoryCount = 1;
+            while (directories.TryPop(out var current))
+            {
+                var attributes = Path.Combine(current.FullName, ".gitattributes");
+                if (GitRevisionReader.WorkTreeMetadataEntryExists(attributes))
+                    sources.Add((attributes, Path.GetRelativePath(directory, attributes)));
+                foreach (var child in current.EnumerateDirectories())
+                {
+                    if (DirectoryComparer.Equals(child.Name, ".git")) continue;
+                    if ((child.Attributes & FileAttributes.ReparsePoint) != 0 || ++directoryCount > maxDirectories)
+                        return null;
+                    directories.Push(child);
+                }
+            }
+
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var budget = 16 * 1024 * 1024;
+            foreach (var (path, name) in sources.OrderBy(source => source.Name, StringComparer.Ordinal))
+            {
+                if (!Path.IsPathFullyQualified(path)) return null;
+                if (!GitRevisionReader.WorkTreeMetadataEntryExists(path)) continue;
+                if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    return null;
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var length = file.Length;
+                if (length > budget) return null;
+                var bytes = new byte[(int)length];
+                file.ReadExactly(bytes);
+                if (file.ReadByte() != -1) return null;
+                budget -= bytes.Length;
+                hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(name)));
+                hash.AppendData(SHA256.HashData(bytes));
+            }
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    private enum Operation { ChangedFiles, ChangedFilesBetweenCommits, MergeBase, IsAncestor, MergeCommitCount, StablePatchId }
     private readonly record struct Key(Operation Operation, string CommonDirectory, string First, string Second);
-    private sealed record Entry(Key Key, object Answer);
+    private sealed record Entry(Key Key, string? Attributes, object Answer);
+    private sealed record PendingRead(string? Attributes, Lazy<object> Answer);
 
     private sealed class KeyComparer : IEqualityComparer<Key>
     {

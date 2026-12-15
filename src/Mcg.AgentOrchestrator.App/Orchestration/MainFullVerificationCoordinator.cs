@@ -2,28 +2,34 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
+using static Mcg.AgentOrchestrator.App.Orchestration.MainFullVerificationAttemptCoordinator;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class MainFullVerificationCoordinator(
     MainFullVerificationStore store, ICollaborationItemStore items, int intervalSeconds,
     Func<string?> mainTip, Func<string, CancellationToken, MainFullVerificationRun?> reserve,
-    Func<DateTimeOffset> clock, Action<string> progress) : IDisposable
+    Func<DateTimeOffset> clock, Action<string> progress,
+    MainFullVerificationAttemptCoordinator? attemptCoordinator = null,
+    Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit = null) : IDisposable
 {
     internal const string HoldEvent = "MAIN_FULL_VERIFICATION_HOLD";
     internal const string Event = "MAIN_FULL_VERIFICATION";
     private const int MaxHoldLines = 10;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _sync = new();
+    private readonly MainFullVerificationAttemptCoordinator _attempts =
+        attemptCoordinator ?? MainFullVerificationAttemptCoordinator.InProcess(clock);
     private MainFullVerificationRecord? _active;
-    private Task<(MainFullVerificationResult Result, DateTimeOffset CompletedAt)>? _execution;
-    private bool _initialized;
+    private int _observedShards;
+    private readonly Dictionary<string, HashSet<string>> _shardCoverage = new(StringComparer.OrdinalIgnoreCase);
 
     internal string? ActiveRunId => _active is { } active ? MainFullVerificationRunner.RunId(active.Commit) : null;
-    internal Task? ActiveExecution => _execution;
+    internal Task? ActiveExecution => _attempts.ActiveExecution;
 
     internal static MainFullVerificationCoordinator? Create(OrchestratorWorkspace? workspace, ConductorDriver driver,
-        Func<DateTimeOffset> clock, Action<string> progress)
+        Func<DateTimeOffset> clock, Action<string> progress,
+        Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit = null)
     {
         if (workspace is null || driver._cohortWorkspace is null || driver._cohortAcceptanceVerifier is not { } verifier)
             return null;
@@ -31,14 +37,19 @@ internal sealed class MainFullVerificationCoordinator(
         var store = new MainFullVerificationStore(workspace.RunEventStorePath);
         var events = new SqliteRunEventStore(workspace.RunEventStorePath, ensureSchema: false);
         var runner = new MainFullVerificationRunner(workspace, verifier, driver.ParallelAcceptanceAttemptCoordinator,
-            new SelectedExecutionBackstopStore(events), new EscapedFailureLedger(events),
-            readTrainSources: tree => driver._groupedGateAttempts is { } grouped && driver.MergeTrainReceiptStore is { } trains
-                ? MainFullVerificationRunner.ReadTrainReuseSources(tree, grouped.ReadAll(), trains.TryReadReceipt) : []);
+            new SelectedExecutionBackstopStore(events), new EscapedFailureLedger(events));
         var interval = MainFullVerificationSettings.ReadIntervalSeconds(
             Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json"), progress);
         progress($"{Event} result=configured intervalSeconds={interval}");
         return new(store, CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), interval,
-            () => ReadMainTip(workspace), runner.TryReserve, clock, progress);
+            () => ReadMainTip(workspace), (commit, token) => runner.TryReserve(commit, token), clock, progress,
+            new MainFullVerificationAttemptCoordinator(workspace, clock), planForCommit);
+    }
+
+    internal IReadOnlyList<string> CoveredClasses(string commit)
+    {
+        lock (_sync)
+            return _shardCoverage.TryGetValue(commit, out var classes) ? classes.Order(StringComparer.Ordinal).ToArray() : [];
     }
 
     private static string? ReadMainTip(OrchestratorWorkspace workspace)
@@ -50,7 +61,11 @@ internal sealed class MainFullVerificationCoordinator(
     internal MainFullVerificationScheduler.Decision Service(int waitingGoalGates, Func<bool> capacityAdmitted)
     {
         lock (_sync)
-            return ServiceCore(waitingGoalGates, capacityAdmitted);
+        {
+            using var admission = _attempts.TryAcquireAdmission();
+            return admission is null ? MainFullVerificationScheduler.Decision.Deferred :
+                ServiceCore(waitingGoalGates, capacityAdmitted);
+        }
     }
 
     // Waiting goal gates defer a due run only within this grace; past it the run takes the next free slot.
@@ -69,6 +84,8 @@ internal sealed class MainFullVerificationCoordinator(
     {
         lock (_sync)
         {
+            using var admission = _attempts.TryAcquireAdmission();
+            if (admission is null) return false;
             PollCore();
             if (_active is not null || store.Latest("admitted") is not { } previous ||
                 store.Read(previous, "completed") is null)
@@ -107,7 +124,12 @@ internal sealed class MainFullVerificationCoordinator(
         var decision = MainFullVerificationScheduler.Decide(commit, alreadyRequested, previous?.AdmittedAt, now, interval,
             outstanding, waitingGoalGates, capacityAdmitted: true, shortRetryDue: retriesPrevious);
         if (decision != MainFullVerificationScheduler.Decision.Admit) return decision;
-        if (!capacityAdmitted() || reserve(commit!, _stop.Token) is not { } run)
+        if (!capacityAdmitted())
+            return MainFullVerificationScheduler.Decision.Deferred;
+        var plan = planForCommit?.Invoke(commit!)
+            ?.Select(shard => shard with { Classes = shard.Classes.ToArray() }).ToArray();
+        var run = reserve(commit!, _stop.Token);
+        if (run is null)
             return MainFullVerificationScheduler.Decision.Deferred;
 
         try
@@ -117,23 +139,22 @@ internal sealed class MainFullVerificationCoordinator(
             var lastPassed = (passedWithUnconfirmed?.CompletedAt > passed?.CompletedAt
                 ? passedWithUnconfirmed : passed ?? passedWithUnconfirmed)?.Commit;
             var record = store.ReserveAdmission(commit!, retriesPrevious ? previous!.Attempt : 0, now, intervalSeconds);
-            if (record is null)
-            {
-                run.Lease?.Dispose();
-                return MainFullVerificationScheduler.Decision.NotDue;
-            }
+            if (record is null) return MainFullVerificationScheduler.Decision.NotDue;
             var started = clock();
             record = record with { StartedAt = started };
             store.Write("started", record, started);
-            var token = _stop.Token;
-            _execution = Task.Run(() => (Execute(run, lastPassed, token), clock()));
             _active = record;
+            var reserved = run;
+            run = null;
+            _attempts.Start(record, lastPassed, reserved, plan, shards =>
+            {
+                lock (_sync)
+                    if (_active == record) ObserveShards(record, shards);
+            });
         }
-        catch
+        finally
         {
-            run.Lease?.Dispose();
-            _initialized = false;
-            throw;
+            run?.Lease?.Dispose();
         }
 
         progress($"{Event} result=started commit={commit} intervalSeconds={intervalSeconds}");
@@ -143,25 +164,28 @@ internal sealed class MainFullVerificationCoordinator(
     internal void Poll()
     {
         lock (_sync)
-            PollCore();
+        {
+            using var admission = _attempts.TryAcquireAdmission();
+            if (admission is not null) PollCore();
+        }
     }
 
     private void PollCore()
     {
-        if (!_initialized)
-        {
-            if (store.Latest("admitted") is { } pending && store.Read(pending, "completed") is null)
-                Complete(store.Read(pending, "started") ?? pending,
-                    new("interrupted", "conductor-generation-ended"), clock());
-            _initialized = true;
-        }
+        if (_active is null && store.Latest("admitted") is { } pending && store.Read(pending, "completed") is null)
+            _active = store.Read(pending, "started") ?? pending;
 
-        if (_execution is { IsCompleted: true } execution && _active is { } active)
+        if (_active is { } active)
         {
-            var (result, completedAt) = execution.GetAwaiter().GetResult();
-            Complete(active, result, completedAt);
-            _execution = null;
-            _active = null;
+            var completion = _attempts.Observe(active, out var shards);
+            ObserveShards(active, completion?.Result.Shards ?? shards);
+            if (completion is not null)
+            {
+                Complete(active, completion.Result, completion.CompletedAt);
+                _attempts.ReleaseExecution();
+                _active = null;
+                _observedShards = 0;
+            }
         }
 
         if (store.Latest("completed") is { } latest)
@@ -170,22 +194,29 @@ internal sealed class MainFullVerificationCoordinator(
             PublishAttention(incomplete, "incomplete-item-raised", "incomplete");
     }
 
-    private static MainFullVerificationResult Execute(MainFullVerificationRun run, string? lastPassed, CancellationToken token)
+    private void ObserveShards(MainFullVerificationRecord admission, IReadOnlyList<MainFullVerificationResult>? shards)
     {
-        try
+        if (shards is null) return;
+        for (; _observedShards < shards.Count; _observedShards++)
+            PublishShardResult(admission, shards[_observedShards]);
+    }
+
+    private void PublishShardResult(MainFullVerificationRecord admission, MainFullVerificationResult result)
+    {
+        if (ConfirmedFailures(result) is { } failures)
         {
-            using var lease = run.Lease;
-            token.ThrowIfCancellationRequested();
-            var result = run.Execute(lastPassed, token);
-            return token.IsCancellationRequested ? new("interrupted", "conductor-stopped") : result;
+            var record = admission with { Result = result, CompletedAt = clock() };
+            var operation = ShardHoldOperation(result);
+            if (store.Read(admission, operation) is null)
+                WriteHold(record, failures, operation);
+            if (!store.Contains(record.Commit, "hold-published"))
+                store.Write("hold-published", record, clock());
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        else if (result is { Outcome: "passed", ExecutedClasses: { } executed })
         {
-            return new("interrupted", "conductor-stopped");
-        }
-        catch (Exception ex)
-        {
-            return new("incomplete", $"{ex.GetType().Name}: {ex.Message}", FromRunException: true);
+            if (!_shardCoverage.TryGetValue(admission.Commit, out var covered))
+                _shardCoverage.Add(admission.Commit, covered = new(StringComparer.Ordinal));
+            covered.UnionWith(executed);
         }
     }
 
@@ -204,22 +235,27 @@ internal sealed class MainFullVerificationCoordinator(
 
     private void PublishHold(MainFullVerificationRecord record)
     {
-        // Confirmation fills Unconfirmed even when all reruns fail. Older records lack that evidence.
-        if (record.Result is not { Outcome: "failed", Unconfirmed: not null, Failures: { Count: > 0 } failures })
-            return;
-        if (!store.Contains(record.Commit, "hold-published"))
+        if (ConfirmedFailures(record.Result) is { } failures)
         {
-            string? tip;
-            try { tip = mainTip(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { tip = null; }
-            var reason = tip is not null && !string.Equals(tip, record.Commit, StringComparison.OrdinalIgnoreCase)
-                ? "tip-moved" : "confirmed-by-rerun";
-            foreach (var failure in failures.Take(MaxHoldLines))
-                progress($"{HoldEvent} commit={record.Commit} test={OneLine(failure.Test)} landing={failure.Landing ?? "undetermined"} landingGoal={failure.Goal ?? "none"} revert=withheld reason={reason}");
-            store.Write("hold-published", record, clock());
+            if (!store.Contains(record.Commit, "hold-published"))
+                WriteHold(record, failures, "hold-published");
+            PublishAttention(record, "item-raised", "failure");
         }
+        else if (record.Result?.Shards?.FirstOrDefault(shard => ConfirmedFailures(shard) is not null) is { } red)
+            PublishAttention(record with { Result = red }, "item-raised", "failure");
+    }
 
-        PublishAttention(record, "item-raised", "failure");
+    private void WriteHold(MainFullVerificationRecord record, IReadOnlyList<MainFullVerificationFailure> failures,
+        string operation)
+    {
+        string? tip;
+        try { tip = mainTip(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { tip = null; }
+        var reason = tip is not null && !string.Equals(tip, record.Commit, StringComparison.OrdinalIgnoreCase)
+            ? "tip-moved" : "confirmed-by-rerun";
+        foreach (var failure in failures.Take(MaxHoldLines))
+            progress($"{HoldEvent} commit={record.Commit} test={OneLine(failure.Test)} landing={failure.Landing ?? "undetermined"} landingGoal={failure.Goal ?? "none"} revert=withheld reason={reason}");
+        store.Write(operation, record, clock());
     }
 
     private void PublishAttention(MainFullVerificationRecord record, string operation, string category)
@@ -251,27 +287,11 @@ internal sealed class MainFullVerificationCoordinator(
     public void Dispose()
     {
         lock (_sync)
-            DisposeCore();
-    }
-
-    private void DisposeCore()
-    {
-        try
-        {
-            if (_active is not null)
-            {
-                PollCore();
-                if (_active is { } active)
-                {
-                    _stop.Cancel();
-                    Complete(active, new("interrupted", "conductor-stopped"), clock());
-                }
-            }
-        }
-        finally
         {
             _stop.Cancel();
             _stop.Dispose();
+            _attempts.ReleaseExecution();
+            _active = null;
         }
     }
 }

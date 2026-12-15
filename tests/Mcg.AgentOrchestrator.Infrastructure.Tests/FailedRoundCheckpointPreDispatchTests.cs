@@ -200,4 +200,99 @@ public sealed class FailedRoundCheckpointPreDispatchTests
             $"--grep=^Dispatch: {f.DispatchId}$"));
         return reason;
     }
+
+    [Fact]
+    public void FailedEdits_TerminalWorkerBuildFailure_CheckpointsBeforeRetryDispatch()
+    {
+        var additionalPaths = Enumerable.Range(1, 6).Select(index => $"src/Feature/Part{index}.cs").ToArray();
+        var editedPaths = new[] { WorkerBuildApplicabilityFixture.Source, WorkerBuildApplicabilityFixture.Project }
+            .Concat(additionalPaths).Order(StringComparer.Ordinal).ToArray();
+        using var f = new FailedRoundCheckpointFixture(worktree =>
+        {
+            foreach (var path in additionalPaths)
+                File.WriteAllText(Path.Combine(worktree, path), "// Preserve this source edit on retry.");
+        });
+        var workerRule = DispatchFailureDiagnosticMarker.WorkerBuildEvidenceMissing;
+        Assert.Equal(1, f.Worker.LastDispatch!.WorkerBuildProtocolVersion);
+        f.Complete(exitCode: 0, output: File.ReadAllText(f.Process.StandardOutputPath),
+            error: DispatchFailureDiagnosticMarker.Format(workerRule));
+
+        var verification = Assert.IsType<TaskVerificationRecord>(f.Worker.LastVerification);
+        Assert.False(verification.Succeeded);
+        Assert.Equal(WorkTaskStatus.Failed, f.Worker.Status);
+        var failure = DispatchFailureClassifier.Classify(f.Worker, verification);
+        Assert.Equal("worker-build-evidence-missing", TaskOutcomeClassifier.TryExtractRule(failure.ClassifierReceipt));
+        Assert.Contains("worker_build_applicability=terminal-non-success;", failure.EvidenceSummary);
+        Assert.True(Assert.Single(f.Worker.WorkerBuildInvocations).Consumed);
+        var receipt = Assert.IsType<FailedRoundCheckpointReceipt>(f.Worker.LastDispatch!.FailedRoundCheckpointReceipt);
+        Assert.Equal(editedPaths, receipt.DirtyPaths);
+
+        f.Retry();
+        string? escalation = null;
+        string? dispatchHead = null;
+        var advance = f.Driver(_ =>
+        {
+            Assert.Empty(FailedRoundCheckpointFixture.Git(f.Worktree, "status", "--short"));
+            dispatchHead = FailedRoundCheckpointFixture.Git(f.Worktree, "rev-parse", "HEAD");
+            f.Kernel.RecordTaskDispatch(f.Goal.Id, f.Worker.Id, new TaskDispatchRecord(
+                "codex-cli", "retried worker", f.Worktree, f.DispatchedAt.AddMinutes(2)));
+        }, reason => escalation = reason).AdvanceOnce(f.Goal, ConductorAutonomyPolicy.Permissive);
+
+        Assert.Null(escalation);
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(advance.Outcome);
+        Assert.NotNull(dispatchHead);
+        var failedDispatch = f.Worker.DispatchHistory.Single(dispatch => dispatch.DispatchedAt == f.DispatchedAt);
+        var decision = Assert.IsType<FailedRoundCheckpointDecision>(failedDispatch.FailedRoundCheckpointDecision);
+        Assert.Equal(FailedRoundCheckpointOutcome.Committed, decision.Outcome);
+        Assert.Equal(receipt.DispatchId, decision.DispatchId);
+        Assert.Equal(dispatchHead, decision.CommitSha);
+        var committedPaths = FailedRoundCheckpointFixture.Git(f.Worktree,
+            "diff-tree", "--no-commit-id", "--name-only", "-r", dispatchHead);
+        Assert.Equal(editedPaths, committedPaths.Split('\n', StringSplitOptions.TrimEntries));
+    }
+
+    [Theory]
+    [InlineData("no-receipt")]
+    [InlineData("path-list-mismatch")]
+    [InlineData("unrelated-staged-path")]
+    [InlineData("commit-failed")]
+    public void FailedEdits_CheckpointDeclines_EscalationIncludesCauseAndDirtyPaths(string cause)
+    {
+        using var f = new FailedRoundCheckpointFixture();
+        if (cause == "no-receipt")
+        {
+            f.Complete();
+            f.WriteEdits();
+        }
+        else
+        {
+            f.WriteEdits();
+            if (cause == "unrelated-staged-path")
+            {
+                Directory.CreateDirectory(Path.Combine(f.Worktree, ".scratch"));
+                File.WriteAllText(Path.Combine(f.Worktree, ".scratch", "debris.txt"), "unrelated staged content");
+                FailedRoundCheckpointFixture.Git(f.Worktree, "add", ".scratch/debris.txt");
+            }
+            f.Complete();
+            var receipt = Assert.IsType<FailedRoundCheckpointReceipt>(f.Worker.LastDispatch!.FailedRoundCheckpointReceipt);
+            if (cause == "path-list-mismatch")
+                f.Kernel.RecordFailedRoundCheckpointReceipt(f.Goal.Id, f.Worker.Id, receipt with { DirtyPaths = ["seed.txt"] });
+        }
+        f.Retry();
+
+        var committer = cause == "commit-failed"
+            ? new DispatchWorktreeCommitter(runGit: (path, args) => args[0] == "commit"
+                ? new GitCli.GitResult(1, "", "injected commit failure") : GitCli.Run(path, args))
+            : null;
+        string? escalation = null;
+        var advance = f.Driver(_ => Assert.Fail("A declined checkpoint must hold dirty edits."),
+            reason => escalation = reason, committer).AdvanceOnce(f.Goal, ConductorAutonomyPolicy.Permissive);
+
+        Assert.IsType<ConductorAdvanceOutcome.Escalated>(advance.Outcome);
+        Assert.NotNull(escalation);
+        Assert.Contains("conductor integration cannot start from a dirty worktree.", escalation);
+        Assert.Contains("new-untracked.txt", escalation);
+        Assert.Contains("seed.txt", escalation);
+        Assert.EndsWith(Environment.NewLine + $"Failed-round checkpoint declined: {cause}.", escalation);
+    }
 }

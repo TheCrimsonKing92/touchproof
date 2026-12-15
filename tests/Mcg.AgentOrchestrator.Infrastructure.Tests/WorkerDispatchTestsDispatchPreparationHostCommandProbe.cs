@@ -136,7 +136,7 @@ public sealed class WorkerDispatchTestsDispatchPreparationHostCommandProbe : Wor
             agents,
             profiles,
             checkpointBeforeWorkerStart: (_, _, _, _) => checkpointCalls++,
-            runner: new BackgroundDispatchRunner(disableProcessStart: true),
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
             sandboxOptions: DisabledSandbox,
             commandExists: startProbe,
             claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);

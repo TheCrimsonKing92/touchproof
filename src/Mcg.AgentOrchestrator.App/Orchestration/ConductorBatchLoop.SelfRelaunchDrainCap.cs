@@ -22,8 +22,7 @@ internal sealed partial class ConductorBatchLoop
     private ConductorUpgradeDrainEpisode? StartUpgradeDrain(
         ConductorSelfRelaunchRequest request, AgentOrchestratorKernel kernel, int tick, TimeSpan elapsed)
     {
-        if (_readPendingSchemaStepKinds is null ||
-            !StateSchemaCompatibility.RequiresQuiescence(_readPendingSchemaStepKinds(request)))
+        if (!SupervisedPendingSchemaStepReader.RequiresUpgradeDrain(_readPendingSchemaStepKinds, request))
             return null;
 
         var selection = ConductorUpgradeDrainBound.Resolve(ParseRelaunchDrainCapOverride(_readRelaunchDrainCap()), kernel,

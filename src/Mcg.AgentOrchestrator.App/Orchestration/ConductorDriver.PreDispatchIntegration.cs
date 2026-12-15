@@ -28,7 +28,7 @@ internal sealed partial class ConductorDriver
                 ? " Dirty paths: " + string.Join(", ", status.CommitWorthyPaths.Take(20)) +
                   (status.CommitWorthyPaths.Count > 20 ? $" (+{status.CommitWorthyPaths.Count - 20} more)" : "")
                 : "";
-            return DeveloperIntegrationFailure(
+            return DeveloperBranchIntegrationResult.RejectWorktreeStatus(status.Succeeded,
                 $"Goal branch {branch} has uncommitted changes; conductor integration cannot start from a dirty worktree." + paths);
         }
 

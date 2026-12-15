@@ -25,7 +25,7 @@ public sealed class WorkerBuildScopeDispatchOwnershipTests(WorkerBuildScopeDispa
         {
             var checkpointReached = false;
             var startInvoked = false;
-            var runner = new BackgroundDispatchRunner(fixture.Clock, disableProcessStart: false,
+            var runner = new BackgroundDispatchRunner(fixture.Clock, launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: false,
                 startProcess: _ => { startInvoked = true; throw new InvalidOperationException("Unexpected process start."); });
             var rejection = Assert.Throws<DispatchRecordWriteException>(() => runner.TryStartLatestDispatch(
                 fixture.Kernel, fixture.GoalId, fixture.SuccessorId, Path.Combine(fixture.Main, "start-logs"),

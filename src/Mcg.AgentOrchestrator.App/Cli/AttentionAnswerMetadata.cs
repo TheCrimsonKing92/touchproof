@@ -79,15 +79,43 @@ internal static class AttentionAnswerMetadata
 
     private static bool IsAnswerMetadataValueFlag(string part) =>
         part is "--operator-actor" or "--actor-kind" or "--evidence" or "--precedent" or
-            "--idempotency-key" or "--route" or "--cause" or "--amendment";
+            "--idempotency-key" or "--route" or "--cause" or "--amendment" or "--verdict";
 
-    internal static void ValidateBriefEdits(CliExecutionContext context, Goal goal,
+    internal static string ResolveClarificationTarget(
+        CollaborationItem clarification, string answer, bool routed, OperatorEvidenceVerdict? verdict)
+    {
+        if (verdict is not null)
+            throw new ArgumentException(OperatorEvidenceWaitAnswerOutcome.VerdictTargetError);
+        return FeasibilityAnswerForm.RequireSubmittable(clarification, answer, routed).Id;
+    }
+
+    internal static void ValidateAnswerMetadata(CliExecutionContext context, Goal goal,
         (OperatorAnswerTargetKind Kind, string Id) target, OperatorScopeGrant? grant,
         PlannerBriefAmendmentDisposition? amendmentDisposition,
-        CollaborationItem? clarification, OperatorCriterionOwnerMapping? mapping)
+        CollaborationItem? clarification, OperatorCriterionOwnerMapping? mapping,
+        OperatorEvidenceVerdict? verdict, string? route, string answer)
     {
         try
         {
+            if (verdict is { } value)
+            {
+                var request = target.Kind == OperatorAnswerTargetKind.HumanInput
+                    ? context.Kernel.HumanInputRequests.FirstOrDefault(item => item.Id.Value == target.Id && item.GoalId == goal.Id)
+                    : null;
+                var obligation = OperatorEvidenceWaitAnswerOutcome.RequireVerdictObligation(goal, request, value);
+                if (route is not null || amendmentDisposition is not null || grant is not null || mapping is not null)
+                    throw new InvalidOperationException(OperatorEvidenceWaitAnswerOutcome.VerdictCombinedEditError);
+
+                // Completed waits can be submitted again with the original idempotency key.
+                // The coordinator uses that answer's persisted gate selection when it replays.
+                if (request is { IsCompleted: false } &&
+                    (obligation.ReceiptId is not null || obligation.PriorReceipts is { Count: > 0 }))
+                {
+                    var attemptId = OperatorEvidenceWaitAnswerOutcome.ReadLatestPassedAttemptId(
+                        context.Workspace.OrchestratorDirectory, goal.Id, obligation);
+                    OperatorEvidenceWaitAnswerOutcome.ValidateVerdictReceipt(obligation, attemptId, value, answer);
+                }
+            }
             if (mapping is not null)
             {
                 BriefCriterionOwnerEditor.RequireEligibleTarget(goal, clarification?.CorrelationKey);
@@ -126,18 +154,42 @@ internal static class AttentionAnswerMetadata
         return ("developer", parsedCause.ToString());
     }
 
-    internal static IReadOnlyList<string> WithoutAnswerMetadataFlags(IReadOnlyList<string> parts)
+    internal static bool IsVerdictFlag(string part) =>
+        part.Equals("--verdict", StringComparison.OrdinalIgnoreCase) ||
+        part.StartsWith("--verdict=", StringComparison.OrdinalIgnoreCase);
+
+    internal static IReadOnlyList<string> WithoutAnswerMetadataFlags(IReadOnlyList<string> parts,
+        out OperatorEvidenceVerdict? verdict)
     {
+        verdict = null;
         var filtered = new List<string>();
         for (var index = 0; index < parts.Count; index++)
         {
-            if (IsAnswerMetadataValueFlag(parts[index]))
+            var part = parts[index];
+            if (IsVerdictFlag(part))
+            {
+                var inlineVerdict = part.Contains('=');
+                if (!inlineVerdict && (index + 1 == parts.Count || parts[index + 1].StartsWith("--", StringComparison.Ordinal)))
+                    throw new ArgumentException("--verdict requires a value.");
+                var value = inlineVerdict ? part["--verdict=".Length..] : parts[++index];
+                var parsed = value.ToLowerInvariant() switch
+                {
+                    "passed" => OperatorEvidenceVerdict.Passed,
+                    "failed" => OperatorEvidenceVerdict.Failed,
+                    _ => throw new ArgumentException("--verdict accepts only passed or failed.")
+                };
+                if (verdict is not null && verdict != parsed)
+                    throw new ArgumentException("--verdict was supplied with conflicting values.");
+                verdict = parsed;
+                continue;
+            }
+            if (IsAnswerMetadataValueFlag(part))
             {
                 if (++index >= parts.Count)
                     throw new ArgumentException($"{parts[index - 1]} requires a value.");
                 continue;
             }
-            filtered.Add(parts[index]);
+            filtered.Add(part);
         }
         return filtered;
     }

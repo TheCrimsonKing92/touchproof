@@ -265,6 +265,31 @@ internal sealed class AcceptanceSelectedExecutionSession(
 
     internal bool RepackedLane(string name) => Applied && _plan!.RepackedSourceLanes.Contains(name, StringComparer.Ordinal);
 
+    internal (IReadOnlyList<Check> Checks, IReadOnlyList<AcceptanceTestLane> Lanes, IReadOnlyList<Check> Advisory,
+        bool StructuralCoverageApplies, bool ChecksRewritten)? PrepareDispatch(
+        IReadOnlyList<Check> effective, IReadOnlyList<Check>? scoped, IReadOnlyList<Check> deferred,
+        IReadOnlyList<AcceptanceTestLane> lanes, IReadOnlyList<Check> required, bool structuralCoverageApplies,
+        AcceptanceAttemptExecutionOwner owner, Func<string, IReadOnlyList<Check>> loadAdvisory)
+    {
+        var scopedNames = scoped?.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
+        var scopedDispatch = scopedNames is null ? effective : effective.Where(check =>
+            !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) || scopedNames.Contains(check.Name)).ToArray();
+        var deferredNames = deferred.Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
+        var executable = deferredNames.Count == 0 ? scopedDispatch : scopedDispatch.Where(check => !deferredNames.Contains(check.Name)).ToArray();
+        var (checks, dispatchedLanes) = RemoveClassOverlap(executable, lanes, required, structuralCoverageApplies, owner.MainTreeReuse);
+        var advisory = loadAdvisory(worktreePath);
+        if (owner.MainShardClasses is not { } classes)
+            return (checks, dispatchedLanes, advisory, structuralCoverageApplies, !ReferenceEquals(checks, executable));
+
+        if (deferred.Count > 0 || RestrictToMainShard(checks, dispatchedLanes, classes) is not { } shard ||
+            RestrictToMainShard(advisory, [], classes) is not { } shardAdvisory)
+            return null;
+
+        // Whole-suite structural coverage requires classes outside this attempt. Main verification
+        // proves the supplied shard's coverage from its executed TRX rows instead.
+        return (shard.Checks, shard.Lanes, shardAdvisory.Checks, false, true);
+    }
+
     internal (IReadOnlyList<Check> Checks, IReadOnlyList<AcceptanceTestLane> Lanes) RemoveClassOverlap(
         IReadOnlyList<Check> dispatched, IReadOnlyList<AcceptanceTestLane> lanes, IReadOnlyList<Check> required,
         bool structuralCoverageApplies = false, AcceptanceMainTreeReuse? reuse = null)
@@ -421,6 +446,48 @@ internal sealed class AcceptanceSelectedExecutionSession(
             lanes.Select(lane => updatedLanes[lane.Name]).ToArray());
     }
 
+    internal const string MainShardSelectionUnavailable = "shard-selection-unavailable";
+
+    internal (IReadOnlyList<Check> Checks, IReadOnlyList<AcceptanceTestLane> Lanes)? RestrictToMainShard(
+        IReadOnlyList<Check> checks, IReadOnlyList<AcceptanceTestLane> lanes, IReadOnlySet<string> classes)
+    {
+        if (classes.Count == 0) return null;
+        var rewrites = new Dictionary<Check, Check>();
+        var narrowedLanes = lanes.ToDictionary(lane => lane.Name, StringComparer.Ordinal);
+        var orderedClasses = classes.Order(StringComparer.Ordinal).ToArray();
+        try
+        {
+            // Each name must translate to one exact selector before it can enter a filter.
+            if (orderedClasses.Any(name => !AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(
+                    "FullyQualifiedName=" + name).SequenceEqual(["--filter-class", name], StringComparer.Ordinal)))
+                return null;
+
+            foreach (var check in checks)
+            {
+                if (check.Type.Equals("crosswalk-test", StringComparison.OrdinalIgnoreCase)) return null;
+                if (!check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase)) continue;
+                if (check.Project?.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) != true ||
+                    !AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check) ||
+                    check.FocusedEvidenceTokens.Count > 0 || ClassSelection.TryCreate(check) is not { } selection)
+                    return null;
+
+                var narrowed = selection.KeepShardClasses(orderedClasses);
+                rewrites.Add(check, narrowed);
+                foreach (var lane in lanes.Where(lane => IsExecutionLane(check, selection.Filter, lane)))
+                    narrowedLanes[lane.Name] = lane with
+                    {
+                        Filter = AcceptanceCheckCommandBuilder.ExtractMtpCompatibleArguments(narrowed.Arguments, [])!,
+                        AllowsEmptySelection = narrowed.AllowsEmptySelection,
+                        SelectedCosts = narrowed.SelectedCosts
+                    };
+            }
+        }
+        catch (InvalidOperationException) { return null; }
+
+        return (checks.Select(check => rewrites.GetValueOrDefault(check, check)).ToArray(),
+            lanes.Select(lane => narrowedLanes[lane.Name]).ToArray());
+    }
+
     internal IReadOnlySet<string>? ReadTreeReusedClasses(string project) =>
         _treeReusedClassesByProject.GetValueOrDefault(NormalizePath(project)!);
 
@@ -516,6 +583,22 @@ internal sealed class AcceptanceSelectedExecutionSession(
                     string.Concat(tokens.Where(token => token.Contains('!')).Select(token => "&" + token))
                 : (string.IsNullOrWhiteSpace(Filter) ? "" : "(" + Filter + ")&") +
                     string.Join('&', removed.Select(name => "FullyQualifiedName!=" + name));
+            return RewriteFilter(filter, removed);
+        }
+
+        internal Check KeepShardClasses(string[] planned)
+        {
+            var kept = planned.Where(Includes).ToArray();
+            // Keep the scheduled check identity even when its intersection with the shard is empty.
+            var filter = kept.Length == 0
+                ? $"FullyQualifiedName={planned[0]}&FullyQualifiedName!={planned[0]}"
+                : string.Join('|', kept.Select(name => "FullyQualifiedName=" + name)) +
+                    string.Concat(ExcludedTraits.Order(StringComparer.Ordinal).Select(trait => "&" + trait.Replace("=", "!=")));
+            return RewriteFilter(filter, ExactClasses.Except(kept, StringComparer.Ordinal).ToArray());
+        }
+
+        private Check RewriteFilter(string filter, string[] removed)
+        {
             _ = AcceptanceCheckCommandBuilder.TranslateResolvedLaneFilter(filter).ToArray();
             var arguments = Check.Arguments.ToList();
             var filterIndex = arguments.FindLastIndex(argument => argument.Equals("--filter", StringComparison.OrdinalIgnoreCase));

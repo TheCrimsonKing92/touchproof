@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed record MainFullVerificationRecord(
@@ -8,7 +10,11 @@ internal sealed record MainFullVerificationRecord(
 internal sealed record MainFullVerificationResult(
     string Outcome, string? Detail = null, IReadOnlyList<MainFullVerificationFailure>? Failures = null,
     bool FromRunException = false, IReadOnlyList<string>? Unconfirmed = null,
-    int ReusedClassCount = 0, IReadOnlyList<string>? ReusedFromAttempts = null, int? ExecutedClassCount = null)
+    int ReusedClassCount = 0, IReadOnlyList<string>? ReusedFromAttempts = null, int? ExecutedClassCount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ShardOrdinal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ShardCount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? ExecutedClasses = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<MainFullVerificationResult>? Shards = null)
 {
     internal const string PassedWithUnconfirmed = "passed-with-unconfirmed";
 }
