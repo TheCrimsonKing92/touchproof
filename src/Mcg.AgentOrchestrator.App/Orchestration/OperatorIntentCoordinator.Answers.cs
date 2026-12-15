@@ -132,7 +132,7 @@ internal sealed partial class OperatorIntentCoordinator
                 ReviseAnsweredBrief(kernel, goal, intent, payload, replayBrief);
                 var replayOutcome = route is null && replayRequest is not null &&
                     string.Equals(replayRequest.Answer, payload.Text.Trim(), StringComparison.Ordinal)
-                    ? OperatorEvidenceWaitAnswerOutcome.Describe(goal, replayRequest)
+                    ? OperatorEvidenceWaitAnswerOutcome.Describe(goal, replayRequest, TryResolveGoalHead)
                     : null;
                 RecordAnswerTimeline(kernel, goal, intent, payload, priorReceipt,
                     route is null ? replayOutcome ?? "applied" : "applied; routed developer");
@@ -260,7 +260,7 @@ internal sealed partial class OperatorIntentCoordinator
             RequireIntegrationScopeAfterAnswer(kernel, goal, payload);
             ReviseAnsweredBrief(kernel, goal, intent, payload, revisedBrief);
             var obligationOutcome = route is null && answeredRequest is not null
-                ? OperatorEvidenceWaitAnswerOutcome.Describe(goal, answeredRequest)
+                ? OperatorEvidenceWaitAnswerOutcome.Describe(goal, answeredRequest, TryResolveGoalHead)
                 : null;
             RecordAnswerTimeline(kernel, goal, intent, payload, receipt,
                 routeOnly ? "answer-already-recorded; routed developer" :

@@ -4,7 +4,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class OperatorEvidenceWaitAnswerOutcome
 {
-    internal static string? Describe(Goal goal, HumanInputRequest request)
+    internal static string? Describe(Goal goal, HumanInputRequest request, Func<GoalId, string?> resolveGoalHead)
     {
         if (request.Kind != HumanWaitKind.ProspectiveAcceptanceEvidence ||
             !string.Equals(request.EvidenceOwner, "operator", StringComparison.OrdinalIgnoreCase) ||
@@ -27,14 +27,16 @@ internal static class OperatorEvidenceWaitAnswerOutcome
             return null;
         }
 
-        var boundCandidate = string.IsNullOrWhiteSpace(obligation.ExpectedCandidateSha)
-            ? obligation.CandidateSha : obligation.ExpectedCandidateSha;
-        if (!goal.GetOutstandingCriterionEvidenceObligations(boundCandidate).Contains(obligation))
+        var currentCandidate = resolveGoalHead(goal.Id);
+        if (!goal.GetOutstandingCriterionEvidenceObligations(currentCandidate).Contains(obligation))
         {
             return null;
         }
 
-        var candidate = string.IsNullOrWhiteSpace(boundCandidate) ? "<candidate-sha>" : boundCandidate;
+        var boundCandidate = string.IsNullOrWhiteSpace(obligation.ExpectedCandidateSha)
+            ? obligation.CandidateSha : obligation.ExpectedCandidateSha;
+        var commandCandidate = string.IsNullOrWhiteSpace(boundCandidate) ? currentCandidate : boundCandidate;
+        var candidate = string.IsNullOrWhiteSpace(commandCandidate) ? "<candidate-sha>" : commandCandidate;
         var scope = obligation.RequiredScope;
         var quotedScope = scope.Any(char.IsWhiteSpace) ? $"\"{scope}\"" : scope;
         return $"applied; obligation {obligation.Id} state={obligation.State}; Operator record: " +

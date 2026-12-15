@@ -65,6 +65,23 @@ public sealed class OperatorEvidenceWaitAnswerOutcomeTests
         Assert.Equal($"Applied answer to goal {harness.Goal.Id.Value[..8]}.", appliedOutcome);
     }
 
+    [Fact]
+    public async Task StaleOperatorObligationAnswerReportsRecordedStateAndBoundCandidate()
+    {
+        using var harness = new Harness(CriterionEvidenceOwner.Operator);
+        var satisfied = harness.Kernel.RecordCriterionEvidence(harness.Goal.Id, harness.Obligation.Id,
+            CriterionEvidenceOwner.Operator, Candidate, "passed-observation", Scope, true, "Observed the candidate.");
+        Assert.True(satisfied.HasSatisfiedEvidenceFor(Candidate));
+        harness.GoalHead = "fedcba9876543210fedcba9876543210fedcba98";
+
+        var (timelineOutcome, appliedOutcome) = await harness.ApplyAnswer();
+
+        Assert.Contains($"obligation {satisfied.Id} state=Satisfied", timelineOutcome, StringComparison.Ordinal);
+        Assert.Contains($"`criterion-evidence-record --goal {harness.Goal.Id.Value} {satisfied.Id} operator " +
+            $"{Candidate} <receipt-id> \"{Scope}\" <passed|failed> <detail>`", timelineOutcome, StringComparison.Ordinal);
+        Assert.EndsWith(timelineOutcome, appliedOutcome, StringComparison.Ordinal);
+    }
+
     private sealed class Harness : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), $"operator-evidence-answer-{Guid.NewGuid():N}");
@@ -103,11 +120,13 @@ public sealed class OperatorEvidenceWaitAnswerOutcomeTests
             var workspace = OrchestratorWorkspace.ForDirectory(_root);
             var decisions = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
             _intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
-            _coordinator = new OperatorIntentCoordinator(_intents, decisions: decisions, goalStateVersionResolver: _ => 0);
+            _coordinator = new OperatorIntentCoordinator(_intents, goalHeadResolver: _ => GoalHead,
+                decisions: decisions, goalStateVersionResolver: _ => 0);
         }
 
         internal AgentOrchestratorKernel Kernel { get; } = new();
         internal Goal Goal { get; }
+        internal string GoalHead { get; set; } = Candidate;
         internal CriterionEvidenceObligation Obligation { get; }
         internal HumanInputRequest Request { get; }
 
