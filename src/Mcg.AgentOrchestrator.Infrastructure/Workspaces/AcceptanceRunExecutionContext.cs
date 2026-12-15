@@ -94,6 +94,7 @@ public sealed record AcceptanceRunExecutionOptions(
     internal long? TreeOutputStoreMaxBytes { get; init; }
     internal AcceptanceAttemptArtifactCustodyContext? ArtifactCustody { get; init; }
     internal AcceptanceMainTreeReuse? MainTreeReuse { get; init; }
+    internal IReadOnlySet<string>? MainShardClasses { get; init; }
 }
 
 internal sealed record AcceptanceMainTreeReuse(
@@ -162,6 +163,7 @@ internal abstract class AcceptanceRunExecutionOwner : IAcceptanceRunExecutionCon
     internal string? GateRunIdentity => _options.GateRunIdentity;
     internal string? ProjectHomeDirectory => _options.ProjectHomeDirectory;
     internal AcceptanceMainTreeReuse? MainTreeReuse => _options.MainTreeReuse;
+    internal IReadOnlySet<string>? MainShardClasses => _options.MainShardClasses;
     public AcceptanceFocusedRunBinding? FocusedRunBinding => _options.FocusedRunBinding;
     public virtual string? TreeRevision => null;
     internal bool CohortRemoteLanes => _options.CohortRemoteLanes;
