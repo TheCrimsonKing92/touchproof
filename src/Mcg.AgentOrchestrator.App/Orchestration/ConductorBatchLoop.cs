@@ -581,10 +581,8 @@ internal sealed partial class ConductorBatchLoop
                 return new(SelfRelaunchDrainDisposition.ContinueTick);
             }
 
-            EmitProgress(
-                $"LOOP_RELAUNCH_REBUILD tick={totalTicks} goal={pendingSelfRelaunch.GoalId} active=0 admitting=false");
+            EmitProgress($"LOOP_RELAUNCH_REBUILD tick={totalTicks} goal={pendingSelfRelaunch.GoalId} active=0 admitting=false");
             ConductorSelfRelaunchResult relaunchResult;
-            failedRelaunchRetry = (failedRelaunchRetry ?? new(pendingSelfRelaunch)).BeginAttempt();
             try
             {
                 relaunchResult = _selfRelaunch!(pendingSelfRelaunch);
@@ -600,6 +598,8 @@ internal sealed partial class ConductorBatchLoop
                         "Self-relaunch failed without confirming incumbent authority; refusing to continue the conductor loop.",
                         ex));
             }
+            failedRelaunchRetry = relaunchResult.HeldForSupervisor ? null :
+                (failedRelaunchRetry ?? new(pendingSelfRelaunch)).BeginAttempt();
             if (relaunchResult.HandedOff)
             {
                 selfRelaunchHandoff = relaunchResult.Handoff;
@@ -619,7 +619,7 @@ internal sealed partial class ConductorBatchLoop
             }
 
             EmitProgress(ConductorDiagnosticText.FormatContinuableRelaunchFailure(totalTicks, pendingSelfRelaunch.GoalId, relaunchResult, SanitizeHandoffDetail));
-            failedRelaunchRetry = failedRelaunchRetry.ScheduleRetry($"tick={tick}", line => EmitProgress(line));
+            failedRelaunchRetry = failedRelaunchRetry?.ScheduleRetry($"tick={tick}", line => EmitProgress(line));
             deferredSelfRelaunch = failedRelaunchRetry is { } retry ? (retry.Request, null) : null;
             selfRelaunchRetryAfterTick = failedRelaunchRetry is not null ? tick : null;
             (pendingSelfRelaunch, upgradeDrain) = (null, null);

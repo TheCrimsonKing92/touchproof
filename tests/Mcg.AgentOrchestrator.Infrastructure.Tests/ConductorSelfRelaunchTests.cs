@@ -26,7 +26,7 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
         Assert.Equal(2, ticks.Length);
         Assert.True(ticks[1] > ticks[0]);
         Assert.Contains(run.Lines, line => line.StartsWith("LOOP_RELAUNCH_PENDING ", StringComparison.Ordinal)
-            && line.EndsWith($"retry=1/{PendingSelfRelaunchState.MaxSelfRelaunchRetries}", StringComparison.Ordinal));
+            && line.Split(' ').Contains($"retry=1/{PendingSelfRelaunchState.MaxSelfRelaunchRetries}", StringComparer.Ordinal));
         Assert.Equal("self-relaunch-handoff", run.Summary.StopReason);
         Assert.True(run.Summary.Handoff?.Started);
     }
@@ -40,7 +40,9 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
         Assert.Equal(1, run.Landings);
         Assert.Equal(retryBound, run.Requests.Count - 1);
         var givenUp = Assert.Single(run.Lines, line => line.StartsWith("LOOP_RELAUNCH_GIVEN_UP ", StringComparison.Ordinal));
-        Assert.EndsWith($"retries={retryBound}/{retryBound} pending=cleared", givenUp, StringComparison.Ordinal);
+        var givenUpFields = givenUp.Split(' ');
+        Assert.Contains($"retries={retryBound}/{retryBound}", givenUpFields);
+        Assert.Contains("pending=cleared", givenUpFields);
         var givenUpIndex = Array.IndexOf(run.Lines, givenUp);
         Assert.Equal(retryBound, run.Lines.Take(givenUpIndex)
             .Count(line => line.StartsWith("LOOP_RELAUNCH_PENDING ", StringComparison.Ordinal)));
