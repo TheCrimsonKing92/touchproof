@@ -142,9 +142,9 @@ internal sealed partial class ConductorDriver
         {
             goal = GetCurrentGoal(goal);
             _clearAcceptanceFailure(goal);
-            var evidenceHold = AcceptanceCriterionEvidence.RecordAndCreateHold(
-                goal, acceptance, _cohortKernel ?? _conductorTickKernel, _integrationBranch, _executionDirectory, _resolveAcceptanceHeads);
-            if (evidenceHold is not null)
+            if (AcceptanceCriterionEvidence.RecordAndCreateHold(goal, acceptance,
+                    _cohortKernel ?? _conductorTickKernel, _integrationBranch, _executionDirectory,
+                    _resolveAcceptanceHeads, _cohortWorkspace?.OrchestratorDirectory) is { } evidenceHold)
             {
                 return MakeResult(goal.Id.Value, goalPrefix, policy, AttachCriterionEvidenceCompletionDecision(acceptance, evidenceHold));
             }
