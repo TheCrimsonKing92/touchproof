@@ -89,8 +89,9 @@ internal sealed partial class ConductorConflictIntegration(
             }
         }
         if (round is null || worktree is null || task is null || task.Id.Value != round.DeveloperTaskId ||
-            (!round.QueuedDispatch && task.PendingRetryCause != RetryCause.MainDriftConflict && round.ScopeDecisions is not { Length: > 0 }) ||
-            round.RetryAt is null || task.LatestRetryAt != round.RetryAt ||
+            (!round.QueuedDispatch && (round.RetryAt is null ||
+                (task.PendingRetryCause != RetryCause.MainDriftConflict && round.ScopeDecisions is not { Length: > 0 }))) ||
+            task.LatestRetryAt != round.RetryAt ||
             ReadRef(worktree, "HEAD") != round.OriginalHead || ReadRef(worktree, integrationBranch) != round.MainSha)
         {
             if (worktree is not null) RetireStaleRound(goal, worktree, "dispatch");
@@ -111,8 +112,7 @@ internal sealed partial class ConductorConflictIntegration(
 
     private (Round Round, string Note)? TryRecordQueued(Goal goal, TaskSpec task, string worktree, DeveloperBranchIntegrationResult result)
     {
-        // The dispatch marker requires the task's real retry timestamp to authorize the dirty merge.
-        if (task.PendingRetryCause == RetryCause.MainDriftConflict || task.LatestRetryAt is not { } retryAt ||
+        if (task.PendingRetryCause == RetryCause.MainDriftConflict ||
             result.Status != DeveloperBranchIntegrationStatus.Conflict || result.ConflictPaths.Count == 0)
             return null;
 
@@ -137,7 +137,7 @@ internal sealed partial class ConductorConflictIntegration(
 
         var paths = result.ConflictPaths.Order(StringComparer.Ordinal).ToArray();
         var note = BuildNote(worktree, original, main, paths, objectiveReader ?? ReadObjective, out var prefixes);
-        var round = new Round(original, main, paths, task.Id.Value, prefixes, RetryAt: retryAt,
+        var round = new Round(original, main, paths, task.Id.Value, prefixes, RetryAt: task.LatestRetryAt,
             RoundId: Guid.NewGuid().ToString("N"), QueuedDispatch: true);
         Save(goal, round, GoalOperationStatus.Begin);
         return (round, note);

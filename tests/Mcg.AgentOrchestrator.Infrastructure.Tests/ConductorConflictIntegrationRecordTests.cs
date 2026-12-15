@@ -180,6 +180,7 @@ public sealed class ConductorConflictIntegrationRecordTests
         const string otherPath = "src/Other.cs";
         using var fixture = new Fixture(
             files: kind == "truncated" ? [widget, new(otherPath, "base\n", "main\n", "goal\n")] : [widget],
+            verifyDeveloper: kind != "repeat",
             afterInner: (git, result) =>
             {
                 Assert.Equal(DeveloperBranchIntegrationStatus.Conflict, result.Status);
@@ -208,12 +209,14 @@ public sealed class ConductorConflictIntegrationRecordTests
                 }
                 return result;
             });
-        fixture.Kernel.RetryTaskAutomatically(fixture.Goal.Id, fixture.Developer.Id, "finding feedback",
-            RetryCause.NewSourceFinding, authoritativeRetryFeedback: true);
+        if (kind != "repeat")
+            fixture.Kernel.RetryTaskAutomatically(fixture.Goal.Id, fixture.Developer.Id, "finding feedback",
+                RetryCause.NewSourceFinding, authoritativeRetryFeedback: true);
         Assert.Equal(WorkTaskStatus.Assigned, fixture.Developer.Status);
         var candidate = fixture.GitFixture;
         if (kind == "repeat")
         {
+            Assert.Null(fixture.Developer.LatestRetryAt);
             Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted,
                 fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal).Status);
             Git(candidate.Worktree, "merge", "--abort");

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -92,26 +93,55 @@ public sealed class ConductorConflictIntegrationAdmissionTests
     }
 
     [Fact]
-    public void Dispatch_WithoutRetryTimestamp_LeavesWorktreeReadyForOperator()
+    public void Dispatch_FirstAttempt_RecordsAndAdmitsQueuedRoundWithoutRetry()
     {
         using var fixture = new Fixture(verifyDeveloper: false);
+        var git = fixture.GitFixture;
         Assert.Equal(WorkTaskStatus.Assigned, fixture.Developer.Status);
+        Assert.Equal(RetryCause.Unknown, fixture.Developer.PendingRetryCause);
         Assert.Null(fixture.Developer.LatestRetryAt);
 
         var result = fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
 
-        Assert.Same(fixture.InnerResult, result);
-        Assert.Equal(GuardText(fixture.Goal), result.Message);
-        Assert.Empty(GoalOperationJournal.Read(fixture.GitFixture.Repository, fixture.Goal.Id).Entries);
-        fixture.GitFixture.AssertRestored();
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted, result.Status);
+        Assert.True(result.CanDispatch);
+        Assert.Equal(GoalOperationStatus.Begin, fixture.Entry.Status);
+        using var journal = JsonDocument.Parse(fixture.Entry.Detail!);
+        var round = journal.RootElement;
+        Assert.Equal(fixture.Developer.Id.Value, round.GetProperty("DeveloperTaskId").GetString());
+        Assert.Null(round.GetProperty("RetryAt").Deserialize<DateTimeOffset?>());
+        Assert.Equal(new[] { WidgetPath }, fixture.InnerResult!.ConflictPaths);
+        Assert.Equal(fixture.InnerResult.ConflictPaths, round.GetProperty("ConflictPaths").Deserialize<string[]>());
+        Assert.Equal(new[] { WidgetPath }, result.ConflictPaths);
+        Assert.Empty(result.ApprovedAdditionalPaths);
+        Assert.Equal(git.MainHead, Git(git.Worktree, "rev-parse", "MERGE_HEAD").Trim());
+        Assert.True(ConductorConflictIntegrationMarker.Admits(fixture.Developer, git.Worktree));
+
+        ConductorConflictIntegrationMarker.Remove(git.Worktree);
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted,
+            fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal).Status);
+        Assert.Equal(1, fixture.InnerCalls);
+        Assert.True(ConductorConflictIntegrationMarker.Admits(fixture.Developer, git.Worktree));
+        Assert.Equal(0, fixture.RetryCalls);
+        Assert.Null(fixture.Developer.LatestRetryAt);
+        Assert.Equal(RetryCause.Unknown, fixture.Developer.PendingRetryCause);
+        using var timeline = JsonDocument.Parse(WorkerProfileDispatcher.SerializeSemanticTimeline(
+            fixture.Goal.Timeline, git.Worktree, Path.Combine(git.Worktree, ".orchestrator-context")));
+        var note = Assert.Single(timeline.RootElement.EnumerateArray(), evt =>
+            evt.GetProperty("TaskId").GetString() == fixture.Developer.Id.Value &&
+            evt.GetProperty("Kind").GetString() == nameof(ProgressKind.TaskNote));
+        Assert.EndsWith(ClosingProcedure, note.GetProperty("Message").GetString());
     }
 
-    [Fact]
-    public void Dispatch_QueuedRound_AllowsDispatchAndRejectsOutsideResolutionPath()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Dispatch_QueuedRound_AllowsDispatchAndRejectsOutsideResolutionPath(bool withRetry)
     {
-        using var fixture = new Fixture();
-        fixture.Kernel.RetryTaskAutomatically(fixture.Goal.Id, fixture.Developer.Id, "finding feedback",
-            RetryCause.NewSourceFinding, authoritativeRetryFeedback: true);
+        using var fixture = new Fixture(verifyDeveloper: withRetry);
+        if (withRetry)
+            fixture.Kernel.RetryTaskAutomatically(fixture.Goal.Id, fixture.Developer.Id, "finding feedback",
+                RetryCause.NewSourceFinding, authoritativeRetryFeedback: true);
 
         var result = fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
 
@@ -125,6 +155,60 @@ public sealed class ConductorConflictIntegrationAdmissionTests
         Assert.Contains("scope check: changed outside recorded paths: src/Other.cs", failure);
         Assert.Equal(0, fixture.BuildCalls);
         fixture.GitFixture.AssertRestored();
+    }
+
+    [Theory]
+    [InlineData(RetryCause.MainDriftConflict, true)]
+    [InlineData(RetryCause.NewSourceFinding, false)]
+    public void Marker_LegacyWithoutCause_RequiresMainDrift(RetryCause cause, bool allowed)
+    {
+        using var fixture = new Fixture();
+        fixture.Admit();
+        if (cause != RetryCause.MainDriftConflict)
+            fixture.Kernel.RetryTaskAutomatically(fixture.Goal.Id, fixture.Developer.Id, "finding feedback",
+                cause, authoritativeRetryFeedback: true);
+        Assert.Equal(cause, fixture.Developer.PendingRetryCause);
+        var git = fixture.GitFixture;
+        var legacy = new
+        {
+            TaskId = fixture.Developer.Id.Value,
+            RetryAt = Assert.IsType<DateTimeOffset>(fixture.Developer.LatestRetryAt),
+            git.OriginalHead,
+            MainSha = git.MainHead
+        };
+        File.WriteAllText(ConductorConflictIntegrationValidateTests.MarkerPath(git.Worktree), JsonSerializer.Serialize(legacy));
+
+        Assert.Equal(allowed, ConductorConflictIntegrationMarker.Admits(fixture.Developer, git.Worktree));
+    }
+
+    [Theory]
+    [InlineData("TaskId")]
+    [InlineData("RetryAt")]
+    [InlineData("OriginalHead")]
+    [InlineData("MainSha")]
+    [InlineData("RetryCauseRecorded")]
+    public void Marker_FirstAttempt_RejectsMismatchedAdmission(string field)
+    {
+        using var fixture = new Fixture(verifyDeveloper: false);
+        var git = fixture.GitFixture;
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted,
+            fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal).Status);
+        Assert.True(ConductorConflictIntegrationMarker.Admits(fixture.Developer, git.Worktree));
+
+        var path = ConductorConflictIntegrationValidateTests.MarkerPath(git.Worktree);
+        var marker = Assert.IsType<JsonObject>(JsonNode.Parse(File.ReadAllText(path)));
+        marker[field] = field switch
+        {
+            "TaskId" => JsonValue.Create(TaskId.New().Value),
+            "RetryAt" => JsonValue.Create(DateTimeOffset.UnixEpoch),
+            "OriginalHead" => JsonValue.Create(git.MainHead),
+            "MainSha" => JsonValue.Create(git.OriginalHead),
+            "RetryCauseRecorded" => JsonValue.Create(false),
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+        File.WriteAllText(path, marker.ToJsonString());
+
+        Assert.False(ConductorConflictIntegrationMarker.Admits(fixture.Developer, git.Worktree));
     }
 
     [Theory]
