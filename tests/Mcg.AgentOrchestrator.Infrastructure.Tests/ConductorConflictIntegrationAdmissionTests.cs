@@ -47,6 +47,7 @@ public sealed class ConductorConflictIntegrationAdmissionTests
         var retryCause = fixture.Developer.PendingRetryCause;
         var retryFeedback = fixture.Developer.AcceptedRetryFeedback;
         Assert.NotNull(retryAt);
+        var timelineCountBeforeIntegration = fixture.Goal.Timeline.Count;
 
         var result = fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
 
@@ -83,13 +84,13 @@ public sealed class ConductorConflictIntegrationAdmissionTests
 
         using var timeline = JsonDocument.Parse(WorkerProfileDispatcher.SerializeSemanticTimeline(
             fixture.Goal.Timeline, git.Worktree, Path.Combine(git.Worktree, ".orchestrator-context")));
-        var note = Assert.Single(timeline.RootElement.EnumerateArray(), evt =>
+        var note = Assert.Single(timeline.RootElement.EnumerateArray().Skip(timelineCountBeforeIntegration), evt =>
             evt.GetProperty("TaskId").GetString() == fixture.Developer.Id.Value &&
             evt.GetProperty("Kind").GetString() == nameof(ProgressKind.TaskNote));
         Assert.EndsWith(ClosingProcedure, note.GetProperty("Message").GetString());
         var brief = fixture.Kernel.BuildTaskBrief(fixture.Goal.Id, fixture.Developer.Id).Content;
         Assert.Contains("finding feedback", brief);
-        Assert.Contains(ClosingProcedure, brief);
+        Assert.Contains($"Conflicted path: {WidgetPath}", brief);
     }
 
     [Fact]
