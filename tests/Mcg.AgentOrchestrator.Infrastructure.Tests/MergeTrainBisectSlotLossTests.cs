@@ -208,7 +208,7 @@ public sealed class MergeTrainBisectSlotLossTests(CohortCandidateTemplate templa
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(workspace.OrchestratorDirectory, "parallel-attempts"), workspace.IntegrationBranch,
                 buildStorageRoot: cleanup.BuildStorageRoot,
-                acquireCohortStableSlotRound: (_, label, token) =>
+                acquireCohortStableSlotRound: (_, label, _, token) =>
                     DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
                         TimeSpan.Zero, storageRoot: cleanup.BuildStorageRoot, holderLabel: label,
                         cancellationToken: token),
