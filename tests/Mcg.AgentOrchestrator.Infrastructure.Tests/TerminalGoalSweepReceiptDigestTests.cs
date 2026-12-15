@@ -35,7 +35,7 @@ public sealed class TerminalGoalSweepReceiptDigestTests
             };
             using var scanDeadline = WorktreeScanDeadline.UseFactory((root, site) =>
                 expireRefresh && root == worktree && site == nameof(WorktreeTreeDigest) && refreshAttempts.Count == 1
-                    ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(3)
+                    ? WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(1)
                     : null);
             var workspace = OrchestratorWorkspace.ForDirectory(fixture.Root) with { SqliteStatePath = fixture.StatePath };
             var coordinator = new ReconcileSweepRemediationCoordinator(
@@ -60,7 +60,7 @@ public sealed class TerminalGoalSweepReceiptDigestTests
                 Assert.Equal("scan-deadline", kind);
                 Assert.Equal(fixture.GoalId.Value, goalId);
                 Assert.Contains($"task={fixture.TaskId.Value}", line, StringComparison.Ordinal);
-                Assert.Contains($"worktree={JsonSerializer.Serialize(worktree)} entries=2 elapsed_ms=60000", line, StringComparison.Ordinal);
+                Assert.Contains($"worktree={JsonSerializer.Serialize(worktree)} entries=0 elapsed_ms=60000", line, StringComparison.Ordinal);
             }
             else
             {
@@ -121,7 +121,7 @@ public sealed class TerminalGoalSweepReceiptDigestTests
                         return null;
 
                     deadlineScanStarted = true;
-                    return WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(3);
+                    return WorktreeChangeSetScannerDeadlineTests.DeadlineAfter(1);
                 }))
                 {
                     sweep = TerminalGoalSweep.Run(kernel, first.Root, TrunkBranchName.Default, dispatchRunner: runner);
@@ -140,7 +140,7 @@ public sealed class TerminalGoalSweepReceiptDigestTests
             var line = Assert.Single(sweep.Events);
             Assert.Equal($"SWEEP_SCAN_DEADLINE kind=scan-deadline goal={first.GoalId.Value} task={first.TaskId.Value} " +
                 $"dispatch={BackgroundDispatchRunner.BuildDispatchId(first.GoalId, first.TaskId, first.Task.LastDispatch!)} " +
-                $"worktree={JsonSerializer.Serialize(firstRoot)} entries=2 elapsed_ms=60000", line);
+                $"worktree={JsonSerializer.Serialize(firstRoot)} entries=0 elapsed_ms=60000", line);
             Assert.True(ConductProgressEventClassifier.TryClassify(line, out var kind, out var goalId));
             Assert.Equal("scan-deadline", kind);
             Assert.Equal(first.GoalId.Value, goalId);

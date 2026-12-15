@@ -1,8 +1,10 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
+// Parallel-safe: fixture repositories, cache scopes, and observers are isolated to each test.
 public sealed class WorktreeScanCacheTests
 {
     [Fact]
@@ -52,6 +54,92 @@ public sealed class WorktreeScanCacheTests
         Assert.Equal(2L, cache.Scans);
         Assert.Equal(6L, cache.CacheHits);
         Assert.Equal("worktree-scan:2:6", cache.Format());
+    }
+
+    [Fact]
+    public void SharedScanReadsDeadlineClockOncePerEntryBatch()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var ignored = Directory.CreateDirectory(Path.Combine(fixture.Repo, "ignored")).FullName;
+        var baselineReads = CountSharedScanClockReads();
+
+        const int extraEntries = 512;
+        for (var i = 0; i < extraEntries; i++)
+            File.WriteAllText(Path.Combine(ignored, $"entry-{i}.txt"), "ignored\n");
+
+        // Each added ignored file costs one observation recheck. Two batches add two entry samples.
+        Assert.Equal(extraEntries + 2, CountSharedScanClockReads() - baselineReads);
+
+        int CountSharedScanClockReads()
+        {
+            var clock = new WorktreeChangeSetScannerDeadlineTests.ScanClock(int.MaxValue);
+            using var deadline = WorktreeScanDeadline.UseFactory((_, _) => new(clock, TimeSpan.FromSeconds(60)));
+            var cache = new WorktreeScanCache(_ => false, fixture.ReadEnvironment);
+            using var scope = cache.Activate();
+            var status = GoalWorktrees.InspectCandidateWorktreeStatus(fixture.Repo);
+            Assert.True(status.Succeeded, status.Error);
+            Assert.False(status.IsDirty);
+            Assert.Null(WorktreeChangeSetScanner.LastDeclineReason);
+            Assert.Equal(1L, cache.Scans);
+            Assert.True(clock.Reads > 0);
+            return clock.Reads;
+        }
+    }
+
+    [Fact]
+    public void RoutedStatusCallersShareOneScanPerTick()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var root = CreateDirtyLinkedWorktree(fixture);
+        var normal = ReadDirectStatus(root, WorktreeChangeSetScanner.StatusUntracked.Normal);
+        var all = ReadDirectStatus(root, WorktreeChangeSetScanner.StatusUntracked.All);
+        var cache = new WorktreeScanCache(_ => false, fixture.ReadEnvironment);
+        using var scope = cache.Activate();
+        var beforeScans = cache.Scans;
+        var beforeHits = cache.CacheHits;
+        var launchedCommands = new List<string>();
+        using var observer = FixtureGitLaunchBudget.ObserveThreadStarts(start =>
+            launchedCommands.Add(start.ArgumentList[GitCli.HardeningArguments.Count]));
+
+        AssertRoutedStatusMatchesDirectScan(root, normal, all);
+
+        Assert.Equal(1L, cache.Scans - beforeScans);
+        Assert.Equal(2L, cache.CacheHits - beforeHits);
+        Assert.DoesNotContain("status", launchedCommands);
+    }
+
+    [Fact]
+    public void RoutedStatusCallersWithoutActiveCacheMatchDirectScan()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var root = CreateDirtyLinkedWorktree(fixture);
+        Assert.Null(WorktreeScanCache.Current);
+        var normal = ReadDirectStatus(root, WorktreeChangeSetScanner.StatusUntracked.Normal);
+        var all = ReadDirectStatus(root, WorktreeChangeSetScanner.StatusUntracked.All);
+
+        AssertRoutedStatusMatchesDirectScan(root, normal, all);
+    }
+
+    [Fact]
+    public void RoutedReadAfterIndexChangeRescans()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var cache = new WorktreeScanCache(_ => false, fixture.ReadEnvironment);
+        using var scope = cache.Activate();
+        Assert.True(WorkerGitContext.TryRunGit(fixture.Repo, ["status", "--short"], out var before, scanStatus: true));
+        Assert.Empty(before);
+        Assert.Equal("worktree-scan:1:0", cache.Format());
+
+        File.WriteAllText(Path.Combine(fixture.Repo, "new.txt"), "new content\n");
+        var index = Path.Combine(fixture.Repo, ".git", "index");
+        var originalWriteTime = File.GetLastWriteTimeUtc(index);
+        File.SetLastWriteTimeUtc(index, originalWriteTime.AddMinutes(-1));
+        Assert.NotEqual(originalWriteTime, File.GetLastWriteTimeUtc(index));
+
+        Assert.True(WorkerGitContext.TryRunGit(fixture.Repo, ["status", "--short"], out var after, scanStatus: true));
+        Assert.Equal("?? new.txt\n", after);
+        Assert.Null(WorktreeChangeSetScanner.LastDeclineReason);
+        Assert.Equal("worktree-scan:2:0", cache.Format());
     }
 
     [Fact]
@@ -134,5 +222,48 @@ public sealed class WorktreeScanCacheTests
             Assert.Equal("worktree-scan:1:0", secondCache.Format());
         }
         Assert.Null(WorktreeScanCache.Current);
+    }
+
+    private const string StatusBranch = "goal-status";
+
+    private static string CreateDirtyLinkedWorktree(WorktreeTreeDigestFixture fixture)
+    {
+        var root = Path.Combine(fixture.Root, StatusBranch);
+        fixture.Git("worktree", "add", "-b", StatusBranch, root, "HEAD");
+        File.WriteAllText(Path.Combine(root, "tracked.txt"), "changed\n");
+        Directory.CreateDirectory(Path.Combine(root, "notes"));
+        File.WriteAllText(Path.Combine(root, "notes", "new.txt"), "new content\n");
+        return root;
+    }
+
+    private static string ReadDirectStatus(string root, WorktreeChangeSetScanner.StatusUntracked untracked)
+    {
+        Assert.True(WorktreeChangeSetScanner.TryReadStatusOutput(root, nameof(WorktreeScanCacheTests), untracked,
+            nulDelimited: false, out var status, out var deadline), WorktreeChangeSetScanner.LastDeclineReason);
+        Assert.Null(deadline);
+        return status.Output;
+    }
+
+    private static void AssertRoutedStatusMatchesDirectScan(string root, string normal, string all)
+    {
+        Assert.Equal(" M tracked.txt\n?? notes/\n", normal);
+        Assert.Equal(" M tracked.txt\n?? notes/new.txt\n", all);
+        var paths = GitCli.ParseCommitWorthyStatusPaths(all);
+        var findings = new List<string>();
+        WorkerProfileDispatcher.AddWorktreeCleanlinessFinding(findings,
+            new(TaskId.New(), "Check worktree status", AgentRole.Developer), root);
+        Assert.Equal($"blocked: worktree has {paths.Length} uncommitted change(s) before dispatch; " +
+            $"paths=[{string.Join(", ", paths)}]; commit, stash, or clean the goal workspace first", Assert.Single(findings));
+
+        Assert.True(WorkerGitContext.TryRunGit(root, ["status", "--short"], out var output, scanStatus: true));
+        Assert.Equal(normal, output);
+
+        var inspection = new DispatchWorktreeCommitter().InspectGoalWorktree(
+            root, GoalId.New(), DateTimeOffset.UnixEpoch, expectedBranch: StatusBranch);
+        Assert.True(inspection.IsAvailable, inspection.GitReceipt);
+        Assert.False(inspection.Evidence.IsClean);
+        Assert.Equal(DispatchWorktreeCommitter.ComputeDirtyStateHash(all), inspection.Evidence.DirtyStateHash);
+        Assert.Equal("M tracked.txt | ?? notes/new.txt", inspection.Evidence.StatusShort);
+        Assert.Equal(paths, inspection.Evidence.DirtyPaths.ToArray());
     }
 }

@@ -597,7 +597,7 @@ internal static class GitCli
     }
 
     internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, string scanSite)
-        => InspectWorktreeStatus(workingDirectory, scanSite, useTickCache: false);
+        => InspectWorktreeStatus(workingDirectory, scanSite, useTickCache: true);
 
     internal static WorktreeStatusInspection InspectWorktreeStatus(string workingDirectory, string scanSite, bool useTickCache)
     {
