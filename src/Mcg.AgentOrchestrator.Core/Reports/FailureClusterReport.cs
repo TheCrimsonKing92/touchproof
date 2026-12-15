@@ -69,9 +69,11 @@ public static class FailureClusterReport
             else if (e.EventType == "TaskRetried") row.Paid++;
         }
 
-        AddGates(clusters, conductEvents.Where(e => e.EventKind != DailyEventKind &&
+        var conduct = conductEvents as IReadOnlyList<FailureClusterConductEvent> ?? conductEvents.ToArray();
+        AddGates(clusters, conduct.Where(e => e.EventKind != DailyEventKind &&
             e.Timestamp >= since && e.Timestamp < until).OrderBy(e => e.Timestamp).ToArray(),
-            events.Select(e => e.GoalId).Distinct(StringComparer.Ordinal).ToArray());
+            events.Select(e => e.GoalId).Distinct(StringComparer.Ordinal).ToArray(),
+            GateFailureCauseClassifier.IndexCancellations(conduct));
         var touches = operatorTouches.Where(t => t.At >= since && t.At < until).ToArray();
         var dispatches = events.Where(IsDispatch).GroupBy(e => e.GoalId)
             .ToDictionary(g => g.Key, g => g.Select(e => e.Timestamp).ToArray());
@@ -140,7 +142,7 @@ public static class FailureClusterReport
         return Regex.Replace(message, @"\s+", " ").Trim();
     }
 
-    private static string? Token(string message, string name)
+    internal static string? Token(string message, string name)
     {
         var match = Regex.Match(message, @"(?:^|[\s;=])" + Regex.Escape(name) + @"=([^\s;,""']+)");
         return match.Success ? match.Groups[1].Value : null;
@@ -179,7 +181,8 @@ public static class FailureClusterReport
         return row;
     }
 
-    private static void AddGates(Dictionary<string, Accumulator> rows, FailureClusterConductEvent[] events, string[] goalIds)
+    private static void AddGates(Dictionary<string, Accumulator> rows, FailureClusterConductEvent[] events,
+        string[] goalIds, ILookup<string, FailureClusterConductEvent> cancellations)
     {
         var exits = events.Where(e => e.Detail.StartsWith("ACCEPTANCE_COHORT_EXIT ", StringComparison.Ordinal)).ToArray();
         var seen = new HashSet<(string Goal, string Identity)>();
@@ -188,11 +191,7 @@ public static class FailureClusterReport
             var matches = goalIds.Where(goal => SameGoal(goal, id)).Take(2).ToArray();
             return matches.Length == 1 ? matches[0] : id;
         }
-        static string[] Members(string detail)
-        {
-            var match = Regex.Match(detail, @"(?:^|\s)members=([^\s;]+)");
-            return match.Success ? match.Groups[1].Value.Split(',') : [];
-        }
+        static string[] Members(string detail) => MemberList(detail)?.Split(',') ?? [];
         foreach (var phase in events)
         {
             var outcome = Token(phase.Detail, "outcome");
@@ -213,12 +212,13 @@ public static class FailureClusterReport
             var identity = attempt ?? (Token(phase.Detail, "cohort") + "/" +
                 (exit?.Timestamp ?? phase.Timestamp).ToString("O", CultureInfo.InvariantCulture));
             var marker = exit is null ? "outcome=" + outcome : Marker(exit.Detail) ?? "outcome=" + outcome;
-            var message = "gate-phase-breakdown " + marker;
-            var row = Get(rows, Key("GateAttempt", null, message, marker), "GateAttempt", null, message, marker, null);
             var members = Members(exit?.Detail ?? phase.Detail).Select(Canonical).Order(StringComparer.Ordinal).ToArray();
             var owner = members.Length > 0 ? string.Join(',', members) : goal;
             // Cohort progress is emitted once per member. Its elapsed time belongs to one attempt.
             if (!seen.Add((owner, identity))) continue;
+            var cause = GateFailureCauseClassifier.Classify(outcome!, attempt, goal, cancellations);
+            var message = $"gate-phase-breakdown {marker} cause={cause}";
+            var row = Get(rows, Key("GateAttempt", null, message, marker), "GateAttempt", null, message, marker, null);
             row.Add(goal, phase.Timestamp);
             foreach (var member in members) row.AddGoal(member, phase.Timestamp);
             if (exit is not null) row.Last = exit.Timestamp > row.Last ? exit.Timestamp : row.Last;
@@ -226,7 +226,13 @@ public static class FailureClusterReport
         }
     }
 
-    private static bool SameGoal(string left, string? right) => right is not null &&
+    internal static string? MemberList(string detail)
+    {
+        var match = Regex.Match(detail, @"(?:^|\s)members=([^\s;]+)");
+        return match.Success ? match.Groups[1].Value : null;
+    }
+
+    internal static bool SameGoal(string left, string? right) => right is not null &&
         (left == right || (Math.Min(left.Length, right.Length) >= 8 &&
             (left.StartsWith(right, StringComparison.Ordinal) || right.StartsWith(left, StringComparison.Ordinal))));
 
