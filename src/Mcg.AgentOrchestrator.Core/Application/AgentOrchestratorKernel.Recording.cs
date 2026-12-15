@@ -585,7 +585,7 @@ public sealed partial class AgentOrchestratorKernel
         if (task.RequiredRole == AgentRole.Reviewer && verifiedSuccess)
             new ReviewerVerdictEvidenceClosure(_humanInputRequestLock, _clock, (g, t, k, m) => Append(g, t, k, m))
                 .Close(goal, task, verification, HumanInputRequests, ReviewerEvidenceAncestry.Bind(task.LastDispatch.WorkingDirectory, reviewerEvidenceAncestry),
-                    ReviewerEvidenceMainIntegration.Bind(task.LastDispatch.WorkingDirectory, reviewerEvidenceMainIntegration));
+                    ReviewerEvidenceMainIntegration.Bind(task.LastDispatch, reviewerEvidenceMainIntegration));
         ProgressFailurePayload? failure = null;
         ReportWorkerTaskProgress(goalId, taskId,
             outcome.Kind == DispatchOutcomeKind.VerifiedSuccess ? WorkTaskStatus.Completed : WorkTaskStatus.Failed,

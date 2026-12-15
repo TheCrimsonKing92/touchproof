@@ -25,11 +25,20 @@ internal static class CliWorkerDispatchPreparation
         context.Kernel.RecordTaskDispatch(goal.Id, task.Id, new TaskDispatchRecord(parts[2], preparation.Command,
             workerExecutionDirectory, DateTimeOffset.UtcNow, PromptCharacterCount: preparation.PromptCharacterCount,
             FindingContractVersion: AgentOutputDirectives.GetFindingContractVersion(briefSource, brief),
-            WorkerToolsDirectory: workerTools));
+            WorkerToolsDirectory: workerTools,
+            ReviewerIntegrationBranch: task.RequiredRole == AgentRole.Reviewer ? context.Workspace.IntegrationBranch : null));
         PrerequisiteEvidenceTrimNote.RecordIfTrimmed(context.Kernel, goal.Id, task.Id, brief);
         Console.WriteLine($"Prompt: {preparation.PromptPath}");
         TaskTextView.PrintTask(goal, task);
         return true;
+    }
+
+    internal static void RecordCommandDispatch(CliExecutionContext context, TaskSpec task, string workerName, string command)
+    {
+        var dispatch = new TaskDispatchRecord(workerName, command, CliGoalWorkerDirectory.Resolve(context), DateTimeOffset.UtcNow,
+            WorkerToolsDirectory: ResolveWorkerTools(context, task),
+            ReviewerIntegrationBranch: task.RequiredRole == AgentRole.Reviewer ? context.Workspace.IntegrationBranch : null);
+        context.Kernel.RecordTaskDispatch(context.CurrentGoal!.Id, task.Id, dispatch);
     }
 
     internal static (Goal Goal, TaskSpec Task) RefreshBeforeLaunch(
@@ -41,7 +50,7 @@ internal static class CliWorkerDispatchPreparation
         return (context.Kernel.GetGoal(goal.Id), context.Kernel.GetTask(goal.Id, task.Id));
     }
 
-    internal static string? ResolveWorkerTools(CliExecutionContext context, TaskSpec task) =>
+    private static string? ResolveWorkerTools(CliExecutionContext context, TaskSpec task) =>
         GoalDispatchOperations.CreateWorkerToolsInstaller(OrchestratorHome.ResolveForLaunch(context.Workspace.ExecutionDirectory))
             ?.ResolveForDispatch(context.Kernel, context.CurrentGoal!.Id, task);
 }

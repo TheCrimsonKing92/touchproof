@@ -8,11 +8,10 @@ public static class ReviewerEvidenceMainIntegrationRange
     private const int GitTimeoutMilliseconds = 10_000;
 
     [ModuleInitializer]
-    internal static void Register() => ReviewerEvidenceMainIntegration.Register(
-        static (directory, expected, reviewed) => IsMainOnlyIntegration(directory, expected, reviewed));
+    internal static void Register() => ReviewerEvidenceMainIntegration.Register(IsMainOnlyIntegration);
 
     public static bool IsMainOnlyIntegration(string directory, string expectedCommit, string reviewedCommit,
-        string integrationBranch = TrunkBranchName.Default)
+        string integrationBranch)
     {
         if (!Directory.Exists(directory) || string.IsNullOrWhiteSpace(integrationBranch) ||
             string.IsNullOrWhiteSpace(expectedCommit) || string.IsNullOrWhiteSpace(reviewedCommit)) return false;

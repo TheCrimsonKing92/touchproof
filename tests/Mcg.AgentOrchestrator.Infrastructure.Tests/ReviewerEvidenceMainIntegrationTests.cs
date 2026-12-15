@@ -8,17 +8,20 @@ public sealed class ReviewerEvidenceMainIntegrationTests
     private const string SkippedPrefix = "REVIEWER_VERDICT_EVIDENCE_SKIPPED";
     private static readonly DateTimeOffset DispatchTime = new(2026, 10, 22, 12, 0, 0, TimeSpan.Zero);
 
-    [Fact]
-    public void ReviewerPassOnMainMergeCompletesRequest()
+    [Theory]
+    [InlineData("main")]
+    [InlineData("release")]
+    public void ReviewerPassOnConfiguredIntegrationMergeCompletesRequest(string integrationBranch)
     {
         using var repo = new ConductorOnlyCandidateRangeTests.Repository();
         var expected = repo.Reviewed;
-        repo.Merge();
+        if (integrationBranch == "release") AdvanceRelease(repo);
+        repo.Git("merge", "--no-ff", integrationBranch, "-m", "Integrate configured branch");
         var reviewed = repo.Head;
-        Assert.Equal($"{expected} {repo.Git("rev-parse", "main")}", repo.Git("show", "-s", "--format=%P", reviewed));
-        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, expected, reviewed));
+        Assert.Equal($"{expected} {repo.Git("rev-parse", integrationBranch)}", repo.Git("show", "-s", "--format=%P", reviewed));
+        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, expected, reviewed, integrationBranch));
 
-        var (kernel, goal, request) = RecordPassingReview(repo.Root, expected, reviewed);
+        var (kernel, goal, request) = RecordPassingReview(repo.Root, expected, reviewed, integrationBranch);
 
         Assert.True(request.IsCompleted);
         Assert.Empty(kernel.GetPendingHumanInput(goal.Id));
@@ -30,17 +33,34 @@ public sealed class ReviewerEvidenceMainIntegrationTests
         Assert.DoesNotContain(goal.Timeline, item => item.Message.StartsWith(SkippedPrefix, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("release")]
+    [InlineData(null)]
+    public void ReviewerPassOnMainMergeRequiresMatchingIntegrationBranch(string? integrationBranch)
+    {
+        using var repo = new ConductorOnlyCandidateRangeTests.Repository();
+        AdvanceRelease(repo);
+        repo.Merge();
+        var reviewed = repo.Head;
+        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reviewed, "main"));
+        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reviewed, "release"));
+
+        var (kernel, goal, request) = RecordPassingReview(repo.Root, repo.Reviewed, reviewed, integrationBranch);
+
+        AssertPendingCandidateMismatch(kernel, goal, request, repo.Reviewed, reviewed);
+    }
+
     [Fact]
     public void ReviewerPassWithChangedGoalDiffLeavesRequestPending()
     {
         using var repo = new ConductorOnlyCandidateRangeTests.Repository();
         repo.Merge();
         var mainMerge = repo.Head;
-        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, mainMerge));
+        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, mainMerge, "main"));
         repo.Write("goal.txt", "Different goal-side work\n");
         var reviewed = ConductorOnlyCandidateRangeTests.Commit(repo.Root);
         Assert.Equal(mainMerge, repo.Git("rev-parse", $"{reviewed}^"));
-        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reviewed));
+        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reviewed, "main"));
 
         var (kernel, goal, request) = RecordPassingReview(repo.Root, repo.Reviewed, reviewed);
 
@@ -54,15 +74,15 @@ public sealed class ReviewerEvidenceMainIntegrationTests
         var goalBase = repo.Git("merge-base", "main", repo.Reviewed);
         repo.Merge();
         var mainMerge = repo.Head;
-        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, mainMerge));
-        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, mainMerge, repo.Reviewed));
+        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, mainMerge, "main"));
+        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, mainMerge, repo.Reviewed, "main"));
 
         repo.Git("checkout", "-b", "sibling", goalBase);
         repo.Write("goal.txt", "reviewed goal work\n");
         var sibling = ConductorOnlyCandidateRangeTests.Commit(repo.Root, subject: "Same goal patch on a sibling branch");
         Assert.NotEqual(repo.Reviewed, sibling);
         Assert.Empty(repo.Git("diff", repo.Reviewed, sibling));
-        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, sibling, mainMerge));
+        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, sibling, mainMerge, "main"));
     }
 
     [Fact]
@@ -72,14 +92,14 @@ public sealed class ReviewerEvidenceMainIntegrationTests
         var goalBase = repo.Git("merge-base", "main", repo.Reviewed);
         repo.Merge();
         var mainMerge = repo.Head;
-        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, mainMerge));
-        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, goalBase, mainMerge));
+        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, mainMerge, "main"));
+        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, goalBase, mainMerge, "main"));
 
         repo.Git("revert", "--no-edit", repo.Reviewed);
         var reverted = repo.Head;
         Assert.Empty(repo.Git("diff", "main", reverted));
-        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reverted));
-        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, goalBase, reverted));
+        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reverted, "main"));
+        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, goalBase, reverted, "main"));
     }
 
     [Fact]
@@ -89,12 +109,12 @@ public sealed class ReviewerEvidenceMainIntegrationTests
         repo.Merge();
         var reviewed = repo.Head;
         var missingCommit = new string('0', 40);
-        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reviewed));
-        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, missingCommit, reviewed));
-        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, missingCommit));
+        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reviewed, "main"));
+        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, missingCommit, reviewed, "main"));
+        Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, missingCommit, "main"));
         Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reviewed, "missing"));
         Assert.False(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(
-            Path.Combine(repo.Root, "missing"), repo.Reviewed, reviewed));
+            Path.Combine(repo.Root, "missing"), repo.Reviewed, reviewed, "main"));
     }
 
     [Fact]
@@ -103,10 +123,10 @@ public sealed class ReviewerEvidenceMainIntegrationTests
         using var repo = new ConductorOnlyCandidateRangeTests.Repository();
         repo.Merge();
         var reviewed = repo.Head;
-        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reviewed));
+        Assert.True(ReviewerEvidenceMainIntegrationRange.IsMainOnlyIntegration(repo.Root, repo.Reviewed, reviewed, "main"));
         var calls = new List<(string Expected, string Reviewed)>();
 
-        var (kernel, goal, request) = RecordPassingReview(repo.Root, repo.Reviewed, reviewed, (expected, candidate) =>
+        var (kernel, goal, request) = RecordPassingReview(repo.Root, repo.Reviewed, reviewed, "main", (expected, candidate) =>
         {
             calls.Add((expected, candidate));
             throw new InvalidOperationException("Git evidence unavailable.");
@@ -114,6 +134,14 @@ public sealed class ReviewerEvidenceMainIntegrationTests
 
         Assert.Equal((repo.Reviewed, reviewed), Assert.Single(calls));
         AssertPendingCandidateMismatch(kernel, goal, request, repo.Reviewed, reviewed);
+    }
+
+    private static void AdvanceRelease(ConductorOnlyCandidateRangeTests.Repository repo)
+    {
+        repo.Git("checkout", "-b", "release", $"{repo.Reviewed}^");
+        repo.Write("release.txt", "release advancement\n");
+        ConductorOnlyCandidateRangeTests.Commit(repo.Root);
+        repo.Git("checkout", "goal");
     }
 
     private static void AssertPendingCandidateMismatch(AgentOrchestratorKernel kernel, Goal goal,
@@ -130,7 +158,8 @@ public sealed class ReviewerEvidenceMainIntegrationTests
     }
 
     private static (AgentOrchestratorKernel Kernel, Goal Goal, HumanInputRequest Request) RecordPassingReview(
-        string directory, string expected, string reviewed, Func<string, string, bool>? isMainIntegration = null)
+        string directory, string expected, string reviewed, string? integrationBranch = "main",
+        Func<string, string, bool>? isMainIntegration = null)
     {
         RuntimeHelpers.RunModuleConstructor(typeof(ReviewerEvidenceMainIntegrationRange).Module.ModuleHandle);
         var kernel = new AgentOrchestratorKernel();
@@ -155,7 +184,13 @@ public sealed class ReviewerEvidenceMainIntegrationTests
         Assert.Same(request, Assert.Single(kernel.GetPendingHumanInput(goal.Id)));
 
         var startedAt = DispatchTime.AddSeconds(1);
-        kernel.RecordTaskDispatch(goal.Id, reviewer.Id, new TaskDispatchRecord("codex-cli", "review", directory, startedAt, BaseCommit: reviewed));
+        kernel.RecordTaskDispatch(goal.Id, reviewer.Id, new TaskDispatchRecord("codex-cli", "review", directory, startedAt,
+            BaseCommit: reviewed, ReviewerIntegrationBranch: integrationBranch));
+        kernel = AgentOrchestratorKernel.FromSnapshot(kernel.ExportSnapshot());
+        goal = kernel.GetGoal(goal.Id);
+        reviewer = goal.FindTask(reviewer.Id);
+        Assert.Equal(integrationBranch, reviewer.LastDispatch!.ReviewerIntegrationBranch);
+        request = Assert.Single(kernel.GetPendingHumanInput(goal.Id));
         const string output = """
             WORKER_RESULT:
             files: none
