@@ -154,7 +154,7 @@ public sealed class MergeTrainGateOnlySlotsBusyDeferralTests(MergeTrainDeferralS
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(workspace.OrchestratorDirectory, "parallel-attempts"), workspace.IntegrationBranch,
                 buildStorageRoot: cleanup.BuildStorageRoot,
-                acquireCohortStableSlotRound: (identity, label, token) =>
+                acquireCohortStableSlotRound: (identity, label, _, token) =>
                 {
                     token.ThrowIfCancellationRequested();
                     scenario.Identity ??= identity;

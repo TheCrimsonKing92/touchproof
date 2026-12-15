@@ -51,6 +51,49 @@ public sealed class BuildSlotTreeReferenceAcquirerTests
         Assert.EndsWith(" head=" + commit, reason);
     }
 
+    [Fact]
+    public void MergeTrainRounds_RecordsTheBuiltCommit()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var workspace = fixture.Workspace;
+        var root = workspace.ExecutionDirectory;
+        var acceptance = new ConductorParallelAcceptanceAttemptCoordinator(workspace.OrchestratorDirectory,
+            "main", executionDirectory: root, buildStorageRoot: new(Path.Combine(root, "build-storage")));
+        var commit = new string('b', 40);
+
+        string journal;
+        using (var lease = Assert.IsType<DotnetBuildEnvironmentLease>(acceptance.AcquireCohortStableSlotLeaseInRounds(
+            "train-id", "merge-train:k", 1, CancellationToken.None, treeReference: commit)))
+        {
+            Assert.Equal(commit, lease.Environment.TreeReference);
+            journal = Path.Combine(Path.GetDirectoryName(lease.Environment.ExecutionLockPath)!, BuildSlotHoldRecord.JournalFileName);
+        }
+        var reason = ReadHoldReason(journal);
+        Assert.StartsWith("holder=merge-train:", reason);
+        Assert.EndsWith(" head=" + commit, reason);
+    }
+
+    [Fact]
+    public void Rounds_WithoutTreeReference_RecordsNoHeadOrTree()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var workspace = fixture.Workspace;
+        var root = workspace.ExecutionDirectory;
+        var acceptance = new ConductorParallelAcceptanceAttemptCoordinator(workspace.OrchestratorDirectory,
+            "main", executionDirectory: root, buildStorageRoot: new(Path.Combine(root, "build-storage")));
+
+        string journal;
+        using (var lease = Assert.IsType<DotnetBuildEnvironmentLease>(acceptance.AcquireCohortStableSlotLeaseInRounds(
+            "train-id", "merge-train:k", 1, CancellationToken.None)))
+        {
+            journal = Path.Combine(Path.GetDirectoryName(lease.Environment.ExecutionLockPath)!, BuildSlotHoldRecord.JournalFileName);
+        }
+        var reason = ReadHoldReason(journal);
+        Assert.StartsWith("holder=merge-train:", reason);
+        Assert.DoesNotContain(" head=", reason);
+        Assert.DoesNotContain(" tree=", reason);
+    }
+
     private static string ReadHoldReason(string journal)
     {
         using var entry = JsonDocument.Parse(Assert.Single(File.ReadAllLines(journal)));
