@@ -411,7 +411,7 @@ internal sealed partial class ConductorBatchLoop
             {
                 selfRelaunchDrainCap.NoteLanding(receipt.ChangedFiles);
                 if (upgradeDrain is not null) return;
-                pendingSelfRelaunch = new ConductorSelfRelaunchRequest(receipt.GoalId, tick);
+                pendingSelfRelaunch = ConductorSelfRelaunchRequest.ForLanding(receipt, tick, changedFilesAvailable);
                 deferredSelfRelaunch = null;
                 selfRelaunchRetryAfterTick = null;
                 var now = _utcNow();
