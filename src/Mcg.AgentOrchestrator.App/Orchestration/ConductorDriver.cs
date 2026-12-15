@@ -221,13 +221,7 @@ internal sealed partial class ConductorDriver
         _parallelAcceptanceAttemptCoordinator = parallelAcceptanceAttemptCoordinator ?? OwnedChildAttemptCoordinatorFactory.CreateGate(
             workspace, _cohortCleanupHooks.BuildStorageRoot,
             RunParallelLandingAcceptancePreSlot, runAcceptanceAttemptsInCurrentProcess);
-        _apparatusRedGate = new ApparatusRedGate(
-            Path.Combine(
-                workspace.OrchestratorDirectory,
-                "acceptance-gate-attempts",
-                AcceptanceFailingTestIndex.FileName),
-            goal => GoalWorktrees.TryResolve(dir, goal.Id) ?? dir,
-            landingAttributor: new GateFailureLandingAttributor(dir));
+        _apparatusRedGate = ApparatusRedGate.ForWorkspace(workspace);
         (_acceptanceEventSink, _noTickAcceptancePollDelay, _noTickAcceptancePollTimeout) = CreateProductionAcceptanceWaitConfiguration(workspace);
         _focusedEvidenceAttemptCoordinator = OwnedChildAttemptCoordinatorFactory.CreateFocusedEvidence(
             workspace, _cohortCleanupHooks.BuildStorageRoot);
@@ -1231,6 +1225,10 @@ internal sealed partial class ConductorDriver
         });
         var state = ConductorTickStepLedger.MeasureWithinWalk("walk-hold-lifecycle-facts", () => GoalLifecycle.ResolveState(goal, GetFacts(goal)));
         using var walkSteps = ConductorTickStepLedger.BeginWalkSteps("walk-hold-entry-holds");
+        if (state is GoalLifecycleState.Merged or GoalLifecycleState.Recorded or GoalLifecycleState.CleanedUp &&
+            !RecoverFlakeLandingCensus(goal))
+            return MakeResult(goalId, goalPrefix, policy,
+                AcceptanceFlakeLandingPolicy.HoldForCensusRecovery(state));
         if (goal.Status == GoalStatus.Parked)
             return MakeResult(goalId, goalPrefix, policy,
                 new ConductorAdvanceOutcome.Held(state, "Goal is parked; explicit unpark is required before admission."));

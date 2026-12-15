@@ -9,7 +9,9 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class AcceptanceFailingTestIndexKinds
 {
     internal const string GateFailure = "gate-failure";
+    internal const string GateCompleted = "gate-completed";
     internal const string ApparatusRegate = "apparatus-regate";
+    internal const string FlakeLanded = "flake-landed";
 }
 
 /// <summary>
@@ -29,7 +31,9 @@ internal sealed record AcceptanceFailingTestIndexRecord(
     string? ResolvedSourcePath = null,
     bool InsideChangedPaths = false,
     string? EvidenceKind = null,
-    string? MessageFingerprint = null);
+    string? MessageFingerprint = null,
+    string? GateAttemptId = null,
+    IReadOnlyList<string>? CandidateRerunPassedTests = null);
 
 internal sealed record AcceptanceFailingTestCensusRow(
     string TestIdentity,
@@ -65,16 +69,22 @@ internal sealed class AcceptanceFailingTestIndex
 
     private readonly string _path;
     private readonly TimeSpan _censusRetention;
-    private readonly object _pruneGate = new();
+    private readonly string _writeMutex;
 
     internal AcceptanceFailingTestIndex(string path, TimeSpan? censusRetention = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
         _censusRetention = censusRetention ?? TimeSpan.FromDays(14);
+        var fullPath = System.IO.Path.GetFullPath(path);
+        var lockPath = OperatingSystem.IsWindows() ? fullPath.ToUpperInvariant() : fullPath;
+        _writeMutex = "mcg-failing-test-index-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(lockPath)));
     }
 
     internal string Path => _path;
+
+    internal static string PathForOrchestratorDirectory(string orchestratorDirectory) =>
+        System.IO.Path.Combine(orchestratorDirectory, "acceptance-gate-attempts", FileName);
 
     internal static string NormalizeFailureMessage(string message)
     {
@@ -96,62 +106,102 @@ internal sealed class AcceptanceFailingTestIndex
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalized[..Math.Min(2000, normalized.Length)])));
     }
 
-    internal void Append(IReadOnlyList<AcceptanceFailingTestIndexRecord> records, DateTimeOffset now)
+    internal void Append(IReadOnlyList<AcceptanceFailingTestIndexRecord> records, DateTimeOffset now) =>
+        TryAppend(records, now);
+
+    internal bool TryAppend(IReadOnlyList<AcceptanceFailingTestIndexRecord> records, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(records);
         if (records.Count == 0)
         {
-            return;
+            return true;
         }
 
         try
         {
-            var directory = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(_path));
-            if (!string.IsNullOrWhiteSpace(directory))
+            using var gate = new Mutex(false, _writeMutex);
+            try
             {
-                Directory.CreateDirectory(directory);
+                if (!gate.WaitOne(TimeSpan.FromSeconds(1)))
+                    return false;
+            }
+            catch (AbandonedMutexException)
+            {
+                // The previous writer exited. Re-read the durable rows before appending.
             }
 
-            SharedJsonlFile.AppendLines(
-                _path,
-                records.Select(record => JsonSerializer.Serialize(record, JsonOptions)));
-            Prune(now);
+            try
+            {
+                AppendUnderLock(records, now);
+                return true;
+            }
+            finally
+            {
+                gate.ReleaseMutex();
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            // The census is an accelerator, never a gate input of record.
+            // A failed landing census append stays pending in the durable landing intent.
+            return false;
         }
+    }
+
+    private void AppendUnderLock(IReadOnlyList<AcceptanceFailingTestIndexRecord> records, DateTimeOffset now)
+    {
+        var directory = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(_path));
+        if (!string.IsNullOrWhiteSpace(directory))
+            Directory.CreateDirectory(directory);
+
+        if (records.Any(record => record.Kind == AcceptanceFailingTestIndexKinds.FlakeLanded))
+        {
+            var existing = ReadCore();
+            var recorded = existing.Where(record => record.Kind == AcceptanceFailingTestIndexKinds.FlakeLanded)
+                .Select(record => (record.GateAttemptId, record.CandidateSha, record.TestIdentity)).ToHashSet();
+            var missing = records.Where(record => record.Kind != AcceptanceFailingTestIndexKinds.FlakeLanded ||
+                recorded.Add((record.GateAttemptId, record.CandidateSha, record.TestIdentity))).ToArray();
+            if (missing.Length > 0)
+                ReplaceRecords(existing.Concat(missing));
+            return;
+        }
+
+        SharedJsonlFile.AppendLines(
+            _path,
+            records.Select(record => JsonSerializer.Serialize(record, JsonOptions)));
+        Prune(now);
     }
 
     internal IReadOnlyList<AcceptanceFailingTestIndexRecord> Read()
     {
-        var records = new List<AcceptanceFailingTestIndexRecord>();
         try
         {
-            foreach (var line in SharedJsonlFile.ReadAllLines(_path))
-            {
-                if (string.IsNullOrWhiteSpace(line))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    if (JsonSerializer.Deserialize<AcceptanceFailingTestIndexRecord>(line, JsonOptions) is
-                        { ContractVersion: ContractVersion } record)
-                    {
-                        records.Add(record);
-                    }
-                }
-                catch (JsonException)
-                {
-                    // A partially written or corrupt line must not hide the rest of the census.
-                }
-            }
+            return ReadCore();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return [];
+        }
+
+    }
+
+    private IReadOnlyList<AcceptanceFailingTestIndexRecord> ReadCore()
+    {
+        var records = new List<AcceptanceFailingTestIndexRecord>();
+        foreach (var line in SharedJsonlFile.ReadLines(_path))
+        {
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+
+            try
+            {
+                if (JsonSerializer.Deserialize<AcceptanceFailingTestIndexRecord>(line, JsonOptions) is
+                    { ContractVersion: ContractVersion } record)
+                    records.Add(record);
+            }
+            catch (JsonException)
+            {
+                // A partially written or corrupt line must not hide the rest of the census.
+            }
         }
 
         return records;
@@ -217,28 +267,18 @@ internal sealed class AcceptanceFailingTestIndex
 
     private void Prune(DateTimeOffset now)
     {
-        if (!Monitor.TryEnter(_pruneGate))
-        {
-            // Another append is already rewriting the file; skipping keeps the concurrent-gate path
-            // append-only, which is the safe direction.
-            return;
-        }
-
         try
         {
             var records = Read();
             var retained = records
                 .Where(record =>
-                    !record.Kind.Equals(AcceptanceFailingTestIndexKinds.GateFailure, StringComparison.Ordinal) ||
-                    now - record.RecordedAt <= _censusRetention)
+                    !IsCompletionEvidence(record) || now - record.RecordedAt <= _censusRetention)
                 .ToList();
             if (retained.Count > MaximumRecords)
             {
                 var censusOverflow = retained.Count - MaximumRecords;
                 var evicted = retained
-                    .Where(record => record.Kind.Equals(
-                        AcceptanceFailingTestIndexKinds.GateFailure,
-                        StringComparison.Ordinal))
+                    .Where(IsCompletionEvidence)
                     .OrderBy(record => record.RecordedAt)
                     .Take(censusOverflow)
                     .ToHashSet();
@@ -250,20 +290,22 @@ internal sealed class AcceptanceFailingTestIndex
                 return;
             }
 
-            AtomicFile.Write(_path, stream =>
-            {
-                using var writer = new StreamWriter(stream, leaveOpen: true);
-                foreach (var record in retained)
-                    writer.WriteLine(JsonSerializer.Serialize(record, JsonOptions));
-            });
+            ReplaceRecords(retained);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             // Pruning is maintenance; a busy file simply keeps the existing census.
         }
-        finally
-        {
-            Monitor.Exit(_pruneGate);
-        }
     }
+
+    private void ReplaceRecords(IEnumerable<AcceptanceFailingTestIndexRecord> records) =>
+        AtomicFile.Write(_path, stream =>
+        {
+            using var writer = new StreamWriter(stream, leaveOpen: true);
+            foreach (var record in records)
+                writer.WriteLine(JsonSerializer.Serialize(record, JsonOptions));
+        });
+
+    private static bool IsCompletionEvidence(AcceptanceFailingTestIndexRecord record) =>
+        record.Kind is AcceptanceFailingTestIndexKinds.GateFailure or AcceptanceFailingTestIndexKinds.GateCompleted;
 }

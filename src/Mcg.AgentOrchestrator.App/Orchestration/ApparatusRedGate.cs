@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -16,7 +18,8 @@ internal sealed record ApparatusRedGateReading(
     bool WithinAttemptRerunExplained = false,
     IReadOnlyList<AcceptanceCheckResult>? AssemblyCleanupFailures = null,
     int SourceEnumerationCount = 0,
-    int SourceReadCount = 0);
+    int SourceReadCount = 0,
+    bool CandidateChangeEvidenceComplete = false);
 
 /// <summary>
 /// The composition root for apparatus-RED classification: it owns the census store, the test-source
@@ -40,6 +43,11 @@ internal sealed class ApparatusRedGate
     private readonly int _perGoalRegateCap;
     private readonly Func<string?, AcceptanceTestSourceResolver.Request> _createSourceRequest;
     private readonly GateFailureLandingAttributor? _landingAttributor;
+
+    internal static ApparatusRedGate ForWorkspace(OrchestratorWorkspace workspace) =>
+        new(AcceptanceFailingTestIndex.PathForOrchestratorDirectory(workspace.OrchestratorDirectory),
+            goal => GoalWorktrees.TryResolve(workspace.ExecutionDirectory, goal.Id) ?? workspace.ExecutionDirectory,
+            landingAttributor: new GateFailureLandingAttributor(workspace.ExecutionDirectory));
 
     internal ApparatusRedGate(
         string indexPath,
@@ -85,6 +93,27 @@ internal sealed class ApparatusRedGate
             ["Failing class attribution (candidate diff and main history only; no new test run):", .. attributions.Select(item => item.Line)];
     }
 
+    internal static string FormatExcludedAcceptanceFailure(ExcludedAcceptanceFailure failure) =>
+        failure.Kind == AcceptanceRetryExclusionKind.UnconfirmedIntroduced
+            ? $"{failure.Identity} (candidate rerun passed; unconfirmed introduction; receipt: {failure.ReceiptPointer})"
+            : $"{failure.Identity} (pre-existing/main-red)";
+
+    internal static string BuildUnattributableAcceptanceIdentity(
+        string? branchHeadSha,
+        string? mainHeadSha,
+        IReadOnlyList<ExcludedAcceptanceFailure> excludedFailures)
+    {
+        var fingerprintSource = string.Join(
+            "|",
+            excludedFailures
+                .OrderBy(failure => failure.Identity, StringComparer.Ordinal)
+                .ThenBy(failure => failure.Kind)
+                .Select(failure => $"{failure.Kind}:{failure.Identity}"));
+        var fingerprint = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(fingerprintSource))).ToLowerInvariant()[..16];
+        return $"acceptance-unattributable:{branchHeadSha ?? "unknown"}:{mainHeadSha ?? "unknown"}:{fingerprint}";
+    }
+
     internal int PerGoalRegateCap => _perGoalRegateCap;
 
     internal AcceptanceFailingTestIndex Index => _index;
@@ -123,6 +152,7 @@ internal sealed class ApparatusRedGate
         ArgumentNullException.ThrowIfNull(changedPaths);
         if (acceptance.RequiredUnmetCriteria.Count == 0)
         {
+            RecordCompletion(goal, acceptance, [], _utcNow());
             return null;
         }
 
@@ -212,6 +242,7 @@ internal sealed class ApparatusRedGate
             AcceptanceAssemblyCleanupAttributionReader.IsBoundCleanupOnly(check, goal.Id.Value,
                 acceptance.BranchHeadSha, acceptance.MainHeadSha)).ToDictionary(check => check.Name, StringComparer.Ordinal);
         var everyCheckHasIdentities = true;
+        var failureReceiptsMatch = true;
         var failedIdentityBearingChecks = acceptance.RequiredUnmetCriteria
             .Where(check =>
                 !check.Passed &&
@@ -273,7 +304,14 @@ internal sealed class ApparatusRedGate
                 continue;
             }
 
-            var trxFailures = ReceiptTestFailureReader.Read(check);
+            var trxFailures = ReceiptTestFailureReader.Read(check, out var completeFailureReceipts);
+            if ((check.TestResultPaths is { Count: > 0 } || check.NormalizedTestResultPaths is { Count: > 0 }) &&
+                (!completeFailureReceipts || trxFailures.Count == 0 ||
+                    trxFailures.Any(failure => !string.Equals(failure.Outcome, "Failed", StringComparison.OrdinalIgnoreCase) ||
+                        !identities.Any(identity => IdentityMatches(failure.TestName, identity)) ||
+                        ApparatusRedClassifier.MessageNamesCandidatePath(failure.Message, normalizedChangedPaths)) ||
+                    identities.Any(identity => !trxFailures.Any(failure => IdentityMatches(failure.TestName, identity)))))
+                failureReceiptsMatch = false;
             var confirmedLaneFailures = uniqueChecks.ContainsKey(check.Name)
                 ? AcceptanceLaneRerunAttributionReader.ReadConfirmedFailures(
                     check, goal.Id.Value, acceptance.BranchHeadSha, acceptance.MainHeadSha, acceptance.AttemptId)
@@ -340,8 +378,7 @@ internal sealed class ApparatusRedGate
         }
 
         var recordedAt = _utcNow();
-        _index.Append(
-            failingTests
+        RecordCompletion(goal, acceptance, failingTests
                 .Select(failingTest => new AcceptanceFailingTestIndexRecord(
                     AcceptanceFailingTestIndex.ContractVersion,
                     AcceptanceFailingTestIndexKinds.GateFailure,
@@ -359,10 +396,18 @@ internal sealed class ApparatusRedGate
                             !string.IsNullOrWhiteSpace(failingTest.CandidateRerunInfrastructureSignature)
                             ? ApparatusRedClassifier.CandidateRerunNotExecutedEvidenceKind
                             : null,
-                    MessageFingerprint: failingTest.MessageFingerprint))
+                    MessageFingerprint: failingTest.MessageFingerprint,
+                    GateAttemptId: acceptance.AttemptId))
                 .ToArray(),
             recordedAt);
 
+        var candidateChangeEvidenceComplete = normalizedChangedPaths.Length > 0 && failureReceiptsMatch && failingTests.Count > 0 &&
+            failingTests.All(test => test.CandidateRerunPassed && test.ResolvedSourcePaths.Count > 0) &&
+            failingTests.SelectMany(test => test.ResolvedSourcePaths)
+                .Concat(normalizedChangedPaths.Where(path => path.StartsWith("src/", StringComparison.OrdinalIgnoreCase) &&
+                    path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .All(path => HasReadableSource(sourceRequest, path));
         return new ApparatusRedGateReading(
             normalizedChangedPaths,
             failingTests,
@@ -373,8 +418,32 @@ internal sealed class ApparatusRedGate
             explainedByRerun,
             cleanupChecks.Values.Select(AcceptanceAssemblyCleanupEvidence.AttachCleanupCause).ToArray(),
             sourceRequest.EnumerationCount,
-            sourceRequest.ReadCount);
+            sourceRequest.ReadCount,
+            candidateChangeEvidenceComplete);
     }
+
+    private static bool HasReadableSource(AcceptanceTestSourceResolver.Request request, string path)
+    {
+        try
+        {
+            return request.ReadSyntax(path) is { ContainsDiagnostics: false };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private void RecordCompletion(
+        Goal goal, AcceptanceVerificationSummary acceptance,
+        IReadOnlyList<AcceptanceFailingTestIndexRecord> failureRows, DateTimeOffset recordedAt) =>
+        _index.Append(string.IsNullOrWhiteSpace(acceptance.AttemptId) ? failureRows :
+            [.. failureRows, new(AcceptanceFailingTestIndex.ContractVersion,
+                AcceptanceFailingTestIndexKinds.GateCompleted, goal.Id.Value, recordedAt,
+                CandidateSha: acceptance.BranchHeadSha, GateAttemptId: acceptance.AttemptId,
+                CandidateRerunPassedTests: failureRows
+                    .Where(row => row.EvidenceKind == ApparatusRedClassifier.CandidateRerunEvidenceKind)
+                    .Select(row => row.TestIdentity!).Distinct(StringComparer.Ordinal).ToArray())], recordedAt);
 
     private static bool IdentityMatches(string? trxTestName, string identity)
     {

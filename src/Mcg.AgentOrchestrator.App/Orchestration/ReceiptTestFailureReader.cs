@@ -4,17 +4,25 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class ReceiptTestFailureReader
 {
-    internal static IReadOnlyList<AcceptanceTrxFailure> ReadFromTrx(AcceptanceCheckResult check)
+    internal static IReadOnlyList<AcceptanceTrxFailure> ReadFromTrx(AcceptanceCheckResult check) =>
+        ReadFromTrx(check, out _);
+
+    private static IReadOnlyList<AcceptanceTrxFailure> ReadFromTrx(
+        AcceptanceCheckResult check, out bool complete)
     {
+        complete = false;
         if (check.TestResultPaths is not { Count: > 0 } paths)
         {
             return [];
         }
 
-        return paths
+        var results = paths
             .Where(path => !string.IsNullOrWhiteSpace(path))
-            .SelectMany(path => AcceptanceTrxFailureReader.Read(path).Failures)
+            .Select(AcceptanceTrxFailureReader.Read)
             .ToArray();
+        complete = results.Length == paths.Count &&
+            results.All(result => result is { Status: AcceptanceTrxReadStatus.Readable, HasCompleteResultSet: true });
+        return results.SelectMany(result => result.Failures).ToArray();
     }
 
     internal static bool TryReadNormalized(
@@ -57,16 +65,30 @@ internal static class ReceiptTestFailureReader
         }
     }
 
-    internal static IReadOnlyList<AcceptanceTrxFailure> Read(AcceptanceCheckResult check)
+    internal static IReadOnlyList<AcceptanceTrxFailure> Read(AcceptanceCheckResult check) => Read(check, out _);
+
+    internal static IReadOnlyList<AcceptanceTrxFailure> Read(AcceptanceCheckResult check, out bool complete)
     {
         if (TryReadNormalized(check, out var failures))
+        {
+            complete = check.TestResultPaths?.Any(string.IsNullOrWhiteSpace) != true &&
+                check.NormalizedTestResultPaths?.Any(string.IsNullOrWhiteSpace) != true;
+            if (complete && check.TestResultPaths is { Count: > 0 })
+            {
+                var trxFailures = ReadFromTrx(check, out var trxComplete);
+                complete = trxComplete && failures.SequenceEqual(trxFailures);
+            }
             return failures;
+        }
         if (check.TrxFailureProjectionValidated && check.NormalizedTestResultPaths is not { Count: > 0 } &&
             check.TestResultPaths is [var trx] && !string.IsNullOrWhiteSpace(trx) &&
-            NormalizedGateResultStep.ReadProjection(trx) is { } projection &&
+            NormalizedGateResultStep.ReadProjection(trx, out var document) is { } projection &&
             projection.Records.All(record => record.Status is TestResultStatus.Passed or TestResultStatus.Failed))
+        {
+            complete = AcceptanceTrxFailureReader.HasCompleteResults(document);
             return ProjectFailures(projection);
-        return ReadFromTrx(check);
+        }
+        return ReadFromTrx(check, out complete);
     }
 
     private static AcceptanceTrxFailure[] ProjectFailures(TestResultReadResult result) => result.Records
