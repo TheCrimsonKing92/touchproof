@@ -8,9 +8,11 @@ internal sealed class TrxTestResultSource : ITestResultSource
 {
     public string ReportedBy => "trx";
 
-    public TestResultReadResult Read(string reportPath)
+    public TestResultReadResult Read(string reportPath) => Read(reportPath, out _);
+
+    internal TestResultReadResult Read(string reportPath, out XDocument? document)
     {
-        XDocument document;
+        document = null;
         try
         {
             document = XDocument.Load(reportPath, LoadOptions.PreserveWhitespace);

@@ -58,6 +58,9 @@ public sealed record GoalOperationJournalEntry(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RequiredChecksValidated { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? FlakeTestIdentities { get; init; }
+
     public bool HasCandidate(string? branchHeadSha, string? mainHeadSha) =>
         ShaEquals(BranchHeadSha, branchHeadSha) && ShaEquals(MainHeadSha, mainHeadSha);
 
@@ -136,7 +139,8 @@ internal sealed record GoalLandingIntent(
     string Source,
     string? BoundMainRevision = null,
     string? PreviousIntegrationRevision = null,
-    string? TaskGraphIdentity = null);
+    string? TaskGraphIdentity = null,
+    AcceptanceFlakeLandingDecision.Land? FlakeExemption = null);
 
 internal sealed record GoalLifecycleJournalEntry(
     string IdempotencyKey,
@@ -363,7 +367,8 @@ internal static partial class GoalOperationJournal
         string source,
         DateTimeOffset? recordedAt = null,
         string? boundMainRevision = null,
-        string? previousIntegrationRevision = null)
+        string? previousIntegrationRevision = null,
+        AcceptanceFlakeLandingDecision.Land? flakeExemption = null)
     {
         var intent = new GoalLandingIntent(
             goal.Id.Value,
@@ -374,7 +379,8 @@ internal static partial class GoalOperationJournal
             source,
             NormalizeSha(boundMainRevision),
             NormalizeSha(previousIntegrationRevision),
-            TaskGraphIdentity.Compute(goal));
+            TaskGraphIdentity.Compute(goal),
+            flakeExemption);
         BeforeLandingIntentAppend(intent);
         Append(
             executionDirectory,
@@ -427,6 +433,21 @@ internal static partial class GoalOperationJournal
         bool requiredChecksValidated = false) =>
         AppendAcceptanceOutcome(executionDirectory, goal, operation, GoalOperationStatus.Completed, "gate-passed", branchHeadSha, mainHeadSha, detail, attemptStartedAt, attemptReceipt, failedCheckNames: null,
             requiredChecksValidated: requiredChecksValidated);
+
+    internal static void RecordAcceptanceFlakeExemption(
+        string executionDirectory, Goal goal, string mainHeadSha, AcceptanceFlakeLandingDecision.Land exemption) =>
+        Append(
+            executionDirectory,
+            goal.Id,
+            CandidateKey(goal.Id, "conductor:acceptance-flake-exemption", exemption.CandidateSha, mainHeadSha),
+            "conductor:acceptance-flake-exemption",
+            GoalOperationStatus.Completed,
+            exemption.OutcomeDescription,
+            NormalizeSha(exemption.CandidateSha),
+            NormalizeSha(mainHeadSha),
+            "gate-passed",
+            operationInstanceId: exemption.AttemptId,
+            flakeTestIdentities: exemption.TestIdentities);
 
     public static void AcceptanceFailed(
         string executionDirectory,
@@ -1208,7 +1229,8 @@ internal static partial class GoalOperationJournal
         string? operationInstanceId = null,
         string? leaseRecovery = null,
         DateTimeOffset? ownerProcessStartedAtUtc = null,
-        bool requiredChecksValidated = false)
+        bool requiredChecksValidated = false,
+        IReadOnlyList<string>? flakeTestIdentities = null)
     {
         var path = PathFor(executionDirectory, goalId);
         var directory = System.IO.Path.GetDirectoryName(path);
@@ -1242,7 +1264,8 @@ internal static partial class GoalOperationJournal
             LeaseRecovery: leaseRecovery,
             OwnerProcessStartedAtUtc: ownerProcessStartedAtUtc)
         {
-            RequiredChecksValidated = requiredChecksValidated
+            RequiredChecksValidated = requiredChecksValidated,
+            FlakeTestIdentities = flakeTestIdentities
         };
         SharedJsonlFile.AppendLine(path, JsonSerializer.Serialize(entry, JsonOptions));
         TryAppendRunEvent(executionDirectory, entry);
