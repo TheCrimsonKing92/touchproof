@@ -18,7 +18,8 @@ internal sealed class CostGoalOutcomeSweep(
     Func<string, DateTimeOffset?>? readLandedAt = null,
     Func<string, string[], IReadOnlyDictionary<string, bool>>? readAncestryBatch = null,
     Func<EscapedFailureOutcomeSampleSource>? readEscapedFailures = null,
-    string? conductEventsLogPath = null)
+    string? conductEventsLogPath = null,
+    Func<GoalId, string?>? readBrief = null)
 {
     private static readonly ConditionalWeakTable<ConductorBatchLoop, CostGoalOutcomeSweep> TickSweeps = new();
     private readonly object runGate = new();
@@ -139,7 +140,10 @@ internal sealed class CostGoalOutcomeSweep(
         if (record is null) return;
         if (CostGoalOutcomeBackScore.HasEligibleLine(record))
         {
-            var recovered = CostGoalOutcomeBackScore.Recover(record, gates.Value);
+            var brief = readBrief is not null && CostGoalOutcomeBackScore.HasEligibleLine(record, classlessOnly: true)
+                ? readBrief(goalId)
+                : null;
+            var recovered = CostGoalOutcomeBackScore.Recover(record, gates.Value, brief);
             if (!ReferenceEquals(recovered, record))
                 store.Write(goalId, record = recovered);
         }
@@ -232,7 +236,11 @@ internal sealed class CostGoalOutcomeSweep(
             readLandedAt: commit => WorkerUsageSampleSource.ReadLandedAt(workspace.ExecutionDirectory, commit),
             readAncestryBatch: (ancestor, commits) => ReadGitAncestryBatch(workspace.ExecutionDirectory, ancestor, commits),
             readEscapedFailures: () => EscapedFailureOutcomeSampleSource.Open(workspace.RunEventStorePath),
-            conductEventsLogPath: workspace.ConductEventsLogPath);
+            conductEventsLogPath: workspace.ConductEventsLogPath,
+            readBrief: goalId => File.Exists(workspace.SqliteStatePath)
+                ? SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath)
+                    .LoadGoalAsync(goalId).GetAwaiter().GetResult()?.Objective
+                : null);
     }
 
     internal static IReadOnlyDictionary<string, bool> ReadGitAncestryBatch(
