@@ -228,7 +228,8 @@ internal static class SourceSizeRatchet
             // Goals e986e021 (observation-only conduct ticks) and f53529b7 (scheduled main verification).
             // Goal cdc5322a: the loop owns the pending relaunch, its drain clock, and the admission boundary.
             // Goal dfe3e2e6: wire acceptance-only admission and checkpointing into the relaunch drain.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs", 2588),
+            // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs", 2581),
             // Goal 354522f1 tick persistence partial measured at 467 lines.
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.TickPersistence.cs", 467),
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.DependencyReadmission.cs", 355),
@@ -306,7 +307,7 @@ internal static class SourceSizeRatchet
             // Goal 231af3a4 moved declared-repository commit verification into its owning preparation collaborator;
             // dispatch orchestration remains above the prior ceiling by 21 lines after that extraction.
             // Goal 20accfa0 moved completed-process outcome building to CompletedProcessOutcomeBuilder.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Execution/Processes/BackgroundDispatchRunner.cs", 1870),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Execution/Processes/BackgroundDispatchRunner.cs", 1849),
             // Goal 5a75fed0 extracted typed projection parsing and literal restoration into
             // WorkerContextProjectionResidual, leaving the dispatcher to sequence package assembly.
             // Goal fd252fe4 adds retry fingerprints for the resolved provider, model, paid route, and
@@ -641,7 +642,7 @@ internal static class SourceSizeRatchet
             // Measured 11024 lines across the existing 30 partials, with no extra headroom.
             // Goal a1a4aff1 adds three loop lifetime wiring lines. Notice processing lives in ProcessErrorModeEventObserver.
             // Goal cdc5322a: the loop host distinguishes a supervised relaunch with an unavailable upgrade plan.
-            new SourceClassCeiling("CliCommandHandlers", 10711, 30),
+            new SourceClassCeiling("CliCommandHandlers", 10710, 30),
             // Goal ae77554f extracts bounded remote offer history parsing into RemoteLaneOfferHistoryReader.
             // Measured 9053 total lines across the existing 32 partial files; no extra headroom.
             // Goal 03580ad1 extracts source-mutation edits to AcceptanceSourceMutation; measured 8938 lines in 31 partials.
@@ -750,7 +751,8 @@ internal static class SourceSizeRatchet
             // Goal cdc5322a: the relaunch drain samples the loop's active work and records the upgrade outcome.
             // Goal f0223769: report acceptance census read failures once per tick across batch and fallback admission.
             // Goal dfe3e2e6: wire the drain admission rule into the loop and share the acceptance batch phases.
-            new SourceClassCeiling("ConductorBatchLoop", 7544, 49),
+            // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
+            new SourceClassCeiling("ConductorBatchLoop", 7537, 49),
             // Goal ec8903af moved the goal-prefix parser to CliGoalPrefixArguments.
             // Goal cd1f6380 adds four lines at the owning transaction boundary, forwarding both
             // registrars and invoking actions after commit; list behavior lives in PostCommitActions.

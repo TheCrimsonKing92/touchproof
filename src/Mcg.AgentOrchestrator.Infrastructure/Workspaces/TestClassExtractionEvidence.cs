@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -5,7 +6,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // One comparison owns its blob reads; no working-tree source participates in the proof.
-internal sealed class TestClassExtractionEvidence
+internal sealed class TestClassExtractionEvidence : IDisposable
 {
     internal sealed record ClassDeclaration(
         string Name, string ShortName, string BareName, string Identifier, string Project,
@@ -18,9 +19,13 @@ internal sealed class TestClassExtractionEvidence
 
     private readonly string directory;
     private readonly Func<string, string[], GitCli.GitResult> runGit;
-    private readonly Dictionary<(string Revision, string Path), SyntaxTree> blobs = new();
+    private readonly GitObjectBatchSession objects;
+    private readonly Dictionary<(string Revision, string Term), string[]> matches = new();
+    private readonly Dictionary<(string Revision, string Path), byte[]> blobs = new();
+    private readonly Dictionary<(string Revision, string Path), SyntaxTree> syntaxTrees = new();
     private readonly Dictionary<(string Revision, string Identifier), ClassDeclaration[]> classes = new();
-    private readonly Dictionary<string, string[]> projects = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Revision, string Directory), string> directoryTrees = new();
+    private readonly Dictionary<(string Revision, string Directory), string> projects = new();
     internal string MergeBase { get; }
     internal string CandidateSha { get; }
 
@@ -29,17 +34,27 @@ internal sealed class TestClassExtractionEvidence
     {
         directory = repositoryDirectory;
         this.runGit = runGit ?? GitCli.Run;
-        // Resolve both endpoints once so moving refs cannot mix revisions within this comparison.
-        CandidateSha = Git("rev-parse", "--verify", candidateSha + "^{commit}").Trim();
-        if (!string.Equals(CandidateSha, candidateSha, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Class evidence requires an exact candidate sha.");
-        MergeBase = Git("merge-base", integrationBranch, CandidateSha).Trim();
+        objects = new(repositoryDirectory);
+        try
+        {
+            // Resolve both endpoints once so moving refs cannot mix revisions within this comparison.
+            var candidate = objects.ReadCommit(candidateSha);
+            CandidateSha = candidate.Id;
+            if (!string.Equals(CandidateSha, candidateSha, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Class evidence requires an exact candidate sha.");
+            directoryTrees[(CandidateSha, "")] = candidate.TreeId;
+            MergeBase = Git("merge-base", integrationBranch, CandidateSha).Trim();
+        }
+        catch
+        {
+            objects.Dispose();
+            throw;
+        }
     }
 
     internal IReadOnlyList<ClassDeclaration> Classes(string revision, string identifier)
     {
-        if (!SyntaxFacts.IsValidIdentifier(identifier) && !SyntaxFacts.IsValidIdentifier("@" + identifier))
-            return [];
+        if (!IsIdentifier(identifier)) return [];
         if (classes.TryGetValue((revision, identifier), out var found)) return found;
         var parts = Search(revision, identifier).Where(part => part.Identifier == identifier);
         return classes[(revision, identifier)] = parts.GroupBy(part => (part.Name, part.Project))
@@ -56,14 +71,16 @@ internal sealed class TestClassExtractionEvidence
             .Where(item => item.Name == oldClass.Name && item.Project == oldClass.Project).ToArray();
         if (historical.Length != 1) return null;
         oldClass = historical[0];
-        if (oldClass.Ambiguous || oldClass.Methods.Count == 0 ||
-            Classes(CandidateSha, oldClass.Identifier).Any(item => item.Name == oldClass.Name)) return null;
+        if (oldClass.Ambiguous || oldClass.Methods.Count == 0) return null;
         // Every complete destination contains this method. Search that smaller set, then combine
         // every partial declaration of each discovered type before checking the complete set.
-        var firstMethod = oldClass.Methods.OrderBy(name => name, StringComparer.Ordinal).First();
-        var holders = Search(CandidateSha, firstMethod, method: true).Where(part => part.Methods.Contains(firstMethod))
-            .Select(part => part.Identifier).Distinct(StringComparer.Ordinal)
-            .SelectMany(identifier => Classes(CandidateSha, identifier))
+        var firstMethod = FirstMethod(oldClass);
+        BatchSearch(CandidateSha, [oldClass.Identifier, firstMethod]);
+        if (Classes(CandidateSha, oldClass.Identifier).Any(item => item.Name == oldClass.Name)) return null;
+        var identifiers = Search(CandidateSha, firstMethod, method: true).Where(part => part.Methods.Contains(firstMethod))
+            .Select(part => part.Identifier).Where(IsIdentifier).Distinct(StringComparer.Ordinal).ToArray();
+        BatchSearch(CandidateSha, identifiers);
+        var holders = identifiers.SelectMany(identifier => Classes(CandidateSha, identifier))
             .Where(item => oldClass.Methods.All(item.Methods.Contains)).ToArray();
         return holders.Length == 1 && !holders[0].Ambiguous
             ? new(oldClass.Name, holders[0].Name, MergeBase, CandidateSha) : null;
@@ -77,17 +94,22 @@ internal sealed class TestClassExtractionEvidence
         var head = selector.Split('(', 2)[0];
         var tokens = new[] { head, head.Contains('.') ? head[..head.LastIndexOf('.')] : head }
             .Distinct(StringComparer.Ordinal).ToArray();
+        BatchSearch(MergeBase, tokens.Select(Identifier).Where(IsIdentifier));
         var origins = tokens.SelectMany(token => Classes(MergeBase, Identifier(token))
             .Where(item => Forms(item).Contains(token, StringComparer.Ordinal))
             .Select(item => (Token: token, Class: item))).ToArray();
         if (origins.Length != 1 || origins[0].Class.Ambiguous) return null;
         var (oldToken, oldClass) = origins[0];
+        var applicableRenames = renames.Where(item => item.OldClass == oldClass.Identifier).ToArray();
+        var candidateTerms = applicableRenames.Select(item => item.NewClass).Where(IsIdentifier).Append(oldClass.Identifier);
+        if (oldClass.Methods.Count != 0) candidateTerms = candidateTerms.Append(FirstMethod(oldClass));
+        BatchSearch(CandidateSha, candidateTerms);
         if (Classes(CandidateSha, oldClass.Identifier).Any(item =>
                 Forms(item).Contains(oldToken, StringComparer.Ordinal))) return null;
 
         var links = new List<(string Name, string Kind)>();
         if (Read(oldClass) is { } extraction) links.Add((extraction.NewClass, "extraction"));
-        foreach (var rename in renames.Where(item => item.OldClass == oldClass.Identifier))
+        foreach (var rename in applicableRenames)
         {
             var previous = Classes(MergeBase, rename.OldClass);
             var current = Classes(CandidateSha, rename.NewClass);
@@ -110,6 +132,9 @@ internal sealed class TestClassExtractionEvidence
     }
 
     private static string[] Forms(ClassDeclaration item) => [item.Name, item.ShortName, item.BareName];
+    private static bool IsIdentifier(string name) => SyntaxFacts.IsValidIdentifier(name) || SyntaxFacts.IsValidIdentifier("@" + name);
+    private static string FirstMethod(ClassDeclaration item) => item.Methods.Min(StringComparer.Ordinal)!;
+
     private static string Identifier(string token)
     {
         var name = token[(Math.Max(token.LastIndexOf('.'), token.LastIndexOf('+')) + 1)..];
@@ -119,27 +144,66 @@ internal sealed class TestClassExtractionEvidence
 
     private IEnumerable<Part> Search(string revision, string name, bool method = false)
     {
+        BatchSearch(revision, [name]);
+        return matches[(revision, name)].SelectMany(path => Parse(revision, path, name, method)).ToArray();
+    }
+
+    private void BatchSearch(string revision, IEnumerable<string> names)
+    {
+        var terms = names.Distinct(StringComparer.Ordinal).Where(name => !matches.ContainsKey((revision, name)))
+            .ToDictionary(name => name, name => (Pattern: Encoding.UTF8.GetBytes(name), Paths: new List<string>()),
+                StringComparer.Ordinal);
+        if (terms.Count == 0) return;
         // Escaped identifiers are a search superset, never an identity comparison.
         var result = runGit(directory, ["grep", "-l", "-z", "--full-name", "-F",
-            "-e", name, "-e", @"\u", "-e", @"\U", revision, "--", "*.cs"]);
+            .. terms.Keys.SelectMany(name => new[] { "-e", name }), "-e", @"\u", "-e", @"\U", revision, "--", "*.cs"]);
         if (result.DrainTimedOut) throw new InvalidOperationException("Git class evidence drain timed out.");
-        if (result.ExitCode == 1 && result.ProcessStarted && result.Output.Length == 0 && result.Error.Length == 0)
-            return [];
-        if (!result.Succeeded) throw new InvalidOperationException("Git class evidence unavailable.");
-        return result.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries).SelectMany(entry =>
+        var noMatches = result.ExitCode == 1 && result.ProcessStarted && result.Output.Length == 0 && result.Error.Length == 0;
+        if (!result.Succeeded && !noMatches) throw new InvalidOperationException("Git class evidence unavailable.");
+        var prefix = revision + ":";
+        foreach (var entry in result.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.Ordinal))
         {
-            var prefix = revision + ":";
             if (!entry.StartsWith(prefix, StringComparison.Ordinal) || entry.Length == prefix.Length)
                 throw new InvalidOperationException("Invalid class search path.");
-            return Parse(revision, entry[prefix.Length..], name, method);
-        }).ToArray();
+            var path = entry[prefix.Length..];
+            var bytes = Blob(revision, path).AsSpan();
+            var escaped = bytes.IndexOf("\\u"u8) >= 0 || bytes.IndexOf("\\U"u8) >= 0;
+            // Attribute the union with raw fixed strings, including overlapping matches.
+            foreach (var (pattern, paths) in terms.Values)
+                if (escaped || bytes.IndexOf(pattern) >= 0) paths.Add(path);
+        }
+        foreach (var (term, (_, paths)) in terms) matches[(revision, term)] = paths.ToArray();
     }
+
+    private byte[] Blob(string revision, string path)
+    {
+        if (blobs.TryGetValue((revision, path), out var bytes)) return bytes;
+        var slash = path.LastIndexOf('/');
+        var tree = objects.ReadTree(DirectoryTree(revision, path[..Math.Max(0, slash)]));
+        if (!tree.TryGetValue(TreeName(path[(slash + 1)..]), out var entry) || entry.IsTree)
+            throw new InvalidOperationException("Git class evidence unavailable.");
+        return blobs[(revision, path)] = objects.ReadBlob(entry.Id);
+    }
+
+    private string DirectoryTree(string revision, string folder)
+    {
+        if (directoryTrees.TryGetValue((revision, folder), out var id)) return id;
+        if (folder.Length == 0)
+            return directoryTrees[(revision, folder)] = objects.ReadCommit(revision).TreeId;
+        var slash = folder.LastIndexOf('/');
+        var parent = objects.ReadTree(DirectoryTree(revision, folder[..Math.Max(0, slash)]));
+        if (!parent.TryGetValue(TreeName(folder[(slash + 1)..]), out var entry) || !entry.IsTree)
+            throw new InvalidOperationException("Git class evidence unavailable.");
+        return directoryTrees[(revision, folder)] = entry.Id;
+    }
+
+    private static string TreeName(string name) => Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(name));
 
     private Part[] Parse(string revision, string path, string name, bool method)
     {
-        if (!blobs.TryGetValue((revision, path), out var syntax))
-            blobs[(revision, path)] = syntax = CSharpSyntaxTree.ParseText(
-                Git("show", $"{revision}:{path}").TrimStart('\uFEFF'));
+        if (!syntaxTrees.TryGetValue((revision, path), out var syntax))
+            syntaxTrees[(revision, path)] = syntax = CSharpSyntaxTree.ParseText(
+                objects.DecodeBlob(Blob(revision, path)).TrimStart('\uFEFF'));
         var root = syntax.GetRoot();
         // Search includes escaped-identifier spellings, so a hit may be only a string literal
         // in an unrelated file. Only declarations that could carry this class/method matter.
@@ -184,18 +248,31 @@ internal sealed class TestClassExtractionEvidence
 
     private string Project(string revision, string path)
     {
-        if (!projects.TryGetValue(revision, out var paths))
-            projects[revision] = paths = Git("ls-tree", "-r", "--name-only", "-z", revision)
-                .Split('\0', StringSplitOptions.RemoveEmptyEntries)
-                .Where(item => item.EndsWith(".csproj", StringComparison.Ordinal)).ToArray();
-        var owners = paths.Select(project => (Path: project, Directory: project.Contains('/')
-                ? project[..(project.LastIndexOf('/') + 1)] : ""))
-            .Where(project => path.StartsWith(project.Directory, StringComparison.Ordinal)).ToArray();
-        if (owners.Length == 0) return "";
-        var nearest = owners.Where(project => project.Directory.Length == owners.Max(item => item.Directory.Length)).ToArray();
-        if (nearest.Length != 1) throw new InvalidOperationException("Ambiguous class project identity.");
-        return nearest[0].Path;
+        // Only project files in the source directory or its ancestors can own the source.
+        var folder = path[..Math.Max(0, path.LastIndexOf('/'))];
+        return ProjectInDirectory(revision, folder);
     }
+
+    private string ProjectInDirectory(string revision, string folder)
+    {
+        if (projects.TryGetValue((revision, folder), out var project)) return project;
+        var entries = objects.ReadTree(DirectoryTree(revision, folder));
+        var local = entries.Where(item => !item.Value.IsTree && item.Key.EndsWith(".csproj", StringComparison.Ordinal))
+            .Select(item => item.Key).Take(2).ToArray();
+        if (local.Length > 1) throw new InvalidOperationException("Ambiguous class project identity.");
+        if (local.Length == 1)
+        {
+            var name = Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(local[0]));
+            project = folder.Length == 0 ? name : folder + "/" + name;
+        }
+        else
+        {
+            project = folder.Length == 0 ? "" : ProjectInDirectory(revision, folder[..Math.Max(0, folder.LastIndexOf('/'))]);
+        }
+        return projects[(revision, folder)] = project;
+    }
+
+    public void Dispose() => objects.Dispose();
 
     private string Git(params string[] args)
     {

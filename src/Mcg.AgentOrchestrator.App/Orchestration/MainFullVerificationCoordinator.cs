@@ -17,13 +17,16 @@ internal sealed class MainFullVerificationCoordinator(
     private readonly Lock _sync = new();
     private MainFullVerificationRecord? _active;
     private Task<(MainFullVerificationResult Result, DateTimeOffset CompletedAt)>? _execution;
+    private List<MainFullVerificationResult>? _activeShards;
+    private readonly Dictionary<string, HashSet<string>> _shardCoverage = new(StringComparer.OrdinalIgnoreCase);
     private bool _initialized;
 
     internal string? ActiveRunId => _active is { } active ? MainFullVerificationRunner.RunId(active.Commit) : null;
     internal Task? ActiveExecution => _execution;
 
     internal static MainFullVerificationCoordinator? Create(OrchestratorWorkspace? workspace, ConductorDriver driver,
-        Func<DateTimeOffset> clock, Action<string> progress)
+        Func<DateTimeOffset> clock, Action<string> progress,
+        Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit = null)
     {
         if (workspace is null || driver._cohortWorkspace is null || driver._cohortAcceptanceVerifier is not { } verifier)
             return null;
@@ -38,7 +41,14 @@ internal sealed class MainFullVerificationCoordinator(
             Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json"), progress);
         progress($"{Event} result=configured intervalSeconds={interval}");
         return new(store, CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), interval,
-            () => ReadMainTip(workspace), runner.TryReserve, clock, progress);
+            () => ReadMainTip(workspace), (commit, token) => runner.TryReserve(commit, token, planForCommit?.Invoke(commit)),
+            clock, progress);
+    }
+
+    internal IReadOnlyList<string> CoveredClasses(string commit)
+    {
+        lock (_sync)
+            return _shardCoverage.TryGetValue(commit, out var classes) ? classes.Order(StringComparer.Ordinal).ToArray() : [];
     }
 
     private static string? ReadMainTip(OrchestratorWorkspace workspace)
@@ -51,6 +61,40 @@ internal sealed class MainFullVerificationCoordinator(
     {
         lock (_sync)
             return ServiceCore(waitingGoalGates, capacityAdmitted);
+    }
+
+    // Waiting goal gates defer a due run only within this grace; past it the run takes the next free slot.
+    internal static readonly TimeSpan OverdueGrace = TimeSpan.FromMinutes(30);
+    private string? _overdueAnnounced;
+
+    // An overdue run keeps the tick's free slot: goal gate admission is suppressed so the run admits at tick end.
+    internal static Func<bool> GoalAdmissionHold(MainFullVerificationCoordinator? coordinator, Func<bool> suppress,
+        out bool overdue)
+    {
+        overdue = coordinator is not null && !suppress() && coordinator.IsOverdue();
+        return overdue ? () => true : suppress;
+    }
+
+    internal bool IsOverdue()
+    {
+        lock (_sync)
+        {
+            PollCore();
+            if (_active is not null || store.Latest("admitted") is not { } previous ||
+                store.Read(previous, "completed") is null)
+                return false;
+            var overdue = clock() - previous.AdmittedAt - TimeSpan.FromSeconds(intervalSeconds);
+            if (overdue < OverdueGrace || mainTip() is not { } commit ||
+                commit == previous.Commit || store.Contains(commit, "admitted"))
+                return false;
+            if (_overdueAnnounced != commit)
+            {
+                _overdueAnnounced = commit;
+                progress($"{Event} result=overdue-priority commit={commit} overdueSeconds={(long)overdue.TotalSeconds} " +
+                    $"graceSeconds={(long)OverdueGrace.TotalSeconds}");
+            }
+            return true;
+        }
     }
 
     private MainFullVerificationScheduler.Decision ServiceCore(int waitingGoalGates, Func<bool> capacityAdmitted)
@@ -92,8 +136,10 @@ internal sealed class MainFullVerificationCoordinator(
             record = record with { StartedAt = started };
             store.Write("started", record, started);
             var token = _stop.Token;
-            _execution = Task.Run(() => (Execute(run, lastPassed, token), clock()));
+            var shards = run.ShardExecutions is { Count: > 0 } ? new List<MainFullVerificationResult>() : null;
+            _execution = Task.Run(() => (Execute(record, run, lastPassed, token, shards), clock()));
             _active = record;
+            _activeShards = shards;
         }
         catch
         {
@@ -128,6 +174,7 @@ internal sealed class MainFullVerificationCoordinator(
             Complete(active, result, completedAt);
             _execution = null;
             _active = null;
+            _activeShards = null;
         }
 
         if (store.Latest("completed") is { } latest)
@@ -136,22 +183,82 @@ internal sealed class MainFullVerificationCoordinator(
             PublishAttention(incomplete, "incomplete-item-raised", "incomplete");
     }
 
-    private static MainFullVerificationResult Execute(MainFullVerificationRun run, string? lastPassed, CancellationToken token)
+    private MainFullVerificationResult Execute(MainFullVerificationRecord admission, MainFullVerificationRun run,
+        string? lastPassed, CancellationToken token, List<MainFullVerificationResult>? shards)
     {
         try
         {
             using var lease = run.Lease;
             token.ThrowIfCancellationRequested();
+            if (shards is not null)
+                return ExecuteShards(admission, run.ShardExecutions!, lastPassed, token, shards);
+
             var result = run.Execute(lastPassed, token);
             return token.IsCancellationRequested ? new("interrupted", "conductor-stopped") : result;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            return new("interrupted", "conductor-stopped");
+            return new("interrupted", "conductor-stopped", Shards: shards?.ToArray());
         }
         catch (Exception ex)
         {
-            return new("incomplete", $"{ex.GetType().Name}: {ex.Message}", FromRunException: true);
+            return new("incomplete", $"{ex.GetType().Name}: {ex.Message}", FromRunException: true, Shards: shards?.ToArray());
+        }
+    }
+
+    private MainFullVerificationResult ExecuteShards(MainFullVerificationRecord admission,
+        IReadOnlyList<Func<string?, CancellationToken, MainFullVerificationResult>> execute,
+        string? lastPassed, CancellationToken token, List<MainFullVerificationResult> shards)
+    {
+        for (var index = 0; index < execute.Count; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            var result = execute[index](lastPassed, token) with { ShardOrdinal = index + 1, ShardCount = execute.Count };
+            lock (_sync)
+            {
+                token.ThrowIfCancellationRequested();
+                shards.Add(result);
+                PublishShardResult(admission, result);
+            }
+
+            switch (result.Outcome)
+            {
+                case "incomplete":
+                case "interrupted":
+                    return new(result.Outcome, result.Detail, FromRunException: result.FromRunException,
+                        Unconfirmed: result.Unconfirmed, Shards: shards.ToArray());
+                case "passed":
+                case MainFullVerificationResult.PassedWithUnconfirmed:
+                case "failed" when ConfirmedFailures(result) is not null:
+                    break;
+                default:
+                    throw new InvalidOperationException($"Invalid main verification shard outcome '{result.Outcome}'.");
+            }
+        }
+
+        var failures = shards.SelectMany(result => result.Failures ?? []).Distinct().ToArray();
+        var unconfirmed = shards.SelectMany(result => result.Unconfirmed ?? []).Distinct(StringComparer.Ordinal).ToArray();
+        if (failures.Length > 0)
+            return new("failed", Failures: failures, Unconfirmed: unconfirmed, Shards: shards.ToArray());
+        if (shards.Any(result => result.Outcome == MainFullVerificationResult.PassedWithUnconfirmed))
+            return new(MainFullVerificationResult.PassedWithUnconfirmed, Unconfirmed: unconfirmed, Shards: shards.ToArray());
+        return new("passed", Shards: shards.ToArray());
+    }
+
+    private void PublishShardResult(MainFullVerificationRecord admission, MainFullVerificationResult result)
+    {
+        if (ConfirmedFailures(result) is { } failures)
+        {
+            var record = admission with { Result = result, CompletedAt = clock() };
+            WriteHold(record, failures, $"shard-hold-{result.ShardOrdinal}");
+            if (!store.Contains(record.Commit, "hold-published"))
+                store.Write("hold-published", record, clock());
+        }
+        else if (result is { Outcome: "passed", ExecutedClasses: { } executed })
+        {
+            if (!_shardCoverage.TryGetValue(admission.Commit, out var covered))
+                _shardCoverage.Add(admission.Commit, covered = new(StringComparer.Ordinal));
+            covered.UnionWith(executed);
         }
     }
 
@@ -170,22 +277,31 @@ internal sealed class MainFullVerificationCoordinator(
 
     private void PublishHold(MainFullVerificationRecord record)
     {
-        // Confirmation fills Unconfirmed even when all reruns fail. Older records lack that evidence.
-        if (record.Result is not { Outcome: "failed", Unconfirmed: not null, Failures: { Count: > 0 } failures })
-            return;
-        if (!store.Contains(record.Commit, "hold-published"))
+        if (ConfirmedFailures(record.Result) is { } failures)
         {
-            string? tip;
-            try { tip = mainTip(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { tip = null; }
-            var reason = tip is not null && !string.Equals(tip, record.Commit, StringComparison.OrdinalIgnoreCase)
-                ? "tip-moved" : "confirmed-by-rerun";
-            foreach (var failure in failures.Take(MaxHoldLines))
-                progress($"{HoldEvent} commit={record.Commit} test={OneLine(failure.Test)} landing={failure.Landing ?? "undetermined"} landingGoal={failure.Goal ?? "none"} revert=withheld reason={reason}");
-            store.Write("hold-published", record, clock());
+            WriteHold(record, failures, "hold-published");
+            PublishAttention(record, "item-raised", "failure");
         }
+        else if (record.Result?.Shards?.FirstOrDefault(shard => ConfirmedFailures(shard) is not null) is { } red)
+            PublishAttention(record with { Result = red }, "item-raised", "failure");
+    }
 
-        PublishAttention(record, "item-raised", "failure");
+    // Confirmation fills Unconfirmed even when all reruns fail. Older records lack that evidence.
+    private static IReadOnlyList<MainFullVerificationFailure>? ConfirmedFailures(MainFullVerificationResult? result) =>
+        result is { Outcome: "failed", Unconfirmed: not null, Failures: { Count: > 0 } failures } ? failures : null;
+
+    private void WriteHold(MainFullVerificationRecord record, IReadOnlyList<MainFullVerificationFailure> failures,
+        string operation)
+    {
+        if (store.Contains(record.Commit, operation)) return;
+        string? tip;
+        try { tip = mainTip(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { tip = null; }
+        var reason = tip is not null && !string.Equals(tip, record.Commit, StringComparison.OrdinalIgnoreCase)
+            ? "tip-moved" : "confirmed-by-rerun";
+        foreach (var failure in failures.Take(MaxHoldLines))
+            progress($"{HoldEvent} commit={record.Commit} test={OneLine(failure.Test)} landing={failure.Landing ?? "undetermined"} landingGoal={failure.Goal ?? "none"} revert=withheld reason={reason}");
+        store.Write(operation, record, clock());
     }
 
     private void PublishAttention(MainFullVerificationRecord record, string operation, string category)
@@ -230,7 +346,7 @@ internal sealed class MainFullVerificationCoordinator(
                 if (_active is { } active)
                 {
                     _stop.Cancel();
-                    Complete(active, new("interrupted", "conductor-stopped"), clock());
+                    Complete(active, new("interrupted", "conductor-stopped", Shards: _activeShards?.ToArray()), clock());
                 }
             }
         }

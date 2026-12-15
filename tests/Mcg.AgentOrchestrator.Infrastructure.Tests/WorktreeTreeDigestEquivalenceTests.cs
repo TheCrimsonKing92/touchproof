@@ -63,8 +63,7 @@ public sealed class WorktreeTreeDigestEquivalenceTests
         if (clean) Assert.Equal("wbc1:git-tree:" + headTree, actual);
         else if (shape != "executable-bit") Assert.NotEqual("wbc1:git-tree:" + headTree, actual);
         var launches = fixture.Launches.Select(launch => launch.Arguments[0]).ToArray();
-        // A CRLF checkout can reach status when the index stat data does not settle the comparison.
-        Assert.InRange(launches.Count(launch => launch == "status"), 0, shape == "gitattributes-eol" ? 1 : 0);
+        Assert.DoesNotContain("status", launches);
         var otherLaunches = launches.Where(launch => launch != "status").ToArray();
         Assert.InRange(otherLaunches.Length, 0, 1);
         Assert.All(otherLaunches, launch => Assert.Equal("ls-tree", launch));

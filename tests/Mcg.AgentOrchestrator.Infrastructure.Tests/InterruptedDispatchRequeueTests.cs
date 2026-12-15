@@ -141,6 +141,7 @@ public sealed class InterruptedDispatchRequeueTests
         var spawnCount = 0;
         var checkpointCount = 0;
         var runner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             disableProcessStart: false,
             startProcess: _ =>
             {
@@ -202,6 +203,7 @@ public sealed class InterruptedDispatchRequeueTests
 
         var spawnCount = 0;
         var runner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             disableProcessStart: false,
             startProcess: _ =>
             {
@@ -266,6 +268,7 @@ public sealed class InterruptedDispatchRequeueTests
         var spawnCount = 0;
         var stateReadCount = 0;
         var manualRunner = new BackgroundDispatchRunner(
+            launchGate: TestDispatchLaunchGates.AllowAll,
             disableProcessStart: false,
             startProcess: _ =>
             {

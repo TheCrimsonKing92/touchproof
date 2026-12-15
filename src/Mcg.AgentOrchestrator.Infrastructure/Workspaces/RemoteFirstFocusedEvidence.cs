@@ -623,12 +623,7 @@ internal static class RemoteFirstFocusedEvidence
     {
         try
         {
-            if ((handle as IRemoteLaneAttemptDiagnosticsSource)?.Snapshot().Poll is { FailedPollCount: > 0 } poll)
-            {
-                var text = (poll.LastFailedPoll?.StderrTail ?? "").Split(['\r', '\n'])[0].Trim();
-                if (text.Length > 200) text = text[..200];
-                return $"lease-expired failed-polls={poll.FailedPollCount}/{poll.PollCount} last-poll-error={text}";
-            }
+            return RemoteLaneQueuedLiveness.LeaseReason((handle as IRemoteLaneAttemptDiagnosticsSource)?.Snapshot().Poll);
         }
         catch (Exception) { }
         return "lease-expired";

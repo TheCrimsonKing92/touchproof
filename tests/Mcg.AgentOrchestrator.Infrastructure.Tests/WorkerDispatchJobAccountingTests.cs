@@ -77,7 +77,7 @@ public sealed class WorkerDispatchJobAccountingTests : IDisposable
             root,
             DateTimeOffset.UtcNow));
 
-        var process = new BackgroundDispatchRunner().StartLatestDispatch(kernel, goal.Id, task.Id, logs);
+        var process = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(kernel, goal.Id, task.Id, logs);
         WaitForDispatchHostExit(process);
         new BackgroundDispatchRunner().RefreshLatestProcess(kernel, goal.Id, task.Id);
 
@@ -131,7 +131,7 @@ public sealed class WorkerDispatchJobAccountingTests : IDisposable
             WorkerProviderKind: ProviderKind.AnthropicClaudeCli));
 
         var ex = Assert.Throws<InvalidOperationException>(() =>
-            new BackgroundDispatchRunner().StartLatestDispatch(
+            new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(
                 kernel,
                 goal.Id,
                 task.Id,
@@ -175,7 +175,7 @@ public sealed class WorkerDispatchJobAccountingTests : IDisposable
             DateTimeOffset.UtcNow,
             WorkerProviderKind: ProviderKind.OpenAICodexCli));
 
-        var process = new BackgroundDispatchRunner().StartLatestDispatch(kernel, goal.Id, task.Id, logs);
+        var process = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(kernel, goal.Id, task.Id, logs);
         WaitForDispatchHostExit(process);
         new BackgroundDispatchRunner().RefreshLatestProcess(kernel, goal.Id, task.Id);
 

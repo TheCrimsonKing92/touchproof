@@ -7,6 +7,8 @@ internal sealed partial class ConductorTickStepLedger
     private readonly Dictionary<(GoalId Goal, string Candidate, string Name), WalkSubstepSample> _walkSubsteps = new();
     private WalkSubstepGoal? _walkSubstepGoal;
     private long _walkCandidateMemoHits, _walkCandidateMemoMisses;
+    private GoalId? _walkVisitGoal;
+    private readonly List<WalkSubstepGoal> _walkVisitAdvances = [];
 
     internal static T MeasureWalkAdvance<T>(GoalId goal, Func<string?> readCandidate, Func<T> advance)
     {
@@ -21,6 +23,8 @@ internal sealed partial class ConductorTickStepLedger
         finally
         {
             ledger._walkSubstepGoal = previous;
+            if (ledger._walkVisitGoal == goal)
+                ledger._walkVisitAdvances.Add(scope);
             if (scope.Samples.Count != 0)
             {
                 var candidate = scope.Candidate ?? readCandidate() ?? "unknown";
@@ -29,6 +33,57 @@ internal sealed partial class ConductorTickStepLedger
             }
         }
     }
+
+    internal Dictionary<string, WalkVisitTiming> MarkWalkVisit(GoalId goal)
+    {
+        _walkVisitGoal = goal;
+        _walkVisitAdvances.Clear();
+        lock (_gate)
+        {
+            return _steps.Where(entry => IsWalkVisitStep(entry.Key))
+                .ToDictionary(entry => entry.Key.Name, entry => new WalkVisitTiming(
+                    entry.Value.InclusiveWallTicks, entry.Value.InclusiveTicks, entry.Value.Calls), StringComparer.Ordinal);
+        }
+    }
+
+    internal string? ReadWalkVisitCandidate() =>
+        _walkVisitAdvances.LastOrDefault(scope => scope.Candidate is not null)?.Candidate;
+
+    internal WalkVisitStep? ReadTopWalkVisitStep(Dictionary<string, WalkVisitTiming> start)
+    {
+        var topSteps = new Dictionary<string, WalkVisitTiming>(StringComparer.Ordinal);
+        lock (_gate)
+        {
+            foreach (var (key, timing) in _steps)
+            {
+                if (!IsWalkVisitStep(key)) continue;
+                var before = start.GetValueOrDefault(key.Name);
+                if (timing.Calls > before.Calls)
+                    topSteps.Add(key.Name, new(timing.InclusiveWallTicks - before.WallTicks,
+                        timing.InclusiveTicks - before.CpuTicks, timing.Calls - before.Calls));
+            }
+        }
+
+        var substeps = new Dictionary<string, WalkSubstepSample>(StringComparer.Ordinal);
+        foreach (var scope in _walkVisitAdvances)
+        {
+            foreach (var (name, sample) in scope.Samples)
+                substeps[name] = substeps.GetValueOrDefault(name).Add(sample);
+        }
+        foreach (var (name, sample) in substeps)
+            topSteps.TryAdd(name, new(sample.WallTicks, sample.CpuTicks, sample.Calls));
+
+        return topSteps.OrderByDescending(entry => entry.Value.WallTicks)
+            .ThenBy(entry => entry.Key, StringComparer.Ordinal)
+            .Select(entry => new WalkVisitStep(entry.Key, entry.Value.WallTicks, entry.Value.CpuTicks))
+            .FirstOrDefault();
+    }
+
+    private static bool IsWalkVisitStep((string Phase, string Name) key) =>
+        key.Phase == "walk";
+
+    internal readonly record struct WalkVisitTiming(long WallTicks, long CpuTicks, long Calls);
+    internal sealed record WalkVisitStep(string Name, long WallTicks, long CpuTicks);
 
     internal static string? ObserveWalkSubstepCandidate(string? revision)
     {

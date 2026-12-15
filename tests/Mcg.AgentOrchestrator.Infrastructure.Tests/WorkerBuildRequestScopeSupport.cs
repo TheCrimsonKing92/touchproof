@@ -25,7 +25,7 @@ internal static class WorkerBuildRequestScopeSupport
         {
             var checkpointReached = false;
             var startInvoked = false;
-            var runner = new BackgroundDispatchRunner(disableProcessStart: false,
+            var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: false,
                 startProcess: _ => { startInvoked = true; throw new InvalidOperationException("Unexpected process start."); });
             var rejection = Assert.Throws<DispatchRecordWriteException>(() => runner.TryStartLatestDispatch(
                 kernel, fixture.GoalId, successor.Id, Path.Combine(fixture.Root, "successor-logs"),

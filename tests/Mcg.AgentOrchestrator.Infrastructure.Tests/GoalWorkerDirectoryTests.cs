@@ -232,7 +232,7 @@ public sealed class GoalWorkerDirectoryTests : GoalWorktreeRecoveryTestBase
     private static void Start(MissingFixture f, OrchestratorWorkspace workspace, Goal goal) =>
         new GoalDispatchOperations(resolveHome: _ => OrchestratorHome.ForInstallRoot(f.Repo)).StartSubscriptionReadyTasks(
             f.Kernel, workspace, goal, AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(),
-            runner: new BackgroundDispatchRunner(disableProcessStart: true,
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true,
                 startProcess: _ => throw new InvalidOperationException("Unexpected worker launch")),
             sandboxOptions: DisabledSandbox, commandExists: _ => true,
             claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);

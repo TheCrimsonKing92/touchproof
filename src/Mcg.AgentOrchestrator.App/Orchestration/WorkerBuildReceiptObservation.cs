@@ -21,7 +21,7 @@ internal sealed class WorkerBuildReceiptObservation(BuildReceiptLedger ledger)
     }
 
     internal void Record(WorkerBuildInvocation invocation, string publication, TreeBuildOutputRestore? restore = null,
-        long? treeOutputStoreMaxBytes = null)
+        long? treeOutputStoreMaxBytes = null, WorkerBuildBudgetSizing.Result? budget = null)
     {
         var restored = invocation.Outcome == WorkerBuildOutcome.Success && invocation.TryGetRestoredEntry() is not null;
         var startPhase = restored ? WorkerBuildPhase.BuildSlotAcquired : WorkerBuildPhase.CompilerStarted;
@@ -32,11 +32,15 @@ internal sealed class WorkerBuildReceiptObservation(BuildReceiptLedger ledger)
         var cache = restored ? "hit" : miss is null ? "none" : "miss";
         var reason = miss is null ? publication : $"{publication} restore={miss}";
         var cpuUnavailable = !restored && (_unavailable || _read.Count == 0);
-        ledger.Record(invocation.WorktreeRoot, new(end.At, invocation.GoalId, "worker-check", invocation.TreeDigest,
+        var receipt = new BuildReceipt(end.At, invocation.GoalId, "worker-check", invocation.TreeDigest,
             invocation.Projects.ToArray(), Math.Max(0, (end.At - start.At).TotalMilliseconds),
             cpuUnavailable ? null : restored ? 0 : _cpu,
             cpuUnavailable ? "accounting-unavailable" : null, cache, RefusalReason: reason,
-            TreeOutputStoreMaxBytes: treeOutputStoreMaxBytes));
+            TreeOutputStoreMaxBytes: treeOutputStoreMaxBytes);
+        ledger.Record(invocation.WorktreeRoot, budget is null ? receipt : receipt with
+        {
+            Budget = new(budget.Budget.TotalMilliseconds, budget.Derivation)
+        });
     }
 }
 

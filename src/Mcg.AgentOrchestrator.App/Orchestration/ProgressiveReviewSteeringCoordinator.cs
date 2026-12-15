@@ -41,7 +41,7 @@ internal sealed class ProgressiveReviewSteeringCoordinator
     private readonly Func<int, SpawnProcessIdentity?> _readProcessIdentity;
     private readonly Func<TaskProcessRecord, IReadOnlyList<int>> _getLineageDescendants;
     private readonly Func<AgentOrchestratorKernel, GoalId, TaskId, TaskProcessRecord> _cancelProcess;
-    private readonly Func<AgentOrchestratorKernel, GoalId, TaskId, TaskProcessRecord> _startProcess;
+    private readonly Func<AgentOrchestratorKernel, GoalId, TaskId, ProviderAvailabilityResolver?, TaskProcessRecord> _startProcess;
     private readonly Action<AgentOrchestratorKernel, Goal, TaskSpec, string>? _prepareFreshDispatch;
     private readonly Action<AgentOrchestratorKernel, Goal, TaskSpec, string, ConductorAutonomyPolicy?>? _prepareFreshDispatchWithPolicy;
     private readonly Func<string, string?> _headResolver;
@@ -82,14 +82,28 @@ internal sealed class ProgressiveReviewSteeringCoordinator
         _getLineageDescendants = getLineageDescendants ??
             (process => GetLiveLineageDescendants(process, listConservativeLineageDescendants));
         _cancelProcess = cancelProcess ?? ((kernel, goalId, taskId) => new BackgroundDispatchRunner().CancelLatestProcess(kernel, goalId, taskId));
-        _startProcess = startProcess ?? ((kernel, goalId, taskId) => new BackgroundDispatchRunner
+        _startProcess = startProcess is null ? (kernel, goalId, taskId, availability) =>
         {
-            NodeDependencyInstall = WorkerNodeDependencyInstallSource.For(workspace.ProjectHomeDirectoryOrNull),
-            DeclaredToolHomes = () => AcceptanceGateEngineSettings.Load(
-                workspace.RootDirectory, workspace.ProjectHomeDirectoryOrNull).DeclaredToolHomes
-        }.StartLatestDispatch(kernel, goalId, taskId, workspace.LogDirectory,
-            taskIntentAdmission: SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
-                .GetPreparedAdmission(goalId.Value, taskId.Value, kernel.GetTask(goalId, taskId).LastDispatch!.DispatchedAt)));
+            var dispatchedAt = kernel.GetTask(goalId, taskId).LastDispatch!.DispatchedAt;
+            var launchGate = ProviderHoldDispatchLaunchGate.ForWorkspace(workspace, profiles, availability, _utcNow);
+            try
+            {
+                return new BackgroundDispatchRunner(launchGate: launchGate)
+                {
+                    NodeDependencyInstall = WorkerNodeDependencyInstallSource.For(workspace.ProjectHomeDirectoryOrNull),
+                    DeclaredToolHomes = () => AcceptanceGateEngineSettings.Load(
+                        workspace.RootDirectory, workspace.ProjectHomeDirectoryOrNull).DeclaredToolHomes
+                }.StartLatestDispatch(kernel, goalId, taskId, workspace.LogDirectory,
+                    taskIntentAdmission: SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
+                        .GetPreparedAdmission(goalId.Value, taskId.Value, dispatchedAt));
+            }
+            catch (DispatchLaunchRefusedException ex) when (ex.Refusal is ProviderHoldLaunchRefusal hold)
+            {
+                kernel.DiscardUnstartedPreparedDispatch(goalId, taskId, dispatchedAt,
+                    "Steering restart preparation discarded because its provider is unavailable.");
+                throw new ProviderUnavailableDispatchException(hold.Diagnostic);
+            }
+        } : (kernel, goalId, taskId, _) => startProcess(kernel, goalId, taskId);
         _prepareFreshDispatch = prepareFreshDispatch;
         _prepareFreshDispatchWithPolicy = prepareFreshDispatchWithPolicy;
         _headResolver = headResolver ?? TryResolveHead;
@@ -274,16 +288,8 @@ internal sealed class ProgressiveReviewSteeringCoordinator
                     conductorPolicy,
                     availability);
 
-            var prepared = kernel.GetTask(goal.Id, taskId);
-            startedDispatch = prepared.LastDispatch;
-            if (startedDispatch is not null && availability?.GetUnavailableForProfile(startedDispatch.WorkerName) is { } unavailable)
-            {
-                kernel.DiscardUnstartedPreparedDispatch(goal.Id, taskId, startedDispatch.DispatchedAt,
-                    "Steering restart preparation discarded because its provider is unavailable.");
-                throw new ProviderUnavailableDispatchException(GoalDispatchOperations.RecordProviderUnavailableBlock(
-                    kernel, kernel.GetGoal(goal.Id), prepared, unavailable));
-            }
-            started = _startProcess(kernel, goal.Id, taskId);
+            startedDispatch = kernel.GetTask(goal.Id, taskId).LastDispatch;
+            started = _startProcess(kernel, goal.Id, taskId, availability);
         }
         catch (ProviderUnavailableDispatchException ex)
         {

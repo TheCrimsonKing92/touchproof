@@ -26,7 +26,8 @@ public sealed class WorkerPreparedContextRestorationTests : GoalWorktreeRecovery
 
         var stop = Assert.Throws<InvalidOperationException>(() => new GoalDispatchOperations().StartDispatches(
             f.Kernel, OrchestratorWorkspace.ForDirectory(f.Repo, f.Repo), f.Goal,
-            refreshBeforeStart: false, runner: new BackgroundDispatchRunner(disableProcessStart: true),
+            refreshBeforeStart: false, runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                disableProcessStart: true),
             sandboxOptions: Sandbox));
 
         Assert.Contains("process start is disabled", stop.Message, StringComparison.OrdinalIgnoreCase);
@@ -57,7 +58,8 @@ public sealed class WorkerPreparedContextRestorationTests : GoalWorktreeRecovery
 
         var stop = Assert.Throws<InvalidOperationException>(() => new GoalDispatchOperations().StartDispatches(
             f.Kernel, OrchestratorWorkspace.ForDirectory(f.Repo, f.Repo), f.Goal,
-            refreshBeforeStart: false, runner: new BackgroundDispatchRunner(disableProcessStart: true),
+            refreshBeforeStart: false, runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+                disableProcessStart: true),
             sandboxOptions: Sandbox));
 
         Assert.Contains("process start is disabled", stop.Message, StringComparison.OrdinalIgnoreCase);

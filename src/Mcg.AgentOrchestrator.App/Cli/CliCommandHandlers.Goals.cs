@@ -1473,7 +1473,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     conductEventLogWriter, signals: new(new WindowsForegroundLockReader(), TimeProvider.System,
                         new WindowsWorkerSandboxReader(),
                         new RepositoryIntegrityProbe(context.Workspace.ExecutionDirectory, new IcaclsIntegrityLabeler()), new WindowsUserPathReader()));
-                var programHealthMonitor = ConductorProgramHealthMonitor.ForWorkspace(context.Workspace, conductEventLogWriter);
+                var capabilityHealth = CapabilityHealthMonitor.ForWorkspace(context.Workspace, conductEventLogWriter, Console.WriteLine);
+                var programHealth = ConductorProgramHealthMonitor.ForWorkspace(context.Workspace, conductEventLogWriter);
                 var maintenanceCadence = RunEventMaintenanceCadenceRunner.ForWorkspace(context.Workspace,
                     loopPolicy.Features.ArchivedSnapshotCompression, () => Volatile.Read(ref activePolicy).TreeOutputStoreMaxBytes);
                 var remoteExecutorProbe = new ConductorRemoteExecutorProbe(AcceptancePartitionVerdictCache.ResolveHostStateRoot(context.Workspace.ExecutionDirectory),
@@ -1617,15 +1618,14 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     ConductorTickStepLedger.Measure("state-log-check", () => stateLogCheck.OnTick());
                     ConductorTickStepLedger.Measure("failure-clusters", () => failureClustersDaily.OnTick());
                     ConductorTickStepLedger.Measure("host-health", () => hostHealthMonitor.Evaluate());
-                    ConductorTickStepLedger.Measure("program-health", () => programHealthMonitor.EvaluateWithInvariants(loopKernel.Goals, terminalSweepCache.ObservedMainSha));
+                    ConductorTickStepLedger.Measure(CapabilityHealthMonitor.StepName, capabilityHealth.Evaluate);
+                    ConductorTickStepLedger.Measure(ConductorProgramHealthMonitor.EventKind,
+                        () => programHealth.EvaluateWithInvariants(loopKernel.Goals, terminalSweepCache.ObservedMainSha));
                     ConductorTickStepLedger.Measure("remote-executor-probe", () => remoteExecutorProbe.Evaluate());
                     ConductorTickStepLedger.Measure("executor-tools-deploy", () => executorToolsDeploy.Evaluate());
                     ConductorTickStepLedger.Measure("remote-git-mirror", () => RemoteGitMirror.TryStartBackgroundProcessing(loopKernel, context.Workspace.ExecutionDirectory, integrationBranch: context.Workspace.IntegrationBranch));
                     return terminalSweep;
                 }
-                ConductorGoalReloadObservation resolveGoalReloadObservation(string goalId)
-                    => intentGoalReloadObservations.GetValueOrDefault(goalId)
-                       ?? new ConductorGoalReloadObservation.NotObserved();
                 using var loopWakeSignal = watchInterval is not null
                     ? new FileSystemWatcherConductorWakeSignal(context.Workspace.LogDirectory)
                     : null;
@@ -1679,7 +1679,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                         homeBuildAdoption: noDispatch ? null : supervisorSetup.HomeBuildAdoption,
                         homeBuildRelaunch: noDispatch || supervisorSetup.HomeBuildAdoption is null ? null : SupervisedSelfRelaunchGuard.ForWorkspace(context.Workspace),
                         postLandingCanary: postLandingCanary,
-                        goalReloadObservation: resolveGoalReloadObservation,
+                        goalReloadObservation: goalId => intentGoalReloadObservations.GetValueOrDefault(goalId) ?? new ConductorGoalReloadObservation.NotObserved(),
                         prepareOperatorIntentTarget: (loopKernel, goalId, skipGoalPreparation) => OperatorIntentTargetPreparation.PrepareOperatorIntentTarget(
                             context, loopKernel, goalId, loopReaper, intentGoalReloadObservations, skipGoalPreparation: skipGoalPreparation),
                         lifecycleRecorder: new ConductorLifecycleRecorder(

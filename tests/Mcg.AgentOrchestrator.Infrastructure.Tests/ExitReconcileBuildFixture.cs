@@ -52,7 +52,8 @@ internal sealed class ExitReconcileBuildFixture : IDisposable
         var releaseName = "Local\\mcg-exit-reconcile-" + Guid.NewGuid().ToString("N");
         using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
         string? heartbeatPath = null;
-        var starter = new BackgroundDispatchRunner(disableProcessStart: false, startProcess: start =>
+        var starter = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
+            disableProcessStart: false, startProcess: start =>
         {
             var gate = start.Environment[DispatchProcessHost.StartGatePathVariable];
             var parametersPath = start.ArgumentList[^1];

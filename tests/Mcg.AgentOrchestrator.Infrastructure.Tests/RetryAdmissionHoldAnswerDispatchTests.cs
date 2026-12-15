@@ -54,7 +54,7 @@ public sealed class RetryAdmissionHoldAnswerDispatchTests : WorkerDispatchTestSu
         var firstTick = operations.StartSubscriptionReadyTasks(
             kernel, workspace, goal, agents, profiles,
             checkpointBeforeWorkerStart: (_, _, _, _) => { },
-            runner: new BackgroundDispatchRunner(disableProcessStart: true),
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
             sandboxOptions: sandbox,
             commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
             claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli);
@@ -80,7 +80,7 @@ public sealed class RetryAdmissionHoldAnswerDispatchTests : WorkerDispatchTestSu
             {
                 if (phase == DispatchRecordCheckpointPhase.BeforeProcessStart) processStartCheckpoints++;
             },
-            runner: new BackgroundDispatchRunner(disableProcessStart: true),
+            runner: new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true),
             sandboxOptions: sandbox,
             commandExists: DispatcherProviderProbeFakes.ProviderCommandsPresent,
             claudeAuthProbe: DispatcherProviderProbeFakes.SignedInClaudeCli));

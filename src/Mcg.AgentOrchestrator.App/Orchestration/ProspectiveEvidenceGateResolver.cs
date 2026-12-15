@@ -50,121 +50,128 @@ internal static class ProspectiveEvidenceGateResolver
                 return null;
             }
         }
-        var resolved = new List<HumanInputRequestId>();
-        var unresolved = new List<ProspectiveEvidenceGateUnresolvedWait>();
-        foreach (var wait in waits)
+        try
         {
-            var names = wait.TestNames!.Distinct(StringComparer.Ordinal).ToArray();
-            if (names.Any(string.IsNullOrWhiteSpace))
+            var resolved = new List<HumanInputRequestId>();
+            var unresolved = new List<ProspectiveEvidenceGateUnresolvedWait>();
+            foreach (var wait in waits)
             {
-                unresolved.Add(new(wait.Id, names));
-                continue;
-            }
-            IReadOnlyList<string> missing = names;
-            string? submissionFailure = null;
-            foreach (var attempt in attempts)
-            {
-                var followed = new HashSet<string>(StringComparer.Ordinal);
-                var superseded = 0;
-                var unsatisfied = names.Select(name =>
+                var names = wait.TestNames!.Distinct(StringComparer.Ordinal).ToArray();
+                if (names.Any(string.IsNullOrWhiteSpace))
                 {
-                    var matches = ProspectiveEvidenceTrxRows.Match(name, attempt.Results);
-                    if (matches.Length == 0 && Rewrite(name) is { } rewrite)
+                    unresolved.Add(new(wait.Id, names));
+                    continue;
+                }
+                IReadOnlyList<string> missing = names;
+                string? submissionFailure = null;
+                foreach (var attempt in attempts)
+                {
+                    var followed = new HashSet<string>(StringComparer.Ordinal);
+                    var superseded = 0;
+                    var unsatisfied = names.Select(name =>
                     {
-                        matches = ProspectiveEvidenceTrxRows.Match(rewrite.Selector, attempt.Results);
-                        followed.Add($"PROSPECTIVE_EVIDENCE_CLASS_LINEAGE_FOLLOWED old={rewrite.OldClass} " +
-                            $"new={rewrite.NewClass} kind={rewrite.Kind} candidate={candidateBranchHeadSha}");
+                        var matches = ProspectiveEvidenceTrxRows.Match(name, attempt.Results);
+                        if (matches.Length == 0 && Rewrite(name) is { } rewrite)
+                        {
+                            matches = ProspectiveEvidenceTrxRows.Match(rewrite.Selector, attempt.Results);
+                            followed.Add($"PROSPECTIVE_EVIDENCE_CLASS_LINEAGE_FOLLOWED old={rewrite.OldClass} " +
+                                $"new={rewrite.NewClass} kind={rewrite.Kind} candidate={candidateBranchHeadSha}");
+                        }
+                        var ambiguous = ProspectiveEvidenceTrxRows.AmbiguousClassNames(matches);
+                        var passed = matches.Count(result => result.Passed);
+                        var rerun = TrxRowRerunSupersession.Count(matches, attempt.Results);
+                        superseded += rerun;
+                        return passed == 0 || matches.Length - passed - rerun > 0 || ambiguous is not null
+                            ? ProspectiveEvidenceTrxRows.FormatEntry(name, ambiguous) : null;
+                    }).OfType<string>().ToArray();
+                    if (attempt == attempts[0]) missing = unsatisfied;
+                    if (unsatisfied.Length != 0) continue;
+
+                    try
+                    {
+                        kernel.SubmitHumanInput(wait.Id,
+                            $"Satisfied by gate attempt {attempt.Id}; TRX {string.Join(", ", attempt.Paths)}; {wait.TestNames.Count} named tests passed" +
+                            (superseded == 0 ? "." : $"; {superseded} superseded by rerun.") +
+                            (followed.Count == 0 ? "" : " " + string.Join("; ", followed.Order(StringComparer.Ordinal))),
+                            origin: HumanInputAnswerOrigin.Worker, supersedeSiblings: false);
+                        resolved.Add(wait.Id);
                     }
-                    var ambiguous = ProspectiveEvidenceTrxRows.AmbiguousClassNames(matches);
-                    var passed = matches.Count(result => result.Passed);
-                    var rerun = TrxRowRerunSupersession.Count(matches, attempt.Results);
-                    superseded += rerun;
-                    return passed == 0 || matches.Length - passed - rerun > 0 || ambiguous is not null
-                        ? ProspectiveEvidenceTrxRows.FormatEntry(name, ambiguous) : null;
-                }).OfType<string>().ToArray();
-                if (attempt == attempts[0]) missing = unsatisfied;
-                if (unsatisfied.Length != 0) continue;
-
-                try
-                {
-                    kernel.SubmitHumanInput(wait.Id,
-                        $"Satisfied by gate attempt {attempt.Id}; TRX {string.Join(", ", attempt.Paths)}; {wait.TestNames.Count} named tests passed" +
-                        (superseded == 0 ? "." : $"; {superseded} superseded by rerun.") +
-                        (followed.Count == 0 ? "" : " " + string.Join("; ", followed.Order(StringComparer.Ordinal))),
-                        origin: HumanInputAnswerOrigin.Worker, supersedeSiblings: false);
-                    resolved.Add(wait.Id);
-                }
-                catch (Exception exception)
-                {
-                    // Passing tests do not authorize landing when their answer was not recorded.
-                    missing = [];
-                    submissionFailure = $"{exception.GetType().Name}: {exception.Message}";
-                }
-                break;
-            }
-            if (!resolved.Contains(wait.Id)) unresolved.Add(new(wait.Id, missing, submissionFailure));
-        }
-
-        IReadOnlyList<GroupedGateReceiptTrxEvidence.Receipt>? grouped = null;
-        for (var index = 0; index < unresolved.Count; index++)
-        {
-            var pending = unresolved[index];
-            if (pending.SubmissionFailure is not null) continue;
-            var wait = waits.Single(wait => wait.Id == pending.RequestId);
-            var names = wait.TestNames!.Distinct(StringComparer.Ordinal).ToArray();
-            if (names.Any(string.IsNullOrWhiteSpace)) continue;
-            grouped ??= GroupedGateReceiptTrxEvidence.ReadPassedReceipts(
-                orchestratorDirectory, goal.Id, candidateBranchHeadSha);
-            foreach (var receipt in grouped)
-            {
-                var evidence = GroupedGateReceiptTrxEvidence.Evaluate(names, receipt.TrxPaths, orchestratorDirectory);
-                if (receipt == grouped[0] && attempts.Count == 0)
-                    unresolved[index] = pending with
+                    catch (Exception exception)
                     {
-                        MissingOrFailedTestNames = evidence.Where(item => !item.Satisfied)
-                            .Select(item => item.ReportedEntry).ToArray()
-                    };
-                if (evidence.Any(item => !item.Satisfied)) continue;
+                        // Passing tests do not authorize landing when their answer was not recorded.
+                        missing = [];
+                        submissionFailure = $"{exception.GetType().Name}: {exception.Message}";
+                    }
+                    break;
+                }
+                if (!resolved.Contains(wait.Id)) unresolved.Add(new(wait.Id, missing, submissionFailure));
+            }
 
+            IReadOnlyList<GroupedGateReceiptTrxEvidence.Receipt>? grouped = null;
+            for (var index = 0; index < unresolved.Count; index++)
+            {
+                var pending = unresolved[index];
+                if (pending.SubmissionFailure is not null) continue;
+                var wait = waits.Single(wait => wait.Id == pending.RequestId);
+                var names = wait.TestNames!.Distinct(StringComparer.Ordinal).ToArray();
+                if (names.Any(string.IsNullOrWhiteSpace)) continue;
+                grouped ??= GroupedGateReceiptTrxEvidence.ReadPassedReceipts(
+                    orchestratorDirectory, goal.Id, candidateBranchHeadSha);
+                foreach (var receipt in grouped)
+                {
+                    var evidence = GroupedGateReceiptTrxEvidence.Evaluate(names, receipt.TrxPaths, orchestratorDirectory);
+                    if (receipt == grouped[0] && attempts.Count == 0)
+                        unresolved[index] = pending with
+                        {
+                            MissingOrFailedTestNames = evidence.Where(item => !item.Satisfied)
+                                .Select(item => item.ReportedEntry).ToArray()
+                        };
+                    if (evidence.Any(item => !item.Satisfied)) continue;
+
+                    try
+                    {
+                        kernel.SubmitHumanInput(wait.Id,
+                            $"Satisfied by {receipt.Kind} receipt {receipt.ReceiptId} for candidate {candidateBranchHeadSha}; TRX {string.Join(", ", receipt.TrxPaths)}; " +
+                            string.Join("; ", evidence.Select(item =>
+                                $"{item.Selector}: {item.Passed} passed, 0 failed, {item.Superseded} superseded by rerun")),
+                            origin: HumanInputAnswerOrigin.Worker, supersedeSiblings: false);
+                        resolved.Add(wait.Id);
+                        unresolved.RemoveAt(index--);
+                    }
+                    catch (Exception exception)
+                    {
+                        unresolved[index] = new(wait.Id, [], $"{exception.GetType().Name}: {exception.Message}");
+                    }
+                    break;
+                }
+            }
+            // Selectorless waits consume a full-gate receipt, independently of named TRX rows.
+            // Keep them out of the grouped named-test fallback above.
+            foreach (var wait in selectorlessWaits)
+            {
+                var attempt = attempts.FirstOrDefault(item => item.BriefVersion == goal.AuthoritativeBrief.Version);
+                if (attempt is null) continue;
                 try
                 {
                     kernel.SubmitHumanInput(wait.Id,
-                        $"Satisfied by {receipt.Kind} receipt {receipt.ReceiptId} for candidate {candidateBranchHeadSha}; TRX {string.Join(", ", receipt.TrxPaths)}; " +
-                        string.Join("; ", evidence.Select(item =>
-                            $"{item.Selector}: {item.Passed} passed, 0 failed, {item.Superseded} superseded by rerun")),
-                        origin: HumanInputAnswerOrigin.Worker, supersedeSiblings: false);
+                        $"Satisfied by gate attempt {attempt.Id} for candidate {candidateBranchHeadSha}; TRX {string.Join(", ", attempt.Paths)}; selectorless full-gate receipt.",
+                        // Revalidate the cited receipt under the submission guard using its current brief.
+                        hasCurrentSelectorlessGateReceipt: briefVersion =>
+                            ReadAttempts(orchestratorDirectory, goal.Id, candidateBranchHeadSha)
+                                .Any(current => current.Id == attempt.Id && current.BriefVersion == briefVersion));
                     resolved.Add(wait.Id);
-                    unresolved.RemoveAt(index--);
                 }
                 catch (Exception exception)
                 {
-                    unresolved[index] = new(wait.Id, [], $"{exception.GetType().Name}: {exception.Message}");
+                    unresolved.Add(new(wait.Id, [], $"{exception.GetType().Name}: {exception.Message}"));
                 }
-                break;
             }
+            return new(resolved, unresolved);
         }
-        // Selectorless waits consume a full-gate receipt, independently of named TRX rows.
-        // Keep them out of the grouped named-test fallback above.
-        foreach (var wait in selectorlessWaits)
+        finally
         {
-            var attempt = attempts.FirstOrDefault(item => item.BriefVersion == goal.AuthoritativeBrief.Version);
-            if (attempt is null) continue;
-            try
-            {
-                kernel.SubmitHumanInput(wait.Id,
-                    $"Satisfied by gate attempt {attempt.Id} for candidate {candidateBranchHeadSha}; TRX {string.Join(", ", attempt.Paths)}; selectorless full-gate receipt.",
-                    // Revalidate the cited receipt under the submission guard using its current brief.
-                    hasCurrentSelectorlessGateReceipt: briefVersion =>
-                        ReadAttempts(orchestratorDirectory, goal.Id, candidateBranchHeadSha)
-                            .Any(current => current.Id == attempt.Id && current.BriefVersion == briefVersion));
-                resolved.Add(wait.Id);
-            }
-            catch (Exception exception)
-            {
-                unresolved.Add(new(wait.Id, [], $"{exception.GetType().Name}: {exception.Message}"));
-            }
+            lineage?.Dispose();
         }
-        return new(resolved, unresolved);
     }
 
     internal static bool Matches(string selector, string resultName) =>

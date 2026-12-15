@@ -313,7 +313,7 @@ public sealed class WorkerDispatchTestsWorkerResultClassification : WorkerDispat
     kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
     var task = goal.Tasks.First(task => task.RequiredRole == AgentRole.Developer);
     kernel.RecordTaskDispatch(goal.Id, task.Id, new TaskDispatchRecord("local", "Write-Output should-not-run", root, DateTimeOffset.UtcNow));
-    var runner = new BackgroundDispatchRunner(disableProcessStart: true);
+    var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true);
 
     var ex = Assert.ThrowsAny<InvalidOperationException>(() => runner.StartLatestDispatch(kernel, goal.Id, task.Id, Path.Combine(root, "logs")));
 
@@ -349,7 +349,7 @@ public sealed class WorkerDispatchTestsWorkerResultClassification : WorkerDispat
         _ = StateDbMigrations.EnsureUpToDate(stateDbPath);
         var repository = new SqliteOrchestratorStateRepository(stateDbPath);
         await repository.SaveAsync(kernel);
-        var runner = new BackgroundDispatchRunner(
+        var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll,
             disableProcessStart: false,
             startProcess: _ =>
             {
@@ -463,7 +463,7 @@ public sealed class WorkerDispatchTestsWorkerResultClassification : WorkerDispat
         goal.Id,
         task.Id,
         new TaskDispatchRecord("codex-cli", "codex exec paid-worker-prompt", root, DateTimeOffset.UtcNow));
-    var runner = new BackgroundDispatchRunner(disableProcessStart: true);
+    var runner = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll, disableProcessStart: true);
 
     var ex = Assert.ThrowsAny<InvalidOperationException>(
         () => runner.TryStartLatestDispatch(kernel, goal.Id, task.Id, logRoot));
@@ -618,7 +618,7 @@ public sealed class WorkerDispatchTestsWorkerResultClassification : WorkerDispat
 
     using var protectedPidScope = ClearProtectedPidEnvironment();
     using var dispatchProcesses = new TestOwnedDispatchProcesses(kernel, goal);
-    var process = new BackgroundDispatchRunner().StartLatestDispatch(kernel, goal.Id, task.Id, logs);
+    var process = new BackgroundDispatchRunner(launchGate: TestDispatchLaunchGates.AllowAll).StartLatestDispatch(kernel, goal.Id, task.Id, logs);
     WaitForExitFile(process.ExitCodePath);
     TestOwnedDispatchProcesses.AwaitCompletionAsync(process).GetAwaiter().GetResult();
     new BackgroundDispatchRunner().RefreshLatestProcess(kernel, goal.Id, task.Id);

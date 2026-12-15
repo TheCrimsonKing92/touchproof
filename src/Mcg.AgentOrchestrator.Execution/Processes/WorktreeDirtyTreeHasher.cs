@@ -105,18 +105,16 @@ internal static class WorktreeDirtyTreeHasher
         catch (Exception exception) when (exception is not OutOfMemoryException) { return false; }
     }
 
-    internal static string HashLinkTarget(string target, int idLength)
-    {
-        var bytes = Utf8.GetBytes(target);
-        using var hash = NewHash(idLength);
-        AppendBlobHeader(hash, bytes.Length);
-        hash.AppendData(bytes);
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
-    }
+    internal static string HashLinkTarget(string target, int idLength) => HashBlobBytes(Utf8.GetBytes(target), idLength);
 
-    internal static bool TryHashBlob(string path, int idLength, out string id)
+    internal static bool TryHashBlob(string path, int idLength, out string id) =>
+        TryHashBlob(path, idLength, out id, null, "", "", out _);
+
+    internal static bool TryHashBlob(string path, int idLength, out string id,
+        GitCleanEolConversion? conversion, string relativePath, string indexId, out bool hasCarriageReturn)
     {
         id = string.Empty;
+        hasCarriageReturn = false;
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var length = stream.Length;
         using var hash = NewHash(idLength);
@@ -126,14 +124,26 @@ internal static class WorktreeDirtyTreeHasher
         int count;
         while ((count = stream.Read(buffer)) != 0)
         {
-            // No CR means text/eol/crlf/autocrlf conversion is the identity function.
-            if (buffer.AsSpan(0, count).Contains((byte)'\r')) return false;
+            if (buffer.AsSpan(0, count).Contains((byte)'\r'))
+            {
+                hasCarriageReturn = true;
+                // The status-string and special-entry callers have no conversion context.
+                return conversion is not null && conversion.TryHash(stream, length, relativePath, indexId, out id);
+            }
             hash.AppendData(buffer.AsSpan(0, count));
             total += count;
         }
         if (total != length || stream.Length != length) return false;
         id = Convert.ToHexStringLower(hash.GetHashAndReset());
         return true;
+    }
+
+    internal static string HashBlobBytes(ReadOnlySpan<byte> bytes, int idLength)
+    {
+        using var hash = NewHash(idLength);
+        AppendBlobHeader(hash, bytes.Length);
+        hash.AppendData(bytes);
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
     private static void AppendBlobHeader(IncrementalHash hash, long length) =>
@@ -361,7 +371,7 @@ internal static class WorktreeDirtyTreeHasher
                 var safe = assignment.Kind switch
                 {
                     ConfigSetting.Command or ConfigSetting.Text => value is not null,
-                    // TryHashBlob rejects CR bytes, so autocrlf cannot change blobs hashed here.
+                    // This fallback has no conversion context. Its hash path still declines CR.
                     ConfigSetting.AutoCrlf => GitScanConfigRelevance.ParseBoolean(value).HasValue ||
                         string.Equals(value, "input", StringComparison.OrdinalIgnoreCase),
                     ConfigSetting.Bare => GitScanConfigRelevance.ParseBoolean(value) == false,
@@ -423,21 +433,36 @@ internal static class WorktreeDirtyTreeHasher
 
     internal delegate bool ReadOptionalText(string path, out string text);
 
+    internal static bool TryGetAttributeSources(string common, Func<string, string?> environment,
+        out List<string> defaults, out string repositoryOverride)
+    {
+        defaults = [];
+        repositoryOverride = Path.Combine(common, "info", "attributes");
+        var home = EffectiveHome(environment);
+        if (string.IsNullOrEmpty(home)) return false;
+        if (!GitBooleanTrue(environment("GIT_ATTR_NOSYSTEM")))
+        {
+            if (Installation.Value is not { } installation) return false;
+            defaults.Add(Path.Combine(installation.Root, "etc", "gitattributes"));
+        }
+        defaults.Add(Path.Combine(environment("XDG_CONFIG_HOME") ?? Path.Combine(home, ".config"), "git", "attributes"));
+        return true;
+    }
+
+    internal static IEnumerable<string> AttributePaths(string path)
+    {
+        yield return ".gitattributes";
+        for (var slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', slash + 1))
+            yield return path[..(slash + 1)] + ".gitattributes";
+    }
+
     internal static bool AttributeSourcesAreSafe(string root, string common, Func<string, string?> environment,
         IReadOnlyDictionary<string, Entry> entries, IEnumerable<string> touched, ReadOptionalText? readText = null,
         Func<bool>? withinDeadline = null)
     {
         if (withinDeadline?.Invoke() == false) return false;
-        var sources = new HashSet<string>(StringComparer.Ordinal);
-        var home = EffectiveHome(environment);
-        if (string.IsNullOrEmpty(home)) return false;
-        sources.Add(Path.Combine(common, "info", "attributes"));
-        sources.Add(Path.Combine(environment("XDG_CONFIG_HOME") ?? Path.Combine(home, ".config"), "git", "attributes"));
-        if (!GitBooleanTrue(environment("GIT_ATTR_NOSYSTEM")))
-        {
-            if (Installation.Value is not { } installation) return false;
-            sources.Add(Path.Combine(installation.Root, "etc", "gitattributes"));
-        }
+        if (!TryGetAttributeSources(common, environment, out var defaults, out var repositoryOverride)) return false;
+        var sources = new HashSet<string>(defaults, StringComparer.Ordinal) { repositoryOverride };
         var changed = new List<string>();
         foreach (var path in touched)
         {
@@ -451,11 +476,9 @@ internal static class WorktreeDirtyTreeHasher
         foreach (var path in entries.Keys.Concat(changed))
         {
             if (withinDeadline?.Invoke() == false) return false;
-            var parts = path.Split('/');
-            for (var i = 0; i < parts.Length; i++)
+            foreach (var relative in AttributePaths(path))
             {
                 if (withinDeadline?.Invoke() == false) return false;
-                var relative = string.Join('/', parts.Take(i).Append(".gitattributes"));
                 if (!relativeSources.Add(relative)) continue;
                 if (!OrdinaryParents(root, relative, withinDeadline)) return false;
                 var source = Path.Combine(root, relative);

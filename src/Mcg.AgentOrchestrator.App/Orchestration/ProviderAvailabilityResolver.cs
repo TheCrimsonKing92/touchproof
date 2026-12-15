@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-/// <summary>Resolves each supported profile at most once in one dispatch pass.</summary>
+/// <summary>Reuses per-pass preparation evidence and can refresh evidence at launch.</summary>
 internal sealed class ProviderAvailabilityResolver(
     IProviderConnectionEvidenceStore store, ProviderConnectionStatusAdapters adapters,
     WorkerProfileCatalog profiles, Func<DateTimeOffset> utcNow)
@@ -26,7 +26,14 @@ internal sealed class ProviderAvailabilityResolver(
         GetAvailabilityForProfile(selectedProfile, providerName).Hold;
 
     internal (ProviderUnavailableHold? Hold, bool SignedIn) GetAvailabilityForProfile(
-        string? selectedProfile, string? providerName = null)
+        string? selectedProfile, string? providerName = null) =>
+        GetAvailabilityForProfile(selectedProfile, providerName, refreshEvidence: false);
+
+    internal ProviderUnavailableHold? RefreshUnavailableForProfile(string selectedProfile) =>
+        GetAvailabilityForProfile(selectedProfile, providerName: null, refreshEvidence: true).Hold;
+
+    private (ProviderUnavailableHold? Hold, bool SignedIn) GetAvailabilityForProfile(
+        string? selectedProfile, string? providerName, bool refreshEvidence)
     {
         if (selectedProfile is null) return default;
         var profileName = LunaLaneNames.NormalizeProfileName(selectedProfile);
@@ -38,10 +45,10 @@ internal sealed class ProviderAvailabilityResolver(
         var source = ProviderConnectionStatusAdapters.ApplicableHostStatusSource(profile, cli);
         if (source == ProviderConnectionSource.None) return default;
 
-        if (!_evidence.TryGetValue(profile.Name, out var evidence))
+        if (!_evidence.TryGetValue(profile.Name, out var evidence) || refreshEvidence)
         {
             evidence = ObserveAsync(profile, source).GetAwaiter().GetResult();
-            _evidence.Add(profile.Name, evidence);
+            _evidence[profile.Name] = evidence;
         }
 
         ProviderUnavailableHold? hold = evidence.Unavailable is { } observation

@@ -91,6 +91,54 @@ public sealed class MainFullVerificationSchedulerTests
     }
 
     [Fact]
+    public async Task OverdueRunPastGraceHoldsGoalAdmissionAndAdmitsDespiteWaitingGoals()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var path = fixture.Workspace.RunEventStorePath;
+        _ = new SqliteRunEventStore(path);
+        var store = new MainFullVerificationStore(path);
+        var now = Start;
+        var tip = First;
+        var lines = new List<string>();
+        using var coordinator = new MainFullVerificationCoordinator(store,
+            CollaborationItemStore.ForDirectory(fixture.Workspace.OrchestratorDirectory), 21600, () => tip,
+            (_, _) => new((_, _) => new("passed")), () => now, lines.Add);
+        var goalsSuppressed = false;
+        Func<bool> suppress = () => goalsSuppressed;
+
+        Assert.False(coordinator.IsOverdue());
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        await Finish(coordinator);
+        tip = Second;
+
+        // Inside the grace, waiting goal gates still defer the due run and keep their admission.
+        now = Start.AddHours(6) + MainFullVerificationCoordinator.OverdueGrace - TimeSpan.FromTicks(1);
+        Assert.False(MainFullVerificationCoordinator.GoalAdmissionHold(coordinator, suppress, out var early)());
+        Assert.False(early);
+        Assert.Equal(Deferred, coordinator.Service(1, () => true));
+
+        // Past the grace, goal admission is held and the run admits although goal gates wait.
+        now = Start.AddHours(6) + MainFullVerificationCoordinator.OverdueGrace;
+        var hold = MainFullVerificationCoordinator.GoalAdmissionHold(coordinator, suppress, out var overdue);
+        Assert.True(overdue);
+        Assert.True(hold());
+        Assert.True(coordinator.IsOverdue());
+        Assert.Single(lines, line => line.Contains($"result=overdue-priority commit={Second}", StringComparison.Ordinal) &&
+            line.Contains("overdueSeconds=1800", StringComparison.Ordinal));
+        Assert.Equal(Admit, coordinator.Service(overdue ? 0 : 1, () => true));
+        Assert.False(coordinator.IsOverdue());
+        await Finish(coordinator);
+        Assert.Equal(Second, store.Latest("completed")?.Commit);
+
+        // The tip just verified is never overdue, and an existing suppression passes through untouched.
+        now = Start.AddHours(13);
+        Assert.False(coordinator.IsOverdue());
+        goalsSuppressed = true;
+        Assert.True(MainFullVerificationCoordinator.GoalAdmissionHold(coordinator, suppress, out var suppressedOverdue)());
+        Assert.False(suppressedOverdue);
+    }
+
+    [Fact]
     public async Task RunExceptionRetriesFromCompletionAcrossRestartAndStopsAtThree()
     {
         using var fixture = new ConductorVerbStartTests.Fixture();

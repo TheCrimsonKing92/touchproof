@@ -14,6 +14,7 @@ internal sealed class ConductEventLogWriter
     internal const string PendingEventsDirectoryName = "pending-events";
     internal const long DefaultMaxBytes = 1_048_576;
     internal const int DefaultRotatedGenerationCount = 8;
+    private const int MaxTailLookupBytes = 65_536;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly object RequiredEventDrainGate = new();
@@ -26,6 +27,8 @@ internal sealed class ConductEventLogWriter
     private readonly Action? _beforeAppendCommit;
     private readonly int _rotatedGenerationCount;
     private readonly string _requiredEventMutexName;
+    private readonly string _trackedAppendPath;
+    private readonly string _trackedPendingPrefix;
     private readonly ChangeStreamWriter _changes;
     private readonly object _lock = new();
     private int _recordingLossReported;
@@ -48,6 +51,10 @@ internal sealed class ConductEventLogWriter
         _beforeAppendCommit = beforeAppendCommit;
         _rotatedGenerationCount = Math.Max(0, rotatedGenerationCount);
         _requiredEventMutexName = RequiredEventMutexName(path);
+        var pendingDirectory = Path.Combine(Path.GetDirectoryName(path) ?? ".", PendingEventsDirectoryName);
+        var logName = Path.GetFileName(path);
+        _trackedAppendPath = Path.Combine(pendingDirectory, $"{logName}.tracked-append.json");
+        _trackedPendingPrefix = $"{logName}.pending-tracked-";
         _changes = new ChangeStreamWriter(Path.Combine(Path.GetDirectoryName(path) ?? ".", ChangeStreamWriter.FileName),
             _maxBytes, _rotatedGenerationCount);
         MigrateLegacyPendingEvents();
@@ -98,6 +105,7 @@ internal sealed class ConductEventLogWriter
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path) ?? ".");
+            RecoverTrackedAppend();
             AppendActiveLogLine(Serialize(eventKind, goalId, detail, timestamp));
         }
         finally
@@ -129,6 +137,52 @@ internal sealed class ConductEventLogWriter
     public bool AppendRequired(string eventKind, string? goalId, string detail, DateTimeOffset? timestamp = null,
         string? eventId = null) =>
         AppendRequired(eventId, () => Serialize(eventKind, goalId, detail, timestamp, eventId));
+
+    // The producer keeps this delivery across retries. Once staged, the pending file owns
+    // delivery and its disappearance acknowledges a drain, even by another writer.
+    internal sealed class TrackedRequiredEvent(string id)
+    {
+        internal string Id { get; } = id;
+        internal bool IsStaged { get; set; }
+    }
+
+    internal bool AppendTrackedRequired(TrackedRequiredEvent delivery, string eventKind, string detail,
+        DateTimeOffset timestamp)
+    {
+        lock (_lock)
+        {
+            try
+            {
+                _beforeRequiredEventDrain?.Invoke();
+                return WithRequiredEventGate(() =>
+                {
+                    RecoverTrackedAppend();
+                    var pendingDirectory = Path.GetDirectoryName(_trackedAppendPath)!;
+                    var pendingId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(delivery.Id)));
+                    var pendingPath = Path.Combine(pendingDirectory, $"{_trackedPendingPrefix}{pendingId}.jsonl");
+                    if (!delivery.IsStaged)
+                    {
+                        Directory.CreateDirectory(pendingDirectory);
+                        StageRequiredEvent(pendingPath, Serialize(eventKind, null, detail, timestamp, delivery.Id));
+                        delivery.IsStaged = true;
+                    }
+
+                    if (TryReadTrackedPending(pendingPath, out var line, out var stagedId))
+                    {
+                        if (stagedId != delivery.Id)
+                            throw new IOException($"Invalid tracked conduct event '{pendingPath}'.");
+
+                        AppendTrackedPending(pendingPath, line);
+                    }
+                    return true;
+                });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
 
     internal bool AppendLandingApproval(string eventKind, string goalId, string detail,
         LandingApprovalEventFields fields, string eventId) =>
@@ -230,11 +284,7 @@ internal sealed class ConductEventLogWriter
                         TryReadPendingEvent(pendingPath, out _, out var stagedEventId) && stagedEventId == eventId;
                     if (!alreadyStaged && (eventId is null || !RequiredEventAlreadyRecorded(eventId)))
                     {
-                        // A stopped writer can leave this scratch file behind. The gate gives
-                        // the next writer exclusive access and the drain only reads .jsonl files.
-                        var stagingPath = Path.Combine(pendingDirectory, $"{logName}.pending-stage.tmp");
-                        File.WriteAllText(stagingPath, serialize());
-                        File.Move(stagingPath, pendingPath, overwrite: true);
+                        StageRequiredEvent(pendingPath, serialize());
                         staged = true;
                     }
 
@@ -268,6 +318,7 @@ internal sealed class ConductEventLogWriter
 
     private void DrainRequiredEventsUnderGate()
     {
+        RecoverTrackedAppend();
         var directory = Path.GetDirectoryName(_path) ?? ".";
         var pendingDirectory = Path.Combine(directory, PendingEventsDirectoryName);
         if (!Directory.Exists(pendingDirectory))
@@ -278,6 +329,13 @@ internal sealed class ConductEventLogWriter
         var pattern = $"{Path.GetFileName(_path)}.pending-*.jsonl";
         foreach (var pendingPath in Directory.GetFiles(pendingDirectory, pattern).Order(StringComparer.Ordinal))
         {
+            if (Path.GetFileName(pendingPath).StartsWith(_trackedPendingPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryReadTrackedPending(pendingPath, out var trackedLine, out _))
+                    AppendTrackedPending(pendingPath, trackedLine);
+                continue;
+            }
+
             if (!TryReadPendingEvent(pendingPath, out var line, out var eventId))
             {
                 System.Diagnostics.Trace.TraceWarning($"Discarding incomplete pending conduct event '{pendingPath}'.");
@@ -298,6 +356,99 @@ internal sealed class ConductEventLogWriter
             File.Delete(pendingPath);
         }
     }
+
+    private void StageRequiredEvent(string pendingPath, string line)
+    {
+        // The gate gives the next writer exclusive access to scratch files left by a stopped writer.
+        var stagingPath = Path.Combine(Path.GetDirectoryName(pendingPath)!, $"{Path.GetFileName(_path)}.pending-stage.tmp");
+        File.WriteAllText(stagingPath, line);
+        File.Move(stagingPath, pendingPath, overwrite: true);
+    }
+
+    private void AppendTrackedPending(string pendingPath, string line)
+    {
+        RotateIfNeeded();
+        using (var stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read))
+        {
+            RepairActiveLogTail(stream);
+            var intent = new TrackedAppend(Path.GetFileName(pendingPath), stream.Length);
+            var stagingPath = _trackedAppendPath + ".tmp";
+            File.WriteAllText(stagingPath, JsonSerializer.Serialize(intent, JsonOptions));
+            File.Move(stagingPath, _trackedAppendPath);
+            stream.Position = intent.Offset;
+            stream.Write(Encoding.UTF8.GetBytes(line + Environment.NewLine));
+            stream.Flush(flushToDisk: true);
+        }
+        _changes.AppendConductLine(line);
+        FinishTrackedAppend(pendingPath);
+    }
+
+    private void RecoverTrackedAppend()
+    {
+        // All writer paths settle this one outstanding append before appending or rotating.
+        // Its offset identifies the only bytes that can belong to the interrupted append.
+        string journal;
+        try { journal = File.ReadAllText(_trackedAppendPath); }
+        catch (FileNotFoundException) { return; }
+        catch (DirectoryNotFoundException) { return; }
+
+        var intent = JsonSerializer.Deserialize<TrackedAppend>(journal, JsonOptions);
+        if (intent is not { PendingFileName: { } pendingName, Offset: >= 0 } ||
+            pendingName != Path.GetFileName(pendingName) ||
+            !pendingName.StartsWith(_trackedPendingPrefix, StringComparison.OrdinalIgnoreCase))
+            throw new IOException($"Invalid tracked append intent '{_trackedAppendPath}'.");
+
+        var pendingPath = Path.Combine(Path.GetDirectoryName(_trackedAppendPath)!, pendingName);
+        if (TryReadTrackedPending(pendingPath, out var line, out _))
+        {
+            var payload = Encoding.UTF8.GetBytes(line + Environment.NewLine);
+            var completed = false;
+            using (var stream = new FileStream(_path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+            {
+                if (stream.Length < intent.Offset)
+                    throw new IOException($"Conduct log ends before tracked append offset {intent.Offset}.");
+
+                stream.Position = intent.Offset;
+                var existing = new byte[(int)Math.Min(payload.Length, stream.Length - intent.Offset)];
+                stream.ReadExactly(existing);
+                if (!existing.AsSpan().SequenceEqual(payload.AsSpan(0, existing.Length)))
+                    throw new IOException($"Conduct log changed at tracked append offset {intent.Offset}.");
+
+                if (existing.Length < payload.Length)
+                {
+                    stream.Write(payload.AsSpan(existing.Length));
+                    completed = true;
+                }
+                stream.Flush(flushToDisk: true);
+            }
+            if (completed)
+                _changes.AppendConductLine(line);
+        }
+        FinishTrackedAppend(pendingPath);
+    }
+
+    private void FinishTrackedAppend(string pendingPath)
+    {
+        File.Delete(pendingPath);
+        File.Delete(_trackedAppendPath);
+    }
+
+    private static bool TryReadTrackedPending(string path, out string line, out string? eventId)
+    {
+        try
+        {
+            if (TryReadPendingEvent(path, out line, out eventId) && eventId is not null)
+                return true;
+            throw new IOException($"Invalid tracked conduct event '{path}'.");
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        line = string.Empty;
+        eventId = null;
+        return false;
+    }
+
+    private sealed record TrackedAppend(string PendingFileName, long Offset);
 
     private void AppendActiveLogLine(string line)
     {
@@ -330,34 +481,27 @@ internal sealed class ConductEventLogWriter
         if (!HasUnterminatedTail(stream))
             return;
 
-        // Search backwards only on an unterminated tail, without reading the committed rows.
-        Span<byte> buffer = stackalloc byte[4096];
-        var tailStart = stream.Length;
-        while (tailStart > 0)
+        var length = stream.Length;
+        var suffix = new byte[(int)Math.Min(length, MaxTailLookupBytes)];
+        var offset = length - suffix.Length;
+        stream.Position = offset;
+        stream.ReadExactly(suffix);
+        var separator = suffix.AsSpan().LastIndexOf((byte)'\n');
+        if (separator < 0 && offset > 0)
         {
-            var chunk = buffer[..(int)Math.Min(tailStart, buffer.Length)];
-            tailStart -= chunk.Length;
-            stream.Position = tailStart;
-            stream.ReadExactly(chunk);
-            var newline = chunk.LastIndexOf((byte)'\n');
-            if (newline < 0)
-                continue;
-
-            tailStart += newline + 1;
-            break;
-        }
-
-        stream.Position = tailStart;
-        using var reader = new StreamReader(stream, leaveOpen: true);
-        if (TryReadConductEvent(reader.ReadToEnd(), out _))
-        {
-            stream.Seek(0, SeekOrigin.End);
+            // The boundary is outside the lookup window. Keep the bytes of a possible
+            // legacy oversized event, and give the next event its own line.
             stream.WriteByte((byte)'\n');
+            return;
         }
+
+        var tail = suffix.AsSpan(separator + 1);
+        if (tail.StartsWith(Encoding.UTF8.Preamble))
+            tail = tail[Encoding.UTF8.Preamble.Length..];
+        if (TryReadConductEvent(Encoding.UTF8.GetString(tail), out _))
+            stream.WriteByte((byte)'\n');
         else
-        {
-            stream.SetLength(tailStart);
-        }
+            stream.SetLength(offset + separator + 1);
     }
 
     private static bool HasUnterminatedTail(FileStream stream)

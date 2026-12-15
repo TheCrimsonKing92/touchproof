@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -13,11 +15,13 @@ internal enum OwnedRunRootOwnerLiveness
 
 internal sealed record OwnedRunRootOwnerInspection(
     OwnedRunRootOwnerLiveness Liveness,
-    string Evidence);
+    string Evidence,
+    SpawnProcessIdentity? ObservedOwner = null);
 
 internal interface IOwnedRunRootProcessInspector
 {
     OwnedRunRootOwnerInspection Inspect(SpawnProcessIdentity recordedOwner);
+    IDisposable? WatchForExit(SpawnProcessIdentity owner, Action onExited) => null;
 }
 
 internal interface IOwnedRunRootFileSystem
@@ -25,6 +29,8 @@ internal interface IOwnedRunRootFileSystem
     bool DirectoryExists(string path);
     bool IsDirectoryAbsent(string path);
     void DeleteDirectory(string path);
+    DateTimeOffset? GetLastWriteTimeUtc(string path) =>
+        Directory.Exists(path) ? Directory.GetLastWriteTimeUtc(path) : null;
 }
 
 internal interface IOwnedRunRootDirectoryEnumerator
@@ -33,6 +39,66 @@ internal interface IOwnedRunRootDirectoryEnumerator
 }
 
 internal sealed record OwnedRunRootDirectoryPage(IReadOnlyList<string> Roots, int NextCursor);
+
+internal sealed record OwnedRunRootRegistrySnapshot(string Revision, DateTimeOffset? NextRetry)
+{
+    internal long RewindCursor(long cursor, string previousRevision)
+    {
+        if (Revision == previousRevision)
+            return cursor;
+
+        using var previous = JsonDocument.Parse(previousRevision);
+        using var current = JsonDocument.Parse(Revision);
+        var previousRows = previous.RootElement.EnumerateArray();
+        var hasPreviousRow = previousRows.MoveNext();
+        // Both revisions are ordered by id. Rows removed during cleanup can be skipped.
+        // A completed scan has no upper cursor bound when locating the next change.
+        foreach (var row in current.RootElement.EnumerateArray())
+        {
+            var id = row[0].GetInt64();
+            if (cursor != 0 && id > cursor)
+                break;
+
+            while (hasPreviousRow && previousRows.Current[0].GetInt64() < id)
+                hasPreviousRow = previousRows.MoveNext();
+
+            if (!hasPreviousRow || !JsonElement.DeepEquals(previousRows.Current, row))
+                return id - 1;
+        }
+
+        return cursor;
+    }
+}
+
+internal sealed class OwnedRunRootRegistryChangeReader(string dbPath)
+{
+    internal OwnedRunRootRegistrySnapshot Read(DotnetBuildStorageRoot storageRoot, DateTimeOffset retryAcknowledgedThrough)
+    {
+        using var connection = StateDbConnectionFactory.Open(dbPath, StateDbConnectionProfile.QueryOnlyRead);
+        connection.CreateFunction<string, bool>("in_storage_root", storageRoot.ContainsPath, isDeterministic: true);
+        using var command = connection.CreateCommand();
+        // Compare ordered registration and release data exactly. Retention and cleanup
+        // failure bookkeeping are excluded from the revision. Failures schedule a deadline.
+        command.CommandText = """
+            SELECT '[' || COALESCE(group_concat(json_array(id, purpose, owner_process_id, owner_process_started_at,
+                                                           owner_process_image_path, released_at, release_outcome)
+                                                ORDER BY id), '') || ']',
+                   MIN(CASE WHEN cleanup_state = $blocked AND next_attempt_after > $through
+                                 AND in_storage_root(canonical_path) THEN next_attempt_after END)
+            FROM owned_roots
+            WHERE cleanup_state IN ($pending, $released, $blocked)
+            """;
+        command.Parameters.AddWithValue("$pending", OwnedRunRootCleanupState.Pending.ToString());
+        command.Parameters.AddWithValue("$released", OwnedRunRootCleanupState.Released.ToString());
+        command.Parameters.AddWithValue("$blocked", OwnedRunRootCleanupState.Blocked.ToString());
+        command.Parameters.AddWithValue("$through", retryAcknowledgedThrough.ToString("O", CultureInfo.InvariantCulture));
+        using var reader = command.ExecuteReader();
+        reader.Read();
+        return new(reader.GetString(0),
+            reader.IsDBNull(1) ? null : DateTimeOffset.Parse(reader.GetString(1), CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind));
+    }
+}
 
 internal sealed record OwnedRunRootReapResult(
     int ProcessedCount,
@@ -166,14 +232,16 @@ internal sealed class SystemOwnedRunRootProcessInspector : IOwnedRunRootProcessI
             {
                 return new OwnedRunRootOwnerInspection(
                     OwnedRunRootOwnerLiveness.Mismatched,
-                    $"owner pid={recordedOwner.ProcessId} start-time mismatch recorded={recordedOwner.StartedAt:O} observed={observed.StartedAt:O}");
+                    $"owner pid={recordedOwner.ProcessId} start-time mismatch recorded={recordedOwner.StartedAt:O} observed={observed.StartedAt:O}",
+                    observed);
             }
 
             if (!PathsEqual(observed.ImagePath, recordedOwner.ImagePath))
             {
                 return new OwnedRunRootOwnerInspection(
                     OwnedRunRootOwnerLiveness.Mismatched,
-                    $"owner pid={recordedOwner.ProcessId} image mismatch recorded={recordedOwner.ImagePath} observed={observed.ImagePath}");
+                    $"owner pid={recordedOwner.ProcessId} image mismatch recorded={recordedOwner.ImagePath} observed={observed.ImagePath}",
+                    observed);
             }
 
             return new OwnedRunRootOwnerInspection(
@@ -195,6 +263,51 @@ internal sealed class SystemOwnedRunRootProcessInspector : IOwnedRunRootProcessI
         finally
         {
             process?.Dispose();
+        }
+    }
+
+    public IDisposable? WatchForExit(SpawnProcessIdentity owner, Action onExited) =>
+        WatchForExit(owner, onExited, Process.GetProcessById);
+
+    internal static IDisposable? WatchForExit(
+        SpawnProcessIdentity owner, Action onExited, Func<int, Process> openProcess)
+    {
+        Process? process = null;
+        var transferred = false;
+        var exitSignaled = 0;
+        void SignalExit()
+        {
+            if (Interlocked.Exchange(ref exitSignaled, 1) == 0)
+                onExited();
+        }
+
+        try
+        {
+            process = openProcess(owner.ProcessId);
+            process.Exited += (_, _) => SignalExit();
+            process.EnableRaisingEvents = true;
+            if (process.HasExited || process.StartTime.ToUniversalTime() != owner.StartedAt.UtcDateTime)
+            {
+                SignalExit();
+                return null;
+            }
+
+            transferred = true;
+            return process;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            SignalExit();
+            return null;
+        }
+        catch (Exception ex) when (ex is Win32Exception or NotSupportedException)
+        {
+            return null;
+        }
+        finally
+        {
+            if (!transferred)
+                process?.Dispose();
         }
     }
 

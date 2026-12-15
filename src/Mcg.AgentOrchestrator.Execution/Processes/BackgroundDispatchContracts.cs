@@ -68,10 +68,13 @@ public sealed record DispatchProcessStartResult(
     bool RequeueSkipped = false,
     string? FailureReason = null)
 {
+    public DispatchLaunchRefusal? LaunchRefusal { get; private init; }
+
     public static DispatchProcessStartResult Started(TaskProcessRecord processRecord) => new(processRecord, null);
     public static DispatchProcessStartResult RequiresRecovery(WorkerSandboxPrepRecoverableAction action) => new(null, action);
     public static DispatchProcessStartResult Skipped() => new(null, null, RequeueSkipped: true);
     public static DispatchProcessStartResult Failed(string reason) => new(null, null, FailureReason: reason);
+    public static DispatchProcessStartResult Refused(DispatchLaunchRefusal refusal) => new(null, null) { LaunchRefusal = refusal };
 }
 
 public sealed record InterruptedDispatchStateRead(

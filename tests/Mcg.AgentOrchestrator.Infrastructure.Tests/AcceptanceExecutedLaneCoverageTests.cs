@@ -34,12 +34,24 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var drainCapLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorBatchLoopTestsSelfHandoffDrainCap).FullName!));
         Assert.StartsWith("DotnetBuildSlots ", drainCapLane.Name, StringComparison.Ordinal);
+        var slowVisitLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ConductorBatchLoopTestsSlowGoalVisitRecord).FullName!));
+        Assert.StartsWith("DotnetBuildSlots ", slowVisitLane.Name, StringComparison.Ordinal);
         var methodSelectorLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(MtpTestRunnerScriptTestsMethodSelectors).FullName!));
         Assert.StartsWith("Balanced ", methodSelectorLane.Name, StringComparison.Ordinal);
         var zeroSelectionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(SoloRepairZeroSelectionTests).FullName!));
         Assert.StartsWith("Balanced ", zeroSelectionLane.Name, StringComparison.Ordinal);
+        var leaseFirstPollLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(RemoteLaneLeaseFirstPollMissTests).FullName!));
+        Assert.StartsWith("Balanced ", leaseFirstPollLane.Name, StringComparison.Ordinal);
+        var heldProviderLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(HeldProviderLaunchGateTests).FullName!));
+        Assert.StartsWith("Balanced ", heldProviderLane.Name, StringComparison.Ordinal);
+        var launchCallerGuardLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(DispatchLaunchCallerGuardTests).FullName!));
+        Assert.StartsWith("Balanced ", launchCallerGuardLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,
