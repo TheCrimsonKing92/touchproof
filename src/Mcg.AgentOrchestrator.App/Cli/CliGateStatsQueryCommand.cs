@@ -41,6 +41,14 @@ internal static class CliGateStatsQueryCommand
                 DateTimeOffset.UtcNow, Console.Out);
             return;
         }
+        if (form == CliGateStatsFlakeLandingReplayCommand.Form)
+        {
+            CliGateStatsFlakeLandingReplayCommand.Execute(args, workspace.OrchestratorDirectory,
+                workspace.ExecutionDirectory,
+                Mcg.AgentOrchestrator.Infrastructure.GateLaneReceiptLedger.ResolveStorePath(workspace.ExecutionDirectory),
+                DateTimeOffset.UtcNow, Console.Out);
+            return;
+        }
         if (form == "host")
         {
             CliGateStatsHostCommand.Execute(args,
