@@ -37,6 +37,7 @@ public sealed class GateFailureCauseClusterTests
     [Theory]
     [InlineData("GATE_CANCELLED attempt=attempt-extra members=goal reason=operator", "gate-cancel")]
     [InlineData("GATE_CANCELLED attempt=Attempt members=goal reason=operator", "gate-cancel")]
+    [InlineData("GATE_CANCELLED metadata=attempt=attempt members=goal reason=operator", "gate-cancel")]
     [InlineData("GATE_CANCELLED attempt=attempt members=other+elsewhere reason=operator", "gate-cancel")]
     [InlineData("GATE_CANCELLED attempt=attempt members=goal reason=unrecognized", "gate-cancel")]
     [InlineData("GATE_CANCELLED attempt=attempt members=goal reason=", "gate-cancel")]

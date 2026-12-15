@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using static Mcg.AgentOrchestrator.Core.FailureClusterReport;
 
 namespace Mcg.AgentOrchestrator.Core;
@@ -14,7 +15,8 @@ internal static class GateFailureCauseClassifier
         IEnumerable<FailureClusterConductEvent> events) =>
         events.Where(e => e.EventKind == "gate-cancel" &&
             e.Detail.StartsWith("GATE_CANCELLED ", StringComparison.Ordinal))
-            .ToLookup(e => Token(e.Detail, "attempt") ?? "", StringComparer.Ordinal);
+            .ToLookup(e => Regex.Match(e.Detail, @"(?:^|\s)attempt=([^\s;,""']+)").Groups[1].Value,
+                StringComparer.Ordinal);
 
     internal static string Classify(string outcome, string? attempt, string goal,
         ILookup<string, FailureClusterConductEvent> cancellations)
