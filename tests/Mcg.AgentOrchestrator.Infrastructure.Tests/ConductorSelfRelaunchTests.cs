@@ -61,7 +61,8 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
         var kernel = new AgentOrchestratorKernel();
         var landing = carriedFromSupervisor ? null : CreateVerifiedSimpleGoal(kernel, "Land a schema upgrade");
         var carried = carriedFromSupervisor
-            ? new PendingSelfRelaunchState(new ConductorSelfRelaunchRequest("prior-landing", 7), RetryScheduled: true)
+            ? new PendingSelfRelaunchState(new ConductorSelfRelaunchRequest("prior-landing", 7))
+                .ScheduleRetry("carried=true", _ => { })
             : null;
         var now = new DateTimeOffset(2026, 9, 28, 0, 0, 0, TimeSpan.Zero);
         Goal? worker = null;
