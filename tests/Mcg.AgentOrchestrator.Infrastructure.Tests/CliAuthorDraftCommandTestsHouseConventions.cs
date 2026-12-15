@@ -15,7 +15,7 @@ public sealed class CliAuthorDraftCommandTestsHouseConventions
     public void House_draft_without_planner_section_passes_all_eight_checks(string newline)
     {
         var checks = Run(HouseDraft.ReplaceLineEndings(newline));
-        Assert.Equal(new[] { "sections", "criteria-present", "owner-sentence", "premise-citations", "premise-bullets", "provided-by-goals", "numbered-criteria", "developer-deferred-criterion", "build-item-count", "post-landing-criterion", "new-partial-file", "pre-change-failure-criterion", "prose-obligations", "modification-targets", "ratchet-rows", "measurement-only-draft", "switch-enabling-path", "cost-goal-outcome-metric", "new-test-class-named" },
+        Assert.Equal(new[] { "sections", "criteria-present", "owner-sentence", "premise-citations", "premise-bullets", "provided-by-goals", "numbered-criteria", "developer-deferred-criterion", "build-item-count", "post-landing-criterion", "new-partial-file", "pre-change-failure-criterion", "prose-obligations", "modification-targets", "ratchet-rows", "measurement-only-draft", "switch-enabling-path", "cost-goal-outcome-metric", "new-test-class-named", "scope-coverage" },
             checks.Select(check => check.Name).ToArray());
         Assert.All(checks, check => Assert.True(check.Passed, check.Detail));
     }
@@ -92,7 +92,9 @@ public sealed class CliAuthorDraftCommandTestsHouseConventions
         foreach (var name in HouseChecks)
             Assert.False(Assert.Single(checks, check => check.Name == name).Passed, name);
         Assert.False(Assert.Single(checks, check => check.Name == "modification-targets").Passed);
-        Assert.All(checks.Where(check => !HouseChecks.Contains(check.Name) && check.Name != "modification-targets"),
+        Assert.False(Assert.Single(checks, check => check.Name == "scope-coverage").Passed);
+        Assert.All(checks.Where(check => !HouseChecks.Contains(check.Name) &&
+            check.Name is not ("modification-targets" or "scope-coverage")),
             check => Assert.True(check.Passed, check.Detail));
         Assert.Contains("Observed 6 numbered build items", Assert.Single(checks, check => check.Name == "build-item-count").Detail);
     }
