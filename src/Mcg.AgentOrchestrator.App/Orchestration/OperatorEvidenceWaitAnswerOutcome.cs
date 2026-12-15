@@ -69,16 +69,34 @@ internal static class OperatorEvidenceWaitAnswerOutcome
         $"applied; obligation {obligation.Id} state={obligation.State}; recorded operator verdict {verdict.ToString().ToLowerInvariant()} for candidate " +
         $"{obligation.CandidateSha} with gate receipt {obligation.ReceiptId}";
 
-    internal static string DescribeNotRecorded(CriterionEvidenceObligation obligation)
+    internal static string DescribeDeferred(
+        CriterionEvidenceObligation obligation, OperatorEvidenceVerdict verdict, HumanInputAnswerRecord answer)
     {
-        var reason = string.IsNullOrWhiteSpace(obligation.ExpectedCandidateSha)
-            ? "the obligation has no expected candidate"
-            : $"no passed gate attempt exists for candidate {obligation.ExpectedCandidateSha}";
-        return $"applied; obligation {obligation.Id} state={obligation.State}; operator verdict not recorded because {reason}; " +
-            $"obligation remains {obligation.State.ToString().ToLowerInvariant()}";
+        if (obligation.State != CriterionEvidenceState.Pending || string.IsNullOrWhiteSpace(obligation.ExpectedCandidateSha))
+        {
+            return $"applied; obligation {obligation.Id} state={obligation.State}; operator verdict was not recorded. " +
+                "Automatic recording requires a pending obligation with an expected candidate.";
+        }
+
+        return DeferredOutcome(obligation, verdict, answer.Id);
     }
 
-    private static CriterionEvidenceObligation? ResolveOperatorObligation(Goal goal, HumanInputRequest request)
+    // This exact, coordinator-authored outcome binds the verdict to the candidate and answer revision.
+    internal static OperatorEvidenceVerdict? ReadDeferredVerdict(
+        string? outcome, CriterionEvidenceObligation obligation, HumanInputAnswerRecord answer)
+    {
+        if (string.Equals(outcome, DeferredOutcome(obligation, OperatorEvidenceVerdict.Passed, answer.Id), StringComparison.Ordinal))
+            return OperatorEvidenceVerdict.Passed;
+        if (string.Equals(outcome, DeferredOutcome(obligation, OperatorEvidenceVerdict.Failed, answer.Id), StringComparison.Ordinal))
+            return OperatorEvidenceVerdict.Failed;
+        return null;
+    }
+
+    private static string DeferredOutcome(CriterionEvidenceObligation obligation, OperatorEvidenceVerdict verdict, string answerId) =>
+        $"applied; obligation {obligation.Id} state=Pending; pending operator verdict {verdict.ToString().ToLowerInvariant()} " +
+        $"will be recorded against the next passed gate for candidate {obligation.ExpectedCandidateSha!.ToLowerInvariant()}; answer={answerId}";
+
+    internal static CriterionEvidenceObligation? ResolveOperatorObligation(Goal goal, HumanInputRequest request)
     {
         if (request.Kind != HumanWaitKind.ProspectiveAcceptanceEvidence ||
             !string.Equals(request.EvidenceOwner, "operator", StringComparison.OrdinalIgnoreCase) ||
