@@ -17,6 +17,7 @@ internal static class CliGateStatsFlakeLandingReplayCommand
     private const string WouldLand = "would-land";
     private const string Refused = "refused";
     private const string Skipped = "skipped";
+    private const string Cancelled = "cancelled";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly OneLineTextOptions TextFieldOptions = new(CollapseCrLf: false, ReplaceNel: false);
 
@@ -45,8 +46,15 @@ internal static class CliGateStatsFlakeLandingReplayCommand
                 var report = attempt.Start is null || attempt.Start >= since;
                 var row = new Row(attempt.Id, attempt.Goal,
                     placements.GetValueOrDefault((attempt.Goal, attempt.Id), "unrecorded"), attempt.Start, []);
-                var result = ReadResult(attempt.Prefix + ResultSuffix);
+                var (result, resultMissing) = ReadResult(attempt.Prefix + ResultSuffix);
                 var verdict = result?.Acceptance;
+                if (IsCancelled(attempt.Metadata, result, resultMissing))
+                {
+                    if (report)
+                        rows.Add(row with { Outcome = Skipped, Reason = Cancelled });
+                    continue;
+                }
+
                 var reason = ValidateAttempt(attempt, result, verdict);
                 if (reason is not null)
                 {
@@ -171,7 +179,8 @@ internal static class CliGateStatsFlakeLandingReplayCommand
         {
             foreach (var path in Directory.EnumerateFiles(directory, "*" + AttemptSuffix))
             {
-                var metadata = ReadArtifact(path, reader => JsonSerializer.Deserialize<AttemptMetadata>(reader.ReadToEnd(), Json));
+                var (metadata, _) = ReadArtifact(path,
+                    reader => JsonSerializer.Deserialize<AttemptMetadata>(reader.ReadToEnd(), Json));
                 if (metadata?.Kind is not (null or AcceptanceAttemptResultRecord.GateDispatchKind) ||
                     metadata?.StartedAt > now || metadata?.CompletedAt > now)
                     continue;
@@ -181,16 +190,29 @@ internal static class CliGateStatsFlakeLandingReplayCommand
         }
     }
 
-    private static ConductorParallelAcceptanceRunArtifact? ReadResult(string path) => ReadArtifact(path, reader =>
-    {
-        using var document = JsonDocument.Parse(reader.ReadToEnd());
-        var acceptance = Field(document.RootElement, "acceptance");
-        if (acceptance.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-            return document.RootElement.ValueKind == JsonValueKind.Object
+    private static (ConductorParallelAcceptanceRunArtifact? Result, bool Missing) ReadResult(string path) =>
+        ReadArtifact(path, reader =>
+        {
+            using var document = JsonDocument.Parse(reader.ReadToEnd());
+            var acceptance = Field(document.RootElement, "acceptance");
+            if (acceptance.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+                return document.RootElement.ValueKind == JsonValueKind.Object
+                    ? document.RootElement.Deserialize<ConductorParallelAcceptanceRunArtifact>(Json) : null;
+            return Field(acceptance, "passed").ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? document.RootElement.Deserialize<ConductorParallelAcceptanceRunArtifact>(Json) : null;
-        return Field(acceptance, "passed").ValueKind is JsonValueKind.True or JsonValueKind.False
-            ? document.RootElement.Deserialize<ConductorParallelAcceptanceRunArtifact>(Json) : null;
-    });
+        });
+
+    private static bool IsCancelled(AttemptMetadata? metadata, ConductorParallelAcceptanceRunArtifact? result,
+        bool resultMissing)
+    {
+        if (metadata is null || metadata.Outcome is ConductorParallelAcceptanceAttemptOutcome.Passed
+            or ConductorParallelAcceptanceAttemptOutcome.Failed || result?.Acceptance is not null)
+            return false;
+
+        return resultMissing || result is not null &&
+            (metadata.Detail?.StartsWith("operator-cancelled", StringComparison.Ordinal) == true ||
+                string.Equals(metadata.Detail, "holder-tree-settled:Cancelled", StringComparison.Ordinal));
+    }
 
     private static string? ValidateAttempt(Attempt attempt, ConductorParallelAcceptanceRunArtifact? result,
         AcceptanceVerificationSummary? verdict)
@@ -344,16 +366,20 @@ internal static class CliGateStatsFlakeLandingReplayCommand
         return placements.ToDictionary(pair => pair.Key, pair => string.Join("+", pair.Value));
     }
 
-    private static T? ReadArtifact<T>(string path, Func<StreamReader, T?> read) where T : class
+    private static (T? Artifact, bool Missing) ReadArtifact<T>(string path, Func<StreamReader, T?> read) where T : class
     {
         try
         {
             using var reader = OpenArtifact(path);
-            return read(reader);
+            return (read(reader), false);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return (null, true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            return null;
+            return (null, false);
         }
     }
 
@@ -415,7 +441,8 @@ internal static class CliGateStatsFlakeLandingReplayCommand
     }
 
     private sealed record AttemptMetadata(DateTimeOffset? StartedAt, DateTimeOffset? CompletedAt, string? Kind,
-        string? GoalId, string? AttemptId, string? BranchHeadSha, string? MainHeadSha, IReadOnlyList<string>? ScopePaths);
+        string? GoalId, string? AttemptId, string? BranchHeadSha, string? MainHeadSha, IReadOnlyList<string>? ScopePaths,
+        ConductorParallelAcceptanceAttemptOutcome? Outcome, string? Detail);
 
     private sealed record Row(string Attempt, string Goal, string Executor, DateTimeOffset? StartedAt,
         IReadOnlyList<string> FailingTests)
