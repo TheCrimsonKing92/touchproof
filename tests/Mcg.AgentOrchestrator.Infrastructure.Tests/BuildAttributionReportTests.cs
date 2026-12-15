@@ -74,6 +74,70 @@ public sealed class BuildAttributionReportTests
         Assert.Empty(report.Trees);
     }
 
+    [Fact]
+    public void ExplicitTreeAndHeadDetails_AttributeFiveConsumerClasses()
+    {
+        var input = new BuildAttributionInput(
+            [
+                Hold("worker-build:attempt-a", 100, $"tree=wbc1:git-tree:shared head={C1} compiled=App/debug@1"),
+                Hold("main-full-verification:attempt-a", 100, $"head={C1} compiled=App/debug@2"),
+                Hold("solo-repair-check", 100, "tree=wbc1:git-tree:repair compiled=App/debug@3"),
+                Hold("merge-train", 100, $"tree=unresolved head={C2} compiled=App/debug@4"),
+                Hold("unlabeled", 100, "tree=wbc1:git-tree:shared compiled=App/debug@5") with { LeaseId = "goal-lease" }
+            ], [], [new("a", C2, Since)]);
+
+        var report = BuildAttributionReport.Build(input, Since, Since.AddDays(1), head => head == C1 ? "main" : "merged");
+
+        Assert.Equal(5, report.Summary.Holds);
+        Assert.Equal(0, report.Summary.UnresolvedTreeHolds);
+        var shared = Assert.Single(report.Trees, row => row.Tree == "shared");
+        Assert.Equal(2.0, shared.DuplicateFactor);
+        Assert.Equal("unlabeled:goal=1;worker-build=1", shared.ByClass);
+        Assert.Equal("main-full-verification=1", Assert.Single(report.Trees, row => row.Tree == "main").ByClass);
+        Assert.Equal("solo-repair-check=1", Assert.Single(report.Trees, row => row.Tree == "repair").ByClass);
+        Assert.Equal("merge-train=1", Assert.Single(report.Trees, row => row.Tree == "merged").ByClass);
+    }
+
+    [Fact]
+    public void UnresolvableExplicitHead_FallsBackToAttemptHead()
+    {
+        var input = new BuildAttributionInput(
+            [Hold("worker-build:attempt-a", 100, $"head={C1} compiled=App/debug@1")], [], [new("a", C2, Since)]);
+        var resolvedHeads = new List<string>();
+
+        var report = BuildAttributionReport.Build(input, Since, Since.AddDays(1), head =>
+        {
+            resolvedHeads.Add(head);
+            if (head == C1) throw new IOException("Commit unavailable.");
+            return "attempt-tree";
+        });
+
+        Assert.Equal(new[] { C1, C2 }, resolvedHeads);
+        Assert.Equal("attempt-tree", Assert.Single(report.Trees).Tree);
+    }
+
+    [Fact]
+    public void LegacyHolds_KeepTheirTreeAndCompileCountsAlongsideHeadOnlyHolds()
+    {
+        var input = new BuildAttributionInput(
+            [
+                Hold("unlabeled", 100, "compiled=Infra/debug@1") with { LeaseId = "goal-lease" },
+                Hold("worker-build-check:legacy-tree", 100, $"tree=wbc1:git-tree:T9 head={C2} configuration=Debug", "legacy-tree"),
+                Hold("worker-build-check:legacy-head", 200, $"tree=unresolved head={C2} configuration=Debug", "legacy-head"),
+                Hold("worker-build-check:explicit-head", 300, $"head={C2} configuration=Debug compiled=Ignored/Debug@1", "explicit-head")
+            ], [Run("legacy-tree", ["App", "Core"]), Run("legacy-head", ["App"]), Run("explicit-head", ["Core"])], []);
+
+        var report = Build(input);
+
+        Assert.Equal(2, report.Summary.UnresolvedTreeHolds);
+        Assert.Equal(new BuildAttributionTreeRow("unresolved", 2, 2, 1, 1, 300,
+            "unlabeled:goal=1;worker-build-check=1"), Assert.Single(report.Trees, row => row.Tree == "unresolved"));
+        Assert.Equal(new BuildAttributionTreeRow("T9", 2, 2, 1, 1, 100, "worker-build-check=2"),
+            Assert.Single(report.Trees, row => row.Tree == "T9"));
+        Assert.Equal(new BuildAttributionTreeRow("T1", 1, 1, 1, 1, 300, "worker-build-check=1"),
+            Assert.Single(report.Trees, row => row.Tree == "T1"));
+    }
+
     private static BuildAttributionReport Build(BuildAttributionInput input) =>
         BuildAttributionReport.Build(input, Since, Since.AddDays(1), head => head == C2 ? "T1" : null);
 

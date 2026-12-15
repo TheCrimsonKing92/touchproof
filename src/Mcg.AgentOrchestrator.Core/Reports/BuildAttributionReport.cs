@@ -22,6 +22,8 @@ public sealed record BuildAttributionTreeRow(string Tree, int Compiles, int Dist
 public sealed record BuildAttributionReport(BuildAttributionSummary Summary,
     IReadOnlyList<BuildAttributionConsumerRow> Consumers, IReadOnlyList<BuildAttributionTreeRow> Trees)
 {
+    private const string GitTreePrefix = "wbc1:git-tree:";
+
     public static bool IsInWindow(DateTimeOffset at, DateTimeOffset since, DateTimeOffset until) =>
         at >= since && at < until;
 
@@ -64,6 +66,18 @@ public sealed record BuildAttributionReport(BuildAttributionSummary Summary,
         {
             if (!trees.TryGetValue(name, out var row)) trees.Add(name, row = new Tree(name));
             return row;
+        }
+        string ResolveHead(string? head)
+        {
+            if (string.IsNullOrWhiteSpace(head)) return "unresolved";
+            if (!resolved.TryGetValue(head, out var tree))
+            {
+                try { tree = treeResolver(head); }
+                catch (Exception) { tree = null; }
+                if (string.IsNullOrWhiteSpace(tree)) tree = "unresolved";
+                resolved[head] = tree;
+            }
+            return tree;
         }
         void AddHold(string consumer, string tree, string? head, long heldMs,
             IReadOnlyList<(string Project, string Configuration)>? compiles)
@@ -116,33 +130,31 @@ public sealed record BuildAttributionReport(BuildAttributionSummary Summary,
             if (record.Event != "LEASE_HELD") continue;
             string tree = "unresolved";
             string? head = details.GetValueOrDefault("head");
+            var digest = details.GetValueOrDefault("tree");
+            if (digest?.StartsWith(GitTreePrefix, StringComparison.Ordinal) == true && digest.Length > GitTreePrefix.Length)
+            {
+                tree = digest[GitTreePrefix.Length..];
+            }
+            // The legacy script writes its checkout HEAD beside tree=unresolved when it has no worktree digest.
+            else if (consumer != "worker-build-check" || digest != "unresolved")
+            {
+                tree = ResolveHead(head);
+                var marker = holder?.LastIndexOf(":attempt-", StringComparison.Ordinal) ?? -1;
+                if (tree == "unresolved" && marker >= 0 && attempts.TryGetValue(holder![(marker + 9)..], out var attempt))
+                {
+                    head = attempt.Head;
+                    tree = ResolveHead(head);
+                }
+            }
             IReadOnlyList<(string, string)>? compiles = null;
             if (consumer == "worker-build-check")
             {
-                var digest = details.GetValueOrDefault("tree");
-                if (digest?.StartsWith("wbc1:git-tree:", StringComparison.Ordinal) == true && digest.Length > 14)
-                    tree = digest[14..];
                 if (record.TriggerPath.Length > 0 && runs.TryGetValue(NormalizePath(record.TriggerPath), out var run) &&
                     run.LogLines is not null)
                     compiles = CompileNames(run.LogLines).Select(p => (p, details.GetValueOrDefault("configuration") ?? "unrecorded")).ToArray();
             }
             else
             {
-                var marker = holder?.LastIndexOf(":attempt-", StringComparison.Ordinal) ?? -1;
-                if (marker >= 0 && attempts.TryGetValue(holder![(marker + 9)..], out var attempt))
-                {
-                    head = attempt.Head;
-                    if (!string.IsNullOrWhiteSpace(head))
-                    {
-                        if (!resolved.TryGetValue(head, out tree!))
-                        {
-                            try { tree = treeResolver(head) ?? "unresolved"; }
-                            catch (Exception) { tree = "unresolved"; }
-                            if (string.IsNullOrWhiteSpace(tree)) tree = "unresolved";
-                            resolved[head] = tree;
-                        }
-                    }
-                }
                 var compiled = details.GetValueOrDefault("compiled");
                 if (compiled is not null && compiled != "unknown")
                 {

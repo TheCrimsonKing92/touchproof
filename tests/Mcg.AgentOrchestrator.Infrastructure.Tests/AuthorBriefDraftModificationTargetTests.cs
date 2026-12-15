@@ -13,9 +13,9 @@ public sealed class AuthorBriefDraftModificationTargetTests
             - Add a new `src/Feature/Added.cs` file.
             """);
 
-        var failed = Assert.Single(checks.Where(check => !check.Passed));
-        Assert.Equal("modification-targets", failed.Name);
-        Assert.Equal("src/Feature/Missing.cs: not tracked at fixed-main", failed.Detail);
+        var failed = checks.Where(check => !check.Passed).ToArray();
+        Assert.Equal(new[] { "modification-targets", "scope-coverage" }, failed.Select(check => check.Name));
+        Assert.Equal("src/Feature/Missing.cs: not tracked at fixed-main", failed[0].Detail);
         Assert.True(Assert.Single(checks, check => check.Name == "premise-citations").Passed);
     }
 
