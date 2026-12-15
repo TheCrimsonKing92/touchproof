@@ -12,7 +12,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed record OutcomeMetricGuard(string Name, string Rule);
 
 internal sealed record OutcomeMetricLine(string Name, string Direction, string Target, int Window,
-    OutcomeMetricGuard? Guard = null, AgentRole? Role = null);
+    OutcomeMetricGuard? Guard = null, AgentRole? Role = null, string? Class = null);
 
 internal sealed record OutcomeMetricSample(double? Value, int SampleSize);
 
@@ -47,7 +47,7 @@ internal sealed class OutcomeGateWindow(OutcomeMetricLine line)
         if (IsFull) return;
         if (primary is not null)
         {
-            if (CostGoalOutcomeMetric.Sample(primary, gate) is not { } value) return;
+            if (CostGoalOutcomeMetric.Sample(primary, gate, line.Class) is not { } value) return;
             values.Add(value);
         }
         if (guard is not null && CostGoalOutcomeMetric.Sample(guard, gate) is { } guardValue)
@@ -76,6 +76,7 @@ internal static class CostGoalOutcomeMetric
     internal const string WorkerInput = "worker-input-volume-per-session";
     internal const string EscapedFailureCount = "escaped-failure-count";
     internal const string FullGateRate = "full-gate-rate";
+    private const string ProcessLaunches = "process-launches";
     internal const string MeanStatistic = "mean";
     internal const string MedianStatistic = "median";
     private const string GateUnit = "gates";
@@ -86,12 +87,13 @@ internal static class CostGoalOutcomeMetric
     internal static IReadOnlyList<string> MetricNames { get; } = Array.AsReadOnly(new[]
     {
         "selection-milliseconds", "executed-class-count", "gate-test-cpu-seconds",
-        FullGateRate, "process-launches", ReplaySelectedClasses, ReplayMissedFailures,
+        FullGateRate, ProcessLaunches, ReplaySelectedClasses, ReplayMissedFailures,
         WorkerTurns, WorkerInput, EscapedFailureCount, TickStepPrefix + "<step>"
     });
     private const string LineFormat = "metric: <name>; direction: decrease|increase; target: <value or percent>; window: <N gates>" +
         "; optional guard: <metric>; must-not-increase|must-not-decrease. Tick-step metrics require window: <N ticks> and omit the guard. " +
-        "Worker usage metrics accept window: <N sessions> and optional role: <worker role>";
+        "Worker usage metrics accept window: <N sessions> and optional role: <worker role>. " +
+        "Process-launches accepts optional class: <test class name>";
     private static readonly Regex Heading = new(@"^##[ \t]+([^\r\n]+)", RegexOptions.CultureInvariant);
     private static readonly Regex Number = new(@"^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)%?$", RegexOptions.CultureInvariant);
     private static readonly Regex Gates = new($@"^([0-9]+)(?:[ \t]+{GateUnit}?)?$", RegexOptions.CultureInvariant);
@@ -173,6 +175,7 @@ internal static class CostGoalOutcomeMetric
             fields.TryGetValue("window", out var window);
             fields.TryGetValue("guard", out var guardName);
             fields.TryGetValue("role", out var roleName);
+            fields.TryGetValue("class", out var className);
             var start = defects.Count;
             var tickStep = TickStepName(name);
             var workerMetric = IsWorkerUsageMetric(name);
@@ -213,12 +216,21 @@ internal static class CostGoalOutcomeMetric
                     role = parsedRole;
                 else defects.Add($"metric '{name}' has an invalid role '{roleName}'");
             }
-            if (malformed || fields.Count != 4 + (guardName is null ? 0 : 1) + (workerMetric && roleName is not null ? 1 : 0) ||
-                fields.Keys.Any(key => !new[] { "metric", "direction", "target", "window", "guard", "role" }
+            if (className is not null)
+            {
+                if (name != ProcessLaunches) defects.Add($"metric '{name}' does not accept class");
+                else if (className.Length == 0 || className.Any(char.IsWhiteSpace))
+                    defects.Add($"metric '{name}' requires a nonempty class name without whitespace");
+            }
+            var expectedFields = 4 + (guardName is null ? 0 : 1) + (workerMetric && roleName is not null ? 1 : 0) +
+                (className is null ? 0 : 1);
+            if (malformed || fields.Count != expectedFields ||
+                fields.Keys.Any(key => !new[] { "metric", "direction", "target", "window", "guard", "role", "class" }
                     .Contains(key, StringComparer.OrdinalIgnoreCase)))
                 defects.Add($"metric '{name}' has malformed or unexpected fields");
             if (defects.Count == start)
-                metrics.Add(new(name!, direction!, target!, windowCount, guardName is null ? null : new(guardName, guardRule!), role));
+                metrics.Add(new(name!, direction!, target!, windowCount,
+                    guardName is null ? null : new(guardName, guardRule!), role, className));
         }
         if (declarationCount == 0) defects.Add("no well-formed ## Outcome metric line");
         if (hasNoneDeclaration && declarationCount > 1) defects.Add("metric 'none' must be the only metric line");
@@ -350,7 +362,7 @@ internal static class CostGoalOutcomeMetric
     }
 
     internal static bool HasGateSource(string? metric) =>
-        metric is "selection-milliseconds" or "executed-class-count" or FullGateRate;
+        metric is "selection-milliseconds" or "executed-class-count" or FullGateRate or ProcessLaunches;
 
     internal static bool IsReplayMetric(string? metric) =>
         metric is ReplaySelectedClasses or ReplayMissedFailures;
@@ -359,7 +371,7 @@ internal static class CostGoalOutcomeMetric
 
     internal static bool IsWorkerUsageMetric(string? metric) => metric is WorkerTurns or WorkerInput;
 
-    internal static double? Sample(string metric, OutcomeGateObservation gate)
+    internal static double? Sample(string metric, OutcomeGateObservation gate, string? className = null)
     {
         if (metric == FullGateRate) return gate.FullGateReason is null ? 0 : 1;
         if (gate.ExecutedClassCount is null or 0 && gate.FullGateReason is { } reason &&
@@ -370,6 +382,7 @@ internal static class CostGoalOutcomeMetric
             "selection-milliseconds" when gate.Mode != "Off" && double.IsFinite(gate.SelectionMilliseconds)
                 => gate.SelectionMilliseconds,
             "executed-class-count" => gate.ExecutedClassCount,
+            ProcessLaunches => CostGoalLaunchSampleReader.Sample(gate.Id, className),
             _ => null
         };
     }

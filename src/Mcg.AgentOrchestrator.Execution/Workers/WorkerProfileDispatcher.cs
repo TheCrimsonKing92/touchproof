@@ -415,7 +415,7 @@ public static partial class WorkerProfileDispatcher
             ClaudeCredentialSourceDirectory: claudeCredentialSelection?.DirectoryPath,
             ClaudeApiHoldIdentity: claudeCredentialSelection?.ApiHoldIdentity,
             ClaudeCredentialSourceIsExplicit: claudeCredentialSelection?.IsExplicitSource ?? false,
-            FindingEvidenceReviewContext: reviewEvidenceContext,
+            FindingEvidenceReviewContext: reviewEvidenceContext, ReviewerIntegrationBranch: task.RequiredRole == AgentRole.Reviewer ? integrationBranch : null,
             FindingEvidenceReviewContinuation: FindingEvidenceDispatchContext.Continuation(task),
             ShadowDecision: shadowRecorder?.Record(task.RequiredRole, goal.Objective, task.Description, reviewerScopeChangedFiles, providerName, modelName, reasoningEffort), WorkerToolsDirectory: workerToolsDirectory,
             ReviewerScope: excerptScope is null ? null : new ReviewerDispatchScope(excerptScope,
@@ -676,7 +676,7 @@ public static partial class WorkerProfileDispatcher
 
             AddSkillAvailabilityFindings(findings, goal, task, workingDirectory, orchestratorSkillDirectory, targetHome);
             AddBuildEnvironmentFinding(findings, goal, task);
-            AddWorktreeCleanlinessFinding(findings, task, workingDirectory);
+            AddWorktreeCleanlinessFinding(findings, task, workingDirectory, () => targetHome?.AdmitsConflictRoundBlockerRetry?.Invoke(goal, task, workingDirectory) == true);
             AddGitMetadataAccessFinding(findings, task, workingDirectory, sandbox);
             reviewerScope = AddReviewerChangedFileScopeFindings(findings, task, workingDirectory, integrationBranch);
             reviewerMergeTree = AddReviewerMergeTreeStatusFindings(findings, task, workingDirectory, integrationBranch, reviewerScope);
@@ -938,7 +938,7 @@ public static partial class WorkerProfileDispatcher
             $"build environment: goal lease {(leaseExists ? "exists" : "not yet created")} artifacts={artifactsPath}");
     }
 
-    internal static void AddWorktreeCleanlinessFinding(List<string> findings, TaskSpec task, string workingDirectory)
+    internal static void AddWorktreeCleanlinessFinding(List<string> findings, TaskSpec task, string workingDirectory, Func<bool>? admitsBlockerRetry = null)
     {
         if (task.RequiredRole is not (AgentRole.Developer or AgentRole.Tester))
         {
@@ -953,7 +953,7 @@ public static partial class WorkerProfileDispatcher
             return;
         }
 
-        if (!inspection.IsDirty || ConductorConflictIntegrationMarker.Admits(task, workingDirectory))
+        if (!inspection.IsDirty || ConductorConflictIntegrationMarker.Admits(task, workingDirectory) || admitsBlockerRetry?.Invoke() == true)
         {
             findings.Add(inspection.IsDirty ? "ok: worktree holds the conductor-admitted integration merge" : "ok: worktree clean before dispatch");
             return;

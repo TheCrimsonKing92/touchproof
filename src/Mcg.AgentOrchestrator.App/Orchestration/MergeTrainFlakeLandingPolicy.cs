@@ -25,7 +25,16 @@ internal sealed record MergeTrainFlakeLanding(
         new AcceptanceFlakeLandingDecision.Land(TrainGateAttemptId, CandidateSha, TestIdentities).OutcomeDescription;
 }
 
-internal sealed record MergeTrainFlakeLandingContext(AcceptanceFailingTestIndex Index, Goal CensusGoal);
+internal sealed record MergeTrainFlakeLandingContext(
+    AcceptanceFailingTestIndex Index,
+    Goal CensusGoal,
+    Action<Goal, AcceptanceVerificationSummary, AcceptanceFlakeLandingDecision.Refuse>? Stabilize = null)
+{
+    internal static MergeTrainFlakeLandingContext? CreateForConductor(AcceptanceFailingTestIndex? index,
+        Goal censusGoal, Func<RecurringUnrelatedTestDisposition?> getHandler) =>
+        index is null ? null : new(index, censusGoal, (goal, summary, refusal) =>
+            RecurringUnrelatedTestDisposition.TryFileStabilization(getHandler, goal, summary, refusal));
+}
 
 internal static class MergeTrainFlakeLandingPolicy
 {
@@ -63,15 +72,22 @@ internal static class MergeTrainFlakeLandingPolicy
             !HasMatchingFailures(raw, summary))
             return null;
 
-        return Decide(raw, context.CensusGoal.Id.Value, summary, reading, context.Index.Read());
+        return Decide(raw, context.CensusGoal.Id.Value, summary, reading, context.Index.Read(),
+            context.Stabilize is { } stabilize ? refusal => stabilize(context.CensusGoal, summary, refusal) : null);
     }
 
     internal static MergeTrainFlakeLanding? Decide(
         MergeTrainReceipt raw, string goalId, AcceptanceVerificationSummary summary,
-        ApparatusRedGateReading? reading, IReadOnlyList<AcceptanceFailingTestIndexRecord> census)
+        ApparatusRedGateReading? reading, IReadOnlyList<AcceptanceFailingTestIndexRecord> census,
+        Action<AcceptanceFlakeLandingDecision.Refuse>? onStabilizationRefusal = null)
     {
-        if (AcceptanceFlakeLandingPolicy.Evaluate(goalId, summary, reading, census) is not AcceptanceFlakeLandingDecision.Land land)
+        var decision = AcceptanceFlakeLandingPolicy.Evaluate(goalId, summary, reading, census);
+        if (decision is not AcceptanceFlakeLandingDecision.Land land)
+        {
+            if (decision is AcceptanceFlakeLandingDecision.Refuse { StabilizationCandidates.Count: > 0 } refusal)
+                onStabilizationRefusal?.Invoke(refusal);
             return null;
+        }
 
         // Materialization rebases every member onto the observed main. A different
         // baseline would belong to a different train or a main that moved during the gate.
