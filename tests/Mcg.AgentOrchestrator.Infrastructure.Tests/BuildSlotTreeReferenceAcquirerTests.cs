@@ -94,6 +94,55 @@ public sealed class BuildSlotTreeReferenceAcquirerTests
         Assert.DoesNotContain(" tree=", reason);
     }
 
+    [Fact]
+    public void SoloRepairCheck_SingleRequest_RecordsTheCheckoutCommit()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var workspace = fixture.Workspace;
+        var storageRoot = new DotnetBuildStorageRoot(Path.Combine(workspace.ExecutionDirectory, "build-storage-single"));
+        var request = new SoloRepairCheckRequest("single", SoloRepairReplayTests.Finding(), new string('a', 40),
+            new string('b', 40), RunBaseline: false, AllowCandidatePass: false, ProofIdentity: "proof-single");
+        var attempt = new SoloRepairCheckAttempt(Guid.NewGuid(), request, workspace.OrchestratorDirectory,
+            workspace.ExecutionDirectory, "main", null);
+
+        string journal;
+        using (var lease = SoloRepairCheckAttemptCoordinator.AcquireRepairCheckSlot(attempt, request.Key, storageRoot,
+            CancellationToken.None))
+        {
+            journal = Path.Combine(Path.GetDirectoryName(lease.Environment.ExecutionLockPath)!, BuildSlotHoldRecord.JournalFileName);
+        }
+
+        var reason = ReadHoldReason(journal);
+        Assert.StartsWith("holder=solo-repair-check:" + request.Key + " ", reason);
+        Assert.EndsWith(" head=" + request.CheckoutSha, reason);
+    }
+
+    [Fact]
+    public void SoloRepairCheck_Batch_RecordsTheFirstMembersCheckoutCommit()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var workspace = fixture.Workspace;
+        var storageRoot = new DotnetBuildStorageRoot(Path.Combine(workspace.ExecutionDirectory, "build-storage-batch"));
+        var request = new SoloRepairCheckRequest("attempt", SoloRepairReplayTests.Finding(), new string('c', 40),
+            new string('b', 40), RunBaseline: false, AllowCandidatePass: false, ProofIdentity: "proof-attempt");
+        var first = request with { Key = "first", CheckoutSha = new string('d', 40), ProofIdentity = "proof-first" };
+        var second = request with { Key = "second", CheckoutSha = new string('e', 40), ProofIdentity = "proof-second" };
+        var batch = new SoloRepairCheckBatch("goal", [new(first, "Sample.Tests", []), new(second, "Sample.Tests", [])]);
+        var attempt = new SoloRepairCheckAttempt(Guid.NewGuid(), request, workspace.OrchestratorDirectory,
+            workspace.ExecutionDirectory, "main", null) { Batch = batch };
+
+        string journal;
+        using (var lease = SoloRepairCheckAttemptCoordinator.AcquireRepairCheckSlot(attempt, batch.Key, storageRoot,
+            CancellationToken.None))
+        {
+            journal = Path.Combine(Path.GetDirectoryName(lease.Environment.ExecutionLockPath)!, BuildSlotHoldRecord.JournalFileName);
+        }
+
+        var reason = ReadHoldReason(journal);
+        Assert.StartsWith("holder=solo-repair-check:" + batch.Key + " ", reason);
+        Assert.EndsWith(" head=" + first.CheckoutSha, reason);
+    }
+
     private static string ReadHoldReason(string journal)
     {
         using var entry = JsonDocument.Parse(Assert.Single(File.ReadAllLines(journal)));
