@@ -67,7 +67,7 @@ internal sealed partial class ConductorTickStepLedger
         "kernel-reload", "refresh-dispatches", "parked-reloads", "terminal-sweep-run", OwnedRootReap,
         OwnedRootSubStepNames[0], OwnedRootSubStepNames[1], OwnedRootSubStepNames[2], OwnedRootSubStepNames[3],
         "reconcile-remediation", "host-health", "maintenance", "state-log-check", "failure-clusters",
-        "remote-git-mirror", "goal-refinement", "program-health"
+        "remote-git-mirror", "goal-refinement", CapabilityHealthMonitor.StepName, "program-health"
     });
     private static readonly IReadOnlyList<string> SweepPartitionNames =
         Array.AsReadOnly(SweepNames.Except(OwnedRootSubStepNames, StringComparer.Ordinal).ToArray());

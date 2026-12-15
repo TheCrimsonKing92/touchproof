@@ -16,7 +16,7 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
             "owned-root-reap", "owned-root-build-roots", "owned-root-temp-janitor", "owned-root-orphan-fixtures",
             "registered-run-roots",
             "reconcile-remediation", "host-health", "maintenance", "state-log-check",
-            "failure-clusters", "remote-git-mirror", "goal-refinement", "program-health" }, ConductorTickStepLedger.SweepNames);
+            "failure-clusters", "remote-git-mirror", "goal-refinement", "capability-health", "program-health" }, ConductorTickStepLedger.SweepNames);
         var (kernel, _) = SimpleGoal();
         var cpu = TimeSpan.Zero;
         var loop = new ConductorBatchLoop(measuredSweep: _ =>
