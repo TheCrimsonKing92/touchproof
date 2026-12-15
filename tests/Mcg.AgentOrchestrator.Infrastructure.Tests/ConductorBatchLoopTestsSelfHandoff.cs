@@ -215,7 +215,7 @@ public sealed class ConductorBatchLoopTestsSelfHandoff : ConductorBatchLoopTests
                         driver,
                         ConductorAutonomyPolicy.Conservative,
                         NoStopPath(),
-                        maxIterations: 4);
+                        maxIterations: 8);
                 Assert.Null(summary.Handoff);
             }
             else
@@ -230,7 +230,7 @@ public sealed class ConductorBatchLoopTestsSelfHandoff : ConductorBatchLoopTests
             }
         });
 
-        Assert.Equal(1, relaunchCalls);
+        Assert.Equal(incumbentCanContinue ? 1 + PendingSelfRelaunchState.MaxSelfRelaunchRetries : 1, relaunchCalls);
         Assert.Contains(expectedEvent, output, StringComparison.Ordinal);
         Assert.Contains($"phase={failedPhase}", output, StringComparison.Ordinal);
         Assert.Contains(

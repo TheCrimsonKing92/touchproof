@@ -1,11 +1,175 @@
 using System.Diagnostics;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 [Xunit.Collection("ProcessSpawningHostBound")]
 [Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
-public sealed class ConductorSelfRelaunchTests
+public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
+    [Xunit.Fact]
+    public void FailedContinuableRelaunchStaysPendingAndRetriesOnLaterTick()
+    {
+        var handoff = ConductorSelfRelaunch.CreateSupervisorDelegated();
+        var run = RunLandingRelaunch((attempt, request) => attempt == 1
+            ? ConductorSelfRelaunchResult.PreparationFailed("build", "temporary build failure")
+            : handoff(request));
+
+        Assert.Equal(1, run.Landings);
+        Assert.Equal(2, run.Requests.Count);
+        Assert.Same(run.Requests[0], run.Requests[1]);
+        var ticks = run.Lines.Where(line => line.StartsWith("LOOP_RELAUNCH_REBUILD tick=", StringComparison.Ordinal))
+            .Select(line => int.Parse(line.Split(' ')[1]["tick=".Length..], System.Globalization.CultureInfo.InvariantCulture))
+            .ToArray();
+        Assert.Equal(2, ticks.Length);
+        Assert.True(ticks[1] > ticks[0]);
+        Assert.Contains(run.Lines, line => line.StartsWith("LOOP_RELAUNCH_PENDING ", StringComparison.Ordinal)
+            && line.Split(' ').Contains($"retry=1/{PendingSelfRelaunchState.MaxSelfRelaunchRetries}", StringComparer.Ordinal));
+        Assert.Equal("self-relaunch-handoff", run.Summary.StopReason);
+        Assert.True(run.Summary.Handoff?.Started);
+    }
+
+    [Xunit.Fact]
+    public void FailedRelaunchRetriesStopAtNamedBoundAndReportGivenUp()
+    {
+        var run = RunLandingRelaunch((_, _) => ConductorSelfRelaunchResult.PreparationFailed("build", "persistent build failure"));
+
+        var retryBound = PendingSelfRelaunchState.MaxSelfRelaunchRetries;
+        Assert.Equal(1, run.Landings);
+        Assert.Equal(retryBound, run.Requests.Count - 1);
+        var givenUp = Assert.Single(run.Lines, line => line.StartsWith("LOOP_RELAUNCH_GIVEN_UP ", StringComparison.Ordinal));
+        var givenUpFields = givenUp.Split(' ');
+        Assert.Contains($"retries={retryBound}/{retryBound}", givenUpFields);
+        Assert.Contains("pending=cleared", givenUpFields);
+        var givenUpIndex = Array.IndexOf(run.Lines, givenUp);
+        Assert.Equal(retryBound, run.Lines.Take(givenUpIndex)
+            .Count(line => line.StartsWith("LOOP_RELAUNCH_PENDING ", StringComparison.Ordinal)));
+        Assert.DoesNotContain(run.Lines.Skip(givenUpIndex + 1), line =>
+            line.StartsWith("LOOP_RELAUNCH_PENDING ", StringComparison.Ordinal) ||
+            line.StartsWith("LOOP_RELAUNCH_REBUILD ", StringComparison.Ordinal));
+        Assert.Null(run.Summary.PendingSelfRelaunch);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public void RetryEntersUpgradeDrainAndWaitsForRunningWorker(bool carriedFromSupervisor)
+    {
+        using var directory = new PreTesterReverseDependencySelectionFixture();
+        var kernel = new AgentOrchestratorKernel();
+        var landing = carriedFromSupervisor ? null : CreateVerifiedSimpleGoal(kernel, "Land a schema upgrade");
+        var carried = carriedFromSupervisor
+            ? new PendingSelfRelaunchState(new ConductorSelfRelaunchRequest("prior-landing", 7))
+                .ScheduleRetry("carried=true", _ => { })
+            : null;
+        var now = new DateTimeOffset(2026, 9, 28, 0, 0, 0, TimeSpan.Zero);
+        Goal? worker = null;
+        var stopPath = Path.Combine(directory.Root, "stop");
+        var waits = 0;
+        var workerWaits = 0;
+        var workerCompleted = false;
+        void StartWorker()
+        {
+            worker = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Running worker");
+            var task = worker.Tasks.Single();
+            const string command = "worker Developer";
+            var root = directory.Root;
+            kernel.RecordTaskDispatch(worker.Id, task.Id, new TaskDispatchRecord("test-worker", command, root, now, BaseCommit: "abc123"));
+            kernel.RecordTaskProcessStarted(worker.Id, task.Id, new TaskProcessRecord(100, command, root,
+                Path.Combine(root, "out"), Path.Combine(root, "err"), Path.Combine(root, "exit"),
+                now, null, null, OwnedProcessIds: [100], ProcessIdentityStartedAt: now));
+        }
+
+        if (carriedFromSupervisor)
+            StartWorker();
+
+        var landed = false;
+        var driver = MakeDriver(
+            getFacts: goal => new GoalLifecycleFacts(WorkspaceExists: true,
+                IsMerged: goal.Id == landing?.Id && landed, IsRecorded: goal.Id == landing?.Id && landed,
+                IsCleanedUp: goal.Id == landing?.Id && landed),
+            land: goal =>
+            {
+                landed = true;
+                return new LandingResult(goal.Id.Value, goal.Id.Value[..8],
+                    new LandingDecision.Promote(), "integration", true, "Landed");
+            },
+            getLandingFileScopes: _ => ["src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs"]);
+        var handoff = ConductorSelfRelaunch.CreateSupervisorDelegated();
+        var relaunchCalls = 0;
+        var workerCompletedAtHandoff = false;
+        var loop = new ConductorBatchLoop(utcNow: () => now, readRelaunchDrainCap: () => "1",
+            readPendingSchemaStepKinds: _ => [StateSchemaCompatibilityKind.Breaking],
+            selfRelaunchEnabled: true, initialPendingSelfRelaunch: carried,
+            selfRelaunch: request =>
+            {
+                if (++relaunchCalls == 1 && !carriedFromSupervisor)
+                {
+                    StartWorker();
+                    return ConductorSelfRelaunchResult.PreparationFailed("build", "temporary build failure");
+                }
+
+                workerCompletedAtHandoff = workerCompleted;
+                return handoff(request);
+            });
+        var summary = default(BatchLoopSummary)!;
+        var log = AsyncLocalConsoleRouter.Capture(() => summary = loop.Run(kernel, driver,
+            ConductorAutonomyPolicy.Conservative, stopPath, maxIterations: 12, sleepFunc: _ =>
+            {
+                now += TimeSpan.FromMinutes(1);
+                if (worker is not null && ++workerWaits == 3)
+                {
+                    CompleteDispatchedTask(kernel, worker, worker.Tasks.Single(), now, "def456");
+                    workerCompleted = true;
+                }
+                if (++waits == 8)
+                    File.WriteAllText(stopPath, "upgrade drain scenario did not hand off");
+                return false;
+            }));
+
+        Assert.Equal(carriedFromSupervisor ? 1 : 2, relaunchCalls);
+        Assert.Equal(carriedFromSupervisor ? 0 : 1, summary.LandedGoals);
+        var lines = log.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(carriedFromSupervisor ? 1 : 2,
+            lines.Count(line => line.StartsWith("LOOP_UPGRADE_DRAIN state=UpgradePending ", StringComparison.Ordinal)));
+        var drain = Assert.Single(lines, line => line.StartsWith("LOOP_UPGRADE_DRAIN state=Escalated ", StringComparison.Ordinal));
+        Assert.Contains($"running=dispatch:{worker!.Id.Value}:1", drain, StringComparison.Ordinal);
+        Assert.DoesNotContain("LOOP_RELAUNCH_DETACH ", log, StringComparison.Ordinal);
+        Assert.True(workerCompletedAtHandoff);
+        Assert.Equal("self-relaunch-handoff", summary.StopReason);
+    }
+
+    private static (BatchLoopSummary Summary, int Landings, List<ConductorSelfRelaunchRequest> Requests, string[] Lines)
+        RunLandingRelaunch(Func<int, ConductorSelfRelaunchRequest, ConductorSelfRelaunchResult> relaunch)
+    {
+        var kernel = new AgentOrchestratorKernel();
+        CreateVerifiedSimpleGoal(kernel, "Update verifier");
+        var landings = 0;
+        var requests = new List<ConductorSelfRelaunchRequest>();
+        var driver = MakeDriver(
+            getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true,
+                IsMerged: landings > 0, IsRecorded: landings > 0, IsCleanedUp: landings > 0),
+            land: candidate =>
+            {
+                landings++;
+                return new LandingResult(candidate.Id.Value, candidate.Id.Value[..8],
+                    new LandingDecision.Promote(), "integration", true, "Landed");
+            },
+            getLandingFileScopes: _ => ["src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalAcceptanceVerifier.cs"]);
+        var loop = new ConductorBatchLoop(selfRelaunch: request =>
+        {
+            requests.Add(request);
+            return relaunch(requests.Count, request);
+        }, selfRelaunchEnabled: true);
+
+        var summary = default(BatchLoopSummary)!;
+        var log = AsyncLocalConsoleRouter.Capture(() => summary = loop.Run(kernel, driver,
+            ConductorAutonomyPolicy.Conservative, NoStopPath(), maxIterations: 12));
+        return (summary, landings, requests, log.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+    }
+
     [Xunit.Fact]
     public void HomeStagingPreservesProjectScriptsBuildKeyAndWorkspaceStores()
     {
