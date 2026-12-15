@@ -37,12 +37,16 @@ internal sealed class ReviewerVerdictEvidenceClosure(
     Action<Goal, TaskId?, ProgressKind, string> append)
 {
     internal void Close(Goal goal, TaskSpec reviewer, TaskVerificationRecord verification,
-        IEnumerable<HumanInputRequest> requests, Func<string, string, bool>? isAncestor = null)
+        IEnumerable<HumanInputRequest> requests, Func<string, string, bool>? isAncestor = null,
+        Func<string, string, bool>? isMainIntegration = null)
     {
         // All waits in this call concern the same candidate pair.
         bool? ancestryAnswer = null;
         bool ResolveAncestry(string ancestor, string descendant) =>
             ancestryAnswer ??= isAncestor?.Invoke(ancestor, descendant) == true;
+        bool? mainIntegrationAnswer = null;
+        bool ResolveMainIntegration(string expected, string reviewed) =>
+            mainIntegrationAnswer ??= isMainIntegration?.Invoke(expected, reviewed) == true;
         lock (requestLock)
         {
             var pending = requests.Where(request =>
@@ -59,7 +63,7 @@ internal sealed class ReviewerVerdictEvidenceClosure(
             {
                 var owner = request.EvidenceOwner!.Trim().ToLowerInvariant();
                 var reason = GetSkipReason(goal, reviewer, verification, request, out var verdict, out var developer,
-                    out var developerCandidate, ResolveAncestry, out var descendantCandidate);
+                    out var developerCandidate, ResolveAncestry, ResolveMainIntegration, out var descendantCandidate);
                 string? reportTests = null;
                 if (reason == "verdict-not-met" && owner == "developer" &&
                     !UnnamedDeveloperReportEvidence.IsNotMet(verification, request.PlannerIdentity!.CriterionIndex - 1) &&
@@ -124,7 +128,8 @@ internal sealed class ReviewerVerdictEvidenceClosure(
 
     private static string? GetSkipReason(Goal goal, TaskSpec reviewer, TaskVerificationRecord verification,
         HumanInputRequest request, out CriterionVerdict? verdict, out TaskSpec? developer, out string? developerCandidate,
-        Func<string, string, bool> isAncestor, out string? descendantCandidate)
+        Func<string, string, bool> isAncestor, Func<string, string, bool> isMainIntegration,
+        out string? descendantCandidate)
     {
         verdict = null;
         developer = null;
@@ -167,11 +172,16 @@ internal sealed class ReviewerVerdictEvidenceClosure(
             developerCandidate = candidate;
             candidate = descendantCandidate = descendantDispatch.ResultCommit.Trim();
         }
-        if (!string.Equals(verification.ReviewedCommit?.Trim(), candidate, StringComparison.OrdinalIgnoreCase))
+        var reviewed = verification.ReviewedCommit?.Trim();
+        if (developerCandidate is null && !string.IsNullOrWhiteSpace(reviewed) &&
+            !string.Equals(reviewed, candidate, StringComparison.OrdinalIgnoreCase) &&
+            isMainIntegration(candidate, reviewed))
         {
-            var reviewed = string.IsNullOrWhiteSpace(verification.ReviewedCommit) ? "unavailable" : verification.ReviewedCommit.Trim();
-            return $"candidate-differs reviewed={reviewed} expected={candidate}";
+            developerCandidate = candidate;
+            candidate = descendantCandidate = reviewed;
         }
+        if (!string.Equals(reviewed, candidate, StringComparison.OrdinalIgnoreCase))
+            return $"candidate-differs reviewed={(string.IsNullOrEmpty(reviewed) ? "unavailable" : reviewed)} expected={candidate}";
         return CriterionSkipReason(goal, request, verification, out verdict) is null ? null : "verdict-not-met";
     }
 
