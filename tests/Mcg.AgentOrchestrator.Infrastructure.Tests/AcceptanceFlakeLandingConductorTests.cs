@@ -8,7 +8,8 @@ using static ConductorDriverTests;
 public sealed class AcceptanceFlakeLandingConductorTests
 {
     private const string Attempt = "fixture-gate-20261214180000000";
-    private const string First = "Fixture.FirstTests.FailsOnce";
+    private const string FirstKey = "FirstTests.FailsOnce";
+    private const string First = "Fixture." + FirstKey;
     private const string Second = "Fixture.SecondTests.FailsOnce";
     private const string SecondPath = "tests/Fixture.Tests/SecondTests.cs";
 
@@ -219,7 +220,7 @@ public sealed class AcceptanceFlakeLandingConductorTests
         AssertSameRefusalRoute(baseline, fixture);
 
         var item = Assert.Single(store.Items.Values);
-        Assert.StartsWith(RecurringTestFixItemFiler.Prefix(First), item.Id, StringComparison.Ordinal);
+        Assert.StartsWith(RecurringTestFixItemFiler.Prefix(FirstKey), item.Id, StringComparison.Ordinal);
         Assert.Equal(BacklogItemStatus.Open, item.Status);
         Assert.Contains($"goal={fixture.GoalId} attempt={Attempt}", item.Body, StringComparison.Ordinal);
         Assert.Contains("recurrence limit", item.Body, StringComparison.Ordinal);
@@ -228,9 +229,8 @@ public sealed class AcceptanceFlakeLandingConductorTests
     [Fact]
     public void PerGateLimitRefusal_FilesOneItemPerFlakeWithoutLanding()
     {
-        string[] identities = [
-            "Fixture.FirstTests.A", "Fixture.FirstTests.B", "Fixture.FirstTests.C",
-            "Fixture.SecondTests.A", "Fixture.SecondTests.B", "Fixture.SecondTests.C"];
+        string[] testKeys = ["FirstTests.A", "FirstTests.B", "FirstTests.C", "SecondTests.A", "SecondTests.B", "SecondTests.C"];
+        var identities = testKeys.Select(key => $"Fixture.{key}").ToArray();
         var store = new RecurringTestFixItemFilerTests.FakeStore();
         using var fixture = new Fixture { StabilizationStore = store };
         fixture.Summary = Red(Attempt, Check("test lane", identities.Select(identity => Attribution(identity)).ToArray()),
@@ -238,10 +238,10 @@ public sealed class AcceptanceFlakeLandingConductorTests
 
         fixture.Advance();
 
-        Assert.Equal(identities.Length, store.Items.Count);
-        foreach (var identity in identities)
+        Assert.Equal(testKeys.Length, store.Items.Count);
+        foreach (var key in testKeys)
         {
-            var prefix = RecurringTestFixItemFiler.Prefix(identity);
+            var prefix = RecurringTestFixItemFiler.Prefix(key);
             var item = Assert.Single(store.Items.Values.Where(item => item.Id.StartsWith(prefix, StringComparison.Ordinal)));
             Assert.Equal(BacklogItemStatus.Open, item.Status);
             Assert.Contains("flake limit", item.Body, StringComparison.Ordinal);
@@ -278,13 +278,16 @@ public sealed class AcceptanceFlakeLandingConductorTests
     public void NoStabilizationCandidates_FileNoBacklogItem()
     {
         var store = new RecurringTestFixItemFilerTests.FakeStore();
-        using var qualifying = new Fixture { StabilizationStore = store };
+        using var qualifying = new Fixture(useRepository: true) { StabilizationStore = store };
         using var incomplete = new Fixture { StabilizationStore = store };
         incomplete.Summary = Red(Attempt, Check("test lane", Disqualify(Attribution(First), "missing baseline")));
 
         var landed = Assert.IsType<ConductorAdvanceOutcome.Executed>(qualifying.Advance());
-        Assert.Contains("passed-with-flakes", landed.Description, StringComparison.Ordinal);
+        Assert.Contains($"passed-with-flakes: {First}", landed.Description, StringComparison.Ordinal);
         Assert.Equal(1, qualifying.LandCalls);
+        Assert.True(qualifying.IsPublished);
+        var flake = Assert.Single(qualifying.Index.Read().Where(row => row.Kind == AcceptanceFailingTestIndexKinds.FlakeLanded));
+        Assert.Equal(First, flake.TestIdentity);
         Assert.Empty(store.Items);
         Assert.Empty(store.Notes);
 
@@ -311,7 +314,7 @@ public sealed class AcceptanceFlakeLandingConductorTests
         AssertSameRefusalRoute(baseline, fixture);
 
         var attemptedItem = Assert.Single(store.InsertAttempts);
-        Assert.StartsWith(RecurringTestFixItemFiler.Prefix(First), attemptedItem.Id, StringComparison.Ordinal);
+        Assert.StartsWith(RecurringTestFixItemFiler.Prefix(FirstKey), attemptedItem.Id, StringComparison.Ordinal);
     }
 
     private static void SeedRecurrentFlake(Fixture fixture) =>
