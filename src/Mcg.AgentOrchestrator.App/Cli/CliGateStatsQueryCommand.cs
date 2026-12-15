@@ -34,6 +34,13 @@ internal static class CliGateStatsQueryCommand
                 Console.Out);
             return;
         }
+        if (form == "prior-failure-replay")
+        {
+            CliGateStatsPriorFailureReplayCommand.Execute(args, workspace.OrchestratorDirectory,
+                Mcg.AgentOrchestrator.Infrastructure.GateLaneReceiptLedger.ResolveStorePath(workspace.ExecutionDirectory),
+                DateTimeOffset.UtcNow, Console.Out);
+            return;
+        }
         if (form == "host")
         {
             CliGateStatsHostCommand.Execute(args,
