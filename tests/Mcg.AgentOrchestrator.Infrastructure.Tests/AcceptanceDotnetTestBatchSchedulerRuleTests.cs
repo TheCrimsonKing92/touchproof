@@ -44,23 +44,41 @@ public sealed class AcceptanceDotnetTestBatchSchedulerRuleTests
     }
 
     [Fact]
-    public void ExclusiveResourcesOnNonPartitionsPreventOverlap()
+    public void NonPartitionKeyHeldByNoPartitionAllowsOverlap()
     {
-        Assert.False(CanOverlap(["p1", "p2", "a", "b"], hasExclusive: check => check == "a"));
+        Assert.True(CanOverlap(["p1", "p2", "a", "b"], keys: check => check switch
+        {
+            "p1" => ["xunit:A"],
+            "a" => ["host:B"],
+            _ => []
+        }));
+    }
+
+    [Theory]
+    [InlineData("host:X")]
+    [InlineData(" HOST:x ")]
+    public void NonPartitionKeySharedWithAPartitionPreventsOverlap(string sharedKey)
+    {
+        Assert.False(CanOverlap(["p1", "p2", "a", "b"], keys: check => check switch
+        {
+            "p2" => ["host:X"],
+            "a" => ["host:B", sharedKey],
+            _ => []
+        }));
     }
 
     [Fact]
     public void ExclusiveResourcesOnPartitionsAllowOverlap()
     {
-        Assert.True(CanOverlap(["p1", "p2", "a", "b"], hasExclusive: check => check == "p1"));
+        Assert.True(CanOverlap(["p1", "p2", "a", "b"], keys: check => check == "p1" ? ["host:X"] : []));
     }
 
     private static bool IsPartition(string check) => check.StartsWith('p');
 
     private static bool CanOverlap(string[] checks, bool present = true, int budget = 2,
-        Func<string, bool>? isMtp = null, Func<string, bool>? hasExclusive = null) =>
+        Func<string, bool>? isMtp = null, Func<string, IReadOnlyCollection<string>>? keys = null) =>
         AcceptanceDotnetTestBatchScheduler.CanOverlap(checks, present, budget,
-            isMtp ?? (_ => true), IsPartition, hasExclusive ?? (_ => false));
+            isMtp ?? (_ => true), IsPartition, keys ?? (_ => []));
 
     private static void AssertGroup(AcceptanceDotnetTestBatchGroup<string> group,
         int index, string[] checks, bool isPartition)
