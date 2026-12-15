@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
+[LiveTreeStructural]
 public sealed class MessageTextControlSiteLedgerTests
 {
     private const string LedgerPath = "docs/message-text-control-sites.tsv";
