@@ -12,6 +12,11 @@ internal sealed partial class ConductorDriver
     internal IReadOnlyCollection<GroupedGateAttemptOverlap> GroupedGateAdmissionHolds =>
         _groupedGateAdmissionHolds.Values.ToArray();
 
+    internal bool GateAdmissionUsesDurableHolders =>
+        ParallelAcceptanceEnabled && ParallelAcceptanceAttemptCoordinator.LaunchesDurableHolder &&
+        (!MergeTrainsEnabled ||
+            (_runMergeTrainOverride is null && _groupedGateAttempts is { UsesDurableHolderLease: true }));
+
     internal int CountLiveGroupedGateAttempts(bool relaunchBlockingOnly = false) => relaunchBlockingOnly ? ConductorGroupedGateAttemptRelaunchDrainCount.Count(_groupedGateAttempts) : ConductorLiveGroupedGateCount.Count(_groupedGateAttempts);
 
     internal void PrepareAcceptanceHolderDetach()

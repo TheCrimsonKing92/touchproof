@@ -520,7 +520,8 @@ internal sealed partial class ConductorBatchLoop
                 {
                     var detachedBefore = CountGracefullyDetachedRunningDispatches(kernel, onlyGoalId);
                     var capReapedGoals = new HashSet<string>(reapedGoals, StringComparer.Ordinal);
-                    DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, capReapedGoals);
+                    // The successor can adopt the durable holders from their existing leases.
+                    DetachNonTerminalEligibleWorkers(kernel, onlyGoalId, excludedGoals, capReapedGoals);
                     selfRelaunchDrainCap.Detached = true;
                     var detached = CountGracefullyDetachedRunningDispatches(kernel, onlyGoalId) - detachedBefore;
                     EmitProgress($"LOOP_RELAUNCH_DETACH tick={totalTicks} goal={pendingSelfRelaunch!.GoalId} detached={detached} capMinutes={selfRelaunchDrainCap.Cap.TotalMinutes:0} admitting=false");
@@ -936,14 +937,58 @@ internal sealed partial class ConductorBatchLoop
                     {
                         RunJanitorialPhase("drain-operator-intent-boundary", nextTick, () =>
                         {
-                            var drainIntentBoundary = ServiceOperatorIntentBoundary(
+                            intentBoundary = ServiceOperatorIntentBoundary(
                                 kernel, driver, onlyGoalId, checkpointHeldGoals, nextTick,
                                 persistTick, persistGoalTick, checkpointGoalTick, busyWriteDelay);
-                            drainIntentBoundary.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries,
+                            intentBoundary.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries,
                                 escalatedGoals, completedGoals, reapedGoals, goalProjectionCache);
-                            foreach (var line in drainIntentBoundary.Lines) EmitProgress(line);
+                            foreach (var line in intentBoundary.Lines) EmitProgress(line);
                             return true;
                         }, isolateFailures: false);
+                    }
+                    if (drainOutcome?.HeldForRunningDispatches == true && upgradeDrain is null &&
+                        pendingSelfRelaunch is { HomeBuildTarget: null } && !selfRelaunchDrainCap.Detached &&
+                        selfRelaunchDrainStartedAt is { } drainStartedAt && driver.GateAdmissionUsesDurableHolders)
+                    {
+                        RunJanitorialPhase("self-relaunch-drain-admission", nextTick, () =>
+                        {
+                            // The wait above can cross the cap or observe a worker exit.
+                            var runningWorkers = kernel.Goals
+                                .Where(goal => onlyGoalId is null || goal.Id.Value == onlyGoalId)
+                                .SelectMany(goal => goal.Tasks)
+                                .Select(task => task.LastProcess)
+                                .OfType<TaskProcessRecord>()
+                                .Where(process => process.IsRunning && !process.WasGracefullyDetachedByConductor)
+                                .ToArray();
+                            bool WithinDrainAdmissionWindow() =>
+                                _utcNow() - drainStartedAt < selfRelaunchDrainCap.Cap &&
+                                !drain.IsDraining && !watchSleep.IsStopRequested() &&
+                                runningWorkers.Any(process => !File.Exists(process.ExitCodePath));
+                            if (!WithinDrainAdmissionWindow()) return false;
+
+                            var hold = new ConductorAcceptanceAdmissionHold(_workspace?.OrchestratorDirectory ?? leaseDirectory,
+                                _utcNow, line => EmitProgress(line), () => CountActiveAcceptanceForRestart(kernel, driver), nextTick);
+                            bool SuppressDrainAdmission() =>
+                                hold.SuppressDrainAdmission(isDeferringMaxDurationStop, WithinDrainAdmissionWindow());
+                            if (SuppressDrainAdmission()) return false;
+
+                            var scoped = ConductorWorkingSet.SelectPreWalkGoals(kernel.Goals, onlyGoalId, intentBoundary,
+                                sweepTerminalizedGoalIds, checkpointHeldGoals, excludedGoals, setAsideGoals);
+                            var verified = scoped.Where(goal => goal.Status == GoalStatus.Verified).ToArray();
+                            var eligibleForDrain = verified.Where(goal => !intentBoundary.ChangedGoalIds.Contains(goal.Id) &&
+                                ConductorWorkingSet.IsLoopEligibleGoal(goal, driver, goalProjectionCache)).ToArray();
+                            if (eligibleForDrain.Length == 0) return false;
+
+                            var lines = new List<string>();
+                            var changed = new HashSet<GoalId>();
+                            using var planMemo = driver.BeginTestImpactPlanTick();
+                            driver.BeginTick(kernel, nextTick, changed);
+                            RunParallelAcceptanceBatch(eligibleForDrain, scoped, verified.Select(goal => goal.Id).ToHashSet(),
+                                intentBoundary.ChangedGoalIds, kernel, driver, policy, completedGoals, escalatedGoals,
+                                nextTick, lines, changed, SuppressDrainAdmission, drainAdmissionOnly: true);
+                            foreach (var line in lines) EmitProgress(line);
+                            return true;
+                        });
                     }
                     ConductorTickStepLedger.Measure("resolver-drain-observation", () =>
                         resolverObservation?.ObserveDrainPass(policy.PreTesterResolverObservationWindowId));
@@ -2500,6 +2545,15 @@ internal sealed partial class ConductorBatchLoop
         HashSet<string> reapedGoals)
     {
         driver.PrepareAcceptanceHolderDetach();
+        DetachNonTerminalEligibleWorkers(kernel, onlyGoalId, excludedGoals, reapedGoals);
+    }
+
+    private void DetachNonTerminalEligibleWorkers(
+        AgentOrchestratorKernel kernel,
+        string? onlyGoalId,
+        HashSet<string> excludedGoals,
+        HashSet<string> reapedGoals)
+    {
         foreach (var goal in NonTerminalCleanupGoals(kernel, onlyGoalId, excludedGoals))
             DetachGoalOnce(kernel, goal, reapedGoals);
     }

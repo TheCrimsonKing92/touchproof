@@ -460,6 +460,7 @@ internal sealed partial class ConductorBatchLoop
                 candidate,
                 state.ActiveCandidates,
                 tick);
+            if (drainAdmissionOnly && suppressNewAcceptanceAdmission()) break;
             var decision = driver.ParallelAcceptanceAttemptCoordinator.Evaluate(
                 candidate,
                 policy,
