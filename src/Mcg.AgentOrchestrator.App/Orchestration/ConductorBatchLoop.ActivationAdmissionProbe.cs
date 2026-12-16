@@ -18,7 +18,9 @@ internal sealed partial class ConductorBatchLoop
     private static void RecordActivationAdmissionWaitingForProbe(ParallelAcceptanceBatchState state)
     {
         RecordActivationAdmissionWaiting(state.OrderedEligible.Count);
-        ActivationAdmissionProbeScope.Current.Value?.Waiting(census => census.Count(state.OrderedEligible, state.Results));
+        ActivationAdmissionProbeScope.Current.Value?.Waiting(census => census.Count(state.OrderedEligible, state.Results,
+            widthFilled: state.AcceptanceCensus is { CaptureFailure: null } live &&
+                live.OccupiedCount >= state.ConfiguredAcceptanceWidth));
     }
 
     private static void EmitActivationAdmissionProbeAndHealth(bool emit, int tick)

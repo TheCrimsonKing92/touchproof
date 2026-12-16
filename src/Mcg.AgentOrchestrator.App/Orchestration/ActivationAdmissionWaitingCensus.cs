@@ -12,8 +12,11 @@ internal sealed class ActivationAdmissionWaitingCensus
     internal void Record(GoalId goalId, ConductorBatchLoop.SoloAcceptanceAdmissionKind kind) =>
         _decisions[goalId.Value] = kind;
 
-    internal int Count(IReadOnlyList<Goal> orderedEligible, IReadOnlyDictionary<string, ParallelLandingOutcome> results) =>
-        orderedEligible.Count(goal =>
+    // A filled width admits nothing this tick. Goals queued behind a live gate, including one the
+    // predecessor admitted before handoff, are not evidence that this build failed to admit.
+    internal int Count(IReadOnlyList<Goal> orderedEligible, IReadOnlyDictionary<string, ParallelLandingOutcome> results,
+        bool widthFilled = false) =>
+        widthFilled ? 0 : orderedEligible.Count(goal =>
         {
             if (goal.Status != GoalStatus.Verified) return false;
             var hasResult = results.TryGetValue(goal.Id.Value, out var result);
