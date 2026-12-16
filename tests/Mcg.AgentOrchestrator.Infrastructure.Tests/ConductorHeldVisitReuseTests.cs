@@ -114,17 +114,16 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
         var fixture = new Fixture();
         var memo = new ConductorHeldVisitMemo(() => fixture.Now);
         var policyName = ConductorAutonomyPolicy.Conservative.Name;
-        var intents = ConductorHeldVisitMemo.ObserveActionableIntents(null);
         var held = new ConductorAdvanceOutcome.Held(GoalLifecycleState.WorkspaceReady, "Waiting on the current owner.")
             { Owner = ConductorHoldOwner.BackgroundAttempt };
         memo.Refresh(fixture.Kernel, fixture.Goal.Id, policyName, held);
-        Assert.True(memo.TryReuse(fixture.Kernel, fixture.Goal.Id, policyName, false, intents, out var recorded));
+        Assert.True(memo.TryReuse(fixture.Kernel, fixture.Goal.Id, policyName, false, null, out var recorded));
         Assert.Same(held, recorded);
 
-        Assert.False(memo.TryReuse(fixture.Kernel, fixture.Goal.Id, name, false, intents, out recorded));
+        Assert.False(memo.TryReuse(fixture.Kernel, fixture.Goal.Id, name, false, null, out recorded));
         Assert.Null(recorded);
         memo.Refresh(fixture.Kernel, fixture.Goal.Id, name, held);
-        Assert.False(memo.TryReuse(fixture.Kernel, fixture.Goal.Id, name, false, intents, out _));
+        Assert.False(memo.TryReuse(fixture.Kernel, fixture.Goal.Id, name, false, null, out _));
     }
 
     [Fact]
@@ -183,7 +182,7 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
             var fixture = new Fixture(store: store, beforeWalk: () => enqueue?.Invoke());
             AssertFullHold(fixture.Tick());
             var fingerprint = GoalProjectionCache.BuildFingerprint(fixture.Goal);
-            var intent = PriorityIntent(fixture);
+            var intent = PriorityIntent(fixture.Goal.Id, fixture.Now);
             enqueue = () => store.EnqueueAsync(intent).GetAwaiter().GetResult();
 
             AssertFullHold(fixture.Tick());
@@ -191,6 +190,54 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
             Assert.Equal(OperatorIntentStatus.Pending, store.GetAsync(intent.Id).GetAwaiter().GetResult()!.Status);
             Assert.Equal(fingerprint, fixture.LastAdvanceFingerprint);
             Assert.Equal(2, fixture.Advances);
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
+    [Fact]
+    public void IntentQueuedAfterAnEarlierReuseRequiresFullWalk()
+    {
+        var root = CreateTempDirectory("mcg-held-reuse-intent-between-visits");
+        try
+        {
+            var store = IntentStore(root);
+            var (kernel, first) = SimpleGoal("Reuse this hold before an intent arrives");
+            var middle = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Queue the intent during this walk");
+            var target = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Walk this goal after its intent arrives");
+            kernel.SetGoalPriority(first.Id, GoalPriority.Critical, "test", "Walk this goal first.");
+            kernel.SetGoalPriority(middle.Id, GoalPriority.High, "test", "Walk this goal before the intent target.");
+
+            var now = DateTimeOffset.Parse("2026-10-03T12:00:00Z");
+            var intent = PriorityIntent(target.Id, now);
+            var advances = new List<GoalId>();
+            var enqueueDuringWalk = false;
+            string? targetAdvanceFingerprint = null;
+            var driver = MakeDriver(getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+                dispatchAndStart: goal =>
+                {
+                    advances.Add(goal.Id);
+                    if (enqueueDuringWalk && goal.Id == middle.Id)
+                        store.EnqueueAsync(intent).GetAwaiter().GetResult();
+                    if (goal.Id == target.Id)
+                        targetAdvanceFingerprint = GoalProjectionCache.BuildFingerprint(goal);
+                    return Fixture.BackgroundHold;
+                });
+            var loop = new ConductorBatchLoop(utcNow: () => now, operatorIntents: new OperatorIntentCoordinator(store));
+            Assert.Equal(3, ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver).Held);
+            Assert.Equal(new[] { first.Id, middle.Id, target.Id }, advances);
+            var targetFingerprint = GoalProjectionCache.BuildFingerprint(target);
+
+            advances.Clear();
+            targetAdvanceFingerprint = null;
+            middle.RestoreAcceptanceRetryCounts(1, 0);
+            enqueueDuringWalk = true;
+            var second = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
+
+            Assert.Equal(3, second.Held);
+            Assert.Matches($@"{first.Id.Value[..8]}:\d+ms:held-reused\b", WalkPhase(second));
+            Assert.Equal(OperatorIntentStatus.Pending, store.GetAsync(intent.Id).GetAwaiter().GetResult()!.Status);
+            Assert.Equal(new[] { middle.Id, target.Id }, advances);
+            Assert.Equal(targetFingerprint, targetAdvanceFingerprint);
         }
         finally { TryDeleteDirectory(root); }
     }
@@ -205,7 +252,7 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
             var fixture = new Fixture(store: store);
             AssertFullHold(fixture.Tick());
             var previous = fixture.Kernel.ExportGoalSnapshot(fixture.Goal.Id);
-            var intent = store.EnqueueAsync(PriorityIntent(fixture)).GetAwaiter().GetResult();
+            var intent = store.EnqueueAsync(PriorityIntent(fixture.Goal.Id, fixture.Now)).GetAwaiter().GetResult();
 
             fixture.Loop.Run(fixture.Kernel, fixture.Driver, ConductorAutonomyPolicy.Conservative, NoStopPath(),
                 maxIterations: 1, persistGoalTick: (_, _) => { });
@@ -268,10 +315,10 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
     private static SqliteOperatorIntentStore IntentStore(string root) =>
         new(Path.Combine(root, "operator-intents.db"), Path.Combine(root, "logs"));
 
-    private static OperatorIntentRecord PriorityIntent(Fixture fixture) => new(
-        "prioritize-held-goal", "prioritize-held-goal-key", OperatorIntentVerbs.GoalPriority, fixture.Goal.Id.Value, null,
+    private static OperatorIntentRecord PriorityIntent(GoalId goalId, DateTimeOffset now) => new(
+        "prioritize-held-goal", "prioritize-held-goal-key", OperatorIntentVerbs.GoalPriority, goalId.Value, null,
         JsonSerializer.Serialize(new GoalPriorityOperatorIntentPayload("high", "Move this goal up.")),
-        [], "operator", "cli", "local-process", fixture.Now);
+        [], "operator", "cli", "local-process", now);
 
     private sealed class Fixture
     {

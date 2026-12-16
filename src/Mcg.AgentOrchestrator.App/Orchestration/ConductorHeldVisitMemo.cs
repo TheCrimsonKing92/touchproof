@@ -8,27 +8,28 @@ internal sealed class ConductorHeldVisitMemo(Func<DateTimeOffset> utcNow)
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(60);
     private readonly Dictionary<GoalId, Entry> _entries = [];
 
-    internal static Lazy<HashSet<string>?> ObserveActionableIntents(OperatorIntentCoordinator? operatorIntents) => new(() =>
+    private static bool HasNoActionableOperatorIntent(OperatorIntentCoordinator? operatorIntents, GoalId id)
     {
         try
         {
-            // Intents can arrive after the pre-walk boundary captures its batch.
-            return operatorIntents is null ? [] : operatorIntents.ListActionableGoalIds().ToHashSet(StringComparer.Ordinal);
+            // Intents can arrive after the pre-walk boundary and between goal visits.
+            return operatorIntents is null ||
+                !operatorIntents.ListActionableGoalIds().Contains(id.Value, StringComparer.Ordinal);
         }
         catch (Exception)
         {
-            return null;
+            return false;
         }
-    });
+    }
 
     internal bool TryReuse(AgentOrchestratorKernel kernel, GoalId id, string? policyName,
-        bool mustWalk, Lazy<HashSet<string>?> currentIntentGoalIds, out ConductorAdvanceOutcome.Held? outcome)
+        bool mustWalk, OperatorIntentCoordinator? operatorIntents, out ConductorAdvanceOutcome.Held? outcome)
     {
         if (!mustWalk && _entries.TryGetValue(id, out var entry) && Capture(kernel, id, policyName) is { } current)
         {
             var age = current.ObservedAt - entry.ObservedAt;
             if (age >= TimeSpan.Zero && age < RefreshInterval && current.Inputs == entry.Inputs &&
-                currentIntentGoalIds.Value is { } actionable && !actionable.Contains(id.Value))
+                HasNoActionableOperatorIntent(operatorIntents, id))
             {
                 outcome = entry.Outcome;
                 return true;

@@ -1387,7 +1387,6 @@ internal sealed partial class ConductorBatchLoop
                 ? Array.Empty<TaskDurationStatsRecord>()
                 : kernel.BuildTaskDurationStats();
             var walkOrder = drain.IsDraining ? Array.Empty<Goal>() : GoalWalkOrder.Order(eligible);
-            var currentIntentGoalIds = ConductorHeldVisitMemo.ObserveActionableIntents(_operatorIntents);
             if (drain.IsDraining)
             {
                 foreach (var goal in drainGoals.Where(goal => goal.Tasks.Any(ConductorDrainSignal.DispatchNeedsReconciliation)))
@@ -1426,7 +1425,7 @@ internal sealed partial class ConductorBatchLoop
 
                 var mustWalk = parallelLandingResults.ContainsKey(goal.Id.Value) || preWalkIntentChangedGoalIds.Contains(goal.Id) ||
                     actionableIntentGoalIds.Contains(goal.Id.Value);
-                if (_heldVisitMemo.TryReuse(kernel, goal.Id, policy.Name, mustWalk, currentIntentGoalIds, out _))
+                if (_heldVisitMemo.TryReuse(kernel, goal.Id, policy.Name, mustWalk, _operatorIntents, out _))
                 {
                     tickHeld++;
                     visit.FinishGoalWalk("held-reused");
