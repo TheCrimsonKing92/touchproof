@@ -81,7 +81,8 @@ internal static class CliAttentionQueryCommand
         var attentionQueue = CliInvocationPhases.Measure("attention-queue",
             () => store.GetAttentionQueueSummaryAsync().GetAwaiter().GetResult());
         var projection = CliInvocationPhases.Measure("attention-projection",
-            () => stateQueries.ReadAttentionProjectionAsync().GetAwaiter().GetResult());
+            () => stateQueries.ReadAttentionProjectionAsync(
+                new AttentionProjectionReadOptions(IncludeGateEvidence: false), CancellationToken.None).GetAwaiter().GetResult());
         var dutyIds = CliInvocationPhases.Measure("post-landing-duty-goal-ids",
             () => AttentionReadGoalSelection.ReadPostLandingDutyGoalIds(stateQueries, metadata, projection));
         if (dutyIds is null)
