@@ -138,14 +138,23 @@ internal sealed class CostGoalOutcomeSweep(
     {
         var record = store.Read(goalId);
         if (record is null) return;
-        if (CostGoalOutcomeBackScore.HasEligibleLine(record))
+        var needsRecovery = CostGoalOutcomeBackScore.HasEligibleLine(record);
+        var needsRescope = readBrief is not null && CostGoalOutcomeBackScore.HasPendingWholeGateLine(record);
+        if (needsRecovery || needsRescope)
         {
-            var brief = readBrief is not null && CostGoalOutcomeBackScore.HasEligibleLine(record, classlessOnly: true)
+            var brief = readBrief is not null &&
+                (needsRescope || CostGoalOutcomeBackScore.HasEligibleLine(record, classlessOnly: true))
                 ? readBrief(goalId)
                 : null;
-            var recovered = CostGoalOutcomeBackScore.Recover(record, gates.Value, brief);
-            if (!ReferenceEquals(recovered, record))
-                store.Write(goalId, record = recovered);
+            var recovered = needsRecovery ? CostGoalOutcomeBackScore.Recover(record, gates.Value, brief) : record;
+            var rescoped = needsRescope && !string.IsNullOrWhiteSpace(brief)
+                ? CostGoalOutcomeBackScore.Rescope(recovered, gates.Value, brief)
+                : recovered;
+            if (!ReferenceEquals(rescoped, record))
+                store.Write(goalId, record = rescoped);
+
+            // A re-scoped line is evaluated on the next sweep, after its stale result is cleared.
+            if (!ReferenceEquals(rescoped, recovered)) return;
         }
 
         var allFinal = record.FinalVerdicts.Count == record.Filing.Baselines.Count;

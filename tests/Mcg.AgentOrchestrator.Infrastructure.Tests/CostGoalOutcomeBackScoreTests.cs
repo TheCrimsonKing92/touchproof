@@ -381,6 +381,181 @@ public sealed class CostGoalOutcomeBackScoreTests : IDisposable
     }
 
     [Fact]
+    public void Run_PendingWholeGateLaunches_RescopesBeforeFinalizingOnNextSweep()
+    {
+        var originalBaseline = new OutcomeMetricBaseline(Launches, null, 0, "no-gate-source");
+        var goal = WriteFinalizedRecord(originalBaseline);
+        var original = Assert.Single(store.Read(goal)!.FinalVerdicts);
+        WriteWindow(FiledAt.AddHours(-1), 1000, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        WriteGate(AdoptedAt, 700, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        Run();
+
+        var pending = store.Read(goal)!;
+        var wholeGate = new OutcomeMetricBaseline(Launches, 2000, 3, null);
+        Assert.Equal(wholeGate, Assert.Single(pending.Filing.Baselines));
+        Assert.Equal(CostGoalOutcomeState.Pending, Assert.Single(pending.PendingResults).State);
+        Assert.Equal(new CostGoalOutcomeBackScoreEntry(0, original, originalBaseline, wholeGate, "back-scored"),
+            Assert.Single(pending.BackScored));
+
+        List<GoalId> briefRequests = [];
+        var briefSweep = CreateSweep(id =>
+        {
+            briefRequests.Add(id);
+            return $"Reduce launches in {TargetClass}.";
+        });
+        Run(briefSweep);
+
+        var rescoped = store.Read(goal)!;
+        var scoped = Launches with { Class = TargetClass };
+        var baseline = new OutcomeMetricBaseline(scoped, 1000, 3, null);
+        var entry = Assert.Single(rescoped.BackScored);
+        Assert.Equal(baseline, Assert.Single(rescoped.Filing.Baselines));
+        Assert.Equal(new CostGoalOutcomeBackScoreEntry(0, original, originalBaseline, baseline, "back-scored"), entry);
+        Assert.Empty(rescoped.PendingResults);
+        Assert.Empty(rescoped.FinalVerdicts);
+        Assert.Empty(rescoped.EmittedLines);
+        Assert.Empty(ReadVerdictEvents());
+        Assert.Equal(goal, Assert.Single(briefRequests));
+
+        WriteGate(AdoptedAt.AddMinutes(1), 700, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        WriteGate(AdoptedAt.AddMinutes(2), 700, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        Run(briefSweep);
+
+        var scored = store.Read(goal)!;
+        var final = new CostGoalOutcomeResult(0, scoped, CostGoalOutcomeState.Met, 1000, 700, 3, 3, null);
+        Assert.Equal(final, Assert.Single(scored.FinalVerdicts));
+        Assert.Equal(entry with { Replacement = final }, Assert.Single(scored.BackScored));
+        Assert.Empty(scored.PendingResults);
+        Assert.Equal($"outcome-verdict:{goal}:0:met:back-scored", Assert.Single(ReadVerdictEvents()).EventId);
+        AssertNoRewrite(goal, briefSweep);
+        Assert.Equal(goal, Assert.Single(briefRequests));
+    }
+
+    [Fact]
+    public void Run_PendingWholeGateCpu_RescopesToRecordedClassSamples()
+    {
+        var goal = WriteFinalizedRecord(new OutcomeMetricBaseline(Cpu, null, 0, "no-gate-source"));
+        WriteWindow(FiledAt.AddHours(-1), null, cpuMilliseconds: (10000, 5000),
+            className: TargetClass, otherClassName: OtherClass);
+        WriteGate(AdoptedAt, null, cpuMilliseconds: (6000, 5000), className: TargetClass, otherClassName: OtherClass);
+        Run();
+
+        var pending = store.Read(goal)!;
+        var entry = Assert.Single(pending.BackScored);
+        Assert.Equal(new OutcomeMetricBaseline(Cpu, 15, 3, null), entry.Recomputed);
+        Assert.Null(entry.Replacement);
+        Assert.Equal(CostGoalOutcomeState.Pending, Assert.Single(pending.PendingResults).State);
+
+        Run(CreateSweep(_ => $"Reduce CPU in {TargetClass}."));
+
+        var rescoped = store.Read(goal)!;
+        var baseline = new OutcomeMetricBaseline(Cpu with { Class = TargetClass }, 10, 3, null);
+        Assert.Equal(baseline, Assert.Single(rescoped.Filing.Baselines));
+        Assert.Equal(entry with { Recomputed = baseline }, Assert.Single(rescoped.BackScored));
+        Assert.Empty(rescoped.PendingResults);
+        Assert.Empty(rescoped.FinalVerdicts);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Run_FinalWholeGateLine_LeavesRecordByteIdentical(bool hasReplacement)
+    {
+        var goal = WriteFinalizedRecord(new OutcomeMetricBaseline(Launches, null, 0, "no-gate-source"));
+        WriteWindow(FiledAt.AddHours(-1), 1000, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        WriteWindow(AdoptedAt, 700, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        Run();
+
+        var scored = store.Read(goal)!;
+        var entry = Assert.Single(scored.BackScored);
+        Assert.Equal(Assert.Single(scored.FinalVerdicts), entry.Replacement);
+        Assert.Null(entry.Recomputed.Line.Class);
+        if (!hasReplacement)
+            store.Write(goal, scored with { BackScored = [entry with { Replacement = null }] });
+
+        AssertNoRewrite(goal, CreateSweep(_ => throw new InvalidOperationException("Final line requested the brief.")));
+    }
+
+    [Fact]
+    public void Run_PendingBackScoreWithDeclaredClass_LeavesRecordByteIdentical()
+    {
+        var scoped = Launches with { Class = TargetClass };
+        var goal = WriteFinalizedRecord(new OutcomeMetricBaseline(scoped, null, 0, "no-gate-source"));
+        WriteWindow(FiledAt.AddHours(-1), 1000, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        WriteGate(AdoptedAt, 700, className: TargetClass, otherClassName: OtherClass);
+        Run();
+
+        var pending = store.Read(goal)!;
+        var entry = Assert.Single(pending.BackScored);
+        Assert.Equal(scoped, Assert.Single(pending.Filing.Baselines).Line);
+        Assert.Null(entry.Replacement);
+        Assert.Equal(CostGoalOutcomeState.Pending, Assert.Single(pending.PendingResults).State);
+        AssertNoRewrite(goal, CreateSweep(_ => throw new InvalidOperationException("Declared class requested the brief.")));
+
+        // The filing's declared class also takes precedence over a classless entry.
+        var classless = entry.Recomputed with { Line = Launches };
+        store.Write(goal, pending with { BackScored = [entry with { Recomputed = classless }] });
+        AssertNoRewrite(goal, CreateSweep(_ => throw new InvalidOperationException("Declared class requested the brief.")));
+    }
+
+    [Theory]
+    [InlineData("Reduce launches across the gate.")]
+    [InlineData("Reduce launches in " + TargetClass + " and " + OtherClass + ".")]
+    [InlineData("Reduce launches in " + LaterClass + ".")]
+    public void Run_PendingBackScoreWithoutUniquePriorClass_LeavesRecordByteIdentical(string brief)
+    {
+        var goal = WriteFinalizedRecord(new OutcomeMetricBaseline(Launches, null, 0, "no-gate-source"));
+        WriteWindow(FiledAt.AddHours(-1), 1000, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        WriteGate(FiledAt, 1000, className: LaterClass, otherClassName: OtherClass);
+        WriteGate(AdoptedAt, 700, className: TargetClass, otherClassName: OtherClass);
+        Run();
+
+        var pending = store.Read(goal)!;
+        var entry = Assert.Single(pending.BackScored);
+        Assert.Equal(new OutcomeMetricBaseline(Launches, 2000, 3, null), entry.Recomputed);
+        Assert.Null(entry.Replacement);
+        Assert.Equal(CostGoalOutcomeState.Pending, Assert.Single(pending.PendingResults).State);
+        List<GoalId> briefRequests = [];
+        AssertNoRewrite(goal, CreateSweep(id =>
+        {
+            briefRequests.Add(id);
+            return brief;
+        }));
+        Assert.Equal(goal, Assert.Single(briefRequests));
+    }
+
+    [Fact]
+    public void Run_PendingBackScoreWithTooFewPriorSamples_LeavesRecordByteIdentical()
+    {
+        var originalBaseline = new OutcomeMetricBaseline(Launches, null, 0, "no-gate-source");
+        var goal = WriteFinalizedRecord(originalBaseline);
+        var original = store.Read(goal)!;
+        var wholeGate = new OutcomeMetricBaseline(Launches, 2000, 3, null);
+        var entry = new CostGoalOutcomeBackScoreEntry(0, Assert.Single(original.FinalVerdicts), originalBaseline,
+            wholeGate, "back-scored");
+        store.Write(goal, original with
+        {
+            Filing = original.Filing with { Baselines = [wholeGate] },
+            FinalVerdicts = [],
+            EmittedLines = [],
+            BackScored = [entry]
+        });
+        WriteGate(FiledAt.AddHours(-1), 1000, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        WriteGate(AdoptedAt, 700, className: TargetClass, otherClassName: OtherClass);
+        Run();
+        Assert.Equal(CostGoalOutcomeState.Pending, Assert.Single(store.Read(goal)!.PendingResults).State);
+
+        List<GoalId> briefRequests = [];
+        AssertNoRewrite(goal, CreateSweep(id =>
+        {
+            briefRequests.Add(id);
+            return $"Reduce launches in {TargetClass}.";
+        }));
+        Assert.Equal(goal, Assert.Single(briefRequests));
+        Assert.Equal(entry, Assert.Single(store.Read(goal)!.BackScored));
+    }
+
+    [Fact]
     public void Run_EmitsReplacementWithSameVerdictStateAsOriginal()
     {
         var goal = WriteFinalizedRecord(new OutcomeMetricBaseline(Launches, null, 0, "no-gate-source"));

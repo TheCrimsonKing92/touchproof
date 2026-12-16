@@ -55,6 +55,49 @@ internal static class CostGoalOutcomeBackScore
         };
     }
 
+    internal static bool HasPendingWholeGateLine(CostGoalOutcomeRecord record) =>
+        PendingWholeGateEntries(record).Any();
+
+    internal static CostGoalOutcomeRecord Rescope(CostGoalOutcomeRecord record,
+        IReadOnlyList<OutcomeGateObservation> gates, string? brief)
+    {
+        if (string.IsNullOrWhiteSpace(brief)) return record;
+        var candidates = PendingWholeGateEntries(record).ToArray();
+        if (candidates.Length == 0 ||
+            ClassNamedInBrief(brief, CandidateClasses(gates, record.Filing.FiledAt)) is not { } inferred)
+            return record;
+
+        var baselines = record.Filing.Baselines;
+        var lines = candidates.Select(entry => baselines[entry.LineIndex].Line with { Class = inferred }).ToArray();
+        var recomputed = CostGoalOutcomeMetric.BaselinesAt(lines, gates, record.Filing.FiledAt);
+        var rescoped = new Dictionary<int, CostGoalOutcomeBackScoreEntry>();
+        for (var i = 0; i < candidates.Length; i++)
+        {
+            if (recomputed[i].Value is null) continue;
+            var entry = candidates[i];
+            rescoped.Add(entry.LineIndex, entry with { Recomputed = recomputed[i] });
+        }
+
+        if (rescoped.Count == 0) return record;
+        return record with
+        {
+            Filing = record.Filing with
+            {
+                Baselines = baselines.Select((baseline, index) =>
+                    rescoped.TryGetValue(index, out var entry) ? entry.Recomputed : baseline).ToArray()
+            },
+            PendingResults = record.PendingResults.Where(result => !rescoped.ContainsKey(result.LineIndex)).ToArray(),
+            BackScored = record.BackScored.Select(entry => rescoped.GetValueOrDefault(entry.LineIndex, entry)).ToArray()
+        };
+    }
+
+    private static IEnumerable<CostGoalOutcomeBackScoreEntry> PendingWholeGateEntries(CostGoalOutcomeRecord record) =>
+        record.BackScored.Where(entry =>
+            entry is { Replacement: null, Recomputed.Line.Class: null } &&
+            record.Filing.Baselines[entry.LineIndex].Line is
+                { Class: null, Name: ProcessLaunches or GateTestCpuSeconds } &&
+            !record.FinalVerdicts.Any(result => result.LineIndex == entry.LineIndex));
+
     internal static string? ClassNamedInBrief(string? markdown, IReadOnlyCollection<string> candidates)
     {
         if (string.IsNullOrWhiteSpace(markdown) || candidates.Count == 0) return null;
