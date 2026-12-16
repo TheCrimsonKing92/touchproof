@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
@@ -325,6 +326,70 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
         Assert.Equal(goal.Id, row.GetProperty(goalIdProperty).GetString());
         if (section == "postLandingDuties")
             Assert.Equal("Pending", row.GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task GlobalShow_ReadsClarificationKeysAndMatchesFullUniverseJson()
+    {
+        using var fixture = await Fixture.CreateAsync(26);
+        const string sharedTopic = "shared-topic";
+        await fixture.WriteGoalAsync(fixture.Goals[0] with { Status = GoalStatus.Active });
+        await fixture.WriteGoalAsync(fixture.Goals[1] with { Status = GoalStatus.Active });
+        for (var index = 2; index < fixture.Goals.Length; index++)
+        {
+            var goal = fixture.Goals[index];
+            await fixture.WriteGoalAsync(goal with { Status = GoalStatus.Completed, TerminatedAt = Now });
+            var key = await fixture.RaiseClarificationAsync(goal, index == 2 ? sharedTopic : $"history-{index}");
+            Assert.True(await fixture.Store.TryResolveAsync(key, "Answered"));
+        }
+        await fixture.RaiseClarificationAsync(fixture.Goals[0], sharedTopic);
+        await fixture.RaiseClarificationAsync(fixture.Goals[1], "unique-topic");
+
+        var expected = await fixture.FullUniverseShowReferenceAsync();
+        var store = new RecordingStore(fixture.Store);
+        var actual = CaptureConsole(() => CliAttentionShowJsonQueryCommand.Execute(
+            ["attention", "show", "--json"], fixture.Queries, fixture.Workspace, new FixedTime(), store));
+
+        Assert.Empty(store.ListReads);
+        Assert.Equal(0, store.GoalBatchReads);
+        Assert.Equal(1, store.QueueReads);
+        var read = Assert.Single(store.CorrelationReads);
+        Assert.Equal(SpecClarificationKey.Prefix, read.Prefix);
+        Assert.Null(read.GoalIds);
+        Assert.Equal(expected + Environment.NewLine, actual);
+    }
+
+    [Fact]
+    public async Task GlobalShow_ResolvedCollisionUsesFullKeyAndUniqueTopicUsesShortId()
+    {
+        using var fixture = await Fixture.CreateAsync(2);
+        var live = fixture.Goals[0];
+        var terminal = fixture.Goals[1];
+        const string sharedTopic = "shared-topic";
+        const string uniqueTopic = "unique-topic";
+        await fixture.WriteGoalAsync(live with { Status = GoalStatus.Active });
+        await fixture.WriteGoalAsync(terminal with { Status = GoalStatus.Completed, TerminatedAt = Now });
+        var resolvedKey = await fixture.RaiseClarificationAsync(terminal, sharedTopic);
+        Assert.True(await fixture.Store.TryResolveAsync(resolvedKey, "Answered"));
+        var collisionKey = await fixture.RaiseClarificationAsync(live, sharedTopic);
+        var uniqueKey = await fixture.RaiseClarificationAsync(live, uniqueTopic);
+
+        var store = new RecordingStore(fixture.Store);
+        var actual = CaptureConsole(() => CliAttentionShowJsonQueryCommand.Execute(
+            ["attention", "show", "--json"], fixture.Queries, fixture.Workspace, new FixedTime(), store));
+
+        Assert.Empty(store.ListReads);
+        var read = Assert.Single(store.CorrelationReads);
+        Assert.Equal(SpecClarificationKey.Prefix, read.Prefix);
+        Assert.Null(read.GoalIds);
+        using var document = JsonDocument.Parse(actual);
+        var items = document.RootElement.GetProperty("payload").GetProperty("items");
+        Assert.Equal(2, items.GetArrayLength());
+        var ids = items.EnumerateArray().ToDictionary(
+            item => item.GetProperty("correlationKey").GetString()!,
+            item => item.GetProperty("clarificationId").GetString());
+        Assert.Equal(collisionKey, ids[collisionKey]);
+        Assert.Equal(uniqueTopic, ids[uniqueKey]);
     }
 
     [Fact]
@@ -708,6 +773,83 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
         { BoardLoads++; throw new InvalidOperationException("Whole board must not load"); }
     }
 
+    private sealed class RecordingStore(ICollaborationItemStore inner) : ICollaborationItemStore
+    {
+        public List<string?> ListReads { get; } = [];
+        public int GoalBatchReads { get; private set; }
+        public int QueueReads { get; private set; }
+        public List<(string Prefix, IReadOnlyCollection<string>? GoalIds)> CorrelationReads { get; } = [];
+
+        public Task<IReadOnlyList<CollaborationItem>> ListAsync(string? goalId = null,
+            CancellationToken cancellationToken = default)
+        {
+            ListReads.Add(goalId);
+            return inner.ListAsync(goalId, cancellationToken);
+        }
+
+        public Task<IReadOnlyList<CollaborationItem>> ListForGoalIdsAsync(IEnumerable<string> goalIds,
+            CancellationToken cancellationToken = default)
+        {
+            GoalBatchReads++;
+            return inner.ListForGoalIdsAsync(goalIds, cancellationToken);
+        }
+
+        public Task<IReadOnlyList<CollaborationItem>> GetAttentionQueueAsync(CancellationToken cancellationToken = default)
+        {
+            QueueReads++;
+            return inner.GetAttentionQueueAsync(cancellationToken);
+        }
+
+        public Task<IReadOnlyList<(string CorrelationKey, CollaborationItemStatus Status)>> ListCorrelationStatusesAsync(
+            string prefix, IReadOnlyCollection<string>? goalIds = null, CancellationToken cancellationToken = default)
+        {
+            CorrelationReads.Add((prefix, goalIds));
+            return inner.ListCorrelationStatusesAsync(prefix, goalIds, cancellationToken);
+        }
+
+        public Task<CollaborationItem> RaiseAsync(CollaborationItemType type, string? goalId, string subject,
+            string body, string? correlationKey = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<CollaborationItem> RaiseWithActionsAsync(CollaborationItemType type, string? goalId,
+            string subject, string body, string correlationKey, IReadOnlyList<CollaborationActionBinding> actions,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> TryResolveAsync(string correlationKey, string resolution,
+            CancellationToken cancellationToken = default, int? briefVersion = null) => throw new NotSupportedException();
+        public Task<int> ResolveOpenForGoalAsync(string goalId, string resolution,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> TryMarkDeliveredAsync(string correlationKey,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<CollaborationBoundAction>> ListActionsAsync(string correlationKey,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateRenderedContentHashAsync(IEnumerable<string> correlationKeys, string renderedContentHash,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<CollaborationActionApplyResult> TryClaimActionAsync(string correlationKey, int actionIndex,
+            string actorId, string interactionId, long? currentGoalStateVersion, DateTimeOffset decidedAt,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<CollaborationDecisionAuditEntry> RecordRejectedDecisionAsync(string correlationKey, int? actionIndex,
+            string actorId, string interactionId, string reason, DateTimeOffset decidedAt,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<CollaborationDecisionAuditEntry>> ListDecisionAuditAsync(
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<DecisionRequest> RaiseDecisionRequestAsync(DecisionRequest request,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<DecisionState?> GetDecisionStateAsync(string requestId,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<DecisionRequest>> ListDecisionRequestsAsync(string? goalId = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<NotificationDelivery> RecordNotificationDeliveryAsync(NotificationDelivery delivery,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<NotificationDelivery>> ListNotificationDeliveriesAsync(string requestId,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<DecisionReceipt> RecordDecisionAsync(string requestId, string actorId, string channel,
+            AuthorizationTier authenticationAssurance, long? expectedGoalStateVersion, DecisionResponse response,
+            DateTimeOffset recordedAt, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<DecisionReceipt> RecordExpiredDefaultDispositionAsync(string requestId, DateTimeOffset expiredAt,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<DecisionEffectApplyResult> TryApplyDecisionEffectAsync(string requestId, string decisionReceiptId,
+            DecisionActionRef actionRef, long? currentGoalStateVersion, string result, DateTimeOffset appliedAt,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = CreateTempDirectory();
@@ -841,6 +983,30 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
             return AttentionAgentReadView.RenderSummary(waits, actionableItems, new FixedTime(), providerHolds, ownerQuestions,
                 duties, kernel.Goals, unlinkedGoals: unlinkedGoals);
         }
+        public async Task<string> RaiseClarificationAsync(GoalSnapshot goal, string topic)
+        {
+            var key = SpecClarificationKey.Build(new GoalId(goal.Id), topic);
+            await Store.RaiseAsync(CollaborationItemType.Clarification, goal.Id, topic, "Question: " + topic, key);
+            return key;
+        }
+
+        public async Task<string> FullUniverseShowReferenceAsync()
+        {
+            var queries = Queries;
+            var metadata = await queries.ListGoalMetadataAsync();
+            var kernel = await queries.LoadGoalsAsync(metadata.Select(goal => new GoalId(goal.Id)).ToArray());
+            var queue = await Store.GetAttentionQueueAsync();
+            var identityUniverse = (await Store.ListAsync()).Where(CliCommandHandlers.IsSpecClarification).ToArray();
+            var waits = CliCommandHandlers.HumanWaitsForAttention(kernel, null, includeHistory: false);
+            var items = CliCommandHandlers.CollaborationItemsForAttention(queue, kernel, null, includeHistory: false);
+            var decisions = await OwnerDecisionReader.ReadAsync(OwnerQuestionReadModelFactory.ForWorkspace(Workspace));
+            return AttentionShowAgentReadView.Render(null, waits, items,
+                item => CliCommandHandlers.IsSpecClarification(item)
+                    ? CliCommandHandlers.ClarificationId(item, identityUniverse) : null,
+                new FixedTime(), kernel.Goals, decisions,
+                PlannerBriefAmendmentHoldAttentionView.Holds(kernel, kernel.Goals));
+        }
+
         public void Dispose() => Directory.Delete(_root, true);
     }
 }
