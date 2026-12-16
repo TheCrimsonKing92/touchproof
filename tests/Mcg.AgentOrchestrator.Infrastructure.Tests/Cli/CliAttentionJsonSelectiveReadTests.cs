@@ -338,9 +338,9 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
         for (var index = 2; index < fixture.Goals.Length; index++)
         {
             var goal = fixture.Goals[index];
-            await fixture.WriteGoalAsync(goal with { Status = GoalStatus.Completed, TerminatedAt = Now });
             var key = await fixture.RaiseClarificationAsync(goal, index == 2 ? sharedTopic : $"history-{index}");
             Assert.True(await fixture.Store.TryResolveAsync(key, "Answered"));
+            await fixture.WriteGoalAsync(goal with { Status = GoalStatus.Completed, TerminatedAt = Now });
         }
         await fixture.RaiseClarificationAsync(fixture.Goals[0], sharedTopic);
         await fixture.RaiseClarificationAsync(fixture.Goals[1], "unique-topic");
@@ -368,9 +368,9 @@ public sealed class CliAttentionJsonSelectiveReadTests : CliTaskQueryTestSupport
         const string sharedTopic = "shared-topic";
         const string uniqueTopic = "unique-topic";
         await fixture.WriteGoalAsync(live with { Status = GoalStatus.Active });
-        await fixture.WriteGoalAsync(terminal with { Status = GoalStatus.Completed, TerminatedAt = Now });
         var resolvedKey = await fixture.RaiseClarificationAsync(terminal, sharedTopic);
         Assert.True(await fixture.Store.TryResolveAsync(resolvedKey, "Answered"));
+        await fixture.WriteGoalAsync(terminal with { Status = GoalStatus.Completed, TerminatedAt = Now });
         var collisionKey = await fixture.RaiseClarificationAsync(live, sharedTopic);
         var uniqueKey = await fixture.RaiseClarificationAsync(live, uniqueTopic);
 
