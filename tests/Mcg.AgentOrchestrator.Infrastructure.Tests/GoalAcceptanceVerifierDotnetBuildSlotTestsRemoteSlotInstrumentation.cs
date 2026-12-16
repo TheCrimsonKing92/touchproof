@@ -69,9 +69,10 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
         Assert.Equal(RemoteLaneOutcomeCode.Accepted, row.Outcome);
         using var json = JsonDocument.Parse(Assert.Single(File.ReadAllLines(scenario.Ledger)));
         Assert.Equal(new[] { "observed_at", "executor_id", "gate_attempt_id", "lane", "outcome", "fault_owner",
-            "expected", "observed", "reason", "version", "attempt", "phases", "test_host_budget", "admission" }.Order(),
+            "expected", "observed", "reason", "version", "attempt", "phases", "test_host_budget", "admission", "ignored_trx" }.Order(),
             json.RootElement.EnumerateObject().Select(property => property.Name).Order());
         Assert.Equal(1, json.RootElement.GetProperty("version").GetInt32());
+        Assert.Empty(json.RootElement.GetProperty("ignored_trx").EnumerateArray());
     }
 
     [Fact]
