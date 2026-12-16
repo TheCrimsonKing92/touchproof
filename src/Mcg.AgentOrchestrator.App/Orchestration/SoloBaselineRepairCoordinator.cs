@@ -112,24 +112,41 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (current is { BranchRevision: { } observedCandidate, MainRevision: { } observedMain })
         {
             var mainDiffs = new Dictionary<string, IReadOnlyList<string>?>(StringComparer.Ordinal);
+            var integrationOnly = new Dictionary<string, bool>(StringComparer.Ordinal);
             var carried = false;
             foreach (var finding in retained.Concat(introducedFindings))
             {
-                if (!SoloRepairOperatorResolutionCarryForward.IsMainMove(finding, observedCandidate, observedMain)) continue;
-                var source = finding.OperatorAttributionPair!;
+                var source = RecheckSource(goal, finding);
+                var automatic = finding.OperatorAttributionPair is null;
+                if (automatic)
+                {
+                    if (finding.Reason is not null || source.Main == observedMain ||
+                        !SoloBaselineRepairTransitions.HasAutomaticAcceptance(_store, source)) continue;
+                    if (!integrationOnly.TryGetValue(source.Candidate, out var proven))
+                        integrationOnly[source.Candidate] = proven = SoloRepairOperatorResolutionCarryForward.IsIntegrationOnly(
+                            workspace.ExecutionDirectory, source.Candidate, observedCandidate, observedMain);
+                    if (!proven || CheckRetainedProof(_store, goal, finding).Reason is not null) continue;
+                }
+                else if (!SoloRepairOperatorResolutionCarryForward.IsMainMove(finding, observedCandidate, observedMain))
+                {
+                    continue;
+                }
                 var sources = scope.Value!;
                 if (SoloRepairRecheckScopeReader.IsPendingReason(sources.Reason))
                     return HoldForPendingScope(goal, prefix, policy, sources.Reason);
                 if (!mainDiffs.TryGetValue(source.Main, out var diff))
                     mainDiffs[source.Main] = diff = ReadMainDiff(source.Main, observedMain);
 
-                var decision = SoloRepairOperatorResolutionCarryForward.Decide(
-                    finding, observedCandidate, observedMain, sources.TestSources, diff);
+                var decision = automatic
+                    ? SoloRepairOperatorResolutionCarryForward.DecideMainMove(finding, sources.TestSources, diff)
+                    : SoloRepairOperatorResolutionCarryForward.Decide(finding, observedCandidate, observedMain, sources.TestSources, diff);
                 if (observeRevisions(goal) != current)
                     return SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending, "Rechecking a changed revision pair.");
 
                 if (decision == SoloRepairOperatorResolutionCarryForward.Decision.Carry &&
-                    _store.CarryOperatorResolution(finding, source, observedMain))
+                    (automatic
+                        ? _store.CarryAutomaticAttribution(finding, source, observedCandidate, observedMain, clock ?? TimeProvider.System)
+                        : _store.CarryOperatorResolution(finding, source, observedMain)))
                 {
                     carried = true;
                     continue;
@@ -150,9 +167,9 @@ internal sealed class SoloBaselineRepairCoordinator(
         var currentIntroduced = CurrentIntroduced(_store, goal, introducedFindings, current?.BranchRevision, current?.MainRevision);
         foreach (var classified in currentIntroduced.Where(finding => finding.Reason is null))
             ObserveClassifiedAttribution(goal, classified, pass);
-        var recheckPairs = rechecks.Select(finding => finding.OperatorAttributionPair!).ToHashSet();
-        var findings = retained.Where(finding => finding.OperatorAttributionPair is not { } pair ||
-                !settledRechecks.Contains(pair) && !recheckPairs.Contains(pair))
+        var recheckPairs = rechecks.Select(finding => RecheckSource(goal, finding)).ToHashSet();
+        settledRechecks.UnionWith(recheckPairs);
+        var findings = retained.Where(finding => settledRechecks.Count == 0 || !settledRechecks.Contains(RecheckSource(goal, finding)))
             .Select(finding => CheckRetainedProof(_store, goal, finding))
             .Concat(currentIntroduced.Where(finding => finding.Reason is not null)).Concat(rechecks).ToArray();
         var introduced = SoloAcceptanceFailureReceiptReader.RestoreIntroduced(currentIntroduced);
@@ -441,12 +458,12 @@ internal sealed class SoloBaselineRepairCoordinator(
 
         foreach (var original in findings)
         {
-            var recheckingOperatorResolution = original.OperatorAttributionPair is { } source && recheckPairs.Contains(source);
+            var recheckingAttribution = recheckPairs.Count > 0 && recheckPairs.Contains(RecheckSource(goal, original));
             var finding = original;
-            if (!finding.Inherited || recheckingOperatorResolution)
+            if (!finding.Inherited || recheckingAttribution)
             {
                 SoloRepairAttributionTransitionOutcome Observe(SoloRepairAttributionEvent observation) =>
-                    ObserveAttribution(observation, recheckingOperatorResolution);
+                    ObserveAttribution(observation, recheckingAttribution);
 
                 var pair = AttributionPair(goal, finding, candidate, main);
                 var attributionTick = pass.GetValueOrDefault();
@@ -457,13 +474,13 @@ internal sealed class SoloBaselineRepairCoordinator(
                         SoloRepairAttributionAcceptance.ExactReplacement));
                     continue;
                 }
-                if (!recheckingOperatorResolution && pass is { } owningTick && owningTick != Guid.Empty &&
+                if (!recheckingAttribution && pass is { } owningTick && owningTick != Guid.Empty &&
                     testAbsence.Decide(finding.Identity, finding.Project) == SoloRepairTestIdentityPresence.Absent &&
                     observeRevisions(goal) == current &&
                     _store.Retire(goal.Id.Value, original, $"test-absent:{finding.Identity}@{candidate}/{main}"))
                     continue;
 
-                var movedPair = recheckingOperatorResolution || finding.Candidate != candidate || finding.Main != main;
+                var movedPair = recheckingAttribution || finding.Candidate != candidate || finding.Main != main;
                 if (finding.HasConflictingProofs && !movedPair)
                 {
                     var detail = $"Resolve conflicting verifier proofs for check {finding.Check}, test {finding.Identity}, at {candidate} / {main}.";
@@ -535,7 +552,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                 finding = finding with
                 {
                     Candidate = candidate, Main = main, Baseline = main,
-                    OperatorAttributionPair = recheckingOperatorResolution ? null : finding.OperatorAttributionPair,
+                    OperatorAttributionPair = recheckingAttribution ? null : finding.OperatorAttributionPair,
+                    CarriedAttributionPair = null,
                     Inherited = result.Outcome == "inherited",
                     BaselineCheck = finding.BaselineCheck ?? (result.Outcome == "inherited" ? result.Detail : null),
                     CandidateArtifacts = result.CandidateArtifacts!, BaselineArtifacts = result.Artifacts,
@@ -576,10 +594,11 @@ internal sealed class SoloBaselineRepairCoordinator(
                 SoloBaselineRepairStore.PreferredGroup(groups);
             var validation = _store.ReadRepairValidation(finding, main, out var validationKey);
             SoloRepairCheckRunner.PublishTiming(workspace, _store, validationKey, goal.Id.Value, validation?.Timing);
+            var refreshBaseline = main != finding.Baseline;
             var repair = EnsureSoloRepair(goal, finding, group, reservationKey, pass, () =>
             {
                 // Automatic attribution already ran on the baseline. An operator ruling did not run the test.
-                if (validation is null && (main != finding.Baseline || finding.OperatorAttributionPair is not null))
+                if (validation is null && (refreshBaseline || finding.OperatorAttributionPair is not null))
                     validation = RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
 
                 return validation switch
@@ -660,7 +679,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             var missingBaseline = repair.Group is null && string.IsNullOrWhiteSpace(finding.Baseline);
             if (escalatedLink is not null)
             {
-                if (!missingBaseline && pass.HasValue && main != finding.Baseline)
+                if (!missingBaseline && pass.HasValue && refreshBaseline)
                 {
                     validation ??= RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
                     if (validation.Outcome == "passed" && observeRevisions(goal) == current &&
@@ -687,7 +706,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             }
             var landed = landings.Values.FirstOrDefault();
             // The original attribution already established failure at the finding's baseline.
-            if (validation is null && (landed is not null || main != finding.Baseline))
+            if (validation is null && (landed is not null || refreshBaseline))
             {
                 validation = RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
                 if (validation.Outcome == "passed" && pass is { } validationTick)
@@ -780,15 +799,18 @@ internal sealed class SoloBaselineRepairCoordinator(
     private static SoloRepairAttributionPair AttributionPair(Goal goal, SoloRepairFinding finding, string candidate, string main) =>
         new(goal.Id.Value, SoloBaselineRepairStore.AttributionFindingKey(finding), candidate, main);
 
+    private static SoloRepairAttributionPair RecheckSource(Goal goal, SoloRepairFinding finding) =>
+        finding.OperatorAttributionPair ?? finding.AutomaticAttributionPair(goal.Id.Value);
+
     private SoloRepairAttributionTransitionOutcome ObserveAttribution(SoloRepairAttributionEvent observation,
-        bool recheckingOperatorResolution = false)
+        bool usePairWait = false)
     {
         if (observation.Tick == Guid.Empty)
             return SoloBaselineRepairTransitions.ReadAttribution(_store, observation.Pair);
 
         var outcome = SoloBaselineRepairTransitions.Apply(_store,
             new SoloRepairAttributionEvent.CurrentPairObserved(observation), clock ?? TimeProvider.System,
-            recheckingOperatorResolution);
+            usePairWait);
         var request = observation switch
         {
             SoloRepairAttributionEvent.WaitObserved waiting => waiting.Request,
@@ -812,7 +834,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         var evidence = new SoloRepairCheckReceipt(finding.Inherited ? "inherited" : "introduced", finding.Attempt,
             finding.BaselineArtifacts, finding.CandidateArtifacts, Proof: finding.Proof);
         ObserveAttribution(new SoloRepairAttributionEvent.Accepted(
-            AttributionPair(goal, finding, finding.Candidate, finding.Main), tick, SoloRepairAttributionAcceptance.Classified,
+            AttributionPair(goal, finding, finding.ClassifiedCandidate, finding.ClassifiedMain), tick, SoloRepairAttributionAcceptance.Classified,
             Receipt: evidence));
     }
 
