@@ -19,6 +19,39 @@ public sealed class PreReviewEvidenceRelaunchProvenanceTests
     }
 
     [Theory]
+    [InlineData("focused tests", "true")]
+    [InlineData("different tests", "false")]
+    public void ReconciledRelaunch_EmitsSameRequestAndReuseRefusal(string request, string sameRequest)
+    {
+        using var harness = new PreReviewEvidenceRelaunchProvenanceLaunchPathTests.Harness();
+        var first = harness.Start();
+        harness.Complete(first);
+        harness.Coordinator.MarkReconciled(harness.Latest);
+
+        harness.Start(request: request);
+
+        var entry = Assert.Single(harness.ProvenanceEvents());
+        Assert.EndsWith($" same_request={sameRequest} reuse_refusal=no-request-context",
+            entry.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public void SupersessionRelaunch_ReportsReuseWasNotEvaluated()
+    {
+        using var harness = new PreReviewEvidenceRelaunchProvenanceLaunchPathTests.Harness();
+        var first = harness.Start();
+        harness.Complete(first);
+        Assert.True(harness.Coordinator.InvalidateCurrent(first.GoalId, "operator retry"));
+
+        var next = harness.Start();
+
+        var entry = Assert.Single(harness.ProvenanceEvents());
+        Assert.EndsWith(" same_request=true reuse_refusal=not-evaluated", entry.GetProperty("detail").GetString());
+        using var stored = JsonDocument.Parse(File.ReadAllText(next.MetadataPath));
+        Assert.False(stored.RootElement.GetProperty("relaunchProvenance").TryGetProperty("reuseRefusal", out _));
+    }
+
+    [Theory]
     [InlineData(0, "reconciled-fallthrough")]
     [InlineData(1, "regate-supersession")]
     [InlineData(2, "terminal-without-run-replaced")]
