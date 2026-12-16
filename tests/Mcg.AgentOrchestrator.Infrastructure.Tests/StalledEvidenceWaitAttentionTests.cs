@@ -79,9 +79,9 @@ public sealed class StalledEvidenceWaitAttentionTests
     }
 
     [Fact]
-    public async Task Acceptance_gate_owned_blocking_wait_raises_nothing()
+    public async Task Operator_owned_blocking_wait_raises_nothing()
     {
-        using var fixture = new Fixture(owner: "acceptance-gate");
+        using var fixture = new Fixture(owner: "operator");
         Assert.Same(fixture.Wait, GroupedAdmissionLandingHold.FindBlockingWait(fixture.Pending(), fixture.Goal));
 
         fixture.Reconcile();
@@ -203,7 +203,7 @@ public sealed class StalledEvidenceWaitAttentionTests
     [Fact]
     public async Task First_nonqualifying_blocker_is_not_skipped_for_worker_wait()
     {
-        using var fixture = new Fixture(owner: "acceptance-gate");
+        using var fixture = new Fixture(owner: "operator");
         fixture.CreateWait("reviewer", key: "later-reviewer");
         fixture.SetGoalStatus(GoalStatus.Verified);
         Assert.Equal(fixture.Wait.Id, GroupedAdmissionLandingHold.FindBlockingWait(fixture.Pending(), fixture.Goal)!.Id);
