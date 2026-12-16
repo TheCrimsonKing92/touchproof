@@ -199,7 +199,9 @@ public sealed class GroupedGateV1SuccessorAdoptionScenarioTests : AcceptanceCoho
         Assert.Equal(now, saved.ReconciledAt);
         Assert.Equal("Reconciled", saved.Outcome);
         Assert.Equal("child-result-published", saved.Detail);
-        var completed = Assert.Single(events,
+        var attemptEvents = events.Where(line => line.Split([' ', '='])
+            .Contains(original.AttemptId, StringComparer.Ordinal)).ToArray();
+        var completed = Assert.Single(attemptEvents,
             line => line.StartsWith("ACCEPTANCE_COHORT_CHILD_COMPLETED ", StringComparison.Ordinal));
         Assert.Contains($" attempt={original.AttemptId} ", completed, StringComparison.Ordinal);
         Assert.Contains($" reason={saved.Detail} result=completed verdict={childVerdict} receipt={receiptId} ",
@@ -207,7 +209,16 @@ public sealed class GroupedGateV1SuccessorAdoptionScenarioTests : AcceptanceCoho
         Assert.EndsWith($" detail=\"{childDetail}\"", completed, StringComparison.Ordinal);
         Assert.Single(events, line => line.StartsWith("ACCEPTANCE_COHORT_ADOPTED ", StringComparison.Ordinal));
         Assert.DoesNotContain(events, line => line.StartsWith("ACCEPTANCE_COHORT_ADOPTION_REFUSED ", StringComparison.Ordinal));
-        Assert.DoesNotContain(events, line => line.StartsWith("ACCEPTANCE_COHORT_RECONCILED_DEAD ", StringComparison.Ordinal));
+        Assert.DoesNotContain(attemptEvents,
+            line => line.StartsWith("ACCEPTANCE_COHORT_RECONCILED_DEAD ", StringComparison.Ordinal));
+
+        var savedMetadata = File.ReadAllText(saved.MetadataPath);
+        foreach (var forbidden in new[] { "owner-dead", "ProcessDied", "holder-tree-settled", "job-gone-after-custody" })
+        {
+            Assert.DoesNotContain(forbidden, savedMetadata, StringComparison.OrdinalIgnoreCase);
+            Assert.All(attemptEvents, line => Assert.DoesNotContain(forbidden, line, StringComparison.OrdinalIgnoreCase));
+        }
+
         Assert.Equal(receiptId, reconcileTick.RecordedReceipt?.ReceiptId);
         Assert.Equal(MergeTrainGateOutcome.Passed, reconcileTick.RecordedReceipt?.Outcome);
         Assert.False(successor.ReservesCapacity(saved));
