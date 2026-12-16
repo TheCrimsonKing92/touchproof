@@ -31,41 +31,45 @@ internal static class CliAttentionShowJsonQueryCommand
             if (matches.Count > 1)
                 throw new InvalidOperationException($"Goal prefix '{prefix}' is ambiguous ({matches.Count} matches).");
         }
-        var ids = matches.Select(goal => new GoalId(goal.Id)).ToArray();
-        var kernel = CliInvocationPhases.Measure("goal-load", () =>
-        {
-            if (ids.Length == 0)
-                return new AgentOrchestratorKernel();
-
-            if (prefix is null || matches[0].Status.Equals(nameof(GoalStatus.Parked), StringComparison.OrdinalIgnoreCase))
-                return stateQueries.LoadGoalsAsync(ids).GetAwaiter().GetResult();
-
-            var loaded = stateQueries.LoadAttentionShowGoalsAsync(ids).GetAwaiter().GetResult();
-            // The goal can be parked between reading metadata and loading its snapshot.
-            return loaded.Goals.Any(goal => goal.Status == GoalStatus.Parked)
-                ? stateQueries.LoadGoalsAsync(ids).GetAwaiter().GetResult()
-                : loaded;
-        });
-        var goal = prefix is null ? null : CliCommandHandlers.ResolveAttentionGoal(kernel, prefix);
         var itemsDb = Path.Combine(workspace.OrchestratorDirectory, "collaboration-items.db");
+        var store = new Lazy<ICollaborationItemStore?>(() => collaboration ?? (File.Exists(itemsDb)
+            ? CollaborationItemStore.OpenExisting(workspace.OrchestratorDirectory) : null));
+        IReadOnlyList<CollaborationItem>? queue = null;
+        IReadOnlyList<CollaborationItem> ReadQueue() => queue ??= store.Value is { } queueStore
+            ? CliInvocationPhases.Measure("attention-queue", () => queueStore.GetAttentionQueueAsync().GetAwaiter().GetResult())
+            : [];
+
+        var kernel = prefix is null
+            ? TryLoadGlobalGoals(stateQueries, metadata, ReadQueue)
+                ?? LoadGlobalGoals(stateQueries, metadata.Select(goal => new GoalId(goal.Id)).ToArray())
+            : CliInvocationPhases.Measure("goal-load", () =>
+            {
+                var ids = matches.Select(goal => new GoalId(goal.Id)).ToArray();
+                if (matches[0].Status.Equals(nameof(GoalStatus.Parked), StringComparison.OrdinalIgnoreCase))
+                    return stateQueries.LoadGoalsAsync(ids).GetAwaiter().GetResult();
+
+                var loaded = stateQueries.LoadAttentionShowGoalsAsync(ids).GetAwaiter().GetResult();
+                // The goal can be parked between reading metadata and loading its snapshot.
+                return loaded.Goals.Any(goal => goal.Status == GoalStatus.Parked)
+                    ? stateQueries.LoadGoalsAsync(ids).GetAwaiter().GetResult()
+                    : loaded;
+            });
+        var goal = prefix is null ? null : CliCommandHandlers.ResolveAttentionGoal(kernel, prefix);
         IReadOnlyList<CollaborationItem> items = [];
         IReadOnlyList<CollaborationItem> identityUniverse = [];
-        var store = collaboration ?? (File.Exists(itemsDb)
-            ? CollaborationItemStore.OpenExisting(workspace.OrchestratorDirectory) : null);
-        if (store is not null)
+        if (store.Value is { } itemStore)
         {
             if (goal is null)
             {
-                items = CliInvocationPhases.Measure("attention-queue",
-                    () => store.GetAttentionQueueAsync().GetAwaiter().GetResult());
+                items = ReadQueue();
                 identityUniverse = CliInvocationPhases.Measure("collaboration-items",
-                    () => store.ListAsync().GetAwaiter().GetResult()
+                    () => itemStore.ListAsync().GetAwaiter().GetResult()
                         .Where(CliCommandHandlers.IsSpecClarification).ToArray());
             }
             else
             {
                 using var phase = CliInvocationPhases.Start("collaboration-goal-items");
-                var rows = store.ListAsync(goal.Id.Value).GetAwaiter().GetResult();
+                var rows = itemStore.ListAsync(goal.Id.Value).GetAwaiter().GetResult();
                 items = CollaborationItemLifecycle.BuildAttentionQueue(rows);
                 // Resolved clarifications still participate in stable clarification identities.
                 identityUniverse = rows.Where(CliCommandHandlers.IsSpecClarification).ToArray();
@@ -82,4 +86,73 @@ internal static class CliAttentionShowJsonQueryCommand
                 ? CliCommandHandlers.ClarificationId(item, identityUniverse) : null, time, kernel.Goals, decisions,
             PlannerBriefAmendmentHoldAttentionView.Holds(kernel, kernel.Goals.Where(candidate => goal is null || candidate.Id == goal.Id))));
     }
+
+    private static AgentOrchestratorKernel? TryLoadGlobalGoals(IOrchestratorStateQueries queries,
+        IReadOnlyList<GoalSummary> metadata, Func<IReadOnlyList<CollaborationItem>> readQueue)
+    {
+        if (metadata.Count == 0)
+            return new AgentOrchestratorKernel();
+
+        IReadOnlyList<HumanInputRequestSnapshot> openWaits;
+        IReadOnlyList<GoalId> hotObligationIds;
+        AttentionReadProjection? projection;
+        try
+        {
+            openWaits = CliInvocationPhases.Measure("open-human-waits",
+                () => queries.ListOpenHumanInputRequestsAsync().GetAwaiter().GetResult());
+            hotObligationIds = CliInvocationPhases.Measure("gate-obligation-goal-ids",
+                () => queries.ListGateTestObligationGoalIdsAsync().GetAwaiter().GetResult());
+            projection = CliInvocationPhases.Measure("attention-projection",
+                () => queries.ReadAttentionProjectionAsync(new AttentionProjectionReadOptions(IncludeGateEvidence: true),
+                    CancellationToken.None).GetAwaiter().GetResult());
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+        if (projection is null)
+            return null;
+
+        // Parked goals can still contribute retry feedback. Skip them only when the projection rules it out.
+        var parkedWithoutRetryFeedback = projection.Goals
+            .Where(goal => goal.Status == GoalStatus.Parked && goal.HasRetryFeedbackDelivery == false)
+            .Select(goal => goal.GoalId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (metadata.Any(goal => goal.Status.Equals(nameof(GoalStatus.Parked), StringComparison.OrdinalIgnoreCase) &&
+                !parkedWithoutRetryFeedback.Contains(goal.Id)))
+            return null;
+
+        var queue = readQueue();
+        var dutyIds = CliInvocationPhases.Measure("post-landing-duty-goal-ids",
+            () => AttentionReadGoalSelection.ReadPostLandingDutyGoalIds(queries, metadata, projection));
+        var selection = AttentionReadGoalSelection.Select(metadata, openWaits, queue, queue, dutyIds);
+        if (selection.Decline)
+            return null;
+
+        // The hot query misses archived gate evidence, and the duty helper skips parked owner-question holds.
+        var obligationIds = hotObligationIds.Select(id => id.Value)
+            .Concat(projection.GateEvidence.Select(row => row.GoalId)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var selectedIds = selection.GoalIds.Select(id => id.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        selectedIds.UnionWith(obligationIds);
+        selectedIds.UnionWith(projection.OwnerQuestions.Select(row => row.GoalId));
+        // Live goals can contribute retry feedback even when they have no open wait, item, or duty.
+        string[] excludedStatuses =
+        [
+            nameof(GoalStatus.Completed), nameof(GoalStatus.Cancelled), nameof(GoalStatus.Superseded), nameof(GoalStatus.Parked)
+        ];
+        var ids = metadata.Where(goal => selectedIds.Contains(goal.Id) ||
+                !excludedStatuses.Contains(goal.Status, StringComparer.OrdinalIgnoreCase))
+            .Select(goal => new GoalId(goal.Id)).ToArray();
+        var loaded = LoadGlobalGoals(queries, ids);
+        if (loaded.Goals.Count != ids.Length || loaded.Goals.Any(goal => goal.Status == GoalStatus.Parked ||
+                goal.GateTestObligations.Count > 0 && !obligationIds.Contains(goal.Id.Value)))
+            return null;
+
+        // Preserve the full loader's goal order for payload rows.
+        return loaded;
+    }
+
+    private static AgentOrchestratorKernel LoadGlobalGoals(IOrchestratorStateQueries queries, GoalId[] ids) =>
+        CliInvocationPhases.Measure("goal-load", () => ids.Length == 0
+            ? new AgentOrchestratorKernel()
+            : queries.LoadGoalsAsync(ids).GetAwaiter().GetResult());
 }
