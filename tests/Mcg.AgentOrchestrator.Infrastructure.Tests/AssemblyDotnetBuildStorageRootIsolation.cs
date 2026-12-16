@@ -24,6 +24,10 @@ internal static class AssemblyDotnetBuildStorageRootIsolation
     [ModuleInitializer]
     internal static void Install()
     {
+        // Discovery does not use the build root or its process-owned registry.
+        if (!DiscoveryExitHandlerPolicy.ShouldRegisterExitWork(Environment.GetCommandLineArgs()))
+            return;
+
         try
         {
             var inherited = Environment.GetEnvironmentVariable(DotnetBuildEnvironmentManager.IsolatedRootOverrideVariable);
