@@ -529,12 +529,14 @@ if (!CliShadowStartCommand.IsNoDispatch(startupArgs) && ConductorContinuitySuper
                 }, out stageSuccessorWithHook)
             : null;
 
+        IReadOnlyList<AcceptanceHolderLeaseRecord> LiveGateHolders() =>
+            AcceptanceHolderLease.LiveHolders(workspace.OrchestratorDirectory);
         var supervisorSeam = new SystemConductorSupervisorHandoffSeam(
-            Path.Combine(workspace.OrchestratorDirectory, "continuity"));
+            Path.Combine(workspace.OrchestratorDirectory, "continuity"), liveGateHolders: LiveGateHolders);
         var conductorHome = OrchestratorHome.ResolveForProcess();
         var homeSource = conductorHome.SourceRootDirectory;
         var supervisor = new ConductorContinuitySupervisor(
-            new SystemConductorSupervisorProcessHost(),
+            new SystemConductorSupervisorProcessHost(liveGateHolders: LiveGateHolders),
             new SqliteRunEventStore(workspace.RunEventStorePath),
             inspectStores: () => StoreSetupRunner.Plan(workspace.OrchestratorDirectory, includeState: true),
             stopFilePath: workspace.ConductorStopFilePath,

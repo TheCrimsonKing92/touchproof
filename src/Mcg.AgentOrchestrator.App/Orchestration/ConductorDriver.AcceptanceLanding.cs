@@ -36,7 +36,7 @@ internal sealed partial class ConductorDriver
                 _executionDirectory, () => _resolveAcceptanceHeads(goal).BranchHeadSha);
         if (!_parallelAcceptanceAttemptCoordinator.HasPassedReconciledReceipt(goal.Id.Value))
             return null;
-        var candidate = TryBuildParallelAcceptanceCandidate(goal, policy, 0, out var declineReason);
+        var candidate = BuildParallelAcceptanceCandidate(goal, policy, 0, integrateMain: false, out var declineReason, out _);
         if (candidate is null && declineReason != CandidateDeclineHoldActive)
             return null;
         // An active landing hold does not invalidate a passed gate. Validate its proof
@@ -298,9 +298,21 @@ internal sealed partial class ConductorDriver
         }
 
         ConductorParallelAcceptanceCandidate? candidate;
+        ConductorAdvanceResult? integrationOutcome;
         try
         {
-            candidate = TryBuildParallelAcceptanceCandidate(goal, policy, slotIndex: 0, out declineReason);
+            var replay = VerifyingAttemptExecutor.ExecuteReplay(
+                () => TryReplayPassedAcceptance(goal, policy), out var replayWriterBusyMessage);
+            if (replayWriterBusyMessage is not null)
+            {
+                facts = facts with { ArtifactWriterBusy = true, ArtifactWriterMessage = replayWriterBusyMessage };
+                return Hold(GoalLifecycleState.Verified, facts);
+            }
+            if (replay is not null)
+                return replay;
+
+            candidate = BuildParallelAcceptanceCandidate(goal, policy, slotIndex: 0, integrateMain: true,
+                out declineReason, out integrationOutcome);
         }
         catch (EvidenceMutationLeaseUnavailableException)
         {
@@ -314,18 +326,8 @@ internal sealed partial class ConductorDriver
         facts = facts with { ReplacementLeaseAvailable = candidate is null ? null : true, CandidateBuilt = candidate is not null };
         if (candidate is null)
         {
-            return null;
+            return integrationOutcome;
         }
-
-        var replay = VerifyingAttemptExecutor.ExecuteReplay(
-            () => TryReplayPassedAcceptance(goal, policy), out var replayWriterBusyMessage);
-        if (replayWriterBusyMessage is not null)
-        {
-            facts = facts with { ArtifactWriterBusy = true, ArtifactWriterMessage = replayWriterBusyMessage };
-            return Hold(GoalLifecycleState.Verified, facts);
-        }
-        if (replay is not null)
-            return replay;
 
         if (_isConductorTick &&
             policy.AcceptanceWidth >= ConductorAutonomyPolicy.MinimumAcceptanceWidth &&
@@ -539,9 +541,12 @@ internal sealed partial class ConductorDriver
             () => ReplacementEvidenceMutationHeld(candidate.Goal, candidate.GoalPrefix, policy),
             () =>
             {
-                var early = RebaseBeforeAcceptance(candidate.Goal, candidate.GoalPrefix, policy,
-                    applySideEffects: false, out var earlyOutcome);
-                if (early is not null) return ConductorParallelAcceptanceRunResult.Early(candidate, early, earlyOutcome);
+                if (ParallelLandingAcceptanceExecutor.HoldIfCandidateHeadMoved(
+                    candidate.BranchHeadSha, _resolveAcceptanceHeads(candidate.Goal).BranchHeadSha) is { } moved)
+                {
+                    return ConductorParallelAcceptanceRunResult.Early(candidate,
+                        MakeResult(candidate.Goal.Id.Value, candidate.GoalPrefix, policy, moved), null);
+                }
                 return _soloBaselineRepair?.HoldIfUnprepared(candidate.Goal, candidate.GoalPrefix, policy) is { } hold
                     ? ConductorParallelAcceptanceRunResult.Early(candidate, hold, null) : null;
             },

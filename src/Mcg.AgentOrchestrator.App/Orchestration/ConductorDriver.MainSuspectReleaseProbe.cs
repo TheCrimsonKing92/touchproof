@@ -42,7 +42,7 @@ internal sealed partial class ConductorDriver
                     return new(MainSuspectReleaseProbeOutcome.CouldNotRun, receipt, "checkout-revision-mismatch");
                 using var lease = driver.CohortPartitionStableSlotLeaseSource is { } source
                     ? source($"main-suspect-release:{tip}", cancellationToken)
-                    : driver._parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease($"main-suspect-release:{tip}", cancellationToken);
+                    : driver._parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease($"main-suspect-release:{tip}", cancellationToken, treeReference: tip);
                 var result = AcceptanceExecutionRunner.RunFocusedVerification(verifier, checkout, goalId: null,
                     selection.Request, lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, cancellationToken,
                     workspace.IntegrationBranch, workspace.OrchestratorDirectory,

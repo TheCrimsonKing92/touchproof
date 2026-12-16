@@ -211,6 +211,51 @@ internal static partial class WindowsNativeProcessInspection
         return ReadIdentityBoundDescendants(ancestorProcessId, EnumerateProcesses, ReadOne);
     }
 
+    // Windows retains the creator PID after exit. Seed the walk with identities observed
+    // before termination so children of a stopped parent can still be reached.
+    internal static ProcessInspectionResult ReadDescendantsOfRetainedParents(
+        IReadOnlyDictionary<int, DateTimeOffset> parents)
+    {
+        var snapshot = EnumerateProcesses();
+        if (snapshot.Failure is { } failure)
+            return ProcessInspectionResult.Failed(failure);
+
+        var seeds = snapshot.Processes.ToDictionary(seed => seed.ProcessId);
+        var children = snapshot.Processes.ToLookup(seed => seed.ParentProcessId);
+        var records = new Dictionary<int, ProcessInspectionRecord>();
+        var accepted = new Dictionary<int, ProcessInspectionRecord>();
+        var queue = new Queue<KeyValuePair<int, DateTimeOffset>>(parents);
+        while (queue.TryDequeue(out var parent))
+        {
+            var siblings = children[parent.Key];
+            if (!siblings.Any()) continue;
+            // A replacement parent cannot have created any child of the old parent.
+            var currentParentStart = seeds.TryGetValue(parent.Key, out var parentSeed)
+                ? Read(parentSeed).StartedAt : null;
+            foreach (var childSeed in siblings)
+            {
+                var child = Read(childSeed);
+                if (child.ParentProcessId != parent.Key || child.ProcessId == parent.Key ||
+                    ProcessTreeEdgeEligibility.Evaluate(parent.Key, parent.Value, child).Decision != ProcessTreeEdgeDecision.Eligible ||
+                    currentParentStart > parent.Value && child.StartedAt >= currentParentStart)
+                {
+                    continue;
+                }
+                if (accepted.TryAdd(child.ProcessId, child) &&
+                    (!parents.TryGetValue(child.ProcessId, out var knownStart) || knownStart != child.StartedAt))
+                    queue.Enqueue(new(child.ProcessId, child.StartedAt!.Value));
+            }
+        }
+        return ProcessInspectionResult.Success(accepted);
+
+        ProcessInspectionRecord Read(ProcessInspectionSeed seed)
+        {
+            if (!records.TryGetValue(seed.ProcessId, out var record))
+                records.Add(seed.ProcessId, record = ReadOne(seed));
+            return record;
+        }
+    }
+
     internal static ProcessInspectionResult ReadIdentityBoundDescendants(
         int ancestorProcessId,
         Func<ProcessEnumerationResult> enumerate,

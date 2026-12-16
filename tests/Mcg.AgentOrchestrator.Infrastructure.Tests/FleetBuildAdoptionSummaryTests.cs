@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
@@ -143,12 +144,11 @@ public sealed class FleetBuildAdoptionSummaryTests
         fixture.Stop("a");
         fixture.Clock.Advance(TimeSpan.FromSeconds(5));
         summary.Tick();
-        Assert.Empty(fixture.Lines());
         fixture.Clock.Advance(TimeSpan.FromMinutes(15));
         summary.Tick();
         summary.Tick();
         summary.OnHomeAdopted(C);
-        Assert.Equal($"FLEET_BUILD_ADOPTED commit={C} adopted= pending= failed=a stopped= elapsedSeconds=905",
+        Assert.Equal($"FLEET_BUILD_ADOPTED commit={C} adopted= pending= failed=a stopped= elapsedSeconds=5",
             Assert.Single(fixture.Lines()));
         Assert.Empty(pushes);
         Assert.Equal($"ADOPTED_BUILD_PUSH_HELD commit={C} reason=fleet-adoption-failed", Assert.Single(events));
@@ -271,7 +271,7 @@ public sealed class FleetBuildAdoptionSummaryTests
     }
 
     [Xunit.Fact]
-    public void RevertedProject_IsFailedAtDeadline()
+    public void RevertedProject_IsFailedOnNextPoll()
     {
         using var fixture = new Fixture();
         fixture.AddProject("a");
@@ -279,10 +279,9 @@ public sealed class FleetBuildAdoptionSummaryTests
         summary.OnHomeAdopted(C);
         fixture.Event("a", $"ACTIVATION_REVERTED failedCommit={C} restoredCommit={D}");
         summary.Tick();
-        Assert.Empty(fixture.Lines()); // Failure does not satisfy the all-adopted trigger.
         fixture.Clock.Advance(TimeSpan.FromMinutes(15));
         summary.Tick();
-        Assert.Equal($"FLEET_BUILD_ADOPTED commit={C} adopted= pending= failed=a stopped= elapsedSeconds=900",
+        Assert.Equal($"FLEET_BUILD_ADOPTED commit={C} adopted= pending= failed=a stopped= elapsedSeconds=0",
             Assert.Single(fixture.Lines()));
     }
 
@@ -395,6 +394,76 @@ public sealed class FleetBuildAdoptionSummaryTests
         Assert.Equal($"FLEET_BUILD_ADOPTED commit={C} adopted= pending= failed=a stopped= elapsedSeconds=900",
             Assert.Single(fixture.Lines()));
     }
+
+    [Xunit.Fact]
+    public void SchemaUpgradeHandoffFailure_ForAdoptedCommit_IsFailedOnNextPoll()
+    {
+        using var fixture = new Fixture();
+        fixture.AddProject("a");
+        using var summary = fixture.CreateSummary();
+        summary.OnHomeAdopted(C);
+        fixture.Event("a", SchemaUpgradeFailure(C));
+
+        summary.Tick();
+
+        Assert.Equal($"FLEET_BUILD_ADOPTED commit={C} adopted= pending= failed=a stopped= elapsedSeconds=0",
+            Assert.Single(fixture.Lines()));
+    }
+
+    [Xunit.Fact]
+    public void SchemaUpgradeHandoffFailure_ForOtherCommit_StaysPendingUntilDeadline()
+    {
+        using var fixture = new Fixture();
+        fixture.AddProject("a");
+        using var summary = fixture.CreateSummary();
+        var failure = SchemaUpgradeFailure(D);
+        summary.OnHomeAdopted(C);
+        fixture.Event("a", failure);
+
+        summary.Tick();
+        Assert.Empty(fixture.Lines());
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(15));
+        summary.Tick();
+        var pending = $"FLEET_BUILD_ADOPTED commit={C} adopted= pending=a failed= stopped= elapsedSeconds=900";
+        Assert.Equal(pending, Assert.Single(fixture.Lines()));
+
+        summary.OnHomeAdopted(D);
+        fixture.Event("a", failure);
+        summary.Tick();
+        Assert.Equal(new[]
+        {
+            pending,
+            $"FLEET_BUILD_ADOPTED commit={D} adopted= pending= failed=a stopped= elapsedSeconds=0"
+        }, fixture.Lines());
+    }
+
+    [Xunit.Fact]
+    public void FailedProject_WaitsForPendingPeerThenFinalizesOnAdoption()
+    {
+        using var fixture = new Fixture();
+        fixture.AddProject("a");
+        fixture.AddProject("b");
+        using var summary = fixture.CreateSummary();
+        summary.OnHomeAdopted(C);
+        fixture.Event("a", SchemaUpgradeFailure(C));
+        fixture.Clock.Advance(TimeSpan.FromSeconds(5));
+
+        summary.Tick();
+        Assert.Empty(fixture.Lines());
+
+        fixture.Event("b", $"ACTIVATION_ADOPTED adoptedCommit={C}");
+        summary.Tick();
+
+        Assert.Equal($"FLEET_BUILD_ADOPTED commit={C} adopted=b pending= failed=a stopped= elapsedSeconds=5",
+            Assert.Single(fixture.Lines()));
+    }
+
+    private static string SchemaUpgradeFailure(string targetCommit) =>
+        "LOOP_HANDOFF_FAILED attempt=56 phase=schema-upgrade reason=rehearsal stores=judge-panel:1->2 " +
+        $@"compatibility=unknown breaking_steps=unknown completed= backup=C:\state\backups\pre-upgrade-20261215T134425Z-{C} " +
+        $"targetCommit={targetCommit} detail=Setup stopped; SQLite Error 14: unable to open database file " +
+        $"recovery={HandoffRecoverySequence.Text}";
 
     [Xunit.Theory]
     [Xunit.InlineData("ACTIVATION_ADOPTED")]
