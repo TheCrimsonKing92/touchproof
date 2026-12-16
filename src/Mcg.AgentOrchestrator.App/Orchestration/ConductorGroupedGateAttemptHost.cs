@@ -8,8 +8,6 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed record ConductorGroupedGateOutcome(string Verdict, string? ReceiptId)
 {
     internal string? Detail { get; init; }
-    internal string? InfrastructureReasonCode { get; init; }
-    internal string? InfrastructureDetail { get; init; }
 }
 
 internal static class ConductorGroupedGateAttemptHost
