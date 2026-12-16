@@ -16,10 +16,14 @@ internal sealed record PreReviewEvidenceRelaunchProvenance(
 {
     internal const string EventKind = "evidence-relaunch-provenance";
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReuseRefusal { get; init; }
+
     internal string EventDetail(ConductorParallelAcceptanceAttempt attempt) =>
         $"EVIDENCE_RELAUNCH_PROVENANCE goal={attempt.GoalId} attempt={attempt.AttemptId} " +
         $"prior_attempt={PriorAttemptId} trigger={Trigger.ToWireValue()} " +
-        $"same_head={SameBranchHead.ToString().ToLowerInvariant()} prior_result_class={PriorResultClass.ToWireValue()}";
+        $"same_head={SameBranchHead.ToString().ToLowerInvariant()} prior_result_class={PriorResultClass.ToWireValue()} " +
+        $"same_request={SameFocusedEvidenceRequest.ToString().ToLowerInvariant()} reuse_refusal={ReuseRefusal ?? "not-evaluated"}";
 
     internal static PreReviewEvidencePriorResultClass Classify(
         ConductorParallelAcceptanceAttempt prior,
