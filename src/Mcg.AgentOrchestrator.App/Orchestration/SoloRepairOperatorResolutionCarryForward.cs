@@ -14,7 +14,13 @@ internal static class SoloRepairOperatorResolutionCarryForward
         IReadOnlyDictionary<string, IReadOnlyList<string>> testSources, IReadOnlyList<string>? changedPaths)
     {
         var move = FindMove(finding, candidate, main);
-        if (move != Decision.Recheck) return move;
+        return move == Decision.Recheck ? DecideMainMove(finding, testSources, changedPaths) : move;
+    }
+
+    // Both callers establish candidate eligibility before consulting the main diff.
+    internal static Decision DecideMainMove(SoloRepairFinding finding,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> testSources, IReadOnlyList<string>? changedPaths)
+    {
         if (changedPaths is null) return Decision.Recheck;
 
         var selector = AcceptanceTrxTestIdentityResolver.NormalizeSelector(finding.Identity);
@@ -33,6 +39,46 @@ internal static class SoloRepairOperatorResolutionCarryForward
             return Decision.NotApplicable;
         if (source.Candidate != candidate) return Decision.Decline;
         return source.Main == main ? Decision.NotApplicable : Decision.Recheck;
+    }
+
+    internal static bool IsIntegrationOnly(string directory, string source, string candidate, string main)
+    {
+        if (source == candidate) return true;
+        if (!GitRevisionReader.IsBranchObjectId(source) || !GitRevisionReader.IsBranchObjectId(candidate) ||
+            !GitRevisionReader.IsBranchObjectId(main)) return false;
+
+        try
+        {
+            var head = candidate;
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (!head.Equals(source, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!visited.Add(head)) return false;
+                var listed = GitCli.Run(directory, "rev-list", "--parents", "-n", "1", head);
+                if (!listed.Succeeded || listed.DrainTimedOut) return false;
+                var parents = listed.Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (parents.Length != 3 || !parents[0].Equals(head, StringComparison.OrdinalIgnoreCase) ||
+                    parents.Any(parent => !GitRevisionReader.IsBranchObjectId(parent))) return false;
+
+                var ancestor = GitCli.Run(directory, "merge-base", "--is-ancestor", parents[2], main);
+                if (!ancestor.Succeeded || ancestor.DrainTimedOut ||
+                    !GitRevisionReader.Shared.TryResolve(directory, $"{head}^{{tree}}", out var recordedTree))
+                    return false;
+
+                var merge = GitCli.Run(directory, "merge-tree", "--write-tree", parents[1], parents[2]);
+                var tree = merge.Output.Split(['\r', '\n'], 2)[0];
+                if (!merge.Succeeded || merge.DrainTimedOut || merge.Output.Contains('\uFFFD') ||
+                    !GitRevisionReader.IsBranchObjectId(tree) ||
+                    !recordedTree.Equals(tree, StringComparison.OrdinalIgnoreCase)) return false;
+
+                head = parents[1];
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
     }
 
     private static string NormalizePath(string path) => path.Replace('\\', '/');

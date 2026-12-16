@@ -18,7 +18,15 @@ internal static partial class AssemblyTempRedirect
     [ModuleInitializer]
     internal static void Install()
     {
-        try { InstallProcessRoot(); }
+        try
+        {
+            ProcessTreeGuiSuppression.InitializeProcessErrorMode();
+            // Listing tests does not need an owned root or its ProcessExit fallback.
+            if (!IsDiscoveryOnlyInvocation(Environment.GetCommandLineArgs()))
+            {
+                InstallProcessRoot();
+            }
+        }
         finally
         {
             // Storage health and retention can run in any of the linked test hosts.
@@ -28,6 +36,9 @@ internal static partial class AssemblyTempRedirect
             InstallSourceReaderCache(processRootPath);
         }
     }
+
+    internal static bool IsDiscoveryOnlyInvocation(IReadOnlyList<string> args) =>
+        args.Contains("--list-tests", StringComparer.Ordinal);
 
     // Only the test assembly that compiles the source-reader cache fixture implements this hook.
     static partial void InstallSourceReaderCache(string? ownedRoot);
@@ -39,7 +50,6 @@ internal static partial class AssemblyTempRedirect
             return;
         }
 
-        ProcessTreeGuiSuppression.InitializeProcessErrorMode();
         var fileSystem = new PhysicalTempRootFileSystem();
         var labeler = new IcaclsIntegrityLabeler();
         var timings = new TempRootStartupTimings();

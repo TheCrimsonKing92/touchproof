@@ -48,13 +48,36 @@ internal sealed class AcceptanceLaneTestFailureRerun
             cache?.CandidateTreeSha ?? owner.Identity.CandidateTreeSha));
     }
 
+    internal static async Task<AcceptanceCheckResult> NormalizeNarrowedCheckAsync(
+        AcceptanceManifestCheck check,
+        AcceptancePartitionVerdictCache? cache,
+        string? attemptId,
+        Task<(AcceptanceCheckResult Result, bool Retried)> invocation)
+    {
+        var (result, _) = await invocation.ConfigureAwait(false);
+        var normalized = NormalizePartitionResult(result, attemptId);
+        return cache?.ObserveSharedApparatusEvidence(check, normalized) ?? normalized;
+    }
+
+    internal static AcceptanceCheckResult NormalizePartitionResult(AcceptanceCheckResult result, string? attemptId)
+    {
+        var decision = result.CompletionDecision ?? GoalAcceptanceVerifier.InferPartitionCompletionDecision(result);
+        return result with
+        {
+            TestResultAttemptId = attemptId,
+            CompletionDecision = decision,
+            FailureClassification = result.FailureClassification ?? decision.FailedPredicate
+        };
+    }
+
     internal async Task<AcceptanceCheckResult> RunAsync(
         AcceptanceManifestCheck check,
         AcceptanceCheckResult firstRun,
         Func<AcceptanceManifestCheck, Task<AcceptanceCheckResult>> rerunLane,
         Func<AcceptanceCheckResult, string> invocationId,
         bool sharedApparatusInvalidated = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? location = null)
     {
         var decision = firstRun.CompletionDecision;
         var failingIdentities = firstRun.FailingTestIdentities ?? [];
@@ -67,11 +90,12 @@ internal sealed class AcceptanceLaneTestFailureRerun
             return firstRun;
         }
 
+        var locationSuffix = location is null ? "" : $" location={location}";
         var skipReason = !check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) ? SkippedNotDotnetTest :
             failingIdentities.Count == 0 ? SkippedNoFailingTestIdentities : null;
         if (skipReason is not null)
         {
-            _emit($"LANE_RERUN_SKIPPED lane=\"{check.Name.ReplaceLineEndings(" ")}\" reason={skipReason}");
+            _emit($"LANE_RERUN_SKIPPED lane=\"{check.Name.ReplaceLineEndings(" ")}\" reason={skipReason}{locationSuffix}");
             return firstRun;
         }
 
@@ -108,7 +132,78 @@ internal sealed class AcceptanceLaneTestFailureRerun
             _emit($"LANE_FLAKE_LEDGER_WRITE_FAILED lane=\"{check.Name}\" error={ex.Message.ReplaceLineEndings(" ")}");
         }
 
-        _emit($"LANE_RERUN lane=\"{check.Name}\" outcome={outcome} first_invocation={evidence.FirstInvocationId} rerun_invocation={evidence.RerunInvocationId} {mode}");
+        _emit($"LANE_RERUN lane=\"{check.Name}\" outcome={outcome} first_invocation={evidence.FirstInvocationId} rerun_invocation={evidence.RerunInvocationId} {mode}{locationSuffix}");
         return result;
     }
+}
+
+// Accepted remote results already own a verdict. The batch admits their reruns through the
+// same local resource queue as its other work, and this type owns the single cache write.
+internal sealed class AcceptanceRemoteLaneReruns(
+    AcceptancePartitionVerdictCache? cache,
+    CancellationToken token,
+    SemaphoreSlim? slotBudget,
+    GateShardConcurrencyCounter concurrency,
+    Func<AcceptanceManifestCheck, int> allocateOrdinal,
+    Func<AcceptanceManifestCheck, AcceptanceManifestCheck, string?, Task<AcceptanceCheckResult>> runNarrowed,
+    Action<int, AcceptanceCheckResult> complete)
+{
+    private readonly Dictionary<int, PendingRerun> _pending = [];
+
+    internal bool IsPending(int index) => _pending.ContainsKey(index);
+
+    internal bool TryQueue(int index, AcceptanceManifestCheck check, AcceptanceCheckResult accepted,
+        AcceptanceAttemptExecutionOwner? owner, string worktreePath)
+    {
+        if (token.IsCancellationRequested ||
+            AcceptanceLaneTestFailureRerun.ForGateLane(owner, cache, worktreePath, check, accepted) is not { } rerun)
+            return false;
+
+        _pending.Add(index, new(check, accepted, rerun));
+        return true;
+    }
+
+    internal Task? StartIfPending(int index) =>
+        _pending.Remove(index, out var pending) ? RunAsync(index, pending) : null;
+
+    internal void RecordUnstarted()
+    {
+        foreach (var pending in _pending.Values)
+            Record(pending.Check, pending.Accepted);
+        _pending.Clear();
+    }
+
+    private async Task RunAsync(int index, PendingRerun pending)
+    {
+        var (check, accepted, rerun) = pending;
+        var final = accepted;
+        try
+        {
+            if (slotBudget is not null)
+                await slotBudget.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                using var running = concurrency.Enter();
+                // Reserve a distinct identity for the remote receipt before allocating the local invocation.
+                accepted = accepted with { TestResultRunOrdinal = allocateOrdinal(check) };
+                var composed = await rerun.RunAsync(check, accepted,
+                    rerunCheck => runNarrowed(check, rerunCheck, accepted.TestResultAttemptId),
+                    result => AcceptanceInvocationEvidenceProvenance.BuildInvocationIdentity(
+                        check, result.TestResultRunOrdinal, accepted.TestResultAttemptId),
+                    cache?.SharedApparatusInvalidation is not null, token, location: "remote").ConfigureAwait(false);
+                final = AcceptanceAssemblyCleanupEvidence.RetainFailureAfterLaneRerun(accepted, composed);
+                final = AcceptanceLaneRerunAttributionReader.Attach(final, cache?.GoalId, cache?.VerifyingCommitSha, cache?.MainSha);
+                final = AcceptanceAssemblyCleanupAttributionReader.Attach(final, cache?.GoalId, cache?.VerifyingCommitSha, cache?.MainSha);
+                complete(index, final);
+            }
+            finally { slotBudget?.Release(); }
+        }
+        finally { Record(check, final); }
+    }
+
+    private void Record(AcceptanceManifestCheck check, AcceptanceCheckResult result) =>
+        cache?.RecordExecution(check, result, "remote_first_run");
+
+    private sealed record PendingRerun(
+        AcceptanceManifestCheck Check, AcceptanceCheckResult Accepted, AcceptanceLaneTestFailureRerun Rerun);
 }

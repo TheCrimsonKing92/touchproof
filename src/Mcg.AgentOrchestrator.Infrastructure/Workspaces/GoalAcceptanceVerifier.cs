@@ -1431,13 +1431,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             executionSuperseded: executionSuperseded).ConfigureAwait(false);
         var attemptOwner = _executionContext as AcceptanceAttemptExecutionOwner;
         var currentAttemptId = cacheContext?.AttemptId ?? attemptOwner?.Identity.AttemptId;
-        var completionDecision = fresh.Result.CompletionDecision ?? InferPartitionCompletionDecision(fresh.Result);
-        fresh = (fresh.Result with
-        {
-            TestResultAttemptId = currentAttemptId,
-            CompletionDecision = completionDecision,
-            FailureClassification = fresh.Result.FailureClassification ?? completionDecision.FailedPredicate
-        }, fresh.Retried);
+        fresh = (AcceptanceLaneTestFailureRerun.NormalizePartitionResult(fresh.Result, currentAttemptId), fresh.Retried);
 
         // Cache mutations and retry attribution belong to the deciding execution.
         if (claimExecution?.Invoke() == false) return fresh;
@@ -1487,13 +1481,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 cacheContext.RecordExecution(check, rerun.Result);
                 return (rerun.Result, false);
             }
-            var rerunDecision = rerun.Result.CompletionDecision ?? InferPartitionCompletionDecision(rerun.Result);
-            var rerunResult = rerun.Result with
-            {
-                TestResultAttemptId = currentAttemptId,
-                CompletionDecision = rerunDecision,
-                FailureClassification = rerun.Result.FailureClassification ?? rerunDecision.FailedPredicate
-            };
+            var rerunResult = AcceptanceLaneTestFailureRerun.NormalizePartitionResult(rerun.Result, currentAttemptId);
             fresh = (DecorateVerdictWithGateChildReap(
                 await cacheContext.SelectPartitionVerdictAsync(check, original, rerunResult, RunNarrowedCheckAsync, cancellationToken).ConfigureAwait(false), rerunResult), true);
         }
@@ -1517,20 +1505,10 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         AcceptanceGateLaneProgress.CheckCompleted(goalId, fresh.Result, EmitGateProgress);
 
         return fresh;
-        async Task<AcceptanceCheckResult> RunNarrowedCheckAsync(AcceptanceManifestCheck rerunCheck)
-        {
-            var invocation = AllocateTestTelemetryInvocation(check);
-            var rerun = await RunCheckWithCancellationProbeAsync(rerunCheck, worktreePath, goalId,
-                stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, cancellationToken,
-                testResultsDirectoryOverride, invocation).ConfigureAwait(false);
-            var decision = rerun.Result.CompletionDecision ?? InferPartitionCompletionDecision(rerun.Result);
-            var rerunResult = rerun.Result with
-            {
-                TestResultAttemptId = currentAttemptId, CompletionDecision = decision,
-                FailureClassification = rerun.Result.FailureClassification ?? decision.FailedPredicate
-            };
-            return cacheContext?.ObserveSharedApparatusEvidence(check, rerunResult) ?? rerunResult;
-        }
+        Task<AcceptanceCheckResult> RunNarrowedCheckAsync(AcceptanceManifestCheck rerunCheck) =>
+            AcceptanceLaneTestFailureRerun.NormalizeNarrowedCheckAsync(check, cacheContext, currentAttemptId,
+                RunCheckWithCancellationProbeAsync(rerunCheck, worktreePath, goalId, stableSlotIndex, stableSlotLease,
+                    dotnetTestBuildPhase, cancellationToken, testResultsDirectoryOverride, AllocateTestTelemetryInvocation(check)));
     }
 
     private async Task<(AcceptanceCheckResult Result, bool Retried)> RunCheckWithCancellationProbeAsync(
@@ -1575,7 +1553,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             check, worktreePath, null, null, null, null, cancellationToken,
             invocationOverride: invocation);
 
-    private static AcceptanceShardCompletionDecision InferPartitionCompletionDecision(AcceptanceCheckResult result) =>
+    internal static AcceptanceShardCompletionDecision InferPartitionCompletionDecision(AcceptanceCheckResult result) =>
         AcceptanceShardCompletionAdjudicator.InferPartition(result, IsCaptureLimitFailureName(result.Name));
 
     private void ThrowIfGateCancellationRequested(CancellationToken cancellationToken)
