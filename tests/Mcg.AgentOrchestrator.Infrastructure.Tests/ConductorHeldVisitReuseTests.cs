@@ -109,15 +109,22 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
     [Theory]
     [InlineData(null)]
     [InlineData(" ")]
-    public void UnavailablePolicyNameRequiresAnotherFullWalk(string? name)
+    public void UnavailablePolicyNamePreventsMemoReuse(string? name)
     {
         var fixture = new Fixture();
-        var unavailablePolicy = ConductorAutonomyPolicy.Conservative with { Name = name! };
-        AssertFullHold(fixture.Tick(unavailablePolicy));
+        var memo = new ConductorHeldVisitMemo(() => fixture.Now);
+        var policyName = ConductorAutonomyPolicy.Conservative.Name;
+        var intents = ConductorHeldVisitMemo.ObserveActionableIntents(null);
+        var held = new ConductorAdvanceOutcome.Held(GoalLifecycleState.WorkspaceReady, "Waiting on the current owner.")
+            { Owner = ConductorHoldOwner.BackgroundAttempt };
+        memo.Refresh(fixture.Kernel, fixture.Goal.Id, policyName, held);
+        Assert.True(memo.TryReuse(fixture.Kernel, fixture.Goal.Id, policyName, false, intents, out var recorded));
+        Assert.Same(held, recorded);
 
-        AssertFullHold(fixture.Tick(unavailablePolicy));
-
-        Assert.Equal(2, fixture.Advances);
+        Assert.False(memo.TryReuse(fixture.Kernel, fixture.Goal.Id, name, false, intents, out recorded));
+        Assert.Null(recorded);
+        memo.Refresh(fixture.Kernel, fixture.Goal.Id, name, held);
+        Assert.False(memo.TryReuse(fixture.Kernel, fixture.Goal.Id, name, false, intents, out _));
     }
 
     [Fact]
@@ -230,14 +237,18 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
                 (_, _, _, _, _) => throw new InvalidOperationException("The fake process must leave acceptance running."));
             Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, attempt.Kind);
             var driver = MakeDriver(getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+                runAcceptanceWithSlot: (_, _) => throw new InvalidOperationException("The existing attempt owns acceptance."),
                 parallelAcceptanceAttemptCoordinator: coordinator, mergeTrainsEnabled: false);
             var loop = new ConductorBatchLoop(utcNow: () => now);
 
-            AssertFullHold(ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver));
+            var running = $"result=running attempt={attempt.Attempt.AttemptId}";
+            var first = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
+            Assert.Contains(first.ProgressLines!, line => line.Contains(running, StringComparison.Ordinal));
+            AssertFullHold(first);
             var decisions = PolicyDecisions(goal);
             var second = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
 
-            Assert.Contains(second.ProgressLines!, line => line.Contains($"result=running attempt={attempt.Attempt.AttemptId}", StringComparison.Ordinal));
+            Assert.Contains(second.ProgressLines!, line => line.Contains(running, StringComparison.Ordinal));
             AssertFullHold(second);
             Assert.Equal(decisions + 1, PolicyDecisions(goal));
         }

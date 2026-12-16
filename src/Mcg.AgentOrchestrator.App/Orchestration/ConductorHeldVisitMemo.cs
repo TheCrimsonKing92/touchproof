@@ -21,8 +21,8 @@ internal sealed class ConductorHeldVisitMemo(Func<DateTimeOffset> utcNow)
         }
     });
 
-    internal ConductorAdvanceOutcome.Held? TryReuse(AgentOrchestratorKernel kernel, GoalId id, string? policyName,
-        bool mustWalk, Lazy<HashSet<string>?> currentIntentGoalIds)
+    internal bool TryReuse(AgentOrchestratorKernel kernel, GoalId id, string? policyName,
+        bool mustWalk, Lazy<HashSet<string>?> currentIntentGoalIds, out ConductorAdvanceOutcome.Held? outcome)
     {
         if (!mustWalk && _entries.TryGetValue(id, out var entry) && Capture(kernel, id, policyName) is { } current)
         {
@@ -30,13 +30,15 @@ internal sealed class ConductorHeldVisitMemo(Func<DateTimeOffset> utcNow)
             if (age >= TimeSpan.Zero && age < RefreshInterval && current.Inputs == entry.Inputs &&
                 currentIntentGoalIds.Value is { } actionable && !actionable.Contains(id.Value))
             {
-                return entry.Outcome;
+                outcome = entry.Outcome;
+                return true;
             }
         }
 
         // Invalidate before the full walk so early exits also discard the previous outcome.
         Remove(id);
-        return null;
+        outcome = null;
+        return false;
     }
 
     internal void Refresh(AgentOrchestratorKernel kernel, GoalId id, string? policyName, ConductorAdvanceOutcome outcome)
@@ -68,6 +70,8 @@ internal sealed class ConductorHeldVisitMemo(Func<DateTimeOffset> utcNow)
         try
         {
             var goal = kernel.GetGoal(id);
+            // A full walk must get a chance to route evidence delivered on a previous visit.
+            if (HasPendingFindingEvidenceDelivery(goal)) return null;
             return (new(GoalProjectionCache.BuildFingerprint(goal), policyName,
                 goal.AutomaticAcceptanceRetryCount, goal.OperatorAcceptanceRegateCount), utcNow());
         }
@@ -77,6 +81,12 @@ internal sealed class ConductorHeldVisitMemo(Func<DateTimeOffset> utcNow)
             return null;
         }
     }
+
+    private static bool HasPendingFindingEvidenceDelivery(Goal goal) =>
+        goal.Tasks.Any(task => ConductorDriver.HasUnconsumedRetry(task) &&
+            goal.Timeline.LastOrDefault(item => item.Kind == ProgressKind.TaskRetried &&
+                item.TaskId == task.Id && item.OccurredAt >= task.LatestRetryAt) is { } delivery &&
+            FindingEvidenceExecutionClassifier.TryReadEvidenceDeliveryRetry(delivery, out _, out _));
 
     private sealed record Inputs(string Fingerprint, string PolicyName, int AutomaticRetries, int OperatorRegates);
 

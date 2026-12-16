@@ -1426,7 +1426,7 @@ internal sealed partial class ConductorBatchLoop
 
                 var mustWalk = parallelLandingResults.ContainsKey(goal.Id.Value) || preWalkIntentChangedGoalIds.Contains(goal.Id) ||
                     actionableIntentGoalIds.Contains(goal.Id.Value);
-                if (_heldVisitMemo.TryReuse(kernel, goal.Id, policy.Name, mustWalk, currentIntentGoalIds) is not null)
+                if (_heldVisitMemo.TryReuse(kernel, goal.Id, policy.Name, mustWalk, currentIntentGoalIds, out _))
                 {
                     tickHeld++;
                     visit.FinishGoalWalk("held-reused");
