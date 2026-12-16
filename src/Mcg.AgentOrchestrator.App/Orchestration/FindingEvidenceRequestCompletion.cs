@@ -67,19 +67,23 @@ internal static class FindingEvidenceRequestCompletion
         FindingEvidenceRequest request, string candidate, string round, string basis,
         IReadOnlyList<PreTesterCoverageComposition.PreTesterCoverageSource> preTesterCoverage) =>
         FindCurrentGreenReceipt(task, finding, request, candidate, round, basis, preTesterCoverage) ??
-        FindCurrentVacuousReceipt(task, finding, BuildFindingEvidenceIdentity(request), candidate, round, basis);
+        FindCurrentSettledMemberReceipt(task, finding, BuildFindingEvidenceIdentity(request), candidate, round, basis);
 
-    private static FindingEvidenceReceipt? FindCurrentVacuousReceipt(TaskSpec task, ReviewFinding finding,
+    private static FindingEvidenceReceipt? FindCurrentSettledMemberReceipt(TaskSpec task, ReviewFinding finding,
         string requestIdentity, string candidate, string round, string basis)
     {
-        if (finding.EvidenceOutcome is not { Honoured: true, ResultReason: FindingEvidenceOutcomeReason.VacuousEvidence,
-                ReceiptId: { } receiptId })
+        if (finding.EvidenceOutcome is not { Honoured: true, ReceiptId: { } receiptId,
+                ResultReason: FindingEvidenceOutcomeReason.VacuousEvidence or FindingEvidenceOutcomeReason.ValidEvidence } outcome)
             return null;
 
+        var zeroTestReason = FindingEvidenceNotHonouredReasonJsonConverter.ToWireValue(FindingEvidenceNotHonouredReason.SelectorMatchedZeroTests);
         return task.VerificationHistory.SelectMany(record => record.FindingEvidenceReceipts ?? []).LastOrDefault(receipt =>
             receipt is { Accepted: true, Passed: false } && receipt.ReceiptId == receiptId &&
             string.Equals(receipt.CandidateSha, candidate, StringComparison.OrdinalIgnoreCase) &&
             receipt.FindingRoundFingerprint == round && receipt.ExecutionBasisIdentity == basis &&
+            (outcome.ResultReason == FindingEvidenceOutcomeReason.VacuousEvidence ||
+                (receipt.RequestDispositions ?? []).Any(disposition => disposition.Decision == FindingEvidenceRequestDecision.Refused &&
+                    disposition.Reason == zeroTestReason)) &&
             FindSettledMember(receipt, requestIdentity, finding.StableId) is not null);
     }
 

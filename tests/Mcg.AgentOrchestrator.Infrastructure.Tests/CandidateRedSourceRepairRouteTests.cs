@@ -179,6 +179,81 @@ public sealed class CandidateRedSourceRepairRouteTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void GroupedZeroTestArm_SettlesSuccessfulSiblingAndKeepsUnexecutedSiblingPending(bool includeUnexecuted)
+    {
+        const string passingClass = "PassingSiblingTests";
+        const string pendingClass = "PendingSiblingTests";
+        const string filter = $"FullyQualifiedName={TestClass}&Name~RejectsInvalidSource";
+        var passing = EvidenceFindingWithRequest("Verify the passing sibling", "passing-sibling", classes: [passingClass]);
+        var pending = EvidenceFindingWithRequest("Verify the unexecuted sibling", "pending-sibling", classes: [pendingClass]);
+        using var scenario = new Scenario(storedBaseline: null, onlyArm: FindingEvidenceArm.Candidate,
+            additionalFindings: includeUnexecuted ? [passing, pending] : [passing], runEvidence: (request, trx) =>
+            {
+                var root = Path.GetDirectoryName(trx)!;
+                if (request == $"Infrastructure.Tests:{pendingClass}")
+                    return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(root, request, Candidate);
+
+                var retained = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(root, request, Candidate, [passingClass]);
+                var passingCheck = Assert.Single(retained.Checks);
+                var zeroCheck = new AcceptanceCheckResult("zero-test probe", false, 8, "No tests matched",
+                    ExecutedTestCount: 0, FocusedEvidenceZeroTestFilter: filter);
+                var candidate = Assert.Single(retained.Arms!, arm => arm.Arm == FindingEvidenceArm.Candidate) with
+                {
+                    Disposition = FindingEvidenceArmDisposition.ApparatusFailure,
+                    Passed = false,
+                    Checks = [passingCheck, zeroCheck],
+                    NotRunSelections = includeUnexecuted
+                        ? [new("Infrastructure.Tests", TestClass), new("Infrastructure.Tests", pendingClass)]
+                        : [new("Infrastructure.Tests", TestClass)]
+                };
+                return new FocusedEvidenceRunResult(request, true, false, "Grouped focused checks", candidate.Checks,
+                    Coverage: new([
+                        new($"Infrastructure.Tests:{TestClass}", [zeroCheck.Name]),
+                        new($"Infrastructure.Tests:{passingClass}", [passingCheck.Name]),
+                        new($"Infrastructure.Tests:{pendingClass}", ["unexecuted probe"])
+                    ]), Arms: [candidate], OutcomeReason: FindingEvidenceOutcomeReason.ApparatusFailure);
+            });
+
+        var observation = scenario.Observe();
+
+        var grouped = Assert.Single(scenario.Runs);
+        Assert.Contains($"Infrastructure.Tests:{TestClass}", grouped, StringComparison.Ordinal);
+        Assert.Contains($"Infrastructure.Tests:{passingClass}", grouped, StringComparison.Ordinal);
+        Assert.Empty(scenario.RequiredUnavailable);
+        var receipt = Assert.Single(scenario.LatestReceipts);
+        Assert.False(receipt.Passed);
+        var zeroOutcome = scenario.LatestFindings.Single(finding => finding.StableId == "source-red").EvidenceOutcome!;
+        Assert.Equal(FindingEvidenceNotHonouredReason.SelectorMatchedZeroTests, zeroOutcome.Reason);
+        Assert.Contains($"filter='{filter}'", zeroOutcome.Detail, StringComparison.Ordinal);
+        var passingOutcome = scenario.LatestFindings.Single(finding => finding.StableId == passing.StableId).EvidenceOutcome!;
+        Assert.True(passingOutcome.Honoured);
+        Assert.Equal(FindingEvidenceOutcomeReason.ValidEvidence, passingOutcome.ResultReason);
+        Assert.Equal(receipt.ReceiptId, passingOutcome.ReceiptId);
+        Assert.Contains(receipt.RequestDispositions!, disposition => disposition.FindingStableId == passing.StableId &&
+            disposition.Decision is FindingEvidenceRequestDecision.Executed or FindingEvidenceRequestDecision.CoveredByReceipt);
+        Assert.Contains(scenario.Accounting, entry => entry.ReceiptId == receipt.ReceiptId &&
+            entry.FindingIds.Contains(passing.StableId) && entry.Kind is "executed" or "covered");
+
+        if (includeUnexecuted)
+        {
+            Assert.Equal(FailedGoalFindingObservationKind.FindingEvidencePending, observation.Kind);
+            Assert.False(scenario.IsSettled);
+            Assert.Null(scenario.LatestFindings.Single(finding => finding.StableId == pending.StableId).EvidenceOutcome);
+            observation = scenario.Observe();
+            Assert.Equal([grouped, $"Infrastructure.Tests:{pendingClass}"], scenario.Runs);
+            Assert.True(scenario.LatestFindings.Single(finding => finding.StableId == pending.StableId).EvidenceOutcome?.Honoured);
+            Assert.Equal(receipt.ReceiptId, scenario.LatestFindings.Single(finding => finding.StableId == passing.StableId).EvidenceOutcome?.ReceiptId);
+        }
+        else
+            Assert.Equal(FailedGoalFindingObservationKind.FindingEvidenceDeliveryRecorded, observation.Kind);
+
+        Assert.True(scenario.IsSettled);
+        Assert.DoesNotContain("settled with unavailable required evidence", observation.Evidence, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ReplayCandidateRed_KeepsExistingAttributionWhenSourceRepairRejects(bool runningProcess)
     {
         using var scenario = new Scenario();
@@ -248,7 +323,8 @@ public sealed class CandidateRedSourceRepairRouteTests
         internal IEnumerable<ProgressEvent> RunEvents => _goal.Timeline.Where(item => item.Kind == ProgressKind.FindingEvidenceRunRecorded);
 
         internal Scenario(FindingEvidenceArmDisposition? storedBaseline = FindingEvidenceArmDisposition.Green,
-            Func<string, string, FocusedEvidenceRunResult>? runEvidence = null, FindingEvidenceArm? onlyArm = null)
+            Func<string, string, FocusedEvidenceRunResult>? runEvidence = null, FindingEvidenceArm? onlyArm = null,
+            IReadOnlyList<ReviewFinding>? additionalFindings = null)
         {
             _goal = _kernel.CreateGoal("Route an existing candidate RED for source repair", [_developer, _tester, _reviewer]);
             _kernel.ActivateGoal(_goal.Id, DefaultAgents());
@@ -269,7 +345,7 @@ public sealed class CandidateRedSourceRepairRouteTests
             };
             ReviewFinding[] findings = onlyArm switch
             {
-                FindingEvidenceArm.Candidate => [plain],
+                FindingEvidenceArm.Candidate => [plain, .. (additionalFindings ?? [])],
                 FindingEvidenceArm.SourceReverted => [control],
                 _ => [plain, control]
             };
