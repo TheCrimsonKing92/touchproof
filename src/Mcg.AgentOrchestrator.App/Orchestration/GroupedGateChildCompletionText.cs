@@ -16,6 +16,10 @@ internal static class GroupedGateChildCompletionText
             CohortChildOutcome.IsPublishedVerdict(verdict) ? verdict! : "unknown";
     }
 
+    internal static string RenderReasonCode(string code) =>
+        code.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-')
+            ? code : RenderDetail(code);
+
     internal static string RenderDetail(string detail)
     {
         var rendered = new StringBuilder("\"");
