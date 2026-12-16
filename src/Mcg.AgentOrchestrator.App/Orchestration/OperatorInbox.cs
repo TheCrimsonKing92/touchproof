@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.App.Rendering;
 using Mcg.AgentOrchestrator.App.SubscriptionPlanning;
 using Mcg.AgentOrchestrator.Core;
@@ -663,10 +664,29 @@ internal static partial class OperatorInbox
             collaborationOutcome);
     }
 
+    internal static bool RefreshLandingEscalationReason(
+        OrchestratorWorkspace workspace, GoalId goalId, string reasonPrefix, string reason)
+    {
+        using var escalationLock = TryAcquireLandingEscalationLock(workspace, DefaultLandingEscalationLockTimeout);
+        if (escalationLock is null) return false;
+
+        var items = LoadLandingEscalationsUnsafe(workspace).ToArray();
+        var index = Array.FindIndex(items, item => item.GoalId.Equals(goalId.Value, StringComparison.OrdinalIgnoreCase) &&
+            item.ResolvedAtUtc is null && item.AttributionPendingIdentity is null &&
+            item.IntegrationBranch.StartsWith("conductor:", StringComparison.OrdinalIgnoreCase) &&
+            item.Reason.StartsWith(reasonPrefix, StringComparison.Ordinal));
+        if (index < 0 || items[index].Reason == reason) return true;
+
+        var existing = items[index];
+        items[index] = existing with { Reason = reason, OriginalReason = existing.OriginalReason ?? existing.Reason };
+        SaveLandingEscalationsUnsafe(workspace, items);
+        return true;
+    }
+
     private static string LandingEscalationSourceKey(LandingEscalationRecord record)
     {
         if (record.AttributionPendingIdentity is null)
-            return $"landing-escalation:{record.GoalId}:{record.Reason}";
+            return $"landing-escalation:{record.GoalId}:{record.OriginalReason ?? record.Reason}";
         if (string.IsNullOrWhiteSpace(record.AttributionPendingIdentity) ||
             record.AcceptanceFailureOccurredAt is null || record.AcceptanceFailureOccurredAt == default(DateTimeOffset))
             throw new InvalidOperationException("Pending attribution attention requires an exact acceptance-failure occurrence.");
@@ -1546,7 +1566,8 @@ internal static partial class OperatorInbox
         string? ResolvedBy = null,
         string? ResolutionReason = null,
         DateTimeOffset? AcceptanceFailureOccurredAt = null,
-        string? AttributionPendingIdentity = null);
+        string? AttributionPendingIdentity = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OriginalReason = null);
 
     private sealed record LandingEscalationStore(IReadOnlyList<LandingEscalationRecord> Items);
 

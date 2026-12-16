@@ -18,7 +18,8 @@ internal sealed class CostGoalOutcomeSweep(
     Func<string, DateTimeOffset?>? readLandedAt = null,
     Func<string, string[], IReadOnlyDictionary<string, bool>>? readAncestryBatch = null,
     Func<EscapedFailureOutcomeSampleSource>? readEscapedFailures = null,
-    string? conductEventsLogPath = null)
+    string? conductEventsLogPath = null,
+    Func<GoalId, string?>? readBrief = null)
 {
     private static readonly ConditionalWeakTable<ConductorBatchLoop, CostGoalOutcomeSweep> TickSweeps = new();
     private readonly object runGate = new();
@@ -137,6 +138,31 @@ internal sealed class CostGoalOutcomeSweep(
     {
         var record = store.Read(goalId);
         if (record is null) return;
+        var needsRecovery = CostGoalOutcomeBackScore.HasEligibleLine(record);
+        // A recorded miss must finish applying its backlog note before its verdict can change.
+        var needsClassRescore = readBrief is not null && (record.BacklogNote is null || record.BacklogApplied) &&
+            CostGoalOutcomeBackScore.HasFinalWholeGateLine(record);
+        var needsRescope = readBrief is not null && CostGoalOutcomeBackScore.HasPendingWholeGateLine(record);
+        if (needsRecovery || needsClassRescore || needsRescope)
+        {
+            var brief = readBrief is not null &&
+                (needsClassRescore || needsRescope || CostGoalOutcomeBackScore.HasEligibleLine(record, classlessOnly: true))
+                ? readBrief(goalId)
+                : null;
+            var recovered = needsRecovery ? CostGoalOutcomeBackScore.Recover(record, gates.Value, brief) : record;
+            var rescored = needsClassRescore && !string.IsNullOrWhiteSpace(brief)
+                ? CostGoalOutcomeBackScore.RescoreOnClass(recovered, gates.Value, brief)
+                : recovered;
+            var rescoped = needsRescope && !string.IsNullOrWhiteSpace(brief)
+                ? CostGoalOutcomeBackScore.Rescope(rescored, gates.Value, brief)
+                : rescored;
+            if (!ReferenceEquals(rescoped, record))
+                store.Write(goalId, record = rescoped);
+
+            // A re-scoped line is evaluated on the next sweep, after its stale result is cleared.
+            if (!ReferenceEquals(rescoped, rescored)) return;
+        }
+
         var allFinal = record.FinalVerdicts.Count == record.Filing.Baselines.Count;
         if (allFinal && (record.Adoption is null ||
             record.FinalVerdicts.All(result => record.EmittedLines.Contains(result.LineIndex)) &&
@@ -225,7 +251,11 @@ internal sealed class CostGoalOutcomeSweep(
             readLandedAt: commit => WorkerUsageSampleSource.ReadLandedAt(workspace.ExecutionDirectory, commit),
             readAncestryBatch: (ancestor, commits) => ReadGitAncestryBatch(workspace.ExecutionDirectory, ancestor, commits),
             readEscapedFailures: () => EscapedFailureOutcomeSampleSource.Open(workspace.RunEventStorePath),
-            conductEventsLogPath: workspace.ConductEventsLogPath);
+            conductEventsLogPath: workspace.ConductEventsLogPath,
+            readBrief: goalId => File.Exists(workspace.SqliteStatePath)
+                ? SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath)
+                    .LoadGoalAsync(goalId).GetAwaiter().GetResult()?.Objective
+                : null);
     }
 
     internal static IReadOnlyDictionary<string, bool> ReadGitAncestryBatch(

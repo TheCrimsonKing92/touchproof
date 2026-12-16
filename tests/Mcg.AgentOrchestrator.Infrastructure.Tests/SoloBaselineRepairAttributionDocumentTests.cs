@@ -13,16 +13,20 @@ public sealed class SoloBaselineRepairAttributionDocumentTests
         var rows = section.Split('\n');
         const string writer = "| `SoloBaselineRepairTransitions.Apply` |";
         Assert.Contains(rows, row => row.StartsWith("| AttributionWaiting, FocusedPassedOnUnmovedPair or ProofUnresolved |",
-            StringComparison.Ordinal) && row.Contains(writer) && row.Contains("next owning tick"));
+            StringComparison.Ordinal) && row.Contains(writer) && row.Contains("next owning tick") &&
+            row.Contains("already at least 60 minutes old") && row.Contains("fresh 60-minute budget"));
         Assert.Contains(rows, row => row.StartsWith("| FocusedPassedOnUnmovedPair |", StringComparison.Ordinal) &&
             row.Contains(writer) && row.Contains("1 tick") && row.Contains("AttributionEscalated"));
         Assert.Contains(rows, row => row.StartsWith("| AttributionWaiting or ProofUnresolved |", StringComparison.Ordinal) &&
-            row.Contains(writer) && row.Contains("60 minutes from first wait") && row.Contains("AttributionEscalated"));
+            row.Contains(writer) && row.Contains("60 minutes from first wait recorded for this pair") &&
+            row.Contains("Preparation and focused execution share the pair's deadline") &&
+            row.Contains("AttributionEscalated"));
 
         var attributionRows = rows.SkipWhile(row => !row.StartsWith("| Absent attribution |", StringComparison.Ordinal))
             .TakeWhile(row => !row.StartsWith("| Reserved, Bound, Linked,", StringComparison.Ordinal)).ToArray();
         Assert.Contains(attributionRows, row => row.StartsWith("| AttributionEscalated | Pair changes |", StringComparison.Ordinal) &&
-            row.Contains("fresh classification") && row.Contains("readable for audit"));
+            row.Contains("fresh classification") && row.Contains("readable for audit") &&
+            row.Contains("original first-wait time in evidence"));
         Assert.Contains(attributionRows, row => row.Contains("test identity absent at both candidate and main through complete scans") &&
             row.Contains("Finding retired before focused attribution") && row.Contains("`SoloBaselineRepairStore.Retire`") &&
             row.Contains("Retirement writes no attribution row"));

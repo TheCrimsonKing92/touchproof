@@ -94,15 +94,16 @@ internal sealed partial class ConductorBatchLoop
     private readonly Func<string, ConductorGoalReloadObservation> _goalReloadObservation;
     private readonly TimeSpan _blockedRecheckHeartbeatInterval;
     private readonly OrchestratorWorkspace? _workspace;
+    private readonly string? _runningBuildCommit;
+    private readonly PendingSelfRelaunchState.HeadSuppression _relaunchHeadSuppression;
     private readonly Action<string> _loadTrxCoherenceVerdicts;
     private readonly ConductorJanitorialPhases _janitorialPhases;
     private readonly ConductorSlotContentionHolds _slotContentionHolds = new();
     internal static readonly AsyncLocal<ConductEventLogWriter?> CurrentConductEventLogWriter = new();
     private static readonly AsyncLocal<RetryDiagnosticCoalescer?> CurrentRetryDiagnostics = new();
-
     private readonly Func<AgentOrchestratorKernel, DateTimeOffset, IReadOnlyList<GoalId>>? _providerHoldProbe;
     internal ConductorApiHoldIdentityMigration HoldIdentityMigration { get; init; } = new();
-
+    private readonly PendingSelfRelaunchState? _initialPendingSelfRelaunch;
     public ConductorBatchLoop(
         Action<AgentOrchestratorKernel>? sweep = null,
         Action<AgentOrchestratorKernel, Goal>? reapGoalRunningDispatches = null,
@@ -144,7 +145,8 @@ internal sealed partial class ConductorBatchLoop
         TimeProvider? canaryDrainClock = null,
         TimeProvider? drainClock = null,
         Func<IReadOnlyList<string>>? reconcileDrainedSweepRemedies = null,
-        Func<ConductorSelfRelaunchRequest, IReadOnlyList<StateSchemaCompatibilityKind?>?>? readPendingSchemaStepKinds = null)
+        Func<ConductorSelfRelaunchRequest, IReadOnlyList<StateSchemaCompatibilityKind?>?>? readPendingSchemaStepKinds = null,
+        PendingSelfRelaunchState? initialPendingSelfRelaunch = null, string? runningBuildCommit = null, PendingSelfRelaunchState.HeadSuppression? relaunchHeadSuppression = null)
     {
         _sweep = measuredSweepWithCheckpointHolds is not null
             ? measuredSweepWithCheckpointHolds
@@ -169,7 +171,7 @@ internal sealed partial class ConductorBatchLoop
         _progressiveReviewSteering = progressiveReviewSteering;
         _handoffOnMaxDuration = handoffOnMaxDuration;
         _selfRelaunch = selfRelaunch;
-        _selfRelaunchEnabled = selfRelaunchEnabled;
+        (_selfRelaunchEnabled, _initialPendingSelfRelaunch) = (selfRelaunchEnabled, initialPendingSelfRelaunch);
         _homeBuildRelaunchCoordinator = homeBuildAdoption is not null && homeBuildRelaunch is not null
             ? new HomeBuildRelaunchCoordinator(homeBuildAdoption, homeBuildRelaunch) : null;
         _homeBuildIdleBlockers = homeBuildIdleBlockers;
@@ -190,7 +192,7 @@ internal sealed partial class ConductorBatchLoop
         _writeJitter = writeJitter ?? Random.Shared.NextDouble;
         _goalReloadObservation = goalReloadObservation ?? (_ => new ConductorGoalReloadObservation.Missing());
         _blockedRecheckHeartbeatInterval = blockedRecheckHeartbeatInterval ?? DefaultBlockedRecheckHeartbeatInterval;
-        _workspace = workspace;
+        (_workspace, _runningBuildCommit, _relaunchHeadSuppression) = (workspace, runningBuildCommit, relaunchHeadSuppression ?? new());
         _landingRelaunchDecisions = new(selfRelaunchEnabled, _selfRelaunch is not null, _postLandingCanary is null ? null : receipt => _postLandingCanary.LaunchLandingAsync(receipt));
         _loadTrxCoherenceVerdicts = loadTrxCoherenceVerdicts ?? (directory =>
         {
@@ -345,10 +347,16 @@ internal sealed partial class ConductorBatchLoop
         DateTimeOffset? maxDurationDeferralStartedAt = null;
         HashSet<string>? maxDurationDeferredAttemptIds = null;
         ConductorSelfRelaunchRequest? pendingSelfRelaunch = null;
-        (ConductorSelfRelaunchRequest Request, ConductorUpgradeDrainEpisode? UpgradeDrain)? deferredSelfRelaunch = null;
+        (ConductorSelfRelaunchRequest Request, ConductorUpgradeDrainEpisode? UpgradeDrain, bool RecheckUpgradeDrain)? deferredSelfRelaunch = null;
         int? selfRelaunchRetryAfterTick = null;
+        string? relaunchTargetCommit = null;
+        var failedRelaunchRetry = _selfRelaunchEnabled && _selfRelaunch is not null ? _initialPendingSelfRelaunch : null;
+        if (failedRelaunchRetry is { } carried)
+        {
+            deferredSelfRelaunch = (carried.Request, null, RecheckUpgradeDrain: true);
+            (selfRelaunchRetryAfterTick, relaunchTargetCommit) = (0, carried.TargetCommit);
+        }
         DateTimeOffset? selfRelaunchDrainStartedAt = null;
-        var relaunchGateAdmission = new ConductorRelaunchDrainGateAdmission();
         var selfRelaunchDrainCap = new SelfRelaunchDrainCapState(
             ResolveRelaunchDrainCap(_readRelaunchDrainCap()));
         ConductorUpgradeDrainEpisode? upgradeDrain = null;
@@ -410,10 +418,11 @@ internal sealed partial class ConductorBatchLoop
             _landingRelaunchDecisions.Handle(tick, receipt, () =>
             {
                 selfRelaunchDrainCap.NoteLanding(receipt.ChangedFiles);
-                if (upgradeDrain is not null) return;
+                if (upgradeDrain is not null || failedRelaunchRetry?.Request.GoalId == receipt.GoalId) return;
                 pendingSelfRelaunch = ConductorSelfRelaunchRequest.ForLanding(receipt, tick, changedFilesAvailable);
                 deferredSelfRelaunch = null;
                 selfRelaunchRetryAfterTick = null;
+                (failedRelaunchRetry, relaunchTargetCommit) = (null, receipt.LandingSha);
                 var now = _utcNow();
                 selfRelaunchDrainStartedAt ??= now;
                 upgradeDrain = StartUpgradeDrain(pendingSelfRelaunch, kernel, tick,
@@ -449,6 +458,10 @@ internal sealed partial class ConductorBatchLoop
             $"{ConductorPolicyResolution.FormatStartupPolicyValues(policy)} gitPath={SanitizeReason(ConductorGitResolution.Current.LogValue)}" +
             (string.IsNullOrWhiteSpace(journalMode) ? string.Empty : $" journalMode={Sanitize(journalMode)}") +
             $" pid={Environment.ProcessId} resolverObservationLaunch={(resolverObservation is null ? "unverified" : "verified")}");
+        if (failedRelaunchRetry is { RetryScheduled: true } carriedRetry)
+            EmitProgress(carriedRetry.DescribePending("tick=0 carried=true"));
+        else if (_initialPendingSelfRelaunch is not null && failedRelaunchRetry is null)
+            EmitProgress("LOOP_RELAUNCH_CLEARED tick=0 reason=self-relaunch-disabled");
         void ReportUnverifiedResolverObservationRequest(Guid? request, int tick, Guid? previousRequest = null)
         {
             if (resolverObservation is null && request is { } windowId && request != previousRequest)
@@ -515,21 +528,18 @@ internal sealed partial class ConductorBatchLoop
                 }
             }
 
-            var drainAdmittedLiveGates = relaunchGateAdmission.CountLive(driver);
             var drainHold = new ConductorSelfRelaunchDrainHold(
-                activeDispatches.Value > 0 && !capDecision.Detach && !capDecision.AlreadyDetached, liveGates, drainElapsed,
-                relaunchGateAdmission.AdmittedCount, drainAdmittedLiveGates);
+                activeDispatches.Value > 0 && !capDecision.Detach && !capDecision.AlreadyDetached, liveGates, drainElapsed);
             if (drainHold.ShouldWait)
             {
                 if (drainHold.TimedOut && upgradeDrain?.Current is not
                     (ConductorUpgradeDrainMachine.State.UpgradePending or ConductorUpgradeDrainMachine.State.Draining))
                 {
                     EmitSelfRelaunchRollback(totalTicks, pendingSelfRelaunch!.GoalId, "drain", drainHold.TimeoutReason);
-                    deferredSelfRelaunch = (pendingSelfRelaunch!, upgradeDrain);
+                    deferredSelfRelaunch = (pendingSelfRelaunch!, upgradeDrain, RecheckUpgradeDrain: false);
                     selfRelaunchRetryAfterTick = totalTicks + 1;
                     (pendingSelfRelaunch, upgradeDrain) = (null, null);
                     selfRelaunchDrainStartedAt = null;
-                    relaunchGateAdmission.Reset();
                 }
                 if (pendingSelfRelaunch is not null)
                 {
@@ -568,8 +578,7 @@ internal sealed partial class ConductorBatchLoop
                 return new(SelfRelaunchDrainDisposition.ContinueTick);
             }
 
-            EmitProgress(
-                $"LOOP_RELAUNCH_REBUILD tick={totalTicks} goal={pendingSelfRelaunch.GoalId} active=0 admitting=false");
+            EmitProgress($"LOOP_RELAUNCH_REBUILD tick={totalTicks} goal={pendingSelfRelaunch.GoalId} active=0 admitting=false");
             ConductorSelfRelaunchResult relaunchResult;
             try
             {
@@ -586,6 +595,7 @@ internal sealed partial class ConductorBatchLoop
                         "Self-relaunch failed without confirming incumbent authority; refusing to continue the conductor loop.",
                         ex));
             }
+            failedRelaunchRetry = (failedRelaunchRetry ?? new(pendingSelfRelaunch, TargetCommit: relaunchTargetCommit)).BeginAttempt();
             if (relaunchResult.HandedOff)
             {
                 selfRelaunchHandoff = relaunchResult.Handoff;
@@ -604,29 +614,16 @@ internal sealed partial class ConductorBatchLoop
                         "Self-relaunch rollback did not confirm incumbent authority; refusing to continue the conductor loop."));
             }
 
-            if (string.Equals(relaunchResult.FailedPhase, "handoff", StringComparison.Ordinal))
-            {
-                EmitProgress(
-                    $"LOOP_HANDOFF_FAILED tick={totalTicks} goal={pendingSelfRelaunch.GoalId} phase=handoff " +
-                    $"rolledBack=true continuing=true reason={SanitizeHandoffDetail(relaunchResult.Reason ?? "unknown")}");
-            }
-            else
-            {
-                EmitSelfRelaunchRollback(
-                    totalTicks,
-                    pendingSelfRelaunch.GoalId,
-                    relaunchResult.FailedPhase ?? "build",
-                    relaunchResult.Reason ?? "unknown");
-            }
-
+            EmitProgress(ConductorDiagnosticText.FormatContinuableRelaunchFailure(totalTicks, pendingSelfRelaunch.GoalId, relaunchResult, SanitizeHandoffDetail));
+            failedRelaunchRetry = failedRelaunchRetry.ScheduleRetry($"tick={tick}", line => EmitProgress(line), _relaunchHeadSuppression.RecordGivenUp);
+            deferredSelfRelaunch = failedRelaunchRetry is { } retry ? (retry.Request, null, RecheckUpgradeDrain: true) : null;
+            selfRelaunchRetryAfterTick = failedRelaunchRetry is not null ? tick : null;
             (pendingSelfRelaunch, upgradeDrain) = (null, null);
             selfRelaunchDrainStartedAt = null;
-            relaunchGateAdmission.Reset();
             selfRelaunchDrainCap.Reset();
             canaryDrain.ResetAfterDeclinedHandoff();
             return new(SelfRelaunchDrainDisposition.Proceed);
         }
-
         TerminalGoalSweepResult? Sweep() =>
             _sweep(kernel, ProtectedOperatorIntentGoalIds(kernel, checkpointHeldGoals), !drain.IsDraining);
 
@@ -739,9 +736,11 @@ internal sealed partial class ConductorBatchLoop
                 RunJanitorialPhase("main-full-verification-poll", totalTicks + 1, () => { mainVerification.Poll(); return true; });
             if (pendingSelfRelaunch is null &&
                 deferredSelfRelaunch is { } retry &&
-                totalTicks >= selfRelaunchRetryAfterTick)
+                totalTicks >= selfRelaunchRetryAfterTick &&
+                (failedRelaunchRetry is not { RetryScheduled: true } || maxIterations is null || totalTicks < maxIterations))
             {
-                (pendingSelfRelaunch, upgradeDrain) = retry;
+                (pendingSelfRelaunch, upgradeDrain) = (retry.Request, retry.RecheckUpgradeDrain
+                    ? StartUpgradeDrain(retry.Request, kernel, totalTicks + 1, TimeSpan.Zero) : retry.UpgradeDrain);
                 deferredSelfRelaunch = null;
                 selfRelaunchRetryAfterTick = null;
                 selfRelaunchDrainStartedAt = _utcNow();
@@ -893,17 +892,13 @@ internal sealed partial class ConductorBatchLoop
             var sweepCpuStart = ReadProcessCpu();
             var sweepResult = RunJanitorialPhase("sweep", nextTick, Sweep);
             if (sweepResult is not null)
-            {
                 RunJanitorialPhase("sweep-progress-output", nextTick, () =>
                 {
                     foreach (var sweepEvent in sweepResult.Events.Concat(sweepResult.OwnedRoots?.OperatorEvents ?? []))
                         EmitProgress(sweepEvent);
                     return true;
                 }, isolateFailures: false);
-            }
-            var sweepTerminalizedGoalIds = RunJanitorialPhase(
-                "persist-sweep-terminalizations",
-                nextTick,
+            var sweepTerminalizedGoalIds = RunJanitorialPhase("persist-sweep-terminalizations", nextTick,
                 () => PersistSweepTerminalizations(
                     sweepResult, kernel, checkpointGoalTick, persistGoalTick, checkpointHeldGoals, nextTick, preTickTimingLines, busyWriteDelay, preSweepBaseline)) ?? [];
             RunJanitorialPhase("sweep-landing-receipt-recovery", nextTick, () =>
@@ -917,16 +912,20 @@ internal sealed partial class ConductorBatchLoop
                 _recoverInterruptedDispatches(kernel);
                 return true;
             });
+            if (!drain.IsDraining && pendingSelfRelaunch is null && _runningBuildCommit is not null && _workspace is { } lagWorkspace)
+                RunJanitorialPhase("startup-build-lag-relaunch", nextTick, () =>
+                {
+                    var lagReceipt = StartupBuildLagRelaunchDetector.Detect(lagWorkspace.ExecutionDirectory,
+                        lagWorkspace.IntegrationBranch, _runningBuildCommit, kernel.Goals.Select(goal => goal.Id.Value), _relaunchHeadSuppression);
+                    if (lagReceipt is not null) HandleLandingRelaunch(nextTick, lagReceipt);
+                    return true;
+                });
             // Reserve before any dispatch, gate acquisition, landing or next intent application.
             if (!drain.IsDraining && pendingSelfRelaunch is null && _selfRelaunchEnabled && _homeBuildRelaunchCoordinator is { } coordinator)
-                pendingSelfRelaunch = RunJanitorialPhase("self-relaunch-reservation", nextTick,
-                    () => coordinator.TryReserve(nextTick, HomeBuildBlockers), isolateFailures: false);
+                pendingSelfRelaunch = RunJanitorialPhase("self-relaunch-reservation", nextTick, () => coordinator.TryReserve(nextTick, HomeBuildBlockers), isolateFailures: false);
             if (!drain.IsDraining && pendingSelfRelaunch is not null)
             {
-                var drainOutcome = RunJanitorialPhase(
-                    "self-relaunch-drain",
-                    nextTick,
-                    () => DrainSelfRelaunch(nextTick));
+                var drainOutcome = RunJanitorialPhase("self-relaunch-drain", nextTick, () => DrainSelfRelaunch(nextTick));
                 drainOutcome?.ThrowIfFaulted();
                 if (drainOutcome is null || drainOutcome.Disposition == SelfRelaunchDrainDisposition.ContinueTick)
                 {
@@ -941,46 +940,9 @@ internal sealed partial class ConductorBatchLoop
                             drainIntentBoundary.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries,
                                 escalatedGoals, completedGoals, reapedGoals, goalProjectionCache);
                             foreach (var line in drainIntentBoundary.Lines) EmitProgress(line);
-                            intentBoundary = drainIntentBoundary;
                             return true;
                         }, isolateFailures: false);
                     }
-                    if (drainOutcome?.HeldForRunningDispatches == true && selfRelaunchDrainStartedAt is { } drainStartedAt)
-                        RunJanitorialPhase("self-relaunch-drain-admission", nextTick, () =>
-                        {
-                            bool WithinDrainAdmissionWindow(int liveGates = 0) => ConductorRelaunchDrainGateAdmission.Decide(
-                                ConductorRelaunchDrainGateAdmission.WorkersOnlyHold(kernel, onlyGoalId), liveGates,
-                                upgradeDrain is not null, selfRelaunchDrainCap.Detached, _utcNow() - drainStartedAt, selfRelaunchDrainCap.Cap);
-                            if (!driver.ParallelAcceptanceEnabled || upgradeDrain is not null || watchSleep.IsStopRequested() ||
-                                !WithinDrainAdmissionWindow(_countLiveGroupedGates()) ||
-                                ConductorRelaunchDrainGateAdmission.HasLiveGates(driver, kernel.Goals))
-                                return false;
-                            var scoped = ConductorWorkingSet.SelectPreWalkGoals(kernel.Goals, onlyGoalId, intentBoundary,
-                                sweepTerminalizedGoalIds, checkpointHeldGoals, excludedGoals, setAsideGoals)
-                                .Where(goal => goal.Status == GoalStatus.Verified).ToArray();
-                            var eligibleForGate = ConductorRelaunchDrainGateAdmission.SelectCandidates(driver, scoped,
-                                goal => !intentBoundary.ChangedGoalIds.Contains(goal.Id) && ConductorWorkingSet.IsLoopEligibleGoal(goal, driver, goalProjectionCache));
-                            if (eligibleForGate.Length == 0) return false;
-                            var admission = new ConductorAcceptanceAdmissionHold(_workspace?.OrchestratorDirectory ?? leaseDirectory,
-                                _utcNow, line => EmitProgress(line), () => CountActiveAcceptanceForRestart(kernel, driver), nextTick);
-                            bool Suppress() => admission.Suppress(isDeferringMaxDurationStop, false) ||
-                                !WithinDrainAdmissionWindow() || watchSleep.IsStopRequested();
-                            if (Suppress()) { admission.Acknowledge(); return false; }
-                            List<string> lines = [];
-                            relaunchGateAdmission.Run(driver, eligibleForGate, _utcNow(), () =>
-                            {
-                                using var memo = driver.BeginTestImpactPlanTick();
-                                driver.BeginTick(kernel, nextTick);
-                                RunParallelAcceptanceBatch(eligibleForGate, scoped, scoped.Select(goal => goal.Id).ToHashSet(),
-                                    intentBoundary.ChangedGoalIds, kernel, driver, policy, completedGoals, escalatedGoals,
-                                    nextTick, lines, [], Suppress, drainAdmissionOnly: true);
-                            });
-                            admission.Acknowledge();
-                            foreach (var line in lines) EmitProgress(line);
-                            return TryPersistCheckpoint(persistTick, persistGoalTick, kernel, nextTick, onlyGoalId,
-                                "self-relaunch-drain-admission", null, busyWriteDelay,
-                                checkpointGoalTick: checkpointGoalTick, checkpointHeldGoalIds: checkpointHeldGoals);
-                        });
                     ConductorTickStepLedger.Measure("resolver-drain-observation", () =>
                         resolverObservation?.ObserveDrainPass(policy.PreTesterResolverObservationWindowId));
                     continue;
@@ -1132,7 +1094,8 @@ internal sealed partial class ConductorBatchLoop
                     !admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()))
                     RunJanitorialPhase("main-full-verification-idle", nextTick, () => idleVerification.Service(0,
                         () => CanAdmitIdleMainVerification(driver, policy.AcceptanceWidth, nextTick)));
-                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 || changedGoalIds.Count > 0)
+                if (preWalkIntentProcessed || preWalkIntentChangedGoalIds.Count > 0 || changedGoalIds.Count > 0 ||
+                    failedRelaunchRetry is { RetryScheduled: true })
                 {
                     totalTicks++;
                     var intentTickLines = new List<string>();
@@ -1222,7 +1185,7 @@ internal sealed partial class ConductorBatchLoop
                     ObserveDrain();
                     CompleteActivationTick(totalTicks);
                     resolverTick?.Complete();
-                    if (drain.IsDraining)
+                    if (drain.IsDraining || failedRelaunchRetry is { RetryScheduled: true })
                         continue;
                     if (!(keepAliveWhenIdle && watchInterval is not null))
                     {
@@ -1382,7 +1345,7 @@ internal sealed partial class ConductorBatchLoop
             var dispatchRecordWriteSkippedGoals = new HashSet<string>(StringComparer.Ordinal);
             var dispatchRecordWriteBoundGoalIds = new HashSet<GoalId>();
             using var testImpactPlanMemoScope = driver.BeginTestImpactPlanTick();
-            ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks));
+            ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks, changedGoalIds));
             var drainGoals = drain.IsDraining ? kernel.Goals.Where(goal =>
                 (onlyGoalId is null || goal.Id.Value == onlyGoalId) &&
                 !checkpointHeldGoals.ContainsKey(goal.Id.Value)).ToArray() : [];
@@ -1408,7 +1371,7 @@ internal sealed partial class ConductorBatchLoop
             driver.PhaseTimingSink = line => perGoalPhaseTimingLines.Add($"PHASE_TIMING tick={totalTicks} {line}");
             var goalWalkTimings = new List<GoalWalkTiming>();
             // Batch reconciliation needs tick context; its admission observations must not leak into the walk.
-            ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks));
+            ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks, changedGoalIds));
             admissionClock.Stop();
             _stepLedger.LeavePhase();
             EmitProgress(FormatPhaseTiming(totalTicks, "acceptance-admission", admissionClock.Elapsed,
@@ -1650,8 +1613,18 @@ internal sealed partial class ConductorBatchLoop
                 {
                     retryCounts.TryGetValue(goal.Id.Value, out var retries);
                     var retryAdvanceFaulted = false;
-                    while (retries < maxVerifyRetries && result.WasEscalated && VerifiedAcceptanceEscalationDecision.IsTransientVerificationFailure(result))
+                    while (retries < maxVerifyRetries &&
+                        result.WasEscalated && VerifiedAcceptanceEscalationDecision.IsTransientVerificationFailure(result))
                     {
+                        if (HoldsRelaunchAdmission())
+                        {
+                            const string retryDeferredReason = "Acceptance retry deferred to relaunch successor.";
+                            if (goal.Status == GoalStatus.AcceptanceFailed)
+                                kernel.RestoreVerifiedForClassifiedAcceptanceFailure(goal.Id, retryDeferredReason);
+                            result = ParallelAcceptanceHeld(goal, policy, retryDeferredReason);
+                            break;
+                        }
+
                         var nextRetry = retries + 1;
                         if (!TryAdvanceGoal(
                             () =>
@@ -1910,7 +1883,7 @@ internal sealed partial class ConductorBatchLoop
                 resolverTick?.Complete();
                 break;
             }
-            if (drain.IsDraining || (tickAdvanced == 0 && tickDone == 0))
+            if (drain.IsDraining || (tickAdvanced == 0 && tickDone == 0 && failedRelaunchRetry is not { RetryScheduled: true }))
             {
                 if (watchInterval is null && !drain.IsDraining)
                 {
@@ -2030,7 +2003,8 @@ internal sealed partial class ConductorBatchLoop
         return new BatchLoopSummary(totalTicks, totalAdvanced, totalHeld, totalEscalated, totalRetried, totalDone, stopRequested, handoff, stopReason, totalBlockedRechecks, GetSuccessfulLandingCount(landedGoalIds))
         {
             HomeBuildTarget = handedOffHomeBuild,
-            ResolverObservationHandoff = observationRenewal ? resolverObservation?.CloseForRenewal(_utcNow) : null
+            ResolverObservationHandoff = observationRenewal ? resolverObservation?.CloseForRenewal(_utcNow) : null,
+            PendingSelfRelaunch = observationRenewal && handedOffHomeBuild is null ? failedRelaunchRetry : null
         };
         }
         catch (Exception ex)
@@ -2241,14 +2215,8 @@ internal sealed partial class ConductorBatchLoop
         Console.WriteLine($"[conduct --loop] Handoff skipped: {handoff.Reason ?? "not-started"}");
     }
 
-    private static void EmitSelfRelaunchRollback(
-        int tick,
-        string goalId,
-        string phase,
-        string reason) =>
-        EmitProgress(
-            $"LOOP_RELAUNCH_ROLLBACK tick={tick} goal={goalId} phase={SanitizeHandoffDetail(phase)} " +
-            $"rolledBack=true continuing=true reason={SanitizeHandoffDetail(reason)}");
+    private static void EmitSelfRelaunchRollback(int tick, string goalId, string phase, string reason) =>
+        EmitProgress(ConductorDiagnosticText.FormatRelaunchRollback(tick, goalId, phase, reason, SanitizeHandoffDetail));
 
     private T? RunJanitorialPhase<T>(string phase, int tick, Func<T> action, bool isolateFailures = true) =>
         _janitorialPhases.Run(phase, tick, action, isolateFailures);

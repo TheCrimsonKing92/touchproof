@@ -52,18 +52,48 @@ internal sealed partial class ConductorDriver
     internal const string CandidateDeclineLifecycleNotVerified = "lifecycle-not-verified";
     internal const string CandidateDeclineVerificationIncomplete = "verification-incomplete";
     internal const string CandidateDeclineHoldActive = "hold-active";
+    private const string CandidateDeclinePreAdmissionIntegration = "pre-admission-integration";
 
     internal ConductorParallelAcceptanceCandidate? TryBuildParallelAcceptanceCandidate(
         Goal goal,
         ConductorAutonomyPolicy policy,
         int slotIndex,
-        out string? reason)
+        out string? reason) =>
+        BuildParallelAcceptanceCandidate(goal, policy, slotIndex, integrateMain: true, out reason, out _);
+
+    private ConductorParallelAcceptanceCandidate? BuildParallelAcceptanceCandidate(
+        Goal goal,
+        ConductorAutonomyPolicy policy,
+        int slotIndex,
+        bool integrateMain,
+        out string? reason,
+        out ConductorAdvanceResult? integrationOutcome)
     {
+        integrationOutcome = null;
         reason = ParallelAcceptanceEligibility.GetDeclineReason(goal, policy.GetTransitionDecision(GoalLifecycleState.Verified),
             GetFacts,
             subject => HasActiveApparatusHold(subject, out _) || HasActiveOwnerReviewHold(subject, out _, out _));
         if (reason is not null) return null;
-        var acceptanceHeads = _resolveAcceptanceHeads(goal);
+
+        (string? BranchHeadSha, string? MainHeadSha) acceptanceHeads;
+        if (integrateMain && !_parallelAcceptanceAttemptCoordinator.HasLiveAttempt(goal.Id.Value))
+        {
+            using var mutation = _tryAcquireEvidenceMutationLease(goal, "conductor:pre-acceptance-integration")
+                ?? throw new EvidenceMutationLeaseUnavailableException(
+                    $"Unable to acquire the evidence mutation lease for pre-acceptance integration of goal {goal.Id.Value[..8]}.");
+            integrationOutcome = RebaseBeforeAcceptance(goal, goal.Id.Value[..8], policy, applySideEffects: true, out _);
+            if (integrationOutcome is not null)
+            {
+                reason = CandidateDeclinePreAdmissionIntegration;
+                return null;
+            }
+            acceptanceHeads = _resolveAcceptanceHeads(goal);
+        }
+        else
+        {
+            acceptanceHeads = _resolveAcceptanceHeads(goal);
+        }
+
         if (_soloBaselineRepair?.TryDeclineAdmission(goal, acceptanceHeads.BranchHeadSha, acceptanceHeads.MainHeadSha, out reason) == true) return null;
         ParallelAcceptanceEligibility.ValidateSlot(goal, slotIndex, _parallelAcceptanceAttemptCoordinator.HasLiveAttempt,
             TryGetActiveEvidenceMutationLease, GetAcceptanceSlotCount);

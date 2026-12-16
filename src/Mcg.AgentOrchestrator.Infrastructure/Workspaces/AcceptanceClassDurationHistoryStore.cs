@@ -11,7 +11,7 @@ internal static class AcceptanceClassDurationHistoryStore
     internal const string FileName = "acceptance-class-duration-history.json";
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     internal sealed record Sample(string AttemptId, string Lane, string ClassName, double Seconds,
-        double? SlotHeldSeconds = null, int? SlotCount = null);
+        double? SlotHeldSeconds = null, int? SlotCount = null, int? ConcurrentLaneCount = null);
     internal sealed record MedianObservation(double Seconds, int SampleCount);
     private sealed record Store(int Version, Dictionary<string, List<Sample>> Classes);
 
@@ -31,7 +31,7 @@ internal static class AcceptanceClassDurationHistoryStore
                         .Select(sample => sample.SlotHeldSeconds!.Value).ToArray();
                     var slots = samples.Where(sample => sample.SlotCount.HasValue)
                         .Select(sample => (double)sample.SlotCount!.Value).ToArray();
-                    return new AcceptanceLaneWallModel.Input(AcceptanceBalancedLanePacker.Median(samples.Select(sample => sample.Seconds)),
+                    return new AcceptanceLaneWallModel.Input(NearestRankP75(samples.Select(sample => sample.Seconds)),
                         held.Length == 0 ? null : AcceptanceBalancedLanePacker.Median(held),
                         slots.Length == 0 ? null : (int)Math.Ceiling(AcceptanceBalancedLanePacker.Median(slots)));
                 }, StringComparer.Ordinal);
@@ -43,9 +43,18 @@ internal static class AcceptanceClassDurationHistoryStore
         }
     }
 
+    private static double NearestRankP75(IEnumerable<double> values)
+    {
+        var sorted = values.Order().ToArray();
+        if (sorted.Length == 0) throw new ArgumentException("A percentile requires observations.", nameof(values));
+        var rank = (int)Math.Ceiling(0.75 * sorted.Length);
+        return sorted[rank - 1];
+    }
+
     private static bool ValidModelFields(Sample sample) =>
         (sample.SlotHeldSeconds is null || double.IsFinite(sample.SlotHeldSeconds.Value) && sample.SlotHeldSeconds >= 0) &&
-        (sample.SlotCount is null || sample.SlotCount > 0);
+        (sample.SlotCount is null || sample.SlotCount > 0) &&
+        (sample.ConcurrentLaneCount is null || sample.ConcurrentLaneCount > 0);
 
     internal static IReadOnlyDictionary<string, double> ReadMedians(string worktreePath, int window) =>
         ReadMedians(worktreePath, window, out _);

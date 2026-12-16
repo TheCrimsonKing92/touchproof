@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using Mcg.AgentOrchestrator.Core;
 using Microsoft.Data.Sqlite;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -24,7 +26,8 @@ internal readonly record struct SoloRepairCheckTransitionOutcome(
     internal bool IsTerminal => State is SoloRepairCheckState.CheckCompleted or SoloRepairCheckState.CheckUnresolved;
 }
 
-internal sealed record SoloRepairAttributionEscalationCheckpoint(string FindingSet, string? PreviousDeliveryKey);
+internal sealed record SoloRepairAttributionEscalationCheckpoint(
+    string FindingSet, string? PreviousDeliveryKey, string? MessageKey = null);
 
 internal static class SoloBaselineRepairTransitions
 {
@@ -90,14 +93,25 @@ internal static class SoloBaselineRepairTransitions
             SoloRepairAttributionEvent.Accepted settled => (settled.Request, settled.Reason.ToString(), settled.Receipt?.Proof),
             _ => throw new ArgumentOutOfRangeException(nameof(observation))
         };
-        // A re-check of an operator resolution gets the existing budget for the destination pair.
-        var firstWaitAt = (recheckingOperatorResolution ? row?.FirstWaitAt : ReadAttributionFirstWait(transaction, pair)) ?? now;
+        // An existing pair owns its recorded deadline. Operator re-checks start their own lineage.
+        var carriedFirstWaitAt = row is null && !recheckingOperatorResolution
+            ? ReadAttributionFirstWait(transaction, pair) : null;
+        var originalFirstWaitAt = row?.OriginalFirstWaitAt;
+        var firstWaitAt = row?.FirstWaitAt ?? carriedFirstWaitAt ?? now;
+        if (row is null && carriedFirstWaitAt is { } carried && now - carried >= AttributionBudget.Ticks &&
+            observation is SoloRepairAttributionEvent.WaitObserved or SoloRepairAttributionEvent.Unresolved)
+        {
+            originalFirstWaitAt = carried;
+            firstWaitAt = now;
+        }
         var state = observation is SoloRepairAttributionEvent.Unresolved
             ? SoloRepairAttributionState.ProofUnresolved : SoloRepairAttributionState.AttributionWaiting;
         var requestKey = request?.Key ?? row?.RequestKey;
         var check = requestKey is null ? null : ReadCheck(transaction, requestKey);
         var reconciled = observation is (SoloRepairAttributionEvent.WaitObserved or SoloRepairAttributionEvent.Unresolved) &&
             request is not null && check is not null ? ReconcileAttributionProof(store, transaction, request, check) : null;
+        var focusedResultUnresolved = originalFirstWaitAt is not null &&
+            observation is SoloRepairAttributionEvent.Unresolved { Request: not null };
 
         string? disposition = null;
         if (observation is SoloRepairAttributionEvent.Accepted ||
@@ -113,25 +127,29 @@ internal static class SoloBaselineRepairTransitions
         }
         // A recovered classification still needs the coordinator's current-pair and conflict checks.
         // Return it for that decision before evaluating the deadline on the resulting observation.
-        else if (reconciled is null && now - firstWaitAt >= AttributionBudget.Ticks)
+        else if (reconciled is null && (focusedResultUnresolved || now - firstWaitAt >= AttributionBudget.Ticks))
         {
             state = SoloRepairAttributionState.AttributionEscalated;
-            var unresolvedDetail = observation is SoloRepairAttributionEvent.Unresolved ? detail : check?.Result?.Detail ?? detail;
-            var budgetDetail = recheckingOperatorResolution ? "The focused attribution re-check reached the bound."
+            var unresolvedDetail = observation is SoloRepairAttributionEvent.Unresolved
+                ? detail : check?.Result?.Detail ?? detail;
+            var reason = focusedResultUnresolved ? "after an inconclusive focused result"
+                : $"at the {AttributionBudgetMinutes}-minute deadline";
+            var context = recheckingOperatorResolution ? "The focused attribution re-check reached the bound."
                 : "The total wait across revision pairs reached the bound.";
-            disposition = $"AttributionEscalated at the {AttributionBudgetMinutes}-minute deadline for finding " +
-                $"{pair.FindingKey}. {budgetDetail} {detail}";
+            if (originalFirstWaitAt is not null)
+            {
+                context = requestKey is null ? $"Revision pair {pair.Candidate} / {pair.Main}."
+                    : $"Revision pair {pair.Candidate} / {pair.Main}, focused request {requestKey}.";
+            }
+            disposition = $"AttributionEscalated {reason} for finding {pair.FindingKey}. {context} {detail}";
             if (unresolvedDetail != detail) disposition += $" {unresolvedDetail}";
         }
 
         var staged = check?.StagedJson is { } stagedJson ? Deserialize(stagedJson) : null;
-        var evidence = JsonSerializer.Serialize(new
-        {
-            Detail = detail,
-            Stage = requestKey is null ? null : (check?.State ?? SoloRepairCheckState.Requested).ToString(),
-            CheckDetail = reconciled?.Detail ?? check?.Result?.Detail ?? staged?.Detail,
-            Proof = reconciled?.Proof ?? proof ?? check?.Result?.Proof ?? staged?.Proof
-        });
+        var evidence = JsonSerializer.Serialize(new AttributionEvidence(detail,
+            requestKey is null ? null : (check?.State ?? SoloRepairCheckState.Requested).ToString(),
+            reconciled?.Detail ?? check?.Result?.Detail ?? staged?.Detail,
+            reconciled?.Proof ?? proof ?? check?.Result?.Proof ?? staged?.Proof, originalFirstWaitAt));
         if (row is not null && row.FirstWaitAt == firstWaitAt && row.LastTick == tick &&
             row.ObservationId == observationId && row.State == state &&
             row.RequestKey == requestKey && row.Evidence == evidence)
@@ -140,6 +158,9 @@ internal static class SoloBaselineRepairTransitions
         WriteAttribution(transaction, pair, tick, now, firstWaitAt, state, observationId, requestKey, evidence, disposition);
         return new(SoloRepairCheckTransitionKind.Applied, state, disposition, firstWaitAt, Reconciled: reconciled);
     }
+
+    private sealed record AttributionEvidence(string Detail, string? Stage, string? CheckDetail, SoloAcceptanceArtifact? Proof,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? OriginalFirstWaitAt);
 
     private static bool Qualifies(SoloRepairAttributionEvent.Accepted accepted) => accepted.Reason switch
     {
@@ -201,11 +222,15 @@ internal static class SoloBaselineRepairTransitions
 
     private static long? ReadAttributionFirstWait(SqliteTransaction transaction, SoloRepairAttributionPair pair)
     {
-        // Superseded rows also carry the original wait, including rows written before pair moves preserved it.
+        // The audit time identifies the unresolved lineage even when a pair received a later deadline.
         using var command = SoloBaselineRepairStore.Command(transaction.Connection!, """
-            SELECT MIN(first_wait_at_utc_ticks) FROM solo_repair_attribution_wait
-            WHERE goal = $goal AND finding_key = $finding AND state <> $accepted
-                AND first_wait_at_utc_ticks >= COALESCE((
+            WITH unresolved_waits AS (
+                SELECT COALESCE(json_extract(evidence, '$.OriginalFirstWaitAt'), first_wait_at_utc_ticks) AS original_wait
+                FROM solo_repair_attribution_wait
+                WHERE goal = $goal AND finding_key = $finding AND state <> $accepted
+            )
+            SELECT MIN(original_wait) FROM unresolved_waits
+            WHERE original_wait >= COALESCE((
                     SELECT MAX(COALESCE(resolution_at_utc_ticks, disposition_at_utc_ticks))
                     FROM solo_repair_attribution_wait
                     WHERE goal = $goal AND finding_key = $finding AND state = $accepted
@@ -407,7 +432,8 @@ internal static class SoloBaselineRepairTransitions
     private static AttributionRow? ReadAttribution(SqliteConnection db, SqliteTransaction? transaction, SoloRepairAttributionPair pair)
     {
         using var command = SoloBaselineRepairStore.Command(db, """
-            SELECT state, first_wait_at_utc_ticks, last_tick, observation_id, request_key, evidence, disposition_detail
+            SELECT state, first_wait_at_utc_ticks, last_tick, observation_id, request_key, evidence, disposition_detail,
+                json_extract(evidence, '$.OriginalFirstWaitAt')
             FROM solo_repair_attribution_wait
             WHERE goal = $goal AND finding_key = $finding AND candidate = $candidate AND main = $main
             """, ("$goal", pair.Goal), ("$finding", pair.FindingKey), ("$candidate", pair.Candidate), ("$main", pair.Main));
@@ -415,11 +441,11 @@ internal static class SoloBaselineRepairTransitions
         using var reader = command.ExecuteReader();
         return reader.Read() ? new(Enum.Parse<SoloRepairAttributionState>(reader.GetString(0)), reader.GetInt64(1),
             reader.GetString(2), reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetString(5),
-            reader.IsDBNull(6) ? null : reader.GetString(6)) : null;
+            reader.IsDBNull(6) ? null : reader.GetString(6), reader.IsDBNull(7) ? null : reader.GetInt64(7)) : null;
     }
 
     private sealed record AttributionRow(SoloRepairAttributionState State, long FirstWaitAt, string LastTick, string ObservationId,
-        string? RequestKey, string Evidence, string? Disposition);
+        string? RequestKey, string Evidence, string? Disposition, long? OriginalFirstWaitAt);
 
     internal static SoloRepairRevisionWaitTransitionOutcome Apply(
         SoloBaselineRepairStore store, SoloRepairRevisionWaitEvent waitEvent)

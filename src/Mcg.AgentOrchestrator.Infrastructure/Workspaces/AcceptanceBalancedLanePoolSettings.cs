@@ -5,7 +5,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal sealed class AcceptanceBalancedLanePoolSettings
 {
     public int LaneCount { get; init; } = 4;
-    public int HistoryWindow { get; init; } = 5;
+    public int HistoryWindow { get; init; } = 20;
     public string LaneNamePrefix { get; init; } = "Balanced";
     public string ResidualLaneName { get; init; } = "Infrastructure residual";
     public double DefaultClassSecondsWhenNoHistory { get; init; } = 1;

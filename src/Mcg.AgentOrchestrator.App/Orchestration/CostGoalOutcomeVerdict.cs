@@ -21,7 +21,12 @@ internal sealed record CostGoalOutcomeRecord(CostGoalOutcomeFiling Filing,
 {
     public IReadOnlyList<CostGoalOutcomeResult> PendingResults { get; init; } = [];
     public CostGoalOutcomeAdoption? Adoption { get; init; }
+    public IReadOnlyList<CostGoalOutcomeBackScoreEntry> BackScored { get; init; } = [];
 }
+
+internal sealed record CostGoalOutcomeBackScoreEntry(int LineIndex, CostGoalOutcomeResult Original,
+    OutcomeMetricBaseline OriginalBaseline, OutcomeMetricBaseline Recomputed, string Provenance,
+    CostGoalOutcomeResult? Replacement = null, CostGoalOutcomeBackScoreEntry? Prior = null);
 
 internal sealed record CostGoalOutcomeAdoption(string LandedHomeCommit, string AdoptedCommit, DateTimeOffset AdoptedAt);
 
@@ -269,7 +274,14 @@ internal static class CostGoalOutcomeVerdict
                 throw new ArgumentException("Outcome results must match the stored metric lines in filing order.", nameof(evaluated));
 
             var existing = record.FinalVerdicts.ToDictionary(result => result.LineIndex);
-            var effective = evaluated.Select(result => existing.GetValueOrDefault(result.LineIndex, result)).ToArray();
+            var backScored = record.BackScored.ToDictionary(entry => entry.LineIndex);
+            var effective = evaluated.Select(result =>
+            {
+                if (existing.TryGetValue(result.LineIndex, out var final)) return final;
+                return backScored.TryGetValue(result.LineIndex, out var entry)
+                    ? CostGoalOutcomeBackScore.DescribeScope(result, entry)
+                    : result;
+            }).ToArray();
             var finals = effective.Where(result => result.State != CostGoalOutcomeState.Pending).ToArray();
             var pending = effective.Where(result => result.State == CostGoalOutcomeState.Pending).ToArray();
             var hasNewFinals = finals.Length > existing.Count;
@@ -280,7 +292,15 @@ internal static class CostGoalOutcomeVerdict
                 if (hasNewFinals && note is null && record.Filing.SourceBacklogItemId is not null &&
                     finals.Any(result => result.State == CostGoalOutcomeState.Missed))
                     note = BacklogNote(goalId, effective);
-                record = record with { FinalVerdicts = finals, PendingResults = pending, BacklogNote = note };
+                record = record with
+                {
+                    FinalVerdicts = finals,
+                    PendingResults = pending,
+                    BacklogNote = note,
+                    BackScored = record.BackScored.Select(entry =>
+                        entry.Replacement is null && effective[entry.LineIndex].State != CostGoalOutcomeState.Pending
+                            ? entry with { Replacement = effective[entry.LineIndex] } : entry).ToArray()
+                };
                 store.Write(goalId, record);
             }
 
@@ -288,8 +308,13 @@ internal static class CostGoalOutcomeVerdict
             {
                 var state = StateName(result.State);
                 var eventId = FormattableString.Invariant($"outcome-verdict:{goalId}:{result.LineIndex}:{state}");
-                if (!events.AppendRequired("cost-goal-outcome-verdict", goalId.Value,
-                        $"OUTCOME_VERDICT goal={goalId} {Describe(result)}", eventId: eventId))
+                var detail = $"OUTCOME_VERDICT goal={goalId} {Describe(result)}";
+                if (backScored.TryGetValue(result.LineIndex, out var entry))
+                {
+                    eventId += $":{entry.Provenance}";
+                    detail += $" provenance={entry.Provenance}";
+                }
+                if (!events.AppendRequired("cost-goal-outcome-verdict", goalId.Value, detail, eventId: eventId))
                     throw new IOException($"Could not append outcome verdict '{eventId}'.");
                 record = record with { EmittedLines = [.. record.EmittedLines, result.LineIndex] };
                 store.Write(goalId, record);

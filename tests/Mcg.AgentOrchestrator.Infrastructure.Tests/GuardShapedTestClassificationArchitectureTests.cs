@@ -31,6 +31,7 @@ public sealed class GuardShapedTestClassificationArchitectureTests
         new("AcceptanceGateHeartbeatTypesOwnershipTests", "Pins ownership of the extracted heartbeat and capture-limit types."),
         new("AcceptanceHermeticEnvironmentOwnershipTests", "Censuses hermetic launch callers for the acceptance environment contract."),
         new("AcceptanceHermeticGitConfigurationTests", "Checks the extracted hermetic Git configuration and environment callers."),
+        new("AcceptanceLaneWallModelReplayAccuracyTests", "Reads a committed replay fixture to measure lane wall prediction accuracy."),
         new("AcceptanceLaunchLockSummaryTests", "Checks the extracted launch-lock summary and verifier delegation."),
         new("AcceptanceOwnerProtectedFingerprintTests", "Copies fingerprint inputs into a synthetic candidate to exercise Git validation."),
         new("AcceptanceQueueTextViewCharacterizationTests", "Pins the acceptance queue view extraction to its owner and former caller."),

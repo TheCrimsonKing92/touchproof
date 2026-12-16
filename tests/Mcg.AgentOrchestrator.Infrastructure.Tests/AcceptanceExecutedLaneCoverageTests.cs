@@ -34,6 +34,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var drainCapLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorBatchLoopTestsSelfHandoffDrainCap).FullName!));
         Assert.StartsWith("DotnetBuildSlots ", drainCapLane.Name, StringComparison.Ordinal);
+        var forcedStopLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ConductorSupervisorForcedStopSparesGateTests).FullName!));
+        Assert.StartsWith("ProcessSpawning ", forcedStopLane.Name, StringComparison.Ordinal);
         var slowVisitLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorBatchLoopTestsSlowGoalVisitRecord).FullName!));
         Assert.StartsWith("DotnetBuildSlots ", slowVisitLane.Name, StringComparison.Ordinal);
@@ -55,6 +58,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var operatorVerdictLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(OperatorEvidenceWaitVerdictAnswerTests).FullName!));
         Assert.StartsWith("Balanced ", operatorVerdictLane.Name, StringComparison.Ordinal);
+        var reviewerMainIntegrationLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ReviewerEvidenceMainIntegrationTests).FullName!));
+        Assert.StartsWith("Balanced ", reviewerMainIntegrationLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,

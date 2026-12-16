@@ -1627,12 +1627,10 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                     return terminalSweep;
                 }
                 using var loopWakeSignal = watchInterval is not null
-                    ? new FileSystemWatcherConductorWakeSignal(context.Workspace.LogDirectory)
-                    : null;
-                var supervisorSetup = ConductorSupervisorLoopSetup.Create(supervisedChild,
-                    context.Workspace, GetFlagValue(parts, "--home-build-blocked-commit"));
-                var conductorOutputLogPath = Environment.GetEnvironmentVariable(
-                    ConductorContinuitySupervisor.StdoutLogPathEnvironmentVariable);
+                    ? new FileSystemWatcherConductorWakeSignal(context.Workspace.LogDirectory) : null;
+                var blockedActivationCommit = GetFlagValue(parts, "--home-build-blocked-commit");
+                var supervisorSetup = ConductorSupervisorLoopSetup.Create(supervisedChild, context.Workspace, blockedActivationCommit);
+                var conductorOutputLogPath = Environment.GetEnvironmentVariable(ConductorContinuitySupervisor.StdoutLogPathEnvironmentVariable);
                 var conductorDiagnosticPath = string.IsNullOrWhiteSpace(conductorOutputLogPath)
                     ? Path.Combine(context.Workspace.LogDirectory,
                         $"conduct-loop-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Environment.ProcessId}.crash.log")
@@ -1688,7 +1686,10 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                             adoptInheritedWorkers: noDispatch ? null : WorkerAdoptionTransfer.CreateDefault(context.Workspace.SqliteStatePath,
                                 goalIds => context.ReloadKernel(goalIds))),
                         blockedRecheckHeartbeatInterval: reconcileSweepOptions.HeartbeatInterval, countLiveGroupedGates: () => loopDriver.CountLiveGroupedGateAttempts(relaunchBlockingOnly: supervisorSetup.HomeBuildAdoption is null),
-                        workspace: context.Workspace).WithUnintendedExitDiagnostics(conductorDiagnosticPath, conductorOutputLogPath);
+                        workspace: context.Workspace, initialPendingSelfRelaunch: PendingSelfRelaunchState.ReadLaunch(parts, continuityExitArtifactPath),
+                        runningBuildCommit: noDispatch || supervisorSetup.HomeBuildAdoption is not null ? null : SystemConductorSupervisorHandoffSeam.ReadOwnBuild().CommitSha,
+                        relaunchHeadSuppression: PendingSelfRelaunchState.ReadHeadSuppression(parts, continuityExitArtifactPath, blockedActivationCommit))
+                        .WithUnintendedExitDiagnostics(conductorDiagnosticPath, conductorOutputLogPath);
                     if (!noDispatch)
                         batchLoop.WithSteward(ConductorStewardHost.CreateDefault(context.Workspace, loopPolicy.Features.Steward, () => ResolveConductorPolicy(loopPolicyName, context.Workspace.OrchestratorDirectory).Policy))
                         .WithJudgePanel(ConductorJudgePanelHost.CreateDefault(context.Workspace))
@@ -1735,8 +1736,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                 }
                 if (!string.IsNullOrWhiteSpace(continuityExitArtifactPath))
                 {
-                    ConductorContinuityExitArtifact.Write(
-                        continuityExitArtifactPath,
+                    ConductorContinuityExitArtifact.Write(continuityExitArtifactPath,
                         ConductorContinuityExitArtifactFactory.FromLoopSummary(
                             loopSummary, supervisorSetup.DelegateSelfRelaunchToSupervisor));
                 }

@@ -5,6 +5,9 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Parallel-safe: scripted process host, per-scenario clocks and unique exit artifact directories.
 public sealed class ConductorContinuitySupervisorTickStallTests
 {
+    private const string DrainLine = "LOOP_RELAUNCH_DRAIN tick=4 goal=g active=1 admitting=false";
+    private const string LiveGateDrainLine = DrainLine + " liveGates=1 admittedGates=1";
+
     [Xunit.Fact]
     public async Task FirstTickOutputPastSilenceWindowIsAdopted()
     {
@@ -252,6 +255,49 @@ public sealed class ConductorContinuitySupervisorTickStallTests
     }
 
     [Xunit.Fact]
+    public async Task LiveGateDrainPastTickEndBudgetIsNeverStopped()
+    {
+        var clock = new AdvancingClock();
+        var originalDeadline = clock.GetUtcNow().AddMinutes(2);
+        var run = await RunDrainingSuccessor(clock, [LiveGateDrainLine, LiveGateDrainLine, LiveGateDrainLine],
+            stopGracefully: true);
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.Equal(2, run.Host.Requests.Count);
+        Assert.True(clock.GetUtcNow() > originalDeadline);
+        Assert.Empty(run.Actions);
+        Assert.DoesNotContain(run.Events.Events, e => e.Operation == "tick-stall");
+        Assert.Equal(new[] { TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(90),
+            TimeSpan.FromSeconds(90) }, run.Delays);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(" liveGates=0 admittedGates=0")]
+    [Xunit.InlineData("")]
+    [Xunit.InlineData(" liveGates=-1")]
+    public async Task NonLiveDrainLeavesTickEndDeadlineInForce(string gateCounts)
+    {
+        var clock = new AdvancingClock();
+        var lastTickEndAt = clock.GetUtcNow();
+        var run = await RunDrainingSuccessor(clock, [DrainLine + gateCounts]);
+
+        AssertTickEndStall(run, lastTickEndAt.AddMinutes(2), lastTickEndAt);
+        Assert.Equal(TimeSpan.FromMinutes(2), Assert.Single(run.Delays));
+    }
+
+    [Xunit.Fact]
+    public async Task StoppedLiveGateDrainStallsOneBudgetAfterLastLine()
+    {
+        var clock = new AdvancingClock();
+        var lastTickEndAt = clock.GetUtcNow();
+        var lastLiveGateLineAt = lastTickEndAt.AddMinutes(3);
+        var run = await RunDrainingSuccessor(clock, [LiveGateDrainLine, LiveGateDrainLine, DrainLine + " liveGates=0"]);
+
+        AssertTickEndStall(run, lastLiveGateLineAt.AddMinutes(2), lastTickEndAt);
+        Assert.Equal(new[] { TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(90) }, run.Delays);
+    }
+
+    [Xunit.Fact]
     public async Task PlainLaunchIsWatchedAndRelaunched()
     {
         var events = new RecordingEvents();
@@ -426,6 +472,97 @@ public sealed class ConductorContinuitySupervisorTickStallTests
         var exit = await supervisor.RunAsync(["conduct", "--loop"], "C:\\repo", ArtifactDirectory(),
             "default", "default").WaitAsync(TestContext.Current.CancellationToken);
         return new(exit, host, events, actions, delays);
+    }
+
+    private static async Task<ScenarioResult> RunDrainingSuccessor(AdvancingClock clock, string[] drainLines,
+        bool stopGracefully = false)
+    {
+        var events = new RecordingEvents();
+        var actions = new List<string>();
+        var delays = new List<TimeSpan>();
+        var childExit = new TaskCompletionSource<ConductorSupervisorProcessResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        ConductorSupervisorProcessRequest? successor = null;
+        var host = new ScriptedHost((request, index, token) =>
+        {
+            if (index == 0)
+            {
+                ConductorContinuityExitArtifact.Write(request.ExitArtifactPath, new("max-duration", 1, 1, true));
+                return Task.FromResult(new ConductorSupervisorProcessResult(0, 100));
+            }
+
+            if (index == 1)
+            {
+                successor = request;
+                request.OnProcessStarted?.Invoke(4242);
+                request.OnStandardOutputLine!("LOOP_READY lock=acquired");
+                request.OnStandardOutputLine("LOOP_START tick=0");
+                for (var tick = 1; tick <= 3; tick++)
+                    request.OnStandardOutputLine($"TICK_END tick={tick} activation=true");
+                token.Register(() =>
+                {
+                    actions.Add("stop");
+                    childExit.TrySetResult(new(-1, 4242, TerminationConfirmed: true));
+                });
+                return childExit.Task;
+            }
+
+            Assert.Equal(2, index);
+            ConductorContinuityExitArtifact.Write(request.ExitArtifactPath, new("stop-file", 1, 0, false));
+            return Task.FromResult(new ConductorSupervisorProcessResult(0, 102));
+        });
+        var supervisor = new ConductorContinuitySupervisor(host, events,
+            timeProvider: clock, delay: (_, _) => Task.CompletedTask,
+            inspectStores: () => [new("fixture-store", "fixture.db", 1, 1)],
+            stageSuccessor: _ => Prepared(), dotnetPath: "dotnet-test", activationHealthyTicks: 3,
+            activationDelay: (_, _) => throw new InvalidOperationException("Already healthy"),
+            tickStallBudget: TimeSpan.FromMinutes(2), outputSilenceBudget: TimeSpan.FromMinutes(10),
+            tickStallDelay: (duration, _) =>
+            {
+                delays.Add(duration);
+                if (delays.Count <= drainLines.Length)
+                {
+                    // Deliver the line while the current deadline is still pending.
+                    var timeAfterLine = TimeSpan.FromSeconds(30);
+                    Assert.True(duration >= timeAfterLine);
+                    clock.Advance(duration - timeAfterLine);
+                    successor!.OnStandardOutputLine!(drainLines[delays.Count - 1]);
+                    clock.Advance(timeAfterLine);
+                }
+                else if (stopGracefully)
+                {
+                    ConductorContinuityExitArtifact.Write(successor!.ExitArtifactPath, new("stop-file", 4, 0, false));
+                    childExit.SetResult(new(0, 4242));
+                }
+                else
+                {
+                    clock.Advance(duration);
+                }
+
+                return Task.CompletedTask;
+            },
+            dumpCapture: new ScriptedDump((_, _, _) =>
+            {
+                actions.Add("dump");
+                return Task.FromResult(ConductorDumpCaptureResult.NotCaptured("fixture"));
+            }),
+            verifyRunClosure: (folder, _, _) => new(true, folder, 0, 0, "none", "fixture"));
+
+        var exit = await supervisor.RunAsync(["conduct", "--loop"], "C:\\repo", ArtifactDirectory(),
+            "default", "default").WaitAsync(TestContext.Current.CancellationToken);
+        return new(exit, host, events, actions, delays);
+    }
+
+    private static void AssertTickEndStall(ScenarioResult run, DateTimeOffset expectedAt, DateTimeOffset lastTickEndAt)
+    {
+        Assert.Equal(0, run.ExitCode);
+        Assert.Equal(3, run.Host.Requests.Count);
+        Assert.Equal(new[] { "dump", "stop" }, run.Actions);
+        var stall = Assert.Single(run.Events.Events.Where(e => e.Operation == "tick-stall" && e.Status == "detected"));
+        Assert.Equal(expectedAt, stall.OccurredAt);
+        using var payload = JsonDocument.Parse(stall.PayloadJson!);
+        Assert.Equal("tick-end", payload.RootElement.GetProperty("trigger").GetString());
+        Assert.Equal(lastTickEndAt, payload.RootElement.GetProperty("lastTickEndAt").GetDateTimeOffset());
     }
 
     private static ConductorPreparedSuccessor Prepared() =>

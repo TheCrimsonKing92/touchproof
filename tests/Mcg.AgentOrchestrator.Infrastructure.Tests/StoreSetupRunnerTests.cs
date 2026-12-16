@@ -14,8 +14,159 @@ public sealed class StoreSetupRunnerTests
         var backup = Directory.CreateDirectory(Path.Combine(backupParent, "pre-upgrade-fixture")).FullName;
 
         var rehearsal = ConductorHandoffRehearsal.Bind(backup);
-        var binding = WorkspaceInvocationBinding.Parse(["conductor", "setup", .. rehearsal.SetupArguments]);
-        string? ReadEnvironment(string name) => rehearsal.Environment.TryGetValue(name, out var value) ? value : null;
+        try
+        {
+            RunRehearsalSetup(backup, rehearsal.SetupArguments, rehearsal.Environment, rehearsal.ScratchRoot, rehearsal.StateStorePath);
+            Assert.Equal(backup, Assert.Single(Directory.GetFileSystemEntries(backupParent)));
+            Assert.False(File.Exists(fixture.Workspace.SqliteStatePath));
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(rehearsal.Environment["TEMP"]);
+        }
+    }
+
+    [Fact]
+    public void RehearsalBinding_AllocatesDistinctFixedLengthTempOutsideBackup()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var shortBackup = Path.Combine(fixture.Workspace.RootDirectory, "short");
+        var longBackup = Path.Combine(fixture.Workspace.RootDirectory, new string('b', 120));
+
+        var shortBinding = ConductorHandoffRehearsal.Bind(shortBackup);
+        var shortTemp = shortBinding.Environment["TEMP"];
+        try
+        {
+            var longBinding = ConductorHandoffRehearsal.Bind(longBackup);
+            var longTemp = longBinding.Environment["TEMP"];
+            try
+            {
+                AssertTempBinding(shortBackup, shortBinding.Environment);
+                AssertTempBinding(longBackup, longBinding.Environment);
+                Assert.Equal(shortTemp.Length, longTemp.Length);
+                Assert.NotEqual(shortTemp, longTemp);
+            }
+            finally
+            {
+                SharedTestSupport.RemoveTempDirectory(longTemp);
+            }
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(shortTemp);
+        }
+
+        static void AssertTempBinding(string backup, IReadOnlyDictionary<string, string> environment)
+        {
+            var temp = environment["TEMP"];
+            Assert.True(Directory.Exists(temp));
+            Assert.False(OrchestratorWorkspace.IsWithinDirectory(temp, backup));
+            Assert.Equal(Path.GetFullPath(OrchestratorTempRoot.GetRoot()), Path.GetDirectoryName(temp));
+            Assert.Equal(temp, environment["TMP"]);
+            Assert.Equal(temp, environment["TMPDIR"]);
+        }
+    }
+
+    [Fact]
+    public void RehearsalBinding_BackupBeyondLegacyTempLimit_CompletesSetup()
+    {
+        const int windowsPathLimit = 260;
+        var glanceStore = StoreSchemaRegistry.ProgressiveReviewGlanceCircuit;
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var backup = Path.Combine(fixture.Workspace.RootDirectory, "backup");
+        var legacyLength = StagedJournalPath(Path.Combine(backup, "rehearsal", "temp")).Length;
+        backup += new string('b', Math.Max(0, windowsPathLimit - legacyLength));
+        Assert.True(StagedJournalPath(Path.Combine(backup, "rehearsal", "temp")).Length >= windowsPathLimit);
+
+        var rehearsal = ConductorHandoffRehearsal.Bind(backup);
+        var temp = rehearsal.Environment["TEMP"];
+        try
+        {
+            RunRehearsalSetup(backup, rehearsal.SetupArguments, rehearsal.Environment, rehearsal.ScratchRoot, rehearsal.StateStorePath);
+
+            // In-process setup uses the machine temp. Exercise the child's snapshot path with the bound TEMP.
+            using var snapshot = new StoreInspectionSnapshot(Path.Combine(backup, glanceStore.Database), tempPath: temp);
+            Assert.True(OrchestratorWorkspace.IsWithinDirectory(snapshot.Connection.DataSource, temp));
+            Assert.Equal(glanceStore.CurrentVersion, StoreSchemaVersions.Read(snapshot.Connection, glanceStore.StoreName));
+            Assert.False(OrchestratorWorkspace.IsWithinDirectory(temp, backup));
+            Assert.True(StagedJournalPath(temp).Length < windowsPathLimit);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(temp);
+        }
+
+        static string StagedJournalPath(string temp) =>
+            Path.Combine(OrchestratorTempRoot.GetRoot(temp), "tmp", "store-inspection", new string('0', 12), "s.db-journal");
+    }
+
+    [Theory]
+    [InlineData(null, false, 2)]
+    [InlineData("setup", false, 1)]
+    [InlineData("self-check", false, 2)]
+    [InlineData(null, true, 1)]
+    public void RehearsalRun_RemovesTempDirectoryOnEveryExit(string? failingStage, bool cancel, int expectedCalls)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var cancellation = new CancellationTokenSource();
+        var backup = Path.Combine(fixture.Workspace.RootDirectory, "backup");
+        string? temp = null;
+        var calls = 0;
+        var host = new RehearsalProcessHost((request, token) =>
+        {
+            calls++;
+            var stageTemp = request.AdditionalEnvironment!["TEMP"];
+            temp ??= stageTemp;
+            Assert.Equal(temp, stageTemp);
+            Assert.True(Directory.Exists(stageTemp));
+            File.WriteAllText(Path.Combine(stageTemp, "child.tmp"), "fixture");
+            if (cancel)
+            {
+                cancellation.Cancel();
+                throw new OperationCanceledException(token);
+            }
+
+            var stage = Path.GetFileNameWithoutExtension(request.ExitArtifactPath);
+            return new(stage == failingStage ? 1 : 0, ProcessId: 1234);
+        });
+        var rehearsal = new ConductorHandoffRehearsal(host, dotnetPath: "dotnet-fixture");
+        void Run() => rehearsal.Run(Path.Combine(backup, "successor.dll"), "commit", backup, cancellation.Token);
+
+        try
+        {
+            if (cancel)
+                Assert.Throws<OperationCanceledException>(Run);
+            else if (failingStage is not null)
+                Assert.Contains($"stage={failingStage} exit=1", Assert.Throws<InvalidOperationException>(Run).Message);
+            else
+                Run();
+
+            Assert.Equal(expectedCalls, calls);
+            Assert.NotNull(temp);
+            Assert.False(Directory.Exists(temp));
+            Assert.True(Directory.Exists(OrchestratorTempRoot.GetRoot()));
+        }
+        finally
+        {
+            if (temp is not null)
+                SharedTestSupport.RemoveTempDirectory(temp);
+        }
+    }
+
+    private sealed class RehearsalProcessHost(
+        Func<ConductorSupervisorProcessRequest, CancellationToken, ConductorSupervisorProcessResult> run)
+        : IConductorSupervisorProcessHost
+    {
+        public Task<ConductorSupervisorProcessResult> RunAsync(
+            ConductorSupervisorProcessRequest request, CancellationToken cancellationToken) =>
+            Task.FromResult(run(request, cancellationToken));
+    }
+
+    private static void RunRehearsalSetup(string backup, IReadOnlyList<string> setupArguments,
+        IReadOnlyDictionary<string, string> environment, string scratchRoot, string stateStorePath)
+    {
+        var binding = WorkspaceInvocationBinding.Parse(["conductor", "setup", .. setupArguments]);
+        string? ReadEnvironment(string name) => environment.TryGetValue(name, out var value) ? value : null;
         var project = OrchestratorProjectSelection.FromArgs(binding.CommandArgs,
             ReadEnvironment(OrchestratorProjectSelection.ProjectEnvironmentVariable));
         var tenant = OrchestratorTenantSelection.FromArgs(project.CommandArgs,
@@ -24,13 +175,13 @@ public sealed class StoreSetupRunnerTests
             ReadEnvironment(OrchestratorProjectSelection.ProjectEnvironmentVariable),
             ReadEnvironment(OrchestratorTenantSelection.TenantEnvironmentVariable), project, tenant);
         var registry = OrchestratorProjectRegistry.CreateDefault(ReadEnvironment);
-        var workspace = SelectedProjectWorkspaceResolver.Resolve(registry.ResolveActiveProject(rehearsal.ScratchRoot,
+        var workspace = SelectedProjectWorkspaceResolver.Resolve(registry.ResolveActiveProject(scratchRoot,
             project.ProjectName), binding.RepositoryRoot, tenant.TenantName, registry);
 
         Assert.True(binding.DisposableFixture);
         Assert.Equal(backup, workspace.OrchestratorDirectory);
         Assert.Equal(Path.Combine(backup, "state.db"), workspace.SqliteStatePath);
-        Assert.Equal(workspace.SqliteStatePath, rehearsal.StateStorePath);
+        Assert.Equal(workspace.SqliteStatePath, stateStorePath);
         Assert.True(OrchestratorWorkspace.IsWithinDirectory(workspace.RootDirectory, backup));
         Assert.True(OrchestratorWorkspace.IsWithinDirectory(registry.RegistryDirectory, backup));
         binding.Verify(workspace);
@@ -43,9 +194,7 @@ public sealed class StoreSetupRunnerTests
         var exitCode = CliConductorCommand.Run(tenant.CommandArgs, workspace, output: output, error: error,
             verifyBinding: () => binding.Verify(workspace), invocationBinding: binding);
         Assert.True(exitCode == 0, error.ToString());
-        Assert.Equal("wal", SqliteOrchestratorStateRepository.VerifyJournalMode(rehearsal.StateStorePath));
-        Assert.Equal(backup, Assert.Single(Directory.GetFileSystemEntries(backupParent)));
-        Assert.False(File.Exists(fixture.Workspace.SqliteStatePath));
+        Assert.Equal("wal", SqliteOrchestratorStateRepository.VerifyJournalMode(stateStorePath));
     }
 
     [Fact]

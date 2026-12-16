@@ -18,8 +18,8 @@ internal sealed partial class ConductorDriver
 
     internal MergeTrainPrefixBisection.Runner CreateMergeTrainBisectionRunner(GoalId goalId) =>
         MergeTrainPrefixRunner.Create(_cohortWorkspace!, _cohortAcceptanceVerifier!, _cohortCleanupHooks, goalId,
-            (identity, token) => CohortPartitionStableSlotLeaseSource is { } source ? source(identity, token) :
-                _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(identity, token));
+            (identity, treeReference, token) => CohortPartitionStableSlotLeaseSource is { } source ? source(identity, token) :
+                _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(identity, token, treeReference: treeReference));
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ConductorAcceptanceCohortGateFault>
         _trainGateFaults = new(StringComparer.Ordinal);
@@ -224,7 +224,7 @@ internal sealed partial class ConductorDriver
                 {
                     toolResolution.Enter(workspace.Path);
                     stableSlotLease = _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLeaseInRounds(
-                        identity.Value, $"merge-train:{trainKey}", MergeTrainStableSlotRoundCount, cancellationToken);
+                        identity.Value, $"merge-train:{trainKey}", MergeTrainStableSlotRoundCount, cancellationToken, treeReference: workspace.CommitRevision);
                     if (stableSlotLease is null)
                     {
                         var detail = $"outcome={CohortStableSlotAcquisitionRounds.DeferredVerdict} train={identity.Value}";
@@ -243,11 +243,11 @@ internal sealed partial class ConductorDriver
                         MergeTrainRecheckRunner ?? MergeTrainFocusedRecheckRunner.CreateLiveRunner(_cohortAcceptanceVerifier, _cohortWorkspace),
                         stableSlotLease, _utcNow(), cancellationToken, detail => TryAppendGateProgressEvent(
                             new ConductEventLogWriter(_cohortWorkspace.ConductEventsLogPath), pendingRecheck.Culprit.GoalId.Value,
-                            detail, eventKind: "train-focused-recheck"));
-                    if (receipt is null)
-                        receipt = MergeTrainGateReceiptExecution.Run(_cohortAcceptanceVerifier, workspace.Path, identity, changedFiles,
+                            detail, eventKind: "train-focused-recheck"))
+                        ?? MergeTrainGateReceiptExecution.Run(_cohortAcceptanceVerifier, workspace.Path, identity, changedFiles,
                             _mergeTrainAcceptanceStore, stableSlotLease, policy, clock, _utcNow, cancellationToken, attemptId, _cohortCleanupHooks.BuildStorageRoot,
-                            CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId), _apparatusRedGate is { } gate ? new(gate.Index, goalsById[members[0].GoalId]) : null);
+                            CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId),
+                            MergeTrainFlakeLandingContext.CreateForConductor(_apparatusRedGate?.Index, goalsById[members[0].GoalId], () => RecurringUnrelatedHandler));
                 }
                 catch (AcceptanceInfrastructureDeferredException ex)
                     when (ex.ReasonCode == GateToolResolutionPreflight.MissingToolsReasonCode)
@@ -407,8 +407,8 @@ internal sealed partial class ConductorDriver
             }
             var memberRecheck = MergeTrainMemberRecheck.Run(receipt, attributed, messageSubjectFailure, attempt,
                 MergeTrainMemberRunner ?? MergeTrainMemberRecheckRunner.Create(_cohortAcceptanceVerifier, _cohortWorkspace,
-                    _cohortCleanupHooks, (runId, token) => CohortPartitionStableSlotLeaseSource is { } source
-                        ? source(runId, token) : _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(runId, token)),
+                    _cohortCleanupHooks, (runId, treeReference, token) => CohortPartitionStableSlotLeaseSource is { } source
+                        ? source(runId, token) : _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(runId, token, treeReference: treeReference)),
                 new MergeTrainMemberRecheckOutcomeCache(Path.Combine(_cohortWorkspace.OrchestratorDirectory, "merge-train-acceptance.db")),
                 (member, source) => RecordTrainImplicatedMember(member, receipt, [], source),
                 memberEjection =>

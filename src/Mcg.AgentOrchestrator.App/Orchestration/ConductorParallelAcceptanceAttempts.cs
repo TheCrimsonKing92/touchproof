@@ -598,7 +598,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     internal Action<Exception>? ReportAdmissionCensusFailure { get; set; }
     private readonly int _conductorGenerationId;
     private readonly Func<string, TimeSpan, IDisposable?> _tryAcquireAttemptWriterLease;
-    private readonly Func<string, string, CancellationToken, DotnetBuildEnvironmentLease> _acquireCohortStableSlotRound;
+    private readonly Func<string, string, string?, CancellationToken, DotnetBuildEnvironmentLease> _acquireCohortStableSlotRound;
     private readonly Func<TimeSpan, CancellationToken, Task>? _cohortStableSlotRoundDelay;
     private readonly Func<ConductorParallelAcceptanceAttempt, SpawnTrackedProcessStatus> _classifyHolder;
     private readonly SettledAttemptCensusMemo _settledCensusMemo = new();
@@ -638,7 +638,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         // Retained for legacy artifacts; the holder lease binds the full conductor identity.
         int? conductorGenerationId = null,
         Func<string, TimeSpan, IDisposable?>? tryAcquireAttemptWriterLease = null,
-        Func<string, string, CancellationToken, DotnetBuildEnvironmentLease>? acquireCohortStableSlotRound = null,
+        Func<string, string, string?, CancellationToken, DotnetBuildEnvironmentLease>? acquireCohortStableSlotRound = null,
         Func<TimeSpan, CancellationToken, Task>? cohortStableSlotRoundDelay = null,
         string? stateDirectory = null,
         string? projectName = null,
@@ -700,7 +700,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         _attemptWriterLeaseAcquiringForTests = attemptWriterLeaseAcquiringForTests;
         _acquireStableSlotLease = acquireStableSlotLease ?? AcquireAttemptStableSlotLease;
         _acquireCohortStableSlotRound = acquireCohortStableSlotRound ??
-            ((identity, label, token) => AcquireCohortStableSlotLease(identity, token, holderLabel: label));
+            ((identity, label, treeReference, token) => AcquireCohortStableSlotLease(identity, token, holderLabel: label, treeReference: treeReference));
         _cohortStableSlotRoundDelay = cohortStableSlotRoundDelay;
         _attemptLogWriters = attemptLogWriters;
         _conductEventLogWriter = conductEventLogWriter;
@@ -1048,10 +1048,10 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     }
 
     internal DotnetBuildEnvironmentLease? AcquireCohortStableSlotLeaseInRounds(
-        string cohortId, string holderLabel, int roundCount, CancellationToken cancellationToken) =>
+        string cohortId, string holderLabel, int roundCount, CancellationToken cancellationToken, string? treeReference = null) =>
         new CohortStableSlotAcquisitionRounds(roundCount, _cohortStableSlotRoundDelay,
             _buildStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot(), _timeProvider).Acquire(
-            cohortId, token => _acquireCohortStableSlotRound(cohortId, holderLabel, token), cancellationToken);
+            cohortId, token => _acquireCohortStableSlotRound(cohortId, holderLabel, treeReference, token), cancellationToken);
 
     internal (ConductorParallelAcceptanceAttemptDecision? Attempt, ConductorAdvanceOutcome.Held? Hold) EvaluatePreReviewLaunch(
         Goal goal,
@@ -2350,7 +2350,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             $"{purpose}-{attempt.AttemptId}",
             storageRoot: _buildStorageRoot) with
         {
-            HolderLabel = $"{purpose}:goal-{candidate.Goal.Id.Value[..8]}:attempt-{attempt.AttemptId}"
+            HolderLabel = $"{purpose}:goal-{candidate.Goal.Id.Value[..8]}:attempt-{attempt.AttemptId}",
+            TreeReference = string.IsNullOrEmpty(candidate.BranchHeadSha) ? null : candidate.BranchHeadSha
         };
         var claimant = new BuildPermitClaimant(
             focusedEvidence ? FocusedEvidencePermitTicket.Key(candidate.Goal.Id) : GateBuildSlotWait.TicketKey(candidate.Goal.Id),

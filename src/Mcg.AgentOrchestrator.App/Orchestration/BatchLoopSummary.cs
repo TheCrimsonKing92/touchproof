@@ -15,4 +15,5 @@ public sealed record BatchLoopSummary(
 {
     internal HomeBuildAdoptionRecord? HomeBuildTarget { get; init; }
     internal string? ResolverObservationHandoff { get; init; }
+    internal PendingSelfRelaunchState? PendingSelfRelaunch { get; init; }
 }

@@ -17,6 +17,260 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
     }
 
     [Xunit.Fact]
+    public void SoloAdmission_BranchBehindMain_GatesIntegratedHeadWithoutSupersession()
+    {
+        using var isolatedRoot = IsolatedDotnetRootScope();
+        var kernel = new AgentOrchestratorKernel();
+        var goal = CreateVerifiedSimpleGoal(kernel, "Update src/GoalOnly.cs");
+        using var repository = new AdditiveConflictGitFixture([
+            new("src/GoalOnly.cs", "base\n", "base\n", "goal\n"),
+            new("src/MainOnly.cs", "base\n", "main\n", "base\n")], goal.Id, inProcessSetup: true);
+        var attemptRoot = Path.Combine(repository.Repository, ".git", "test-attempts");
+        var eventPath = Path.Combine(attemptRoot, "conduct-events.log");
+        using var verifying = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var coordinator = ThreadedAcceptanceAttemptCoordinator(attemptRoot, out var waitForAttempts);
+        var integrationLeaseHeld = false;
+        var integratedUnderLease = false;
+        string? headReadUnderLease = null;
+        string ReadBranchHead() => AdditiveConflictGitFixture.Git(repository.Worktree, "rev-parse", "HEAD").Trim();
+        var driver = MakeDriver(
+            getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+            rebaseOntoMain: current =>
+            {
+                integratedUnderLease = integrationLeaseHeld;
+                return GoalBranchMainMerge.TryMergeMainIntoGoalBranch(repository.Repository, current.Id);
+            },
+            tryAcquireEvidenceMutationLease: (_, operation) =>
+            {
+                if (operation != "conductor:pre-acceptance-integration")
+                    return new ActionDisposable(() => { });
+                integrationLeaseHeld = true;
+                return new ActionDisposable(() => integrationLeaseHeld = false);
+            },
+            resolveAcceptanceHeads: _ =>
+            {
+                var branchHead = ReadBranchHead();
+                if (integrationLeaseHeld)
+                    headReadUnderLease = branchHead;
+                return (branchHead, repository.MainHead);
+            },
+            runAcceptanceWithSlot: (_, _) =>
+            {
+                verifying.Set();
+                Assert.True(release.Wait(TestHangGuard.Bound), "permission to finish acceptance was not signaled");
+                return AcceptanceVerificationSummary.PassedWithNoUnmetCriteria;
+            },
+            getLandingFileScopes: _ => ["src/GoalOnly.cs"],
+            parallelAcceptanceAttemptCoordinator: coordinator,
+            mergeTrainsEnabled: false);
+
+        try
+        {
+            BatchTickSummary? tick = null;
+            new ConductorBatchLoop().Run(kernel, driver, ConductorAutonomyPolicy.Conservative,
+                NoStopPath(), maxIterations: 1, onTick: summary => tick = summary);
+            Assert.True(verifying.Wait(TestHangGuard.Bound), "solo acceptance did not reach verification");
+
+            var attempt = ReadSingleSoloAdmissionAttempt(attemptRoot, goal);
+            var integratedHead = ReadBranchHead();
+            Assert.NotEqual(repository.OriginalHead, integratedHead);
+            Assert.Equal(
+                $"{integratedHead} {repository.OriginalHead} {repository.MainHead}",
+                AdditiveConflictGitFixture.Git(repository.Worktree, "rev-list", "--parents", "-n", "1", integratedHead).Trim());
+            Assert.Equal($"Integrate main into {GoalWorktrees.BranchName(goal.Id)} before acceptance",
+                AdditiveConflictGitFixture.Git(repository.Worktree, "show", "-s", "--format=%s", integratedHead).Trim());
+            Assert.True(integratedUnderLease);
+            Assert.Equal(integratedHead, headReadUnderLease);
+            Assert.Equal(integratedHead, attempt.BranchHeadSha);
+            Assert.Single(tick!.ProgressLines!, line => line.Contains("ACCEPTANCE", StringComparison.Ordinal) &&
+                line.Contains("result=started", StringComparison.Ordinal));
+
+            var stop = new GateCandidateSupersessionStop(coordinator,
+                new ConductorGroupedGateAttemptCoordinator(Path.Combine(attemptRoot, "grouped")),
+                new ConductEventLogWriter(eventPath));
+            var observedGoalIds = new List<GoalId>();
+            var observation = stop.Apply(kernel, new GateCandidateHeadObservations(_ => null, goalId =>
+            {
+                observedGoalIds.Add(goalId);
+                return integratedHead;
+            }));
+            Assert.Equal(goal.Id, Assert.Single(observedGoalIds));
+            Assert.DoesNotContain(observation.Progress, IsCandidateSupersession);
+            Assert.DoesNotContain(File.Exists(eventPath) ? File.ReadAllLines(eventPath) : [], IsCandidateSupersession);
+        }
+        finally
+        {
+            release.Set();
+            waitForAttempts();
+        }
+
+        static bool IsCandidateSupersession(string line) => line.Contains("GATE_CANCELLED", StringComparison.Ordinal) &&
+            line.Contains("reason=candidate-superseded", StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void SoloAdmission_BranchAlreadyCurrent_KeepsHeadAndCreatesNoIntegrationCommit()
+    {
+        using var isolatedRoot = IsolatedDotnetRootScope();
+        var kernel = new AgentOrchestratorKernel();
+        var goal = CreateVerifiedSimpleGoal(kernel, "Update src/GoalOnly.cs");
+        using var repository = new AdditiveConflictGitFixture([
+            new("src/GoalOnly.cs", "base\n", "base\n", "goal\n"),
+            new("src/MainOnly.cs", "base\n", "main\n", "base\n")], goal.Id, inProcessSetup: true);
+        AdditiveConflictGitFixture.Git(repository.Worktree, "rebase", "main");
+        string ReadBranchHead() => AdditiveConflictGitFixture.Git(repository.Worktree, "rev-parse", "HEAD").Trim();
+        var originalHead = ReadBranchHead();
+        Assert.Equal(repository.MainHead,
+            AdditiveConflictGitFixture.Git(repository.Worktree, "rev-parse", "HEAD^").Trim());
+        var attemptRoot = Path.Combine(repository.Repository, ".git", "test-attempts");
+        var coordinator = ThreadedAcceptanceAttemptCoordinator(attemptRoot, out var waitForAttempts);
+        var mergesBeforeLaunch = new List<GoalWorktreeRebaseStatus>();
+        string? admittedHead = null;
+        var driver = MakeDriver(
+            getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+            rebaseOntoMain: current =>
+            {
+                var rebase = GoalBranchMainMerge.TryMergeMainIntoGoalBranch(repository.Repository, current.Id);
+                if (!Directory.Exists(Path.Combine(attemptRoot, goal.Id.Value)))
+                    mergesBeforeLaunch.Add(rebase.Status);
+                return rebase;
+            },
+            resolveAcceptanceHeads: _ => (ReadBranchHead(), repository.MainHead),
+            runAcceptanceWithSlot: (_, _) =>
+            {
+                admittedHead = ReadSingleSoloAdmissionAttempt(attemptRoot, goal).BranchHeadSha;
+                return AcceptanceVerificationSummary.Failed;
+            },
+            getLandingFileScopes: _ => ["src/GoalOnly.cs"],
+            parallelAcceptanceAttemptCoordinator: coordinator,
+            mergeTrainsEnabled: false);
+
+        try
+        {
+            new ConductorBatchLoop().Run(kernel, driver, ConductorAutonomyPolicy.Conservative, NoStopPath(), maxIterations: 1);
+        }
+        finally
+        {
+            waitForAttempts();
+        }
+
+        Assert.Equal(GoalWorktreeRebaseStatus.AlreadyFastForwardable, Assert.Single(mergesBeforeLaunch));
+        Assert.Equal(originalHead, admittedHead);
+        Assert.Equal(originalHead, ReadBranchHead());
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(GoalWorktreeRebaseStatus.Conflict)]
+    [Xunit.InlineData(GoalWorktreeRebaseStatus.Failed)]
+    public void SoloAdmission_MainMergeConflictOrFailure_StartsNoGate(GoalWorktreeRebaseStatus status)
+    {
+        using var isolatedRoot = IsolatedDotnetRootScope();
+        var kernel = new AgentOrchestratorKernel();
+        var goal = CreateVerifiedSimpleGoal(kernel, "Update src/GoalOnly.cs");
+        var attemptRoot = Directory.CreateDirectory(Path.Combine(isolatedRoot.Value, "test-attempts")).FullName;
+        var coordinator = ThreadedAcceptanceAttemptCoordinator(attemptRoot, out var waitForAttempts);
+        string[] conflictFiles = status == GoalWorktreeRebaseStatus.Conflict ? ["src/GoalOnly.cs"] : [];
+        var result = new GoalWorktreeRebaseResult(status, GoalWorktrees.BranchName(goal.Id), "main integration refused",
+            conflictFiles, null);
+        var expected = LandingRebasePolicy.Evaluate(new("pre-landing", result.UpdatedBranch, result.Status.ToString(),
+            result.ConflictFiles, result.Message, ApplySideEffects: true));
+        var escalations = new List<(GoalLifecycleState State, string Reason)>();
+        var verificationCalls = 0;
+        var driver = MakeDriver(
+            getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+            rebaseOntoMain: _ => result,
+            runAcceptanceWithSlot: (_, _) =>
+            {
+                Interlocked.Increment(ref verificationCalls);
+                return AcceptanceVerificationSummary.PassedWithNoUnmetCriteria;
+            },
+            writeEscalation: (_, state, reason) => escalations.Add((state, reason)),
+            getLandingFileScopes: _ => ["src/GoalOnly.cs"],
+            parallelAcceptanceAttemptCoordinator: coordinator,
+            mergeTrainsEnabled: false);
+
+        try
+        {
+            new ConductorBatchLoop().Run(kernel, driver, ConductorAutonomyPolicy.Conservative, NoStopPath(), maxIterations: 1);
+        }
+        finally
+        {
+            waitForAttempts();
+        }
+        Assert.Empty(Directory.EnumerateFiles(attemptRoot, "*.attempt.json", SearchOption.AllDirectories));
+        Assert.Equal(0, verificationCalls);
+        Assert.NotEmpty(escalations);
+        Assert.All(escalations, escalation => Assert.Equal((GoalLifecycleState.Verified, expected.Reason), escalation));
+    }
+
+    [Xunit.Fact]
+    public void AttemptPreparation_AfterAdmissionIntegration_LeavesGatedHeadUnchanged()
+    {
+        using var isolatedRoot = IsolatedDotnetRootScope();
+        var kernel = new AgentOrchestratorKernel();
+        var goal = CreateVerifiedSimpleGoal(kernel, "Update src/GoalOnly.cs");
+        var attemptRoot = Path.Combine(isolatedRoot.Value, "test-attempts");
+        var branchHead = new string('a', 40);
+        var mainHead = new string('b', 40);
+        var integratedHead = new string('c', 40);
+        var nextMainHead = new string('d', 40);
+        var nextIntegratedHead = new string('e', 40);
+        var integrationCount = 0;
+        string? admittedHead = null;
+        (string Branch, string Main)? headsAtVerification = null;
+        var coordinator = ThreadedAcceptanceAttemptCoordinator(attemptRoot, out var waitForAttempts,
+            tryRunPreSlot: (_, _) =>
+            {
+                admittedHead = ReadSingleSoloAdmissionAttempt(attemptRoot, goal).BranchHeadSha;
+                mainHead = nextMainHead;
+                return null;
+            });
+        var driver = MakeDriver(
+            getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+            rebaseOntoMain: _ =>
+            {
+                var integrated = mainHead == nextMainHead ? nextIntegratedHead : integratedHead;
+                if (branchHead == integrated)
+                    return DefaultRebaseSuccess();
+                branchHead = integrated;
+                integrationCount++;
+                return new GoalWorktreeRebaseResult(GoalWorktreeRebaseStatus.Rebased, GoalWorktrees.BranchName(goal.Id),
+                    "main integrated", [], null);
+            },
+            resolveAcceptanceHeads: _ => (branchHead, mainHead),
+            runAcceptanceWithSlot: (_, _) =>
+            {
+                headsAtVerification = (branchHead, mainHead);
+                return AcceptanceVerificationSummary.Failed;
+            },
+            getLandingFileScopes: _ => ["src/GoalOnly.cs"],
+            parallelAcceptanceAttemptCoordinator: coordinator,
+            mergeTrainsEnabled: false);
+
+        try
+        {
+            new ConductorBatchLoop().Run(kernel, driver, ConductorAutonomyPolicy.Conservative, NoStopPath(), maxIterations: 1);
+        }
+        finally
+        {
+            waitForAttempts();
+        }
+        Assert.Equal(integratedHead, admittedHead);
+        Assert.Equal((integratedHead, nextMainHead), headsAtVerification);
+        Assert.Equal(admittedHead, branchHead);
+        Assert.Equal(1, integrationCount);
+    }
+
+    private static ConductorParallelAcceptanceAttempt ReadSingleSoloAdmissionAttempt(string attemptRoot, Goal goal)
+    {
+        var path = Assert.Single(Directory.EnumerateFiles(Path.Combine(attemptRoot, goal.Id.Value), "*.attempt.json"));
+        var attempt = ReadAttempt(path);
+        Assert.Equal(ConductorParallelAcceptanceAttemptCoordinator.GateDispatchKind, attempt.Kind);
+        return attempt;
+    }
+
+    [Xunit.Fact]
     public void BatchLoopDocIntersectionAdmitsConcurrentlyWithEvidence()
     {
         var kernel = new AgentOrchestratorKernel();

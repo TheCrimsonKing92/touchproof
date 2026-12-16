@@ -1162,9 +1162,9 @@ internal sealed partial class ConductorDriver
 
     internal int GetAcceptanceSlotCount(Goal goal) => _getAcceptanceSlotCount(goal);
 
-    internal void BeginTick(AgentOrchestratorKernel? kernel = null, int tick = 0)
+    internal void BeginTick(AgentOrchestratorKernel? kernel = null, int tick = 0, ISet<GoalId>? changedGoalIds = null)
     {
-        (_isConductorTick, _conductorTickKernel, _conductorTick) = (true, kernel, tick);
+        (_isConductorTick, _conductorTickKernel, _conductorTick, _changedGoalIdsThisTick) = (true, kernel, tick, changedGoalIds);
         _soloRepairTickRevisions.BeginTick(tick);
         if (kernel is not null)
             _recoveryFailureSourceChangedPaths.RetainLiveGoals(kernel.Goals);
@@ -1209,7 +1209,7 @@ internal sealed partial class ConductorDriver
         var goalPrefix = goalId[..8];
         ConductorTickStepLedger.MeasureWithinWalk("walk-hold-lifecycle-reconcile", () =>
         {
-            _conflictIntegration?.ReconcileScopeRequirements(goal);
+            _conflictIntegration?.ReconcileOpenRound(goal);
             FindingStagnationDecisionRecorder.ReconcileResets(_findingStagnationKernel ?? _conductorTickKernel, goal);
             _normalizeLifecycleState(goal,
                 $"Conductor reconciled stale goal/task lifecycle state before lifecycle resolution for goal {goalPrefix}.");

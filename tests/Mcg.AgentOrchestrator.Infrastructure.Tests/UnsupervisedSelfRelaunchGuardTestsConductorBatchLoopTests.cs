@@ -55,7 +55,7 @@ public sealed class UnsupervisedSelfRelaunchGuardTestsConductorBatchLoopTests : 
                     (title, body, key) => attention.Add((title, body, key)), probe),
                 selfRelaunchEnabled: true);
             var summary = loop.Run(kernel, driver, policy,
-                NoStopPath(), maxIterations: 4);
+                NoStopPath(), maxIterations: 12);
             var artifact = ConductorContinuityExitArtifactFactory.FromLoopSummary(summary, true);
             if (ownerAlive)
             {
@@ -96,10 +96,14 @@ public sealed class UnsupervisedSelfRelaunchGuardTestsConductorBatchLoopTests : 
             Assert.Contains("phase=handoff", output);
             Assert.Contains("rolledBack=true continuing=true", output);
             Assert.Contains("supervisor-absent", output);
-            var item = Assert.Single(attention);
-            Assert.Equal("Conductor self-relaunch held: no live continuity supervisor", item.Title);
-            Assert.Equal($"conductor-supervisor-absent:{goal.Id.Value}", item.Key);
-            Assert.Contains(leaseExists ? "owner-not-running" : "lease-missing", item.Body);
+            Assert.Contains("LOOP_RELAUNCH_GIVEN_UP", output);
+            Assert.Equal(1 + PendingSelfRelaunchState.MaxSelfRelaunchRetries, attention.Count);
+            Assert.All(attention, item =>
+            {
+                Assert.Equal("Conductor self-relaunch held: no live continuity supervisor", item.Title);
+                Assert.Equal($"conductor-supervisor-absent:{goal.Id.Value}", item.Key);
+                Assert.Contains(leaseExists ? "owner-not-running" : "lease-missing", item.Body);
+            });
         }
         if (leaseExists) Assert.Equal(owner, probe.Checked);
     }

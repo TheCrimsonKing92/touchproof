@@ -120,6 +120,23 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
     }
 
     [Xunit.Fact]
+    public async Task RehearsalFailure_RecordCarriesStagedTargetCommit()
+    {
+        using var fixture = new Fixture { FailRehearsalSelfCheck = true };
+
+        Assert.Equal(0, await fixture.RunAsync());
+
+        var failure = Assert.Single(fixture.Events, line =>
+            line.StartsWith("LOOP_HANDOFF_FAILED ", StringComparison.Ordinal));
+        Assert.Contains("phase=schema-upgrade reason=rehearsal", failure, StringComparison.Ordinal);
+        var sections = failure.Split(" detail=", 2, StringSplitOptions.None);
+        Assert.Equal(2, sections.Length);
+        var targetCommit = Assert.Single(sections[0].Split(' '), field =>
+            field.StartsWith("targetCommit=", StringComparison.Ordinal));
+        Assert.Equal("targetCommit=commit-b", targetCommit);
+    }
+
+    [Xunit.Fact]
     public void RehearsalPasses_RunsLiveSetupOnceAfterBothStages()
     {
         using var fixture = new Fixture();

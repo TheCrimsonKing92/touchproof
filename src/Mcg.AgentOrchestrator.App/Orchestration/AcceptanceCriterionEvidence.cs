@@ -88,13 +88,15 @@ internal static partial class AcceptanceCriterionEvidence
 
     internal static ConductorAdvanceOutcome.Held? RecordAndCreateHold(
         Goal goal, AcceptanceVerificationSummary acceptance, AgentOrchestratorKernel? kernel, string integrationBranch,
-        string? executionDirectory, Func<Goal, (string? BranchHeadSha, string? MainHeadSha)> resolveHeads)
+        string? executionDirectory, Func<Goal, (string? BranchHeadSha, string? MainHeadSha)> resolveHeads,
+        string? orchestratorDirectory)
     {
         var currentHead = resolveHeads(goal).BranchHeadSha;
         var testedCandidate = acceptance.BranchHeadSha;
         return RecordAndCreateHold(goal, testedCandidate ?? currentHead, kernel, integrationBranch, executionDirectory,
             testedCandidate is null ? null : currentHead, acceptance.MainHeadSha, acceptance.AttemptId,
-            passedAttemptId: testedCandidate is null ? null : acceptance.AttemptId);
+            passedAttemptId: acceptance.Passed && testedCandidate is not null ? acceptance.AttemptId : null,
+            orchestratorDirectory);
     }
 
     public static ConductorAdvanceOutcome.Held? RecordAndCreateHold(
@@ -102,13 +104,16 @@ internal static partial class AcceptanceCriterionEvidence
         string? executionDirectory = null, string? currentHeadSha = null,
         string? passedMainSha = null, string? attemptId = null) =>
         RecordAndCreateHold(goal, candidateSha, kernel, integrationBranch, executionDirectory, currentHeadSha,
-            passedMainSha, attemptId, passedAttemptId: null);
+            passedMainSha, attemptId, passedAttemptId: null, orchestratorDirectory: null);
 
     private static ConductorAdvanceOutcome.Held? RecordAndCreateHold(
         Goal goal, string? candidateSha, AgentOrchestratorKernel? kernel, string integrationBranch,
         string? executionDirectory, string? currentHeadSha, string? passedMainSha, string? attemptId,
-        string? passedAttemptId)
+        string? passedAttemptId, string? orchestratorDirectory)
     {
+        if (kernel is not null)
+            DeferredOperatorVerdictRecorder.Record(goal, kernel, candidateSha, passedAttemptId, orchestratorDirectory);
+
         var diagnostic = RecordAndDescribeOutstanding(goal, candidateSha, kernel, integrationBranch, executionDirectory,
             currentHeadSha, passedAttemptId);
         if (kernel is not null && diagnostic is not null && candidateSha is not null &&

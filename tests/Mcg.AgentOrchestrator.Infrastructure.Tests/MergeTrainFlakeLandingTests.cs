@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -19,6 +17,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     private const string FirstTest = "Fixture.TrainFixtureTests.FailsOnce1";
     private const string SecondTest = "Fixture.TrainFixtureTests.FailsOnce2";
     private const string ThirdTest = "Fixture.TrainFixtureTests.FailsOnce3";
+    private const string DistinctTestLimitReason = "The gate exceeds the 5-test flake limit.";
     private static readonly ConductorAutonomyPolicy Policy = ConductorAutonomyPolicy.Permissive;
 
     [Theory]
@@ -233,51 +232,113 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     public void RefusalPersistsByteForByteRawFailedReceipt(string defect)
     {
         using var fixture = new TrainFixture(defect);
-        using var workspace = GoalWorktrees.CreateMergeTrainWorkspace(fixture.Repo, fixture.MainBefore,
-            fixture.Selection.BindMembers(), fixture.Workspace.IntegrationBranch, fixture.Cleanup);
-        var paths = workspace.Members.SelectMany(member => member.LandingPaths).ToArray();
-        var identity = MergeTrainIdentity.Create(workspace.Members, fixture.MainBefore, workspace.TreeRevision, "fixture-plan");
-        var goal = fixture.Goals.Single(goal => goal.Id == workspace.Members[0].GoalId);
-        var raw = Run("original", null);
-        var refused = Run("evaluated", new(fixture.Index, goal));
+        var (raw, refused) = RunAgainstRawReceipt(fixture, blockSidecar: defect == "sidecar write failure");
 
         Assert.Equal(MergeTrainGateOutcome.Failed, raw.Receipt.Outcome);
         Assert.Equal(raw.Payload, refused.Payload);
-        Assert.Equal(VerdictBytes(raw.Receipt), VerdictBytes(refused.Receipt));
+        Assert.Equal(raw.Verdict, refused.Verdict);
         Assert.Null(MergeTrainFlakeLandingPolicy.TryRead(refused.Receipt));
         Assert.False(File.Exists(MergeTrainFlakeLandingPolicy.SidecarPath(refused.Receipt)));
+    }
 
-        (MergeTrainReceipt Receipt, byte[] Payload) Run(string storeName, MergeTrainFlakeLandingContext? context)
+    [Fact]
+    public void TrainLimitRefusalInvokesStabilizationWithAllIdentities()
+    {
+        using var fixture = new TrainFixture(testCount: 6);
+        var stabilization = new StabilizationRecorder();
+        var (raw, refused) = RunAgainstRawReceipt(fixture, stabilization.Record);
+
+        var call = Assert.Single(stabilization.Calls);
+        Assert.Same(fixture.Goals[0], call.Goal);
+        Assert.Equal(fixture.Verifier.Owner!.AttemptId, call.Summary.AttemptId);
+        Assert.Equal(fixture.Verifier.Owner.VerifyingCommitSha, call.Summary.BranchHeadSha);
+        Assert.Equal(DistinctTestLimitReason, call.Refusal.Reason);
+        Assert.Equal(fixture.Identities, call.Refusal.StabilizationCandidates);
+        Assert.Equal(MergeTrainGateOutcome.Failed, refused.Receipt.Outcome);
+        Assert.Equal(1, refused.Receipt.GateExitCode);
+        Assert.Equal(raw.Payload, refused.Payload);
+        Assert.Equal(raw.Verdict, refused.Verdict);
+    }
+
+    [Fact]
+    public void TrainRecurrenceRefusalInvokesStabilizationForRecurrentIdentity()
+    {
+        using var fixture = new TrainFixture(testCount: 2);
+        SeedRecentPasses(fixture, 3);
+        using var workspace = fixture.CreateTrainWorkspace();
+        var stabilization = new StabilizationRecorder();
+
+        var receipt = RunReceiptGate(fixture, workspace, "evaluated", new(fixture.Index, fixture.Goals[0], stabilization.Record));
+
+        var call = Assert.Single(stabilization.Calls);
+        Assert.Contains("recurrence limit", call.Refusal.Reason, StringComparison.Ordinal);
+        Assert.Equal([FirstTest], call.Refusal.StabilizationCandidates);
+        Assert.Equal(MergeTrainGateOutcome.Failed, receipt.Outcome);
+        Assert.False(receipt.ValidForLanding);
+    }
+
+    [Theory]
+    [InlineData("", MergeTrainGateOutcome.Passed)]
+    [InlineData("failed", MergeTrainGateOutcome.Failed)]
+    [InlineData("missing baseline", MergeTrainGateOutcome.Failed)]
+    public void AcceptedOrCandidatelessTrainDoesNotInvokeStabilization(string defect, MergeTrainGateOutcome expected)
+    {
+        var stabilization = new StabilizationRecorder();
+        using var control = new TrainFixture();
+        SeedRecentPasses(control, 3);
+        using var controlWorkspace = control.CreateTrainWorkspace();
+        var controlReceipt = RunReceiptGate(control, controlWorkspace, "evaluated",
+            new(control.Index, control.Goals[0], stabilization.Record));
+        Assert.Equal(MergeTrainGateOutcome.Failed, controlReceipt.Outcome);
+        Assert.Equal([FirstTest], Assert.Single(stabilization.Calls).Refusal.StabilizationCandidates);
+        stabilization.Calls.Clear();
+
+        using var fixture = new TrainFixture(defect, testCount: 5);
+        using var workspace = fixture.CreateTrainWorkspace();
+        var receipt = RunReceiptGate(fixture, workspace, "evaluated", new(fixture.Index, fixture.Goals[0], stabilization.Record));
+
+        Assert.Equal(expected, receipt.Outcome);
+        Assert.Equal(expected == MergeTrainGateOutcome.Passed, receipt.ValidForLanding);
+        Assert.Contains(fixture.Index.Read(), row => row.Kind == AcceptanceFailingTestIndexKinds.GateCompleted &&
+            row.GateAttemptId == fixture.Verifier.Owner!.AttemptId);
+        Assert.Empty(stabilization.Calls);
+    }
+
+    [Fact]
+    public void ConductorTrainRefusalFilesFixItemPerIdentity()
+    {
+        var store = new RecurringTestFixItemFilerTests.FakeStore();
+        using var fixture = new TrainFixture(testCount: 6, stabilizationStore: store);
+
+        var receipt = fixture.ReadReceipt(fixture.Run(gateOnly: true));
+
+        Assert.Equal(MergeTrainGateOutcome.Failed, receipt.Outcome);
+        Assert.Equal(fixture.Identities.Count, store.Items.Count);
+        foreach (var identity in fixture.Identities)
         {
-            var root = Path.Combine(fixture.Workspace.OrchestratorDirectory, storeName);
-            Directory.CreateDirectory(root);
-            var database = Path.Combine(root, "train.db");
-            var store = new MergeTrainAcceptanceStore(database);
-            var prefix = Path.Combine(root, "verifier");
-            if (context is not null && defect == "sidecar write failure")
-                Directory.CreateDirectory(prefix + ".flake-landing.json");
-            var verifier = new RecordedVerifier(owner => fixture.Verification(owner, root));
-            using var lease = AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(fixture.Cleanup.BuildStorageRoot!.RootPath);
-            var result = MergeTrainGateReceiptExecution.Run(verifier, workspace.Path, identity, paths, store,
-                lease, Policy, Stopwatch.StartNew(), () => Now, default, "train-gate-attempt",
-                fixture.Cleanup.BuildStorageRoot, new(ResultsPrefix: prefix, IntegrationBranch: fixture.Workspace.IntegrationBranch),
-                context);
-            var receipt = Assert.IsType<MergeTrainReceipt>(store.TryReadReceipt(result.Identity.Value));
-            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-                { DataSource = database, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT payload_json FROM merge_train_receipts WHERE train_id=$train;";
-            command.Parameters.AddWithValue("$train", identity.Value);
-            var payload = Assert.IsType<string>(command.ExecuteScalar());
-            var fixturePath = JsonSerializer.Serialize(root + Path.DirectorySeparatorChar)[1..^1];
-            var normalized = JsonNode.Parse(payload.Replace(fixturePath, "fixture/", StringComparison.Ordinal))!.AsObject();
-            normalized["gateElapsedMilliseconds"] = 0;
-            return (receipt, JsonSerializer.SerializeToUtf8Bytes(normalized));
+            var prefix = RecurringTestFixItemFiler.Prefix(CrossGoalTestFailureHistory.TestKey(identity));
+            var item = Assert.Single(store.Find(prefix));
+            Assert.Equal(BacklogItemStatus.Open, item.Status);
+            Assert.Contains($"Flake landing refused (stabilization): {DistinctTestLimitReason}", item.Body, StringComparison.Ordinal);
         }
+        Assert.Empty(store.Notes);
+    }
 
-        static byte[] VerdictBytes(MergeTrainReceipt receipt) => File.ReadAllBytes(
-            Assert.Single(receipt.GateEvidenceArtifacts, artifact => artifact.Kind == "gate-verdict").Path);
+    [Fact]
+    public void ThrowingStabilizationCallbackPreservesRawReceipt()
+    {
+        using var fixture = new TrainFixture(testCount: 6);
+        var calls = 0;
+        var (raw, refused) = RunAgainstRawReceipt(fixture, (_, _, _) =>
+        {
+            calls++;
+            throw new InvalidOperationException("Fixture stabilization callback failed.");
+        });
+
+        Assert.Equal(1, calls);
+        Assert.Equal(MergeTrainGateOutcome.Failed, refused.Receipt.Outcome);
+        Assert.Equal(raw.Payload, refused.Payload);
+        Assert.Equal(raw.Verdict, refused.Verdict);
     }
 
     [Theory]
@@ -288,9 +349,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     public void SharedBoundsControlTrainReceipt(int testCount, int recentPasses, bool accepted)
     {
         using var fixture = new TrainFixture(testCount: testCount);
-        var history = Enumerable.Range(1, 11).Select(ago => Completion($"goal-{ago}", $"gate-{ago}",
-            Now.AddMinutes(-ago), ago <= recentPasses || ago == 11 ? [FirstTest] : []));
-        Assert.True(fixture.Index.TryAppend(history.ToArray(), Now));
+        SeedRecentPasses(fixture, recentPasses);
 
         var result = fixture.Run(gateOnly: true);
         var receipt = fixture.ReadReceipt(result);
@@ -300,6 +359,74 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
         Assert.Equal(accepted, receipt.HasAuthoritativeLandingEvidence);
     }
 
+    private static void SeedRecentPasses(TrainFixture fixture, int recentPasses)
+    {
+        var history = Enumerable.Range(1, 11).Select(ago => Completion($"goal-{ago}", $"gate-{ago}",
+            Now.AddMinutes(-ago), ago <= recentPasses || ago == 11 ? [FirstTest] : []));
+        Assert.True(fixture.Index.TryAppend(history.ToArray(), Now));
+    }
+
+    private static (PersistedGateReceipt Raw, PersistedGateReceipt Evaluated) RunAgainstRawReceipt(
+        TrainFixture fixture, Action<Goal, AcceptanceVerificationSummary, AcceptanceFlakeLandingDecision.Refuse>? stabilize = null,
+        bool blockSidecar = false)
+    {
+        using var workspace = fixture.CreateTrainWorkspace();
+        var raw = Run("original", null);
+        var evidenceDirectory = Path.GetDirectoryName(VerdictPath(raw.Receipt))!;
+        // Free the original artifact paths while retaining the bytes from the first run.
+        Directory.Move(evidenceDirectory, evidenceDirectory + "-original");
+        if (blockSidecar)
+            Directory.CreateDirectory(MergeTrainFlakeLandingPolicy.SidecarPath(raw.Receipt)!);
+        var evaluated = Run("evaluated", new(fixture.Index, fixture.Goals[0], stabilize));
+        return (raw, evaluated);
+
+        PersistedGateReceipt Run(string storeName, MergeTrainFlakeLandingContext? context)
+        {
+            var receipt = RunReceiptGate(fixture, workspace, storeName, context);
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = fixture.ReceiptDatabase(storeName),
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false
+            }.ToString());
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT CAST(payload_json AS BLOB) FROM merge_train_receipts WHERE train_id=$train;";
+            command.Parameters.AddWithValue("$train", receipt.Identity.Value);
+            return new(receipt, Assert.IsType<byte[]>(command.ExecuteScalar()), File.ReadAllBytes(VerdictPath(receipt)));
+        }
+
+        static string VerdictPath(MergeTrainReceipt receipt) =>
+            Assert.Single(receipt.GateEvidenceArtifacts, artifact => artifact.Kind == "gate-verdict").Path;
+    }
+
+    private static MergeTrainReceipt RunReceiptGate(TrainFixture fixture, MergeTrainWorkspace workspace, string storeName,
+        MergeTrainFlakeLandingContext? context)
+    {
+        var paths = workspace.Members.SelectMany(member => member.LandingPaths).ToArray();
+        var identity = MergeTrainIdentity.Create(workspace.Members, fixture.MainBefore, workspace.TreeRevision, "fixture-plan");
+        var database = fixture.ReceiptDatabase(storeName);
+        var store = new MergeTrainAcceptanceStore(database);
+        var prefix = Path.Combine(Path.GetDirectoryName(database)!, "verifier");
+        var storage = fixture.Cleanup.BuildStorageRoot!;
+        using var lease = AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(storage.RootPath);
+        // The stopped clock holds the serialized duration constant for byte comparisons.
+        var result = MergeTrainGateReceiptExecution.Run(fixture.Verifier, workspace.Path, identity, paths, store,
+            lease, Policy, new Stopwatch(), () => Now, default, "train-gate-attempt", storage,
+            new(ResultsPrefix: prefix, IntegrationBranch: fixture.Workspace.IntegrationBranch), context);
+        return Assert.IsType<MergeTrainReceipt>(store.TryReadReceipt(result.Identity.Value));
+    }
+
+    private sealed record PersistedGateReceipt(MergeTrainReceipt Receipt, byte[] Payload, byte[] Verdict);
+
+    private sealed class StabilizationRecorder
+    {
+        internal List<(Goal Goal, AcceptanceVerificationSummary Summary, AcceptanceFlakeLandingDecision.Refuse Refusal)> Calls { get; } = [];
+
+        internal void Record(Goal goal, AcceptanceVerificationSummary summary, AcceptanceFlakeLandingDecision.Refuse refusal) =>
+            Calls.Add((goal, summary, refusal));
+    }
+
     private sealed class TrainFixture : IDisposable
     {
         private readonly AgentOrchestratorKernel _kernel = new();
@@ -307,11 +434,14 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
         private readonly string _defect;
         private readonly bool _infrastructureFailure;
         private readonly string[] _identities;
+        private readonly IRecurringTestFixItemStore? _stabilizationStore;
 
-        internal TrainFixture(string defect = "", bool infrastructureFailure = false, int testCount = 1)
+        internal TrainFixture(string defect = "", bool infrastructureFailure = false, int testCount = 1,
+            IRecurringTestFixItemStore? stabilizationStore = null)
         {
             _defect = defect;
             _infrastructureFailure = infrastructureFailure;
+            _stabilizationStore = stabilizationStore;
             _identities = Enumerable.Range(1, infrastructureFailure ? 3 : testCount)
                 .Select(index => $"Fixture.TrainFixtureTests.FailsOnce{index}").ToArray();
             Repo = CreateReducedAcceptanceCohortRepository();
@@ -362,10 +492,17 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
         internal string MainBefore { get; }
         internal AcceptanceFailingTestIndex Index { get; }
         internal Goal[] Goals { get; }
+        internal IReadOnlyList<string> Identities => _identities;
         internal RecordedVerifier Verifier { get; }
         internal ConductorMergeTrainSelection Selection { get; }
 
         internal string ReadMain() => RunGitOutput(Repo, "rev-parse", "main").Trim();
+
+        internal MergeTrainWorkspace CreateTrainWorkspace() =>
+            GoalWorktrees.CreateMergeTrainWorkspace(Repo, MainBefore, Selection.BindMembers(), Workspace.IntegrationBranch, Cleanup);
+
+        internal string ReceiptDatabase(string storeName) =>
+            Path.Combine(Workspace.OrchestratorDirectory, "direct-gate", storeName + ".db");
 
         internal ConductorMergeTrainRunResult Run(bool gateOnly = false, bool landFromReceiptOnly = false, bool freshDriver = false) =>
             (freshDriver ? CreateDriver() : _driver).RunMergeTrain(Selection, Goals, Policy,
@@ -436,12 +573,16 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(Workspace.OrchestratorDirectory, "parallel-attempts"), Workspace.IntegrationBranch,
                 buildStorageRoot: storage,
-                acquireCohortStableSlotRound: (_, _, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(storage.RootPath));
-            return new(_kernel, Workspace, Verifier, AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(),
+                acquireCohortStableSlotRound: (_, _, _, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(storage.RootPath));
+            var driver = new ConductorDriver(_kernel, Workspace, Verifier, AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(),
                 cleanupHooks: Cleanup, utcNow: () => Now, parallelAcceptanceAttemptCoordinator: coordinator)
             {
                 MergeTrainBisectionRunner = (_, _, _, _) => null
             };
+            if (_stabilizationStore is { } store)
+                driver.RecurringUnrelatedTests = new RecurringUnrelatedTestDisposition(_ => [], () => [],
+                    new RecurringTestFixItemFiler(store, (_, _) => { }, _ => { }), (_, _) => 0, (_, _, _) => true, () => Now);
+            return driver;
         }
 
         public void Dispose() => DeleteDirectory(Repo);

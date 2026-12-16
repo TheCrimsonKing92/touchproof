@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -8,20 +9,20 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
 {
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
-    public void RunningWorker_FreeGateSlot_AdmitsGateWithoutDispatchAndRebuildWaitsForGate()
+    public void RunningWorker_EligibleGate_AdmitsNoGateAndRebuildsOnDetachTick()
     {
-        var result = RunScenario(Scenario.BelowCap);
+        var result = RunScenario(Scenario.BelowCapThenCap);
 
-        Assert.Equal(1, result.HeldAtFirstCompletion);
-        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, result.Attempt?.Outcome);
-        Assert.True(result.ReleasedAfterWorkerCompletion);
-        Assert.True(result.GateReleasedAtHandoff);
-        Assert.Equal(1, result.Handoffs);
-        Assert.Equal(0, result.WorkerStarts);
-        Assert.Contains("active=1 admitting=false liveGates=1 admittedGates=1", result.Output, StringComparison.Ordinal);
-        Assert.Contains("active=0 admitting=false liveGates=1 admittedGates=1", result.Output, StringComparison.Ordinal);
-        var waitingForGate = result.Output.IndexOf("active=0 admitting=false liveGates=1 admittedGates=1", StringComparison.Ordinal);
-        Assert.True(result.Output.IndexOf("LOOP_RELAUNCH_REBUILD", StringComparison.Ordinal) > waitingForGate);
+        AssertNoAdmission(result);
+        Assert.Equal(0, result.MaxHeldDuringDrain);
+        var detach = Regex.Match(result.Output, @"LOOP_RELAUNCH_DETACH tick=(\d+) goal=\S+ detached=1 capMinutes=2 ");
+        var rebuild = Regex.Match(result.Output, @"LOOP_RELAUNCH_REBUILD tick=(\d+) ");
+        Assert.True(detach.Success, result.Output);
+        Assert.True(rebuild.Success, result.Output);
+        Assert.True(detach.Index < rebuild.Index, result.Output);
+        Assert.Contains("active=1 admitting=false liveGates=0", result.Output[..detach.Index], StringComparison.Ordinal);
+        Assert.Equal(detach.Groups[1].Value, rebuild.Groups[1].Value);
+        Assert.DoesNotContain("LOOP_RELAUNCH_DRAIN", result.Output[detach.Index..rebuild.Index], StringComparison.Ordinal);
     }
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -52,7 +53,7 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
         var result = RunScenario(Scenario.DispatchHandlingChanged);
 
         AssertNoAdmission(result);
-        Assert.Contains("active=1 admitting=false reason=dispatch-handling-changed liveGates=0 admittedGates=0",
+        Assert.Contains("active=1 admitting=false reason=dispatch-handling-changed liveGates=0",
             result.Output, StringComparison.Ordinal);
         Assert.DoesNotContain("LOOP_RELAUNCH_DETACH", result.Output, StringComparison.Ordinal);
     }
@@ -66,13 +67,11 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
-    public void GateFinishesWhileWorkerRuns_LeavesTerminalOutcomesForNormalWalk()
+    public void TerminalReceiptDuringDrain_LeavesOutcomeForNormalWalk()
     {
-        var result = RunScenario(Scenario.GateFinishesFirst);
+        var result = RunScenario(Scenario.TerminalReceiptDuringDrain);
 
-        Assert.Equal(1, result.HeldAtFirstCompletion);
-        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, result.Attempt?.Outcome);
-        Assert.Null(result.Attempt!.ReconciledAt);
+        Assert.Null(result.Attempt);
         Assert.NotNull(result.ReceiptAwaitingReconciliation);
         Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, result.ReceiptAwaitingReconciliation.Outcome);
         Assert.Null(result.ReceiptAwaitingReconciliation.ReconciledAt);
@@ -81,26 +80,107 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
         Assert.Equal(1, result.Handoffs);
     }
 
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    public void SameTickLanding_HoldsTransientAcceptanceRetryForSuccessor()
+    {
+        var root = CreateTempDirectory("relaunch-defers-acceptance-retry");
+        try
+        {
+            using var liveGateProbe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
+            var kernel = new AgentOrchestratorKernel();
+            var landing = CreateVerifiedSimpleGoal(kernel, "Land a conductor change");
+            var retry = CreateVerifiedSimpleGoal(kernel, "Retry transient acceptance failure");
+            var policy = ConductorAutonomyPolicy.Conservative with { AcceptanceWidth = 2 };
+            const string main = "cccccccccccccccccccccccccccccccccccccccc";
+            static string Branch(GoalId id) => id.Value.PadRight(40, 'a');
+            IReadOnlyList<string> Paths(GoalId id) => id == landing.Id
+                ? ["src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs"]
+                : ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DrainCandidate.cs"];
+            var attempts = new ConductorParallelAcceptanceAttemptCoordinator(Path.Combine(root, "attempts"),
+                TrunkBranchName.Default, executionDirectory: root, utcNow: () => DateTimeOffset.UnixEpoch,
+                runInline: true, tryRunPreSlot: (candidate, candidatePolicy) => candidate.Goal.Id == retry.Id
+                    ? ConductorParallelAcceptanceRunResult.Accepted(candidate, AcceptanceVerificationSummary.Failed)
+                    : PassingRun(candidate, candidatePolicy));
+            var passed = attempts.Evaluate(
+                ConductorParallelAcceptanceCandidate.Create(landing, 0, Paths(landing.Id), Branch(landing.Id), main),
+                policy, PassingRun).Attempt;
+            var failed = attempts.Evaluate(
+                ConductorParallelAcceptanceCandidate.Create(retry, 1, Paths(retry.Id), Branch(retry.Id), main),
+                policy, PassingRun).Attempt;
+            Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, passed.Outcome);
+            Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Failed, failed.Outcome);
+            Assert.Null(failed.ReconciledAt);
+
+            var acceptanceStarts = 0;
+            var driver = MakeDriver(
+                getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+                runAcceptanceWithSlot: (_, _) =>
+                {
+                    acceptanceStarts++;
+                    return AcceptanceVerificationSummary.PassedWithNoUnmetCriteria;
+                },
+                classifyRisk: _ => ChangeRiskTier.DocsOnly,
+                getLandingFileScopes: goal => Paths(goal.Id),
+                isVerificationGateSatisfied: goal => kernel.BuildVerificationGate(goal.Id).IsSatisfied,
+                parallelAcceptanceAttemptCoordinator: attempts,
+                resolveAcceptanceHeads: goal => (Branch(goal.Id), main),
+                executionDirectory: root, mergeTrainsEnabled: false);
+            var output = AsyncLocalConsoleRouter.Capture(() => new ConductorBatchLoop(
+                utcNow: () => DateTimeOffset.UnixEpoch, selfRelaunchEnabled: true,
+                selfRelaunch: _ => ConductorLiveGroupedGateCountTests.Handoff(), countLiveGroupedGates: () => 0)
+                .Run(kernel, driver, policy, Path.Combine(root, "stop"), maxIterations: 1));
+
+            Assert.Contains("LOOP_RELAUNCH_SCHEDULED tick=1", output, StringComparison.Ordinal);
+            Assert.NotNull(ReadAttempt(passed.MetadataPath).ReconciledAt);
+            Assert.NotNull(ReadAttempt(failed.MetadataPath).ReconciledAt);
+            Assert.Equal(0, acceptanceStarts);
+            Assert.Contains($"GOAL goal={retry.Id.Value[..8]} result=held state=Verified slot=slot-1 reason=Acceptance_retry_deferred_to_relaunch_successor.",
+                output, StringComparison.Ordinal);
+            Assert.Equal(GoalStatus.Verified, retry.Status);
+            Assert.False(VerifiedAcceptanceEscalationDecision.HasPersistedVerifiedAcceptanceEscalation(retry));
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+        }
+    }
+
     [Xunit.Theory]
-    [Xunit.InlineData(true, 0, false, false, 119, true)]
-    [Xunit.InlineData(true, 0, false, false, 120, false)]
-    [Xunit.InlineData(true, 0, false, false, 121, false)]
-    [Xunit.InlineData(false, 0, false, false, 119, false)]
-    [Xunit.InlineData(true, 1, false, false, 119, false)]
-    [Xunit.InlineData(true, 0, true, false, 119, false)]
-    [Xunit.InlineData(true, 0, false, true, 119, false)]
-    public void Decide_AllowsOnlyWorkersOnlyHoldBelowCap(
-        bool workers, int liveGates, bool upgrade, bool detached, int elapsedSeconds, bool expected) =>
-        Assert.Equal(expected, ConductorRelaunchDrainGateAdmission.Decide(
-            workers, liveGates, upgrade, detached, TimeSpan.FromSeconds(elapsedSeconds), TimeSpan.FromMinutes(2)));
+    [Xunit.InlineData(false, 0, -1, false, false)]
+    [Xunit.InlineData(false, 0, 0, false, true)]
+    [Xunit.InlineData(true, 0, -1, true, false)]
+    [Xunit.InlineData(true, 0, 0, true, true)]
+    [Xunit.InlineData(false, 1, -1, true, false)]
+    [Xunit.InlineData(false, 2, 0, true, true)]
+    [Xunit.InlineData(false, 0, 1, false, true)]
+    public void DrainHold_WaitsOnlyForDispatchesOrGroupedGates(
+        bool dispatchesPending, int liveGates, int offsetSeconds, bool shouldWait, bool timedOut)
+    {
+        var elapsed = DispatchRecoveryPolicy.DefaultLiveIdleTimeout + TimeSpan.FromSeconds(offsetSeconds);
+        var hold = new ConductorSelfRelaunchDrainHold(dispatchesPending, liveGates, elapsed);
+
+        Assert.Equal(shouldWait, hold.ShouldWait);
+        Assert.Equal(timedOut, hold.TimedOut);
+    }
+
+    [Xunit.Fact]
+    public void DrainHold_ProgressOmitsAdmittedGates()
+    {
+        var hold = new ConductorSelfRelaunchDrainHold(true, 2, TimeSpan.Zero);
+
+        Assert.Equal("LOOP_RELAUNCH_DRAIN tick=7 goal=g active=1 admitting=false liveGates=2",
+            hold.DescribeProgress(7, "g", 1, string.Empty));
+    }
 
     private static void AssertNoAdmission(ScenarioResult result)
     {
         Assert.Equal(1, result.Handoffs);
         Assert.Equal(0, result.WorkerStarts);
         Assert.Null(result.Attempt);
-        Assert.Contains("liveGates=0 admittedGates=0", result.Output, StringComparison.Ordinal);
-        Assert.DoesNotContain("admittedGates=1", result.Output, StringComparison.Ordinal);
+        var drainLines = result.Output.Split('\n')
+            .Where(line => line.StartsWith("LOOP_RELAUNCH_DRAIN ", StringComparison.Ordinal)).ToArray();
+        Assert.NotEmpty(drainLines);
+        Assert.All(drainLines, line => Assert.Matches(@" liveGates=0(?: ts=\S+)?\r?$", line));
     }
 
     private static ScenarioResult RunScenario(Scenario scenario)
@@ -155,10 +235,8 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
             var handoffs = 0;
             var workerStarts = 0;
             var candidateLandings = 0;
-            var heldAtFirstCompletion = 0;
+            var maxHeldDuringDrain = 0;
             var gateWasReady = false;
-            var released = false;
-            var releasedAtHandoff = false;
             var stopPath = Path.Combine(root, "stop");
             var eventPath = Path.Combine(root, "events.log");
             var driver = MakeDriver(
@@ -219,11 +297,11 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
                 selfRelaunch: _ =>
                 {
                     handoffs++;
-                    releasedAtHandoff = released;
                     return ConductorLiveGroupedGateCountTests.Handoff();
                 }).Run(kernel, driver, policy, stopPath, maxIterations: 6,
                     watchInterval: TimeSpan.FromSeconds(1), keepAliveWhenIdle: true, sleepFunc: _ =>
                     {
+                        maxHeldDuringDrain = Math.Max(maxHeldDuringDrain, completion.HeldCount);
                         switch (++polls)
                         {
                             case 1:
@@ -237,9 +315,12 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
                                     Assert.True(kernel.GetTask(worker.Id, task.Id).LastProcess!.IsRunning);
                                 }
                                 break;
-                            case 2 when scenario == Scenario.GateFinishesFirst:
-                                heldAtFirstCompletion = completion.HeldCount;
-                                completion.RequiredHandleForTests(gate!.Id.Value).CompleteForTests();
+                            case 2 when scenario == Scenario.BelowCapThenCap:
+                                now += TimeSpan.FromMinutes(1);
+                                break;
+                            case 2 when scenario == Scenario.TerminalReceiptDuringDrain:
+                                if (completion.HeldCount > 0)
+                                    completion.RequiredHandleForTests(gate!.Id.Value).CompleteForTests();
                                 var newlyVerified = CreateVerifiedSimpleGoal(kernel, "Verified goal with a finished gate");
                                 Assert.IsType<GateReadyCandidateProjectionResult.Ready>(driver.ProjectGateReadyCandidate(newlyVerified, policy));
                                 // An inline gate can leave a terminal receipt while the goal remains Verified.
@@ -251,16 +332,14 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
                                 Assert.True(kernel.GetTask(worker.Id, task.Id).LastProcess!.IsRunning);
                                 break;
                             case 2:
-                                heldAtFirstCompletion = completion.HeldCount;
                                 CompleteDispatchedTask(kernel, worker, task, now, "def456");
                                 now += TimeSpan.FromMinutes(1);
                                 break;
-                            case 3 when scenario == Scenario.GateFinishesFirst:
+                            case 3 when scenario == Scenario.TerminalReceiptDuringDrain:
                                 CompleteDispatchedTask(kernel, worker, task, now, "def456");
                                 break;
                             case 3 when completion.HeldCount > 0:
                                 completion.RequiredHandleForTests(gate!.Id.Value).CompleteForTests();
-                                released = true;
                                 break;
                             case 6:
                                 File.WriteAllText(stopPath, "Expected relaunch handoff did not occur.");
@@ -274,7 +353,7 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
             Assert.NotNull(gate);
             Assert.True(gateWasReady, "The acceptance candidate must be eligible before admission is considered.");
             return new(output, attempts.TryReadLatest(gate.Id.Value), handoffs, workerStarts,
-                heldAtFirstCompletion, released, releasedAtHandoff, candidateLandings,
+                maxHeldDuringDrain, candidateLandings,
                 receiptAwaitingReconciliation is null ? null : ReadAttempt(receiptAwaitingReconciliation.MetadataPath));
         }
         finally
@@ -284,9 +363,9 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
         }
     }
 
-    private enum Scenario { BelowCap, AtCap, StoreUpgrade, DispatchHandlingChanged, WorkerExitArtifact, GateFinishesFirst }
+    private enum Scenario { BelowCapThenCap, AtCap, StoreUpgrade, DispatchHandlingChanged, WorkerExitArtifact, TerminalReceiptDuringDrain }
 
     private sealed record ScenarioResult(string Output, ConductorParallelAcceptanceAttempt? Attempt, int Handoffs,
-        int WorkerStarts, int HeldAtFirstCompletion, bool ReleasedAfterWorkerCompletion, bool GateReleasedAtHandoff,
-        int CandidateLandings, ConductorParallelAcceptanceAttempt? ReceiptAwaitingReconciliation);
+        int WorkerStarts, int MaxHeldDuringDrain, int CandidateLandings,
+        ConductorParallelAcceptanceAttempt? ReceiptAwaitingReconciliation);
 }

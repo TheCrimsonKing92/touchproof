@@ -41,15 +41,17 @@ public sealed class CostGoalOutcomeBaselineTests
         var selection = new OutcomeMetricLine("selection-milliseconds", "decrease", "10", 3);
         var classes = new OutcomeMetricLine("executed-class-count", "decrease", "5", 5);
         var rate = new OutcomeMetricLine("full-gate-rate", "decrease", ".4", 10);
-        var worker = new OutcomeMetricLine("process-launches", "decrease", "10", 3);
+        var launches = new OutcomeMetricLine("process-launches", "decrease", "10", 3);
+        var cpu = new OutcomeMetricLine("gate-test-cpu-seconds", "decrease", "10", 3);
 
-        var baselines = CostGoalOutcomeMetric.BaselinesAt([selection, classes, rate, worker], gates, FiledAt);
+        var baselines = CostGoalOutcomeMetric.BaselinesAt([selection, classes, rate, launches, cpu], gates, FiledAt);
 
         Assert.Collection(baselines,
             row => Assert.Equal(new(selection, 20, 3, null), row),
             row => Assert.Equal(new(classes, null, 2, "baseline-unavailable"), row),
             row => Assert.Equal(new(rate, 0.6, 5, null), row),
-            row => Assert.Equal(new(worker, null, 0, "no-gate-source"), row));
+            row => Assert.Equal(new(launches, null, 0, "baseline-unavailable"), row),
+            row => Assert.Equal(new(cpu, null, 0, "baseline-unavailable"), row));
     }
 
     [Fact]
