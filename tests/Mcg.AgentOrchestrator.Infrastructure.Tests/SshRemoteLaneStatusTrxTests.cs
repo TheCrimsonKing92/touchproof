@@ -147,6 +147,44 @@ public sealed class SshRemoteLaneStatusTrxTests
     }
 
     [Xunit.Fact]
+    public async Task RunnerOnlyCompletionRecordsEmptyIgnoredTrx()
+    {
+        await using var lane = new RemoteLaneLeaseFirstPollMissTests.CoordinatorFixture(usePollEvidence: true);
+        lane.SetPassingResult();
+        await lane.WaitForPollStart();
+        await lane.Poll(RemoteLaneLeaseFirstPollMissTests.CompletedPoll(lane.Request));
+
+        Assert.NotNull((await lane.Finish()).Accepted);
+        var row = Assert.Single(lane.Rows());
+        Assert.Equal(RemoteLaneOutcomeCode.Accepted, row.Outcome);
+        Assert.NotNull(row.IgnoredTrx);
+        Assert.Empty(row.IgnoredTrx);
+
+        var path = RemoteExecutorHealthLedger.ResolveStorePath(lane.Transport.Fake.Root);
+        using var json = JsonDocument.Parse(Assert.Single(File.ReadLines(path)));
+        Assert.Empty(json.RootElement.GetProperty("ignored_trx").EnumerateArray());
+    }
+
+    [Xunit.Fact]
+    public async Task IgnoredOnlyCompletionRecordsMissingRunnerTrx()
+    {
+        const string retained = "retained.trx";
+        await using var lane = new RemoteLaneLeaseFirstPollMissTests.CoordinatorFixture(usePollEvidence: true);
+        await lane.WaitForPollStart();
+        var completed = RemoteLaneLeaseFirstPollMissTests.CompletedPoll(lane.Request);
+        completed.Status!["trx"] = new[] { retained };
+        await lane.Poll(completed);
+
+        Assert.Null((await lane.Finish()).Accepted);
+        Assert.DoesNotContain(lane.Transport.Fake.Calls.SelectMany(call => call.Arguments),
+            argument => argument.EndsWith("/" + retained, StringComparison.Ordinal));
+        var row = Assert.Single(lane.Rows());
+        Assert.Equal(RemoteLaneOutcomeCode.Unreachable, row.Outcome);
+        Assert.Equal("RemoteLaneTransportException: no-trx-produced exitCode=0", row.Reason);
+        Assert.Equal(new[] { retained }, row.IgnoredTrx);
+    }
+
+    [Xunit.Fact]
     public async Task IgnoredNamesSurviveLaterPollsAndFetchFailure()
     {
         await using var lane = new RemoteLaneLeaseFirstPollMissTests.CoordinatorFixture(usePollEvidence: true);
