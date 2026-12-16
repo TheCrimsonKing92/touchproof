@@ -226,6 +226,8 @@ public abstract class RemoteFirstFocusedEvidenceFixture : GoalAcceptanceVerifier
         private readonly ManualStewardTimeProvider _timers = new();
         internal TaskCompletionSource TimerCreated => _timers.TimerCreated;
         public override DateTimeOffset GetUtcNow() => _clock.GetUtcNow();
+        public override long TimestampFrequency => _clock.TimestampFrequency;
+        public override long GetTimestamp() => _clock.GetTimestamp();
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
             _timers.CreateTimer(callback, state, dueTime, period);
         internal void Advance(TimeSpan elapsed) { _clock.Advance(elapsed); _timers.Advance(elapsed); }

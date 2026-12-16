@@ -423,8 +423,15 @@ internal static class RemoteFirstFocusedEvidence
                             FinishTimedOut(run, RemoteLaneOutcomeCode.LaneTimeout, "lane-timeout", now);
                             return;
                         }
-                        if (now - heartbeat > TimeSpan.FromSeconds(entry.LeaseSeconds))
-                        { Finish(run, RemoteLaneOutcomeCode.LeaseExpired, LeaseReason(handle)); return; }
+                        var lease = RemoteLaneLeaseRule.Decide(handle, heartbeat, now, entry.LeaseSeconds);
+                        if (lease.Expired)
+                        {
+                            var decision = new RemoteLaneLeaseDecision(now, run.Started, lease.EffectiveHeartbeat,
+                                now - lease.EffectiveHeartbeat, entry.LeaseSeconds, entry.Id, entry.RunnerAlias,
+                                run.Request.Lane, run.Request.AttemptId, lease.Snapshot);
+                            Finish(run, RemoteLaneOutcomeCode.LeaseExpired, LeaseReason(handle, lease.Snapshot), leaseDecision: decision);
+                            return;
+                        }
                         if (handle.TryGetResult() is { } result)
                         {
                             Inspect(run, result, prefix);
@@ -526,7 +533,8 @@ internal static class RemoteFirstFocusedEvidence
             Finish(run, code, reason, timeoutAt: ended, deferredReports: deferredReports);
 
         bool Finish(Run run, RemoteLaneOutcomeCode code, string reason, RemoteLaneResult? result = null,
-            AcceptanceCheckResult? verdict = null, DateTimeOffset? timeoutAt = null, List<Action>? deferredReports = null)
+            AcceptanceCheckResult? verdict = null, DateTimeOffset? timeoutAt = null, List<Action>? deferredReports = null,
+            RemoteLaneLeaseDecision? leaseDecision = null)
         {
             RemoteLaneRequest request;
             IRemoteLaneAttemptDiagnosticsSource? diagnostics;
@@ -573,9 +581,11 @@ internal static class RemoteFirstFocusedEvidence
 
             void RecordOutcome()
             {
-                JsonElement? lastStatus = null;
-                try { lastStatus = diagnostics?.Snapshot().LastStatus?.Clone(); }
-                catch (Exception) { }
+                var snapshot = leaseDecision?.Snapshot;
+                JsonElement? lastStatus = snapshot?.LastStatus;
+                if (snapshot is null)
+                    try { lastStatus = diagnostics?.Snapshot().LastStatus?.Clone(); }
+                    catch (Exception) { }
                 var usage = RemoteLaneResourceUsage.TryRead(lastStatus);
                 var faultOwner = code is RemoteLaneOutcomeCode.Accepted or RemoteLaneOutcomeCode.NotEligibleExclusiveResource or
                     RemoteLaneOutcomeCode.ExecutorToolsMismatch or RemoteLaneOutcomeCode.ExecutorBusy or
@@ -587,6 +597,8 @@ internal static class RemoteFirstFocusedEvidence
                     result is null ? null : new(result.ExecutorId, result.Lane, result.VerifyingCommitSha, result.ObservedTreeSha, result.MainSha, result.FilterHash, result.ManifestIdentity),
                     reason, GoalId: request.GoalId, RemoteExecutedCount: verdict?.ExecutedTestCount,
                     RemoteFailingTests: verdict?.FailingTestIdentities, RemoteDurationSeconds: elapsed.TotalSeconds,
+                    Attempt: leaseDecision is null ? null : new([], snapshot?.Poll, snapshot?.Fetches ?? [], lastStatus,
+                        null, null, leaseDecision),
                     RemoteTestHostCpuSeconds: usage?.TestHostCpuSeconds, RemoteTestHostPeakWorkingSetBytes: usage?.TestHostPeakWorkingSetBytes,
                     RemoteAvailableMemoryMbMin: usage?.AvailableMemoryMbMin, RemoteResourceSamples: usage?.ResourceSamples));
                 var line = $"REMOTE_FIRST_FOCUSED_EVIDENCE lane={request.Lane} outcome={JsonNamingPolicy.KebabCaseLower.ConvertName(code.ToString())} reason={reason}";
@@ -619,11 +631,11 @@ internal static class RemoteFirstFocusedEvidence
             RemoteFocusedEvidenceShadow.ManifestIdentity(check.Project, filter, check.Runner ?? "")), clock.GetUtcNow());
     }
 
-    private static string LeaseReason(IRemoteLaneHandle handle)
+    private static string LeaseReason(IRemoteLaneHandle handle, RemoteLaneHandleDiagnostics? snapshot)
     {
         try
         {
-            return RemoteLaneQueuedLiveness.LeaseReason((handle as IRemoteLaneAttemptDiagnosticsSource)?.Snapshot().Poll);
+            return RemoteLaneQueuedLiveness.LeaseReason(snapshot?.Poll ?? (handle as IRemoteLaneAttemptDiagnosticsSource)?.Snapshot().Poll);
         }
         catch (Exception) { }
         return "lease-expired";

@@ -102,7 +102,6 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
     [InlineData("current-basis-missing")]
     [InlineData("recorded-basis-missing")]
     [InlineData("batch")]
-    [InlineData("baseline-arm")]
     public void ReconciledFailure_OneChangedBinding_ExecutesAgain(string difference)
     {
         using var harness = new RetainedHarness();
@@ -127,10 +126,23 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
             case "current-basis-missing": context = context with { ExecutionBasisIdentity = null }; break;
             case "recorded-basis-missing": context = context with { ExecutionBasisIdentity = "basis-1" }; break;
             case "batch": context = context with { BatchId = "batch-2" }; break;
-            case "baseline-arm": context = context with { RunBaselineArm = true }; break;
             default: throw new ArgumentOutOfRangeException(nameof(difference));
         }
         harness.AssertExecutesAgain(first, candidate, request, context);
+    }
+
+    [Fact]
+    public void ReconciledFailure_OnlyBaselineArmChanged_ReusesRetainedRed()
+    {
+        using var harness = new RetainedHarness();
+        var first = harness.CompleteFirst();
+        var decision = harness.Reload().EvaluateFocusedEvidence(harness.Candidate,
+            ConductorAutonomyPolicy.Permissive, RetainedHarness.Request, harness.Run,
+            harness.Context with { RunBaselineArm = true });
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, decision.Kind);
+        Assert.Equal(first.AttemptId, decision.Attempt.AttemptId);
+        Assert.Equal(1, harness.Executions);
     }
 
     [Theory]
@@ -645,7 +657,7 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
         Assert.Equal(first.GoalId, line.GetProperty("goalId").GetString());
         Assert.Equal($"evidence:{next.AttemptId}:relaunch-provenance", line.GetProperty("event_id").GetString());
         Assert.Equal($"EVIDENCE_RELAUNCH_PROVENANCE goal={first.GoalId} attempt={next.AttemptId} " +
-            $"prior_attempt={first.AttemptId} trigger=reconciled-fallthrough same_head=true prior_result_class=test-failure",
+            $"prior_attempt={first.AttemptId} trigger=reconciled-fallthrough same_head=true prior_result_class=test-failure same_request=true reuse_refusal=no-request-context",
             line.GetProperty("detail").GetString());
         var observed = harness.Start();
         Assert.Equal(next.AttemptId, observed.AttemptId);
