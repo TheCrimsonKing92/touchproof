@@ -61,8 +61,12 @@ internal sealed class AcceptanceBalancedLanePlanWriter
                 _plan = _plan with { BalancedLayout = _plan.BalancedLayout! with
                     { ResidualClasses = names, ResidualObserved = true } };
             if (durations is not null)
+            {
+                var scheduledLaneCount = _plan.Scheduled.Count;
                 _samples.AddRange(durations.Select(pair => new AcceptanceClassDurationHistoryStore.Sample(
-                    _plan.AttemptId, laneName, pair.Key, pair.Value.Seconds, pair.Value.SlotHeldSeconds, pair.Value.SlotCount)));
+                    _plan.AttemptId, laneName, pair.Key, pair.Value.Seconds, pair.Value.SlotHeldSeconds, pair.Value.SlotCount,
+                    ConcurrentLaneCount: scheduledLaneCount > 0 ? scheduledLaneCount : null)));
+            }
         }
     }
 

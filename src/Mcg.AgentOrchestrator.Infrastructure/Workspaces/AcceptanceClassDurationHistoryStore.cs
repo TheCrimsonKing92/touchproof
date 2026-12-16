@@ -11,7 +11,7 @@ internal static class AcceptanceClassDurationHistoryStore
     internal const string FileName = "acceptance-class-duration-history.json";
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     internal sealed record Sample(string AttemptId, string Lane, string ClassName, double Seconds,
-        double? SlotHeldSeconds = null, int? SlotCount = null);
+        double? SlotHeldSeconds = null, int? SlotCount = null, int? ConcurrentLaneCount = null);
     internal sealed record MedianObservation(double Seconds, int SampleCount);
     private sealed record Store(int Version, Dictionary<string, List<Sample>> Classes);
 
@@ -53,7 +53,8 @@ internal static class AcceptanceClassDurationHistoryStore
 
     private static bool ValidModelFields(Sample sample) =>
         (sample.SlotHeldSeconds is null || double.IsFinite(sample.SlotHeldSeconds.Value) && sample.SlotHeldSeconds >= 0) &&
-        (sample.SlotCount is null || sample.SlotCount > 0);
+        (sample.SlotCount is null || sample.SlotCount > 0) &&
+        (sample.ConcurrentLaneCount is null || sample.ConcurrentLaneCount > 0);
 
     internal static IReadOnlyDictionary<string, double> ReadMedians(string worktreePath, int window) =>
         ReadMedians(worktreePath, window, out _);
