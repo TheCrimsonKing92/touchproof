@@ -47,30 +47,78 @@ internal sealed record AcceptanceLaneStallTreeSnapshot(
         return new RestoreScope(() => TestInputs.Value = previous);
     }
 
-    internal static async Task<AcceptanceLaneStallTreeSnapshot> CaptureAsync(int rootPid,
+    internal static Task<AcceptanceLaneStallTreeSnapshot> CaptureAsync(int rootPid,
         CancellationToken cancellationToken = default)
     {
         var inputs = TestInputs.Value ?? new Inputs();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var stopToken = stop.Token;
+        var stopOwners = 1;
+        var cancellationStarted = false;
+        AcceptanceLaneStallTreeSnapshot? snapshot = null;
+
         try
         {
             // Native inspection may block. Bound the caller independently of the inspection work.
-            var capture = Task.Run(() => CaptureCoreAsync(rootPid, inputs, stopToken));
-            return await capture.WaitAsync(inputs.Deadline ?? CaptureDeadline).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            stop.Cancel();
-            return new(rootPid, DateTimeOffset.UtcNow, 0, [], Unavailable: "deadline");
+            var inspection = new Thread(Inspect)
+            {
+                IsBackground = true,
+                Name = "AcceptanceLaneStallTreeSnapshot capture"
+            };
+            Interlocked.Increment(ref stopOwners);
+            try { inspection.Start(); }
+            catch
+            {
+                ReleaseStop();
+                throw;
+            }
+
+            if (inspection.Join(inputs.Deadline ?? CaptureDeadline))
+                return Task.FromResult(snapshot!);
+
+            // Cancellation callbacks can block. Transfer the caller's ownership to the cancellation thread.
+            var cancellation = new Thread(CancelInspection)
+            {
+                IsBackground = true,
+                Name = "AcceptanceLaneStallTreeSnapshot cancellation"
+            };
+            cancellation.Start();
+            cancellationStarted = true;
+            return Task.FromResult(UnavailableSnapshot("deadline"));
         }
         catch (Exception ex)
         {
-            return new(rootPid, DateTimeOffset.UtcNow, 0, [], Unavailable: ex.GetType().Name);
+            return Task.FromResult(UnavailableSnapshot(ex.GetType().Name));
         }
+        finally
+        {
+            if (!cancellationStarted) ReleaseStop();
+        }
+
+        void Inspect()
+        {
+            try { snapshot = CaptureCore(rootPid, inputs, stopToken); }
+            catch (Exception ex) { snapshot = UnavailableSnapshot(ex.GetType().Name); }
+            finally { ReleaseStop(); }
+        }
+
+        void CancelInspection()
+        {
+            try { stop.Cancel(); }
+            catch (AggregateException) { /* The deadline result has already been selected. */ }
+            finally { ReleaseStop(); }
+        }
+
+        void ReleaseStop()
+        {
+            if (Interlocked.Decrement(ref stopOwners) == 0) stop.Dispose();
+        }
+
+        AcceptanceLaneStallTreeSnapshot UnavailableSnapshot(string reason) =>
+            new(rootPid, DateTimeOffset.UtcNow, 0, [], Unavailable: reason);
     }
 
-    private static async Task<AcceptanceLaneStallTreeSnapshot> CaptureCoreAsync(int rootPid, Inputs inputs,
+    private static AcceptanceLaneStallTreeSnapshot CaptureCore(int rootPid, Inputs inputs,
         CancellationToken stop)
     {
         try
@@ -94,7 +142,19 @@ internal sealed record AcceptanceLaneStallTreeSnapshot(
             }
 
             var cancelled = false;
-            try { await (inputs.Delay ?? Task.Delay)(inputs.Interval ?? SampleInterval, stop).ConfigureAwait(false); }
+            try
+            {
+                var sampleInterval = inputs.Interval ?? SampleInterval;
+                if (inputs.Delay is { } delay)
+                {
+                    delay(sampleInterval, stop).GetAwaiter().GetResult();
+                }
+                else
+                {
+                    stop.WaitHandle.WaitOne(sampleInterval);
+                    stop.ThrowIfCancellationRequested();
+                }
+            }
             catch (OperationCanceledException) { cancelled = true; }
             var intervalSeconds = interval.Elapsed.TotalSeconds;
             for (var index = 0; index < selected.Length; index++)
