@@ -43,7 +43,8 @@ internal sealed record RemoteExecutorHealthRecord(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RemoteLaneAdmissionRecord? Admission = null)
 {
     [JsonPropertyName("ignored_trx")]
-    public IReadOnlyList<string> IgnoredTrx { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? IgnoredTrx { get; init; }
 }
 
 internal static class RemoteExecutorHealthLedger

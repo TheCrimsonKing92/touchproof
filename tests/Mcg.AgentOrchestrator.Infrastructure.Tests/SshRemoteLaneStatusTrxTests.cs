@@ -174,6 +174,24 @@ public sealed class SshRemoteLaneStatusTrxTests
         Assert.Equal(new[] { "first.trx", "retained.trx", "last.trx" }, row.IgnoredTrx);
     }
 
+    [Xunit.Fact]
+    public void HealthRecordOmitsIgnoredTrxWhenUnrecorded()
+    {
+        var directory = Directory.CreateTempSubdirectory("remote-trx-health-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, RemoteExecutorHealthLedger.FileName);
+            var binding = new RemoteLaneBinding("executor", "lane", "commit", "tree", "main", "filter", "manifest");
+            RemoteExecutorHealthLedger.Append(path, new(DateTimeOffset.UnixEpoch, binding.ExecutorId, "attempt",
+                binding.Lane, RemoteLaneOutcomeCode.Accepted, null, binding, binding));
+
+            using var json = JsonDocument.Parse(Assert.Single(File.ReadLines(path)));
+            Assert.False(json.RootElement.TryGetProperty("ignored_trx", out _));
+            Assert.Null(Assert.Single(RemoteExecutorHealthLedger.ReadAll(path)).IgnoredTrx);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private static SshRemoteLaneStatus WithNames(string[] names) =>
         Parse(JsonSerializer.Serialize(new { exitCode = 29, trx = names }));
 
