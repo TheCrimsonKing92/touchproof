@@ -85,7 +85,6 @@ public sealed class SoloRepairUnresolvableFindingEscalationTests
         Assert.Empty(deliveries);
         var launchesBeforeDeadline = scenario.Launches.Count;
 
-        scenario.MoveMain();
         clock.Advance(TimeSpan.FromMinutes(1));
         var hold = ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid()));
         var escalated = ReadAttribution(scenario, finding);
@@ -95,15 +94,16 @@ public sealed class SoloRepairUnresolvableFindingEscalationTests
         Assert.Contains(finding.Identity, hold.Reason);
         Assert.Contains(SoloBaselineRepairStore.AttributionFindingKey(finding), hold.Reason);
         Assert.True(scenario.AdmissionDeclined());
+        Assert.Equal(launchesBeforeDeadline, scenario.Launches.Count);
 
         Assert.Equal(hold.StableIdentity, ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid())).StableIdentity);
-        scenario.MoveMain();
-        var movedHold = ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid()));
+        var movedFirstWait = clock.GetUtcNow().UtcTicks;
+        var movedHold = MoveMainAndReachAttributionDeadline(scenario, clock);
         Assert.Equal(hold.StableIdentity, movedHold.StableIdentity);
         var moved = ReadAttribution(scenario, finding);
         Assert.Equal(State.AttributionEscalated, moved.State);
-        Assert.Equal(firstWait, moved.FirstWaitAt);
-        Assert.Equal(launchesBeforeDeadline, scenario.Launches.Count);
+        Assert.Equal(movedFirstWait, moved.FirstWaitAt);
+        Assert.Single(scenario.Launches.Skip(launchesBeforeDeadline));
         AssertPublishedOnce(scenario, hold, deliveries);
 
         void AssertWaiting()
@@ -146,15 +146,15 @@ public sealed class SoloRepairUnresolvableFindingEscalationTests
         var reopened = new SoloBaselineRepairStore(scenario.StorePath);
         Assert.Equal(legacyMessage, reopened.ReadCheck(legacyKey)?.Detail);
 
-        if (moveMainBeforeReconcile) scenario.MoveMain();
-        var hold = ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid()));
+        var hold = moveMainBeforeReconcile
+            ? MoveMainAndReachAttributionDeadline(scenario, clock)
+            : ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid()));
         Assert.Empty(deliveries);
         var goalIdentity = SoloBaselineRepairStore.Key(reason, "attribution", goal);
         Assert.Equal(goalIdentity, hold.StableIdentity);
         Assert.Equal(legacyMessage, reopened.ReadCheck(SoloBaselineRepairStore.Key("escalation", goal, goalIdentity))?.Detail);
 
-        scenario.MoveMain();
-        Assert.Equal(goalIdentity, ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid())).StableIdentity);
+        Assert.Equal(goalIdentity, MoveMainAndReachAttributionDeadline(scenario, clock).StableIdentity);
         Assert.Empty(deliveries);
     }
 
@@ -205,8 +205,7 @@ public sealed class SoloRepairUnresolvableFindingEscalationTests
         AssertPublishedOnce(scenario, hold, deliveries);
 
         Assert.Equal(goalIdentity, ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid())).StableIdentity);
-        scenario.MoveMain();
-        Assert.Equal(goalIdentity, ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid())).StableIdentity);
+        Assert.Equal(goalIdentity, MoveMainAndReachAttributionDeadline(scenario, clock).StableIdentity);
         AssertPublishedOnce(scenario, hold, deliveries);
 
         SoloRepairAttributionTransitionOutcome ObserveWait(SoloRepairAttributionPair pair) =>
@@ -242,6 +241,15 @@ public sealed class SoloRepairUnresolvableFindingEscalationTests
         Assert.Null(scenario.Advance(pass: Guid.NewGuid()));
         Assert.False(scenario.AdmissionDeclined());
         Assert.Empty(deliveries);
+    }
+
+    private static ConductorAdvanceOutcome.Held MoveMainAndReachAttributionDeadline(Scenario scenario, ManualClock clock)
+    {
+        scenario.MoveMain();
+        var waiting = Assert.IsType<ConductorAdvanceResult>(scenario.Advance(pass: Guid.NewGuid()));
+        AssertHold(waiting, SoloHoldReasons.RepairPending);
+        clock.Advance(TimeSpan.FromMinutes(60));
+        return ReadOperatorHold(scenario.Advance(pass: Guid.NewGuid()));
     }
 
     private static ConductorAdvanceOutcome.Held ReadOperatorHold(ConductorAdvanceResult? result)

@@ -26,7 +26,7 @@ internal sealed record CostGoalOutcomeRecord(CostGoalOutcomeFiling Filing,
 
 internal sealed record CostGoalOutcomeBackScoreEntry(int LineIndex, CostGoalOutcomeResult Original,
     OutcomeMetricBaseline OriginalBaseline, OutcomeMetricBaseline Recomputed, string Provenance,
-    CostGoalOutcomeResult? Replacement = null);
+    CostGoalOutcomeResult? Replacement = null, CostGoalOutcomeBackScoreEntry? Prior = null);
 
 internal sealed record CostGoalOutcomeAdoption(string LandedHomeCommit, string AdoptedCommit, DateTimeOffset AdoptedAt);
 
@@ -278,7 +278,9 @@ internal static class CostGoalOutcomeVerdict
             var effective = evaluated.Select(result =>
             {
                 if (existing.TryGetValue(result.LineIndex, out var final)) return final;
-                return backScored.ContainsKey(result.LineIndex) ? CostGoalOutcomeBackScore.DescribeScope(result) : result;
+                return backScored.TryGetValue(result.LineIndex, out var entry)
+                    ? CostGoalOutcomeBackScore.DescribeScope(result, entry)
+                    : result;
             }).ToArray();
             var finals = effective.Where(result => result.State != CostGoalOutcomeState.Pending).ToArray();
             var pending = effective.Where(result => result.State == CostGoalOutcomeState.Pending).ToArray();

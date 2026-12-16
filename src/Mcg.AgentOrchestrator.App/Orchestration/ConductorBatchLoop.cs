@@ -94,16 +94,16 @@ internal sealed partial class ConductorBatchLoop
     private readonly Func<string, ConductorGoalReloadObservation> _goalReloadObservation;
     private readonly TimeSpan _blockedRecheckHeartbeatInterval;
     private readonly OrchestratorWorkspace? _workspace;
+    private readonly string? _runningBuildCommit;
+    private readonly PendingSelfRelaunchState.HeadSuppression _relaunchHeadSuppression;
     private readonly Action<string> _loadTrxCoherenceVerdicts;
     private readonly ConductorJanitorialPhases _janitorialPhases;
     private readonly ConductorSlotContentionHolds _slotContentionHolds = new();
     internal static readonly AsyncLocal<ConductEventLogWriter?> CurrentConductEventLogWriter = new();
     private static readonly AsyncLocal<RetryDiagnosticCoalescer?> CurrentRetryDiagnostics = new();
-
     private readonly Func<AgentOrchestratorKernel, DateTimeOffset, IReadOnlyList<GoalId>>? _providerHoldProbe;
     internal ConductorApiHoldIdentityMigration HoldIdentityMigration { get; init; } = new();
     private readonly PendingSelfRelaunchState? _initialPendingSelfRelaunch;
-
     public ConductorBatchLoop(
         Action<AgentOrchestratorKernel>? sweep = null,
         Action<AgentOrchestratorKernel, Goal>? reapGoalRunningDispatches = null,
@@ -146,7 +146,7 @@ internal sealed partial class ConductorBatchLoop
         TimeProvider? drainClock = null,
         Func<IReadOnlyList<string>>? reconcileDrainedSweepRemedies = null,
         Func<ConductorSelfRelaunchRequest, IReadOnlyList<StateSchemaCompatibilityKind?>?>? readPendingSchemaStepKinds = null,
-        PendingSelfRelaunchState? initialPendingSelfRelaunch = null)
+        PendingSelfRelaunchState? initialPendingSelfRelaunch = null, string? runningBuildCommit = null, PendingSelfRelaunchState.HeadSuppression? relaunchHeadSuppression = null)
     {
         _sweep = measuredSweepWithCheckpointHolds is not null
             ? measuredSweepWithCheckpointHolds
@@ -192,7 +192,7 @@ internal sealed partial class ConductorBatchLoop
         _writeJitter = writeJitter ?? Random.Shared.NextDouble;
         _goalReloadObservation = goalReloadObservation ?? (_ => new ConductorGoalReloadObservation.Missing());
         _blockedRecheckHeartbeatInterval = blockedRecheckHeartbeatInterval ?? DefaultBlockedRecheckHeartbeatInterval;
-        _workspace = workspace;
+        (_workspace, _runningBuildCommit, _relaunchHeadSuppression) = (workspace, runningBuildCommit, relaunchHeadSuppression ?? new());
         _landingRelaunchDecisions = new(selfRelaunchEnabled, _selfRelaunch is not null, _postLandingCanary is null ? null : receipt => _postLandingCanary.LaunchLandingAsync(receipt));
         _loadTrxCoherenceVerdicts = loadTrxCoherenceVerdicts ?? (directory =>
         {
@@ -349,11 +349,12 @@ internal sealed partial class ConductorBatchLoop
         ConductorSelfRelaunchRequest? pendingSelfRelaunch = null;
         (ConductorSelfRelaunchRequest Request, ConductorUpgradeDrainEpisode? UpgradeDrain, bool RecheckUpgradeDrain)? deferredSelfRelaunch = null;
         int? selfRelaunchRetryAfterTick = null;
+        string? relaunchTargetCommit = null;
         var failedRelaunchRetry = _selfRelaunchEnabled && _selfRelaunch is not null ? _initialPendingSelfRelaunch : null;
         if (failedRelaunchRetry is { } carried)
         {
             deferredSelfRelaunch = (carried.Request, null, RecheckUpgradeDrain: true);
-            selfRelaunchRetryAfterTick = 0;
+            (selfRelaunchRetryAfterTick, relaunchTargetCommit) = (0, carried.TargetCommit);
         }
         DateTimeOffset? selfRelaunchDrainStartedAt = null;
         var selfRelaunchDrainCap = new SelfRelaunchDrainCapState(
@@ -421,7 +422,7 @@ internal sealed partial class ConductorBatchLoop
                 pendingSelfRelaunch = ConductorSelfRelaunchRequest.ForLanding(receipt, tick, changedFilesAvailable);
                 deferredSelfRelaunch = null;
                 selfRelaunchRetryAfterTick = null;
-                failedRelaunchRetry = null;
+                (failedRelaunchRetry, relaunchTargetCommit) = (null, receipt.LandingSha);
                 var now = _utcNow();
                 selfRelaunchDrainStartedAt ??= now;
                 upgradeDrain = StartUpgradeDrain(pendingSelfRelaunch, kernel, tick,
@@ -594,7 +595,7 @@ internal sealed partial class ConductorBatchLoop
                         "Self-relaunch failed without confirming incumbent authority; refusing to continue the conductor loop.",
                         ex));
             }
-            failedRelaunchRetry = (failedRelaunchRetry ?? new(pendingSelfRelaunch)).BeginAttempt();
+            failedRelaunchRetry = (failedRelaunchRetry ?? new(pendingSelfRelaunch, TargetCommit: relaunchTargetCommit)).BeginAttempt();
             if (relaunchResult.HandedOff)
             {
                 selfRelaunchHandoff = relaunchResult.Handoff;
@@ -614,7 +615,7 @@ internal sealed partial class ConductorBatchLoop
             }
 
             EmitProgress(ConductorDiagnosticText.FormatContinuableRelaunchFailure(totalTicks, pendingSelfRelaunch.GoalId, relaunchResult, SanitizeHandoffDetail));
-            failedRelaunchRetry = failedRelaunchRetry?.ScheduleRetry($"tick={tick}", line => EmitProgress(line));
+            failedRelaunchRetry = failedRelaunchRetry.ScheduleRetry($"tick={tick}", line => EmitProgress(line), _relaunchHeadSuppression.RecordGivenUp);
             deferredSelfRelaunch = failedRelaunchRetry is { } retry ? (retry.Request, null, RecheckUpgradeDrain: true) : null;
             selfRelaunchRetryAfterTick = failedRelaunchRetry is not null ? tick : null;
             (pendingSelfRelaunch, upgradeDrain) = (null, null);
@@ -623,7 +624,6 @@ internal sealed partial class ConductorBatchLoop
             canaryDrain.ResetAfterDeclinedHandoff();
             return new(SelfRelaunchDrainDisposition.Proceed);
         }
-
         TerminalGoalSweepResult? Sweep() =>
             _sweep(kernel, ProtectedOperatorIntentGoalIds(kernel, checkpointHeldGoals), !drain.IsDraining);
 
@@ -892,17 +892,13 @@ internal sealed partial class ConductorBatchLoop
             var sweepCpuStart = ReadProcessCpu();
             var sweepResult = RunJanitorialPhase("sweep", nextTick, Sweep);
             if (sweepResult is not null)
-            {
                 RunJanitorialPhase("sweep-progress-output", nextTick, () =>
                 {
                     foreach (var sweepEvent in sweepResult.Events.Concat(sweepResult.OwnedRoots?.OperatorEvents ?? []))
                         EmitProgress(sweepEvent);
                     return true;
                 }, isolateFailures: false);
-            }
-            var sweepTerminalizedGoalIds = RunJanitorialPhase(
-                "persist-sweep-terminalizations",
-                nextTick,
+            var sweepTerminalizedGoalIds = RunJanitorialPhase("persist-sweep-terminalizations", nextTick,
                 () => PersistSweepTerminalizations(
                     sweepResult, kernel, checkpointGoalTick, persistGoalTick, checkpointHeldGoals, nextTick, preTickTimingLines, busyWriteDelay, preSweepBaseline)) ?? [];
             RunJanitorialPhase("sweep-landing-receipt-recovery", nextTick, () =>
@@ -916,16 +912,20 @@ internal sealed partial class ConductorBatchLoop
                 _recoverInterruptedDispatches(kernel);
                 return true;
             });
+            if (!drain.IsDraining && pendingSelfRelaunch is null && _runningBuildCommit is not null && _workspace is { } lagWorkspace)
+                RunJanitorialPhase("startup-build-lag-relaunch", nextTick, () =>
+                {
+                    var lagReceipt = StartupBuildLagRelaunchDetector.Detect(lagWorkspace.ExecutionDirectory,
+                        lagWorkspace.IntegrationBranch, _runningBuildCommit, kernel.Goals.Select(goal => goal.Id.Value), _relaunchHeadSuppression);
+                    if (lagReceipt is not null) HandleLandingRelaunch(nextTick, lagReceipt);
+                    return true;
+                });
             // Reserve before any dispatch, gate acquisition, landing or next intent application.
             if (!drain.IsDraining && pendingSelfRelaunch is null && _selfRelaunchEnabled && _homeBuildRelaunchCoordinator is { } coordinator)
-                pendingSelfRelaunch = RunJanitorialPhase("self-relaunch-reservation", nextTick,
-                    () => coordinator.TryReserve(nextTick, HomeBuildBlockers), isolateFailures: false);
+                pendingSelfRelaunch = RunJanitorialPhase("self-relaunch-reservation", nextTick, () => coordinator.TryReserve(nextTick, HomeBuildBlockers), isolateFailures: false);
             if (!drain.IsDraining && pendingSelfRelaunch is not null)
             {
-                var drainOutcome = RunJanitorialPhase(
-                    "self-relaunch-drain",
-                    nextTick,
-                    () => DrainSelfRelaunch(nextTick));
+                var drainOutcome = RunJanitorialPhase("self-relaunch-drain", nextTick, () => DrainSelfRelaunch(nextTick));
                 drainOutcome?.ThrowIfFaulted();
                 if (drainOutcome is null || drainOutcome.Disposition == SelfRelaunchDrainDisposition.ContinueTick)
                 {

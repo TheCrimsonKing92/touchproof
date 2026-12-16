@@ -8,6 +8,7 @@ internal static class CostGoalOutcomeBackScore
     private const string GateTestCpuSeconds = "gate-test-cpu-seconds";
     private const string BaselineUnavailable = "baseline-unavailable";
     private const string Marker = "back-scored";
+    private const string ClassRescoreMarker = "class-rescored";
     private const string WholeGateReason = "whole-gate totals";
     private static readonly Regex Heading = new(@"^##[ \t]+([^\r\n]+)", RegexOptions.CultureInvariant);
 
@@ -54,6 +55,54 @@ internal static class CostGoalOutcomeBackScore
             BackScored = [.. record.BackScored, .. recovered.Values]
         };
     }
+
+    internal static bool HasFinalWholeGateLine(CostGoalOutcomeRecord record) =>
+        FinalWholeGateEntries(record).Any();
+
+    internal static CostGoalOutcomeRecord RescoreOnClass(CostGoalOutcomeRecord record,
+        IReadOnlyList<OutcomeGateObservation> gates, string? brief)
+    {
+        if (string.IsNullOrWhiteSpace(brief)) return record;
+        var candidates = FinalWholeGateEntries(record).ToArray();
+        if (candidates.Length == 0 ||
+            ClassNamedInBrief(brief, CandidateClasses(gates, record.Filing.FiledAt)) is not { } inferred)
+            return record;
+
+        var baselines = record.Filing.Baselines;
+        var lines = candidates.Select(entry => baselines[entry.LineIndex].Line with { Class = inferred }).ToArray();
+        var recomputed = CostGoalOutcomeMetric.BaselinesAt(lines, gates, record.Filing.FiledAt);
+        var rescored = new Dictionary<int, CostGoalOutcomeBackScoreEntry>();
+        for (var i = 0; i < candidates.Length; i++)
+        {
+            if (recomputed[i].Value is null) continue;
+            var prior = candidates[i];
+            var index = prior.LineIndex;
+            var final = record.FinalVerdicts.Single(result => result.LineIndex == index);
+            rescored.Add(index, new(index, final, baselines[index], recomputed[i], ClassRescoreMarker, Prior: prior));
+        }
+
+        if (rescored.Count == 0) return record;
+        return record with
+        {
+            Filing = record.Filing with
+            {
+                Baselines = baselines.Select((baseline, index) =>
+                    rescored.TryGetValue(index, out var entry) ? entry.Recomputed : baseline).ToArray()
+            },
+            FinalVerdicts = record.FinalVerdicts.Where(result => !rescored.ContainsKey(result.LineIndex)).ToArray(),
+            EmittedLines = record.EmittedLines.Where(index => !rescored.ContainsKey(index)).ToArray(),
+            PendingResults = record.PendingResults.Where(result => !rescored.ContainsKey(result.LineIndex)).ToArray(),
+            BackScored = record.BackScored.Select(entry => rescored.GetValueOrDefault(entry.LineIndex, entry)).ToArray()
+        };
+    }
+
+    private static IEnumerable<CostGoalOutcomeBackScoreEntry> FinalWholeGateEntries(CostGoalOutcomeRecord record) =>
+        record.BackScored.Where(entry =>
+            entry is { Prior: null, Recomputed.Line: { Class: null, Name: ProcessLaunches or GateTestCpuSeconds },
+                OriginalBaseline.Line.Class: null } &&
+            record.Filing.Baselines[entry.LineIndex].Line is
+                { Class: null, Name: ProcessLaunches or GateTestCpuSeconds } &&
+            record.FinalVerdicts.Any(result => result.LineIndex == entry.LineIndex));
 
     internal static bool HasPendingWholeGateLine(CostGoalOutcomeRecord record) =>
         PendingWholeGateEntries(record).Any();
@@ -161,14 +210,22 @@ internal static class CostGoalOutcomeBackScore
         return candidates;
     }
 
-    internal static CostGoalOutcomeResult DescribeScope(CostGoalOutcomeResult replacement)
+    internal static CostGoalOutcomeResult DescribeScope(CostGoalOutcomeResult replacement,
+        CostGoalOutcomeBackScoreEntry entry)
     {
-        if (replacement.State == CostGoalOutcomeState.Pending || replacement.Line.Class is not null)
+        if (replacement.State == CostGoalOutcomeState.Pending)
             return replacement;
+
+        var scope = WholeGateReason;
+        if (replacement.Line.Class is { } className)
+        {
+            if (entry.Prior is null) return replacement;
+            scope = $"class {className}";
+        }
 
         return replacement with
         {
-            Reason = replacement.Reason is { } reason ? $"{reason} ({WholeGateReason})" : WholeGateReason
+            Reason = replacement.Reason is { } reason ? $"{reason} ({scope})" : scope
         };
     }
 

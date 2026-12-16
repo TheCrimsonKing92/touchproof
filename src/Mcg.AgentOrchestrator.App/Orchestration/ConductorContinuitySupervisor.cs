@@ -356,7 +356,7 @@ internal sealed partial class ConductorContinuitySupervisor(
             var relaunchLaunchPath = activeChild is null && carriedRelaunch is not null
                 ? PendingSelfRelaunchState.LaunchPath(artifactPath) : null;
             var childArgs = ComposeChildArguments(args, projectName, tenantName, artifactPath,
-                homeBuildFollower is not null ? blockedActivationCommit : null,
+                blockedActivationCommit,
                 requireCurrentStores: activeChild is null && pendingSuccessor is not null,
                 resolverObservationHandoff: resolverObservationHandoff);
             var launchCheckpoint = resolverObservationHandoff;
@@ -759,7 +759,7 @@ internal sealed partial class ConductorContinuitySupervisor(
             }
             finally
             {
-                if (relaunchLaunchPath is not null)
+                if (relaunchLaunchPath is not null && PendingSelfRelaunchState.ReadLaunch(childArgs, artifactPath) is not null)
                     TryDeleteArtifact(relaunchLaunchPath);
             }
             cancellationToken.ThrowIfCancellationRequested();
@@ -943,7 +943,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                         stderrPath);
                 }
                 if (stagingFailed && handedOffRelaunch is not null)
-                    carriedRelaunch = handedOffRelaunch.ScheduleRetry($"attempt={attempt} carried=true", TryAppendConductEvent);
+                    carriedRelaunch = handedOffRelaunch.ScheduleRetry($"attempt={attempt} carried=true", TryAppendConductEvent,
+                        commit => PendingSelfRelaunchState.WriteGivenUp(artifactPath, commit));
                 if (carriedRelaunch is null && appliedUpgrade is null && await TryHandOffSupervisionAsync(args, workingDirectory, outputDirectory,
                     pendingSuccessor, renewalsWithoutProgress, blockedActivationCommit,
                     cancellationToken, resolverObservationHandoff: resolverObservationHandoff).ConfigureAwait(false))
