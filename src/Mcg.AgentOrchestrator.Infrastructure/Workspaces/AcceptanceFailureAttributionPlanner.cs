@@ -217,7 +217,7 @@ internal static class AcceptanceFailureAttributionPlanner
         {
             var request = candidateCheck.Project is not null && candidateCheck.FocusedEvidenceTokens.Count > 0
                 ? $"{candidateCheck.Project}: " +
-                  string.Join("|", candidateCheck.FocusedEvidenceTokens.Select(token => token.CanonicalToken))
+                  string.Join("|", candidateCheck.FocusedEvidenceTokens.Select(token => token.SourceSelector))
                 : string.Empty;
             IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck> resolvedChecks = [];
             FocusedEvidenceRejection? rejection = null;

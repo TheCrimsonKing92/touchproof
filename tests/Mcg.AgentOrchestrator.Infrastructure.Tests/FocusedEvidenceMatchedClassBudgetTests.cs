@@ -225,6 +225,23 @@ public sealed class FocusedEvidenceMatchedClassBudgetTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("FullyQualifiedName~")]
+    public void BareMethod_ClassAndNameLaunchFilter_ForGlobalNamespaceOwner(string prefix)
+    {
+        const string owner = "ConductorBatchLoopTestsStartupBuildLag";
+        const string method = "Run_IncumbentReceivesBlockedHeadAndSchedulesOnlyAfterMainAdvances";
+        using var fixture = new Fixture();
+        fixture.Write(owner + ".cs", $"public class {owner} {{ [Xunit.Fact] public void {method}() {{ }} }}");
+
+        var check = fixture.Build(prefix + method);
+        var filter = $"FullyQualifiedName={owner}&Name~{method}";
+
+        Assert.Equal(["--verbosity", "minimal", "--filter", filter], check.Arguments);
+        Assert.Equal(filter, Assert.Single(check.FocusedEvidenceTokens).CanonicalToken);
+    }
+
+    [Theory]
     [InlineData("RunsOnce")]
     [InlineData("RunsWithData")]
     public void BareMethod_UniquePartialOwner_ResolvesMethodAndRunnerArguments(string method)
@@ -250,13 +267,64 @@ public sealed class FocusedEvidenceMatchedClassBudgetTests
         Assert.Equal(GoalAcceptanceVerifier.FocusedEvidenceTokenKind.Method, selection.Kind);
         Assert.Equal("AlphaTests." + method, selection.Value);
         Assert.Equal("AlphaTests", selection.ContainingClass);
-        Assert.Equal("FullyQualifiedName~AlphaTests." + method, selection.CanonicalToken);
+        Assert.Equal("FullyQualifiedName=Fixture.AlphaTests&Name~" + method, selection.CanonicalToken);
         Assert.Equal(" FullyQualifiedName~" + method, selection.OriginalToken);
         var arguments = FocusedEvidenceUnionPlanningSupport.Argv(check);
         var index = Array.IndexOf(arguments, "--filter-method");
         Assert.True(index >= 0);
-        Assert.Equal("*AlphaTests." + method + "*", arguments[index + 1]);
+        Assert.Equal("*" + method + "*", arguments[index + 1]);
+        var classIndex = Array.IndexOf(arguments, "--filter-class");
+        Assert.True(classIndex >= 0);
+        Assert.Equal("Fixture.AlphaTests", arguments[classIndex + 1]);
+    }
+
+    [Fact]
+    public void BareMethod_DisjunctionKeepsEachOwnerPairedWithItsMethod()
+    {
+        using var fixture = new Fixture();
+        fixture.Write("Fixtures.cs", """
+            public class AlphaTests { [Xunit.Fact] public void RunsFirst() { } }
+            public class BetaTests { [Xunit.Fact] public void RunsSecond() { } }
+            """);
+        var check = fixture.Build("(RunsFirst|RunsSecond)&Category!=Slow");
+        const string expected = "((FullyQualifiedName=AlphaTests&Name~RunsFirst)|(FullyQualifiedName=BetaTests&Name~RunsSecond))&Category!=Slow";
+
+        Assert.Equal(["--verbosity", "minimal", "--filter", expected], check.Arguments);
+        var arguments = FocusedEvidenceUnionPlanningSupport.Argv(check);
         Assert.DoesNotContain("--filter-class", arguments);
+        Assert.Contains("AlphaTests.*RunsFirst*", arguments);
+        Assert.Contains("BetaTests.*RunsSecond*", arguments);
+    }
+
+    [Fact]
+    public void BareMethod_NestedOwnerUsesTheManagedClassName()
+    {
+        using var fixture = new Fixture();
+        fixture.Write("Nested.cs", """
+            namespace Fixture;
+            public class OuterTests
+            {
+                public class NestedTests { [Xunit.Fact] public void RunsNested() { } }
+            }
+            """);
+        var check = fixture.Build("FullyQualifiedName~RunsNested");
+        Assert.Contains("FullyQualifiedName=Fixture.OuterTests+NestedTests&Name~RunsNested", check.Arguments);
+        var arguments = FocusedEvidenceUnionPlanningSupport.Argv(check);
+        Assert.Equal("Fixture.OuterTests+NestedTests", arguments[Array.IndexOf(arguments, "--filter-class") + 1]);
+    }
+
+    [Fact]
+    public void BareMethod_BaselineReplanningUsesTheSourceSelector()
+    {
+        using var fixture = new Fixture();
+        fixture.Write("Alpha.cs", "public class AlphaTests { [Xunit.Fact] public void RunsOnce() { } }");
+        var candidate = fixture.Build("FullyQualifiedName~RunsOnce");
+        var baseline = AcceptanceFailureAttributionPlanner.BuildBaselineSourceSelections(
+            "abc1234", [candidate], new AcceptanceGateEngineSettings(), fixture.Root);
+
+        Assert.Empty(baseline.SourceClassificationChecks);
+        Assert.Equal(candidate.Arguments, Assert.Single(baseline.ExecutableChecks).Arguments);
+        Assert.Contains("FullyQualifiedName=AlphaTests&Name~RunsOnce", candidate.Arguments);
     }
 
     [Fact]

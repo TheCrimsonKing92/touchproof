@@ -101,6 +101,82 @@ public sealed class CandidateRedSourceRepairRouteTests
     }
 
     [Theory]
+    [InlineData(FindingEvidenceArm.Candidate, 0)]
+    [InlineData(FindingEvidenceArm.SourceReverted, 8)]
+    [InlineData(FindingEvidenceArm.Candidate, 8)]
+    [InlineData(FindingEvidenceArm.SourceReverted, 0)]
+    public void ZeroTestArm_SettlesSelectorMatchedZeroTestsWithLaunchedFilter(FindingEvidenceArm zeroArm, int exitCode)
+    {
+        const string filter = $"FullyQualifiedName={TestClass}&Name~RejectsInvalidSource";
+        const string wireReason = "selector-matched-zero-tests";
+        using var scenario = new Scenario(storedBaseline: null, onlyArm: zeroArm, runEvidence: (request, trx) =>
+        {
+            var zeroTrx = Path.Combine(Path.GetDirectoryName(trx)!, "zero.trx");
+            var trxOutcome = exitCode == 8 ? "Failed" : "Completed";
+            File.WriteAllText(zeroTrx, $"""
+                <TestRun><ResultSummary outcome="{trxOutcome}"><Counters total="0" executed="0" failed="0"/></ResultSummary></TestRun>
+                """);
+            var completion = AcceptanceShardCompletionAdjudicator.DecideTestShard(false, exitCode,
+                AcceptanceShardCompletionAdjudicator.InspectTrxCompletion([zeroTrx]),
+                AcceptanceFailureClassifications.FocusedSelectionApparatusFailure);
+            var plan = new GoalAcceptanceVerifier.AcceptanceManifestCheck
+            {
+                Name = "zero-test probe",
+                IsFocusedEvidenceSelection = true,
+                Runner = "mtp",
+                Arguments = ["--filter", filter]
+            };
+            var check = new AcceptanceCheckResult(plan.Name, false, exitCode, "completed",
+                TestResultPaths: [zeroTrx], FailureClassification: AcceptanceFailureClassifications.FocusedSelectionApparatusFailure,
+                DiscoveredTestCount: completion.DiscoveredTestCount, ExecutedTestCount: completion.ExecutedTestCount,
+                CompletionDecision: completion);
+            Assert.Null(FocusedEvidenceExecution.ReadZeroTestFilter(plan,
+                check with { CompletionDecision = completion with { DiscoveredTestCount = 1 } }));
+            Assert.Null(FocusedEvidenceExecution.ReadZeroTestFilter(plan,
+                check with { CompletionDecision = completion with { TimedOut = true } }));
+            Assert.Null(FocusedEvidenceExecution.ReadZeroTestFilter(plan,
+                check with { CompletionDecision = completion with { ExitCode = 1, TrxOutcome = "Failed" } }));
+            check = check with { FocusedEvidenceZeroTestFilter = FocusedEvidenceExecution.ReadZeroTestFilter(plan, check) };
+            var zero = new FocusedEvidenceArmRunResult(zeroArm, Candidate,
+                FindingEvidenceArmDisposition.ApparatusFailure, true, false, "Zero tests", [check]);
+            if (zeroArm == FindingEvidenceArm.Candidate)
+                return new FocusedEvidenceRunResult(request, true, false, zero.Summary, [check], Arms: [zero],
+                    OutcomeReason: FindingEvidenceOutcomeReason.ApparatusFailure);
+
+            var retained = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                Path.GetDirectoryName(trx)!, request, Candidate, [TestClass]);
+            var green = Assert.Single(retained.Arms!, arm => arm.Arm == FindingEvidenceArm.Candidate);
+            return retained with
+            {
+                Arms = [green, zero],
+                NegativeControlOutcome = FindingEvidenceNegativeControlOutcome.Inconclusive
+            };
+        });
+
+        var observation = scenario.Observe();
+
+        Assert.Single(scenario.Runs);
+        Assert.True(scenario.IsSettled);
+        Assert.Empty(scenario.RequiredUnavailable);
+        Assert.DoesNotContain("settled with unavailable required evidence", observation.Evidence, StringComparison.Ordinal);
+        var recorded = Assert.Single(scenario.LatestFindings);
+        var outcome = Assert.IsType<FindingEvidenceOutcome>(recorded.EvidenceOutcome);
+        Assert.False(outcome.Honoured);
+        Assert.Equal(FindingEvidenceNotHonouredReason.SelectorMatchedZeroTests, outcome.Reason);
+        Assert.Equal($"\"{wireReason}\"", JsonSerializer.Serialize(outcome.Reason));
+        Assert.Contains($"filter='{filter}'", outcome.Detail, StringComparison.Ordinal);
+        Assert.True(FindingEvidenceExecutionClassifier.IsPermanentRefusal(outcome));
+        var receipt = Assert.Single(scenario.LatestReceipts);
+        Assert.Contains(receipt.Arms!, arm => arm.Arm == zeroArm);
+        if (zeroArm == FindingEvidenceArm.SourceReverted)
+            Assert.Contains(receipt.Arms!, arm => arm is { Arm: FindingEvidenceArm.Candidate, Passed: true });
+        var disposition = Assert.Single(receipt.RequestDispositions!);
+        Assert.Equal(FindingEvidenceRequestDecision.Refused, disposition.Decision);
+        Assert.Equal(wireReason, disposition.Reason);
+        Assert.Equal(ConductorDriver.BuildFindingEvidenceIdentity(receipt.Request), disposition.RequestIdentity);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ReplayCandidateRed_KeepsExistingAttributionWhenSourceRepairRejects(bool runningProcess)
@@ -165,11 +241,14 @@ public sealed class CandidateRedSourceRepairRouteTests
         internal FindingEvidenceRequestGroup ControlRequest => _groups[1];
         internal FindingEvidenceReceipt Receipt { get; }
         internal FindingRoundBatchAccounting.Observation[] Accounting => FindingRoundBatchAccounting.Read(_goal, _identity);
+        internal FindingRoundBatchAccounting.Observation[] RequiredUnavailable => FindingRoundBatchAccounting.RequiredUnavailable(_goal, _tester, _identity);
+        internal IReadOnlyList<ReviewFinding> LatestFindings => _tester.VerificationHistory.Last().MergedReviewFindings!;
+        internal IReadOnlyList<FindingEvidenceReceipt> LatestReceipts => _tester.VerificationHistory.Last().FindingEvidenceReceipts!;
         internal bool IsSettled => FindingRoundBatchAccounting.Summarize(_goal, _tester, _identity, "fixture").IsSettled;
         internal IEnumerable<ProgressEvent> RunEvents => _goal.Timeline.Where(item => item.Kind == ProgressKind.FindingEvidenceRunRecorded);
 
         internal Scenario(FindingEvidenceArmDisposition? storedBaseline = FindingEvidenceArmDisposition.Green,
-            Func<string, string, FocusedEvidenceRunResult>? runEvidence = null)
+            Func<string, string, FocusedEvidenceRunResult>? runEvidence = null, FindingEvidenceArm? onlyArm = null)
         {
             _goal = _kernel.CreateGoal("Route an existing candidate RED for source repair", [_developer, _tester, _reviewer]);
             _kernel.ActivateGoal(_goal.Id, DefaultAgents());
@@ -188,10 +267,16 @@ public sealed class CandidateRedSourceRepairRouteTests
                 Description = "Verify the source check against the reverted source",
                 EvidenceRequest = plain.EvidenceRequest! with { NegativeControl = FindingEvidenceNegativeControl.RevertSrc }
             };
+            ReviewFinding[] findings = onlyArm switch
+            {
+                FindingEvidenceArm.Candidate => [plain],
+                FindingEvidenceArm.SourceReverted => [control],
+                _ => [plain, control]
+            };
             DispatchTask(_kernel, _goal, _tester, "test", workingDirectory: _root, baseCommit: Candidate);
             var stdout = string.Join(Environment.NewLine, "WORKER_RESULT:", "files: none", "commands: inspect",
                 "tests: deferred - focused evidence required", "commit: none", "blockers: none",
-                $"findings: {JsonSerializer.Serialize(new[] { plain, control })}", "touched_anchors: []", "verdict: needs-work",
+                $"findings: {JsonSerializer.Serialize(findings)}", "touched_anchors: []", "verdict: needs-work",
                 "model_fit: fixture/model - adequate - source verification", "skills: none", "confidence: high", "END_WORKER_RESULT");
             _kernel.RecordDispatchExecutionResult(_goal.Id, _tester.Id, new("test", _root, 0, stdout, "",
                 DateTimeOffset.UtcNow, StandardOutputPath: Path.Combine(_root, "tester.log"), WorkerResultPresent: true));
@@ -200,7 +285,7 @@ public sealed class CandidateRedSourceRepairRouteTests
             Assert.True(WorkerResultBlockers.TryFindReviewFindingRound(_tester.LastVerification,
                 out var round, out var diagnostic, AgentRole.Tester), diagnostic);
             _round = round;
-            Assert.Equal(new[] { plain.StableId, control.StableId }, _round.Findings.Select(finding => finding.StableId));
+            Assert.Equal(findings.Select(finding => finding.StableId), _round.Findings.Select(finding => finding.StableId));
 
             var trx = Path.Combine(_root, "candidate.trx");
             ConductorDriverTestsActionableRedFailureDetail.WriteFailureTrx(trx, FailingTest);
@@ -225,7 +310,7 @@ public sealed class CandidateRedSourceRepairRouteTests
                 executionDirectory: _root);
             _identity = Assert.IsType<FindingEvidenceBatchIdentity>(FindingRoundBatchCoordinator.Identity(_driver, _goal, _tester));
             var settings = _driver._getFindingEvidenceEngineSettings(_goal);
-            _groups = _round.Findings.Select(finding =>
+            _groups = new[] { plain, control }.Select(finding =>
             {
                 Assert.True(ConductorDriver.TryNormalizeFindingEvidenceRequest(finding.EvidenceRequest!, settings, (_, _) => [],
                     out var request, out var executorRequest, out _, out var refusal), refusal);

@@ -10,10 +10,13 @@ internal static partial class FocusedEvidenceRequestResolver
 
     // An arm is one conjunction of MTP option groups. Repeated positives of the same
     // kind denote OR; different groups and all exclusions denote AND.
-    internal static string CanonicalLaunchFilter(IReadOnlyList<FocusedEvidenceFilterToken> arm)
+    internal static string CanonicalLaunchFilter(IReadOnlyList<FocusedEvidenceFilterToken> arm, bool useVstestMethodSyntax = false)
     {
         var clauses = arm.Where(IsPositiveToken).GroupBy(token => token.Kind)
-            .Select(group => string.Join("|", group.Select(token => token.CanonicalToken)))
+            .Select(group => string.Join("|", group.Select(token => token.ResolvedMethodOwner is null
+                ? token.CanonicalToken
+                : useVstestMethodSyntax ? $"FullyQualifiedName~{token.Value}"
+                : group.Count() > 1 ? $"({token.CanonicalToken})" : token.CanonicalToken)))
             .Concat(arm.Where(token => !IsPositiveToken(token)).Select(token => token.CanonicalToken))
             .ToArray();
         return clauses.Length == 1 ? clauses[0] :
@@ -22,6 +25,10 @@ internal static partial class FocusedEvidenceRequestResolver
 
     internal static void ValidateFocusedLaunch(string expression, IReadOnlyList<FocusedEvidenceFilterToken> tokens)
     {
+        if (tokens.Any(token => token.ResolvedMethodOwner is not null) &&
+            expression.Equals(CanonicalLaunchFilter(tokens), StringComparison.Ordinal))
+            return;
+
         try
         {
             var arms = PlanBooleanFilter(expression, original =>

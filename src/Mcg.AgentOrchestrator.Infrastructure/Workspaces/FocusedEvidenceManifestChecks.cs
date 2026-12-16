@@ -31,21 +31,24 @@ internal sealed class FocusedEvidenceManifestChecks(AcceptanceGateEngineSettings
             item.Project, engineSettings, out var declaringCheck);
         var label = GoalAcceptanceVerifier.ProjectLabel(item.Project);
         var focusedLabel = _ambiguousProjectLabels.Contains(label) ? item.Project : label;
+        var runner = usesDeclaredVstestCheck ? "vstest" : GoalAcceptanceVerifier.ResolveDotnetTestRunner(worktreePath, item.Project);
+        var filter = item.Filter is { } selection && runner == "vstest" &&
+            selection.Tokens.Any(token => token.ResolvedMethodOwner is not null)
+                ? FocusedEvidenceRequestResolver.CanonicalLaunchFilter(selection.Tokens, useVstestMethodSyntax: true)
+                : item.Filter?.CanonicalText;
         return new AcceptanceManifestCheck
         {
             Name = item.Filter is null
                 ? $"reviewer mapped project evidence: {label}"
                 : FocusedTestCheckName(focusedLabel, item.Filter.CanonicalText),
             Type = "dotnet-test",
-            Runner = usesDeclaredVstestCheck
-                ? "vstest"
-                : GoalAcceptanceVerifier.ResolveDotnetTestRunner(worktreePath, item.Project),
+            Runner = runner,
             Project = item.Project,
             Arguments = usesDeclaredVstestCheck
-                ? VstestFocusedEvidenceCheckShape.Arguments(declaringCheck, item.Filter?.CanonicalText)
-                : item.Filter is null
+                ? VstestFocusedEvidenceCheckShape.Arguments(declaringCheck, filter)
+                : filter is null
                 ? ["--verbosity", "minimal"]
-                : ["--verbosity", "minimal", "--filter", item.Filter.CanonicalText],
+                : ["--verbosity", "minimal", "--filter", filter],
             FocusedEvidenceTokens = item.Filter?.Tokens ?? [],
             FocusedEvidenceSelections = item.SelectionFilters
                 .Select(filter => filter.Tokens)

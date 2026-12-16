@@ -380,6 +380,16 @@ internal static class AcceptanceCheckCommandBuilder
     private static IEnumerable<string> TranslateFocusedEvidenceTokens(
         IReadOnlyList<FocusedEvidenceFilterToken> tokens)
     {
+        var methodOwners = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Method)
+            .Select(token => token.ResolvedMethodOwner).Distinct(StringComparer.Ordinal).ToArray();
+        var exactMethodOwner = methodOwners.Length == 1 &&
+            !tokens.Any(token => token.Kind == FocusedEvidenceTokenKind.Class) ? methodOwners[0] : null;
+        if (exactMethodOwner is not null)
+        {
+            yield return "--filter-class";
+            yield return exactMethodOwner;
+        }
+
         foreach (var token in tokens)
         {
             yield return token.Kind switch
@@ -391,9 +401,13 @@ internal static class AcceptanceCheckCommandBuilder
                 _ => throw new InvalidOperationException(
                     $"Unsupported focused evidence token kind '{token.Kind}'.")
             };
-            yield return token.Kind == FocusedEvidenceTokenKind.ExcludedTrait
-                ? $"Category={token.Value}"
-                : $"*{token.Value}*";
+            yield return token switch
+            {
+                { Kind: FocusedEvidenceTokenKind.ExcludedTrait } => $"Category={token.Value}",
+                { ResolvedMethodOwner: { } } when exactMethodOwner is not null => $"*{token.MethodName}*",
+                { ResolvedMethodOwner: { } owner } => $"{owner}.*{token.MethodName}*",
+                _ => $"*{token.Value}*"
+            };
         }
     }
 

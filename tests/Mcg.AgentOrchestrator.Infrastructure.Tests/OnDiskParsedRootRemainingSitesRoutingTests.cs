@@ -80,7 +80,7 @@ public sealed class OnDiskParsedRootRemainingSitesRoutingTests : IDisposable
                 () => [unrelated, path], OtherProject, selector, selector, out var selection, out _));
             Assert.Equal(GoalAcceptanceVerifier.FocusedEvidenceTokenKind.Method, selection.Kind);
             return new[] { selection.CanonicalToken };
-        }, ["FullyQualifiedName~OwnerA.Runs"], ["FullyQualifiedName~OwnerBLonger.Runs"]);
+        }, ["FullyQualifiedName=OwnerA&Name~Runs"], ["FullyQualifiedName=OwnerBLonger&Name~Runs"]);
         Assert.Equal(0L, parses.CountFor(unrelated));
     }
 

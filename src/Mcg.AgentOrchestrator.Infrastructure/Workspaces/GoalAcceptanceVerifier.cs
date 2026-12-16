@@ -47,7 +47,8 @@ public sealed partial record AcceptanceCheckResult(
     IReadOnlyList<string>? CoveredBy = null, [property: System.Text.Json.Serialization.JsonIgnore] LaneSchedulingSummary? LaneScheduling = null, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? SkippedTestIdentities = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResolvedCommandPath = null,
     AcceptanceBaselineSourceAbsence? BaselineSourceAbsence = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<FocusedEvidenceAllSkippedSelection>? AllSkippedSelections = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<FocusedEvidenceAllSkippedSelection>? AllSkippedSelections = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FocusedEvidenceZeroTestFilter = null);
 
 public sealed record AcceptanceBaselineSourceAbsence(string BaselineSha, string Selector);
 
@@ -1208,14 +1209,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         FocusedEvidenceArmRunResult baseline) =>
         FocusedEvidenceExecution.ClassifyFocusedEvidenceExperiment(
             candidate, baseline);
-
-    private static void EmitFocusedEvidenceArmStarted(FindingEvidenceArm arm, string sha) =>
-        FocusedEvidenceExecution.EmitFocusedEvidenceArmStarted(
-            arm, sha);
-
-    private static void EmitFocusedEvidenceArmResolved(FocusedEvidenceArmRunResult arm) =>
-        FocusedEvidenceExecution.EmitFocusedEvidenceArmResolved(
-            arm);
 
     internal static string TrimForReceipt(string value)
     {
@@ -3799,7 +3792,12 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         string CanonicalToken,
         FocusedEvidenceTokenKind Kind,
         string Value,
-        string ContainingClass);
+        string ContainingClass,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResolvedMethodOwner = null)
+    {
+        internal string MethodName => Value[(Value.LastIndexOf('.') + 1)..];
+        internal string SourceSelector => ResolvedMethodOwner is null ? CanonicalToken : OriginalToken.Trim();
+    }
 
     internal sealed record FocusedEvidenceFilter(
         string OriginalToken,

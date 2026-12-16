@@ -26,8 +26,10 @@ internal sealed class SourceRevertedProbeFixture : IDisposable
     internal string CandidateSha { get; private set; } = "";
     internal string CandidateTest { get; } = "public sealed class AddedProbeTests { [Xunit.Fact] public void AddedBehavior() => Xunit.Assert.True(Feature.Enabled && Other.AddedMember); }";
 
-    internal SourceRevertedProbeFixture(bool includeMutationProbe = false, Encoding? mutationEncoding = null)
+    internal SourceRevertedProbeFixture(bool includeMutationProbe = false, Encoding? mutationEncoding = null,
+        string? candidateTest = null)
     {
+        if (candidateTest is not null) CandidateTest = candidateTest;
         if (includeMutationProbe)
             CandidateTest = "public sealed class AddedProbeTests { [Xunit.Fact] public void AddedBehavior() => Xunit.Assert.True(Behavior.Enabled && Behavior.AddedMember); }";
         Write("config/acceptance-manifest.json", """
@@ -69,8 +71,9 @@ internal sealed class SourceRevertedProbeFixture : IDisposable
         CandidateSha = Git("rev-parse", "HEAD").Trim();
     }
 
-    internal Task<FocusedEvidenceRunResult> RunAsync(GoalAcceptanceVerifier verifier, IReadOnlyList<string>? paths) =>
-        verifier.RunFocusedEvidenceAsync(Root, _goalId, "Core.Tests: AddedProbeTests",
+    internal Task<FocusedEvidenceRunResult> RunAsync(GoalAcceptanceVerifier verifier, IReadOnlyList<string>? paths,
+        string selector = "AddedProbeTests") =>
+        verifier.RunFocusedEvidenceAsync(Root, _goalId, "Core.Tests: " + selector,
             negativeControl: FindingEvidenceNegativeControl.RevertSrc, revertPaths: paths);
 
     internal Task<FocusedEvidenceRunResult> RunMutationAsync(GoalAcceptanceVerifier verifier, FindingEvidenceMutation mutation) =>

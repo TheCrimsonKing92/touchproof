@@ -83,7 +83,7 @@ internal static class FocusedEvidenceBareSelectorResolution
             FocusedEvidenceRejectionCode.UnresolvableSelection,
             originalToken,
             $"focused evidence selection '{originalToken}' could not be resolved");
-        var owners = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var owners = new SortedDictionary<string, (string SimpleName, string RunnerName)>(StringComparer.Ordinal);
         try
         {
             var sourceFiles = discoverSourceFiles().ToArray();
@@ -118,7 +118,12 @@ internal static class FocusedEvidenceBareSelectorResolution
                         continue;
                     }
 
-                    owners[FocusedEvidenceParsedRootCache.GetDeclaredTypeName(declaration).QualifiedName] = simpleName;
+                    var qualifiedName = FocusedEvidenceParsedRootCache.GetDeclaredTypeName(declaration).QualifiedName;
+                    var typeNames = declaration.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().Reverse()
+                        .Select(type => type.Identifier.ValueText).ToArray();
+                    var sourceTypeName = string.Join('.', typeNames);
+                    var runnerName = qualifiedName[..^sourceTypeName.Length] + string.Join('+', typeNames);
+                    owners[qualifiedName] = (simpleName, runnerName);
                 }
             }
         }
@@ -130,10 +135,10 @@ internal static class FocusedEvidenceBareSelectorResolution
 
         if (owners.Count == 1)
         {
-            var owner = owners.Single().Value;
-            var method = $"{owner}.{value}";
+            var (owner, runnerName) = owners.Single().Value;
             selection = new FocusedEvidenceFilterToken(
-                originalToken, $"FullyQualifiedName~{method}", FocusedEvidenceTokenKind.Method, method, owner);
+                originalToken, $"FullyQualifiedName={runnerName}&Name~{value}",
+                FocusedEvidenceTokenKind.Method, $"{owner}.{value}", owner, runnerName);
             return true;
         }
 

@@ -317,8 +317,8 @@ public enum FindingEvidenceNotHonouredReason
     // Retired: no longer produced, but 598 persisted findings across 14 goals carry it. The
     // repository's serializer options register JsonStringEnumConverter, which outranks the
     // type-level converter below, so an unrecognised name throws instead of reading as Unknown.
-    // Appended last so existing ordinals are unchanged.
-    PerRoundCap
+    PerRoundCap,
+    SelectorMatchedZeroTests
 }
 
 public sealed class FindingEvidenceNotHonouredReasonJsonConverter : JsonConverter<FindingEvidenceNotHonouredReason>
@@ -334,7 +334,8 @@ public sealed class FindingEvidenceNotHonouredReasonJsonConverter : JsonConverte
             ["selection-apparatus-failure"] = FindingEvidenceNotHonouredReason.SelectionApparatusFailure,
             ["run-failed"] = FindingEvidenceNotHonouredReason.RunFailed,
             ["superseded-by-actionable-red"] = FindingEvidenceNotHonouredReason.SupersededByActionableRed,
-            ["per-round-cap"] = FindingEvidenceNotHonouredReason.PerRoundCap
+            ["per-round-cap"] = FindingEvidenceNotHonouredReason.PerRoundCap,
+            ["selector-matched-zero-tests"] = FindingEvidenceNotHonouredReason.SelectorMatchedZeroTests
         };
 
     public override FindingEvidenceNotHonouredReason Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
@@ -355,6 +356,7 @@ public sealed class FindingEvidenceNotHonouredReasonJsonConverter : JsonConverte
         FindingEvidenceNotHonouredReason.RunFailed => "run-failed",
         FindingEvidenceNotHonouredReason.SupersededByActionableRed => "superseded-by-actionable-red",
         FindingEvidenceNotHonouredReason.PerRoundCap => "per-round-cap",
+        FindingEvidenceNotHonouredReason.SelectorMatchedZeroTests => "selector-matched-zero-tests",
         _ => "unknown"
     };
 }
