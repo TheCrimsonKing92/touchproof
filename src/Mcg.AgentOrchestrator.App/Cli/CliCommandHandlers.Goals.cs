@@ -1643,6 +1643,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                 {
                     ProcessErrorModeRepairLog.Observer = processErrorModeObserver.Observe;
                     using var gitCensus = GitLaunchWindowCensus.Install();
+                    var groupedGateDrain = ConductorGroupedGateAttemptRelaunchDrainCount.ForConductor(loopDriver, supervisorSetup.HomeBuildAdoption);
                     var batchLoop = new ConductorBatchLoop(
                         loadTrxCoherenceVerdicts: directory => { TrxCoherenceVerdictStore.Load(directory); TrxCoherenceVerdictStore.EnableAppend(directory); loopSetup.Dispose(); },
                         measuredSweepWithCheckpointHolds: reconcileSweep,
@@ -1658,9 +1659,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                                 goalId,
                                 taskId)),
                         refreshGoalDispatchesBeforeAdvance: (loopKernel, loopGoal) =>
-                        {
-                            return new GoalDispatchOperations().RefreshDispatches(loopKernel, loopGoal, loopReaper);
-                        },
+                            new GoalDispatchOperations().RefreshDispatches(loopKernel, loopGoal, loopReaper),
                         handoffOnMaxDuration: noDispatch || supervisedChild ? null : handoff,
                         conductEventLogWriter: conductEventLogWriter,
                         providerHoldProbe: noDispatch ? null : ProviderHoldStandaloneProbe.CreateDefault(context.Workspace, context.Agents,
@@ -1685,7 +1684,8 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                             readAdoptionCensus: noDispatch ? null : WorkerAdoptionCensus.CreateDefault(context.Workspace.SqliteStatePath),
                             adoptInheritedWorkers: noDispatch ? null : WorkerAdoptionTransfer.CreateDefault(context.Workspace.SqliteStatePath,
                                 goalIds => context.ReloadKernel(goalIds))),
-                        blockedRecheckHeartbeatInterval: reconcileSweepOptions.HeartbeatInterval, countLiveGroupedGates: () => loopDriver.CountLiveGroupedGateAttempts(relaunchBlockingOnly: supervisorSetup.HomeBuildAdoption is null),
+                        blockedRecheckHeartbeatInterval: reconcileSweepOptions.HeartbeatInterval,
+                        countLiveGroupedGates: groupedGateDrain.DrainCount, homeBuildIdleBlockers: groupedGateDrain.HomeBuildIdleBlockers,
                         workspace: context.Workspace, initialPendingSelfRelaunch: PendingSelfRelaunchState.ReadLaunch(parts, continuityExitArtifactPath),
                         runningBuildCommit: noDispatch || supervisorSetup.HomeBuildAdoption is not null ? null : SystemConductorSupervisorHandoffSeam.ReadOwnBuild().CommitSha,
                         relaunchHeadSuppression: PendingSelfRelaunchState.ReadHeadSuppression(parts, continuityExitArtifactPath, blockedActivationCommit))
