@@ -8,21 +8,33 @@ internal static partial class FocusedEvidenceRequestResolver
     private static bool IsPositiveToken(FocusedEvidenceFilterToken token) =>
         token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method;
 
-    private static IEnumerable<IReadOnlyList<FocusedEvidenceFilterToken>> PartitionMethodOwners(
+    private static IReadOnlyList<IReadOnlyList<FocusedEvidenceFilterToken>> PartitionMethodOwners(
         IReadOnlyList<FocusedEvidenceFilterToken> arm)
     {
         var methodGroups = arm.Where(token => token.Kind == FocusedEvidenceTokenKind.Method)
             .GroupBy(token => token.ResolvedMethodOwner, StringComparer.Ordinal).ToArray();
         if (methodGroups.Length <= 1)
-        {
-            yield return arm;
-            yield break;
-        }
+            return [arm];
 
         // Each MTP launch can intersect a method substring group with one exact owner.
         var sharedTokens = arm.Where(token => token.Kind != FocusedEvidenceTokenKind.Method).ToArray();
-        foreach (var methods in methodGroups)
-            yield return methods.Concat(sharedTokens).ToArray();
+        var eligible = methodGroups.Where(methods =>
+            methods.Key is null || ClassConstraintsAllowOwner(sharedTokens, methods.Key)).ToArray();
+
+        // A contradictory alternative contributes nothing to the union. If the entire
+        // union is contradictory, retain one launch so the runner can confirm zero tests.
+        return (eligible.Length == 0 ? [methodGroups[0]] : eligible)
+            .Select(methods => (IReadOnlyList<FocusedEvidenceFilterToken>)methods.Concat(sharedTokens).ToArray())
+            .ToArray();
+    }
+
+    internal static bool ClassConstraintsAllowOwner(IReadOnlyList<FocusedEvidenceFilterToken> tokens, string owner)
+    {
+        var included = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Class).ToArray();
+        return (included.Length == 0 || included.Any(MatchesOwner)) &&
+            !tokens.Any(token => token.Kind == FocusedEvidenceTokenKind.ExcludedClass && MatchesOwner(token));
+
+        bool MatchesOwner(FocusedEvidenceFilterToken token) => owner.Contains(token.Value, StringComparison.OrdinalIgnoreCase);
     }
 
     // An arm is one conjunction of MTP option groups. Repeated positives of the same

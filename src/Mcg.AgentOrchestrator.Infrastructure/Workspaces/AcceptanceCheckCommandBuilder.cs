@@ -294,7 +294,7 @@ internal static class AcceptanceCheckCommandBuilder
             if (check.FocusedEvidenceTokens.Count > 0)
                 FocusedEvidenceRequestResolver.ValidateFocusedLaunch(filter, check.FocusedEvidenceTokens);
             args.AddRange(check.FocusedEvidenceTokens.Count > 0
-                ? TranslateFocusedEvidenceTokens(check.FocusedEvidenceTokens)
+                ? TranslateFocusedEvidenceTokens(check.FocusedEvidenceTokens, excludeHostIntegration)
                 : translateCheckFilter(check, filter));
         }
 
@@ -302,6 +302,7 @@ internal static class AcceptanceCheckCommandBuilder
         // full-suite checks often have no --filter in Arguments, so HostIntegration must be
         // excluded here to match discovery.
         if (excludeHostIntegration &&
+            !args.Contains("--filter-query", StringComparer.Ordinal) &&
             !HasMtpTraitExclusion(args, "Category=HostIntegration"))
         {
             args.Add("--filter-not-trait");
@@ -378,19 +379,30 @@ internal static class AcceptanceCheckCommandBuilder
     }
 
     private static IEnumerable<string> TranslateFocusedEvidenceTokens(
-        IReadOnlyList<FocusedEvidenceFilterToken> tokens)
+        IReadOnlyList<FocusedEvidenceFilterToken> tokens, bool excludeHostIntegration)
     {
         var exactMethodOwner = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Method)
             .Select(token => token.ResolvedMethodOwner).Distinct(StringComparer.Ordinal).SingleOrDefault();
         if (exactMethodOwner is not null)
         {
+            // xUnit's simple method filter includes the class and namespace in its match.
+            // Use a query with a dedicated method segment when the owner can match by itself.
+            var namespaceEnd = exactMethodOwner.LastIndexOf('.');
+            if (namespaceEnd >= 0 &&
+                tokens.Any(token => token.Kind == FocusedEvidenceTokenKind.Method &&
+                    exactMethodOwner.Contains(token.MethodName, StringComparison.OrdinalIgnoreCase)) &&
+                FocusedEvidenceRequestResolver.ClassConstraintsAllowOwner(tokens, exactMethodOwner))
+            {
+                yield return "--filter-query";
+                yield return BuildFocusedMethodQuery(tokens, exactMethodOwner, namespaceEnd, excludeHostIntegration);
+                yield break;
+            }
+
             yield return "--filter-class";
             yield return exactMethodOwner;
 
             // Additional positive class flags would be OR-ed with the exact owner.
-            var includedClasses = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Class).ToArray();
-            if (includedClasses.Length > 0 && !includedClasses.Any(token =>
-                    exactMethodOwner.Contains(token.Value, StringComparison.OrdinalIgnoreCase)))
+            if (!FocusedEvidenceRequestResolver.ClassConstraintsAllowOwner(tokens, exactMethodOwner))
             {
                 yield return "--filter-not-class";
                 yield return exactMethodOwner;
@@ -399,7 +411,8 @@ internal static class AcceptanceCheckCommandBuilder
 
         foreach (var token in tokens)
         {
-            if (exactMethodOwner is not null && token.Kind == FocusedEvidenceTokenKind.Class)
+            if (exactMethodOwner is not null &&
+                token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.ExcludedClass)
                 continue;
 
             yield return token.Kind switch
@@ -418,6 +431,27 @@ internal static class AcceptanceCheckCommandBuilder
                 _ => $"*{token.Value}*"
             };
         }
+    }
+
+    private static string BuildFocusedMethodQuery(IReadOnlyList<FocusedEvidenceFilterToken> tokens,
+        string owner, int namespaceEnd, bool excludeHostIntegration)
+    {
+        var methods = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Method)
+            .Select(token => $"*{token.MethodName}*").ToArray();
+        var methodSegment = methods.Length == 1 ? methods[0] : $"({string.Join(")|(", methods)})";
+        var query = $"/*/{owner[..namespaceEnd]}/{owner[(namespaceEnd + 1)..]}/{methodSegment}";
+        var categories = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.ExcludedTrait)
+            .Select(token => token.Value).ToList();
+        if (excludeHostIntegration)
+            categories.Add("HostIntegration");
+        var exclusions = categories.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(category => $"Category!={category}").ToArray();
+        return exclusions.Length switch
+        {
+            0 => query,
+            1 => $"{query}/[{exclusions[0]}]",
+            _ => $"{query}/[({string.Join(")&(", exclusions)})]"
+        };
     }
 
 }
