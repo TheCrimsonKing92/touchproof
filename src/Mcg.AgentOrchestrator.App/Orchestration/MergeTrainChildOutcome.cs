@@ -24,7 +24,13 @@ internal static class MergeTrainChildOutcome
                 MergeTrainGateOutcome.Invalidated => Invalidated,
                 _ => throw new ArgumentOutOfRangeException(nameof(result), receipt.Outcome, "Unknown train gate outcome.")
             };
-            return new(verdict, receipt.ReceiptId) { Detail = result.Detail };
+            var infrastructure = verdict == InfrastructureFailure ? receipt : null;
+            return new(verdict, receipt.ReceiptId)
+            {
+                Detail = result.Detail,
+                InfrastructureReasonCode = infrastructure?.InfrastructureReasonCode,
+                InfrastructureDetail = infrastructure?.InfrastructureDetail
+            };
         }
 
         if (result.Detail.StartsWith($"outcome={CohortStableSlotAcquisitionRounds.DeferredVerdict} ",
