@@ -7,6 +7,43 @@ public sealed class ConductorGroupedGateAttemptRelaunchDrainCountTests : Conduct
     public ConductorGroupedGateAttemptRelaunchDrainCountTests(ITestOutputHelper output) : base(output) { }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ConductorDrainCount_SkipsLeasedV1AndCountsLegacyOwner(bool useHomeBuildAdoption)
+    {
+        using var scenario = new RelaunchDrainV1GroupedGateScenarioTests.Scenario();
+        using var homeFixture = new HomeBuildAdoptionFixture();
+        using var durable = new DurableHolderFixture(scenario.AttemptRoot, "cohort");
+        var detector = useHomeBuildAdoption ? homeFixture.Detector() : null;
+        var durableDriver = scenario.Driver(durable.Coordinator);
+        var durableBindings = ConductorGroupedGateAttemptRelaunchDrainCount.ForConductor(durableDriver, detector);
+
+        Assert.Equal(1, durableDriver.CountLiveGroupedGateAttempts());
+        Assert.Equal(0, durableBindings.DrainCount());
+
+        var legacyRoot = scenario.AttemptRoot + "-legacy";
+        var legacyCoordinator = new ConductorGroupedGateAttemptCoordinator(legacyRoot,
+            generationId: 111, isProcessAlive: pid => pid == 222);
+        var legacy = ConductorLiveGroupedGateCountTests.SaveAttempt(legacyCoordinator, scenario.Repo, "cohort");
+        Assert.Equal(0, legacy.HolderContractVersion);
+        var legacyDriver = scenario.Driver(legacyCoordinator);
+        var legacyBindings = ConductorGroupedGateAttemptRelaunchDrainCount.ForConductor(legacyDriver, detector);
+
+        Assert.Equal(1, legacyDriver.CountLiveGroupedGateAttempts());
+        Assert.Equal(1, legacyBindings.DrainCount());
+        if (useHomeBuildAdoption)
+        {
+            Assert.Equal(["durable-gate-holders:1"], durableBindings.HomeBuildIdleBlockers!());
+            Assert.Empty(legacyBindings.HomeBuildIdleBlockers!());
+        }
+        else
+        {
+            Assert.Null(durableBindings.HomeBuildIdleBlockers);
+            Assert.Null(legacyBindings.HomeBuildIdleBlockers);
+        }
+    }
+
+    [Theory]
     [InlineData("cohort")]
     [InlineData("train")]
     public void LeasedV1_CountSkipsWithoutWriting(string kind)
