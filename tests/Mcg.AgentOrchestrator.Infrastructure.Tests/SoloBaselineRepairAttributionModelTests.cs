@@ -138,7 +138,8 @@ public sealed class SoloBaselineRepairAttributionModelTests
         Assert.Equal(State.AttributionAccepted, Apply(model, new Attribution.Accepted(
             moved, Guid.NewGuid(), SoloRepairAttributionAcceptance.ExactReplacement)).State);
         model.Clock.Advance(TimeSpan.FromMinutes(20));
-        var newWait = Apply(model, wait with { Tick = Guid.NewGuid() });
+        var newPair = Pair with { Main = "post-acceptance-main" };
+        var newWait = Apply(model, wait with { Pair = newPair, Tick = Guid.NewGuid() });
         Assert.Equal(State.AttributionWaiting, newWait.State);
         Assert.Equal(model.Clock.GetUtcNow().UtcTicks, newWait.FirstWaitAt);
         Assert.Equal(State.AttributionAccepted, SoloBaselineRepairTransitions.ReadAttribution(model.Store, moved).State);
@@ -162,7 +163,7 @@ public sealed class SoloBaselineRepairAttributionModelTests
         return receipt with { Proof = new(path, SoloBaselineRepairStore.Digest(bytes)) };
     }
 
-    private static JsonElement ReadEvidence(SoloBaselineRepairStore store, SoloRepairAttributionPair pair)
+    internal static JsonElement ReadEvidence(SoloBaselineRepairStore store, SoloRepairAttributionPair pair)
     {
         using var db = store.Open();
         using var command = SoloBaselineRepairStore.Command(db, """

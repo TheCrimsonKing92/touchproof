@@ -485,7 +485,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 if (!mainIsMergeBase.Value)
                 {
                     if (!Escalated(Observe(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
-                        $"Preparing the candidate for focused attribution of check {finding.Check}, test {finding.Identity}, on current main."))))
+                        $"Preparation for focused attribution did not complete for check {finding.Check}, test {finding.Identity}, on current main."))))
                         needsPreparation = true;
                     continue;
                 }
@@ -824,7 +824,7 @@ internal sealed class SoloBaselineRepairCoordinator(
 
         var identity = AttributionEscalationIdentity(goal.Id.Value);
         var list = string.Join(Environment.NewLine, findings.Select(finding => $"- [{finding.FindingKey}] {finding.Detail}"));
-        var detail = $"Open escalated attribution findings:{Environment.NewLine}{list}{Environment.NewLine}";
+        var detail = $"{AttributionEscalationHeading}{Environment.NewLine}{list}{Environment.NewLine}";
         var hold = CreateSoloRepairHold(GoalLifecycle.ResolveState(goal, getFacts(goal)),
             SoloHoldReasons.RepairEvidenceRequired, detail, scopeReason, escalatedAttribution: true, identity: identity);
         PublishSoloRepairEscalation(goal, hold.State, hold.Reason, identity,
@@ -834,6 +834,8 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     private static string AttributionEscalationIdentity(string goalId) =>
         SoloBaselineRepairStore.Key(SoloHoldReasons.RepairEvidenceRequired, "attribution", goalId);
+
+    private const string AttributionEscalationHeading = "Open escalated attribution findings:";
 
     private static string FindingEscalationIdentity(string findingKey) =>
         SoloBaselineRepairStore.Key(SoloHoldReasons.RepairEvidenceRequired, "finding", findingKey);
@@ -1410,7 +1412,15 @@ internal sealed class SoloBaselineRepairCoordinator(
     {
         var findingSet = SoloBaselineRepairStore.Key(findingKeys);
         var checkpoint = SoloBaselineRepairTransitions.ReadAttributionEscalationCheckpoint(_store, deliveryKey);
-        if (checkpoint?.FindingSet == findingSet) return;
+        var messageKey = SoloBaselineRepairStore.Key(message);
+        if (checkpoint is not null && checkpoint.FindingSet == findingSet)
+        {
+            if (checkpoint.MessageKey != messageKey && OperatorInbox.RefreshLandingEscalationReason(workspace, goal.Id,
+                $"{SoloHoldReasons.RepairEvidenceRequired}. {AttributionEscalationHeading}", message))
+                SoloBaselineRepairTransitions.RecordAttributionEscalationDelivery(_store, deliveryKey, message,
+                    checkpoint with { MessageKey = messageKey });
+            return;
+        }
 
         var legacyAcknowledgment = checkpoint is null && _store.ReadCheck(deliveryKey) is null
             ? ReadPreviousAttributionDeliveries(goal.Id.Value, findingKeys) : null;
@@ -1420,7 +1430,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             !writeEscalation(goal, state, message, previousDeliveryKey ?? deliveryKey).Delivered) return;
 
         SoloBaselineRepairTransitions.RecordAttributionEscalationDelivery(_store, deliveryKey,
-            legacyAcknowledgment?.Receipt.Detail ?? message, new(findingSet, previousDeliveryKey));
+            legacyAcknowledgment?.Receipt.Detail ?? message, new(findingSet, previousDeliveryKey, messageKey));
     }
 
     private (string Key, SoloRepairCheckReceipt Receipt)? ReadPreviousAttributionDeliveries(string goalId, string[] findingKeys)

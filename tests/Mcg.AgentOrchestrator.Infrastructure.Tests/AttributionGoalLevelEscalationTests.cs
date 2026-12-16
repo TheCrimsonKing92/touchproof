@@ -18,8 +18,6 @@ public sealed class AttributionGoalLevelEscalationTests
         var perFindingKeys = fixture.FindingKeys.Select(findingKey => SoloBaselineRepairStore.Key("escalation", fixture.GoalId,
             SoloBaselineRepairStore.Key(SoloHoldReasons.RepairEvidenceRequired, "finding", findingKey))).ToArray();
 
-        fixture.ObserveWait(SoloRepairAttributionState.AttributionWaiting);
-        fixture.ReachAttributionBound();
         AssertAggregatedHold(fixture, identity);
 
         fixture.MoveMain();
@@ -35,6 +33,8 @@ public sealed class AttributionGoalLevelEscalationTests
 
     private static void AssertAggregatedHold(Fixture fixture, string identity)
     {
+        fixture.ObserveWait(SoloRepairAttributionState.AttributionWaiting);
+        fixture.ReachAttributionBound();
         fixture.ObserveWait(SoloRepairAttributionState.AttributionEscalated);
         var hold = fixture.Advance();
         Assert.Equal(identity, hold.StableIdentity);
