@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Threading.Channels;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -63,51 +64,151 @@ public sealed class RemoteFirstFocusedEvidenceTests : RemoteFirstFocusedEvidence
     }
 
     [Fact]
+    public async Task SlowPollInFlightPastLease_CompletedResult_Accepted()
+    {
+        using var scenario = CreateScenario();
+        await using var lane = new SshLeaseFixture(scenario);
+        await lane.WaitForPollStart();
+        await lane.Poll(new(new() { ["attemptId"] = lane.Request.AttemptId, ["state"] = "running" }, "b1"));
+        await lane.DecideHealthy();
+
+        await lane.WaitForPollStart();
+        scenario.Clock.Advance(TimeSpan.FromSeconds(70));
+        await lane.DecideHealthy();
+        await lane.Poll(RemoteLaneLeaseFirstPollMissTests.CompletedPoll(lane.Request, "b1"));
+
+        var result = Assert.Single((await lane.Finish()).Results);
+        Assert.True(result.Passed);
+        Assert.Equal("remote-executor=fixture-executor", result.ResultSummary);
+        Assert.Equal(0, scenario.LocalCalls);
+        Assert.Equal(RemoteLaneOutcomeCode.Accepted, Assert.Single(scenario.Health()).Outcome);
+    }
+
+    [Fact]
     public async Task LeaseExpiryAfterFailedPollsNamesLastPollError()
     {
-        await using var fake = new FakeSshRemoteLaneTransport();
         using var scenario = CreateScenario();
-        ConfigureSsh(scenario, fake);
-        var secondPollEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondPollEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var polls = 0;
-        await fake.Polls.Writer.WriteAsync(new(null, Exit: 1, Stderr: "poll-1-x: No such file or directory"));
-        scenario.Overrides.RemoteLaneTransportRunnerForTests = Transport;
-        var check = new GoalAcceptanceVerifier.AcceptanceManifestCheck
+        await using var lane = new SshLeaseFixture(scenario);
+        await lane.WaitForPollStart();
+        await lane.Poll(new(null, Exit: 1, Stderr: "poll-1-x: No such file or directory"));
+        await lane.DecideHealthy();
+
+        await lane.WaitForPollStart();
+        scenario.Clock.Advance(TimeSpan.FromSeconds(61));
+        await lane.DecideHealthy();
+        await lane.Poll(new(null, Exit: 1, Stderr: "poll-2-x: No such file or directory"));
+
+        var result = Assert.Single((await lane.Finish()).Results);
+        Assert.Equal("local-passed", result.OutputTail);
+        Assert.Equal(1, scenario.LocalCalls);
+        var row = Assert.Single(scenario.Health());
+        Assert.Equal(RemoteLaneOutcomeCode.LeaseExpired, row.Outcome);
+        Assert.StartsWith("remote-first-fallback: lease-expired failed-polls=", row.Reason);
+        Assert.Contains("last-poll-error=poll-2-x: No such file or directory", row.Reason);
+        var poll = row.Attempt!.LeaseDecision!.Snapshot!.Poll;
+        Assert.Equal(2, poll.Count);
+        Assert.Equal(30_500, poll.DurationP50Ms);
+        Assert.Equal(61_000, poll.DurationMaxMs);
+    }
+
+    private sealed class SshLeaseFixture : IAsyncDisposable
+    {
+        private readonly CancellationTokenSource _stop = new();
+        private readonly FakeSshRemoteLaneTransport _fake = new();
+        private readonly Channel<bool> _starts = Channel.CreateUnbounded<bool>();
+        private readonly Channel<bool> _completions = Channel.CreateUnbounded<bool>();
+        private readonly TaskCompletionSource<RemoteLaneGatedDecisionHandle> _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly FakeRemoteLaneExecutor _executor;
+        private readonly Task<RemoteFirstFocusedEvidence.Outcome> _pending;
+        internal RemoteLaneRequest Request => Assert.Single(_executor.Requests);
+
+        internal SshLeaseFixture(Scenario scenario)
         {
-            Name = "reviewer focused evidence: AlphaTests", Type = "dotnet-test", Project = Project,
-            Runner = "mtp", Arguments = ["--filter", "FullyQualifiedName~AlphaTests"], IsFocusedEvidenceSelection = true,
-            TimeoutMinutes = 2,
-            FocusedEvidenceSelections = [[new("AlphaTests", "AlphaTests", GoalAcceptanceVerifier.FocusedEvidenceTokenKind.Class,
-                "AlphaTests", "AlphaTests")]]
-        };
-        var pending = scenario.DirectAsync([check]);
-        try
-        {
-            // Poll 2 cannot enter until the handle has recorded poll 1's failure.
-            await Event(secondPollEntered.Task, "second SSH poll entered after first failed poll recorded");
-            scenario.Clock.Advance(TimeSpan.FromSeconds(61));
-            await Event(pending, "lease-expired local fallback returned");
-            var result = Assert.Single((await pending).Results);
-            Assert.Equal("local-passed", result.OutputTail);
-            Assert.Equal(1, scenario.LocalCalls);
-            var row = Assert.Single(scenario.Health());
-            Assert.Equal(RemoteLaneOutcomeCode.LeaseExpired, row.Outcome);
-            Assert.StartsWith("remote-first-fallback: lease-expired failed-polls=", row.Reason);
-            Assert.Contains("last-poll-error=poll-1-x: No such file or directory", row.Reason);
-        }
-        finally
-        {
-            await Event(secondPollEnded.Task, "blocked SSH poll cancelled before temporary root disposal");
+            ConfigureSsh(scenario, _fake);
+            _fake.FetchContents["remote.trx"] = RemoteTrx();
+            var ssh = new SshRemoteLaneExecutor(RemoteLaneExecutorConfiguration.LoadForFocusedEvidence(scenario.ConfigurationPath),
+                scenario.Root, scenario.Prefix, scenario.Clock, Transport, _fake.Git, TimeSpan.Zero,
+                _ => _completions.Writer.TryWrite(true));
+            _executor = new FakeRemoteLaneExecutor
+            {
+                Submit = async (request, token) =>
+                {
+                    var submission = await ssh.SubmitAsync(request, token);
+                    var handle = Assert.IsType<SshRemoteLaneHandle>(submission.Handle);
+                    _fake.Handle = handle;
+                    var gate = new RemoteLaneGatedDecisionHandle(handle, _stop.Token);
+                    _gate.SetResult(gate);
+                    return submission with { Handle = new RemoteLaneLeaseFirstPollMissTests.EvidenceHandle(handle, gate) };
+                }
+            };
+            scenario.Overrides.RemoteLaneExecutorForTests = _executor;
+            var check = new GoalAcceptanceVerifier.AcceptanceManifestCheck
+            {
+                Name = "reviewer focused evidence: AlphaTests", Type = "dotnet-test", Project = Project,
+                Runner = "mtp", Arguments = ["--filter", "FullyQualifiedName~AlphaTests"], IsFocusedEvidenceSelection = true,
+                TimeoutMinutes = 2,
+                FocusedEvidenceSelections = [[new("AlphaTests", "AlphaTests", GoalAcceptanceVerifier.FocusedEvidenceTokenKind.Class,
+                    "AlphaTests", "AlphaTests")]]
+            };
+            _pending = scenario.DirectAsync([check], token: _stop.Token);
         }
 
-        async Task<GoalAcceptanceVerifier.CommandResult> Transport(string[] args, string directory, TimeSpan bound, CancellationToken token)
+        internal Task WaitForPollStart() => Event(_starts.Reader.ReadAsync(_stop.Token).AsTask(), "SSH status poll entered");
+
+        internal async Task Poll(FakeSshRemoteLaneTransport.Poll poll)
         {
-            var second = args.Any(arg => arg.EndsWith("/status.json", StringComparison.Ordinal)) &&
-                Interlocked.Increment(ref polls) == 2;
-            if (second) secondPollEntered.TrySetResult();
-            try { return await fake.Transport(args, directory, bound, token); }
-            finally { if (second) secondPollEnded.TrySetResult(); }
+            await _fake.Polls.Writer.WriteAsync(poll, _stop.Token);
+            await Event(_completions.Reader.ReadAsync(_stop.Token).AsTask(), "SSH status poll processed");
+        }
+
+        internal async Task DecideHealthy()
+        {
+            var gate = await PermitDecision();
+            var decision = gate.Decisions.Reader.ReadAsync(_stop.Token).AsTask();
+            var either = Task.WhenAny(decision, _pending);
+            await Event(either, "focused lease decision or terminal outcome");
+            if (await either == _pending)
+            {
+                var result = Assert.Single((await _pending).Results);
+                Assert.Fail($"Focused lane finished during a pending poll with {result.ResultSummary ?? result.OutputTail}.");
+            }
+            await decision;
+        }
+
+        internal async Task<RemoteFirstFocusedEvidence.Outcome> Finish()
+        {
+            await PermitDecision();
+            await Event(_pending, "focused verdict returned");
+            return await _pending;
+        }
+
+        private async Task<RemoteLaneGatedDecisionHandle> PermitDecision()
+        {
+            await Event(_gate.Task, "focused SSH handle submitted");
+            var gate = await _gate.Task;
+            await gate.Permit.Writer.WriteAsync(true, _stop.Token);
+            return gate;
+        }
+
+        private Task<GoalAcceptanceVerifier.CommandResult> Transport(string[] args, string directory,
+            TimeSpan bound, CancellationToken token)
+        {
+            if (args[3].EndsWith("/status.json", StringComparison.Ordinal)) _starts.Writer.TryWrite(true);
+            return _fake.Transport(args, directory, bound, token);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync();
+            try { await Event(_pending, "focused run stopped during cleanup"); }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                if (_fake.Handle is { } handle && handle.QueuedJobCancellation is { } cancellation)
+                    await Event(cancellation, "focused queued cancellation completed");
+                await _fake.DisposeAsync();
+                _stop.Dispose();
+            }
         }
     }
 

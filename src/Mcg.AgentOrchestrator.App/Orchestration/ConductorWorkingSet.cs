@@ -7,6 +7,22 @@ internal static class ConductorWorkingSet
     internal static bool IsTerminalGoal(Goal goal) =>
         goal.Status is GoalStatus.Completed or GoalStatus.Failed or GoalStatus.Cancelled or GoalStatus.Superseded;
 
+    internal static IEnumerable<Goal> SelectNonTerminalCleanupGoals(
+        AgentOrchestratorKernel kernel, string? onlyGoalId, IReadOnlySet<string> excludedGoals) =>
+        kernel.Goals.Where(goal => (onlyGoalId is null || goal.Id.Value == onlyGoalId) &&
+            !excludedGoals.Contains(goal.Id.Value) && !IsTerminalGoal(goal));
+
+    internal static void DetachNonTerminalEligibleWorkers(
+        AgentOrchestratorKernel kernel, string? onlyGoalId, IReadOnlySet<string> excludedGoals,
+        HashSet<string> reapedGoals, Action<AgentOrchestratorKernel, Goal> detachGoalRunningDispatches)
+    {
+        foreach (var goal in SelectNonTerminalCleanupGoals(kernel, onlyGoalId, excludedGoals))
+        {
+            if (reapedGoals.Add(goal.Id.Value))
+                detachGoalRunningDispatches(kernel, goal);
+        }
+    }
+
     internal static int CountRecheckableNonTerminalGoals(
         AgentOrchestratorKernel kernel,
         string? onlyGoalId,

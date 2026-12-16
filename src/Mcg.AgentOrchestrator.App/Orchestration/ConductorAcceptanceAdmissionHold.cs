@@ -37,6 +37,9 @@ internal sealed class ConductorAcceptanceAdmissionHold
         return FleetHeld() || deferringStop || pendingSelfRelaunch;
     }
 
+    internal bool SuppressDrainAdmission(bool deferringStop, bool withinDrainAdmissionWindow) =>
+        FleetHeld() || deferringStop || !withinDrainAdmissionWindow;
+
     internal bool FleetHeld()
     {
         ReadFleetHold();

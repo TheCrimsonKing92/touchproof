@@ -2,10 +2,142 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
+using CoordinatorFixture = RemoteLaneLeaseFirstPollMissTests.CoordinatorFixture;
+using static RemoteLaneLeaseFirstPollMissTests;
 
 // Parallel-safe: direct coordinator instances, unique filesystem roots, no global overrides.
 public sealed class RemoteLaneCoordinatorLeaseDecisionTests
 {
+    [Fact]
+    public async Task SlowPollInFlightPastLease_CompletedResult_Accepted()
+    {
+        await using var lane = new CoordinatorFixture(usePollEvidence: true, probe: false);
+        lane.SetPassingResult();
+        await lane.WaitForPollStart();
+        await lane.Poll(Own("running", "b1"));
+        await lane.DecideHealthy();
+
+        await AdvanceDuringPoll(lane, 70);
+        await lane.DecideHealthy();
+        await lane.Poll(CompletedPoll(lane.Request, "b1"));
+
+        var outcome = await lane.Finish();
+        Assert.NotNull(outcome.Accepted);
+        Assert.True(outcome.Accepted.Passed);
+        Assert.Equal(RemoteLaneOutcomeCode.Accepted, Assert.Single(lane.Rows()).Outcome);
+    }
+
+    [Fact]
+    public async Task UnchangedHeartbeat_ExpiresOnlyOnPollStartedAfterLease()
+    {
+        await using var lane = new CoordinatorFixture(usePollEvidence: true, probe: false);
+        var renewedAt = lane.Now;
+        await lane.WaitForPollStart();
+        await lane.Poll(Own("running", "b1"));
+        await lane.DecideHealthy();
+
+        // The four polls start 0, 20, 40 and 60 seconds after the renewal.
+        for (var index = 0; index < 4; index++)
+        {
+            await AdvanceDuringPoll(lane, 20);
+            await lane.Poll(Own("running", "b1"));
+            await lane.DecideHealthy();
+        }
+
+        await AdvanceDuringPoll(lane, 20);
+        await lane.Poll(Own("running", "b1"));
+        var expiry = await lane.Expire();
+        Assert.Equal(renewedAt, expiry.EffectiveHeartbeat);
+        Assert.Equal(renewedAt.AddSeconds(100), expiry.ObservedAt);
+    }
+
+    [Fact]
+    public async Task FirstPollMissingStatus_ThenChangingHeartbeats_NeverExpires()
+    {
+        await using var lane = new CoordinatorFixture(usePollEvidence: true, probe: false);
+        lane.SetPassingResult();
+        await AdvanceDuringPoll(lane, 30);
+        await lane.Poll(new(null, Exit: 1, Stderr: "scp.exe: status.json: No such file or directory"));
+        await lane.DecideHealthy();
+
+        for (var index = 1; index <= 10; index++)
+        {
+            await AdvanceDuringPoll(lane, 20);
+            await lane.Poll(Own("running", $"b{index}"));
+            await lane.DecideHealthy();
+        }
+
+        await lane.Poll(CompletedPoll(lane.Request));
+        var outcome = await lane.Finish();
+        Assert.NotNull(outcome.Accepted);
+        Assert.True(outcome.Accepted.Passed);
+        var row = Assert.Single(lane.Rows());
+        Assert.Equal(RemoteLaneOutcomeCode.Accepted, row.Outcome);
+        Assert.Equal(1, row.Attempt!.Poll!.FailedPollCount);
+    }
+
+    [Fact]
+    public async Task FailingPollsWhileQueuedListed_DoNotExpire()
+    {
+        await using var lane = new CoordinatorFixture(usePollEvidence: true, probe: true);
+        lane.SetPassingResult();
+        for (var index = 0; index < 7; index++)
+        {
+            await AdvanceDuringPoll(lane, 20);
+            await lane.Poll(new(null, Exit: 1), lane.Transport.Listed());
+            await lane.DecideHealthy();
+        }
+
+        await lane.Poll(CompletedPoll(lane.Request));
+        var outcome = await lane.Finish();
+        Assert.NotNull(outcome.Accepted);
+        Assert.True(outcome.Accepted.Passed);
+        var row = Assert.Single(lane.Rows());
+        Assert.Equal(RemoteLaneOutcomeCode.Accepted, row.Outcome);
+        Assert.Equal(7, row.Attempt!.Poll!.FailedPollCount);
+        Assert.Equal(7, row.Attempt.Poll.QueueWait!.ListedProbes);
+    }
+
+    [Fact]
+    public async Task LeaseExpiredRecord_CarriesPollDurationsAndInFlightAge()
+    {
+        await using var lane = new CoordinatorFixture(usePollEvidence: true, probe: false);
+        await lane.WaitForPollStart();
+        var empty = JsonSerializer.SerializeToElement(lane.Transport.Handle.Snapshot().Poll,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower });
+        Assert.Equal(0, empty.GetProperty("count").GetInt32());
+        Assert.Equal(JsonValueKind.Null, empty.GetProperty("duration_p50_ms").ValueKind);
+        Assert.Equal(JsonValueKind.Null, empty.GetProperty("duration_max_ms").ValueKind);
+        await lane.Poll(Own("running", "b1"));
+        await lane.DecideHealthy();
+
+        await AdvanceDuringPoll(lane, 30);
+        await lane.Poll(Own("running", "b1"));
+        await lane.DecideHealthy();
+        await AdvanceDuringPoll(lane, 40);
+        await lane.Poll(Own("running", "b1"));
+        await lane.DecideHealthy();
+
+        await AdvanceDuringPoll(lane, 10);
+        await lane.Poll(Own("running", "b1"));
+        await AdvanceDuringPoll(lane, 5);
+        await lane.Expire();
+
+        using var json = JsonDocument.Parse(Assert.Single(File.ReadAllLines(
+            RemoteExecutorHealthLedger.ResolveStorePath(lane.Transport.Fake.Root))));
+        var poll = json.RootElement.GetProperty("attempt").GetProperty("lease_decision").GetProperty("snapshot").GetProperty("poll");
+        Assert.Equal(4, poll.GetProperty("count").GetInt32());
+        Assert.Equal(20_000, poll.GetProperty("duration_p50_ms").GetDouble());
+        Assert.Equal(40_000, poll.GetProperty("duration_max_ms").GetDouble());
+        Assert.Equal(5_000, poll.GetProperty("in_flight_age_ms").GetDouble());
+    }
+
+    private static async Task AdvanceDuringPoll(CoordinatorFixture lane, int seconds)
+    {
+        await lane.WaitForPollStart();
+        lane.Advance(seconds);
+    }
+
     [Xunit.Fact]
     public async Task ExpiryDecision_SurvivesHeartbeatMutationDuringCapture()
     {

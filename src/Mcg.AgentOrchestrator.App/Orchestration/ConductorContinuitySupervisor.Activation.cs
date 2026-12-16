@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -39,6 +40,7 @@ internal sealed partial class ConductorContinuitySupervisor
     internal Func<FleetBuildRollingRestartTrigger>? FleetRollingRestartTriggerFactory { get; init; }
     internal Func<FleetBuildAdoptionSummary>? FleetAdoptionSummaryFactory { get; init; }
     internal Func<OrchestratorWorkspace>? ActivationRevertWorkspaceFactory { get; init; }
+    internal Func<string, DateTimeOffset, ActivationAdmissionProbeProgress?>? ActivationProbeProgressReader { get; init; }
     internal Func<string, string, string, ActivationFailedMainRevert.Result>? RevertFailedActivation { get; init; }
     internal Func<string, string, string, bool>? PushActivationRevert { get; init; }
 
@@ -117,9 +119,13 @@ internal sealed partial class ConductorContinuitySupervisor
                 var probeChanged = false;
                 if (_started && _probe is not null)
                 {
-                    var before = _probe.Evaluate(_utcNow());
-                    var after = _probe.Observe(line, _utcNow());
-                    probeChanged = before != after || ActivationAdmissionProbeLine.TryParse(line, out _);
+                    var before = _probe.Verdict;
+                    var now = _utcNow();
+                    // The observing loop reads progress before evaluating the open attempt's stall deadline.
+                    _probe.Evaluate(now, evaluateStall: false);
+                    var after = _probe.Observe(line, now, evaluateStall: false);
+                    probeChanged = before != after || (before.State == ActivationAdmissionProbeState.Pending &&
+                        ActivationAdmissionProbeLine.TryParse(line, out _));
                 }
                 if (!_started && _loopReadyAt is null &&
                     line.StartsWith(LoopReadyLinePrefix, StringComparison.Ordinal))
@@ -179,19 +185,31 @@ internal sealed partial class ConductorContinuitySupervisor
 
         internal (bool Started, int Ticks, Task Changed, ActivationAdmissionHealthVerdict AdmissionHealth,
             bool AdmissionHealthyAtLastTick, ActivationAdmissionProbeVerdict? Probe, DateTimeOffset? ProbeDeadline,
-            ConductorFirstTickProgressDeadline.Result? FirstTick, bool FirstTickPrecedesProbe) Snapshot()
+            ConductorFirstTickProgressDeadline.Result? FirstTick, bool FirstTickPrecedesProbe,
+            ActivationAdmissionProbeLine? ProbeDecisionLine) Snapshot(
+                Func<string, DateTimeOffset, ActivationAdmissionProbeProgress?>? readProgress = null)
         {
-            lock (_gate)
+            while (true)
             {
-                var now = _utcNow();
-                var probe = _probe?.Evaluate(now);
-                var probeDeadline = _probe?.NextDeadline;
-                var firstTick = _firstTick?.Evaluate(now);
-                // The probe retains precedence on a tie, as when it caps the wait below.
-                var firstTickPrecedesProbe = firstTick is { Expired: not FirstTickLimit.None } expired &&
-                    probeDeadline is { } due && expired.Remaining < due - now;
-                return (_started, _ticks, _changed.Task, _admissionHealth.Verdict, _admissionHealthyAtLastTick,
-                    probe, probeDeadline, firstTick, firstTickPrecedesProbe);
+                string? attempt;
+                lock (_gate) attempt = _probe?.OpenAttempt;
+                var progress = attempt is null ? null : readProgress?.Invoke(attempt, _utcNow());
+                lock (_gate)
+                {
+                    // Do not hold up successor stdout on disk I/O, or trip a replacement attempt
+                    // using a progress read that belonged to the previous one.
+                    if (attempt != _probe?.OpenAttempt) continue;
+                    var now = _utcNow();
+                    if (progress is not null) _probe!.ObserveProgress(progress, now);
+                    var probe = _probe?.Evaluate(now, evaluateStall: readProgress is not null);
+                    var probeDeadline = _probe?.NextDeadline;
+                    var firstTick = _firstTick?.Evaluate(now);
+                    // The probe retains precedence on a tie, as when it caps the wait below.
+                    var firstTickPrecedesProbe = firstTick is { Expired: not FirstTickLimit.None } expired &&
+                        probeDeadline is { } due && expired.Remaining < due - now;
+                    return (_started, _ticks, _changed.Task, _admissionHealth.Verdict, _admissionHealthyAtLastTick,
+                        probe, probeDeadline, firstTick, firstTickPrecedesProbe, _probe?.DecisionLine);
+                }
             }
         }
 
@@ -270,10 +288,19 @@ internal sealed partial class ConductorContinuitySupervisor
         CancellationToken cancellationToken)
     {
         TimeSpan? drainWait = null;
+        var stateDirectory = new Lazy<string?>(() => ResolveActivationProbeStateDirectory(artifactPath));
+        var readProgress = ActivationProbeProgressReader ?? ((attempt, now) =>
+            stateDirectory.Value is { } state ? ReadActivationProbeProgress(state, attempt, now) : null);
+        var probeDecisionRecorded = false;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var snapshot = monitor.Snapshot();
+            var snapshot = monitor.Snapshot(readProgress);
+            if (!probeDecisionRecorded && snapshot.ProbeDecisionLine is { } decision)
+            {
+                TryAppendConductEvent(decision.Format());
+                probeDecisionRecorded = true;
+            }
             string Detail(string detail) => DescribeFirstTick(detail, monitor.SilenceWindow,
                 started: snapshot.Started, completed: snapshot.Ticks > 0 && snapshot.FirstTick is null);
             var health = snapshot.AdmissionHealth;
@@ -356,8 +383,9 @@ internal sealed partial class ConductorContinuitySupervisor
                 if (probeDeadlineCapped) continue;
             }
 
-            var current = monitor.Snapshot();
+            var current = monitor.Snapshot(readProgress);
             if (runTask.IsCompleted || current.Started != snapshot.Started ||
+                current.Probe != snapshot.Probe ||
                 (!ceilingReached && current.Changed != snapshot.Changed))
             {
                 drainWait = null;
@@ -401,6 +429,100 @@ internal sealed partial class ConductorContinuitySupervisor
             return new(false, ConductorActivationRevertReason.TickStall,
                 DescribeFirstTick("lastHealthyTick=0", monitor.SilenceWindow, started: true, expired: expired),
                 stopped, stopped?.TerminationConfirmed == true);
+        }
+    }
+
+    private string? ResolveActivationProbeStateDirectory(string artifactPath)
+    {
+        try
+        {
+            // The production supervisor stores the child exit artifact under its own workspace's continuity directory.
+            if (Path.GetDirectoryName(artifactPath) is { } continuity &&
+                Path.GetFileName(continuity) == "continuity")
+                return Path.GetDirectoryName(continuity);
+            return (ActivationRevertWorkspaceFactory?.Invoke() ??
+                AdoptedBuildPushTrigger.ResolveHomeWorkspace(OrchestratorProjectRegistry.CreateDefault())).OrchestratorDirectory;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            InvalidOperationException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static readonly Regex GroupedProbeHeartbeatPath = new(
+        "^PHASE_PROGRESS .*? output_bytes=[0-9]+ heartbeat=(?:\"(?<path>[^\"]+)\"|(?<path>[^\\s\"]+))",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex GroupedProbeArtifactStem = new(
+        @"^(?<stem>[0-9a-f]{8}-(?:gate|pre-review)-[0-9]{17}-[0-9a-f]{32})\.",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    internal static ActivationAdmissionProbeProgress? ReadActivationProbeProgress(
+        string stateDirectory, string attempt, DateTimeOffset now)
+    {
+        DateTimeOffset? heartbeatAt = null;
+        DateTimeOffset? laneCompletedAt = null;
+        var laneCompletions = 0;
+        try
+        {
+            foreach (var prefix in ActivationProbeArtifactPrefixes(stateDirectory, attempt))
+            {
+                var artifactStem = Path.GetFileName(prefix);
+                try
+                {
+                    foreach (var path in Directory.EnumerateFiles(Path.GetDirectoryName(prefix)!,
+                        $"{artifactStem}.*{GateHeartbeatArtifacts.FileName}"))
+                    {
+                        var name = Path.GetFileName(path);
+                        if (!name.StartsWith(artifactStem + ".", StringComparison.Ordinal) ||
+                            !name.EndsWith("." + GateHeartbeatArtifacts.FileName, StringComparison.Ordinal)) continue;
+                        if (GateHeartbeatArtifacts.TryReadSnapshot(path)?.LastProgressAt is { } at &&
+                            at <= now && (heartbeatAt is null || at > heartbeatAt)) heartbeatAt = at;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+
+                foreach (var run in GateStatsReader.ReadAttemptRuns(prefix, new List<string>()))
+                {
+                    if (run.Run != 0 || run.Results.Count == 0) continue;
+                    DateTimeOffset completedAt = File.GetLastWriteTimeUtc($"{prefix}.{run.Lane}.trx");
+                    if (laneCompletedAt is null || completedAt > laneCompletedAt) laneCompletedAt = completedAt;
+                    laneCompletions++;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+
+        return heartbeatAt is null && laneCompletions == 0 ? null
+            : new(attempt, heartbeatAt, laneCompletions, laneCompletedAt);
+    }
+
+    private static IEnumerable<string> ActivationProbeArtifactPrefixes(string stateDirectory, string attempt)
+    {
+        if (Guid.TryParseExact(attempt, "N", out _))
+        {
+            // Grouped gates mint a separate ID for the inner gate. Its heartbeat path in the
+            // outer attempt's own stdout binds the inner artifacts to this admission.
+            var stdout = Path.Combine(stateDirectory, "grouped-gate-attempts", attempt, attempt + ".out.log");
+            var prefixes = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var line in SharedJsonlFile.ReadLines(stdout))
+            {
+                var path = GroupedProbeHeartbeatPath.Match(line).Groups["path"].Value;
+                if (!Path.IsPathFullyQualified(path) || !path.EndsWith("." + GateHeartbeatArtifacts.FileName, StringComparison.Ordinal))
+                    continue;
+                var stem = GroupedProbeArtifactStem.Match(Path.GetFileName(path)).Groups["stem"].Value;
+                if (stem.Length == 0) continue;
+                var prefix = Path.Combine(Path.GetDirectoryName(path)!, stem);
+                if (prefixes.Add(prefix)) yield return prefix;
+            }
+        }
+        else if (attempt.Length > 8 && attempt[8] == '-' &&
+            attempt.All(character => char.IsAsciiHexDigit(character) || character == '-'))
+        {
+            var root = Path.Combine(stateDirectory, "acceptance-gate-attempts");
+            if (!Directory.Exists(root)) yield break;
+            foreach (var directory in Directory.EnumerateDirectories(root, attempt[..8] + "*"))
+                yield return Path.Combine(directory, attempt);
         }
     }
 
