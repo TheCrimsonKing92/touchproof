@@ -28,7 +28,7 @@
     },
     "balancedLanePool": {
       "laneCount": 8,
-      "historyWindow": 5,
+      "historyWindow": 20,
       "laneNamePrefix": "Balanced",
       "residualLaneName": "Infrastructure residual",
       "defaultClassSecondsWhenNoHistory": 1,
