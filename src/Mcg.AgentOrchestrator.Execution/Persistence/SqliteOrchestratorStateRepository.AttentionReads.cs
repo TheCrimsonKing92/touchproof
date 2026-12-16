@@ -111,7 +111,15 @@ public sealed partial class SqliteOrchestratorStateRepository
             var briefVersion = versions.Length == 0 ? 1 : versions.Single(version => version.IsAuthoritative).Version;
             Facts.Add(new(id, status, briefVersion, !metadataOnly && AttentionElements(root, "Tasks")
                 .Any(task => ReadAttentionField<WorkTaskStatus>(task, "Status") == WorkTaskStatus.WaitingForHuman),
-                sourceBacklogItemId, ReadAttentionField<string>(root, "Objective") ?? ""));
+                sourceBacklogItemId, ReadAttentionField<string>(root, "Objective") ?? "")
+            {
+                HasRetryFeedbackDelivery = status == GoalStatus.Parked && !metadataOnly
+                    ? AttentionElements(root, "Tasks").Any(task =>
+                        task.TryGetProperty(nameof(TaskSnapshot.AcceptedRetryFeedback), out var feedback) &&
+                        feedback.ValueKind != JsonValueKind.Null &&
+                        ReadAttentionField<WorkTaskStatus>(task, "Status") is not (WorkTaskStatus.Completed or WorkTaskStatus.Cancelled))
+                    : null
+            });
             if (metadataOnly) return; // A missing archive retains the baseline metadata-only behavior.
 
             var criterionEvidence = ReadAttentionArray<CriterionEvidenceObligation>(root, "CriterionEvidenceObligations");

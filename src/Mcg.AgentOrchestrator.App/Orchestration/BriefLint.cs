@@ -56,6 +56,7 @@ public static partial class BriefLint
             .Select(criterion => criterion.TestIdentity)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var inAcceptanceCriteria = false;
+        int? acceptanceCriteriaOffset = null;
         var lineOffset = 0;
         foreach (var line in text.Split('\n'))
         {
@@ -70,8 +71,12 @@ public static partial class BriefLint
 
             var heading = SectionHeading().Match(line);
             if (heading.Success)
+            {
                 inAcceptanceCriteria = heading.Groups[1].Value == "##" &&
                     heading.Groups[2].Value.Trim().StartsWith("Acceptance criteria", StringComparison.OrdinalIgnoreCase);
+                if (inAcceptanceCriteria)
+                    acceptanceCriteriaOffset ??= lineOffset;
+            }
             else if (inAcceptanceCriteria && NumberedLine().IsMatch(line))
             {
                 var match = PostLandingPhrase().Match(line);
@@ -89,6 +94,11 @@ public static partial class BriefLint
             }
             lineOffset += line.Length + 1;
         }
+
+        var realism = AuthorBriefDraftRuntimeRecordRealismCheck.Run(text);
+        if (!realism.Passed)
+            findings.Add((acceptanceCriteriaOffset ?? 0, new(realism.Name, BriefLintSeverity.BlocksDispatch, realism.Detail,
+                "Add numbered criteria for the missing commitments in the runtime record check.")));
 
         var tokens = GoalReadinessPreflight.EnumerateTokens(text).ToArray();
         foreach (var word in GoalReadinessPreflight.FindHighRiskSignals(text))

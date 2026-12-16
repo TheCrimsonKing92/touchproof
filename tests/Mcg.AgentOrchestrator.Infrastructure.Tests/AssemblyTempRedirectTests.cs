@@ -7,6 +7,18 @@ using Mcg.AgentOrchestrator.Infrastructure;
 [Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class AssemblyTempRedirectTests
 {
+    [Theory]
+    [InlineData(true, "--list-tests")]
+    [InlineData(true, "--list-tests", "json", "--filter-class", "*SomeTests*")]
+    [InlineData(false, "--filter-class", "*SomeTests*")]
+    [InlineData(false)]
+    [InlineData(false, "--list-tests-extra")]
+    [InlineData(false, "--LIST-TESTS")]
+    public void DiscoveryModeRequiresTheExactListTestsArgument(bool expected, params string[] args)
+    {
+        Assert.Equal(expected, AssemblyTempRedirect.IsDiscoveryOnlyInvocation(args));
+    }
+
     [Fact]
     public async Task AssemblyFixtureCleanupRecordsFailedDeletionWithoutThrowing()
     {

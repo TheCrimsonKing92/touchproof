@@ -35,7 +35,7 @@ public sealed class AcceptanceJobCustodianLaunchTests
             Assert.Equal("dotnet", Path.GetFileNameWithoutExtension(custodyIdentity.ImagePath));
             custody = fixture.Track(Process.GetProcessById(custodyIdentity.ProcessId));
             Assert.False(custody.SafeHandle.IsInvalid);
-            Assert.True(SpawnProcessIdentityReader.TryRead(custody, out var live));
+            var live = SpawnedProcessIdentity.Read(custody);
             Assert.Equal(SpawnTrackedProcessStatus.LiveMatch,
                 SpawnProcessIdentityReader.EvaluateRecordedIdentity(custodyIdentity, live, out _));
             var lease = root.GetProperty("Lease");

@@ -116,7 +116,7 @@ public sealed class TerminalGoalSweepOwnedRootTests
         try
         {
             using var identityProcess = Process.GetProcessById(child.Id);
-            Assert.True(SpawnProcessIdentityReader.TryRead(identityProcess, out var owner));
+            var owner = SpawnedProcessIdentity.Read(identityProcess);
             using var watchProcess = Process.GetProcessById(child.Id);
             var signals = 0;
             using var watch = SystemOwnedRunRootProcessInspector.WatchForExit(owner,
