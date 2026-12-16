@@ -75,6 +75,7 @@ internal sealed partial class ConductorContinuitySupervisor
         private int? _lastTick;
         private DateTimeOffset? _lastTickEndAt;
         private DateTimeOffset? _lastDrainAt;
+        private DateTimeOffset? _lastLiveGateDrainAt;
         private DateTimeOffset _lastLineAt;
         private DateTimeOffset? _loopReadyAt;
         private readonly DateTimeOffset _launchedAt;
@@ -146,6 +147,10 @@ internal sealed partial class ConductorContinuitySupervisor
                 else if (isDrain)
                 {
                     _lastDrainAt = _utcNow();
+                    if (ConductorInvariantLogProgress.TryGetProgress(line))
+                    {
+                        _lastLiveGateDrainAt = _lastDrainAt;
+                    }
                     return;
                 }
                 else if (_started && ActivationAdmissionSample.TryParse(line, out var sample))
@@ -203,6 +208,14 @@ internal sealed partial class ConductorContinuitySupervisor
             lock (_gate)
             {
                 return _lastDrainAt;
+            }
+        }
+
+        internal DateTimeOffset? LastLiveGateDrainAt()
+        {
+            lock (_gate)
+            {
+                return _lastLiveGateDrainAt;
             }
         }
 

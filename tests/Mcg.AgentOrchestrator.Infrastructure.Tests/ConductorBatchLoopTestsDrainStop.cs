@@ -96,6 +96,7 @@ public sealed class ConductorBatchLoopTestsDrainStop(ITestOutputHelper output) :
         var driver = AcceptanceDriver(fixture, starts, serialGates, leaseRequests);
         Goal? readyGate = null;
         Goal? readyWorker = null;
+        var leasesBeforeDrain = 0;
         var sleeps = 0;
         BatchLoopSummary? summary = null;
         var text = CaptureConsole(() => summary = new ConductorBatchLoop(
@@ -112,6 +113,7 @@ public sealed class ConductorBatchLoopTestsDrainStop(ITestOutputHelper output) :
                 {
                     case 1:
                         Assert.Equal(1, fixture.HeldAttemptCount);
+                        leasesBeforeDrain = leaseRequests.Count;
                         ConductorDrainSignal.Write(drainPath, 60);
                         break;
                     case 2:
@@ -136,7 +138,7 @@ public sealed class ConductorBatchLoopTestsDrainStop(ITestOutputHelper output) :
         Assert.Equal([true, false, false, false], sweepAdmission);
         Assert.Empty(starts);
         Assert.Empty(serialGates);
-        Assert.Empty(leaseRequests);
+        Assert.Equal(leasesBeforeDrain, leaseRequests.Count);
         Assert.Null(fixture.AttemptCoordinator.TryReadLatest(readyGate.Id.Value));
         Assert.All(kernel.GetGoal(readyWorker.Id).Tasks, task => Assert.Null(task.LastDispatch));
         Assert.Contains("waited=1", text);

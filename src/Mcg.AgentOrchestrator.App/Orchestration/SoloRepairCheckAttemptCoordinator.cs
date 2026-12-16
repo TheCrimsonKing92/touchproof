@@ -270,21 +270,25 @@ internal sealed class SoloRepairCheckAttemptCoordinator(
                 childWorkspace.OrchestratorDirectory);
             var store = new SoloBaselineRepairStore(Path.Combine(childWorkspace.OrchestratorDirectory,
                 SoloBaselineRepairStore.FileName));
-            DotnetBuildEnvironmentLease AcquireSlot(string key, CancellationToken token)
-            {
-                var (claimant, holderLabel) = RepairCheckSlotClaim(key);
-                return DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
-                    DotnetBuildEnvironmentManager.DefaultSlotBusyPollTimeout, cancellationToken: token,
-                    slotCount: DotnetBuildEnvironmentManager.StableSlotCount, storageRoot: storageRoot,
-                    holderLabel: holderLabel, claimant: claimant);
-            }
-            return ExecuteAttempt(childWorkspace, store, verifier, AcquireSlot, attempt);
+            return ExecuteAttempt(childWorkspace, store, verifier,
+                (key, token) => AcquireRepairCheckSlot(attempt, key, storageRoot, token), attempt);
         }
         finally
         {
             Console.SetOut(originalOut);
             Console.SetError(originalError);
         }
+    }
+
+    internal static DotnetBuildEnvironmentLease AcquireRepairCheckSlot(SoloRepairCheckAttempt attempt,
+        string requestKey, DotnetBuildStorageRoot storageRoot, CancellationToken cancellationToken)
+    {
+        var (claimant, holderLabel) = RepairCheckSlotClaim(requestKey);
+        var checkoutSha = attempt.Batch is { } batch ? batch.Members[0].Request.CheckoutSha : attempt.Request.CheckoutSha;
+        return DotnetBuildEnvironmentManager.AcquireFirstAvailableStableSlotExecutionLock(
+            DotnetBuildEnvironmentManager.DefaultSlotBusyPollTimeout, cancellationToken: cancellationToken,
+            slotCount: DotnetBuildEnvironmentManager.StableSlotCount, storageRoot: storageRoot,
+            holderLabel: holderLabel, claimant: claimant, treeReference: checkoutSha);
     }
 
     internal static SoloRepairCheckReceipt ExecuteAttempt(OrchestratorWorkspace workspace, SoloBaselineRepairStore store,
