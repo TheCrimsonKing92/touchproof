@@ -41,7 +41,7 @@ internal static class SoloBaselineRepairTransitions
 
     internal static SoloRepairAttributionTransitionOutcome Apply(
         SoloBaselineRepairStore store, SoloRepairAttributionEvent observation, TimeProvider clock,
-        bool recheckingOperatorResolution = false)
+        bool usePairWait = false)
     {
         var pair = observation.Pair;
         if (string.IsNullOrWhiteSpace(pair.Goal) || string.IsNullOrWhiteSpace(pair.FindingKey) ||
@@ -51,13 +51,13 @@ internal static class SoloBaselineRepairTransitions
         using var db = store.Open();
         using var transaction = db.BeginTransaction(deferred: false);
         var outcome = ApplyAttribution(store, transaction, observation, clock.GetUtcNow().UtcTicks,
-            recheckingOperatorResolution);
+            usePairWait);
         transaction.Commit();
         return outcome;
     }
 
     private static SoloRepairAttributionTransitionOutcome ApplyAttribution(SoloBaselineRepairStore store,
-        SqliteTransaction transaction, SoloRepairAttributionEvent observation, long now, bool recheckingOperatorResolution)
+        SqliteTransaction transaction, SoloRepairAttributionEvent observation, long now, bool usePairWait)
     {
         var pair = observation.Pair;
         var tick = observation.Tick.ToString("D");
@@ -93,8 +93,8 @@ internal static class SoloBaselineRepairTransitions
             SoloRepairAttributionEvent.Accepted settled => (settled.Request, settled.Reason.ToString(), settled.Receipt?.Proof),
             _ => throw new ArgumentOutOfRangeException(nameof(observation))
         };
-        // An existing pair owns its recorded deadline. Operator re-checks start their own lineage.
-        var carriedFirstWaitAt = row is null && !recheckingOperatorResolution
+        // An existing pair owns its recorded deadline. Re-checks of accepted attribution start their own lineage.
+        var carriedFirstWaitAt = row is null && !usePairWait
             ? ReadAttributionFirstWait(transaction, pair) : null;
         var originalFirstWaitAt = row?.OriginalFirstWaitAt;
         var firstWaitAt = row?.FirstWaitAt ?? carriedFirstWaitAt ?? now;
@@ -134,7 +134,7 @@ internal static class SoloBaselineRepairTransitions
                 ? detail : check?.Result?.Detail ?? detail;
             var reason = focusedResultUnresolved ? "after an inconclusive focused result"
                 : $"at the {AttributionBudgetMinutes}-minute deadline";
-            var context = recheckingOperatorResolution ? "The focused attribution re-check reached the bound."
+            var context = usePairWait ? "The focused attribution re-check reached the bound."
                 : "The total wait across revision pairs reached the bound.";
             if (originalFirstWaitAt is not null)
             {
@@ -418,6 +418,59 @@ internal static class SoloBaselineRepairTransitions
             ("$source", source.Main), ("$destination", destination.Main), ("$accepted", accepted), ("$resolution", resolution));
         replay.Transaction = transaction;
         return replay.ExecuteScalar() is not null;
+    }
+
+    internal static bool HasAutomaticAcceptance(SoloBaselineRepairStore store, SoloRepairAttributionPair pair)
+    {
+        using var db = store.Open();
+        return ReadAutomaticAcceptanceEvidence(db, null, pair) is not null;
+    }
+
+    private static string? ReadAutomaticAcceptanceEvidence(SqliteConnection db, SqliteTransaction? transaction,
+        SoloRepairAttributionPair pair)
+    {
+        using var command = SoloBaselineRepairStore.Command(db, """
+            SELECT evidence FROM solo_repair_attribution_wait
+            WHERE goal = $goal AND finding_key = $finding AND candidate = $candidate AND main = $main
+                AND state = $accepted AND resolution IS NULL
+            """, ("$goal", pair.Goal), ("$finding", pair.FindingKey), ("$candidate", pair.Candidate), ("$main", pair.Main),
+            ("$accepted", nameof(SoloRepairAttributionState.AttributionAccepted)));
+        command.Transaction = transaction;
+        return command.ExecuteScalar() as string;
+    }
+
+    internal static bool CarryAutomaticAttribution(SqliteTransaction transaction, SoloRepairAttributionPair source,
+        SoloRepairAttributionPair destination, long now)
+    {
+        var written = Write(transaction, """
+            INSERT INTO solo_repair_attribution_wait
+                (goal, finding_key, candidate, main, state, first_wait_at_utc_ticks, first_tick, last_tick,
+                 observation_id, evidence, disposition_detail, disposition_at_utc_ticks)
+            SELECT goal, finding_key, $destinationCandidate, $destinationMain, state, first_wait_at_utc_ticks,
+                   first_tick, last_tick, observation_id, evidence, $detail, $now
+            FROM solo_repair_attribution_wait
+            WHERE goal = $key AND finding_key = $finding AND candidate = $sourceCandidate AND main = $sourceMain
+                AND state = $accepted AND resolution IS NULL
+            ON CONFLICT(goal, finding_key, candidate, main) DO UPDATE SET state = excluded.state,
+                first_wait_at_utc_ticks = excluded.first_wait_at_utc_ticks, first_tick = excluded.first_tick,
+                last_tick = excluded.last_tick, observation_id = excluded.observation_id,
+                request_key = NULL, evidence = excluded.evidence, disposition_detail = excluded.disposition_detail,
+                disposition_at_utc_ticks = excluded.disposition_at_utc_ticks
+            WHERE solo_repair_attribution_wait.state IN ($waiting, $unresolved, $superseded)
+                AND solo_repair_attribution_wait.resolution IS NULL
+            """, source.Goal, ("$finding", source.FindingKey), ("$sourceCandidate", source.Candidate), ("$sourceMain", source.Main),
+            ("$destinationCandidate", destination.Candidate), ("$destinationMain", destination.Main),
+            ("$accepted", nameof(SoloRepairAttributionState.AttributionAccepted)), ("$now", now),
+            ("$detail", $"Carried automatic attribution from {source.Candidate} / {source.Main}."),
+            ("$waiting", nameof(SoloRepairAttributionState.AttributionWaiting)),
+            ("$unresolved", nameof(SoloRepairAttributionState.ProofUnresolved)),
+            ("$superseded", nameof(SoloRepairAttributionState.Superseded)));
+        if (written == 1) return true;
+
+        // Reuse an existing acceptance only when it already records the same evidence.
+        var db = transaction.Connection!;
+        return ReadAutomaticAcceptanceEvidence(db, transaction, source) is { } evidence &&
+            ReadAutomaticAcceptanceEvidence(db, transaction, destination) == evidence;
     }
 
     internal static bool HasEscalatedAttribution(SoloBaselineRepairStore store, string goal)

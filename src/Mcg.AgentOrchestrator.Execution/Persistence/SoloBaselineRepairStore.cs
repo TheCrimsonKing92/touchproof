@@ -22,6 +22,7 @@ internal sealed record SoloRepairFinding(string Candidate, string Main, string B
     public string? ProofBaselineCheck { get; init; }
     public bool LaneEnvironmentVerified { get; init; }
     public SoloRepairAttributionPair? OperatorAttributionPair { get; init; }
+    public SoloRepairAttributionPair? CarriedAttributionPair { get; init; }
     internal string? RequestIdentity => LegacyRequest ?? Request;
     internal string GroupKey => SoloBaselineRepairStore.Key(Project, Identity);
     internal string LegacyGroupKey => SoloBaselineRepairStore.Key((Baseline ?? string.Empty).ToLowerInvariant(), Check, Project,
@@ -31,8 +32,10 @@ internal sealed record SoloRepairFinding(string Candidate, string Main, string B
         Check == other.Check && Identity == other.Identity && Project == other.Project &&
         RequestIdentity == other.RequestIdentity && BaselineCheck == other.BaselineCheck;
     internal bool MatchesAttributionPair(string candidate, string main) => Candidate == candidate && Main == main && Baseline == main;
-    internal string ClassifiedCandidate => OperatorAttributionPair?.Candidate ?? Candidate;
-    internal string ClassifiedMain => OperatorAttributionPair?.Main ?? Main;
+    internal string ClassifiedCandidate => OperatorAttributionPair?.Candidate ?? CarriedAttributionPair?.Candidate ?? Candidate;
+    internal string ClassifiedMain => OperatorAttributionPair?.Main ?? CarriedAttributionPair?.Main ?? Main;
+    internal SoloRepairAttributionPair AutomaticAttributionPair(string goal) =>
+        CarriedAttributionPair ?? new(goal, SoloBaselineRepairStore.AttributionFindingKey(this), Candidate, Main);
     internal bool HasConflictingProofs => Reason == SoloBaselineRepairStore.ConflictingProofs;
 }
 
@@ -294,7 +297,7 @@ internal sealed class SoloBaselineRepairStore
                     RecordConflictingProof(db, transaction, goal, storageKey, prior);
                     RecordConflictingProof(db, transaction, goal, storageKey, finding);
                     if (prior.Inherited) disputed = prior;
-                    finding = prior with { Inherited = false, Reason = ConflictingProofs, Feedback = null };
+                    finding = prior with { Inherited = false, Reason = ConflictingProofs, Feedback = null, CarriedAttributionPair = null };
                     rank = 4;
                 }
             }
@@ -394,6 +397,7 @@ internal sealed class SoloBaselineRepairStore
         var classified = finding with
         {
             OperatorAttributionPair = pair,
+            CarriedAttributionPair = null,
             Inherited = inherited,
             Baseline = inherited ? pair.Main : finding.Baseline,
             Reason = null,
@@ -445,6 +449,32 @@ internal sealed class SoloBaselineRepairStore
             WHERE goal = $goal AND identity_key = $key AND retired_by_attempt IS NULL
             """, ("$goal", source.Goal), ("$key", storageKey),
             ("$finding", JsonSerializer.Serialize(stored with { OperatorAttributionPair = destination })));
+        update.Transaction = transaction;
+        if (update.ExecuteNonQuery() != 1) return false;
+        transaction.Commit();
+        return true;
+    }
+
+    internal bool CarryAutomaticAttribution(SoloRepairFinding finding, SoloRepairAttributionPair source,
+        string destinationCandidate, string destinationMain, TimeProvider clock)
+    {
+        if (source.Main == destinationMain || source.FindingKey != AttributionFindingKey(finding)) return false;
+        using var db = Open();
+        using var transaction = db.BeginTransaction(deferred: false);
+        var (storageKey, stored) = ReadSelectionFinding(db, transaction, source.Goal, finding);
+        if (stored is not { OperatorAttributionPair: null, Reason: null } || !stored.HasSameSelection(finding) ||
+            stored.Proof != finding.Proof || stored.Inherited != finding.Inherited ||
+            stored.AutomaticAttributionPair(source.Goal) != source) return false;
+
+        var destination = source with { Candidate = destinationCandidate, Main = destinationMain };
+        if (!SoloBaselineRepairTransitions.CarryAutomaticAttribution(transaction, source, destination, clock.GetUtcNow().UtcTicks))
+            return false;
+
+        using var update = Command(db, """
+            UPDATE solo_repair_finding SET finding = $finding
+            WHERE goal = $goal AND identity_key = $key AND retired_by_attempt IS NULL
+            """, ("$goal", source.Goal), ("$key", storageKey),
+            ("$finding", JsonSerializer.Serialize(stored with { CarriedAttributionPair = destination })));
         update.Transaction = transaction;
         if (update.ExecuteNonQuery() != 1) return false;
         transaction.Commit();

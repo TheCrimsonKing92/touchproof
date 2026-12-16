@@ -20,11 +20,9 @@ internal static class ProspectiveEvidenceGateResolver
         var waits = pendingWaits
             .Where(GroupedAdmissionLandingHold.IsGateSatisfiable)
             .ToArray();
-        var selectorlessWaits = pendingWaits.Where(wait =>
-            wait.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
-            GateTestObligation.IsAcceptanceGateOwner(wait.EvidenceOwner) &&
-            wait.PlannerEvidence?.Availability == "post-implementation" &&
-            wait.TestNames is null or { Count: 0 }).ToArray();
+        var selectorlessWaits = pendingWaits
+            .Where(GroupedAdmissionLandingHold.IsSelectorlessGateWait)
+            .ToArray();
         if (waits.Length == 0 && selectorlessWaits.Length == 0) return new([], []);
 
         var attempts = ReadAttempts(orchestratorDirectory, goal.Id, candidateBranchHeadSha);

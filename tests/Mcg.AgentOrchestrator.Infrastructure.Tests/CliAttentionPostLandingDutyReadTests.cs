@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
@@ -10,6 +11,193 @@ public sealed class CliAttentionPostLandingDutyReadTests : Xunit.IClassFixture<I
 {
     private const string Unrelated = "ffffffffaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string Parked = "fffffffeaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    [Fact]
+    public async Task GlobalJsonShow_ManyTerminalGoals_LoadsSelectedGoalsAndMatchesFullLoadPayload()
+    {
+        using var fixture = await PostLandingObligationTests.Fixture.Create();
+        await fixture.Land();
+        var kernel = fixture.Kernel;
+        var now = fixture.At.AddHours(1);
+        var renderTime = new FixedRenderTime(now);
+        var agents = AgentCatalog.Default().Agents;
+
+        const int terminalCount = 64;
+        for (var index = 1; index <= terminalCount; index++)
+        {
+            var terminal = kernel.CreateGoal(new GoalId($"{index:x8}aaaaaaaaaaaaaaaaaaaaaaaa"), "Quiet terminal goal");
+            kernel.ReplaceGoalWithSnapshot(CompletedSnapshot(terminal));
+        }
+
+        var archivedGate = kernel.CreateGoal(new GoalId("aaaaaaaa111111111111111111111111"), "Archived gate goal");
+        kernel.ReplaceGoalWithSnapshot(CompletedSnapshot(archivedGate) with { GateTestObligations = [Obligation(archivedGate)] });
+
+        var waiting = kernel.CreateGoal(new GoalId("bbbbbbbb111111111111111111111111"), "Waiting goal");
+        kernel.ActivateGoal(waiting.Id, agents);
+        kernel.RequestHumanInput(waiting.Id, null, "Review the fixture goal", HumanWaitKind.RiskReview);
+
+        var itemGoal = kernel.CreateGoal(new GoalId("cccccccc111111111111111111111111"), "Queue item goal");
+        kernel.ActivateGoal(itemGoal.Id, agents);
+        var store = CollaborationItemStore.ForDirectory(fixture.Workspace.OrchestratorDirectory);
+        await store.RaiseAsync(CollaborationItemType.Clarification, itemGoal.Id.Value,
+            "Confirm fixture behavior", "Which output should be retained?", $"spec-clarification:{itemGoal.Id.Value}:read-contract");
+
+        var feedbackTask = new TaskSpec(TaskId.New(), "Retry the failed task", AgentRole.Developer);
+        var feedbackGoal = kernel.CreateGoal(new GoalId(Unrelated), "Goal with retry feedback only", [feedbackTask]);
+        kernel.ActivateGoal(feedbackGoal.Id, agents);
+        var feedbackSnapshot = kernel.ExportGoalSnapshot(feedbackGoal.Id);
+        kernel.ReplaceGoalWithSnapshot(feedbackSnapshot with
+        {
+            Status = GoalStatus.Failed,
+            Tasks = [Assert.Single(feedbackSnapshot.Tasks) with
+                { Status = WorkTaskStatus.Failed, AcceptedRetryFeedback = new("Cover the earlier failure.", now) }]
+        });
+
+        var ownerQuestion = kernel.CreateGoal(new GoalId("dddddddd111111111111111111111111"), "Owner question goal");
+        kernel.ActivateGoal(ownerQuestion.Id, agents);
+        kernel.ReplaceGoalWithSnapshot(kernel.ExportGoalSnapshot(ownerQuestion.Id) with
+        {
+            CurrentHold = new("fixture-hold", "author-owner-question",
+                "author-owner-question item=HumanInput:fixture-wait reason=owner question=Choose? recommendation=Yes", now)
+        });
+
+        var followUp = kernel.CreateGoal(new GoalId("eeeeeeee111111111111111111111111"), "Landed follow-up goal");
+        kernel.ActivateGoal(followUp.Id, agents);
+        const string followUpQuestion = "Confirm the landed result";
+        kernel.RequestHumanInputDeduplicated(followUp.Id, null, followUpQuestion,
+            kind: HumanWaitKind.ProspectiveAcceptanceEvidence, evidenceOwner: "operator",
+            plannerEvidence: new(0, "follow-up", PostLandingOperatorCheck.Availability,
+                "operator", followUpQuestion, "The result is visible after landing", null, null, null));
+        kernel.ReplaceGoalWithSnapshot(CompletedSnapshot(followUp));
+
+        kernel.CreateGoal(new GoalId(Parked), "Quiet parked goal",
+            [new TaskSpec(TaskId.New(), "Pending work without retry feedback", AgentRole.Developer)]);
+        kernel.ParkGoal(new GoalId(Parked), "No open attention rows");
+        await fixture.Repository.SaveAsync(kernel);
+        var archived = await fixture.Repository.ArchiveTerminalGoalSnapshotsAsync(now.AddDays(1), compressSnapshots: true);
+        Assert.True(archived > terminalCount);
+
+        // Save the two hot obligations in reverse ID order so rowid ordering would change the payload.
+        var laterHotGate = await SaveHotGate("99999999111111111111111111111111");
+        var earlierHotGate = await SaveHotGate("88888888111111111111111111111111");
+        var reads = new List<GoalSnapshotReadObservation>();
+        var repository = SqliteOrchestratorStateRepository.OpenReadOnly(fixture.Workspace.SqliteStatePath, reads.Add);
+        Assert.Equal(new[] { laterHotGate, earlierHotGate }, await repository.ListGateTestObligationGoalIdsAsync());
+        var reference = await RenderFullGlobalShow(fixture, store, renderTime);
+        var queries = new CountingQueries(repository);
+
+        var output = AsyncLocalConsoleRouter.Capture(() => CliAttentionShowJsonQueryCommand.Execute(
+            ["attention", "show", "--json"], queries, fixture.Workspace, renderTime, store));
+
+        GoalId[] expectedIds = [fixture.Goal.Id, archivedGate.Id, waiting.Id, itemGoal.Id, feedbackGoal.Id,
+            ownerQuestion.Id, followUp.Id, laterHotGate, earlierHotGate];
+        Assert.Equal(expectedIds.OrderBy(id => id.Value, StringComparer.Ordinal),
+            Assert.Single(queries.LoadCalls).OrderBy(id => id.Value, StringComparer.Ordinal));
+        Assert.Equal(reference, output);
+        Assert.Contains(reads, read => read.Operation == "attention-archive-decode" && read.GoalId == archivedGate.Id.Value);
+        Assert.True(reads.Count(read => read.Operation == "attention-archive-decode") < archived);
+
+        using var document = JsonDocument.Parse(output);
+        var payload = document.RootElement.GetProperty("payload");
+        foreach (var field in new[] { "waits", "gateEvidence", "items", "ownerQuestionHolds",
+            "postLandingDuties", "postLandingFollowUps", "retryFeedbackDelivery" })
+            Assert.NotEmpty(payload.GetProperty(field).EnumerateArray());
+
+        GoalSnapshot CompletedSnapshot(Goal goal)
+        {
+            var snapshot = kernel.ExportGoalSnapshot(goal.Id);
+            return snapshot with
+            {
+                Status = GoalStatus.Completed,
+                TerminatedAt = now,
+                Tasks = snapshot.Tasks.Select(task => task with { Status = WorkTaskStatus.Completed }).ToArray()
+            };
+        }
+
+        GateTestObligation Obligation(Goal goal) =>
+            new("gate-" + goal.Id.Value, goal.AuthoritativeBrief.Version, ["RequiredGateTests"], null, "Pending", now);
+
+        async Task<GoalId> SaveHotGate(string id)
+        {
+            var goal = kernel.CreateGoal(new GoalId(id), "Hot terminal gate goal");
+            await fixture.Repository.SaveGoalSnapshotsAsync(
+                [CompletedSnapshot(goal) with { GateTestObligations = [Obligation(goal)] }]);
+            return goal.Id;
+        }
+    }
+
+    [Fact]
+    public async Task GlobalJsonShow_ParkedGoalWithRetryFeedback_FallsBackToFullLoad()
+    {
+        using var fixture = await CreateLandedFixture(archive: true);
+        var task = new TaskSpec(TaskId.New(), "Retry before parking", AgentRole.Developer);
+        var goal = fixture.Kernel.CreateGoal(new GoalId("eeeeeeeeaaaaaaaaaaaaaaaaaaaaaaaa"),
+            "Parked goal with retry feedback", [task]);
+        fixture.Kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        const string feedback = "Cover the earlier failure.";
+        var retried = fixture.Kernel.RetryTaskWithAuthoritativeFeedback(goal.Id, task.Id, feedback, RetryCause.NewSourceFinding);
+        Assert.Equal(feedback, retried.AcceptedRetryFeedback?.Message);
+        Assert.Equal(GoalStatus.Parked, fixture.Kernel.ParkGoal(goal.Id, "Defer the retry").Status);
+        await fixture.Repository.SaveAsync(fixture.Kernel);
+
+        var store = CollaborationItemStore.OpenExisting(fixture.Workspace.OrchestratorDirectory);
+        var time = new FixedRenderTime(fixture.At.AddHours(1));
+        var reference = await RenderFullGlobalShow(fixture, store, time);
+        var repository = SqliteOrchestratorStateRepository.OpenReadOnly(fixture.Workspace.SqliteStatePath);
+        var metadata = await repository.ListGoalMetadataAsync();
+        var queries = new CountingQueries(repository);
+
+        var output = AsyncLocalConsoleRouter.Capture(() => CliAttentionShowJsonQueryCommand.Execute(
+            ["attention", "show", "--json"], queries, fixture.Workspace, time, store));
+
+        Assert.Equal(metadata.Select(summary => new GoalId(summary.Id)), Assert.Single(queries.LoadCalls));
+        Assert.Equal(reference, output);
+        using var document = JsonDocument.Parse(output);
+        var row = Assert.Single(document.RootElement.GetProperty("payload").GetProperty("retryFeedbackDelivery").EnumerateArray());
+        Assert.Equal(goal.Id.Value, row.GetProperty("goalId").GetString());
+        Assert.Equal(task.Id.Value, row.GetProperty("taskId").GetString());
+    }
+
+    [Fact]
+    public async Task GlobalJsonShow_UnsupportedGateObligationQuery_FallsBackToFullLoad()
+    {
+        using var fixture = await CreateLandedFixture(archive: true);
+        var store = CollaborationItemStore.OpenExisting(fixture.Workspace.OrchestratorDirectory);
+        var time = new FixedRenderTime(fixture.At.AddHours(1));
+        var reference = await RenderFullGlobalShow(fixture, store, time);
+        var repository = SqliteOrchestratorStateRepository.OpenReadOnly(fixture.Workspace.SqliteStatePath);
+        var metadata = await repository.ListGoalMetadataAsync();
+        var queries = new CountingQueries(repository, supportsGateObligations: false);
+
+        var output = AsyncLocalConsoleRouter.Capture(() => CliAttentionShowJsonQueryCommand.Execute(
+            ["attention", "show", "--json"], queries, fixture.Workspace, time, store));
+
+        Assert.Equal(1, queries.GateObligationReads);
+        Assert.Equal(metadata.Select(goal => new GoalId(goal.Id)), Assert.Single(queries.LoadCalls));
+        Assert.Equal(reference, output);
+    }
+
+    private static async Task<string> RenderFullGlobalShow(PostLandingObligationTests.Fixture fixture,
+        ICollaborationItemStore store, TimeProvider time)
+    {
+        var repository = SqliteOrchestratorStateRepository.OpenReadOnly(fixture.Workspace.SqliteStatePath);
+        var metadata = await repository.ListGoalMetadataAsync();
+        var kernel = await repository.LoadGoalsAsync(metadata.Select(goal => new GoalId(goal.Id)).ToArray());
+        var waits = CliCommandHandlers.HumanWaitsForAttention(kernel, null, includeHistory: false);
+        var items = CliCommandHandlers.CollaborationItemsForAttention(
+            await store.GetAttentionQueueAsync(), kernel, null, includeHistory: false);
+        var identityUniverse = (await store.ListAsync()).Where(CliCommandHandlers.IsSpecClarification).ToArray();
+        var decisions = await OwnerDecisionReader.ReadAsync(OwnerQuestionReadModelFactory.ForWorkspace(fixture.Workspace));
+        return AttentionShowAgentReadView.Render(null, waits, items,
+            item => CliCommandHandlers.IsSpecClarification(item)
+                ? CliCommandHandlers.ClarificationId(item, identityUniverse) : null, time, kernel.Goals, decisions,
+            PlannerBriefAmendmentHoldAttentionView.Holds(kernel, kernel.Goals)) + Environment.NewLine;
+    }
+
+    private sealed class FixedRenderTime(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
 
     [Theory]
     [InlineData("bare", false)]
@@ -359,9 +547,11 @@ public sealed class CliAttentionPostLandingDutyReadTests : Xunit.IClassFixture<I
         Assert.Equal(fixture.Candidate, duty.Publication!.CandidateRevision);
     }
 
-    private sealed class CountingQueries(IOrchestratorStateQueries inner, bool supportsProjection = true) : IOrchestratorStateQueries
+    private sealed class CountingQueries(IOrchestratorStateQueries inner, bool supportsProjection = true,
+        bool supportsGateObligations = true) : IOrchestratorStateQueries
     {
         internal List<GoalId[]> LoadCalls { get; } = [];
+        internal int GateObligationReads { get; private set; }
         public Task<AttentionReadProjection?> ReadAttentionProjectionAsync(CancellationToken cancellationToken = default) =>
             supportsProjection ? inner.ReadAttentionProjectionAsync(cancellationToken) : Task.FromResult<AttentionReadProjection?>(null);
         public Task<AttentionReadProjection?> ReadAttentionProjectionAsync(AttentionProjectionReadOptions options,
@@ -372,7 +562,13 @@ public sealed class CliAttentionPostLandingDutyReadTests : Xunit.IClassFixture<I
         public Task<IReadOnlyList<HumanInputRequestSnapshot>> ListOpenHumanInputRequestsAsync(CancellationToken cancellationToken = default) =>
             inner.ListOpenHumanInputRequestsAsync(cancellationToken);
         public Task<IReadOnlyList<GoalId>> ListGateTestObligationGoalIdsAsync(IReadOnlyCollection<GoalId>? goalIds = null,
-            CancellationToken cancellationToken = default) => inner.ListGateTestObligationGoalIdsAsync(goalIds, cancellationToken);
+            CancellationToken cancellationToken = default)
+        {
+            GateObligationReads++;
+            if (!supportsGateObligations)
+                throw new NotSupportedException();
+            return inner.ListGateTestObligationGoalIdsAsync(goalIds, cancellationToken);
+        }
         public Task<AgentOrchestratorKernel> LoadGoalsAsync(IReadOnlyCollection<GoalId> goalIds,
             CancellationToken cancellationToken = default)
         {

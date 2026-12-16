@@ -9,6 +9,78 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
 {
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
+    public void RunningWorker_DurableHolderGate_RebuildsOnDetachTickWithLeaseUnchanged()
+    {
+        using var scenario = new RelaunchDrainV1GroupedGateScenarioTests.Scenario();
+        using var homeFixture = new HomeBuildAdoptionFixture();
+        using var durable = new ConductorGroupedGateAttemptRelaunchDrainCountTests.DurableHolderFixture(
+            scenario.AttemptRoot, "cohort");
+        var gateDriver = scenario.Driver(durable.Coordinator);
+        var detector = homeFixture.Detector(() => null);
+        var bindings = ConductorGroupedGateAttemptRelaunchDrainCount.ForConductor(gateDriver, detector);
+        Assert.Equal(1, gateDriver.CountLiveGroupedGateAttempts());
+        var leaseBefore = File.ReadAllBytes(durable.Binding.LeasePath);
+
+        var now = DateTimeOffset.UnixEpoch;
+        var kernel = new AgentOrchestratorKernel();
+        CreateVerifiedSimpleGoal(kernel, "Update conductor runtime");
+        var worker = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Existing worker");
+        var task = worker.Tasks.Single();
+        const string command = "worker Developer";
+        var root = scenario.Repo;
+        kernel.RecordTaskDispatch(worker.Id, task.Id,
+            new TaskDispatchRecord("test-worker", command, root, now, BaseCommit: "abc123"));
+        kernel.RecordTaskProcessStarted(worker.Id, task.Id, new TaskProcessRecord(
+            111, command, root, Path.Combine(root, "out"), Path.Combine(root, "err"),
+            Path.Combine(root, "exit"), now, null, null, OwnedProcessIds: [111], ProcessIdentityStartedAt: now));
+
+        var handoffs = 0;
+        var waits = 0;
+        var stopPath = Path.Combine(root, "stop");
+        var trace = AsyncLocalConsoleRouter.Capture(() => new ConductorBatchLoop(
+            utcNow: () => now,
+            readRelaunchDrainCap: () => "2",
+            countLiveGroupedGates: bindings.DrainCount,
+            homeBuildIdleBlockers: bindings.HomeBuildIdleBlockers,
+            homeBuildAdoption: detector,
+            homeBuildRelaunch: _ => throw new InvalidOperationException("No follower build was published."),
+            detachGoalRunningDispatches: (_, goal) =>
+            {
+                if (goal.Id != worker.Id) return;
+                var process = kernel.GetTask(worker.Id, task.Id).LastProcess!;
+                kernel.RecordTaskProcessGracefullyDetached(worker.Id, task.Id,
+                    process with { WasGracefullyDetachedByConductor = true });
+            },
+            selfRelaunchEnabled: true,
+            selfRelaunch: _ =>
+            {
+                handoffs++;
+                return ConductorLiveGroupedGateCountTests.Handoff();
+            }).Run(kernel, ConductorLiveGroupedGateCountTests.LandingDriver(), ConductorAutonomyPolicy.Conservative,
+                stopPath, maxIterations: 5, watchInterval: TimeSpan.FromSeconds(1),
+                keepAliveWhenIdle: true, sleepFunc: _ =>
+                {
+                    now += TimeSpan.FromMinutes(2);
+                    if (++waits == 4) File.WriteAllText(stopPath, "Expected same-tick relaunch handoff.");
+                    return false;
+                }));
+
+        var detach = Regex.Match(trace, @"LOOP_RELAUNCH_DETACH tick=(\d+) goal=\S+ detached=1 capMinutes=2 ");
+        var rebuild = Regex.Match(trace, @"LOOP_RELAUNCH_REBUILD tick=(\d+) ");
+        Assert.True(detach.Success, trace);
+        Assert.DoesNotContain("LOOP_RELAUNCH_DRAIN", trace[detach.Index..], StringComparison.Ordinal);
+        Assert.True(rebuild.Success && detach.Index < rebuild.Index, trace);
+        Assert.Equal(detach.Groups[1].Value, rebuild.Groups[1].Value);
+        Assert.Contains("active=1 admitting=false liveGates=0", trace[..detach.Index], StringComparison.Ordinal);
+        Assert.DoesNotContain("LOOP_RELAUNCH_ROLLBACK", trace, StringComparison.Ordinal);
+        Assert.Equal(1, handoffs);
+        Assert.Equal(leaseBefore, File.ReadAllBytes(durable.Binding.LeasePath));
+        Assert.Null(Assert.Single(durable.Coordinator.ReadAll()).ReconciledAt);
+        Assert.Equal(1, gateDriver.CountLiveGroupedGateAttempts());
+    }
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
     public void RunningWorker_EligibleGate_AdmitsNoGateAndRebuildsOnDetachTick()
     {
         var result = RunScenario(Scenario.BelowCapThenCap);
