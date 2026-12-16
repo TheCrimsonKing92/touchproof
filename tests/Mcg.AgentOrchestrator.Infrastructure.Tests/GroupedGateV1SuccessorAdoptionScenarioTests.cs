@@ -92,6 +92,143 @@ public sealed class GroupedGateV1SuccessorAdoptionScenarioTests : AcceptanceCoho
         Assert.Equal(0, stops);
     }
 
+    [Fact]
+    public void Successor_AdoptedV1Attempt_ReconcilesToChildPublishedVerdict()
+    {
+        const string childVerdict = "passed";
+        const string childDetail = "holder published a passing train result";
+        const string receiptId = "grouped-v1-adopted";
+        const string holderExitReason = "scenario-holder-exited";
+        using var scenario = new Scenario();
+        var now = DateTimeOffset.UtcNow;
+        var firstAlive = true;
+        var holderAlive = true;
+        var launches = 0;
+        var stops = 0;
+        var events = new List<string>();
+        var firstIdentity = new SpawnProcessIdentity(FirstGeneration, DateTimeOffset.UnixEpoch, ImagePath);
+        var successorIdentity = new SpawnProcessIdentity(SecondGeneration, DateTimeOffset.UnixEpoch, ImagePath);
+        var holder = new SpawnProcessIdentity(HolderPid, DateTimeOffset.UnixEpoch, ImagePath);
+        Func<ConductorGroupedGateAttempt, ConductorGroupedGateLaunchResult> launch =
+            _ => { launches++; return new(HolderPid, holder.StartedAt, holder.ImagePath); };
+        Func<ConductorGroupedGateAttempt, bool> stop = _ => { stops++; return true; };
+        var lease = new AcceptanceHolderLease(utcNow: () => now,
+            classify: identity => identity == successorIdentity ||
+                (identity == firstIdentity && firstAlive) || (identity == holder && holderAlive)
+                ? SpawnTrackedProcessStatus.LiveMatch : SpawnTrackedProcessStatus.DeadOrRecycled,
+            attach: _ => new EmptyContainment(),
+            job: (_, identity, status, cancel) =>
+            {
+                Assert.Equal(holder, identity);
+                if (cancel) stops++;
+                return status == SpawnTrackedProcessStatus.LiveMatch
+                    ? new(true, cancel, "scenario-holder")
+                    : new(false, true, holderExitReason);
+            },
+            stopUnclaimed: _ => { stops++; return false; });
+        var first = new ConductorGroupedGateAttemptCoordinator(scenario.AttemptRoot,
+            generationId: FirstGeneration, utcNow: () => now, launch: launch, stop: stop,
+            isProcessAlive: pid => (pid == HolderPid && holderAlive) || (pid == FirstGeneration && firstAlive),
+            holderLease: lease, generationIdentity: firstIdentity);
+        var selection = ProjectTrainSelection(scenario.Driver(first), scenario.Goals);
+        var mainRevision = selection.Members[0].MainRevision;
+        var members = selection.BindMembers(
+            id => scenario.Goals.Single(goal => goal.Id == id).AuthoritativeBrief.Version);
+        MergeTrainIdentity trainIdentity;
+        ConductorGroupedGateAttempt pending;
+        using (var train = GoalWorktrees.CreateMergeTrainWorkspace(
+            scenario.Repo, mainRevision, members, TrunkBranchName.Default))
+        {
+            Assert.Equal(selection.Members.Count, train.Members.Count);
+            var changedFiles = train.Members.SelectMany(member => member.LandingPaths)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var manifest = GoalAcceptanceVerifier.ComputeEffectiveAcceptancePlanIdentity(train.Path, changedFiles);
+            trainIdentity = MergeTrainIdentity.Create(train.Members, mainRevision, train.TreeRevision, manifest);
+            pending = first.Create("train", selection.Members, mainRevision, train.TreeRevision,
+                manifest, trainIdentity.Value, scenario.Repo, ConductorAutonomyPolicy.Permissive);
+        }
+
+        // Establish the predecessor's launched attempt and claimed lease without executing a gate.
+        ConductorGroupedGateAttemptCoordinator.Save(pending);
+        var binding = AcceptanceHolderBinding.For(pending);
+        lease.Reserve(binding, firstIdentity);
+        using var claim = lease.Claim(binding, holder);
+        var original = Assert.IsType<ConductorGroupedGateAttempt>(
+            ConductorGroupedGateAttemptCoordinator.TryClaimOwner(pending.MetadataPath,
+                HolderPid, holder.StartedAt, holder.ImagePath));
+        Assert.Equal(1, original.HolderContractVersion);
+        Assert.Equal(FirstGeneration, original.LaunchingGenerationId);
+        Assert.Null(original.AdoptedByGenerationId);
+        Assert.True(first.ReservesCapacity(original));
+        Assert.Equal(0, launches);
+        Assert.Equal(0, stops);
+
+        firstAlive = false;
+        now = now.AddSeconds(1);
+        var successor = new ConductorGroupedGateAttemptCoordinator(scenario.AttemptRoot,
+            generationId: SecondGeneration, utcNow: () => now, launch: launch, stop: stop,
+            isProcessAlive: pid => pid == HolderPid && holderAlive, eventSink: events.Add,
+            holderLease: lease, generationIdentity: successorIdentity);
+        var successorDriver = scenario.Driver(successor);
+        var successorSelection = ProjectTrainSelection(successorDriver, scenario.Goals);
+        var adoptionTick = Run(successorDriver, successorSelection, scenario.Goals);
+        Assert.Contains("outcome=inflight", adoptionTick.Detail, StringComparison.Ordinal);
+        var adopted = Assert.Single(successor.ReadAll());
+        Assert.Equal(original.AttemptId, adopted.AttemptId);
+        Assert.Equal(SecondGeneration, adopted.AdoptedByGenerationId);
+        Assert.Null(adopted.ReconciledAt);
+        Assert.True(successor.ReservesCapacity(adopted));
+        Assert.Equal(0, launches);
+        Assert.Equal(0, stops);
+
+        var trx = WritePassingTrx(scenario.Repo, "grouped-v1-adopted.trx");
+        new MergeTrainAcceptanceStore(Path.Combine(scenario.OrchestratorDirectory,
+            "merge-train-acceptance.db")).SaveGateReceipt(new MergeTrainReceipt(
+            receiptId, trainIdentity, MergeTrainGateOutcome.Passed, now, 1, [], 0, [trx], ValidForLanding: true));
+        File.WriteAllText(original.ResultPath, GroupedGateChildResultDocument.Serialize(original.IdentityValue,
+            new ConductorGroupedGateOutcome(childVerdict, receiptId) { Detail = childDetail }));
+        File.WriteAllText(original.ExitCodePath, "0");
+        holderAlive = false;
+        now = now.AddSeconds(1);
+
+        var reconcileTick = Run(successorDriver, successorSelection, scenario.Goals);
+
+        var saved = Assert.Single(successor.ReadAll());
+        Assert.Equal(original.AttemptId, saved.AttemptId);
+        Assert.Equal(SecondGeneration, saved.AdoptedByGenerationId);
+        Assert.Equal(now, saved.ReconciledAt);
+        Assert.Equal("Reconciled", saved.Outcome);
+        Assert.Equal("child-result-published", saved.Detail);
+        var attemptEvents = events.Where(line => line.Split([' ', '='])
+            .Contains(original.AttemptId, StringComparer.Ordinal)).ToArray();
+        var completed = Assert.Single(attemptEvents,
+            line => line.StartsWith("ACCEPTANCE_COHORT_CHILD_COMPLETED ", StringComparison.Ordinal));
+        Assert.Contains($" attempt={original.AttemptId} ", completed, StringComparison.Ordinal);
+        Assert.Contains($" reason={saved.Detail} result=completed verdict={childVerdict} receipt={receiptId} ",
+            completed, StringComparison.Ordinal);
+        Assert.EndsWith($" detail=\"{childDetail}\"", completed, StringComparison.Ordinal);
+        Assert.Single(events, line => line.StartsWith("ACCEPTANCE_COHORT_ADOPTED ", StringComparison.Ordinal));
+        Assert.DoesNotContain(events, line => line.StartsWith("ACCEPTANCE_COHORT_ADOPTION_REFUSED ", StringComparison.Ordinal));
+        Assert.DoesNotContain(attemptEvents,
+            line => line.StartsWith("ACCEPTANCE_COHORT_RECONCILED_DEAD ", StringComparison.Ordinal));
+
+        var savedMetadata = File.ReadAllText(saved.MetadataPath);
+        foreach (var forbidden in new[] { "owner-dead", "ProcessDied", "holder-tree-settled", "job-gone-after-custody" })
+        {
+            Assert.DoesNotContain(forbidden, savedMetadata, StringComparison.OrdinalIgnoreCase);
+            Assert.All(attemptEvents, line => Assert.DoesNotContain(forbidden, line, StringComparison.OrdinalIgnoreCase));
+        }
+
+        Assert.Equal(receiptId, reconcileTick.RecordedReceipt?.ReceiptId);
+        Assert.Equal(MergeTrainGateOutcome.Passed, reconcileTick.RecordedReceipt?.Outcome);
+        Assert.False(successor.ReservesCapacity(saved));
+        var released = lease.Read(binding);
+        Assert.Equal("Released", released.Phase);
+        Assert.Equal(holderExitReason, released.Receipts.Last().Reason);
+        Assert.Equal(0, launches);
+        Assert.Equal(0, stops);
+    }
+
     private static ConductorMergeTrainRunResult Run(ConductorDriver driver,
         ConductorMergeTrainSelection selection, Goal[] goals) => driver.RunMergeTrain(selection, goals,
             ConductorAutonomyPolicy.Permissive, runGateInBackground: true);
@@ -108,6 +245,8 @@ public sealed class GroupedGateV1SuccessorAdoptionScenarioTests : AcceptanceCoho
         private readonly OrchestratorWorkspace _workspace;
         private readonly GoalWorktreeCleanupHooks _cleanup;
         internal Goal[] Goals { get; }
+        internal string Repo => _repo;
+        internal string OrchestratorDirectory => _workspace.OrchestratorDirectory;
         internal string AttemptRoot => Path.Combine(_workspace.OrchestratorDirectory, "grouped-gate-attempts");
 
         internal Scenario()
