@@ -272,6 +272,14 @@ public sealed class CandidateRedSourceRepairRouteTests
         Assert.True(proof.Passed);
         Assert.Equal(FindingEvidenceNegativeControlOutcome.Demonstrated, proof.NegativeControlOutcome);
         Assert.Equal(siblingClass, Assert.Single(proof.Request.Selections).TestClass);
+        if (revertFails)
+        {
+            var executed = Assert.Single(batch.RequestDispositions!, item => item.FindingStableId == siblingId);
+            Assert.Equal(FindingEvidenceRequestDecision.Executed, executed.Decision);
+            Assert.Equal("negative-control-demonstrated", executed.Reason);
+            Assert.Equal(proof.ReceiptId, Assert.Single(executed.SourceReceiptIds!));
+            Assert.Equal(executed, Assert.Single(proof.RequestDispositions!));
+        }
         var red = Assert.Single(proof.Arms!, arm => arm.Arm == FindingEvidenceArm.SourceReverted);
         Assert.Equal(FindingEvidenceArmDisposition.Red, red.Disposition);
         Assert.Equal([$"{siblingClass}.Runs"], red.FailingTestIdentities);

@@ -324,7 +324,7 @@ internal static class FindingRoundBatchCoordinator
                 if (demonstratedControls.TryGetValue(disposition.RequestIdentity, out var control)) return disposition with
                 {
                     Disposition = "executed-batched",
-                    Reason = null,
+                    Reason = FindingEvidenceNegativeControlOutcomeJsonConverter.ToWireValue(FindingEvidenceNegativeControlOutcome.Demonstrated),
                     Decision = FindingEvidenceRequestDecision.Executed,
                     CoveringRequestIdentity = null,
                     SourceReceiptIds = [control.ReceiptId]
