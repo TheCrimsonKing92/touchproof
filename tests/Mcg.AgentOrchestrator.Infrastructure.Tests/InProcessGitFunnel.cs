@@ -18,6 +18,7 @@ internal static class InProcessGitFunnel
     private static readonly string? RecordingPath = Environment.GetEnvironmentVariable(RecorderVariable);
     private static readonly object RecordingLock = new();
     private static readonly AsyncLocal<Scope?> CurrentScope = new();
+    private static readonly AsyncLocal<string?> CheckoutRefusal = new();
     internal static bool RealGitOnly => Disabled || CurrentScope.Value?.RealOnly == true;
     internal static bool PreservesCensusLaunches => CurrentScope.Value?.PreservesCensusLaunches == true;
     internal static readonly string[] ServedShapes = ["init", "config-set", "add-all", "add-paths", "commit-message", "commit-pathspec",
@@ -89,6 +90,8 @@ internal static class InProcessGitFunnel
     private static void Record(IReadOnlyList<string> arguments, DeclineReason? reason, string? shape,
         bool hasLaunchCounter = false, bool observeFallback = true)
     {
+        var checkoutRefusal = CheckoutRefusal.Value;
+        if (checkoutRefusal is not null) CheckoutRefusal.Value = null;
         var launchScope = reason is not null && observeFallback ? CurrentScope.Value : null;
         if (RecordingPath is null && launchScope is null) return;
         var commandIndex = 0;
@@ -117,13 +120,20 @@ internal static class InProcessGitFunnel
             }
             else tokens.Add("<value>");
         }
-        // Preserve the original columns and append the scope for the operator's census split.
+        // Append checkout attribution without changing the original recorder fields or LaunchRecord.
         var measured = hasLaunchCounter || PreservesCensusLaunches;
         var scope = measured ? "in-scope" : "outside-scope";
         var disposition = reason is null ? "served" : "launched";
         var declineName = reason is { } value ? ReasonName(value) : "-";
+        var refusal = command == "checkout" && reason == DeclineReason.RepositoryState ? checkoutRefusal ?? "other" : "-";
         lock (RecordingLock)
-            File.AppendAllText(RecordingPath, $"{disposition}\t{command}\t{string.Join(' ', tokens)}\t{scope}\t{declineName}\t{shape ?? "-"}\n");
+            File.AppendAllText(RecordingPath, $"{disposition}\t{command}\t{string.Join(' ', tokens)}\t{scope}\t{declineName}\t{shape ?? "-"}\t{refusal}\n");
+    }
+
+    private static bool RecordCheckoutRefusal(string cause)
+    {
+        if (RecordingPath is not null) CheckoutRefusal.Value = cause;
+        return false;
     }
 
     internal static bool TryServe(string root, IReadOnlyList<string> args,
@@ -134,6 +144,7 @@ internal static class InProcessGitFunnel
         IReadOnlyDictionary<string, string>? environment, Func<string> nativeGit, out GitProbeResult result,
         out DeclineReason? decline)
     {
+        if (CheckoutRefusal.Value is not null) CheckoutRefusal.Value = null;
         result = null!;
         var candidateShape = IdentifyShape(args);
         // History and symbolic HEAD shapes are fixture operations. A caller outside a
@@ -247,7 +258,11 @@ internal static class InProcessGitFunnel
             return false;
         }
         if (writer.IsLinkedWorktree && !showRead && !historyLog && !historyParents && !treeListing && !quietHead &&
-            args[0] is not ("add" or "commit" or "rev-parse" or "worktree" or "status" or "diff")) return false;
+            args[0] is not ("add" or "commit" or "rev-parse" or "worktree" or "status" or "diff"))
+        {
+            if (args[0] == "checkout") return RecordCheckoutRefusal("linked-worktree-caller");
+            return false;
+        }
         var allowAutoMergeTree = args[0] is "add" or "status" or "diff";
         if (!SafeRepository(writer, out var config, allowDetached: censusCommand || historyLog || treeListing ||
                 args is ["rev-parse", "--abbrev-ref", "HEAD"], allowAutoMergeTree: allowAutoMergeTree,
@@ -341,7 +356,11 @@ internal static class InProcessGitFunnel
             action = () => { }; output = id + "\n"; shape = "rev-parse";
             return true;
         }
-        if (!writer.TryReadIndex(out var staged)) return false;
+        if (!writer.TryReadIndex(out var staged))
+        {
+            if (args[0] == "checkout") return RecordCheckoutRefusal("dirty-or-unreadable-working-tree");
+            return false;
+        }
         if (mergeOrRevert)
             return InProcessGitMergeRevertForms.TryPlan(writer, args, environment, config, staged,
                 out action, out shape, out readOutput);
@@ -1569,11 +1588,18 @@ internal static class InProcessGitFunnel
         if (!SafeFixturePath(branch) || !SafeFileLocation(writer.CommonDirectory, nextRef) ||
             !SafeFileLocation(writer.GitDirectory, "logs/HEAD") ||
             HasCommitInProgress(writer.GitDirectory) || Path.Exists(Path.Combine(writer.GitDirectory, "MERGE_MSG")) ||
-            Path.Exists(Path.Combine(writer.GitDirectory, "MERGE_RR")) ||
-            Path.Exists(Path.Combine(writer.CommonDirectory, "worktrees")) ||
-            Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs")) ||
-            !EqualFiles(committed, staged) || !TryReadCleanTracked(writer, staged, out var working) ||
-            !TryIdentity("COMMITTER", environment, config, out var who)) return false;
+            Path.Exists(Path.Combine(writer.GitDirectory, "MERGE_RR"))) return false;
+        if (Path.Exists(Path.Combine(writer.CommonDirectory, "packed-refs")))
+            return RecordCheckoutRefusal("packed-refs");
+        var registrations = Path.Combine(writer.CommonDirectory, "worktrees");
+        if (Path.Exists(registrations) &&
+            (!Directory.Exists(registrations) || !TryReadWorktrees(writer, allowAnnotations: false, out var worktrees) ||
+                worktrees.Count == 1 || worktrees.Skip(1).Any(entry =>
+                    string.Equals(entry.Reference, nextRef, StringComparison.OrdinalIgnoreCase))))
+            return RecordCheckoutRefusal("registered-linked-worktrees");
+        if (!EqualFiles(committed, staged) || !TryReadCleanTracked(writer, staged, out var working))
+            return RecordCheckoutRefusal("dirty-or-unreadable-working-tree");
+        if (!TryIdentity("COMMITTER", environment, config, out var who)) return false;
 
         string target;
         if (create)
