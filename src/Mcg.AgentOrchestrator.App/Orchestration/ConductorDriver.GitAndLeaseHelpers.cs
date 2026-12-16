@@ -77,14 +77,8 @@ internal sealed partial class ConductorDriver
         return $"wanted-by={slotsBusy.WantedBy}; busy slots: {slots}";
     }
 
-    private static string FormatBuildLockBlocked(BuildLockAttribution attribution)
-    {
-        var holders = attribution.Holders.Count == 0
-            ? "unknown"
-            : string.Join(", ", attribution.Holders.Select(holder =>
-                $"pid {holder.ProcessId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"} {holder.ProcessName ?? "unknown"}"));
-        return $"path={attribution.Path}; holders: {holders}";
-    }
+    private static string FormatBuildLockBlocked(BuildLockAttribution attribution) =>
+        ConductorDiagnosticText.FormatBuildLockBlocked(attribution);
 
     private ReconcileAcceptanceLeaseState? TryGetActiveEvidenceMutationLease(Goal goal)
     {

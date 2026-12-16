@@ -28,7 +28,8 @@ internal sealed partial class ConductorBatchLoop
             Results = new(StringComparer.Ordinal)
         };
         state.OrderedEligible = OrderParallelAcceptanceEligibleGoals(eligible
-            .Where(goal => IsParallelAcceptanceInputEligible(goal, driver, kernel, completedGoals, escalatedGoals)).ToArray());
+            .Where(goal => ParallelAcceptanceLifecycleEligibility.IsParallelAcceptanceInputEligible(
+                goal, driver, kernel, completedGoals, escalatedGoals)).ToArray());
         BypassSeniority.BeginTick(state.OrderedEligible, tick, changedGoalLines);
         var activeReservations = BuildActiveParallelAcceptanceReservations(
             driver.ParallelAcceptanceAttemptCoordinator,
@@ -59,16 +60,6 @@ internal sealed partial class ConductorBatchLoop
         state.ActiveAttemptSlotIndexes = activeReservations.StableSlotIndexes;
         return state;
     }
-
-    private static bool IsParallelAcceptanceInputEligible(Goal goal, ConductorDriver driver,
-        AgentOrchestratorKernel kernel, HashSet<string> completedGoals, HashSet<string> escalatedGoals) =>
-        ParallelAcceptanceLifecycleEligibility.IsParallelAcceptanceLifecycleEligible(goal, driver) &&
-        goal.Status is GoalStatus.Verified or GoalStatus.Verifying &&
-        AcceptancePrecheck.HasCompletedPassedVerificationForAllTasks(goal) &&
-        SliceBatchParentExecutionGuard.TryDescribeStreamCompleteHold(goal) is null &&
-        !ConductorDriver.HasPendingDeferredNoChangeEvidence(goal) &&
-        GetDependencyHoldReason(goal, completedGoals, escalatedGoals, kernel) is null &&
-        VerifiedAcceptanceEscalationDecision.TryHasUnresolvedPersistedVerifiedAcceptanceEscalation(goal, driver) == false;
 
     private void ReconcileParallelAcceptanceAttempts(
         ParallelAcceptanceBatchState state,

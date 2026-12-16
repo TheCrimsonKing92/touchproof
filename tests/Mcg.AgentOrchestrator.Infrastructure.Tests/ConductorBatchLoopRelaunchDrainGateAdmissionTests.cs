@@ -123,11 +123,13 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
         Assert.DoesNotContain("LOOP_RELAUNCH_DRAIN", result.Output[detach.Index..rebuild.Index], StringComparison.Ordinal);
     }
 
-    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.InlineData(2)]
+    [Xunit.InlineData(3)]
     [Xunit.Trait("Category", "CrossTick")]
-    public void CapReached_AdmitsNoGate()
+    public void AtOrPastCap_AdmitsNoGate(int elapsedMinutes)
     {
-        var result = RunScenario(Scenario.AtCap);
+        var result = RunScenario(Scenario.CapBoundary, elapsedMinutes);
 
         AssertNoAdmission(result);
         Assert.Contains("LOOP_RELAUNCH_DETACH", result.Output, StringComparison.Ordinal);
@@ -292,7 +294,7 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
         Assert.All(drainLines, line => Assert.Matches(@" liveGates=0(?: ts=\S+)?\r?$", line));
     }
 
-    private static ScenarioResult RunScenario(Scenario scenario)
+    private static ScenarioResult RunScenario(Scenario scenario, int elapsedMinutesBeforeAdmission = 1)
     {
         var root = CreateTempDirectory("relaunch-drain-gate-admission");
         var completion = new ConductorParallelAcceptanceAttemptCompletionGateForTests();
@@ -440,12 +442,7 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
                                 gate ??= CreateVerifiedSimpleGoal(kernel, "Ready acceptance");
                                 gateWasReady = driver.ProjectGateReadyCandidate(gate, policy) is GateReadyCandidateProjectionResult.Ready;
                                 GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Queued worker");
-                                now += TimeSpan.FromMinutes(scenario switch
-                                {
-                                    Scenario.AtCap => 2,
-                                    Scenario.DispatchHandlingChanged => 3,
-                                    _ => 1
-                                });
+                                now += TimeSpan.FromMinutes(scenario == Scenario.DispatchHandlingChanged ? 3 : elapsedMinutesBeforeAdmission);
                                 if (scenario == Scenario.FleetRestartHeld)
                                     FleetRestartAdmissionHold.Acquire(root, main, now.AddHours(1));
                                 if (scenario == Scenario.WorkerExitArtifact)
@@ -513,7 +510,7 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
 
     private enum Scenario
     {
-        BelowCapThenCap, DurableBelowCap, AtCap, StoreUpgrade, FleetRestartHeld,
+        BelowCapThenCap, DurableBelowCap, CapBoundary, StoreUpgrade, FleetRestartHeld,
         DispatchHandlingChanged, WorkerExitArtifact, TerminalReceiptDuringDrain
     }
 
