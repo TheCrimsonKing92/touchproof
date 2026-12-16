@@ -118,27 +118,27 @@ internal static class FocusedEvidenceBareSelectorResolution
                         continue;
                     }
 
-                    var qualifiedName = FocusedEvidenceParsedRootCache.GetDeclaredTypeName(declaration).QualifiedName;
-                    var typeNames = declaration.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().Reverse()
-                        .Select(type => type.Identifier.ValueText).ToArray();
-                    var sourceTypeName = string.Join('.', typeNames);
-                    var runnerName = qualifiedName[..^sourceTypeName.Length] + string.Join('+', typeNames);
+                    var (qualifiedName, runnerName) = GetMethodOwnerNames(declaration);
                     owners[qualifiedName] = (simpleName, runnerName);
                 }
+            }
+
+            if (owners.Count == 1)
+            {
+                var (owner, runnerName) = owners.Single().Value;
+                var otherNamespaces = !runnerName.Contains('.') && runnerName.Contains(value, StringComparison.OrdinalIgnoreCase)
+                    ? FindNamespacedOwners(sourceFiles, owner, runnerName)
+                    : [];
+                selection = new FocusedEvidenceFilterToken(
+                    originalToken, $"FullyQualifiedName={runnerName}&Name~{value}",
+                    FocusedEvidenceTokenKind.Method, $"{owner}.{value}", owner, runnerName,
+                    otherNamespaces.Length == 0 ? null : otherNamespaces);
+                return true;
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // Preserve the historical class fallback when source discovery cannot establish ownership.
-            return true;
-        }
-
-        if (owners.Count == 1)
-        {
-            var (owner, runnerName) = owners.Single().Value;
-            selection = new FocusedEvidenceFilterToken(
-                originalToken, $"FullyQualifiedName={runnerName}&Name~{value}",
-                FocusedEvidenceTokenKind.Method, $"{owner}.{value}", owner, runnerName);
             return true;
         }
 
@@ -150,5 +150,39 @@ internal static class FocusedEvidenceBareSelectorResolution
                 ? $"focused evidence selection '{originalToken}' does not resolve to a class or method in {GoalAcceptanceVerifier.ProjectLabel(project)}"
                 : $"focused evidence selection '{originalToken}' is ambiguous in {GoalAcceptanceVerifier.ProjectLabel(project)}; candidates: {string.Join(", ", owners.Keys)}");
         return false;
+    }
+
+    private static (string QualifiedName, string RunnerName) GetMethodOwnerNames(TypeDeclarationSyntax declaration)
+    {
+        var qualifiedName = FocusedEvidenceParsedRootCache.GetDeclaredTypeName(declaration).QualifiedName;
+        var typeNames = declaration.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().Reverse()
+            .Select(type => type.Identifier.ValueText).ToArray();
+        var sourceTypeName = string.Join('.', typeNames);
+        return (qualifiedName, qualifiedName[..^sourceTypeName.Length] + string.Join('+', typeNames));
+    }
+
+    private static string[] FindNamespacedOwners(IEnumerable<string> sourceFiles, string simpleName, string globalOwner)
+    {
+        // xUnit has no exact global-namespace query segment. Exclude namespaces whose types
+        // share the global owner's runner class segment.
+        var namespaces = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in sourceFiles)
+        {
+            if (!File.ReadAllText(path).Contains(simpleName, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            foreach (var declaration in CSharpSourceFileRootReader.Read(path).DescendantNodes().OfType<TypeDeclarationSyntax>())
+            {
+                if (!declaration.Identifier.ValueText.Equals(simpleName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var (_, runnerName) = GetMethodOwnerNames(declaration);
+                var namespaceEnd = runnerName.LastIndexOf('.');
+                if (namespaceEnd >= 0 && runnerName[(namespaceEnd + 1)..].Equals(globalOwner, StringComparison.OrdinalIgnoreCase))
+                    namespaces.Add(runnerName[..namespaceEnd]);
+            }
+        }
+
+        return namespaces.ToArray();
     }
 }

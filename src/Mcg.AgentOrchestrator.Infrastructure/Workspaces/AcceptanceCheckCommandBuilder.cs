@@ -387,14 +387,12 @@ internal static class AcceptanceCheckCommandBuilder
         {
             // xUnit's simple method filter includes the class and namespace in its match.
             // Use a query with a dedicated method segment when the owner can match by itself.
-            var namespaceEnd = exactMethodOwner.LastIndexOf('.');
-            if (namespaceEnd >= 0 &&
-                tokens.Any(token => token.Kind == FocusedEvidenceTokenKind.Method &&
-                    exactMethodOwner.Contains(token.MethodName, StringComparison.OrdinalIgnoreCase)) &&
+            if (tokens.Any(token => token.Kind == FocusedEvidenceTokenKind.Method &&
+                    exactMethodOwner.Contains(GetFocusedMethodName(token), StringComparison.OrdinalIgnoreCase)) &&
                 FocusedEvidenceRequestResolver.ClassConstraintsAllowOwner(tokens, exactMethodOwner))
             {
                 yield return "--filter-query";
-                yield return BuildFocusedMethodQuery(tokens, exactMethodOwner, namespaceEnd, excludeHostIntegration);
+                yield return BuildFocusedMethodQuery(tokens, exactMethodOwner, excludeHostIntegration);
                 yield break;
             }
 
@@ -427,19 +425,28 @@ internal static class AcceptanceCheckCommandBuilder
             yield return token switch
             {
                 { Kind: FocusedEvidenceTokenKind.ExcludedTrait } => $"Category={token.Value}",
-                { ResolvedMethodOwner: not null } => $"*{token.MethodName}*",
+                { ResolvedMethodOwner: not null } => $"*{GetFocusedMethodName(token)}*",
                 _ => $"*{token.Value}*"
             };
         }
     }
 
     private static string BuildFocusedMethodQuery(IReadOnlyList<FocusedEvidenceFilterToken> tokens,
-        string owner, int namespaceEnd, bool excludeHostIntegration)
+        string owner, bool excludeHostIntegration)
     {
+        var namespaceEnd = owner.LastIndexOf('.');
+        var otherNamespaces = tokens.Select(token => token.OtherMethodOwnerNamespaces)
+            .FirstOrDefault(names => names is not null) ?? [];
+        var namespaceSegment = namespaceEnd >= 0 ? owner[..namespaceEnd] : otherNamespaces.Length switch
+        {
+            0 => "*",
+            1 => $"!{otherNamespaces[0]}",
+            _ => string.Join("&", otherNamespaces.Select(name => $"(!{name})"))
+        };
         var methods = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Method)
-            .Select(token => $"*{token.MethodName}*").ToArray();
+            .Select(token => $"*{GetFocusedMethodName(token)}*").ToArray();
         var methodSegment = methods.Length == 1 ? methods[0] : $"({string.Join(")|(", methods)})";
-        var query = $"/*/{owner[..namespaceEnd]}/{owner[(namespaceEnd + 1)..]}/{methodSegment}";
+        var query = $"/*/{namespaceSegment}/{owner[(namespaceEnd + 1)..]}/{methodSegment}";
         var categories = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.ExcludedTrait)
             .Select(token => token.Value).ToList();
         if (excludeHostIntegration)
@@ -453,5 +460,7 @@ internal static class AcceptanceCheckCommandBuilder
             _ => $"{query}/[({string.Join(")&(", exclusions)})]"
         };
     }
+
+    private static string GetFocusedMethodName(FocusedEvidenceFilterToken token) => token.Value[(token.Value.LastIndexOf('.') + 1)..];
 
 }

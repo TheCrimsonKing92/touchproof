@@ -3773,9 +3773,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         FocusedEvidenceTokenKind Kind,
         string Value,
         string ContainingClass,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResolvedMethodOwner = null)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResolvedMethodOwner = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? OtherMethodOwnerNamespaces = null)
     {
-        internal string MethodName => Value[(Value.LastIndexOf('.') + 1)..];
         internal string SourceSelector => ResolvedMethodOwner is null ? CanonicalToken : OriginalToken.Trim();
     }
 

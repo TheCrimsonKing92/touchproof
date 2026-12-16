@@ -8,6 +8,17 @@ internal static partial class FocusedEvidenceRequestResolver
     private static bool IsPositiveToken(FocusedEvidenceFilterToken token) =>
         token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method;
 
+    private static IReadOnlyList<IReadOnlyList<FocusedEvidenceFilterToken>> PlanMethodOwnerLaunches(
+        IReadOnlyList<IReadOnlyList<FocusedEvidenceFilterToken>> planned)
+    {
+        var launchArms = planned.SelectMany(PartitionMethodOwners).ToArray();
+        var compatibleArms = launchArms.Where(arm => !arm.Any(token =>
+            token.ResolvedMethodOwner is { } owner && !ClassConstraintsAllowOwner(arm, owner))).ToArray();
+
+        // Keep one launch for an entirely contradictory selection so the runner can confirm zero tests.
+        return compatibleArms.Length == 0 ? [launchArms[0]] : compatibleArms;
+    }
+
     private static IReadOnlyList<IReadOnlyList<FocusedEvidenceFilterToken>> PartitionMethodOwners(
         IReadOnlyList<FocusedEvidenceFilterToken> arm)
     {
@@ -18,12 +29,7 @@ internal static partial class FocusedEvidenceRequestResolver
 
         // Each MTP launch can intersect a method substring group with one exact owner.
         var sharedTokens = arm.Where(token => token.Kind != FocusedEvidenceTokenKind.Method).ToArray();
-        var eligible = methodGroups.Where(methods =>
-            methods.Key is null || ClassConstraintsAllowOwner(sharedTokens, methods.Key)).ToArray();
-
-        // A contradictory alternative contributes nothing to the union. If the entire
-        // union is contradictory, retain one launch so the runner can confirm zero tests.
-        return (eligible.Length == 0 ? [methodGroups[0]] : eligible)
+        return methodGroups
             .Select(methods => (IReadOnlyList<FocusedEvidenceFilterToken>)methods.Concat(sharedTokens).ToArray())
             .ToArray();
     }

@@ -466,7 +466,7 @@ internal static partial class FocusedEvidenceRequestResolver
                 throw new FocusedBooleanException(expression, "each alternative must name a positive test selection");
             }
             targetCount = resolvedCount;
-            filters = planned.SelectMany(PartitionMethodOwners)
+            filters = PlanMethodOwnerLaunches(planned)
                 .Select(arm => (FocusedEvidenceFilter?)new FocusedEvidenceFilter(expression, CanonicalLaunchFilter(arm), arm))
                 .ToArray();
             return true;

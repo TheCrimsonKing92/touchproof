@@ -310,13 +310,18 @@ public sealed class FocusedEvidenceMatchedClassBudgetTests
         }
     }
 
-    [Fact]
-    public void BareMethod_DisjunctionMatchesMethodNamesWhenTheNamespaceContainsTheSelector()
+    [Theory]
+    [InlineData("RunsFirstFixtures", "AlphaTests", false)]
+    [InlineData(null, "RunsfirstTests", false)]
+    [InlineData(null, "RunsfirstTests", true)]
+    public void BareMethod_DisjunctionMatchesMethodNamesWhenTheOwnerContainsTheSelector(
+        string? ownerNamespace, string owner, bool hasNamespacedTwins)
     {
         using var fixture = new Fixture();
-        fixture.Write("Alpha.cs", """
-            namespace RunsFirstFixtures;
-            public class AlphaTests
+        var namespaceDeclaration = ownerNamespace is null ? "" : $"namespace {ownerNamespace};";
+        fixture.Write("Alpha.cs", $$"""
+            {{namespaceDeclaration}}
+            public class {{owner}}
             {
                 [Xunit.Fact] public void RunsFirst() { }
                 [Xunit.Fact] public void AlsoRunsFirstInMiddle() { }
@@ -324,30 +329,41 @@ public sealed class FocusedEvidenceMatchedClassBudgetTests
             }
             """);
         fixture.Write("Beta.cs", "public class BetaTests { [Xunit.Fact] public void RunsSecond() { } }");
+        if (hasNamespacedTwins)
+        {
+            fixture.Write("Twins.cs", $$"""
+                namespace OtherFixtures { public class {{owner}} { [Xunit.Fact] public void AlsoRunsFirstInMiddle() { } } }
+                namespace SecondFixtures { public class {{owner}} { [Xunit.Fact] public void AlsoRunsFirstInMiddle() { } } }
+                """);
+        }
         var checks = FocusedEvidenceUnionPlanningSupport.Resolve(
             "Infrastructure.Tests: (RunsFirst|RunsSecond)&Category!=Slow&Category!=Manual", out _, fixture.Root);
 
         Assert.Collection(checks, alpha =>
         {
-            Assert.Contains("FullyQualifiedName=RunsFirstFixtures.AlphaTests&Name~RunsFirst&Category!=Slow&Category!=Manual",
+            Assert.Contains($"FullyQualifiedName={QualifiedName(ownerNamespace)}&Name~RunsFirst&Category!=Slow&Category!=Manual",
                 alpha.Arguments);
             var arguments = FocusedEvidenceUnionPlanningSupport.FilterArgv(alpha);
             Assert.Equal("--filter-query", arguments[0]);
             Assert.Equal(2, arguments.Length);
             var filter = Xunit.Runner.Common.QueryFilterParser.Parse(arguments[1]);
-            Assert.True(filter.Filter("Infrastructure.Tests", TestCase("RunsFirst")));
-            Assert.True(filter.Filter("Infrastructure.Tests", TestCase("AlsoRunsFirstInMiddle")));
-            Assert.False(filter.Filter("Infrastructure.Tests", TestCase("Unrelated")));
-            Assert.False(filter.Filter("Infrastructure.Tests", TestCase("RunsFirst", "OtherFixtures")));
-            Assert.False(filter.Filter("Infrastructure.Tests", TestCase("RunsFirst", category: "Slow")));
-            Assert.False(filter.Filter("Infrastructure.Tests", TestCase("RunsFirst", category: "Manual")));
+            Assert.True(filter.Filter("Infrastructure.Tests", TestCase("RunsFirst", ownerNamespace)));
+            Assert.True(filter.Filter("Infrastructure.Tests", TestCase("AlsoRunsFirstInMiddle", ownerNamespace)));
+            Assert.False(filter.Filter("Infrastructure.Tests", TestCase("Unrelated", ownerNamespace)));
+            Assert.False(filter.Filter("Infrastructure.Tests", TestCase("RunsFirst", ownerNamespace, "Slow")));
+            Assert.False(filter.Filter("Infrastructure.Tests", TestCase("RunsFirst", ownerNamespace, "Manual")));
+            if (ownerNamespace is not null || hasNamespacedTwins)
+                Assert.False(filter.Filter("Infrastructure.Tests", TestCase("AlsoRunsFirstInMiddle", "OtherFixtures")));
+            if (hasNamespacedTwins)
+                Assert.False(filter.Filter("Infrastructure.Tests", TestCase("AlsoRunsFirstInMiddle", "SecondFixtures")));
         }, beta =>
             Assert.Equal(["--filter-class", "BetaTests", "--filter-method", "*RunsSecond*",
                 "--filter-not-trait", "Category=Slow", "--filter-not-trait", "Category=Manual"],
                 FocusedEvidenceUnionPlanningSupport.FilterArgv(beta)));
 
-        static Xunit.Runner.Common.TestCaseDiscovered TestCase(
-            string method, string ns = "RunsFirstFixtures", string? category = null) => new()
+        string QualifiedName(string? ns) => ns is null ? owner : $"{ns}.{owner}";
+
+        Xunit.Runner.Common.TestCaseDiscovered TestCase(string method, string? ns, string? category = null) => new()
         {
             AssemblyUniqueID = "Infrastructure.Tests",
             Explicit = false,
@@ -357,9 +373,9 @@ public sealed class FocusedEvidenceMatchedClassBudgetTests
             SourceLineNumber = null,
             TestCaseDisplayName = method,
             TestClassMetadataToken = null,
-            TestClassName = $"{ns}.AlphaTests",
+            TestClassName = QualifiedName(ns),
             TestClassNamespace = ns,
-            TestClassSimpleName = "AlphaTests",
+            TestClassSimpleName = owner,
             TestMethodArity = 0,
             TestMethodMetadataToken = null,
             TestMethodName = method,
@@ -369,9 +385,28 @@ public sealed class FocusedEvidenceMatchedClassBudgetTests
                 new Dictionary<string, IReadOnlyCollection<string>> { ["Category"] = [category] },
             TestCaseUniqueID = method,
             TestMethodUniqueID = method,
-            TestClassUniqueID = "AlphaTests",
+            TestClassUniqueID = QualifiedName(ns),
             TestCollectionUniqueID = "Fixtures"
         };
+    }
+
+    [Theory]
+    [InlineData("FullyQualifiedName~RunsFirst|(FullyQualifiedName~RunsSecond&FullyQualifiedName!~BetaTests)")]
+    [InlineData("(FullyQualifiedName~RunsSecond&FullyQualifiedName!~BetaTests)|FullyQualifiedName~RunsFirst")]
+    public void BareMethod_DisjunctionPrunesContradictoryStandaloneAlternative(string selector)
+    {
+        using var fixture = new Fixture();
+        fixture.Write("Owners.cs", """
+            public class AlphaTests { [Xunit.Fact] public void RunsFirst() { } }
+            public class BetaTests { [Xunit.Fact] public void RunsSecond() { } }
+            """);
+        var check = Assert.Single(FocusedEvidenceUnionPlanningSupport.Resolve(
+            "Infrastructure.Tests: " + selector, out var coverage, fixture.Root));
+
+        Assert.Equal(check.Name, Assert.Single(Assert.Single(coverage.TargetToChecks).CheckNames));
+        Assert.Contains("FullyQualifiedName=AlphaTests&Name~RunsFirst", check.Arguments);
+        Assert.Equal(["--filter-class", "AlphaTests", "--filter-method", "*RunsFirst*"],
+            FocusedEvidenceUnionPlanningSupport.FilterArgv(check));
     }
 
     [Theory]
