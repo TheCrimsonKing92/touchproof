@@ -12,6 +12,9 @@ internal sealed class ActivationAdmissionWaitingCensus
     internal void Record(GoalId goalId, ConductorBatchLoop.SoloAcceptanceAdmissionKind kind) =>
         _decisions[goalId.Value] = kind;
 
+    internal static bool WidthFilled(ConductorBatchLoop.LiveAcceptanceCensus? live, int width) =>
+        live is { CaptureFailure: null } && live.OccupiedCount >= width;
+
     // A filled width admits nothing this tick. Goals queued behind a live gate, including one the
     // predecessor admitted before handoff, are not evidence that this build failed to admit.
     internal int Count(IReadOnlyList<Goal> orderedEligible, IReadOnlyDictionary<string, ParallelLandingOutcome> results,
