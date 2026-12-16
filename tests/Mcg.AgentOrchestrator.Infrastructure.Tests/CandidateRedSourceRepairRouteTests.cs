@@ -245,7 +245,12 @@ public sealed class CandidateRedSourceRepairRouteTests
             Assert.Equal(receipt.ReceiptId, scenario.LatestFindings.Single(finding => finding.StableId == passing.StableId).EvidenceOutcome?.ReceiptId);
         }
         else
-            Assert.Equal(FailedGoalFindingObservationKind.FindingEvidenceDeliveryRecorded, observation.Kind);
+        {
+            Assert.Equal(FailedGoalFindingObservationKind.FindingRouteObserved, observation.Kind);
+            Assert.Equal(scenario.DeveloperId, observation.TargetTaskId);
+            Assert.Equal(RetryCause.NewSourceFinding, observation.ObservedCause);
+            Assert.Contains($"receipt_ids={receipt.ReceiptId};", observation.Evidence, StringComparison.Ordinal);
+        }
 
         Assert.True(scenario.IsSettled);
         Assert.DoesNotContain("settled with unavailable required evidence", observation.Evidence, StringComparison.Ordinal);
@@ -312,6 +317,7 @@ public sealed class CandidateRedSourceRepairRouteTests
         private readonly FindingEvidenceRequestGroup[] _groups;
 
         internal List<string> Runs { get; } = [];
+        internal TaskId DeveloperId => _developer.Id;
         internal FindingEvidenceRequestGroup PlainRequest => _groups[0];
         internal FindingEvidenceRequestGroup ControlRequest => _groups[1];
         internal FindingEvidenceReceipt Receipt { get; }
