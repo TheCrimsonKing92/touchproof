@@ -246,7 +246,7 @@ internal sealed partial class ConductorBatchLoop
             {
                 if (attempt.TransientFailureCount >= ParallelAcceptanceTransientFailureCap)
                 {
-                    var reason = $"background acceptance blocked-build-lock: {FormatBuildLockBlocked(buildLock.Attribution)}";
+                    var reason = $"background acceptance blocked-build-lock: {ConductorDiagnosticText.FormatBuildLockBlocked(buildLock.Attribution)}";
                     var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
                         new(ParallelLandingAcceptanceEscalationCause.BuildLockBlockedCapped, kind,
                             AttemptId: attempt.AttemptId, RetryCount: attempt.TransientFailureCount,
@@ -260,7 +260,7 @@ internal sealed partial class ConductorBatchLoop
                     policy.Name,
                     new ConductorAdvanceOutcome.Held(
                         GoalLifecycleState.Verified,
-                        $"Build artifact lock blocked acceptance; retry on next conduct tick. {FormatBuildLockBlocked(buildLock.Attribution)}"));
+                        $"Build artifact lock blocked acceptance; retry on next conduct tick. {ConductorDiagnosticText.FormatBuildLockBlocked(buildLock.Attribution)}"));
             }
 
             return ParallelAcceptanceFault(driver, run.Candidate, policy, attempt, run.Exception,

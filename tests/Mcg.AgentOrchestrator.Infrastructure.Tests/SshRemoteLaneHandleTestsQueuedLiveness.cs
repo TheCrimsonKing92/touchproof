@@ -138,6 +138,7 @@ public sealed class SshRemoteLaneHandleTestsQueuedLiveness
         internal readonly RemoteLaneExecutorEntry Entry;
         internal readonly SshRemoteLaneExecutor Executor;
         private readonly Channel<SshPollObservation> _observations = Channel.CreateUnbounded<SshPollObservation>();
+        private readonly Channel<bool> _pollStarts = Channel.CreateUnbounded<bool>();
         private Probe _probe = new(null);
         private int _completedProbes;
         internal int CompletedProbes => Volatile.Read(ref _completedProbes);
@@ -163,6 +164,7 @@ public sealed class SshRemoteLaneHandleTestsQueuedLiveness
         private async Task<GoalAcceptanceVerifier.CommandResult> Transport(string[] args, string directory,
             TimeSpan bound, CancellationToken token)
         {
+            if (args[3].EndsWith("/status.json", StringComparison.Ordinal)) _pollStarts.Writer.TryWrite(true);
             if (!args[3].EndsWith("/runner-state.json", StringComparison.Ordinal))
                 return await Fake.Transport(args, directory, bound, token);
             Fake.Calls.Enqueue(new(args, directory, bound));
@@ -174,6 +176,8 @@ public sealed class SshRemoteLaneHandleTestsQueuedLiveness
             if (!submit) Interlocked.Increment(ref _completedProbes);
             return new(response.Exit, "", TimedOut: response.TimedOut);
         }
+
+        internal Task WaitForPollStart() => Completed(_pollStarts.Reader.ReadAsync().AsTask(), "SSH status poll entered");
 
         internal async Task<SshPollObservation> Poll(FakeSshRemoteLaneTransport.Poll poll, Probe response)
         {
