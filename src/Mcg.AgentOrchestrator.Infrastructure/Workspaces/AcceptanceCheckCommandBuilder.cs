@@ -405,7 +405,7 @@ internal static class AcceptanceCheckCommandBuilder
             {
                 { Kind: FocusedEvidenceTokenKind.ExcludedTrait } => $"Category={token.Value}",
                 { ResolvedMethodOwner: { } } when exactMethodOwner is not null => $"*{token.MethodName}*",
-                { ResolvedMethodOwner: { } owner } => $"{owner}.*{token.MethodName}*",
+                { ResolvedMethodOwner: { } owner } => $"{owner}.{token.MethodName}*",
                 _ => $"*{token.Value}*"
             };
         }

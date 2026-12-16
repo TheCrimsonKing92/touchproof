@@ -290,10 +290,10 @@ public sealed class FocusedEvidenceMatchedClassBudgetTests
         const string expected = "((FullyQualifiedName=AlphaTests&Name~RunsFirst)|(FullyQualifiedName=BetaTests&Name~RunsSecond))&Category!=Slow";
 
         Assert.Equal(["--verbosity", "minimal", "--filter", expected], check.Arguments);
-        var arguments = FocusedEvidenceUnionPlanningSupport.Argv(check);
-        Assert.DoesNotContain("--filter-class", arguments);
-        Assert.Contains("AlphaTests.*RunsFirst*", arguments);
-        Assert.Contains("BetaTests.*RunsSecond*", arguments);
+        Assert.Equal(
+            ["--filter-method", "AlphaTests.RunsFirst*", "--filter-method", "BetaTests.RunsSecond*",
+                "--filter-not-trait", "Category=Slow"],
+            FocusedEvidenceUnionPlanningSupport.FilterArgv(check));
     }
 
     [Fact]
