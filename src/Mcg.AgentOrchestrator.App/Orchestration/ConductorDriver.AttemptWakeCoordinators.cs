@@ -34,7 +34,8 @@ internal sealed partial class ConductorDriver
         out ConductorParallelAcceptanceAttempt? evidenceAttempt,
         out FailedGoalFindingObservation decision, out ConductorParallelAcceptanceAttemptDecisionKind? attemptKind,
         ConductorParallelAcceptanceAttempt? existingAttempt,
-        bool deferRoundReconciliation)
+        bool deferRoundReconciliation,
+        string? mainHeadSha = null)
     {
         evidence = null!;
         evidenceAttempt = null;
@@ -45,7 +46,7 @@ internal sealed partial class ConductorDriver
             slotIndex: 0,
             fileScopes: [],
             branchHeadSha: candidateSha?.Trim(),
-            mainHeadSha: null);
+            mainHeadSha: mainHeadSha);
         ConductorParallelAcceptanceAttemptDecision attemptDecision;
         try
         {
@@ -55,7 +56,8 @@ internal sealed partial class ConductorDriver
                 candidate,
                 policy,
                 request,
-                SelectFindingEvidenceRunner(requestContext?.NegativeControl, runBaselineArm: true, requestContext?.RevertPaths, requestContext?.Mutation, requestContext?.RepositoryTarget),
+                    SelectFindingEvidenceAttemptRunner(candidate, runBaselineArm: true, requestContext?.NegativeControl,
+                        requestContext?.RevertPaths, requestContext?.Mutation, requestContext?.RepositoryTarget),
                 requestContext);
         }
         catch (FocusedEvidenceDeadlineCapturePendingException ex)

@@ -2,6 +2,8 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
+using static Mcg.AgentOrchestrator.App.Orchestration.FindingBaselineRecovery;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorDriver
@@ -55,28 +57,8 @@ internal sealed partial class ConductorDriver
         ConductorFocusedEvidenceRequestContext? requestContext,
         ConductorParallelAcceptanceAttemptDecision attemptDecision)
     {
-        var deferRerunReconciliation =
-            requestContext?.BatchId.EndsWith("-candidate-rerun", StringComparison.Ordinal) == true &&
-            (attemptDecision.Kind == ConductorParallelAcceptanceAttemptDecisionKind.Completed &&
-             attemptDecision.Run?.Exception is not (
-                 DotnetBuildSlotsBusyException or BuildLockBlockedException or OperationCanceledException) ||
-             attemptDecision.Kind == ConductorParallelAcceptanceAttemptDecisionKind.TerminalWithoutRun &&
-             IsFocusedEvidenceExecutionFault(attemptDecision.Attempt.Outcome));
-        if ((requestContext?.RunBaselineArm == true || deferRerunReconciliation) &&
-            attemptDecision.Run?.Exception is not (
-                DotnetBuildSlotsBusyException or BuildLockBlockedException or OperationCanceledException) &&
-            attemptDecision.Attempt.Outcome is not (
-                ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot or
-                ConductorParallelAcceptanceAttemptOutcome.BlockedBuildLock or
-                ConductorParallelAcceptanceAttemptOutcome.Cancelled or
-                ConductorParallelAcceptanceAttemptOutcome.InfrastructureDeferred or
-                ConductorParallelAcceptanceAttemptOutcome.StructuralCoveragePermitUnavailable or
-                ConductorParallelAcceptanceAttemptOutcome.StaleCandidate))
-        {
-            return;
-        }
-
-        _focusedEvidenceAttemptCoordinator.MarkReconciled(attemptDecision.Attempt);
+        if (!ShouldDeferAttemptReconciliation(requestContext, attemptDecision))
+            _focusedEvidenceAttemptCoordinator.MarkReconciled(attemptDecision.Attempt);
     }
 
     internal static bool IsFocusedEvidenceExecutionFault(ConductorParallelAcceptanceAttemptOutcome outcome) =>
@@ -148,16 +130,51 @@ internal sealed partial class ConductorDriver
             Mutation = null,
             CandidateEvidenceBeforeBaseline = initialEvidence
         };
+        var hasBaselineAttempt = FindingRoundBatchCoordinator.TryRestorePendingBaselineCandidate(
+            _focusedEvidenceAttemptCoordinator, goal, batch.Request, candidateSha, requestContext, out _, out var pendingBaseline);
+        var mainHead = hasBaselineAttempt ? pendingBaseline!.MainHeadSha :
+            ReadBaselineMainHead(_cohortWorkspace, goal, requestContext, revisions, _resolveAcceptanceHeads);
+        if (!hasBaselineAttempt && string.IsNullOrWhiteSpace(mainHead))
+        {
+            var repeated = RecordUnstartedBaselineRed(_focusedEvidenceAttemptCoordinator, goal, requestingTask, batch,
+                candidateSha, requestContext, requestIdentity, guard, candidateOnlyRed.FailingTestIdentities!, _recordFindingEvidenceRequest);
+            return RecordMissingBaselineAndRoute(
+                goal, requestingTask, policy, batch, candidateSha, findingRoundFingerprint, requestContext, requestIdentity,
+                candidateReceiptId, initialEvidence, initialArms, null, null,
+                repeated ? RepeatedRedWithoutBaseline : "integration head unavailable for the requested baseline arm",
+                stageRerunSuppressions, out decision);
+        }
+
         if (!TryReconcileFocusedEvidenceAttempt(
                 goal, policy, batch.Request, candidateSha, "finding-baseline-arm", baselineContext,
-                out var baselineEvidence, out var baselineAttempt, out decision, out var attemptKind))
+                out var baselineEvidence, out var baselineAttempt, out decision, out var attemptKind,
+                existingAttempt: null, deferRoundReconciliation: false, mainHeadSha: mainHead))
         {
-            if (attemptKind is null or ConductorParallelAcceptanceAttemptDecisionKind.Started or
-                    ConductorParallelAcceptanceAttemptDecisionKind.Running || baselineAttempt is null ||
-                !IsFocusedEvidenceExecutionFault(baselineAttempt.Outcome))
+            if (baselineAttempt?.FocusedEvidenceBatchId != baselineContext.BatchId)
+                baselineAttempt = null;
+            if (baselineAttempt is not null &&
+                attemptKind is ConductorParallelAcceptanceAttemptDecisionKind.Started or
+                    ConductorParallelAcceptanceAttemptDecisionKind.Running)
             {
                 return false;
             }
+
+            if (baselineAttempt is null || !IsFocusedEvidenceExecutionFault(baselineAttempt.Outcome))
+            {
+                // Reused receipts have no newly executed candidate attempt to charge on this tick.
+                var retainedRed = initialEvidence.Arms is null;
+                if (!retainedRed && !RecordUnstartedBaselineRed(_focusedEvidenceAttemptCoordinator, goal, requestingTask,
+                        batch, candidateSha, requestContext, requestIdentity, guard, candidateOnlyRed.FailingTestIdentities!,
+                        _recordFindingEvidenceRequest))
+                    return false;
+
+                return RecordMissingBaselineAndRoute(
+                    goal, requestingTask, policy, batch, candidateSha, findingRoundFingerprint, requestContext, requestIdentity,
+                    candidateReceiptId, initialEvidence, initialArms, baselineAttempt, baselineAttempt?.ResultPath,
+                    retainedRed ? $"baseline arm did not start for retained candidate evidence: {decision.Evidence}" : RepeatedRedWithoutBaseline,
+                    stageRerunSuppressions, out decision);
+            }
+
             return RecordMissingBaselineAndRoute(
                 goal, requestingTask, policy, batch, candidateSha, findingRoundFingerprint,
                 requestContext, requestIdentity,
@@ -200,7 +217,7 @@ internal sealed partial class ConductorDriver
         string receiptId,
         FocusedEvidenceRunResult candidateEvidence,
         IReadOnlyList<FindingEvidenceArmReceipt> candidateArms,
-        ConductorParallelAcceptanceAttempt baselineAttempt,
+        ConductorParallelAcceptanceAttempt? baselineAttempt,
         string? resultPath,
         string reason,
         Action<FindingRoundRedCoverage.Delivery>? stageRerunSuppressions,
@@ -215,32 +232,16 @@ internal sealed partial class ConductorDriver
             NegativeControlOutcome: candidateEvidence.NegativeControlOutcome,
             RevertPathsRejection: candidateEvidence.RevertPathsRejection,
             VerifierIdentity: CaptureReceiptVerifierIdentity(), CandidateIdentity: baselineAttempt?.CandidateIdentity);
-        foreach (var finding in batch.Findings)
-        {
-            _recordFindingEvidenceOutcome(
-                goal.Id, requestingTask.Id, finding.StableId,
-                new FindingEvidenceOutcome(
-                    Honoured: true, ReceiptId: receiptId,
-                    Detail: $"Baseline arm absent: {reason}",
-                    ResultReason: FindingEvidenceOutcomeReason.CandidateRed,
-                    RequestedSelectionIdentity: requestIdentity,
-                    DecisionReason: "baseline-arm-absent"),
-                receipt);
-        }
-
-        RecordFindingEvidenceRequestReceipt(
-            goal.Id, requestingTask.Id,
-            new(guard, FindingEvidenceRequestReceipt.BuildRerunGuard(guard), requestingTask.Id.Value,
-                candidateSha, findingRoundFingerprint, FindingEvidenceRequestReceiptDecision.BaselineArmAbsent,
-                receiptId, null, FindingEvidenceRequestReceiptHold.UnconfirmedRedRouting),
-            $"finding-evidence disposition=baseline-arm-absent; {guard}; receipt_id={receiptId}; " +
-            $"result_path={resultPath ?? "none"}; reason={TrimForConductorMessage(reason)}");
-        TryRaiseMissingBaselineNotice(goal, guard, receiptId, resultPath, reason);
+        PublishBaselineAbsence(goal, requestingTask, batch, receipt, requestIdentity, guard, findingRoundFingerprint,
+            resultPath, reason, TrimForConductorMessage(reason), _recordFindingEvidenceOutcome, RecordFindingEvidenceRequestReceipt,
+            () => ConductorAttentionStoreDirectory.Resolve(_cohortWorkspace, _executionDirectory));
         _resolvedMissingBaselineRequests.Add((requestingTask.Id, guard));
-        _focusedEvidenceAttemptCoordinator.MarkReconciled(baselineAttempt);
+        if (baselineAttempt is not null)
+            _focusedEvidenceAttemptCoordinator.MarkReconciled(baselineAttempt);
         return RouteUnconfirmedCandidateRed(
             goal, requestingTask, policy, batch, candidateSha, findingRoundFingerprint,
-            requestContext, receiptId, guard, stageRerunSuppressions, out decision);
+            requestContext, receiptId, guard, stageRerunSuppressions, out decision,
+            repeatedRed: reason == RepeatedRedWithoutBaseline);
     }
 
     private bool RouteUnconfirmedCandidateRed(
@@ -254,7 +255,8 @@ internal sealed partial class ConductorDriver
         string originalReceiptId,
         string guard,
         Action<FindingRoundRedCoverage.Delivery>? stageRerunSuppressions,
-        out FailedGoalFindingObservation decision)
+        out FailedGoalFindingObservation decision,
+        bool repeatedRed = false)
     {
         var rerunGuard = FindingEvidenceRequestReceipt.BuildRerunGuard(guard);
         var (terminal, hasRequest) = FindingEvidenceRequestTimeline.ReadRerun(
@@ -275,6 +277,23 @@ internal sealed partial class ConductorDriver
                 new(guard, rerunGuard, requestingTask.Id.Value, candidateSha, findingRoundFingerprint,
                     FindingEvidenceRequestReceiptDecision.CandidateRerunRequested, null, originalReceiptId, null),
                 $"finding-evidence disposition=candidate-rerun-requested; {guard}; original_receipt_id={originalReceiptId}");
+        }
+
+        var rerunReceiptId = CreateFindingEvidenceReceiptId(
+            candidateSha, findingRoundFingerprint, batch.Identity + ":candidate-rerun", requestContext.ExecutionBasisIdentity);
+        void RecordTerminal(FindingEvidenceRequestReceiptDecision receiptDecision, string disposition, bool green = false) =>
+            RecordFindingEvidenceRequestReceipt(goal.Id, requestingTask.Id,
+                new(guard, rerunGuard, requestingTask.Id.Value, candidateSha, findingRoundFingerprint, receiptDecision,
+                    rerunReceiptId, originalReceiptId, green ? null : FindingEvidenceRequestReceiptHold.Escalation),
+                $"finding-evidence disposition=candidate-rerun-{disposition}; {guard}; " +
+                $"receipt_id={rerunReceiptId}; original_receipt_id={originalReceiptId}");
+
+        // The absent receipt commits the bound even if publication stopped before the rerun receipt.
+        if (repeatedRed || HasBoundedBaselineAbsence(goal, requestingTask.Id, guard, originalReceiptId))
+        {
+            RecordTerminal(FindingEvidenceRequestReceiptDecision.CandidateRerunRed, "red");
+            decision = BuildBaselineExecutionFailureEscalation(candidateSha, batch, originalReceiptId);
+            return false;
         }
 
         var rerunContext = requestContext with
@@ -333,13 +352,6 @@ internal sealed partial class ConductorDriver
             : confirmedRed
                 ? (FindingEvidenceRequestReceiptDecision.CandidateRerunRed, "red")
                 : (FindingEvidenceRequestReceiptDecision.CandidateRerunUnusable, "unusable");
-        var rerunReceiptId = CreateFindingEvidenceReceiptId(
-            candidateSha, findingRoundFingerprint, batch.Identity + ":candidate-rerun", requestContext.ExecutionBasisIdentity);
-        void RecordTerminal() => RecordFindingEvidenceRequestReceipt(goal.Id, requestingTask.Id,
-            new(guard, rerunGuard, requestingTask.Id.Value, candidateSha, findingRoundFingerprint, receiptDecision,
-                rerunReceiptId, originalReceiptId, green ? null : FindingEvidenceRequestReceiptHold.Escalation),
-            $"finding-evidence disposition=candidate-rerun-{disposition}; {guard}; " +
-            $"receipt_id={rerunReceiptId}; original_receipt_id={originalReceiptId}");
         if (green)
         {
             var receipt = new FindingEvidenceReceipt(
@@ -369,14 +381,14 @@ internal sealed partial class ConductorDriver
                             SourceReceiptIds: [originalReceiptId, rerunReceiptId]), receipt);
                 }
                 FindingRoundBatchCoordinator.RecordRerunOutcome(this, goal, requestingTask, batch, receipt);
-                RecordTerminal();
+                RecordTerminal(receiptDecision, disposition, green);
                 stageRerunSuppressions?.Invoke(new(rerunReceiptId, batch.Findings, [rerunReceiptId]));
             });
             decision = BuildCandidateRerunGreenDecision(
                 goal, requestingTask, candidateSha, batch, requestContext, rerunReceiptId);
             return false;
         }
-        RecordTerminal();
+        RecordTerminal(receiptDecision, disposition);
         if (rerunAttempt is not null) _focusedEvidenceAttemptCoordinator.MarkReconciled(rerunAttempt);
         decision = BuildBaselineExecutionFailureEscalation(candidateSha, batch, originalReceiptId);
         return false;
@@ -401,32 +413,6 @@ internal sealed partial class ConductorDriver
             $"{string.Join(',', batch.Findings.Select(finding => finding.StableId))} at candidate {candidateSha}; " +
             $"candidate_receipt_id={receiptId}; baseline_receipt_id={receiptId}. No worker was dispatched.");
 
-    private void TryRaiseMissingBaselineNotice(
-        Goal goal, string guard, string receiptId, string? resultPath, string reason)
-    {
-        var storeDirectory = ConductorAttentionStoreDirectory.Resolve(_cohortWorkspace, _executionDirectory);
-        if (storeDirectory is null || !Directory.Exists(storeDirectory))
-        {
-            return;
-        }
-
-        try
-        {
-            CollaborationItemStore.ForDirectory(storeDirectory).RaiseAsync(
-                CollaborationItemType.Notice, goal.Id.Value,
-                "Baseline arm absent from focused finding evidence",
-                $"{guard}; receipt_id={receiptId}; result_path={resultPath ?? "none"}; reason={reason}. " +
-                "Candidate RED will be re-run once at this candidate; no Developer was dispatched.",
-                "finding-baseline-arm-absent:" + goal.Id.Value + ":" + receiptId,
-                CancellationToken.None).GetAwaiter().GetResult();
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine(
-                $"Baseline-arm notice failed after finding outcome was recorded: {guard}; receipt_id={receiptId}; {ex}");
-        }
-    }
-
     private static string BuildFindingEvidenceRequestIdentity(IReadOnlyList<ReviewFinding> findings)
     {
         var values = findings.OrderBy(finding => finding.StableId, StringComparer.Ordinal)
@@ -438,11 +424,6 @@ internal sealed partial class ConductorDriver
             System.Security.Cryptography.SHA256.HashData(
                 System.Text.Encoding.UTF8.GetBytes(string.Join("\u001d", values)))).ToLowerInvariant()[..16];
     }
-
-    private static string BuildMissingBaselineGuard(string candidate, string round, string request,
-        ConductorFocusedEvidenceRequestContext context) =>
-        $"candidate_sha={candidate}; finding_round={round}; request_identity={request}; " +
-        $"execution_basis={context.ExecutionBasisIdentity ?? "none"}";
 
     internal static bool UsesQualifiedReviewerContinuation(Goal goal, TaskSpec task) =>
         task.RequiredRole == AgentRole.Reviewer && task.LastVerification?.CandidateIdentity is not null &&
@@ -718,6 +699,17 @@ internal sealed partial class ConductorDriver
         KeyedRepositoryEvidenceTarget? repositoryTarget = null) =>
         ConductorParallelAcceptanceRunResult.Focused(
             candidate,
-            SelectFindingEvidenceRunner(runBaselineArm ? null : negativeControl, runBaselineArm, revertPaths, mutation, repositoryTarget)(
+            SelectFindingEvidenceAttemptRunner(candidate, runBaselineArm, runBaselineArm ? null : negativeControl, revertPaths, mutation, repositoryTarget)(
                 candidate.Goal, request, stableSlotLease, cancellationToken));
+
+    private Func<Goal, string, DotnetBuildEnvironmentLease?, CancellationToken, FocusedEvidenceRunResult>
+        SelectFindingEvidenceAttemptRunner(
+            ConductorParallelAcceptanceCandidate candidate, bool runBaselineArm, FindingEvidenceNegativeControl? negativeControl,
+            IReadOnlyList<string>? revertPaths, FindingEvidenceMutation? mutation, KeyedRepositoryEvidenceTarget? repositoryTarget)
+    {
+        return runBaselineArm && candidate.MainHeadSha is { } mainHead &&
+            _cohortWorkspace is { } workspace && _cohortAcceptanceVerifier is { } verifier
+            ? CreatePinnedBaselineRunner(candidate, mainHead, workspace, verifier, repositoryTarget)
+            : SelectFindingEvidenceRunner(negativeControl, runBaselineArm, revertPaths, mutation, repositoryTarget);
+    }
 }
