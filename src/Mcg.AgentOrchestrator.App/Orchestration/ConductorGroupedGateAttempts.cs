@@ -96,6 +96,7 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
     private readonly Action<string>? _event;
     private readonly DotnetBuildStorageRoot _buildStorageRoot;
     private readonly bool _usesDurableHolderLease;
+    internal bool UsesDurableHolderLease => _usesDurableHolderLease;
     private readonly SpawnProcessIdentity _generationIdentity;
     private readonly AcceptanceHolderLease? _holderLease;
     private readonly ConcurrentDictionary<string, string> _holderHolds = new();

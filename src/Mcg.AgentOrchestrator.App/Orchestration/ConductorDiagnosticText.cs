@@ -22,6 +22,15 @@ internal static class ConductorDiagnosticText
     internal static string BoundSingleLine(string value) =>
         OneLineText.Flatten(value, new(CollapseCrLf: false, ReplaceTab: true, ReplaceNel: false, MaxLength: 512));
 
+    internal static string FormatBuildLockBlocked(BuildLockAttribution attribution)
+    {
+        var holders = attribution.Holders.Count == 0
+            ? "unknown"
+            : string.Join(", ", attribution.Holders.Select(holder =>
+                $"pid {holder.ProcessId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"} {holder.ProcessName ?? "unknown"}"));
+        return $"path={attribution.Path}; holders: {holders}";
+    }
+
     internal static string FormatContinuableRelaunchFailure(
         int tick, string goalId, ConductorSelfRelaunchResult result, Func<string, string> sanitize) =>
         string.Equals(result.FailedPhase, "handoff", StringComparison.Ordinal)
