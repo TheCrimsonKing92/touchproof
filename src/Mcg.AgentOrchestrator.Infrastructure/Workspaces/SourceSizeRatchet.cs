@@ -179,7 +179,7 @@ internal static class SourceSizeRatchet
             // Goal 0079c3a4 moved dispatch-start effects into DispatchStartExecutor.
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.DispatchDiagnostics.cs", 345),
             // Goal 4ff31b70 (ConductorDriver size relief) moved git and lease helpers unchanged to this partial.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.GitAndLeaseHelpers.cs", 127),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.GitAndLeaseHelpers.cs", 121),
             // Goal 4ff31b70 (ConductorDriver size relief) moved pre-review evidence routing unchanged to this partial.
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorDriver.PreReviewEvidenceRouting.cs", 168),
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Core/Application/FailedGoalRecoveryPolicy.cs", 525),
@@ -230,7 +230,7 @@ internal static class SourceSizeRatchet
             // Goal cdc5322a: the loop owns the pending relaunch, its drain clock, and the admission boundary.
             // Goal dfe3e2e6: wire acceptance-only admission and checkpointing into the relaunch drain.
             // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs", 2549),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs", 2542),
             // Goal 354522f1 tick persistence partial measured at 467 lines.
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.TickPersistence.cs", 467),
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.DependencyReadmission.cs", 355),
@@ -248,7 +248,7 @@ internal static class SourceSizeRatchet
             // Goal 568eb0fe includes parked goals only in owned-attempt reconciliation, keeping
             // them outside admission candidates at the existing batch selection boundary.
             // b596bd5a: grouped workspace-probe backoff exclusion adds 5 lines, no headroom.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.ParallelAcceptanceAdmission.cs", 643), // Goal 1f6500ae: follower admission and receipt carry removed.
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.ParallelAcceptanceAdmission.cs", 635), // Goal 1f6500ae: follower admission and receipt carry removed.
             // Raised for goal 18afe5f2: missing-build-evidence rejection and commit suppression
             // must run where parsed worker results and authoritative changed paths meet. Raised again
             // for goal 0d39b5a3, which adds the narrow Planner sample launch and completion-selection
@@ -594,7 +594,7 @@ internal static class SourceSizeRatchet
             // Goal ed4b8637 wires the explicit inventory execution hold into failed-goal recovery (+3 lines).
             // Goal 2cf85ceb: one property wires the separately owned Planner amendment hold attention.
             // Goal e41dbcbb places the integration lease and the later read-only head check at the admission and attempt boundaries.
-            new SourceClassCeiling("ConductorDriver", 11610, 64),
+            new SourceClassCeiling("ConductorDriver", 11603, 64),
             // Goal b7c2f833: epic-at-creation validation and post-commit inheritance call sites
             // require handler glue; resolution/assignment remain in the separate EpicAtCreation type.
             // Measured 12223 total lines across the existing 30 partial files after integrating main; no extra headroom.
@@ -755,7 +755,7 @@ internal static class SourceSizeRatchet
             // Goal f0223769: report acceptance census read failures once per tick across batch and fallback admission.
             // Goal dfe3e2e6: wire the drain admission rule into the loop and share the acceptance batch phases.
             // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
-            new SourceClassCeiling("ConductorBatchLoop", 7504, 49),
+            new SourceClassCeiling("ConductorBatchLoop", 7489, 49),
             // Goal ec8903af moved the goal-prefix parser to CliGoalPrefixArguments.
             // Goal cd1f6380 adds four lines at the owning transaction boundary, forwarding both
             // registrars and invoking actions after commit; list behavior lives in PostCommitActions.

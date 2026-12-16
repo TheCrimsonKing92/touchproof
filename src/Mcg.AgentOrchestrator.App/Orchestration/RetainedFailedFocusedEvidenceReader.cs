@@ -4,6 +4,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
+using ReuseRefusal = Mcg.AgentOrchestrator.App.Orchestration.RetainedFailedEvidenceReuseRefusal;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -42,29 +43,57 @@ internal static class RetainedFailedFocusedEvidenceReader
         ConductorParallelAcceptanceCandidate candidate,
         string dispatchKind,
         string? request,
-        ConductorFocusedEvidenceRequestContext? context)
+        ConductorFocusedEvidenceRequestContext? context,
+        out RetainedFailedEvidenceReuseRefusal refusal)
     {
         if (attempt.Kind != ConductorParallelAcceptanceAttemptCoordinator.PreReviewEvidenceDispatchKind ||
-            dispatchKind != attempt.Kind || attempt.ReconciledAt is null || attempt.CompletedAt is null ||
-            attempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Failed ||
-            attempt.SupersededBy is not null || attempt.RegateRequestedAt is not null || attempt.InvalidatedAt is not null ||
-            context is null || string.IsNullOrWhiteSpace(attempt.FocusedExecutionBasisIdentity) ||
-            string.IsNullOrWhiteSpace(context.ExecutionBasisIdentity) ||
-            !string.Equals(attempt.FocusedExecutionBasisIdentity, context.ExecutionBasisIdentity, StringComparison.Ordinal) ||
-            !string.Equals(attempt.CandidateKey, candidate.CandidateKey, StringComparison.Ordinal) ||
-            !string.Equals(attempt.FocusedEvidenceRequest, request, StringComparison.Ordinal) ||
-            attempt.FocusedEvidenceNegativeControl != context.NegativeControl ||
-            !FindingEvidenceRevertPaths.SamePaths(attempt.FocusedEvidenceRevertPaths, context.RevertPaths) ||
-            !FindingEvidenceMutation.Same(attempt.FocusedEvidenceMutation, context.Mutation) ||
-            !string.Equals(attempt.FocusedEvidenceRepository, context.RepositoryTarget?.Key, StringComparison.Ordinal) ||
-            !string.Equals(attempt.FindingRoundFingerprint, context.FindingRoundFingerprint, StringComparison.Ordinal) ||
-            !string.Equals(attempt.FocusedEvidenceBatchId, context.BatchId, StringComparison.Ordinal) ||
-            attempt.FocusedEvidenceRunsBaselineArm != context.RunBaselineArm ||
-            attempt.OriginalFocusedReceipt is not { Accepted: true, Passed: false } receipt ||
-            !string.Equals(receipt.CandidateSha, attempt.BranchHeadSha, StringComparison.Ordinal) ||
-            !string.Equals(receipt.ExecutionBasisIdentity, context.ExecutionBasisIdentity, StringComparison.Ordinal) ||
-            !string.Equals(receipt.FindingRoundFingerprint, context.FindingRoundFingerprint, StringComparison.Ordinal) ||
-            string.IsNullOrWhiteSpace(attempt.ReplayResultFingerprint)) return null;
+            dispatchKind != attempt.Kind)
+            return Refuse(ReuseRefusal.KindMismatch, out refusal);
+        if (attempt.ReconciledAt is null)
+            return Refuse(ReuseRefusal.NotReconciled, out refusal);
+        if (attempt.CompletedAt is null)
+            return Refuse(ReuseRefusal.NotCompleted, out refusal);
+        if (attempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Failed)
+            return Refuse(ReuseRefusal.OutcomeNotFailed, out refusal);
+        if (attempt.SupersededBy is not null)
+            return Refuse(ReuseRefusal.Superseded, out refusal);
+        if (attempt.RegateRequestedAt is not null)
+            return Refuse(ReuseRefusal.RegateRequested, out refusal);
+        if (attempt.InvalidatedAt is not null)
+            return Refuse(ReuseRefusal.Invalidated, out refusal);
+        if (context is null)
+            return Refuse(ReuseRefusal.NoRequestContext, out refusal);
+        if (string.IsNullOrWhiteSpace(attempt.FocusedExecutionBasisIdentity) ||
+            string.IsNullOrWhiteSpace(context.ExecutionBasisIdentity))
+            return Refuse(ReuseRefusal.ExecutionBasisMissing, out refusal);
+        if (!string.Equals(attempt.FocusedExecutionBasisIdentity, context.ExecutionBasisIdentity, StringComparison.Ordinal))
+            return Refuse(ReuseRefusal.ExecutionBasisChanged, out refusal);
+        if (!string.Equals(attempt.CandidateKey, candidate.CandidateKey, StringComparison.Ordinal))
+            return Refuse(ReuseRefusal.CandidateChanged, out refusal);
+        if (!string.Equals(attempt.FocusedEvidenceRequest, request, StringComparison.Ordinal))
+            return Refuse(ReuseRefusal.RequestChanged, out refusal);
+        if (attempt.FocusedEvidenceNegativeControl != context.NegativeControl)
+            return Refuse(ReuseRefusal.NegativeControlChanged, out refusal);
+        if (!FindingEvidenceRevertPaths.SamePaths(attempt.FocusedEvidenceRevertPaths, context.RevertPaths))
+            return Refuse(ReuseRefusal.RevertPathsChanged, out refusal);
+        if (!FindingEvidenceMutation.Same(attempt.FocusedEvidenceMutation, context.Mutation))
+            return Refuse(ReuseRefusal.MutationChanged, out refusal);
+        if (!string.Equals(attempt.FocusedEvidenceRepository, context.RepositoryTarget?.Key, StringComparison.Ordinal))
+            return Refuse(ReuseRefusal.RepositoryChanged, out refusal);
+        if (!string.Equals(attempt.FindingRoundFingerprint, context.FindingRoundFingerprint, StringComparison.Ordinal))
+            return Refuse(ReuseRefusal.FindingRoundChanged, out refusal);
+        if (!string.Equals(attempt.FocusedEvidenceBatchId, context.BatchId, StringComparison.Ordinal))
+            return Refuse(ReuseRefusal.BatchChanged, out refusal);
+        if (attempt.OriginalFocusedReceipt is not { Accepted: true, Passed: false } receipt)
+            return Refuse(ReuseRefusal.NoRetainedRedReceipt, out refusal);
+        if (!string.Equals(receipt.CandidateSha, attempt.BranchHeadSha, StringComparison.Ordinal))
+            return Refuse(ReuseRefusal.ReceiptHeadMismatch, out refusal);
+        if (!string.Equals(receipt.ExecutionBasisIdentity, context.ExecutionBasisIdentity, StringComparison.Ordinal))
+            return Refuse(ReuseRefusal.ExecutionBasisChanged, out refusal);
+        if (!string.Equals(receipt.FindingRoundFingerprint, context.FindingRoundFingerprint, StringComparison.Ordinal))
+            return Refuse(ReuseRefusal.FindingRoundChanged, out refusal);
+        if (string.IsNullOrWhiteSpace(attempt.ReplayResultFingerprint))
+            return Refuse(ReuseRefusal.ReplayFingerprintMissing, out refusal);
 
         try
         {
@@ -74,37 +103,53 @@ internal static class RetainedFailedFocusedEvidenceReader
                 !string.Equals(artifact.BranchHeadSha, attempt.BranchHeadSha, StringComparison.Ordinal) ||
                 !string.Equals(evidence.Request, request, StringComparison.Ordinal) ||
                 Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(artifact, JsonOptions)))) !=
-                    attempt.ReplayResultFingerprint ||
-                PreReviewEvidenceRelaunchProvenance.Classify(attempt, evidence, terminalWithoutRun: false) !=
-                    PreReviewEvidencePriorResultClass.TestFailure ||
-                evidence.Checks.Any(check => !check.Passed && ConductorDriver.IsBlockingTimeoutCheck(check.Name)) ||
-                evidence.RevertPathsRejection is not null ||
-                (evidence.Arms ?? []).Any(arm => arm is null || !arm.Accepted || arm.RevertPathsRejection is not null || arm.Disposition is
+                    attempt.ReplayResultFingerprint)
+                return Refuse(ReuseRefusal.ArtifactUnreadable, out refusal);
+
+            var priorClass = PreReviewEvidenceRelaunchProvenance.Classify(attempt, evidence, terminalWithoutRun: false);
+            if (priorClass is PreReviewEvidencePriorResultClass.ApparatusFailure or PreReviewEvidencePriorResultClass.Timeout ||
+                evidence.Checks?.Any(check => check is { Passed: false, Name: { } name } &&
+                    ConductorDriver.IsBlockingTimeoutCheck(name)) == true)
+                return Refuse(ReuseRefusal.ApparatusOrTimeout, out refusal);
+            if (priorClass != PreReviewEvidencePriorResultClass.TestFailure)
+                return Refuse(ReuseRefusal.NotTestFailure, out refusal);
+            if (evidence.RevertPathsRejection is not null ||
+                (evidence.Arms ?? []).Any(arm => arm?.RevertPathsRejection is not null))
+                return Refuse(ReuseRefusal.RevertPathsRejected, out refusal);
+            if ((evidence.Arms ?? []).Any(arm => arm?.Disposition is
                     FindingEvidenceArmDisposition.ApparatusFailure or FindingEvidenceArmDisposition.Inconclusive) ||
-                (receipt.Arms ?? []).Any(arm => arm is null || !arm.Accepted || arm.Disposition is
-                    FindingEvidenceArmDisposition.ApparatusFailure or FindingEvidenceArmDisposition.Inconclusive)) return null;
+                (receipt.Arms ?? []).Any(arm => arm?.Disposition is
+                    FindingEvidenceArmDisposition.ApparatusFailure or FindingEvidenceArmDisposition.Inconclusive))
+                return Refuse(ReuseRefusal.ApparatusOrTimeout, out refusal);
+            if ((evidence.Arms ?? []).Any(arm => arm is not { Accepted: true }) ||
+                (receipt.Arms ?? []).Any(arm => arm is not { Accepted: true }))
+                return Refuse(ReuseRefusal.RetainedEvidenceMismatch, out refusal);
 
             var arm = receipt.Arms?.SingleOrDefault(value => value.Arm == FindingEvidenceArm.Candidate);
             if (arm is not { Accepted: true, Passed: false, Disposition: FindingEvidenceArmDisposition.Red,
-                    ExecutedTestCount: > 0, FailingTestIdentities.Count: > 0, TestResultPaths.Count: > 0 } ||
-                evidence.Checks.Count == 0 || evidence.Checks.Any(check => check.ExecutedTestCount is null) ||
+                    ExecutedTestCount: > 0, FailingTestIdentities.Count: > 0, TestResultPaths.Count: > 0 })
+                return Refuse(ReuseRefusal.CandidateArmNotRed, out refusal);
+            if (evidence.Checks.Count == 0 || evidence.Checks.Any(check => check.ExecutedTestCount is null) ||
                 evidence.Checks.Sum(check => check.ExecutedTestCount!.Value) != arm.ExecutedTestCount ||
                 !arm.FailingTestIdentities.ToHashSet(StringComparer.Ordinal)
                     .SetEquals(ConductorDriver.ExtractFailingTestIdentities(evidence.Checks)) ||
                 !SamePaths(arm.TestResultPaths, evidence.Checks.SelectMany(check => check.TestResultPaths ?? [])) ||
                 !SamePaths(attempt.TestResultPaths ?? [], arm.TestResultPaths))
-                return null;
+                return Refuse(ReuseRefusal.RetainedEvidenceMismatch, out refusal);
 
             var selections = (request ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .SelectMany(ConductorDriver.ParseDispositionSelections).ToArray();
             var classes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var selection in FindingEvidenceRoundPlanner.ExpandSelections(selections))
             {
-                if (!FindingEvidenceFilterSyntax.TryGetExpandableClass(selection.TestClass, out var testClass, out _)) return null;
+                if (!FindingEvidenceFilterSyntax.TryGetExpandableClass(selection.TestClass, out var testClass, out _))
+                    return Refuse(ReuseRefusal.SelectionNotExpandable, out refusal);
                 classes.Add(testClass);
             }
-            if (!HasRetainedRedCoverage(arm, receipt.Arms!, classes)) return null;
+            if (!HasRetainedRedCoverage(arm, receipt.Arms!, classes))
+                return Refuse(ReuseRefusal.RetainedCoverageMismatch, out refusal);
 
+            refusal = ReuseRefusal.None;
             return ConductorParallelAcceptanceAttemptDecision.Completed(attempt,
                 ConductorParallelAcceptanceRunResult.Focused(candidate, evidence));
         }
@@ -112,8 +157,14 @@ internal static class RetainedFailedFocusedEvidenceReader
                                    InvalidDataException or ArgumentException or InvalidOperationException or
                                    NotSupportedException or OverflowException or System.Xml.XmlException)
         {
-            return null;
+            return Refuse(ReuseRefusal.ArtifactUnreadable, out refusal);
         }
+    }
+
+    private static ConductorParallelAcceptanceAttemptDecision? Refuse(ReuseRefusal reason, out ReuseRefusal refusal)
+    {
+        refusal = reason;
+        return null;
     }
 
     private static bool SamePaths(IEnumerable<string> left, IEnumerable<string> right) =>
@@ -154,4 +205,76 @@ internal static class RetainedFailedFocusedEvidenceReader
             foreach (var stream in locks) stream.Dispose();
         }
     }
+}
+
+internal enum RetainedFailedEvidenceReuseRefusal
+{
+    None,
+    KindMismatch,
+    NotReconciled,
+    NotCompleted,
+    OutcomeNotFailed,
+    Superseded,
+    RegateRequested,
+    Invalidated,
+    NoRequestContext,
+    ExecutionBasisMissing,
+    ExecutionBasisChanged,
+    CandidateChanged,
+    RequestChanged,
+    NegativeControlChanged,
+    RevertPathsChanged,
+    MutationChanged,
+    RepositoryChanged,
+    FindingRoundChanged,
+    BatchChanged,
+    NoRetainedRedReceipt,
+    ReceiptHeadMismatch,
+    ReplayFingerprintMissing,
+    ArtifactUnreadable,
+    ApparatusOrTimeout,
+    NotTestFailure,
+    RevertPathsRejected,
+    CandidateArmNotRed,
+    RetainedEvidenceMismatch,
+    SelectionNotExpandable,
+    RetainedCoverageMismatch,
+}
+
+internal static class RetainedFailedEvidenceReuseRefusalWireValues
+{
+    internal static string ToWireValue(this ReuseRefusal refusal) => refusal switch
+    {
+        ReuseRefusal.None => "none",
+        ReuseRefusal.KindMismatch => "kind-mismatch",
+        ReuseRefusal.NotReconciled => "not-reconciled",
+        ReuseRefusal.NotCompleted => "not-completed",
+        ReuseRefusal.OutcomeNotFailed => "outcome-not-failed",
+        ReuseRefusal.Superseded => "superseded",
+        ReuseRefusal.RegateRequested => "regate-requested",
+        ReuseRefusal.Invalidated => "invalidated",
+        ReuseRefusal.NoRequestContext => "no-request-context",
+        ReuseRefusal.ExecutionBasisMissing => "execution-basis-missing",
+        ReuseRefusal.ExecutionBasisChanged => "execution-basis-changed",
+        ReuseRefusal.CandidateChanged => "candidate-changed",
+        ReuseRefusal.RequestChanged => "request-changed",
+        ReuseRefusal.NegativeControlChanged => "negative-control-changed",
+        ReuseRefusal.RevertPathsChanged => "revert-paths-changed",
+        ReuseRefusal.MutationChanged => "mutation-changed",
+        ReuseRefusal.RepositoryChanged => "repository-changed",
+        ReuseRefusal.FindingRoundChanged => "finding-round-changed",
+        ReuseRefusal.BatchChanged => "batch-changed",
+        ReuseRefusal.NoRetainedRedReceipt => "no-retained-red-receipt",
+        ReuseRefusal.ReceiptHeadMismatch => "receipt-head-mismatch",
+        ReuseRefusal.ReplayFingerprintMissing => "replay-fingerprint-missing",
+        ReuseRefusal.ArtifactUnreadable => "artifact-unreadable",
+        ReuseRefusal.ApparatusOrTimeout => "apparatus-or-timeout",
+        ReuseRefusal.NotTestFailure => "not-test-failure",
+        ReuseRefusal.RevertPathsRejected => "revert-paths-rejected",
+        ReuseRefusal.CandidateArmNotRed => "candidate-arm-not-red",
+        ReuseRefusal.RetainedEvidenceMismatch => "retained-evidence-mismatch",
+        ReuseRefusal.SelectionNotExpandable => "selection-not-expandable",
+        ReuseRefusal.RetainedCoverageMismatch => "retained-coverage-mismatch",
+        _ => throw new ArgumentOutOfRangeException(nameof(refusal), refusal, null)
+    };
 }

@@ -1,6 +1,7 @@
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemptDiagnosticsSource, IRemoteLaneQueuedJobCancellation
+internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemptDiagnosticsSource,
+    IRemoteLaneQueuedJobCancellation, IRemoteLaneLeaseEvidenceSource
 {
     private readonly object _sync = new();
     private readonly CancellationTokenSource _stop = new();
@@ -16,7 +17,11 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     internal Task<bool>? QueuedJobCancellation { get; private set; }
     private readonly TimeProvider _clock;
     private readonly Func<string[], string, TimeSpan, CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>> _transport;
-    private int _pollCount, _failedPollCount;
+    private int _failedPollCount;
+    private readonly List<TimeSpan> _pollDurations = new();
+    private long? _inFlightPollTimestamp;
+    private RemoteLanePollEvidence? _lastPoll;
+    private DateTimeOffset? _failureStreakStartedAt;
     private string? _lastState;
     private System.Text.Json.JsonElement? _lastStatus;
     private (long ObservedAt, TimeSpan Elapsed)? _execution;
@@ -25,7 +30,8 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     private readonly List<RemoteLaneStep> _fetches = new();
     internal Task PollLoop { get; }
     public bool HasStartedExecution { get { lock (_sync) return _hasStartedExecution; } }
-    public DateTimeOffset? NewestHeartbeat { get { lock (_sync) return _heartbeat is null || _queuedAliveAt > _heartbeat ? _queuedAliveAt : _heartbeat; } }
+    public DateTimeOffset? NewestHeartbeat { get { lock (_sync) return LatestRenewal; } }
+    private DateTimeOffset? LatestRenewal => _heartbeat is null || _queuedAliveAt > _heartbeat ? _queuedAliveAt : _heartbeat;
     public TimeSpan? ExecutionElapsed
     {
         get
@@ -102,7 +108,27 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
 
     public RemoteLaneHandleDiagnostics Snapshot()
     {
-        lock (_sync) return new(new(_pollCount, _failedPollCount, _lastState, _heartbeat, _lastFailedPoll, _liveness?.Summary()),
+        lock (_sync) return TakeSnapshot();
+    }
+
+    public RemoteLaneLeaseVerdict EvaluateLease(DateTimeOffset heartbeat, TimeSpan lease)
+    {
+        lock (_sync)
+        {
+            var verdict = RemoteLaneLeaseRule.Decide(heartbeat, LatestRenewal, _lastPoll, _failureStreakStartedAt,
+                _jobFinished || _fault is not null, lease);
+            return verdict.Expired ? verdict with { Snapshot = TakeSnapshot() } : verdict;
+        }
+    }
+
+    // Caller holds _sync.
+    private RemoteLaneHandleDiagnostics TakeSnapshot()
+    {
+        var (median, maximum) = RemoteLaneLeaseRule.PollDurations(_pollDurations);
+        var inFlight = _inFlightPollTimestamp is { } started ? _clock.GetElapsedTime(started).TotalMilliseconds : (double?)null;
+        var count = _pollDurations.Count;
+        return new(new(count, _failedPollCount, _lastState, _heartbeat, _lastFailedPoll, _liveness?.Summary(),
+            count, median, maximum, inFlight),
             _fetches.ToArray(), _lastStatus);
     }
 
@@ -155,22 +181,30 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                     _stop.Token.ThrowIfCancellationRequested();
                     var folder = Path.Combine(staging, $"poll-{index}-{Guid.NewGuid():N}");
                     Directory.CreateDirectory(folder);
+                    RemoteLanePollEvidence? completedPoll = null;
                     try
                     {
                         _stop.Token.ThrowIfCancellationRequested();
-                        var startedAt = clock.GetUtcNow();
+                        var pollStartedAt = clock.GetUtcNow();
+                        var pollTimestamp = clock.GetTimestamp();
+                        lock (_sync) _inFlightPollTimestamp = pollTimestamp;
                         var poll = await transport([SshRemoteLaneExecutor.ScpPath, "-o", "BatchMode=yes",
                             remote + "status.json", remote + "heartbeat.txt", Path.GetFileName(folder)], staging,
                             TimeSpan.FromMinutes(2), _stop.Token).ConfigureAwait(false);
+                        var pollEndedAt = clock.GetUtcNow();
+                        var duration = clock.GetElapsedTime(pollTimestamp);
+                        var failed = poll.ExitCode != 0 || poll.TimedOut;
+                        completedPoll = new(pollStartedAt, pollEndedAt, failed);
                         var pollStep = RemoteLaneDiagnosticFiles.Step(staging, "poll", poll.ExitCode, poll.TimedOut,
-                            startedAt, clock.GetUtcNow(), poll.Output, poll.Stderr);
+                            pollStartedAt, pollEndedAt, poll.Output, poll.Stderr);
                         lock (_sync)
                         {
-                            _pollCount++;
-                            if (poll.ExitCode != 0 || poll.TimedOut) { _failedPollCount++; _lastFailedPoll = pollStep; }
+                            _inFlightPollTimestamp = null;
+                            _pollDurations.Add(duration);
+                            if (failed) { _failedPollCount++; _lastFailedPoll = pollStep; }
                         }
                         _stop.Token.ThrowIfCancellationRequested();
-                        if (poll.ExitCode != 0 || poll.TimedOut) { await ProbeQueueAsync(folder).ConfigureAwait(false); continue; }
+                        if (failed) { await ProbeQueueAsync(folder).ConfigureAwait(false); continue; }
                         var status = SshRemoteLaneStatus.Read(Path.Combine(folder, "status.json"));
                         if (status is not null)
                             lock (_sync) { _lastStatus = status.Fields; _lastState = status.String("state"); }
@@ -194,27 +228,27 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                             else if (_execution is null && state is ("preparing" or "building" or "running"))
                                 _execution = (clock.GetTimestamp(), status.ReadExecutionDuration("elapsedSeconds") ?? TimeSpan.Zero);
                         }
-                        try
-                        {
-                            var heartbeat = File.ReadAllText(Path.Combine(folder, "heartbeat.txt"));
-                            if (heartbeat != previousHeartbeat)
-                            {
-                                lock (_sync)
-                                {
-                                    var now = clock.GetUtcNow();
-                                    if (_heartbeat is null) _liveness?.OwnHeartbeatSeen(now);
-                                    _heartbeat = now;
-                                }
-                                previousHeartbeat = heartbeat;
-                            }
-                        }
+                        string? observedHeartbeat = null;
+                        try { observedHeartbeat = File.ReadAllText(Path.Combine(folder, "heartbeat.txt")); }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                        lock (_sync)
+                        {
+                            if (!string.IsNullOrEmpty(observedHeartbeat) && observedHeartbeat != previousHeartbeat)
+                            {
+                                var now = clock.GetUtcNow();
+                                if (_heartbeat is null) _liveness?.OwnHeartbeatSeen(now);
+                                _heartbeat = now;
+                                previousHeartbeat = observedHeartbeat;
+                            }
+                            PublishPoll();
+                        }
                         if (state == "failed") throw new RemoteLaneTransportException(status.String("error"));
                         if (state == "cancelled") throw new RemoteLaneTransportException(string.IsNullOrEmpty(status.String("error")) ? "remote job cancelled" : $"remote job cancelled: {status.String("error")}");
                         if (state != "completed") continue;
                         var (code, names) = request.Kind == "build-check" ? status.BuildCheckCompletion() : status.Completion();
                         var slotTimingNames = request.Kind == "build-check" ? [] : status.SlotTimingNames();
                         _stop.Token.ThrowIfCancellationRequested();
+                        DateTimeOffset startedAt;
                         var paths = names.Select(name => Path.Combine(staging, name)).ToArray();
                         var temporaryPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         try
@@ -299,12 +333,27 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                     catch (Exception ex) { lock (_sync) _fault = ex; return; }
                     finally
                     {
+                        lock (_sync)
+                        {
+                            _inFlightPollTimestamp = null;
+                            // Polls without an attributable status can have a queue observation.
+                            PublishPoll();
+                        }
                         try { RecursiveDirectoryRemoval.Delete(folder); }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                         onPollCompleted?.Invoke(new(index, folder));
                         // Pacing has no bearing on the lease; only the injected coordinator clock does.
                         if (!_stop.IsCancellationRequested && _result is null && _fault is null)
                             await Task.Delay(pollInterval, _stop.Token).ConfigureAwait(false);
+                    }
+
+                    // Caller holds _sync and has applied the heartbeat or queue observation.
+                    void PublishPoll()
+                    {
+                        if (completedPoll is not { } evidence) return;
+                        _lastPoll = evidence;
+                        _failureStreakStartedAt = evidence.Failed ? _failureStreakStartedAt ?? evidence.EndedAt : null;
+                        completedPoll = null;
                     }
                 }
             }
