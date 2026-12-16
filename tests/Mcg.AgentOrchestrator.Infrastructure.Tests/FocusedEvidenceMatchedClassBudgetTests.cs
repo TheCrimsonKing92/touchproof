@@ -278,22 +278,54 @@ public sealed class FocusedEvidenceMatchedClassBudgetTests
         Assert.Equal("Fixture.AlphaTests", arguments[classIndex + 1]);
     }
 
-    [Fact]
-    public void BareMethod_DisjunctionKeepsEachOwnerPairedWithItsMethod()
+    [Theory]
+    [InlineData("")]
+    [InlineData("&Category!=Slow")]
+    public void BareMethod_DisjunctionKeepsEachOwnerPairedWithItsMethod(string exclusion)
+    {
+        using var fixture = new Fixture();
+        fixture.Write("Fixtures.cs", """
+            public class AlphaTests
+            {
+                [Xunit.Fact] public void RunsFirst() { }
+                [Xunit.Fact] public void AlsoRunsFirstInMiddle() { }
+            }
+            public class BetaTests { [Xunit.Fact] public void RunsSecond() { } }
+            """);
+        var checks = FocusedEvidenceUnionPlanningSupport.Resolve(
+            "Infrastructure.Tests: (RunsFirst|RunsSecond)" + exclusion, out _, fixture.Root);
+
+        Assert.Collection(checks,
+            check => AssertOwnerLaunch(check, "AlphaTests", "RunsFirst"),
+            check => AssertOwnerLaunch(check, "BetaTests", "RunsSecond"));
+
+        void AssertOwnerLaunch(GoalAcceptanceVerifier.AcceptanceManifestCheck check, string owner, string method)
+        {
+            Assert.Equal(["--verbosity", "minimal", "--filter", $"FullyQualifiedName={owner}&Name~{method}{exclusion}"],
+                check.Arguments);
+            var arguments = new List<string> { "--filter-class", owner, "--filter-method", $"*{method}*" };
+            if (exclusion.Length > 0)
+                arguments.AddRange(["--filter-not-trait", "Category=Slow"]);
+            Assert.Equal(arguments, FocusedEvidenceUnionPlanningSupport.FilterArgv(check));
+        }
+    }
+
+    [Theory]
+    [InlineData("AlphaTests", false)]
+    [InlineData("BetaTests", true)]
+    public void BareMethod_ClassConjunctionIntersectsTheResolvedOwner(string classSelector, bool excludesOwner)
     {
         using var fixture = new Fixture();
         fixture.Write("Fixtures.cs", """
             public class AlphaTests { [Xunit.Fact] public void RunsFirst() { } }
-            public class BetaTests { [Xunit.Fact] public void RunsSecond() { } }
+            public class BetaTests { [Xunit.Fact] public void AlsoRunsFirst() { } }
             """);
-        var check = fixture.Build("(RunsFirst|RunsSecond)&Category!=Slow");
-        const string expected = "((FullyQualifiedName=AlphaTests&Name~RunsFirst)|(FullyQualifiedName=BetaTests&Name~RunsSecond))&Category!=Slow";
+        var check = fixture.Build($"RunsFirst&FullyQualifiedName~{classSelector}");
 
-        Assert.Equal(["--verbosity", "minimal", "--filter", expected], check.Arguments);
-        Assert.Equal(
-            ["--filter-method", "AlphaTests.RunsFirst*", "--filter-method", "BetaTests.RunsSecond*",
-                "--filter-not-trait", "Category=Slow"],
-            FocusedEvidenceUnionPlanningSupport.FilterArgv(check));
+        string[] expected = excludesOwner
+            ? ["--filter-class", "AlphaTests", "--filter-not-class", "AlphaTests", "--filter-method", "*RunsFirst*"]
+            : ["--filter-class", "AlphaTests", "--filter-method", "*RunsFirst*"];
+        Assert.Equal(expected, FocusedEvidenceUnionPlanningSupport.FilterArgv(check));
     }
 
     [Fact]

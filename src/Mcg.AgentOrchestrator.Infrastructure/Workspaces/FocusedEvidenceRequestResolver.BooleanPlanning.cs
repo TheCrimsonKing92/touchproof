@@ -8,6 +8,23 @@ internal static partial class FocusedEvidenceRequestResolver
     private static bool IsPositiveToken(FocusedEvidenceFilterToken token) =>
         token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method;
 
+    private static IEnumerable<IReadOnlyList<FocusedEvidenceFilterToken>> PartitionMethodOwners(
+        IReadOnlyList<FocusedEvidenceFilterToken> arm)
+    {
+        var methodGroups = arm.Where(token => token.Kind == FocusedEvidenceTokenKind.Method)
+            .GroupBy(token => token.ResolvedMethodOwner, StringComparer.Ordinal).ToArray();
+        if (methodGroups.Length <= 1)
+        {
+            yield return arm;
+            yield break;
+        }
+
+        // Each MTP launch can intersect a method substring group with one exact owner.
+        var sharedTokens = arm.Where(token => token.Kind != FocusedEvidenceTokenKind.Method).ToArray();
+        foreach (var methods in methodGroups)
+            yield return methods.Concat(sharedTokens).ToArray();
+    }
+
     // An arm is one conjunction of MTP option groups. Repeated positives of the same
     // kind denote OR; different groups and all exclusions denote AND.
     internal static string CanonicalLaunchFilter(IReadOnlyList<FocusedEvidenceFilterToken> arm, bool useVstestMethodSyntax = false)

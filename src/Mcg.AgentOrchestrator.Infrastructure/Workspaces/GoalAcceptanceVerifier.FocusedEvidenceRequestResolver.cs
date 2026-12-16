@@ -150,7 +150,7 @@ internal static partial class FocusedEvidenceRequestResolver
             var projectUnbatchedReasons = new HashSet<string>(StringComparer.Ordinal);
             var compatibleGroups = projectGroup
                 .Where(item => item.Filter is not null && IsPositiveFocusedEvidenceDisjunction(item.Filter))
-                .GroupBy(item => item.Filter!.Tokens[0].Kind);
+                .GroupBy(item => (item.Filter!.Tokens[0].Kind, item.Filter!.Tokens[0].ResolvedMethodOwner));
             foreach (var compatibleGroup in compatibleGroups)
             {
                 var compatible = compatibleGroup.ToArray();
@@ -466,8 +466,9 @@ internal static partial class FocusedEvidenceRequestResolver
                 throw new FocusedBooleanException(expression, "each alternative must name a positive test selection");
             }
             targetCount = resolvedCount;
-            filters = planned.Select(arm => (FocusedEvidenceFilter?)new FocusedEvidenceFilter(
-                expression, CanonicalLaunchFilter(arm), arm)).ToArray();
+            filters = planned.SelectMany(PartitionMethodOwners)
+                .Select(arm => (FocusedEvidenceFilter?)new FocusedEvidenceFilter(expression, CanonicalLaunchFilter(arm), arm))
+                .ToArray();
             return true;
 
             FocusedEvidenceFilterToken ResolveAtom(string original)

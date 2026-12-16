@@ -380,18 +380,28 @@ internal static class AcceptanceCheckCommandBuilder
     private static IEnumerable<string> TranslateFocusedEvidenceTokens(
         IReadOnlyList<FocusedEvidenceFilterToken> tokens)
     {
-        var methodOwners = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Method)
-            .Select(token => token.ResolvedMethodOwner).Distinct(StringComparer.Ordinal).ToArray();
-        var exactMethodOwner = methodOwners.Length == 1 &&
-            !tokens.Any(token => token.Kind == FocusedEvidenceTokenKind.Class) ? methodOwners[0] : null;
+        var exactMethodOwner = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Method)
+            .Select(token => token.ResolvedMethodOwner).Distinct(StringComparer.Ordinal).SingleOrDefault();
         if (exactMethodOwner is not null)
         {
             yield return "--filter-class";
             yield return exactMethodOwner;
+
+            // Additional positive class flags would be OR-ed with the exact owner.
+            var includedClasses = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Class).ToArray();
+            if (includedClasses.Length > 0 && !includedClasses.Any(token =>
+                    exactMethodOwner.Contains(token.Value, StringComparison.OrdinalIgnoreCase)))
+            {
+                yield return "--filter-not-class";
+                yield return exactMethodOwner;
+            }
         }
 
         foreach (var token in tokens)
         {
+            if (exactMethodOwner is not null && token.Kind == FocusedEvidenceTokenKind.Class)
+                continue;
+
             yield return token.Kind switch
             {
                 FocusedEvidenceTokenKind.Class => "--filter-class",
@@ -404,8 +414,7 @@ internal static class AcceptanceCheckCommandBuilder
             yield return token switch
             {
                 { Kind: FocusedEvidenceTokenKind.ExcludedTrait } => $"Category={token.Value}",
-                { ResolvedMethodOwner: { } } when exactMethodOwner is not null => $"*{token.MethodName}*",
-                { ResolvedMethodOwner: { } owner } => $"{owner}.{token.MethodName}*",
+                { ResolvedMethodOwner: not null } => $"*{token.MethodName}*",
                 _ => $"*{token.Value}*"
             };
         }
