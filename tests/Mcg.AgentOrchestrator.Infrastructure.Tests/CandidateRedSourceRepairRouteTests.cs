@@ -108,6 +108,7 @@ public sealed class CandidateRedSourceRepairRouteTests
     public void ZeroTestArm_SettlesSelectorMatchedZeroTestsWithLaunchedFilter(FindingEvidenceArm zeroArm, int exitCode)
     {
         const string filter = $"FullyQualifiedName={TestClass}&Name~RejectsInvalidSource";
+        const string launchFilter = $"--filter-class {TestClass} --filter-method *RejectsInvalidSource* --filter-not-trait Category=HostIntegration";
         const string wireReason = "selector-matched-zero-tests";
         using var scenario = new Scenario(storedBaseline: null, onlyArm: zeroArm, runEvidence: (request, trx) =>
         {
@@ -124,19 +125,35 @@ public sealed class CandidateRedSourceRepairRouteTests
                 Name = "zero-test probe",
                 IsFocusedEvidenceSelection = true,
                 Runner = "mtp",
-                Arguments = ["--filter", filter]
+                Project = "fixture.csproj",
+                Arguments = ["--filter", filter],
+                FocusedEvidenceTokens = [new("RejectsInvalidSource", filter,
+                    GoalAcceptanceVerifier.FocusedEvidenceTokenKind.Method, $"{TestClass}.RejectsInvalidSource", TestClass, TestClass)]
             };
+            var root = Path.GetDirectoryName(trx)!;
+            var settings = new AcceptanceGateEngineSettings
+            {
+                MtpInvocations = [new()
+                {
+                    Project = plan.Project!,
+                    ExecutablePathTemplate = "fixture{executableExtension}",
+                    Arguments = ["{executable}", "--report-trx"]
+                }]
+            };
+            var argv = AcceptanceCheckCommandBuilder.BuildMtpTestArguments(plan, settings,
+                new("zero-test", root, root, "", [], "fixture"), new([zeroTrx], []),
+                excludeHostIntegration: true, (_, _) => throw new InvalidOperationException("Expected native focused translation"));
             var check = new AcceptanceCheckResult(plan.Name, false, exitCode, "completed",
                 TestResultPaths: [zeroTrx], FailureClassification: AcceptanceFailureClassifications.FocusedSelectionApparatusFailure,
                 DiscoveredTestCount: completion.DiscoveredTestCount, ExecutedTestCount: completion.ExecutedTestCount,
                 CompletionDecision: completion);
-            Assert.Null(FocusedEvidenceExecution.ReadZeroTestFilter(plan,
-                check with { CompletionDecision = completion with { DiscoveredTestCount = 1 } }));
-            Assert.Null(FocusedEvidenceExecution.ReadZeroTestFilter(plan,
-                check with { CompletionDecision = completion with { TimedOut = true } }));
-            Assert.Null(FocusedEvidenceExecution.ReadZeroTestFilter(plan,
-                check with { CompletionDecision = completion with { ExitCode = 1, TrxOutcome = "Failed" } }));
-            check = check with { FocusedEvidenceZeroTestFilter = FocusedEvidenceExecution.ReadZeroTestFilter(plan, check) };
+            Assert.Null(FocusedEvidenceExecution.AttachZeroTestFilter(plan,
+                check with { CompletionDecision = completion with { DiscoveredTestCount = 1 } }, argv).FocusedEvidenceZeroTestFilter);
+            Assert.Null(FocusedEvidenceExecution.AttachZeroTestFilter(plan,
+                check with { CompletionDecision = completion with { TimedOut = true } }, argv).FocusedEvidenceZeroTestFilter);
+            Assert.Null(FocusedEvidenceExecution.AttachZeroTestFilter(plan,
+                check with { CompletionDecision = completion with { ExitCode = 1, TrxOutcome = "Failed" } }, argv).FocusedEvidenceZeroTestFilter);
+            check = FocusedEvidenceExecution.AttachZeroTestFilter(plan, check, argv);
             var zero = new FocusedEvidenceArmRunResult(zeroArm, Candidate,
                 FindingEvidenceArmDisposition.ApparatusFailure, true, false, "Zero tests", [check]);
             if (zeroArm == FindingEvidenceArm.Candidate)
@@ -164,7 +181,7 @@ public sealed class CandidateRedSourceRepairRouteTests
         Assert.False(outcome.Honoured);
         Assert.Equal(FindingEvidenceNotHonouredReason.SelectorMatchedZeroTests, outcome.Reason);
         Assert.Equal($"\"{wireReason}\"", JsonSerializer.Serialize(outcome.Reason));
-        Assert.Contains($"filter='{filter}'", outcome.Detail, StringComparison.Ordinal);
+        Assert.Contains($"filter='{launchFilter}'", outcome.Detail, StringComparison.Ordinal);
         Assert.True(FindingEvidenceExecutionClassifier.IsPermanentRefusal(outcome));
         var receipt = Assert.Single(scenario.LatestReceipts);
         Assert.Contains(receipt.Arms!, arm => arm.Arm == zeroArm);
@@ -174,6 +191,94 @@ public sealed class CandidateRedSourceRepairRouteTests
         Assert.Equal(FindingEvidenceRequestDecision.Refused, disposition.Decision);
         Assert.Equal(wireReason, disposition.Reason);
         Assert.Equal(ConductorDriver.BuildFindingEvidenceIdentity(receipt.Request), disposition.RequestIdentity);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GroupedRevertWithZeroTests_UsesOnlySiblingRedAsProof(bool revertFails)
+    {
+        const string siblingClass = "ControlSiblingTests";
+        const string siblingId = "control-sibling";
+        var sibling = EvidenceFindingWithRequest("Verify the sibling control", siblingId, classes: [siblingClass]);
+        sibling = sibling with { EvidenceRequest = sibling.EvidenceRequest! with { NegativeControl = FindingEvidenceNegativeControl.RevertSrc } };
+        using var scenario = new Scenario(storedBaseline: null, onlyArm: FindingEvidenceArm.SourceReverted,
+            additionalFindings: [sibling], runEvidence: (request, trx) =>
+            {
+                var root = Path.GetDirectoryName(trx)!;
+                var standalone = request == $"Infrastructure.Tests:{siblingClass}";
+                var candidate = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                    root, request, Candidate, standalone ? [siblingClass] : [TestClass, siblingClass]);
+                var green = Assert.Single(candidate.Arms!, arm => arm.Arm == FindingEvidenceArm.Candidate);
+                var candidateCheck = Assert.Single(green.Checks);
+                var retainedRevert = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                    root, request, Candidate, [siblingClass]);
+                var siblingCheck = Assert.Single(retainedRevert.Checks) with { Name = candidateCheck.Name };
+                if (revertFails || standalone)
+                {
+                    var revertTrx = Assert.Single(siblingCheck.TestResultPaths!);
+                    File.WriteAllText(revertTrx, File.ReadAllText(revertTrx)
+                        .Replace("outcome=\"Passed\"", "outcome=\"Failed\"", StringComparison.Ordinal)
+                        .Replace("passed=\"1\"", "passed=\"0\"", StringComparison.Ordinal)
+                        .Replace("failed=\"0\"", "failed=\"1\"", StringComparison.Ordinal));
+                    siblingCheck = siblingCheck with
+                    {
+                        Passed = false, ExitCode = 2, FailingTestIdentities = [$"{siblingClass}.Runs"]
+                    };
+                }
+
+                var zeroCheck = new AcceptanceCheckResult("zero-test probe", false, 8, "No tests matched",
+                    ExecutedTestCount: 0, FocusedEvidenceZeroTestFilter: $"--filter-class {TestClass}");
+                var control = new FocusedEvidenceArmRunResult(FindingEvidenceArm.SourceReverted, Candidate,
+                    standalone ? FindingEvidenceArmDisposition.Red : FindingEvidenceArmDisposition.ApparatusFailure,
+                    true, false, "Source reverted", standalone ? [siblingCheck] : [siblingCheck, zeroCheck],
+                    NotRunSelections: standalone ? [] : [new("Infrastructure.Tests", TestClass)]);
+                return candidate with
+                {
+                    Arms = [green, control],
+                    Coverage = new([
+                        new($"Infrastructure.Tests:{TestClass}", [zeroCheck.Name]),
+                        new($"Infrastructure.Tests:{siblingClass}", [siblingCheck.Name])
+                    ]),
+                    NegativeControlOutcome = standalone
+                        ? FindingEvidenceNegativeControlOutcome.Demonstrated : FindingEvidenceNegativeControlOutcome.Inconclusive
+                };
+            });
+
+        var observation = scenario.Observe();
+        var grouped = Assert.Single(scenario.Runs);
+        Assert.Contains(TestClass, grouped, StringComparison.Ordinal);
+        Assert.Contains(siblingClass, grouped, StringComparison.Ordinal);
+        Assert.Empty(scenario.RequiredUnavailable);
+        var batch = Assert.Single(scenario.LatestReceipts, receipt => !receipt.Passed);
+        Assert.Equal(FindingEvidenceNegativeControlOutcome.Inconclusive, batch.NegativeControlOutcome);
+        Assert.Contains(batch.RequestDispositions!, item => item.FindingStableId == "source-negative-control" &&
+            item.Decision == FindingEvidenceRequestDecision.Refused && item.Reason == "selector-matched-zero-tests");
+        if (!revertFails)
+        {
+            Assert.Equal(FailedGoalFindingObservationKind.FindingEvidencePending, observation.Kind);
+            Assert.Null(scenario.LatestFindings.Single(finding => finding.StableId == siblingId).EvidenceOutcome);
+            var pending = Assert.Single(batch.RequestDispositions!, item => item.FindingStableId == siblingId);
+            Assert.Equal(FindingEvidenceRequestDecision.PendingExecution, pending.Decision);
+            Assert.Equal("negative-control-not-demonstrated", pending.Reason);
+            scenario.Observe();
+            Assert.Equal([grouped, $"Infrastructure.Tests:{siblingClass}"], scenario.Runs);
+        }
+
+        var outcome = scenario.LatestFindings.Single(finding => finding.StableId == siblingId).EvidenceOutcome!;
+        Assert.True(outcome.Honoured);
+        Assert.Equal(FindingEvidenceOutcomeReason.ValidEvidence, outcome.ResultReason);
+        var proof = Assert.Single(scenario.LatestReceipts, receipt => receipt.ReceiptId == outcome.ReceiptId);
+        Assert.True(proof.Passed);
+        Assert.Equal(FindingEvidenceNegativeControlOutcome.Demonstrated, proof.NegativeControlOutcome);
+        Assert.Equal(siblingClass, Assert.Single(proof.Request.Selections).TestClass);
+        var red = Assert.Single(proof.Arms!, arm => arm.Arm == FindingEvidenceArm.SourceReverted);
+        Assert.Equal(FindingEvidenceArmDisposition.Red, red.Disposition);
+        Assert.Equal([$"{siblingClass}.Runs"], red.FailingTestIdentities);
+        Assert.True(FindingEvidenceTrxCoverage.HasRedSelections(red, proof.Request));
+        Assert.Contains(scenario.Accounting, entry => entry.ReceiptId == proof.ReceiptId &&
+            entry.FindingIds.Contains(siblingId) && entry.Kind == "executed");
+        Assert.True(scenario.IsSettled);
     }
 
     [Theory]
@@ -352,7 +457,7 @@ public sealed class CandidateRedSourceRepairRouteTests
             ReviewFinding[] findings = onlyArm switch
             {
                 FindingEvidenceArm.Candidate => [plain, .. (additionalFindings ?? [])],
-                FindingEvidenceArm.SourceReverted => [control],
+                FindingEvidenceArm.SourceReverted => [control, .. (additionalFindings ?? [])],
                 _ => [plain, control]
             };
             DispatchTask(_kernel, _goal, _tester, "test", workingDirectory: _root, baseCommit: Candidate);

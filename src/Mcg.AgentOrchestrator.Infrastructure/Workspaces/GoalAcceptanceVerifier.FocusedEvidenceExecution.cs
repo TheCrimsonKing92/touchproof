@@ -413,11 +413,7 @@ internal static class FocusedEvidenceExecution
         var checksByName = focusedChecks.ToLookup(check => check.Name, StringComparer.Ordinal);
         checks = checks.Select(AcceptanceMissingToolClassifier.Attach).ToArray();
         checks = checks.Select(check => checksByName[check.Name].ToArray() is [var planned]
-            ? check with
-            {
-                TestProjectPath = check.TestProjectPath ?? planned.Project,
-                FocusedEvidenceZeroTestFilter = ReadZeroTestFilter(planned, check)
-            }
+            ? check with { TestProjectPath = check.TestProjectPath ?? planned.Project }
             : check).ToArray();
         var disposition = ClassifyFocusedEvidenceArm(checks);
         var notRun = FocusedEvidenceNotRunPlan.Compare(focusedChecks, checks, coverage, continueAfterFailure, worktreePath);
@@ -449,7 +445,15 @@ internal static class FocusedEvidenceExecution
             checks, NotRunSelections: notRun.Selections);
     }
 
-    internal static string? ReadZeroTestFilter(AcceptanceManifestCheck planned, AcceptanceCheckResult check)
+    internal static AcceptanceCheckResult AttachZeroTestFilter(
+        AcceptanceManifestCheck planned, AcceptanceCheckResult check, IReadOnlyList<string> launchArguments)
+    {
+        var filter = ReadZeroTestFilter(planned, check, launchArguments);
+        return filter is null ? check : check with { FocusedEvidenceZeroTestFilter = filter };
+    }
+
+    private static string? ReadZeroTestFilter(
+        AcceptanceManifestCheck planned, AcceptanceCheckResult check, IReadOnlyList<string> launchArguments)
     {
         // Zero executed can also mean every discovered test was skipped. Use the completed
         // shard's discovery evidence and exclude tooling, timeout and receipt failures.
@@ -466,11 +470,23 @@ internal static class FocusedEvidenceExecution
             !(completion.TrxOutcome == "Failed" && planned.Runner == "mtp" && completion.ExitCode == 8))
             return null;
 
-        var arguments = planned.Arguments;
-        for (var index = arguments.Count - 2; index >= 0; index--)
-            if (arguments[index].Equals("--filter", StringComparison.OrdinalIgnoreCase))
-                return arguments[index + 1];
-        return null;
+        if (planned.Runner != "mtp")
+        {
+            for (var index = launchArguments.Count - 2; index >= 0; index--)
+                if (launchArguments[index].Equals("--filter", StringComparison.OrdinalIgnoreCase))
+                    return launchArguments[index + 1];
+            return null;
+        }
+
+        // Report the native option/value pairs in the order they reached the test host.
+        var filters = new List<string>();
+        for (var index = 0; index < launchArguments.Count - 1; index++)
+        {
+            if (!launchArguments[index].StartsWith("--filter-", StringComparison.OrdinalIgnoreCase)) continue;
+            filters.Add(launchArguments[index]);
+            filters.Add(launchArguments[++index]);
+        }
+        return filters.Count == 0 ? null : string.Join(' ', filters);
     }
 
     internal static async Task<FocusedEvidenceArmRunResult> RunBaselineFocusedEvidenceArmAsync(

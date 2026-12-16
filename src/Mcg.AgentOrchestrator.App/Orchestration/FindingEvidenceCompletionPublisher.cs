@@ -22,12 +22,12 @@ internal static class FindingEvidenceCompletionPublisher
                 driver._recordFindingEvidenceRequest(
                     goal.Id, task.Id,
                     $"finding-evidence disposition=honoured; role={task.RequiredRole}; task_id={task.Id}; " +
-                    $"finding_id={finding.StableId}; candidate_sha={receipt.CandidateSha}; receipt_id={receipt.ReceiptId}; reason={completion.ExecutionResultReason}; " +
+                    $"finding_id={finding.StableId}; candidate_sha={receipt.CandidateSha}; receipt_id={completion.Receipt.ReceiptId}; reason={completion.ExecutionResultReason}; " +
                     $"decision={outcome.DecisionReason}; source_receipt_ids={string.Join(',', outcome.SourceReceiptIds!)}");
                 driver._recordFindingEvidenceRun(
                     goal.Id, task.Id,
                     $"finding-evidence role={task.RequiredRole}; task_id={task.Id}; finding_id={finding.StableId}; " +
-                    $"candidate_sha={receipt.CandidateSha}; receipt_id={receipt.ReceiptId}; execution_basis={receipt.ExecutionBasisIdentity}; reason={completion.ExecutionResultReason}; {evidenceSummary}");
+                    $"candidate_sha={receipt.CandidateSha}; receipt_id={completion.Receipt.ReceiptId}; execution_basis={receipt.ExecutionBasisIdentity}; reason={completion.ExecutionResultReason}; {evidenceSummary}");
             }
         }
 

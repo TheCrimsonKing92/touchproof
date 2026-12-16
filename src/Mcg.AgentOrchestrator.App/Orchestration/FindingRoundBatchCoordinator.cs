@@ -239,6 +239,8 @@ internal static class FindingRoundBatchCoordinator
         var wireReason = FindingEvidenceNotHonouredReasonJsonConverter.ToWireValue(reason);
         var refusals = new Dictionary<string, string>(StringComparer.Ordinal);
         var completedMembers = new HashSet<string>(StringComparer.Ordinal);
+        var demonstratedControls = new Dictionary<string, (string ReceiptId, FindingEvidenceArmReceipt[] Arms)>(StringComparer.Ordinal);
+        var greenControls = new HashSet<string>(StringComparer.Ordinal);
         var checksBySelection = (evidence.Coverage?.TargetToChecks ?? [])
             .Select(target => (Target: target, Separator: target.Target.IndexOf(':')))
             .Where(item => item.Separator >= 0)
@@ -246,13 +248,8 @@ internal static class FindingRoundBatchCoordinator
                     [new(item.Target.Target[..item.Separator].Trim(), item.Target.Target[(item.Separator + 1)..].Trim())])
                 .SelectMany(selection => item.Target.CheckNames.Select(check => (Selection: selection, Check: check))))
             .ToLookup(item => item.Selection, item => item.Check);
-        var candidateChecks = (evidence.Arms ?? []).Where(arm => arm is { Arm: FindingEvidenceArm.Candidate, Accepted: true })
-            .SelectMany(arm => arm.Checks).Where(check => check is { Passed: true, ExecutedTestCount: > 0 })
-            .Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
-        var revertedChecks = (evidence.Arms ?? []).Where(arm => arm is { Arm: FindingEvidenceArm.SourceReverted, Accepted: true })
-            .SelectMany(arm => arm.Checks).Where(check => check.ExecutedTestCount is > 0 &&
-                (check.Passed || check.FailingTestIdentities is { Count: > 0 }))
-            .Select(check => check.Name).ToHashSet(StringComparer.Ordinal);
+        var candidate = (evidence.Arms ?? []).SingleOrDefault(arm => arm is { Arm: FindingEvidenceArm.Candidate, Accepted: true });
+        var reverted = (evidence.Arms ?? []).SingleOrDefault(arm => arm is { Arm: FindingEvidenceArm.SourceReverted, Accepted: true });
         foreach (var member in batch.Members)
         {
             var selections = FindingEvidenceRoundPlanner.ExpandSelections(member.TypedRequest.Selections);
@@ -261,9 +258,53 @@ internal static class FindingRoundBatchCoordinator
                 .Select(check => $"{check.Arm} filter='{check.Filter}'").ToArray();
             if (matches.Length > 0)
                 refusals.Add(member.Identity, $"{wireReason}; {string.Join("; ", matches)}");
-            else if (selections.All(selection => checksBySelection.Contains(selection)) && checks.IsSubsetOf(candidateChecks) &&
-                (member.TypedRequest.NegativeControl is null || checks.IsSubsetOf(revertedChecks)))
+            else if (candidate is not null && selections.All(selection => checksBySelection.Contains(selection)))
+            {
+                var greenChecks = candidate.Checks.Where(check => checks.Contains(check.Name) &&
+                    check is { Passed: true, ExecutedTestCount: > 0 }).ToArray();
+                if (!checks.IsSubsetOf(greenChecks.Select(check => check.Name))) continue;
+                if (member.TypedRequest.NegativeControl is null)
+                {
+                    completedMembers.Add(member.Identity);
+                    continue;
+                }
+
+                if (reverted is null || selections.Intersect(candidate.NotRunSelections ?? []).Any() ||
+                    selections.Intersect(reverted.NotRunSelections ?? []).Any()) continue;
+                var controlChecks = reverted.Checks.Where(check => checks.Contains(check.Name) &&
+                    check.ExecutedTestCount is > 0 && !FocusedEvidenceExecution.IsFocusedEvidenceApparatusFailure(check) &&
+                    (check.Passed || check.FailingTestIdentities is { Count: > 0 })).ToArray();
+                if (!checks.IsSubsetOf(controlChecks.Select(check => check.Name))) continue;
+                if (controlChecks.All(check => check.Passed))
+                {
+                    greenControls.Add(member.Identity);
+                    continue;
+                }
+
+                // A shared check must name a failure from this member's selection.
+                if (!controlChecks.Where(check => !check.Passed).Any(check =>
+                    !checksBySelection.Any(group => !selections.Contains(group.Key) && group.Contains(check.Name)) ||
+                    selections.Any(selection => checksBySelection[selection].Contains(check.Name) &&
+                        FindingEvidenceFilterSyntax.TryGetExpandableClass(selection.TestClass, out var token, out _) &&
+                        check.FailingTestIdentities!.Any(test => TrxResultClassNames.IsBoundaryMatch(test, token))))) continue;
+
                 completedMembers.Add(member.Identity);
+                var controlReceiptId = ConductorDriver.CreateFindingEvidenceReceiptId(receipt.CandidateSha,
+                    identity.RoundFingerprint, receipt.ReceiptId + ":" + member.Identity, receipt.ExecutionBasisIdentity!);
+                demonstratedControls.Add(member.Identity, (controlReceiptId,
+                [
+                    FindingEvidenceArmReceiptFactory.Create(candidate with
+                    {
+                        Checks = greenChecks, Disposition = FindingEvidenceArmDisposition.Green, Passed = true,
+                        NotRunSelections = [], Summary = "Candidate member checks passed"
+                    }),
+                    FindingEvidenceArmReceiptFactory.Create(reverted with
+                    {
+                        Checks = controlChecks, Disposition = FindingEvidenceArmDisposition.Red, Passed = false,
+                        NotRunSelections = [], Summary = "Source-reverted member checks failed"
+                    })
+                ]));
+            }
         }
         if (refusals.Count == 0) return false;
 
@@ -280,13 +321,23 @@ internal static class FindingRoundBatchCoordinator
                     CoveringRequestIdentity = null,
                     SourceReceiptIds = [receipt.ReceiptId]
                 };
+                if (demonstratedControls.TryGetValue(disposition.RequestIdentity, out var control)) return disposition with
+                {
+                    Disposition = "executed-batched",
+                    Reason = null,
+                    Decision = FindingEvidenceRequestDecision.Executed,
+                    CoveringRequestIdentity = null,
+                    SourceReceiptIds = [control.ReceiptId]
+                };
                 // The aggregate arm can report executions even when a member's check never ran.
                 if (!completedMembers.Contains(disposition.RequestIdentity) &&
                     FindingEvidenceRequestCompletion.FindSettledMember(receipt, disposition.RequestIdentity, disposition.FindingStableId) is not null)
                     return disposition with
                     {
                         Disposition = "incomplete",
-                        Reason = "candidate-selections-not-executed",
+                        Reason = greenControls.Contains(disposition.RequestIdentity)
+                            ? FindingEvidenceNegativeControlOutcomeJsonConverter.ToWireValue(FindingEvidenceNegativeControlOutcome.NotDemonstrated)
+                            : "candidate-selections-not-executed",
                         Decision = FindingEvidenceRequestDecision.PendingExecution,
                         CoveringRequestIdentity = null
                     };
@@ -297,10 +348,13 @@ internal static class FindingRoundBatchCoordinator
         foreach (var member in batch.Members.Where(member => completedMembers.Contains(member.Identity)))
         foreach (var finding in member.Findings)
         {
-            if (FindingEvidenceRequestCompletion.FindSettledMember(receipt, member.Identity, finding.StableId) is null) continue;
-            var completion = PreTesterCoverageComposition.Complete(driver, goal, task, finding, member, receipt,
+            var memberReceipt = demonstratedControls.TryGetValue(member.Identity, out var control)
+                ? CreateDemonstratedControlReceipt(receipt, member, control.ReceiptId, control.Arms)
+                : receipt;
+            if (FindingEvidenceRequestCompletion.FindSettledMember(memberReceipt, member.Identity, finding.StableId) is null) continue;
+            var completion = PreTesterCoverageComposition.Complete(driver, goal, task, finding, member, memberReceipt,
                 receipt.CandidateSha, receipt.ExecutionBasisIdentity!, identity.RoundFingerprint, FindingEvidenceOutcomeReason.ValidEvidence);
-            receipt = completion.Receipt;
+            if (ReferenceEquals(memberReceipt, receipt)) receipt = completion.Receipt;
             completions.Add((finding, completion));
         }
         if (!FindingEvidenceRequestCompletion.TryPersistDispositions(driver.FocusedEvidenceAttemptCoordinator, attempt,
@@ -323,6 +377,13 @@ internal static class FindingRoundBatchCoordinator
             }
             RecordExecutedOutcomes(driver, goal, task, identity.CandidateSha, identity.RoundFingerprint,
                 identity.ExecutionBasisIdentity, batch, receipt, partial: true);
+            foreach (var (finding, completion) in completions)
+            {
+                if (completion.Outcome.RequestedSelectionIdentity is not { } requestId ||
+                    !demonstratedControls.ContainsKey(requestId)) continue;
+                RecordCurrentExecutedReceipt(driver, goal, task, identity.CandidateSha, identity.RoundFingerprint,
+                    identity.ExecutionBasisIdentity, requestId, finding.StableId, completion.Receipt, partial: true);
+            }
             if (completions.Count == 0)
                 driver._recordFindingEvidenceRun(goal.Id, task.Id,
                     $"finding-evidence role={task.RequiredRole}; task_id={task.Id}; finding_id={batch.Findings[0].StableId}; " +
@@ -334,9 +395,24 @@ internal static class FindingRoundBatchCoordinator
         decision = !summary.IsSettled
             ? FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending, description)
             : reusedActionableRed ?? driver.BuildReceiptClosureOrDeliveryRetry(goal, task, identity.CandidateSha,
-                batch.Findings, [receipt.ReceiptId], description, policy);
+                batch.Findings, completions.Select(item => item.Completion.Receipt.ReceiptId).Append(receipt.ReceiptId)
+                    .Distinct(StringComparer.Ordinal).ToArray(), description, policy);
         return true;
     }
+
+    private static FindingEvidenceReceipt CreateDemonstratedControlReceipt(FindingEvidenceReceipt batchReceipt,
+        FindingEvidenceRequestGroup member, string receiptId, FindingEvidenceArmReceipt[] arms) =>
+        batchReceipt with
+        {
+            ReceiptId = receiptId,
+            Request = member.TypedRequest,
+            Passed = true,
+            Summary = "Candidate member checks passed; source-reverted member checks failed",
+            Arms = arms,
+            NegativeControlOutcome = FindingEvidenceNegativeControlOutcome.Demonstrated,
+            RequestDispositions = batchReceipt.RequestDispositions!
+                .Where(item => item.RequestIdentity == member.Identity).ToArray()
+        };
 
     internal static void RecordUnavailableFinding(ConductorDriver driver, Goal goal, TaskSpec task, ReviewFinding finding,
         string candidate, string round, string basis, string reason)

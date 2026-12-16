@@ -2474,7 +2474,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             AcceptanceLaneCheckTimeout.Resolve(check, EngineSettings),
             CreateGateHeartbeatContext(check, arguments, worktreePath, goalId, stableSlotIndex, environment, true, telemetry.Paths),
             cancellationToken, isMtpLane: true).ConfigureAwait(false);
-
         elapsed.Stop();
         AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrxPath, telemetry.Paths[0]);
         var processPassed = !IsInterrupted(result) && result.ExitCode == 0;
@@ -2513,7 +2512,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 $"{(unreadableReceipts.Count > 0 ? "focused-selection-receipt-unreadable" : "focused-selection-apparatus-failure")} executed={executedTestCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"}",
                 BuildGenericCommandResultSummary(result))
             : BuildGenericCommandResultSummary(result);
-        return (AcceptanceMtpFailureOutput.AttachResultEvidence(result, trxEvidence, new AcceptanceCheckResult(
+        var verdict = AcceptanceMtpFailureOutput.AttachResultEvidence(result, trxEvidence, new AcceptanceCheckResult(
             IsInterrupted(result) ? BuildInterruptedFailureName(check, result) : check.Name,
             passed,
             result.ExitCode,
@@ -2541,7 +2540,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             ChildProcessId: result.ChildProcessId,
             ChildProcessStartedAt: result.ChildProcessStartedAt, LaneScheduling: result.LaneScheduling,
             AllSkippedSelections: selectionCoverage.AllSkippedSelections is { Count: > 0 }
-                ? selectionCoverage.AllSkippedSelections : null) { LaneToolResolution = result.LaneToolResolution }), false);
+                ? selectionCoverage.AllSkippedSelections : null) { LaneToolResolution = result.LaneToolResolution });
+        return (FocusedEvidenceExecution.AttachZeroTestFilter(check, verdict, arguments), false);
     }
 
     private async Task<(AcceptanceCheckResult Result, bool Retried)> RunManagedDotnetTestCheckAsync(
@@ -2741,7 +2741,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             var durableTestResultPaths = GoalAcceptanceVerifierTestTelemetry.CopyCompletedTestReceiptsToAttemptFolder(
                 telemetry?.Paths,
                 _executionContext?.ResultsPrefix);
-            return (VstestAcceptanceResultEvidence.Attach(new AcceptanceCheckResult(
+            var verdict = VstestAcceptanceResultEvidence.Attach(new AcceptanceCheckResult(
                 IsInterrupted(result) ? BuildInterruptedFailureName(check, result) : check.Name,
                 passed,
                 result.ExitCode,
@@ -2770,7 +2770,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                     _invocationContext?.Ordinal ?? 0),
                 ChildProcessId: result.ChildProcessId,
                 ChildProcessStartedAt: result.ChildProcessStartedAt, LaneScheduling: result.LaneScheduling)
-                { LaneToolResolution = result.LaneToolResolution }, check.IsFocusedEvidenceSelection), lockRemediationApplied);
+                { LaneToolResolution = result.LaneToolResolution }, check.IsFocusedEvidenceSelection);
+            return (FocusedEvidenceExecution.AttachZeroTestFilter(check, verdict, arguments), lockRemediationApplied);
         }
         catch (Exception ex) when (IsBuildArtifactIoException(ex) &&
             ex is not DotnetBuildSlotsBusyException and not BuildLockBlockedException)
@@ -2830,7 +2831,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             var durableTestResultPaths = GoalAcceptanceVerifierTestTelemetry.CopyCompletedTestReceiptsToAttemptFolder(
                 telemetry?.Paths,
                 _executionContext?.ResultsPrefix);
-            return (VstestAcceptanceResultEvidence.Attach(new AcceptanceCheckResult(
+            var verdict = VstestAcceptanceResultEvidence.Attach(new AcceptanceCheckResult(
                 IsInterrupted(result) ? BuildInterruptedFailureName(check, result) : check.Name,
                 passed,
                 result.ExitCode,
@@ -2859,7 +2860,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                     _invocationContext?.Ordinal ?? 0),
                 ChildProcessId: result.ChildProcessId,
                 ChildProcessStartedAt: result.ChildProcessStartedAt, LaneScheduling: result.LaneScheduling)
-                { LaneToolResolution = result.LaneToolResolution }, check.IsFocusedEvidenceSelection), true);
+                { LaneToolResolution = result.LaneToolResolution }, check.IsFocusedEvidenceSelection);
+            return (FocusedEvidenceExecution.AttachZeroTestFilter(check, verdict, arguments), true);
         }
         finally
         {
