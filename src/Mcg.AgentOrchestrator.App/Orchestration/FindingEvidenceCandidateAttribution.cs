@@ -213,37 +213,22 @@ internal static class FindingBaselineRecovery
         CreatePinnedBaselineRunner(ConductorParallelAcceptanceCandidate candidate, string mainHead,
             OrchestratorWorkspace workspace, IGoalAcceptanceVerifier verifier, KeyedRepositoryEvidenceTarget? repositoryTarget)
     {
-        // The verifier runs the merge base of HEAD and its integration ref. Give it an
-        // immutable ref and only run it when that merge base is the recorded main.
+        // Pin the integration tip used to resolve the verifier's baseline merge base.
         var executor = new FocusedFindingEvidenceExecutor(workspace with { IntegrationBranch = mainHead }, verifier);
         var pinnedTarget = repositoryTarget is null ? null : repositoryTarget with { IntegrationBranch = mainHead };
         return (goal, request, lease, token) =>
         {
-            FocusedEvidenceRunResult Unavailable(string reason) =>
-                new(request, Accepted: false, Passed: false, Summary: reason, Checks: [],
-                    Arms: [new(FindingEvidenceArm.Baseline, mainHead, FindingEvidenceArmDisposition.Inconclusive,
-                        Accepted: false, Passed: false, reason, [])]);
-
             var worktree = pinnedTarget?.WorktreePath ?? GoalWorktrees.TryResolve(workspace.ExecutionDirectory, goal.Id);
             if (worktree is null || !GitRevisionReader.Shared.TryResolve(worktree, "HEAD^{commit}", out var head) ||
                 !string.Equals(head, candidate.BranchHeadSha, StringComparison.OrdinalIgnoreCase))
             {
-                return Unavailable("candidate checkout unavailable at the recorded head for baseline execution");
+                const string reason = "candidate checkout unavailable at the recorded head for baseline execution";
+                return new(request, Accepted: false, Passed: false, Summary: reason, Checks: [],
+                    Arms: [new(FindingEvidenceArm.Baseline, mainHead, FindingEvidenceArmDisposition.Inconclusive,
+                        Accepted: false, Passed: false, reason, [])]);
             }
 
-            var mergeBase = GitCli.Run(worktree, "merge-base", head, mainHead);
-            if (!mergeBase.Succeeded || mergeBase.DrainTimedOut ||
-                !string.Equals(mergeBase.Output.Trim(), mainHead, StringComparison.OrdinalIgnoreCase))
-            {
-                return Unavailable("the recorded integration head cannot be used as the focused evidence merge base");
-            }
-
-            var result = executor.Run(goal, request, lease, runBaselineArm: true, token, repositoryTarget: pinnedTarget);
-            var baseline = result.Arms?.SingleOrDefault(arm => arm.Arm == FindingEvidenceArm.Baseline);
-            return baseline is { Disposition: FindingEvidenceArmDisposition.Green or FindingEvidenceArmDisposition.Red } &&
-                !string.Equals(baseline.Sha, mainHead, StringComparison.OrdinalIgnoreCase)
-                ? Unavailable("the focused evidence baseline result was produced for a different head")
-                : result;
+            return executor.Run(goal, request, lease, runBaselineArm: true, token, repositoryTarget: pinnedTarget);
         };
     }
 }

@@ -83,11 +83,15 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
     [InlineData("fault")]
     [InlineData("absent-arm")]
     [InlineData("unresolved-main")]
+    [InlineData("advanced-main")]
     [Trait("Category", "CrossTick")]
     public void RequestedBaselineRecordsMainHeadOrEndsAbsent(string outcome)
     {
-        const string candidateHead = "abc1234";
-        const string mainHead = "def5678";
+        using var repository = outcome == "advanced-main" ? new InProcessGitFixture("linked") : null;
+        if (repository is not null)
+            repository.Git("commit", "--allow-empty", "-m", "advance candidate");
+        var candidateHead = repository?.Git("rev-parse", "HEAD") ?? "abc1234";
+        var mainHead = repository?.Git("rev-parse", "trunk") ?? "def5678";
         var root = ConductorDriverTests.CreateTempDirectory();
         try
         {
@@ -134,6 +138,27 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
                 Assert.Empty(BaselineAbsences(goal));
                 if (outcome == "running")
                     return;
+                if (repository is not null)
+                {
+                    var forkPoint = repository.Git("rev-parse", "HEAD^");
+                    Assert.NotEqual(forkPoint, mainHead);
+                    var verifier = new MergeBaseBaselineVerifier();
+                    var workspace = OrchestratorWorkspace.ForDirectory(root);
+                    var target = new KeyedRepositoryEvidenceTarget("fixture", repository.Worktree, root, "trunk", new(), candidateHead);
+                    var result = Complete(pending, (candidate, request, lease, token) =>
+                        FindingBaselineRecovery.CreatePinnedBaselineRunner(candidate, pending.MainHeadSha!, workspace, verifier, target)
+                            (goal, request, lease, token));
+
+                    Assert.Equal(mainHead, verifier.IntegrationBranch);
+                    var arm = Assert.Single(result.Arms!, arm => arm.Arm == FindingEvidenceArm.Baseline);
+                    Assert.Equal(FindingEvidenceArmDisposition.Green, arm.Disposition);
+                    Assert.Equal(forkPoint, arm.Sha);
+                    var completed = Assert.Single(coordinator.GetUnreconciledAttempts([goal.Id.Value]));
+                    Assert.Equal(pending.AttemptId, completed.AttemptId);
+                    Assert.Equal(mainHead, completed.MainHeadSha);
+                    Assert.True(File.Exists(completed.ResultPath));
+                    return;
+                }
 
                 if (outcome == "fault")
                     liveProcesses.Clear();
@@ -151,14 +176,22 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
 
             void Tick() => driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
 
-            void Complete(ConductorParallelAcceptanceAttempt attempt)
+            FocusedEvidenceRunResult Complete(ConductorParallelAcceptanceAttempt attempt,
+                Func<ConductorParallelAcceptanceCandidate, string, DotnetBuildEnvironmentLease?, CancellationToken, FocusedEvidenceRunResult>? runBaseline = null)
             {
                 liveProcesses.Clear();
                 var candidate = ConductorParallelAcceptanceCandidate.Create(goal, 0, [], candidateHead, attempt.MainHeadSha);
+                FocusedEvidenceRunResult? result = null;
                 ConductorParallelAcceptanceAttemptCoordinator.RunPreReviewEvidenceAttempt(
                     coordinator, attempt, candidate, ConductorAutonomyPolicy.Permissive,
-                    (attemptCandidate, request, _, _, _) => ConductorParallelAcceptanceRunResult.Focused(
-                        attemptCandidate, CandidateOnlyRed(request, candidateHead, "OutsideTests.FailingMethod")));
+                    (attemptCandidate, request, lease, runBaselineArm, token) =>
+                    {
+                        result = runBaselineArm && runBaseline is not null
+                            ? runBaseline(attemptCandidate, request, lease, token)
+                            : CandidateOnlyRed(request, candidateHead, "OutsideTests.FailingMethod");
+                        return ConductorParallelAcceptanceRunResult.Focused(attemptCandidate, result);
+                    });
+                return Assert.IsType<FocusedEvidenceRunResult>(result);
             }
         }
         finally
@@ -186,6 +219,33 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
     {
         var red = CandidateRedFindingEvidence(request, head, failure);
         return red with { Arms = red.Arms!.Where(arm => arm.Arm == FindingEvidenceArm.Candidate).ToArray() };
+    }
+
+    private sealed class MergeBaseBaselineVerifier : IGoalAcceptanceVerifier
+    {
+        internal string? IntegrationBranch { get; private set; }
+
+        public Task<AcceptanceVerificationResult> RunOwnedAsync(
+            string worktreePath, GoalId? goalId, IReadOnlyList<string>? changedFiles,
+            int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
+            IAcceptanceAttemptExecutionOwner executionOwner) => throw new InvalidOperationException("Expected focused evidence.");
+
+        public Task<FocusedEvidenceRunResult> RunFocusedEvidenceOwnedAsync(
+            string worktreePath, GoalId? goalId, string request, IAcceptanceFocusedVerificationOwner executionOwner,
+            int? stableSlotIndex = null, DotnetBuildEnvironmentLease? stableSlotLease = null, bool runBaselineArm = false)
+        {
+            Assert.True(runBaselineArm);
+            var context = Assert.IsAssignableFrom<IAcceptanceRunExecutionContext>(executionOwner);
+            IntegrationBranch = context.IntegrationBranch;
+            var candidateHead = InProcessGitFixture.Run(worktreePath, "rev-parse", "HEAD");
+            var forkPoint = InProcessGitFixture.Run(worktreePath, "merge-base", candidateHead, context.IntegrationBranch);
+            var result = CandidateRedFindingEvidence(request, candidateHead, "OutsideTests.FailingMethod");
+            var baseline = Assert.Single(result.Arms!, arm => arm.Arm == FindingEvidenceArm.Baseline);
+            return Task.FromResult(result with
+            {
+                Arms = [.. result.Arms!.Where(arm => arm.Arm != FindingEvidenceArm.Baseline), baseline with { Sha = forkPoint }]
+            });
+        }
     }
 
     private sealed class UnstartedBaselineFixture : IDisposable
