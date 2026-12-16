@@ -92,9 +92,7 @@ public sealed class ProviderStatusProcessTests
                     await MarkerFileProbe.WaitAsync(marker, TestHangGuard.Bound);
                     descendant = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(marker)));
                     _ = descendant.SafeHandle;
-                    Assert.True(SpawnProcessIdentityReader.TryRead(descendant, out var identity),
-                        "Record the status probe descendant identity for cleanup.");
-                    descendantIdentity = identity;
+                    descendantIdentity = SpawnedProcessIdentity.Read(descendant);
                     await TestHangGuard.CompletesWithinAsync(root.WaitForExitAsync(), TestHangGuard.Bound, "status probe root exit");
                     Assert.Equal(0, root.ExitCode);
                     Assert.False(descendant.HasExited);

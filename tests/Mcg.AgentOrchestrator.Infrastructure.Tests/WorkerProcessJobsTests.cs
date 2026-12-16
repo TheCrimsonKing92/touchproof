@@ -490,7 +490,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
         {
             owned = StartLongRunningShell();
             sentinel = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(owned, out var identity));
+            var identity = SpawnedProcessIdentity.Read(owned);
 
             new SpawnRegistry(dbPath).Register("prior-dispatch", identity);
             WorkerProcessJobs.ConfigureRegistry(dbPath);
@@ -542,8 +542,8 @@ public sealed class WorkerProcessJobsTests : IDisposable
         {
             worker = StartLongRunningShell();
             owner = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(worker, out var workerIdentity));
-            Assert.True(SpawnProcessIdentityReader.TryRead(owner, out var ownerIdentity));
+            var workerIdentity = SpawnedProcessIdentity.Read(worker);
+            var ownerIdentity = SpawnedProcessIdentity.Read(owner);
             owner.Kill(entireProcessTree: true);
             Assert.True(owner.WaitForExit(5000));
 
@@ -588,7 +588,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
         try
         {
             worker = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(worker, out var workerIdentity));
+            var workerIdentity = SpawnedProcessIdentity.Read(worker);
             new SpawnRegistry(dbPath).Register("legacy-dispatch", workerIdentity, ownerIdentity: null);
             WorkerProcessJobs.ConfigureRegistry(dbPath);
 
@@ -624,8 +624,8 @@ public sealed class WorkerProcessJobsTests : IDisposable
         {
             worker = StartLongRunningShell();
             owner = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(worker, out var workerIdentity));
-            Assert.True(SpawnProcessIdentityReader.TryRead(owner, out var ownerIdentity));
+            var workerIdentity = SpawnedProcessIdentity.Read(worker);
+            var ownerIdentity = SpawnedProcessIdentity.Read(owner);
             var unverifiedOwnerIdentity = ownerIdentity with { ImagePath = ownerIdentity.ImagePath + ".different" };
             new SpawnRegistry(dbPath).Register("image-mismatch", workerIdentity, unverifiedOwnerIdentity);
             WorkerProcessJobs.ConfigureRegistry(dbPath);
@@ -669,8 +669,8 @@ public sealed class WorkerProcessJobsTests : IDisposable
         {
             worker = StartLongRunningShell();
             owner = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(worker, out var workerIdentity));
-            Assert.True(SpawnProcessIdentityReader.TryRead(owner, out var ownerIdentity));
+            var workerIdentity = SpawnedProcessIdentity.Read(worker);
+            var ownerIdentity = SpawnedProcessIdentity.Read(owner);
             owner.Kill(entireProcessTree: true);
             Assert.True(owner.WaitForExit(5000));
             var unverifiedWorkerIdentity = workerIdentity with { ImagePath = workerIdentity.ImagePath + ".different" };
@@ -711,8 +711,8 @@ public sealed class WorkerProcessJobsTests : IDisposable
         {
             worker = StartLongRunningShell();
             owner = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(worker, out var workerIdentity));
-            Assert.True(SpawnProcessIdentityReader.TryRead(owner, out var ownerIdentity));
+            var workerIdentity = SpawnedProcessIdentity.Read(worker);
+            var ownerIdentity = SpawnedProcessIdentity.Read(owner);
             owner.Kill(entireProcessTree: true);
             Assert.True(owner.WaitForExit(5000));
             new SpawnRegistry(dbPath).Register("concurrent-sweep", workerIdentity, ownerIdentity);
@@ -1110,7 +1110,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
         {
             WorkerProcessJobs.ConfigureRegistry(dbPath);
             wrapper = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(wrapper, out var victimIdentity));
+            var victimIdentity = SpawnedProcessIdentity.Read(wrapper);
 
             var ownerAttempts = 0;
             var ownerDelays = new List<int>();
@@ -1166,7 +1166,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
         {
             WorkerProcessJobs.ConfigureRegistry(dbPath);
             wrapper = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(wrapper, out var victimIdentity));
+            var victimIdentity = SpawnedProcessIdentity.Read(wrapper);
 
             var ownerAttempts = 0;
             var retryDelays = new List<int>();
@@ -1311,8 +1311,8 @@ public sealed class WorkerProcessJobsTests : IDisposable
 
             sweptChild = StartLongRunningShell();
             deadOwner = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(sweptChild, out var sweptIdentity));
-            Assert.True(SpawnProcessIdentityReader.TryRead(deadOwner, out var deadOwnerIdentity));
+            var sweptIdentity = SpawnedProcessIdentity.Read(sweptChild);
+            var deadOwnerIdentity = SpawnedProcessIdentity.Read(deadOwner);
             new SpawnRegistry(dbPath).Register("protected-descendant", sweptIdentity, deadOwnerIdentity);
             deadOwner.Kill(entireProcessTree: true);
             Assert.True(deadOwner.WaitForExit(5000));
@@ -1406,7 +1406,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
         try
         {
             incumbentWorker = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(incumbentWorker, out var incumbentIdentity));
+            var incumbentIdentity = SpawnedProcessIdentity.Read(incumbentWorker);
             new SpawnRegistry(dbPath).Register("incumbent-dispatch", incumbentIdentity);
 
             ProgramStartupLifecycle.InitializeWorkerProcessTracking(
@@ -2334,7 +2334,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
         {
             WorkerProcessJobs.ConfigureRegistry(dbPath);
             worker = StartLongRunningShell();
-            Assert.True(SpawnProcessIdentityReader.TryRead(worker, out var workerIdentity));
+            var workerIdentity = SpawnedProcessIdentity.Read(worker);
             var kernel = new AgentOrchestratorKernel();
             var goal = GoalLifecycleCommands.CreateAndActivateSimpleGoal(
                 kernel,

@@ -145,8 +145,7 @@ public sealed class ConductorSupervisorForcedStopSparesGateTests
                 {
                     // Keep the handle from readiness through teardown so PID reuse cannot change what we wait for.
                     _ = process.SafeHandle;
-                    Assert.True(SpawnProcessIdentityReader.TryRead(process, out var identity),
-                        $"Could not read the {role} stand-in identity.");
+                    var identity = SpawnedProcessIdentity.Read(process);
                     _standIns.Add(role, (identity, process));
                 }
                 catch

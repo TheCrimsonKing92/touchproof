@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -351,7 +352,7 @@ public sealed class AcceptanceHolderJobTests
             {
                 _ = process.SafeHandle;
                 _ = process.ProcessName;
-                Assert.True(SpawnProcessIdentityReader.TryRead(process, out var live));
+                var live = ReadStartedIdentity(process);
                 Assert.Equal(SpawnTrackedProcessStatus.LiveMatch,
                     SpawnProcessIdentityReader.EvaluateRecordedIdentity(identity, live, out _));
                 _custodians.Add(process);
@@ -374,12 +375,22 @@ public sealed class AcceptanceHolderJobTests
         }
     }
 
+    private static SpawnProcessIdentity ReadStartedIdentity(Process process)
+    {
+        var result = SpawnProcessIdentityReader.ReadForRegistration(process);
+        if (!result.Succeeded)
+        {
+            Assert.Fail($"Could not read the identity of started process {process.Id.ToString(CultureInfo.InvariantCulture)}: {result.Evidence}");
+        }
+
+        return result.Identity!;
+    }
+
     private static void StopHolderIfSame(Process holder, SpawnProcessIdentity? identity)
     {
         if (holder.HasExited) return;
         Assert.NotNull(identity);
-        Assert.True(SpawnProcessIdentityReader.TryRead(holder, out var liveIdentity),
-            "Cannot verify the holder identity before test cleanup.");
+        var liveIdentity = ReadStartedIdentity(holder);
         var status = SpawnProcessIdentityReader.EvaluateRecordedIdentity(identity, liveIdentity, out var evidence);
         Assert.True(status == SpawnTrackedProcessStatus.LiveMatch, evidence);
         holder.Kill();
