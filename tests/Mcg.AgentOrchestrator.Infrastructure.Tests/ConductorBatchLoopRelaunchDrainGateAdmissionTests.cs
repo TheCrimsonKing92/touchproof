@@ -9,7 +9,105 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
 {
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
-    public void RunningWorker_EligibleGate_AdmitsNoGateAndRebuildsOnDetachTick()
+    public void RunningWorker_DurableHolderGate_RebuildsOnDetachTickWithLeaseUnchanged()
+    {
+        using var scenario = new RelaunchDrainV1GroupedGateScenarioTests.Scenario();
+        using var homeFixture = new HomeBuildAdoptionFixture();
+        using var durable = new ConductorGroupedGateAttemptRelaunchDrainCountTests.DurableHolderFixture(
+            scenario.AttemptRoot, "cohort");
+        var gateDriver = scenario.Driver(durable.Coordinator);
+        var detector = homeFixture.Detector(() => null);
+        var bindings = ConductorGroupedGateAttemptRelaunchDrainCount.ForConductor(gateDriver, detector);
+        Assert.Equal(1, gateDriver.CountLiveGroupedGateAttempts());
+        var leaseBefore = File.ReadAllBytes(durable.Binding.LeasePath);
+
+        var now = DateTimeOffset.UnixEpoch;
+        var kernel = new AgentOrchestratorKernel();
+        CreateVerifiedSimpleGoal(kernel, "Update conductor runtime");
+        var worker = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Existing worker");
+        var task = worker.Tasks.Single();
+        const string command = "worker Developer";
+        var root = scenario.Repo;
+        kernel.RecordTaskDispatch(worker.Id, task.Id,
+            new TaskDispatchRecord("test-worker", command, root, now, BaseCommit: "abc123"));
+        kernel.RecordTaskProcessStarted(worker.Id, task.Id, new TaskProcessRecord(
+            111, command, root, Path.Combine(root, "out"), Path.Combine(root, "err"),
+            Path.Combine(root, "exit"), now, null, null, OwnedProcessIds: [111], ProcessIdentityStartedAt: now));
+
+        var handoffs = 0;
+        var waits = 0;
+        var stopPath = Path.Combine(root, "stop");
+        var trace = AsyncLocalConsoleRouter.Capture(() => new ConductorBatchLoop(
+            utcNow: () => now,
+            readRelaunchDrainCap: () => "2",
+            countLiveGroupedGates: bindings.DrainCount,
+            homeBuildIdleBlockers: bindings.HomeBuildIdleBlockers,
+            homeBuildAdoption: detector,
+            homeBuildRelaunch: _ => throw new InvalidOperationException("No follower build was published."),
+            detachGoalRunningDispatches: (_, goal) =>
+            {
+                if (goal.Id != worker.Id) return;
+                var process = kernel.GetTask(worker.Id, task.Id).LastProcess!;
+                kernel.RecordTaskProcessGracefullyDetached(worker.Id, task.Id,
+                    process with { WasGracefullyDetachedByConductor = true });
+            },
+            selfRelaunchEnabled: true,
+            selfRelaunch: _ =>
+            {
+                handoffs++;
+                return ConductorLiveGroupedGateCountTests.Handoff();
+            }).Run(kernel, ConductorLiveGroupedGateCountTests.LandingDriver(), ConductorAutonomyPolicy.Conservative,
+                stopPath, maxIterations: 5, watchInterval: TimeSpan.FromSeconds(1),
+                keepAliveWhenIdle: true, sleepFunc: _ =>
+                {
+                    now += TimeSpan.FromMinutes(2);
+                    if (++waits == 4) File.WriteAllText(stopPath, "Expected same-tick relaunch handoff.");
+                    return false;
+                }));
+
+        var detach = Regex.Match(trace, @"LOOP_RELAUNCH_DETACH tick=(\d+) goal=\S+ detached=1 capMinutes=2 ");
+        var rebuild = Regex.Match(trace, @"LOOP_RELAUNCH_REBUILD tick=(\d+) ");
+        Assert.True(detach.Success, trace);
+        Assert.DoesNotContain("LOOP_RELAUNCH_DRAIN", trace[detach.Index..], StringComparison.Ordinal);
+        Assert.True(rebuild.Success && detach.Index < rebuild.Index, trace);
+        Assert.Equal(detach.Groups[1].Value, rebuild.Groups[1].Value);
+        Assert.Contains("active=1 admitting=false liveGates=0", trace[..detach.Index], StringComparison.Ordinal);
+        Assert.DoesNotContain("LOOP_RELAUNCH_ROLLBACK", trace, StringComparison.Ordinal);
+        Assert.Equal(1, handoffs);
+        Assert.Equal(leaseBefore, File.ReadAllBytes(durable.Binding.LeasePath));
+        Assert.Null(Assert.Single(durable.Coordinator.ReadAll()).ReconciledAt);
+        Assert.Equal(1, gateDriver.CountLiveGroupedGateAttempts());
+    }
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public void RunningWorker_AdmitsDurableGateAndRebuildsOnDetachTick()
+    {
+        var result = RunScenario(Scenario.DurableBelowCap);
+
+        var attempt = Assert.IsType<ConductorParallelAcceptanceAttempt>(result.Attempt);
+        var scheduled = result.Output.IndexOf("LOOP_RELAUNCH_SCHEDULED", StringComparison.Ordinal);
+        var admitted = result.Output.IndexOf($"result=started attempt={attempt.AttemptId}", StringComparison.Ordinal);
+        var detach = Regex.Match(result.Output, @"LOOP_RELAUNCH_DETACH tick=(\d+) goal=\S+ detached=1 capMinutes=2 ");
+        var rebuild = Regex.Match(result.Output, @"LOOP_RELAUNCH_REBUILD tick=(\d+) ");
+        Assert.True(scheduled >= 0 && scheduled < admitted, result.Output);
+        Assert.True(detach.Success && rebuild.Success && admitted < detach.Index && detach.Index < rebuild.Index, result.Output);
+        Assert.Equal(detach.Groups[1].Value, rebuild.Groups[1].Value);
+        Assert.DoesNotContain("LOOP_RELAUNCH_DRAIN", result.Output[detach.Index..rebuild.Index], StringComparison.Ordinal);
+        Assert.Equal(1, result.Handoffs);
+        Assert.Equal(0, result.WorkerStarts);
+        Assert.Equal(0, result.CandidateLandings);
+        Assert.Equal(1, attempt.HolderContractVersion);
+        Assert.NotEmpty(Assert.IsType<byte[]>(result.LeaseAtAdmission));
+        Assert.Equal(result.LeaseAtAdmission, result.LeaseAfterHandoff);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running, attempt.Outcome);
+        Assert.Null(attempt.ReconciledAt);
+        Assert.True(result.AttemptReservesCapacity);
+    }
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public void RunningWorker_NonDurableGate_AdmitsNoGateAndRebuildsOnDetachTick()
     {
         var result = RunScenario(Scenario.BelowCapThenCap);
 
@@ -25,11 +123,13 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
         Assert.DoesNotContain("LOOP_RELAUNCH_DRAIN", result.Output[detach.Index..rebuild.Index], StringComparison.Ordinal);
     }
 
-    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.InlineData(2)]
+    [Xunit.InlineData(3)]
     [Xunit.Trait("Category", "CrossTick")]
-    public void CapReached_AdmitsNoGate()
+    public void AtOrPastCap_AdmitsNoGate(int elapsedMinutes)
     {
-        var result = RunScenario(Scenario.AtCap);
+        var result = RunScenario(Scenario.CapBoundary, elapsedMinutes);
 
         AssertNoAdmission(result);
         Assert.Contains("LOOP_RELAUNCH_DETACH", result.Output, StringComparison.Ordinal);
@@ -44,6 +144,17 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
         AssertNoAdmission(result);
         Assert.Contains("state=UpgradePending", result.Output, StringComparison.Ordinal);
         Assert.Contains("state=Draining from=UpgradePending", result.Output, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public void FleetRestartHeld_BelowCap_AdmitsNoGate()
+    {
+        var result = RunScenario(Scenario.FleetRestartHeld);
+
+        AssertNoAdmission(result);
+        Assert.Contains("result=held reason=fleet-restart-drain", result.Output, StringComparison.Ordinal);
+        Assert.Contains("LOOP_RELAUNCH_DETACH", result.Output, StringComparison.Ordinal);
     }
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -183,10 +294,11 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
         Assert.All(drainLines, line => Assert.Matches(@" liveGates=0(?: ts=\S+)?\r?$", line));
     }
 
-    private static ScenarioResult RunScenario(Scenario scenario)
+    private static ScenarioResult RunScenario(Scenario scenario, int elapsedMinutesBeforeAdmission = 1)
     {
         var root = CreateTempDirectory("relaunch-drain-gate-admission");
         var completion = new ConductorParallelAcceptanceAttemptCompletionGateForTests();
+        IDisposable? holderClaim = null;
         try
         {
             using var liveGateProbe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
@@ -221,12 +333,34 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
                 policy, PassingRun).Attempt;
             Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, seed.Outcome);
             var exited = new HashSet<string>(StringComparer.Ordinal);
+            var durable = scenario is not (Scenario.BelowCapThenCap or Scenario.TerminalReceiptDuringDrain);
+            var holder = new SpawnProcessIdentity(222, now, Path.Combine(root, "holder.exe"));
+            var generation = new SpawnProcessIdentity(333, now, Path.Combine(root, "conductor.exe"));
+            var holderLease = durable ? new AcceptanceHolderLease(utcNow: () => now,
+                classify: _ => SpawnTrackedProcessStatus.LiveMatch, attach: _ => new EmptyContainment(),
+                job: (_, identity, status, _) => new(identity == holder && status == SpawnTrackedProcessStatus.LiveMatch,
+                    false, "test-holder")) : null;
+            byte[]? leaseAtAdmission = null;
+            ConductorParallelAcceptanceOwnedProcessLaunchResult LaunchHolder(ConductorParallelAcceptanceOwnedProcessLaunch launch)
+            {
+                Assert.True(kernel.GetTask(worker.Id, task.Id).LastProcess is
+                    { IsRunning: true, WasGracefullyDetachedByConductor: false });
+                Assert.Equal(1, launch.Attempt.HolderContractVersion);
+                var binding = AcceptanceHolderBinding.For(launch.Attempt);
+                Assert.True(File.Exists(binding.LeasePath));
+                holderClaim = holderLease!.Claim(binding, holder);
+                leaseAtAdmission = File.ReadAllBytes(binding.LeasePath);
+                return new(holder.ProcessId, holder.StartedAt, holder.ImagePath);
+            }
+
             var attempts = new ConductorParallelAcceptanceAttemptCoordinator(attemptRoot, TrunkBranchName.Default,
-                executionDirectory: root, utcNow: () => now, isProcessAlive: pid => pid == Environment.ProcessId,
+                executionDirectory: root, utcNow: () => now,
+                isProcessAlive: pid => pid == (durable ? holder.ProcessId : Environment.ProcessId),
                 classifyHolder: attempt => exited.Contains(attempt.AttemptId)
                     ? SpawnTrackedProcessStatus.DeadOrRecycled : SpawnTrackedProcessStatus.LiveMatch,
                 resultPublishedForTests: attempt => exited.Add(attempt.AttemptId),
-                tryRunPreSlot: PassingRun, attemptCompletionGateForTests: completion);
+                tryRunPreSlot: PassingRun, attemptCompletionGateForTests: durable ? null : completion,
+                launchOwnedProcess: durable ? LaunchHolder : null, holderLease: holderLease, generationIdentity: generation);
 
             Goal? gate = null;
             ConductorParallelAcceptanceAttempt? receiptAwaitingReconciliation = null;
@@ -308,14 +442,16 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
                                 gate ??= CreateVerifiedSimpleGoal(kernel, "Ready acceptance");
                                 gateWasReady = driver.ProjectGateReadyCandidate(gate, policy) is GateReadyCandidateProjectionResult.Ready;
                                 GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Queued worker");
-                                now += TimeSpan.FromMinutes(scenario is Scenario.AtCap or Scenario.DispatchHandlingChanged ? 2 : 1);
+                                now += TimeSpan.FromMinutes(scenario == Scenario.DispatchHandlingChanged ? 3 : elapsedMinutesBeforeAdmission);
+                                if (scenario == Scenario.FleetRestartHeld)
+                                    FleetRestartAdmissionHold.Acquire(root, main, now.AddHours(1));
                                 if (scenario == Scenario.WorkerExitArtifact)
                                 {
                                     File.WriteAllText(workerExitPath, "0");
                                     Assert.True(kernel.GetTask(worker.Id, task.Id).LastProcess!.IsRunning);
                                 }
                                 break;
-                            case 2 when scenario == Scenario.BelowCapThenCap:
+                            case 2 when scenario is Scenario.BelowCapThenCap or Scenario.DurableBelowCap or Scenario.FleetRestartHeld:
                                 now += TimeSpan.FromMinutes(1);
                                 break;
                             case 2 when scenario == Scenario.TerminalReceiptDuringDrain:
@@ -352,20 +488,39 @@ public sealed class ConductorBatchLoopRelaunchDrainGateAdmissionTests(ITestOutpu
             Assert.NotNull(ReadAttempt(seed.MetadataPath).ReconciledAt);
             Assert.NotNull(gate);
             Assert.True(gateWasReady, "The acceptance candidate must be eligible before admission is considered.");
-            return new(output, attempts.TryReadLatest(gate.Id.Value), handoffs, workerStarts,
+            var attempt = attempts.TryReadLatest(gate.Id.Value);
+            var leaseAfterHandoff = attempt is { HolderContractVersion: 1 }
+                ? File.ReadAllBytes(AcceptanceHolderBinding.For(attempt).LeasePath)
+                : null;
+            return new(output, attempt, handoffs, workerStarts,
                 maxHeldDuringDrain, candidateLandings,
-                receiptAwaitingReconciliation is null ? null : ReadAttempt(receiptAwaitingReconciliation.MetadataPath));
+                receiptAwaitingReconciliation is null ? null : ReadAttempt(receiptAwaitingReconciliation.MetadataPath),
+                leaseAtAdmission, leaseAfterHandoff, attempt is not null && attempts.ReservesCapacityReadOnly(attempt));
         }
         finally
         {
-            try { completion.CompleteAllForTests(); }
+            try
+            {
+                holderClaim?.Dispose();
+                completion.CompleteAllForTests();
+            }
             finally { TryDeleteDirectory(root); }
         }
     }
 
-    private enum Scenario { BelowCapThenCap, AtCap, StoreUpgrade, DispatchHandlingChanged, WorkerExitArtifact, TerminalReceiptDuringDrain }
+    private enum Scenario
+    {
+        BelowCapThenCap, DurableBelowCap, CapBoundary, StoreUpgrade, FleetRestartHeld,
+        DispatchHandlingChanged, WorkerExitArtifact, TerminalReceiptDuringDrain
+    }
 
     private sealed record ScenarioResult(string Output, ConductorParallelAcceptanceAttempt? Attempt, int Handoffs,
         int WorkerStarts, int MaxHeldDuringDrain, int CandidateLandings,
-        ConductorParallelAcceptanceAttempt? ReceiptAwaitingReconciliation);
+        ConductorParallelAcceptanceAttempt? ReceiptAwaitingReconciliation, byte[]? LeaseAtAdmission,
+        byte[]? LeaseAfterHandoff, bool AttemptReservesCapacity);
+
+    private sealed class EmptyContainment : IDisposable
+    {
+        public void Dispose() { }
+    }
 }

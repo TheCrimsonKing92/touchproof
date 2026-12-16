@@ -9,8 +9,15 @@ internal static class GroupedAdmissionLandingHold
         GateTestObligation.IsAcceptanceGateOwner(wait.EvidenceOwner) &&
         wait.TestNames is { Count: > 0 };
 
+    internal static bool IsSelectorlessGateWait(HumanInputRequest wait) =>
+        wait.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
+        GateTestObligation.IsAcceptanceGateOwner(wait.EvidenceOwner) &&
+        wait.PlannerEvidence?.Availability == "post-implementation" &&
+        wait.TestNames is null or { Count: 0 };
+
     internal static HumanInputRequest? FindBlockingWait(IReadOnlyList<HumanInputRequest> pending, Goal? goal = null) =>
-        pending.FirstOrDefault(wait => !wait.IsCompleted && !PostLandingOperatorCheck.IsPostLandingCheck(wait) && !IsGateSatisfiable(wait) &&
+        pending.FirstOrDefault(wait => !wait.IsCompleted && !PostLandingOperatorCheck.IsPostLandingCheck(wait) &&
+            !IsGateSatisfiable(wait) && !IsSelectorlessGateWait(wait) &&
             !(goal is not null && DeveloperReportWait.IsReportWait(goal, wait) && DeveloperReportWait.HasReportedClasses(goal)));
 
     internal static GateReadyCandidateProjectionResult Apply(

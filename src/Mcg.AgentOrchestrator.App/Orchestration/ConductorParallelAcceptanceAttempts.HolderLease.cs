@@ -5,6 +5,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 {
     private readonly bool _usesDurableHolderLease;
+    internal bool LaunchesDurableHolder =>
+        _usesDurableHolderLease && !_runInline && _attemptCompletionGateForTests is null;
     private readonly SpawnProcessIdentity _generationIdentity;
     private readonly Func<int, bool> _isHolderProcessAbsent;
     private readonly Func<DateTimeOffset?> _hostBootTime;

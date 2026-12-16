@@ -14,15 +14,7 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
     public async Task FirstPollMiss_HealthyPollsPastLease_Accepted()
     {
         await using var lane = new CoordinatorFixture();
-        lane.Transport.Fake.FetchContents["remote.trx"] = """
-            <TestRun>
-              <TestDefinitions>
-                <UnitTest id="test-1" name="LaneTests.Passes"><TestMethod className="LaneTests" name="Passes" /></UnitTest>
-              </TestDefinitions>
-              <Results><UnitTestResult testId="test-1" testName="LaneTests.Passes" outcome="Passed" /></Results>
-              <ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" notExecuted="0" /></ResultSummary>
-            </TestRun>
-            """;
+        lane.SetPassingResult();
         await lane.Poll(new(null, "first-beat", Exit: 1, Stderr: "scp.exe: status.json: No such file or directory"),
             lane.Transport.Listed());
         await lane.DecideHealthy();
@@ -51,6 +43,16 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
         Assert.Equal(1, row.Attempt.Poll.FailedPollCount);
         Assert.DoesNotContain(lane.Transport.Fake.Calls, call => call.Arguments[^1].EndsWith(".cancel", StringComparison.Ordinal));
     }
+
+    private const string PassingTrx = """
+            <TestRun>
+              <TestDefinitions>
+                <UnitTest id="test-1" name="LaneTests.Passes"><TestMethod className="LaneTests" name="Passes" /></UnitTest>
+              </TestDefinitions>
+              <Results><UnitTestResult testId="test-1" testName="LaneTests.Passes" outcome="Passed" /></Results>
+              <ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" notExecuted="0" /></ResultSummary>
+            </TestRun>
+            """;
 
     [Theory]
     [InlineData(4)]
@@ -130,8 +132,14 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
         focused.Configure(lease: 5);
         await using var transport = new TransportFixture();
         await transport.Submit();
+        await transport.WaitForPollStart();
         await transport.Poll(Sibling("sibling-1"), Unlisted(transport));
         Assert.Equal(0, transport.Handle.Snapshot().Poll.FailedPollCount);
+        await transport.WaitForPollStart();
+        transport.Fake.Clock.Advance(TimeSpan.FromSeconds(6));
+        await transport.Poll(Sibling("sibling-2"), Unlisted(transport));
+        await transport.WaitForPollStart();
+        await transport.Poll(Sibling("sibling-3"), Unlisted(transport));
         focused.Overrides.RemoteLaneExecutorForTests = new FakeRemoteLaneExecutor
         {
             Submit = (_, _) =>
@@ -146,11 +154,13 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
         Assert.Equal("local-passed", Assert.Single(result.Results).OutputTail);
         var focusedRow = Assert.Single(focused.Health());
         Assert.Equal(RemoteLaneOutcomeCode.LeaseExpired, focusedRow.Outcome);
-        Assert.Equal((expected, "remote-first-fallback: " + expected),
-            (Assert.Single(lane.Rows()).Reason, focusedRow.Reason));
+        Assert.Equal(expected, Assert.Single(lane.Rows()).Reason);
+        Assert.Equal("remote-first-fallback: lease-expired failed-polls=0/3 queue-wait=not-listed listed-probes=0/3 own-heartbeat=unseen",
+            focusedRow.Reason);
+        Assert.Equal(3, focusedRow.Attempt!.LeaseDecision!.Snapshot!.Poll.Count);
     }
 
-    private static Poll Own(string state, string beat) => new(FakeSshRemoteLaneTransport.Status(state), beat);
+    internal static Poll Own(string state, string beat) => new(FakeSshRemoteLaneTransport.Status(state), beat);
 
     private static Poll Sibling(string beat) => new(new()
     {
@@ -161,25 +171,26 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
         transport.Fake.Clock.GetUtcNow(),
         [SiblingAttempt + "-" + SshRemoteLaneExecutor.LaneKey(FakeSshRemoteLaneTransport.Request.Lane)], []));
 
-    private static Poll CompletedPoll(RemoteLaneRequest request) => new(new()
+    internal static Poll CompletedPoll(RemoteLaneRequest request, string heartbeat = "completed-beat") => new(new()
     {
         ["attemptId"] = request.AttemptId, ["state"] = "completed", ["executorId"] = request.ExecutorId,
         ["lane"] = request.Lane, ["filterHash"] = request.FilterHash, ["commitSha"] = request.VerifyingCommitSha,
         ["treeSha"] = request.CandidateTreeSha, ["mainSha"] = request.MainSha, ["manifestIdentity"] = request.ManifestIdentity,
         ["testSettings"] = request.TestSettings, ["exitCode"] = 0, ["trx"] = new[] { "remote.trx" }
-    }, "completed-beat");
+    }, heartbeat);
 
-    private sealed class CoordinatorFixture : IAsyncDisposable
+    internal sealed class CoordinatorFixture : IAsyncDisposable
     {
-        internal readonly TransportFixture Transport = new();
+        internal readonly TransportFixture Transport;
         private readonly CancellationTokenSource _stop = new();
         private readonly RemoteLaneCoordinator _coordinator;
         private readonly TaskCompletionSource<RemoteLaneGatedDecisionHandle> _submitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Task<RemoteLaneOutcome> _run;
         private readonly FakeRemoteLaneExecutor _executor;
 
-        internal CoordinatorFixture()
+        internal CoordinatorFixture(bool usePollEvidence = false, bool probe = true)
         {
+            Transport = new(probe);
             var template = FakeSshRemoteLaneTransport.Request;
             var check = new Check
             {
@@ -194,7 +205,7 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
                     Transport.Fake.Handle = Assert.IsType<SshRemoteLaneHandle>(submission.Handle);
                     var gate = new RemoteLaneGatedDecisionHandle(Transport.Handle, _stop.Token);
                     _submitted.SetResult(gate);
-                    return submission with { Handle = gate };
+                    return submission with { Handle = usePollEvidence ? new EvidenceHandle(Transport.Handle, gate) : gate };
                 }
             };
             _coordinator = new(new([Transport.Entry], [template.Lane], null),
@@ -209,15 +220,22 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
         }
 
         internal DateTimeOffset Now => Transport.Fake.Clock.GetUtcNow();
+        internal async Task WaitForPollStart()
+        {
+            await Completed(_submitted.Task, "SSH handle submitted");
+            await Transport.WaitForPollStart();
+        }
+
+        internal void SetPassingResult() => Transport.Fake.FetchContents["remote.trx"] = PassingTrx;
         internal RemoteLaneRequest Request => Assert.Single(_executor.Requests);
         internal void Advance(int seconds) => Transport.Fake.Clock.Advance(TimeSpan.FromSeconds(seconds));
         internal IReadOnlyList<RemoteExecutorHealthRecord> Rows() =>
             RemoteExecutorHealthLedger.ReadAll(RemoteExecutorHealthLedger.ResolveStorePath(Transport.Fake.Root));
 
-        internal async Task Poll(Poll poll, Probe probe)
+        internal async Task Poll(Poll poll, Probe? probe = null)
         {
             await Completed(_submitted.Task, "SSH handle submitted");
-            await Transport.Poll(poll, probe);
+            await Transport.Poll(poll, probe ?? new(null));
         }
 
         internal async Task DecideHealthy()
@@ -260,5 +278,20 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
             await Transport.DisposeAsync();
             _stop.Dispose();
         }
+    }
+
+    internal sealed class EvidenceHandle(SshRemoteLaneHandle inner, RemoteLaneGatedDecisionHandle gate)
+        : IRemoteLaneHandle, IRemoteLaneLeaseEvidenceSource, IRemoteLaneAttemptDiagnosticsSource, IRemoteLaneQueuedJobCancellation
+    {
+        public DateTimeOffset? NewestHeartbeat => gate.NewestHeartbeat;
+        public bool HasStartedExecution => inner.HasStartedExecution;
+        public TimeSpan? ExecutionElapsed => inner.ExecutionElapsed;
+        public RemoteLaneResult? TryGetResult() => gate.TryGetResult();
+        public RemoteLaneLeaseVerdict EvaluateLease(DateTimeOffset heartbeat, TimeSpan lease) => inner.EvaluateLease(heartbeat, lease);
+        public RemoteLaneHandleDiagnostics Snapshot() => inner.Snapshot();
+        public Task<RemoteLaneRunnerLogCapture> CaptureRunnerLogAsync(CancellationToken token) => inner.CaptureRunnerLogAsync(token);
+        public void Abandon() => inner.Abandon();
+        public void RequestQueuedJobCancellation() => inner.RequestQueuedJobCancellation();
+        public Task<TimeSpan?> ReadCanceledExecutionElapsedAsync() => inner.ReadCanceledExecutionElapsedAsync();
     }
 }
