@@ -170,7 +170,7 @@ public sealed class CliRemoteLaneSelfTestCommandTests
         ["state"] = "completed", ["attemptId"] = attempt, ["executorId"] = "one", ["lane"] = Lane,
         ["filterHash"] = GoalAcceptanceVerifier.ShortHash(Filter), ["commitSha"] = Sha, ["treeSha"] = "tree",
         ["mainSha"] = Sha, ["manifestIdentity"] = "remote-lane-selftest", ["exitCode"] = 0,
-        ["trx"] = new[] { "one.trx", "two.trx" }
+        ["trx"] = new[] { FakeSshRemoteLaneTransport.RunnerTrxOne, FakeSshRemoteLaneTransport.RunnerTrxTwo }
     };
     private static void Configure(string root)
     {

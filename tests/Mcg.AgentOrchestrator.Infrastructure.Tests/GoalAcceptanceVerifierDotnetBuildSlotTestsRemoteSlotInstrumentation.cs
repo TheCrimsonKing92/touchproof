@@ -193,7 +193,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
                 fields["state"] = "completed"; fields["commitSha"] = job.GetProperty("sha").GetString();
                 // The host retains receipts by basename, so concurrent lanes need distinct names.
                 var index = Enumerable.Range(0, _lanes).Single(index => Lane(index) == job.GetProperty("lane").GetString());
-                fields["treeSha"] = "candidate-tree"; fields["exitCode"] = 0; fields["trx"] = new[] { $"remote-lane-{index}.trx" };
+                fields["treeSha"] = "candidate-tree"; fields["exitCode"] = 0;
+                fields["trx"] = new[] { $"summary-Infrastructure-{index + 1}-r1--LaneTests-0123456789abcdef.trx" };
                 if (_resources)
                 {
                     fields["testHostCpuSeconds"] = 12.5; fields["testHostPeakWorkingSetBytes"] = 4096;

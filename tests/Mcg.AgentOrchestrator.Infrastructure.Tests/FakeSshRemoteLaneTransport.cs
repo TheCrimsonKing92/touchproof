@@ -6,6 +6,9 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // No child processes. Poll input and completion are explicit events owned by the test.
 internal sealed class FakeSshRemoteLaneTransport : IAsyncDisposable
 {
+    internal const string RunnerTrxOne = "summary-Infrastructure-1-r1--FullyQualifiedName-LaneTests-0123456789abcdef.trx";
+    internal const string RunnerTrxTwo = "summary-Infrastructure-2-r1--FullyQualifiedName-LaneTests-0123456789abcdef.trx";
+
     internal sealed record Call(string[] Arguments, string Directory, TimeSpan Bound);
     internal sealed record Poll(Dictionary<string, object?>? Status, string Heartbeat = "executor-time", int Exit = 0,
         bool TimedOut = false, bool Malformed = false, string? Stderr = null);
@@ -101,7 +104,7 @@ internal sealed class FakeSshRemoteLaneTransport : IAsyncDisposable
         ["attemptId"] = Request.AttemptId, ["state"] = state, ["executorId"] = "reported-executor",
         ["lane"] = "reported-lane", ["filterHash"] = "reported-filter", ["commitSha"] = "reported-commit",
         ["treeSha"] = "reported-tree", ["mainSha"] = "reported-main", ["manifestIdentity"] = "reported-manifest",
-        ["exitCode"] = 7, ["trx"] = new[] { "one.trx", "two.trx" }, ["error"] = "executor-checkout-failed"
+        ["exitCode"] = 7, ["trx"] = new[] { RunnerTrxOne, RunnerTrxTwo }, ["error"] = "executor-checkout-failed"
     };
     public async ValueTask DisposeAsync()
     {

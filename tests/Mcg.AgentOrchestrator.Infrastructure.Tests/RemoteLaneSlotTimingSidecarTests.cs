@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Parallel-safe: each test owns its filesystem, fake transport and completion events; no child processes.
 public sealed class RemoteLaneSlotTimingSidecarTests
 {
-    private const string TrxName = "heavy.trx";
+    private const string TrxName = FakeSshRemoteLaneTransport.RunnerTrxOne;
     private static string SidecarName => Path.GetFileName(LaneSlotTimingReader.PathFor(TrxName));
 
     [Xunit.Fact]
@@ -241,7 +241,7 @@ public sealed class RemoteLaneSlotTimingSidecarTests
     {
         var script = File.ReadAllText(Path.Combine(VerifiedRepositoryRoot.Find(),
             "scripts", "executor", "tools", "Invoke-ExecutorLane.ps1"));
-        Assert.Contains("'" + SidecarName["heavy".Length..] + "'", script);
+        Assert.Contains("'" + SidecarName[Path.GetFileNameWithoutExtension(TrxName).Length..] + "'", script);
     }
 
     private static Dictionary<string, object?> Status(bool advertise)

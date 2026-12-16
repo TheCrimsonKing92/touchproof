@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
+using static FakeSshRemoteLaneTransport;
 
 public sealed class SshRemoteLaneStatusTrxTests
 {
@@ -8,6 +9,7 @@ public sealed class SshRemoteLaneStatusTrxTests
     [Xunit.InlineData("""{"state":"completed","exitCode":29,"seconds":1051,"trx":[]}""", 29)]
     [Xunit.InlineData("""{"state":"completed","exitCode":26,"seconds":155,"trx":[]}""", 26)]
     [Xunit.InlineData("""{"state":"completed","exitCode":24,"seconds":103,"trx":[]}""", 24)]
+    [Xunit.InlineData("""{"state":"completed","exitCode":29,"trx":["retained.trx"]}""", 29)]
     public void RecordedExecutorFailureKeepsExitWithoutTrx(string json, int expectedExit)
     {
         var (exit, names) = Parse(json).Completion();
@@ -17,6 +19,7 @@ public sealed class SshRemoteLaneStatusTrxTests
 
     [Xunit.Theory]
     [Xunit.InlineData("""{"exitCode":0,"trx":[]}""", "no-trx-produced exitCode=0")]
+    [Xunit.InlineData("""{"exitCode":0,"trx":["retained.trx"]}""", "no-trx-produced exitCode=0")]
     [Xunit.InlineData("""{"exitCode":0}""", "missing-trx")]
     [Xunit.InlineData("""{"exitCode":29}""", "missing-trx")]
     [Xunit.InlineData("""{"trx":[]}""", "missing-or-invalid-exitCode")]
@@ -43,8 +46,11 @@ public sealed class SshRemoteLaneStatusTrxTests
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData("\"one.trx\"", new[] { "one.trx" })]
-    [Xunit.InlineData("[\"one.trx\",\"two.trx\"]", new[] { "one.trx", "two.trx" })]
+    [Xunit.InlineData("\"" + RunnerTrxOne + "\"", new[] { RunnerTrxOne })]
+    [Xunit.InlineData("[\"" + RunnerTrxTwo + "\",\"" + RunnerTrxOne + "\",\"" + RunnerTrxTwo + "\"]",
+        new[] { RunnerTrxTwo, RunnerTrxOne, RunnerTrxTwo })]
+    [Xunit.InlineData("\"summary-Mcg.AgentOrchestrator.Infrastructure.Tests-1-r1-FullyQualifiedName-RemoteLaneExecutorConfigurationTests.trx\"",
+        new[] { "summary-Mcg.AgentOrchestrator.Infrastructure.Tests-1-r1-FullyQualifiedName-RemoteLaneExecutorConfigurationTests.trx" })]
     public void ValidStringAndArrayKeepNamesAndOrder(string trxJson, string[] expected)
     {
         var (exit, names) = Parse($"{{\"exitCode\":0,\"trx\":{trxJson}}}").Completion();
@@ -82,16 +88,20 @@ public sealed class SshRemoteLaneStatusTrxTests
     [Xunit.Theory]
     [Xunit.InlineData("A_z-09.test.trx")]
     [Xunit.InlineData("..trx")]
-    public void ValidNamesAreNotSanitized(string name)
+    [Xunit.InlineData("Summary-Infrastructure-1-r1--LaneTests-0123456789abcdef.trx")]
+    [Xunit.InlineData("summary-Infrastructure.trx")]
+    [Xunit.InlineData("xsummary-Infrastructure-1-r1--LaneTests-0123456789abcdef.trx")]
+    public void IgnoredNamesAreNotSanitized(string name)
     {
-        Assert.Equal(name, RemoteLaneStatusValueText.Sanitize(name));
-        Assert.Equal(new[] { name }, WithNames(new[] { name }).Completion().Names);
+        var status = WithNames([name]);
+        Assert.Empty(status.Completion().Names);
+        Assert.Equal(new[] { name }, status.IgnoredTrx());
     }
 
     [Xunit.Fact]
     public void ValidLongNameIsAcceptedWithoutTruncation()
     {
-        var name = new string('a', 300) + ".trx";
+        var name = "summary-Infrastructure-1-r1--" + new string('a', 300) + "-0123456789abcdef.trx";
         Assert.Equal(new[] { name }, WithNames(new[] { name }).Completion().Names);
     }
 
@@ -102,6 +112,66 @@ public sealed class SshRemoteLaneStatusTrxTests
     {
         Assert.Equal(expected, Assert.Throws<RemoteLaneTransportException>(
             () => Parse($"{{\"exitCode\":29,\"trx\":{trxJson}}}").Completion()).Message);
+    }
+
+    [Xunit.Fact]
+    public async Task RunnerSummaryIsFetchedAndRetainedTrxIsIgnoredIntoHealthRecord()
+    {
+        const string retained = "retained.trx";
+        string[] names = [RunnerTrxOne, retained];
+        var status = Parse(JsonSerializer.Serialize(new { exitCode = 0, trx = names }));
+        Assert.Equal(new[] { RunnerTrxOne }, status.Completion().Names);
+        Assert.Equal(new[] { retained }, status.IgnoredTrx());
+
+        await using var lane = new RemoteLaneLeaseFirstPollMissTests.CoordinatorFixture(usePollEvidence: true);
+        lane.SetPassingResult();
+        var fake = lane.Transport.Fake;
+        fake.FetchContents[retained] = "<TestRun><Results /></TestRun>";
+        await lane.WaitForPollStart();
+        var completed = RemoteLaneLeaseFirstPollMissTests.CompletedPoll(lane.Request);
+        completed.Status!["trx"] = names;
+        await lane.Poll(completed);
+
+        var outcome = await lane.Finish();
+        Assert.NotNull(outcome.Accepted);
+        Assert.True(outcome.Accepted.Passed);
+        var fetch = Assert.Single(fake.Calls.SelectMany(call => call.Arguments)
+            .Where(argument => argument.EndsWith(".trx", StringComparison.Ordinal)));
+        Assert.EndsWith("/" + RunnerTrxOne, fetch);
+        var row = Assert.Single(lane.Rows());
+        Assert.Equal(RemoteLaneOutcomeCode.Accepted, row.Outcome);
+        Assert.Equal(new[] { retained }, row.IgnoredTrx);
+
+        using var json = JsonDocument.Parse(Assert.Single(File.ReadLines(RemoteExecutorHealthLedger.ResolveStorePath(fake.Root))));
+        Assert.Equal(retained, Assert.Single(json.RootElement.GetProperty("ignored_trx").EnumerateArray()).GetString());
+    }
+
+    [Xunit.Fact]
+    public async Task IgnoredNamesSurviveLaterPollsAndFetchFailure()
+    {
+        await using var lane = new RemoteLaneLeaseFirstPollMissTests.CoordinatorFixture(usePollEvidence: true);
+        await lane.WaitForPollStart();
+        var own = Status("running");
+        own["attemptId"] = lane.Request.AttemptId;
+        own["trx"] = new[] { "first.trx", "retained.trx" };
+        await lane.Poll(new(own));
+        await lane.DecideHealthy();
+        var sibling = Status("running");
+        sibling["attemptId"] = "sibling";
+        sibling["trx"] = new[] { "sibling.trx" };
+        await lane.Poll(new(sibling));
+        await lane.DecideHealthy();
+
+        lane.Transport.Fake.FailFetchName = RunnerTrxOne;
+        var completed = RemoteLaneLeaseFirstPollMissTests.CompletedPoll(lane.Request);
+        completed.Status!["trx"] = new[] { RunnerTrxOne, "retained.trx", "last.trx" };
+        await lane.Poll(completed);
+
+        Assert.Null((await lane.Finish()).Accepted);
+        var row = Assert.Single(lane.Rows());
+        Assert.Equal(RemoteLaneOutcomeCode.Unreachable, row.Outcome);
+        Assert.Contains("result-fetch-failed", row.Reason);
+        Assert.Equal(new[] { "first.trx", "retained.trx", "last.trx" }, row.IgnoredTrx);
     }
 
     private static SshRemoteLaneStatus WithNames(string[] names) =>
