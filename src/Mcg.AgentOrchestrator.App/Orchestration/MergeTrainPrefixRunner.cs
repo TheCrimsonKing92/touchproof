@@ -9,13 +9,18 @@ internal static class MergeTrainPrefixRunner
     internal static MergeTrainPrefixBisection.Runner Create(OrchestratorWorkspace workspace,
         IGoalAcceptanceVerifier verifier, GoalWorktreeCleanupHooks cleanupHooks, GoalId diagnosticGoal,
         Func<string, CancellationToken, DotnetBuildEnvironmentLease> acquireLease) =>
+        Create(workspace, verifier, cleanupHooks, diagnosticGoal, (runId, _, token) => acquireLease(runId, token));
+
+    internal static MergeTrainPrefixBisection.Runner Create(OrchestratorWorkspace workspace,
+        IGoalAcceptanceVerifier verifier, GoalWorktreeCleanupHooks cleanupHooks, GoalId diagnosticGoal,
+        Func<string, string?, CancellationToken, DotnetBuildEnvironmentLease> acquireLease) =>
         (prefix, main, tests, token) =>
         {
             var selection = ConductorAcceptanceCohortFocusedAttribution.TrySelect(tests.ToArray(), []);
             if (selection is null) return null;
             using var partition = Compose(workspace, main, prefix, cleanupHooks);
             var runId = "train-bisection-" + Guid.NewGuid().ToString("N");
-            using var lease = acquireLease(runId, token);
+            using var lease = acquireLease(runId, partition.TreeRevision, token);
             using var build = new MergeTrainReproductionBuildScope(lease.Environment);
             var tree = MergeTrainReproductionTree.Read(partition.Path);
             if (tree != partition.TreeRevision) return null;
