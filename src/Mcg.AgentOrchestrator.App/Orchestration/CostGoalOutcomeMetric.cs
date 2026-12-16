@@ -270,25 +270,47 @@ internal static class CostGoalOutcomeMetric
         BacklogItem? item, OrchestratorWorkspace workspace, string? overrideReason)
     {
         var parsed = Parse(markdown);
+        var filedAt = DateTimeOffset.UtcNow;
+        var ticks = parsed.Metrics.Any(line => TickStepName(line.Name) is not null)
+            ? TickStepLedgerReader.Read(workspace.ConductEventsLogPath, filedAt.AddDays(-1)) : [];
+        IReadOnlyList<OutcomeMetricBaseline> baselines = parsed.Metrics.Count == 0 ? [] : CaptureBaselines(parsed.Metrics,
+            ReadRecordedGates(workspace.OrchestratorDirectory, filedAt), filedAt, ticks);
+
         if (source is not null && IsCostBrief(markdown, item is not null && IsCostBacklogItem(item, workspace)))
         {
             var check = DescribeCheck(parsed);
+            var baselineFailures = string.Join(" | ", MissingSourceBaselines(baselines).Distinct().Select(identity =>
+                $"metric '{identity.Name}'" + (identity.Class is null ? "" : $" class '{identity.Class}'") +
+                " has no recorded baseline source"));
+            if (baselineFailures.Length > 0)
+                check = new(check.Name, false, check.Passed ? baselineFailures : $"{check.Detail} | {baselineFailures}");
+
             if (!check.Passed)
             {
-                if (overrideReason is null)
+                if (string.IsNullOrWhiteSpace(overrideReason))
                     throw new InvalidOperationException($"{check.Name} failed: {check.Detail} Use {OverrideFlag} <reason> to file anyway.");
                 new ConductEventLogWriter(workspace.ConductEventsLogPath).Append("cost-goal-outcome-metric-override", null,
                     $"reason={overrideReason}; failedChecks={check.Name}; detail={check.Detail}; backlogItem={item?.Id ?? "none"}; source={source}");
             }
         }
 
-        if (parsed.Metrics.Count == 0) return null;
-        var filedAt = DateTimeOffset.UtcNow;
-        var ticks = parsed.Metrics.Any(line => TickStepName(line.Name) is not null)
-            ? TickStepLedgerReader.Read(workspace.ConductEventsLogPath, filedAt.AddDays(-1)) : [];
-        var baselines = CaptureBaselines(parsed.Metrics, ReadRecordedGates(workspace.OrchestratorDirectory, filedAt),
-            filedAt, ticks);
-        return new(filedAt, item?.Id, baselines);
+        return baselines.Count == 0 ? null : new(filedAt, item?.Id, baselines);
+    }
+
+    private static IEnumerable<(string Name, string? Class)> MissingSourceBaselines(
+        IReadOnlyList<OutcomeMetricBaseline> baselines)
+    {
+        foreach (var baseline in baselines)
+        {
+            if (baseline.Line.Name is ProcessLaunches or GateTestCpuSeconds &&
+                baseline.Value is null && baseline.Reason is "baseline-unavailable" or "no-gate-source")
+                yield return (baseline.Line.Name, baseline.Line.Class);
+
+            // Guards have no reason field, so check the measured value directly.
+            if (baseline.Line.Guard is { Name: ProcessLaunches or GateTestCpuSeconds } guard &&
+                baseline.Guard?.Value is null)
+                yield return (guard.Name, null);
+        }
     }
 
     internal static IEnumerable<OutcomeGateObservation> ReadRecordedGates(

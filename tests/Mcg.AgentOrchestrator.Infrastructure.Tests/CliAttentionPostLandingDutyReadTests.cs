@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
@@ -155,6 +156,165 @@ public sealed class CliAttentionPostLandingDutyReadTests : Xunit.IClassFixture<I
             payload.EnumerateObject().Select(property => property.Name));
         Assert.DoesNotContain("postLandingDuties", output);
         Assert.DoesNotContain(Assert.Single(fixture.Goal.OutstandingPostLandingDuties).Id, output);
+    }
+
+    [Theory]
+    [InlineData("attention")]
+    [InlineData("attention list")]
+    [InlineData("attention show")]
+    public async Task TextRoutes_ReadProjectionWithoutGateEvidence(string command)
+    {
+        using var fixture = await CreateLandedFixture(archive: false);
+        var queries = new ProjectionRecordingQueries(
+            SqliteOrchestratorStateRepository.OpenReadOnly(fixture.Workspace.SqliteStatePath));
+
+        CaptureTextRoute(command, queries, fixture.Workspace);
+
+        Assert.False(Assert.Single(queries.ProjectionOptions).IncludeGateEvidence);
+    }
+
+    [Theory]
+    [InlineData("attention")]
+    [InlineData("attention list")]
+    [InlineData("attention show")]
+    public async Task TextRoutes_ArchivedGateGoals_SkipArchiveReadsAndMatchGateEnabledOutput(string command)
+    {
+        const int archiveCount = 100;
+        const string archivePayloadSelect = "SELECT snapshot_json FROM goal_snapshot_archive WHERE goal_id = $id";
+        const string activeSelector = "ActiveGoalRequiredTests";
+        const string waitQuestion = "Review the fixture goal";
+        var root = SharedTestSupport.CreateTempDirectory();
+        try
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            StateDbMigrations.EnsureUpToDate(workspace.SqliteStatePath);
+            _ = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+            var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+
+            var clock = new ArchiveFixtureClock();
+            var kernel = new AgentOrchestratorKernel(clock);
+            var archivedIds = new List<string>();
+            for (var index = 1; index <= archiveCount; index++)
+            {
+                var goal = kernel.CreateGoal(new GoalId($"{index:x8}aaaaaaaaaaaaaaaaaaaaaaaa"), "Archived goal");
+                archivedIds.Add(goal.Id.Value);
+                var snapshot = kernel.ExportGoalSnapshot(goal.Id);
+                kernel.ReplaceGoalWithSnapshot(snapshot with
+                {
+                    Status = GoalStatus.Completed,
+                    TerminatedAt = clock.UtcNow,
+                    Tasks = snapshot.Tasks.Select(task => task with { Status = WorkTaskStatus.Completed }).ToArray(),
+                    GateTestObligations = [new("gate-" + goal.Id.Value, goal.AuthoritativeBrief.Version,
+                        ["ArchivedGoalRequiredTests"], null, "Pending", clock.UtcNow)]
+                });
+            }
+
+            var gateGoal = kernel.CreateGoal(new GoalId("aaaaaaaa111111111111111111111111"), "Active gate goal");
+            var waitingGoal = kernel.CreateGoal(new GoalId("bbbbbbbb111111111111111111111111"), "Waiting goal");
+            var unrelatedGoal = kernel.CreateGoal(new GoalId(Unrelated), "Unrelated live goal");
+            var agents = AgentCatalog.Default().Agents;
+            foreach (var goal in new[] { gateGoal, waitingGoal, unrelatedGoal })
+                kernel.ActivateGoal(goal.Id, agents);
+            kernel.RequestHumanInput(waitingGoal.Id, null, waitQuestion, HumanWaitKind.RiskReview);
+            kernel.ReplaceGoalWithSnapshot(kernel.ExportGoalSnapshot(gateGoal.Id) with
+            {
+                GateTestObligations = [new("gate-" + gateGoal.Id.Value, gateGoal.AuthoritativeBrief.Version,
+                    [activeSelector], null, "Pending", clock.UtcNow)]
+            });
+            await repository.SaveAsync(kernel);
+            Assert.Equal(archiveCount, await repository.ArchiveTerminalGoalSnapshotsAsync(
+                clock.UtcNow.AddDays(1), compressSnapshots: true));
+
+            var statements = new List<string>();
+            var reads = new List<GoalSnapshotReadObservation>();
+            ProjectionRecordingQueries OpenQueries(bool forceGateEvidence = false) =>
+                new(new SqliteOrchestratorStateRepository(workspace.SqliteStatePath, statements.Add,
+                    telemetryOptions: null, readObserver: reads.Add), forceGateEvidence);
+
+            var reference = OpenQueries(forceGateEvidence: true);
+            var referenceOutput = CaptureTextRoute(command, reference, workspace);
+            Assert.Equal(archiveCount, statements.Count(statement => statement == archivePayloadSelect));
+            Assert.Equal(archivedIds, reads.Where(read => read.Operation == "attention-archive-decode")
+                .Select(read => read.GoalId).OrderBy(id => id, StringComparer.Ordinal));
+
+            statements.Clear();
+            reads.Clear();
+            var optimized = OpenQueries();
+            var output = CaptureTextRoute(command, optimized, workspace);
+
+            Assert.DoesNotContain(statements, statement => statement == archivePayloadSelect);
+            Assert.DoesNotContain(reads, read => read.Operation == "attention-archive-decode");
+            Assert.Equal(referenceOutput, output);
+            Assert.Equal(Assert.Single(reference.LoadCalls), Assert.Single(optimized.LoadCalls));
+            Assert.Equal(reference.LoadedGoalIds, optimized.LoadedGoalIds);
+            Assert.Contains(waitQuestion, output);
+
+            var show = command == "attention show";
+            GoalId[] expectedIds = show ? [gateGoal.Id, waitingGoal.Id] : [waitingGoal.Id];
+            Assert.Equal(expectedIds, optimized.LoadedGoalIds.OrderBy(id => id.Value, StringComparer.Ordinal));
+            if (show)
+            {
+                Assert.Contains(
+                    $"Gate evidence: identity=null goal={gateGoal.Id} owner=acceptance-gate availability=post-implementation next=Acceptance executes [{activeSelector}]",
+                    output);
+            }
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    private static string CaptureTextRoute(string command, IOrchestratorStateQueries queries, OrchestratorWorkspace workspace)
+    {
+        var args = command.Split(' ');
+        IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
+        var profiles = WorkerProfileCatalog.Default();
+        Goal? currentGoal = null;
+        var providers = new InMemoryModelProviderRegistry([]);
+        return AsyncLocalConsoleRouter.Capture(() => Assert.True(
+            CliAttentionQueryCommand.TryExecute(args, queries, workspace, providers,
+                ref agents, ref profiles, ref currentGoal)));
+    }
+
+    private sealed class ArchiveFixtureClock : IClock
+    {
+        // The text renderer clamps future wait ages to zero, keeping the full output deterministic.
+        public DateTimeOffset UtcNow => new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    }
+
+    private sealed class ProjectionRecordingQueries(IOrchestratorStateQueries inner, bool forceGateEvidence = false)
+        : IOrchestratorStateQueries
+    {
+        internal List<AttentionProjectionReadOptions> ProjectionOptions { get; } = [];
+        internal List<GoalId[]> LoadCalls { get; } = [];
+        internal List<GoalId> LoadedGoalIds { get; } = [];
+
+        public Task<AttentionReadProjection?> ReadAttentionProjectionAsync(CancellationToken cancellationToken = default) =>
+            ReadAttentionProjectionAsync(new AttentionProjectionReadOptions(), cancellationToken);
+
+        public Task<AttentionReadProjection?> ReadAttentionProjectionAsync(AttentionProjectionReadOptions options,
+            CancellationToken cancellationToken)
+        {
+            ProjectionOptions.Add(options);
+            return inner.ReadAttentionProjectionAsync(
+                forceGateEvidence ? options with { IncludeGateEvidence = true } : options, cancellationToken);
+        }
+
+        public Task<IReadOnlyList<GoalSummary>> ListGoalMetadataAsync(CancellationToken cancellationToken = default) =>
+            inner.ListGoalMetadataAsync(cancellationToken);
+
+        public Task<IReadOnlyList<HumanInputRequestSnapshot>> ListOpenHumanInputRequestsAsync(CancellationToken cancellationToken = default) =>
+            inner.ListOpenHumanInputRequestsAsync(cancellationToken);
+
+        public Task<IReadOnlyList<GoalId>> ListGateTestObligationGoalIdsAsync(IReadOnlyCollection<GoalId>? goalIds = null,
+            CancellationToken cancellationToken = default) => inner.ListGateTestObligationGoalIdsAsync(goalIds, cancellationToken);
+
+        public async Task<AgentOrchestratorKernel> LoadGoalsAsync(IReadOnlyCollection<GoalId> goalIds,
+            CancellationToken cancellationToken = default)
+        {
+            LoadCalls.Add(goalIds.ToArray());
+            var loaded = await inner.LoadGoalsAsync(goalIds, cancellationToken);
+            LoadedGoalIds.AddRange(loaded.Goals.Select(goal => goal.Id));
+            return loaded;
+        }
     }
 
     private static string[] JsonArgs(string form, string goalId) => form switch
