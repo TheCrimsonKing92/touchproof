@@ -1211,12 +1211,16 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     replayRejection: replayRejection);
             }
 
-            if (RetainedFailedFocusedEvidenceReader.TryRead(current, candidate, dispatchKind, focusedEvidenceRequest, requestContext) is { } retained) return retained;
+            if (RetainedFailedFocusedEvidenceReader.TryRead(current, candidate, dispatchKind, focusedEvidenceRequest,
+                    requestContext, out var reuseRefusal) is { } retained)
+                return retained;
 
             relaunchProvenance = BuildRelaunchProvenance(current, candidate, dispatchKind, focusedEvidenceRequest,
                 requestContext, IsTerminalWithoutRunOutcome(current.Outcome)
                     ? PreReviewEvidenceRelaunchTrigger.DidNotRunRetry
-                    : PreReviewEvidenceRelaunchTrigger.ReconciledFallthrough);
+                    : PreReviewEvidenceRelaunchTrigger.ReconciledFallthrough) is { } built
+                ? built with { ReuseRefusal = reuseRefusal.ToWireValue() }
+                : null;
             current = null;
         }
 
