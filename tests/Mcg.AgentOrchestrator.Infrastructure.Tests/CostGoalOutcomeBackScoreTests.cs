@@ -473,7 +473,118 @@ public sealed class CostGoalOutcomeBackScoreTests : IDisposable
         if (!hasReplacement)
             store.Write(goal, scored with { BackScored = [entry with { Replacement = null }] });
 
-        AssertNoRewrite(goal, CreateSweep(_ => throw new InvalidOperationException("Final line requested the brief.")));
+        List<GoalId> briefRequests = [];
+        AssertNoRewrite(goal, CreateSweep(id =>
+        {
+            briefRequests.Add(id);
+            return $"Reduce launches in {TargetClass} and {OtherClass}.";
+        }));
+        Assert.Equal(goal, Assert.Single(briefRequests));
+    }
+
+    [Fact]
+    public void Run_FinalWholeGateLine_RescoresOnceOnBriefNamedClass()
+    {
+        var goal = BackScoreWholeGateLaunches();
+        var wholeGate = Assert.Single(store.Read(goal)!.BackScored);
+        Assert.Equal(new OutcomeMetricBaseline(Launches, null, 0, "no-gate-source"), wholeGate.OriginalBaseline);
+        Assert.Equal(new OutcomeMetricBaseline(Launches, 2000, 3, null), wholeGate.Recomputed);
+        var wholeGateVerdict = new CostGoalOutcomeResult(0, Launches, CostGoalOutcomeState.Missed, 2000, 1700,
+            3, 3, "whole-gate totals");
+        Assert.Equal(wholeGateVerdict, wholeGate.Replacement);
+        var originalEvent = Assert.Single(ReadVerdictEvents());
+        Assert.Equal($"outcome-verdict:{goal}:0:missed:back-scored", originalEvent.EventId);
+
+        List<GoalId> briefRequests = [];
+        Run(CreateSweep(id =>
+        {
+            briefRequests.Add(id);
+            return $"Reduce launches in {TargetClass}.";
+        }));
+
+        Assert.Equal(goal, Assert.Single(briefRequests));
+        var scored = store.Read(goal)!;
+        var scoped = Launches with { Class = TargetClass };
+        var baseline = new OutcomeMetricBaseline(scoped, 1000, 3, null);
+        var verdict = new CostGoalOutcomeResult(0, scoped, CostGoalOutcomeState.Met, 1000, 700, 3, 3,
+            $"class {TargetClass}");
+        Assert.Equal(baseline, Assert.Single(scored.Filing.Baselines));
+        Assert.Equal(verdict, Assert.Single(scored.FinalVerdicts));
+        Assert.Equal(new CostGoalOutcomeBackScoreEntry(0, wholeGateVerdict, wholeGate.Recomputed, baseline,
+            "class-rescored", Replacement: verdict, Prior: wholeGate), Assert.Single(scored.BackScored));
+        Assert.Equal(0, Assert.Single(scored.EmittedLines));
+        Assert.Collection(ReadVerdictEvents(),
+            row => Assert.Equal(originalEvent, row),
+            row =>
+            {
+                Assert.Equal($"outcome-verdict:{goal}:0:met:class-rescored", row.EventId);
+                Assert.Contains($"reason=class {TargetClass} provenance=class-rescored", row.Detail);
+            });
+    }
+
+    [Theory]
+    [InlineData("Reduce launches across the gate.")]
+    [InlineData("Reduce launches in " + TargetClass + " and " + OtherClass + ".")]
+    [InlineData("Reduce launches in " + LaterClass + ".")]
+    public void Run_FinalWholeGateLineWithoutUniquePriorClass_LeavesRecordByteIdentical(string brief)
+    {
+        var goal = BackScoreWholeGateLaunches();
+        WriteGate(FiledAt, 1000, className: LaterClass);
+
+        List<GoalId> briefRequests = [];
+        AssertNoRewrite(goal, CreateSweep(id =>
+        {
+            briefRequests.Add(id);
+            return brief;
+        }));
+        Assert.Equal(goal, Assert.Single(briefRequests));
+    }
+
+    [Fact]
+    public void Run_FinalWholeGateLineWithNullClassRecompute_LeavesRecordByteIdentical()
+    {
+        var originalBaseline = new OutcomeMetricBaseline(Launches, null, 0, "no-gate-source");
+        var goal = WriteFinalizedRecord(originalBaseline);
+        var original = store.Read(goal)!;
+        var wholeGate = new OutcomeMetricBaseline(Launches, 2000, 3, null);
+        var final = new CostGoalOutcomeResult(0, Launches, CostGoalOutcomeState.Missed, 2000, 1700, 3, 3,
+            "whole-gate totals");
+        var entry = new CostGoalOutcomeBackScoreEntry(0, Assert.Single(original.FinalVerdicts), originalBaseline,
+            wholeGate, "back-scored", Replacement: final);
+        store.Write(goal, original with
+        {
+            Filing = original.Filing with { Baselines = [wholeGate] },
+            FinalVerdicts = [final],
+            BackScored = [entry]
+        });
+        WriteGate(FiledAt.AddHours(-1), 1000, other: 1000, className: TargetClass, otherClassName: OtherClass);
+
+        List<GoalId> briefRequests = [];
+        AssertNoRewrite(goal, CreateSweep(id =>
+        {
+            briefRequests.Add(id);
+            return $"Reduce launches in {TargetClass}.";
+        }));
+        Assert.Equal(goal, Assert.Single(briefRequests));
+    }
+
+    [Fact]
+    public void Run_ClassRescoredLine_SecondSweepLeavesRecordAndEventsUnchanged()
+    {
+        var goal = BackScoreWholeGateLaunches();
+        List<GoalId> briefRequests = [];
+        var briefSweep = CreateSweep(id =>
+        {
+            briefRequests.Add(id);
+            return $"Reduce launches in {TargetClass}.";
+        });
+
+        Run(briefSweep);
+        Assert.NotNull(Assert.Single(store.Read(goal)!.BackScored).Prior);
+        Assert.Single(ReadVerdictEvents(), row => row.EventId == $"outcome-verdict:{goal}:0:met:class-rescored");
+
+        AssertNoRewrite(goal, briefSweep);
+        Assert.Equal(goal, Assert.Single(briefRequests));
     }
 
     [Fact]
@@ -590,6 +701,15 @@ public sealed class CostGoalOutcomeBackScoreTests : IDisposable
         Assert.Empty(legacy.BackScored);
         Assert.Equal(Assert.Single(record.FinalVerdicts), Assert.Single(legacy.FinalVerdicts));
         Assert.Equal(Assert.Single(record.Filing.Baselines), Assert.Single(legacy.Filing.Baselines));
+    }
+
+    private GoalId BackScoreWholeGateLaunches()
+    {
+        var goal = WriteFinalizedRecord(new OutcomeMetricBaseline(Launches, null, 0, "no-gate-source"));
+        WriteWindow(FiledAt.AddHours(-1), 1000, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        WriteWindow(AdoptedAt, 700, other: 1000, className: TargetClass, otherClassName: OtherClass);
+        Run();
+        return goal;
     }
 
     private GoalId WriteFinalizedRecord(params OutcomeMetricBaseline[] baselines)

@@ -139,22 +139,28 @@ internal sealed class CostGoalOutcomeSweep(
         var record = store.Read(goalId);
         if (record is null) return;
         var needsRecovery = CostGoalOutcomeBackScore.HasEligibleLine(record);
+        // A recorded miss must finish applying its backlog note before its verdict can change.
+        var needsClassRescore = readBrief is not null && (record.BacklogNote is null || record.BacklogApplied) &&
+            CostGoalOutcomeBackScore.HasFinalWholeGateLine(record);
         var needsRescope = readBrief is not null && CostGoalOutcomeBackScore.HasPendingWholeGateLine(record);
-        if (needsRecovery || needsRescope)
+        if (needsRecovery || needsClassRescore || needsRescope)
         {
             var brief = readBrief is not null &&
-                (needsRescope || CostGoalOutcomeBackScore.HasEligibleLine(record, classlessOnly: true))
+                (needsClassRescore || needsRescope || CostGoalOutcomeBackScore.HasEligibleLine(record, classlessOnly: true))
                 ? readBrief(goalId)
                 : null;
             var recovered = needsRecovery ? CostGoalOutcomeBackScore.Recover(record, gates.Value, brief) : record;
-            var rescoped = needsRescope && !string.IsNullOrWhiteSpace(brief)
-                ? CostGoalOutcomeBackScore.Rescope(recovered, gates.Value, brief)
+            var rescored = needsClassRescore && !string.IsNullOrWhiteSpace(brief)
+                ? CostGoalOutcomeBackScore.RescoreOnClass(recovered, gates.Value, brief)
                 : recovered;
+            var rescoped = needsRescope && !string.IsNullOrWhiteSpace(brief)
+                ? CostGoalOutcomeBackScore.Rescope(rescored, gates.Value, brief)
+                : rescored;
             if (!ReferenceEquals(rescoped, record))
                 store.Write(goalId, record = rescoped);
 
             // A re-scoped line is evaluated on the next sweep, after its stale result is cleared.
-            if (!ReferenceEquals(rescoped, recovered)) return;
+            if (!ReferenceEquals(rescoped, rescored)) return;
         }
 
         var allFinal = record.FinalVerdicts.Count == record.Filing.Baselines.Count;
