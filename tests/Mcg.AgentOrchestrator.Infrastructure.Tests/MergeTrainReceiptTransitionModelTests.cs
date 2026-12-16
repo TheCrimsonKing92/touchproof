@@ -1,11 +1,9 @@
 using System.Globalization;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using Microsoft.Data.Sqlite;
 using static Mcg.AgentOrchestrator.Infrastructure.MergeTrainReceiptTransitions;
 
 public sealed class MergeTrainReceiptTransitionModelTests
@@ -13,94 +11,6 @@ public sealed class MergeTrainReceiptTransitionModelTests
     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
     private static readonly Generation Receipt = new("train-receipt", Start);
     private static readonly Intent Landing = new("commit", "prior", Start);
-
-    [Fact]
-    public void InfrastructureFailureReceiptRoundTripsAttributionAndLegacyPayloadStillReads()
-    {
-        var directory = SharedTestSupport.CreateTempDirectory();
-        try
-        {
-            const string code = AcceptanceCohortInfrastructureReasonCodes.TrxEvidenceIncoherent;
-            const string detail = "retained.trx has incoherent TRX evidence.";
-            var database = Path.Combine(directory, "train.db");
-            var store = new MergeTrainAcceptanceStore(database, new ModelClock());
-            var input = CreateReleaseReceipt(directory) with
-            {
-                Outcome = MergeTrainGateOutcome.InfrastructureFailure,
-                ValidForLanding = false,
-                GateTestResultPaths = [],
-                InfrastructureReasonCode = code,
-                InfrastructureDetail = detail
-            };
-            store.SaveGateReceipt(input);
-
-            var reopened = new MergeTrainAcceptanceStore(database, new ModelClock());
-            var reread = Assert.IsType<MergeTrainReceipt>(reopened.TryReadReceipt(input.Identity.Value));
-            Assert.Equal(MergeTrainGateOutcome.InfrastructureFailure, reread.Outcome);
-            Assert.Equal(code, reread.InfrastructureReasonCode);
-            Assert.Equal(detail, reread.InfrastructureDetail);
-
-            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-            { DataSource = database, Pooling = false }.ToString());
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.Parameters.AddWithValue("$train", input.Identity.Value);
-            command.CommandText = "SELECT payload_json FROM merge_train_receipts WHERE train_id=$train;";
-            using var payload = JsonDocument.Parse(Assert.IsType<string>(command.ExecuteScalar()));
-            Assert.Equal(code, payload.RootElement.GetProperty("infrastructureReasonCode").GetString());
-            Assert.Equal(detail, payload.RootElement.GetProperty("infrastructureDetail").GetString());
-
-            command.CommandText = """
-                UPDATE merge_train_receipts
-                SET payload_json=json_remove(payload_json, '$.infrastructureReasonCode', '$.infrastructureDetail')
-                WHERE train_id=$train;
-                """;
-            Assert.Equal(1, command.ExecuteNonQuery());
-            var legacy = Assert.IsType<MergeTrainReceipt>(reopened.TryReadReceipt(input.Identity.Value));
-            Assert.Equal(MergeTrainGateOutcome.InfrastructureFailure, legacy.Outcome);
-            Assert.Null(legacy.InfrastructureReasonCode);
-            Assert.Null(legacy.InfrastructureDetail);
-        }
-        finally { SharedTestSupport.RemoveTempDirectory(directory); }
-    }
-
-    [Theory]
-    [InlineData(MergeTrainGateOutcome.Passed)]
-    [InlineData(MergeTrainGateOutcome.InfrastructureFailure)]
-    public void SaveGateReceipt_NormalizesAttributionForFinalOutcome(MergeTrainGateOutcome outcome)
-    {
-        var directory = SharedTestSupport.CreateTempDirectory();
-        try
-        {
-            var store = new MergeTrainAcceptanceStore(Path.Combine(directory, "train.db"), new ModelClock());
-            var passing = CreateReleaseReceipt(directory);
-            var receipt = outcome == MergeTrainGateOutcome.Passed
-                ? passing with { InfrastructureReasonCode = "prior-failure", InfrastructureDetail = "Prior attempt." }
-                : passing with
-                {
-                    Outcome = outcome, ValidForLanding = false, GateTestResultPaths = [],
-                    FailedChecks = ["missing-tools\r\n" + new string('x', 1000)]
-                };
-            var saved = store.SaveGateReceipt(receipt);
-            Assert.Equal(outcome, saved.Outcome);
-            var reread = Assert.IsType<MergeTrainReceipt>(store.TryReadReceipt(receipt.Identity.Value));
-            if (outcome == MergeTrainGateOutcome.Passed)
-            {
-                Assert.True(reread.HasAuthoritativeLandingEvidence);
-                Assert.Null(reread.InfrastructureReasonCode);
-                Assert.Null(reread.InfrastructureDetail);
-                return;
-            }
-
-            Assert.Equal("infrastructure-failure-unspecified", reread.InfrastructureReasonCode);
-            var detail = Assert.IsType<string>(reread.InfrastructureDetail);
-            Assert.Contains("missing-tools", detail);
-            Assert.Equal(256, detail.Length);
-            Assert.DoesNotContain('\r', detail);
-            Assert.DoesNotContain('\n', detail);
-        }
-        finally { SharedTestSupport.RemoveTempDirectory(directory); }
-    }
 
     [Fact]
     public void EveryDocumentedNonTerminalStateHasBoundedExits()

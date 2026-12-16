@@ -130,17 +130,12 @@ public sealed record MergeTrainReceipt(
     IReadOnlyList<string> GateTestResultPaths,
     bool ValidForLanding = false)
 {
-    internal const string UnspecifiedInfrastructureReasonCode = "infrastructure-failure-unspecified";
-    internal const int InfrastructureDetailLimit = 256;
-
     public IReadOnlyList<AcceptanceCohortEvidenceArtifact> GateEvidenceArtifacts { get; init; } = [];
     public MergeTrainRecheckProvenance? Recheck { get; init; }
     public string? GateAttemptId { get; init; }
     public string? GateLanePlanPath { get; init; }
     // Null distinguishes legacy receipts from a gate that recorded check coverage.
     public IReadOnlyList<MergeTrainFailedCheckEvidence>? FailedCheckEvidence { get; init; }
-    public string? InfrastructureReasonCode { get; init; }
-    public string? InfrastructureDetail { get; init; }
 
     public bool HasAuthoritativeLandingEvidence =>
         Outcome == MergeTrainGateOutcome.Passed &&

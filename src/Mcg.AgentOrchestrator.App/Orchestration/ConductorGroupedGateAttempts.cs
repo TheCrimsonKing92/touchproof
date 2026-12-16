@@ -800,18 +800,12 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
                 _stateDirectory ?? attempt.StateDirectory, attempt, childResult.Receipt) : null;
             var eventName = childResult.Completed
                 ? "ACCEPTANCE_COHORT_CHILD_COMPLETED" : "ACCEPTANCE_COHORT_RECONCILED_DEAD";
-            var reasonCode = childResult.InfrastructureReasonCode is { Length: > 0 } code
-                ? $" reasonCode={GroupedGateChildCompletionText.RenderReasonCode(code)}" : "";
-            var runDetail = childResult.InfrastructureDetail is not null && childResult.Detail is { } run
-                ? $" runDetail={GroupedGateChildCompletionText.RenderDetail(run)}" : "";
-            var detail = childResult.InfrastructureDetail ?? childResult.Detail;
             _event($"{eventName} kind={attempt.Kind} attempt={attempt.AttemptId} " +
                 $"members={train?.Members ?? string.Join('+', attempt.Members.Select(member => member.GoalId))} " +
                 $"identity={train?.Identity ?? attempt.IdentityValue} owner={attempt.OwnerProcessId} reason={attempt.Detail} " +
                 childResult.Text + (childResult.Completed ? $" verdict={childResult.Verdict}" : "") +
                 (childResult.Receipt is { } receipt ? $" receipt={receipt}" : "") + (train?.EjectedSuffix ?? "") +
-                reasonCode + runDetail +
-                (detail is not null ? $" detail={GroupedGateChildCompletionText.RenderDetail(detail)}" : ""));
+                (childResult.Detail is { } detail ? $" detail={GroupedGateChildCompletionText.RenderDetail(detail)}" : ""));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
     }
@@ -835,17 +829,16 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
         }
     }
 
-    private static (string Text, bool Completed, string Verdict, string? Receipt, string? Detail,
-        string? InfrastructureReasonCode, string? InfrastructureDetail) DescribeChildResult(string path)
+    private static (string Text, bool Completed, string Verdict, string? Receipt, string? Detail) DescribeChildResult(string path)
     {
-        if (!File.Exists(path)) return ("result=none", false, "unknown", null, null, null, null);
+        if (!File.Exists(path)) return ("result=none", false, "unknown", null, null);
         try
         {
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             var root = document.RootElement;
             if (!root.TryGetProperty("Status", out var status) || status.ValueKind != JsonValueKind.String ||
                 string.IsNullOrWhiteSpace(status.GetString()))
-                return ("result=unreadable error=missing Status", false, "unknown", null, null, null, null);
+                return ("result=unreadable error=missing Status", false, "unknown", null, null);
             var error = root.TryGetProperty("Error", out var value) && value.ValueKind == JsonValueKind.String
                 ? value.GetString() : null;
             var text = $"result={FirstLine(status.GetString()!)}" +
@@ -860,22 +853,16 @@ internal sealed class ConductorGroupedGateAttemptCoordinator
             var receipt = completed && root.TryGetProperty("ReceiptId", out var recordedReceipt) &&
                 recordedReceipt.ValueKind == JsonValueKind.String
                 ? recordedReceipt.GetString() : null;
-            var detail = completed ? ReadOptionalString(root, nameof(ConductorGroupedGateOutcome.Detail)) : null;
-            var infrastructure = verdict == MergeTrainChildOutcome.InfrastructureFailure;
-            return (text, completed, verdict, string.IsNullOrEmpty(receipt) ? null : FirstLine(receipt), detail,
-                infrastructure ? ReadOptionalString(root, nameof(ConductorGroupedGateOutcome.InfrastructureReasonCode)) : null,
-                infrastructure ? ReadOptionalString(root, nameof(ConductorGroupedGateOutcome.InfrastructureDetail)) : null);
+            var detail = completed && root.TryGetProperty("Detail", out var recordedDetail) &&
+                recordedDetail.ValueKind == JsonValueKind.String ? recordedDetail.GetString() : null;
+            return (text, completed, verdict, string.IsNullOrEmpty(receipt) ? null : FirstLine(receipt), detail);
         }
         catch (Exception exception) when (exception is JsonException or IOException or
             UnauthorizedAccessException or InvalidOperationException)
         {
-            return ($"result=unreadable error={FirstLine(exception.Message)}", false, "unknown", null, null, null, null);
+            return ($"result=unreadable error={FirstLine(exception.Message)}", false, "unknown", null, null);
         }
     }
-
-    private static string? ReadOptionalString(JsonElement root, string propertyName) =>
-        root.TryGetProperty(propertyName, out var property) && property.ValueKind == JsonValueKind.String
-            ? property.GetString() : null;
 
     private static string FirstLine(string text)
     {
