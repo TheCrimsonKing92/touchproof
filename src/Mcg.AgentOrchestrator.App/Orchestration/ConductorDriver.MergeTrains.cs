@@ -18,8 +18,8 @@ internal sealed partial class ConductorDriver
 
     internal MergeTrainPrefixBisection.Runner CreateMergeTrainBisectionRunner(GoalId goalId) =>
         MergeTrainPrefixRunner.Create(_cohortWorkspace!, _cohortAcceptanceVerifier!, _cohortCleanupHooks, goalId,
-            (identity, token) => CohortPartitionStableSlotLeaseSource is { } source ? source(identity, token) :
-                _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(identity, token));
+            (identity, treeReference, token) => CohortPartitionStableSlotLeaseSource is { } source ? source(identity, token) :
+                _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(identity, token, treeReference: treeReference));
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ConductorAcceptanceCohortGateFault>
         _trainGateFaults = new(StringComparer.Ordinal);
@@ -407,8 +407,8 @@ internal sealed partial class ConductorDriver
             }
             var memberRecheck = MergeTrainMemberRecheck.Run(receipt, attributed, messageSubjectFailure, attempt,
                 MergeTrainMemberRunner ?? MergeTrainMemberRecheckRunner.Create(_cohortAcceptanceVerifier, _cohortWorkspace,
-                    _cohortCleanupHooks, (runId, token) => CohortPartitionStableSlotLeaseSource is { } source
-                        ? source(runId, token) : _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(runId, token)),
+                    _cohortCleanupHooks, (runId, treeReference, token) => CohortPartitionStableSlotLeaseSource is { } source
+                        ? source(runId, token) : _parallelAcceptanceAttemptCoordinator.AcquireCohortStableSlotLease(runId, token, treeReference: treeReference)),
                 new MergeTrainMemberRecheckOutcomeCache(Path.Combine(_cohortWorkspace.OrchestratorDirectory, "merge-train-acceptance.db")),
                 (member, source) => RecordTrainImplicatedMember(member, receipt, [], source),
                 memberEjection =>
