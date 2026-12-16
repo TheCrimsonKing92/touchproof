@@ -468,6 +468,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
         internal ConcurrentQueue<int> LocalStarts { get; } = new();
         internal ConcurrentQueue<string> Progress { get; } = new();
         internal int? RedLane { get; set; }
+        internal string? LocalFailureTrxPath { get; set; }
         internal Func<int, CancellationToken, Task>? BeforeLocal { get; set; }
         internal GoalAcceptanceVerifierTestOverrides Overrides => owner.TestOverrides;
         internal Action<AcceptanceGateProgress>? OnProgress { get; set; }
@@ -496,7 +497,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecutio
                 var index = Enumerable.Range(0, 3).Single(index => args.Any(argument => argument.Contains($"Lane{index}Tests", StringComparison.Ordinal)));
                 LocalStarts.Enqueue(index);
                 if (BeforeLocal is not null) await BeforeLocal(index, token);
-                if (RedLane == index) WriteMtpTrx(args, MtpFailureFixturePath());
+                if (RedLane == index) WriteMtpTrx(args, LocalFailureTrxPath ?? MtpFailureFixturePath());
                 else WriteMtpTrx(args, 1, [$"Lane{index}Tests.Executes"]);
                 return new(RedLane == index ? 1 : 0, RedLane == index ? "Failed: 1" : "Passed: 1");
             }
