@@ -4,6 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
+using TestResult = Mcg.AgentOrchestrator.Infrastructure.TestResult;
 
 [Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class ConductorDriverTestsCandidateRerunReceipts
@@ -28,6 +29,55 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
         var receiptId = Assert.IsType<string>(finding.EvidenceOutcome?.ReceiptId);
         Assert.Contains(receiptId, fixture.Escalation, StringComparison.Ordinal);
         Assert.Contains("Baseline execution failure", fixture.Escalation, StringComparison.Ordinal);
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "CrossTick")]
+    public void GuardMessageNamingCandidateAddedFileRoutesDeveloperInFirstRound(bool normalizedOnly)
+    {
+        using var fixture = new UnstartedBaselineFixture();
+        fixture.RecordGuardFailure("Missing classifier: CandidateAddedReader", normalizedOnly);
+        var developer = fixture.Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
+
+        fixture.Tick();
+
+        Assert.Equal(developer.Id, fixture.RetriedTaskId);
+        Assert.StartsWith("ACTIONABLE_CANDIDATE_RED ", fixture.RetryMessage, StringComparison.Ordinal);
+        Assert.Contains("failing_tests=OutsideTests.FailingMethod", fixture.RetryMessage, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.RefusedLaunches);
+        Assert.DoesNotContain(fixture.Goal.Timeline, IsUnstartedBaseline);
+        Assert.Empty(BaselineAbsences(fixture.Goal));
+        Assert.Single(fixture.AttemptFiles());
+
+        fixture.Tick(3);
+
+        Assert.Equal(1, fixture.Runs);
+        Assert.Single(fixture.AttemptFiles());
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "CrossTick")]
+    public void GuardMessageNamingNoChangedFileTakesBaselineArmPath(bool normalizedOnly)
+    {
+        using var fixture = new UnstartedBaselineFixture();
+        fixture.RecordGuardFailure("Missing classifier: UnrelatedReader", normalizedOnly);
+
+        fixture.Tick();
+
+        Assert.Null(fixture.RetriedTaskId);
+        Assert.Equal(1, fixture.RefusedLaunches);
+        Assert.Equal(1, fixture.Runs);
+        Assert.Single(fixture.Goal.Timeline, IsUnstartedBaseline);
+        Assert.Empty(BaselineAbsences(fixture.Goal));
+
+        fixture.Tick();
+
+        Assert.Equal(2, fixture.Runs);
+        Assert.Single(BaselineAbsences(fixture.Goal));
     }
 
     [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -204,6 +254,9 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
         goal.Timeline.Where(evt =>
             evt.Message.StartsWith("finding-evidence disposition=baseline-arm-absent;", StringComparison.Ordinal));
 
+    private static bool IsUnstartedBaseline(ProgressEvent evt) =>
+        evt.Message.StartsWith("finding-baseline-unstarted ", StringComparison.Ordinal);
+
     private static (AgentOrchestratorKernel Kernel, Goal Goal) FailedReviewerWithBaselineRequest()
     {
         var (kernel, goal) = SoftwareGoal();
@@ -250,10 +303,13 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
 
     private sealed class UnstartedBaselineFixture : IDisposable
     {
+        private const string CandidateAddedPath = "src/CandidateAddedReader.cs";
         private readonly string _root = ConductorDriverTests.CreateTempDirectory();
         private AgentOrchestratorKernel _kernel;
         private ConductorDriver _driver;
         private bool _refuseNextLaunch;
+        private string? _candidateTrxPath;
+        private string? _candidateNormalizedPath;
 
         internal UnstartedBaselineFixture()
         {
@@ -267,6 +323,42 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
         internal int Runs { get; private set; }
         internal int RefusedLaunches { get; private set; }
         internal string? Escalation { get; private set; }
+        internal TaskId? RetriedTaskId { get; private set; }
+        internal string? RetryMessage { get; private set; }
+
+        internal void RecordGuardFailure(string message, bool normalizedOnly)
+        {
+            Directory.CreateDirectory(Path.Combine(_root, "src"));
+            Directory.CreateDirectory(Path.Combine(_root, "tests"));
+            File.WriteAllText(Path.Combine(_root, CandidateAddedPath), "public sealed class CandidateAddedReader { }");
+            File.WriteAllText(Path.Combine(_root, "tests/OutsideTests.cs"),
+                "public sealed class OutsideTests { public void FailingMethod() { } }");
+            if (normalizedOnly)
+            {
+                _candidateNormalizedPath = Path.Combine(_root, "candidate.ctrf.json");
+                NormalizedTestResultWriter.Write(_candidateNormalizedPath, "crosswalk",
+                    [new TestResult(Failure, Failure, null, [], TestResultStatus.Failed, null, message,
+                        null, [], null, null, "crosswalk")]);
+                return;
+            }
+
+            _candidateTrxPath = Path.Combine(_root, "candidate.trx");
+            File.WriteAllText(_candidateTrxPath, $"""
+                <TestRun>
+                  <TestDefinitions>
+                    <UnitTest id="guard">
+                      <TestMethod className="OutsideTests" name="FailingMethod" />
+                    </UnitTest>
+                  </TestDefinitions>
+                  <Results>
+                    <UnitTestResult testId="guard" outcome="Failed">
+                      <Output><ErrorInfo><Message>{message}</Message></ErrorInfo></Output>
+                    </UnitTestResult>
+                  </Results>
+                  <ResultSummary outcome="Failed"><Counters total="1" executed="1" passed="0" failed="1" /></ResultSummary>
+                </TestRun>
+                """);
+        }
 
         internal void Tick(int count = 1)
         {
@@ -299,12 +391,30 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
                     RefusedLaunches++;
                     return new WorkerBuildCapacitySnapshot(0, 2, 0, true);
                 }),
-            getLandingFileScopes: _ => [],
+            getLandingFileScopes: _ => _candidateTrxPath is null && _candidateNormalizedPath is null
+                ? [] : [CandidateAddedPath],
+            executionDirectory: _root,
             runFocusedEvidence: (_, request) =>
             {
                 Runs++;
                 _refuseNextLaunch = true;
-                return CandidateOnlyRed(request, Head, Failure);
+                var red = CandidateOnlyRed(request, Head, Failure);
+                if (_candidateTrxPath is null && _candidateNormalizedPath is null)
+                    return red;
+
+                var candidate = Assert.Single(red.Arms!);
+                var check = Assert.Single(candidate.Checks) with
+                {
+                    TestResultPaths = _candidateTrxPath is { } trx ? [trx] : null,
+                    NormalizedTestResultPaths = _candidateNormalizedPath is { } normalized ? [normalized] : null
+                };
+                return red with { Checks = [check], Arms = [candidate with { Checks = [check] }] };
+            },
+            retryTaskWithRoundKind: (goalId, taskId, message, roundKind) =>
+            {
+                RetriedTaskId = taskId;
+                RetryMessage = message;
+                return _kernel.RetryTask(goalId, taskId, message, retryRoundKind: roundKind);
             },
             recordFindingEvidenceRequest: (goalId, taskId, message) =>
                 _kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
