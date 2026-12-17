@@ -37,29 +37,47 @@ internal sealed record SshRemoteLaneStatus(JsonElement Fields)
         if (!Fields.TryGetProperty("exitCode", out var exit) || exit.ValueKind != JsonValueKind.Number || !exit.TryGetInt32(out var code))
             throw new RemoteLaneTransportException("missing-or-invalid-exitCode");
         if (!Fields.TryGetProperty("trx", out var trx)) throw new RemoteLaneTransportException("missing-trx");
-        JsonElement[] entries = trx.ValueKind switch
+        var entries = TrxEntries(trx) ?? throw new RemoteLaneTransportException("invalid-trx-name: non-string");
+        var names = new List<string>();
+        foreach (var entry in entries)
         {
-            JsonValueKind.String => [trx],
-            JsonValueKind.Array => trx.EnumerateArray().ToArray(),
-            _ => throw new RemoteLaneTransportException("invalid-trx-name: non-string")
-        };
-        if (entries.Length == 0)
-        {
-            if (code != 0) return (code, []);
-            throw new RemoteLaneTransportException("no-trx-produced exitCode=0");
-        }
-        var names = new string[entries.Length];
-        for (var index = 0; index < entries.Length; index++)
-        {
-            if (entries[index].ValueKind != JsonValueKind.String)
+            if (entry.ValueKind != JsonValueKind.String)
                 throw new RemoteLaneTransportException("invalid-trx-name: non-string");
-            var name = entries[index].GetString()!;
-            if (!Regex.IsMatch(name, "^[A-Za-z0-9._-]+\\.trx$", RegexOptions.CultureInvariant) || name.Contains('\n'))
+            var name = entry.GetString()!;
+            if (!IsValidTrxName(name))
                 throw new RemoteLaneTransportException($"invalid-trx-name: {RemoteLaneStatusValueText.Sanitize(name)}");
-            names[index] = name;
+            if (IsRunnerTrxName(name)) names.Add(name);
         }
-        return (code, names);
+        if (names.Count == 0 && code == 0)
+            throw new RemoteLaneTransportException("no-trx-produced exitCode=0");
+        return (code, names.ToArray());
     }
+
+    internal string[] IgnoredTrx()
+    {
+        if (!Fields.TryGetProperty("trx", out var trx) || TrxEntries(trx) is not { } entries) return [];
+        return entries.Where(entry => entry.ValueKind == JsonValueKind.String)
+            .Select(entry => entry.GetString()!)
+            .Where(name => IsValidTrxName(name) && !IsRunnerTrxName(name))
+            .ToArray();
+    }
+
+    private static JsonElement[]? TrxEntries(JsonElement trx) => trx.ValueKind switch
+    {
+        JsonValueKind.String => [trx],
+        JsonValueKind.Array => trx.EnumerateArray().ToArray(),
+        _ => null
+    };
+
+    private static bool IsValidTrxName(string name) =>
+        Regex.IsMatch(name, @"\A[A-Za-z0-9._-]+\.trx\z", RegexOptions.CultureInvariant);
+
+    // MtpTestRunner joins the project, invocation, retry and filter, then sanitizes the stem.
+    // The filter tail can start with a dash after sanitization and gains a hash when shortened.
+    internal static bool IsRunnerTrxName(string name) =>
+        Regex.IsMatch(name, @"\Asummary-[A-Za-z0-9_.-]+-[1-9][0-9]*-r[1-9][0-9]*(?:-[A-Za-z0-9_.-]*[A-Za-z0-9_])?\.trx\z",
+            RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
     internal string[] SlotTimingNames()
     {
         if (!Fields.TryGetProperty("slotTiming", out var timing)) return [];

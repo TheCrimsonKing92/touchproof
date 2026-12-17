@@ -142,7 +142,7 @@ public sealed class SshRemoteLaneExecutorTests
         Assert.Equal(2, result.TestResultPaths.Count);
         var fetches = fake.Calls.Where(call => call.Arguments[3].EndsWith(".trx", StringComparison.Ordinal)).ToArray();
         Assert.Equal(2, fetches.Length);
-        var names = new[] { "one.trx", "two.trx" };
+        var names = new[] { FakeSshRemoteLaneTransport.RunnerTrxOne, FakeSshRemoteLaneTransport.RunnerTrxTwo };
         for (var index = 0; index < fetches.Length; index++)
         {
             var call = fetches[index];

@@ -17,7 +17,7 @@ public sealed class RemoteFirstFocusedEvidenceTests : RemoteFirstFocusedEvidence
         var attemptFolder = Path.Combine(scenario.Root, ".orchestrator", "pre-review-evidence-attempts", scenario.Goal.Value);
         var observedEntries = new ConcurrentQueue<string>();
         var workingDirectories = new ConcurrentQueue<string>();
-        fake.FetchContents["remote.trx"] = RemoteTrx();
+        fake.FetchContents[FakeSshRemoteLaneTransport.RunnerTrxOne] = RemoteTrx();
         scenario.Overrides.RemoteLaneTransportRunnerForTests = Transport;
 
         var pending = scenario.DirectAsync([FocusedCheck()], runId: runId,
@@ -52,7 +52,7 @@ public sealed class RemoteFirstFocusedEvidenceTests : RemoteFirstFocusedEvidence
                 fields["treeSha"] = scenario.Tree;
                 fields["state"] = "completed";
                 fields["exitCode"] = 0;
-                fields["trx"] = new[] { "remote.trx" };
+                fields["trx"] = new[] { FakeSshRemoteLaneTransport.RunnerTrxOne };
                 await fake.Polls.Writer.WriteAsync(new(fields), token);
             }
             var command = await fake.Transport(args, directory, bound, token);
@@ -125,7 +125,7 @@ public sealed class RemoteFirstFocusedEvidenceTests : RemoteFirstFocusedEvidence
         internal SshLeaseFixture(Scenario scenario)
         {
             ConfigureSsh(scenario, _fake);
-            _fake.FetchContents["remote.trx"] = RemoteTrx();
+            _fake.FetchContents[FakeSshRemoteLaneTransport.RunnerTrxOne] = RemoteTrx();
             var ssh = new SshRemoteLaneExecutor(RemoteLaneExecutorConfiguration.LoadForFocusedEvidence(scenario.ConfigurationPath),
                 scenario.Root, scenario.Prefix, scenario.Clock, Transport, _fake.Git, TimeSpan.Zero,
                 _ => _completions.Writer.TryWrite(true));

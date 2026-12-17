@@ -9,7 +9,9 @@ public sealed class SshRemoteLaneExecutorTestsShortFetchPath
     public async Task LongTrxNameIsFetchedViaShortNameAndPublished()
     {
         await using var fake = new FakeSshRemoteLaneTransport();
-        var name = new string('a', 107) + ".trx";
+        const string prefix = "summary-Infrastructure-1-r1--";
+        const string suffix = "-0123456789abcdef.trx";
+        var name = prefix + new string('a', 111 - prefix.Length - suffix.Length) + suffix;
         Assert.Equal(111, name.Length);
         fake.FetchContents[name] = "long-name payload";
         var handle = await fake.Submit();
@@ -46,20 +48,20 @@ public sealed class SshRemoteLaneExecutorTestsShortFetchPath
     public async Task TwoTrxNamesHaveSeparateFetchesAndCorrectPayloads()
     {
         await using var fake = new FakeSshRemoteLaneTransport();
-        fake.FetchContents["one.trx"] = "first payload";
-        fake.FetchContents["two.trx"] = "second payload";
+        fake.FetchContents[FakeSshRemoteLaneTransport.RunnerTrxOne] = "first payload";
+        fake.FetchContents[FakeSshRemoteLaneTransport.RunnerTrxTwo] = "second payload";
         var handle = await fake.Submit();
         await fake.PollOnce(new(FakeSshRemoteLaneTransport.Status("completed")));
 
         var fetches = Fetches(fake);
         Assert.Equal(2, fetches.Length);
         Assert.All(fetches, AssertShortDestination);
-        Assert.EndsWith("/one.trx", fetches[0].Arguments[3]);
-        Assert.EndsWith("/two.trx", fetches[1].Arguments[3]);
+        Assert.EndsWith("/" + FakeSshRemoteLaneTransport.RunnerTrxOne, fetches[0].Arguments[3]);
+        Assert.EndsWith("/" + FakeSshRemoteLaneTransport.RunnerTrxTwo, fetches[1].Arguments[3]);
         Assert.NotEqual(fetches[0].Arguments[^1], fetches[1].Arguments[^1]);
         var result = Assert.IsType<RemoteLaneResult>(handle.TryGetResult());
-        Assert.Equal(new[] { Path.Combine(fetches[0].Directory, "one.trx"),
-            Path.Combine(fetches[1].Directory, "two.trx") }, result.TestResultPaths);
+        Assert.Equal(new[] { Path.Combine(fetches[0].Directory, FakeSshRemoteLaneTransport.RunnerTrxOne),
+            Path.Combine(fetches[1].Directory, FakeSshRemoteLaneTransport.RunnerTrxTwo) }, result.TestResultPaths);
         Assert.Equal("first payload", File.ReadAllText(result.TestResultPaths[0]));
         Assert.Equal("second payload", File.ReadAllText(result.TestResultPaths[1]));
         Assert.Empty(Directory.GetFiles(fetches[0].Directory, "*.part"));

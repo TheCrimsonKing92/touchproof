@@ -9,7 +9,7 @@ public sealed class ExecutorLaneRunnerDiagnosisScriptTests : IDisposable
     private readonly string _root = InfrastructureTestSupport.CreateTempDirectory();
     private const string Lane = "runner-diagnosis";
     private const string Project = "tests/Fixture/Fixture.csproj";
-    private const string TrxName = "lane-results.trx";
+    private const string TrxName = "summary-Fixture-1-r1--LaneDiagnosis-0123456789abcdef.trx";
     private const string MissingBanner = "=== COMPLETED WITH MISSING TRX ===";
     private const string RetainedPath = @"C:\runner diagnostics\missing-trx";
     private const string RetainedLine = "Retained diagnostic directory: " + RetainedPath;
@@ -69,10 +69,10 @@ public sealed class ExecutorLaneRunnerDiagnosisScriptTests : IDisposable
             "CLEANUP FAILURE ninth", "CLEANUP FAILURE tenth",
             "  Retained diagnostic directory: " + lastDirectory + "  "
         ];
-        var body = string.Join(Environment.NewLine, lines.Select(line => "Write-Output '" + line + "'")) + "\n" + """
+        var body = string.Join(Environment.NewLine, lines.Select(line => "Write-Output '" + line + "'")) + "\n" + $"""
             $nested = Join-Path $ResultsRoot 'nested'
             New-Item -ItemType Directory -Force -Path $nested | Out-Null
-            Set-Content -LiteralPath (Join-Path $nested 'lane-results.trx') -Value '<TestRun />'
+            Set-Content -LiteralPath (Join-Path $nested '{TrxName}') -Value '<TestRun />'
             exit 26
             """;
         var sha = Seed(body);
