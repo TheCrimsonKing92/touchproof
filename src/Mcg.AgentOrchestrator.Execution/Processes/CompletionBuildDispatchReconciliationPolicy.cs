@@ -25,7 +25,8 @@ internal static class CompletionBuildDispatchReconciliationPolicy
         Func<WorkerBuildReceiptVerdict> workerBuildReceipt,
         Func<OrchestratorBuildCheckRequest, OrchestratorBuildCheckResult> runBuildCheck,
         Func<OrchestratorBuildCheckRequest, CompletionBuildEvidenceOperation>? reconcileOperation,
-        GoalId? goalId = null, DotnetBuildTargetSelection? selection = null)
+        GoalId? goalId = null, DotnetBuildTargetSelection? selection = null,
+        Func<IReadOnlyList<string>, WorkerBuildBudgetSizing.Result>? budgetResolver = null)
     {
         var historical = task.CompletionBuildEvidence is { } attached && !HasCurrentWorker(task) ? attached : null;
         // A newer round needs its own matching receipt. Once historical custody releases,
@@ -39,6 +40,6 @@ internal static class CompletionBuildDispatchReconciliationPolicy
             HasCurrentWorker(task) || historical is null && task.LastDispatch?.WorkerBuildProtocolVersion == 1,
             task.LastDispatch?.WorkerBuildScope?.MetadataDigest,
             goalId is { } owner && task.LastDispatch is { } dispatch
-                ? new(owner, task.Id, dispatch) : null, selection);
+                ? new(owner, task.Id, dispatch) : null, selection, budgetResolver);
     }
 }
