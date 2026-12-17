@@ -17,6 +17,24 @@ internal static class AttentionShowAgentReadView
     {
         var renderTime = PostLandingFollowUpAttention.CaptureRenderTime(time);
         var selectedGoals = (goals ?? []).Where(goal => goalId is null || goal.Id.Value == goalId).ToArray();
+        var holds = selectedGoals
+            .Where(goal => goal.Status is not (GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded))
+            .Select(OwnerQuestionHoldBlocker.TryRead).OfType<OwnerQuestionHoldBlocker>().ToArray();
+        var allGateRows = selectedGoals
+            .SelectMany(goal => goal.GateTestObligations.Where(item => item.BriefVersion == goal.AuthoritativeBrief.Version)
+                .Select(item => new { goalId = goal.Id.Value, identity = item.PlannerIdentity,
+                    owner = "acceptance-gate", availability = "post-implementation", item.Selectors,
+                    payload = item.PlannerEvidence, nextAction = "Acceptance executes exact-candidate selectors" })).ToArray();
+        var gateRows = allGateRows;
+        if (goalId is null)
+        {
+            var namedGoalIds = waits.Select(wait => wait.GoalId.Value)
+                .Concat(items.Select(item => item.GoalId).OfType<string>())
+                .Concat(holds.Select(hold => hold.GoalId.Value))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            gateRows = allGateRows.Where(row => namedGoalIds.Contains(row.goalId)).ToArray();
+        }
+
         var payload = PostLandingFollowUpAttention.WithRows(EnvironmentHoldAttentionView.WithRows(AttentionAgentReadView.WithPostLandingDuties(WithDecisions(PlannerBriefAmendmentHoldAttentionView.WithRows(new Dictionary<string, object?>
             {
                 ["goalId"] = goalId,
@@ -40,19 +58,13 @@ internal static class AttentionShowAgentReadView
                     isExternallyBlocked = wait.IsExternallyBlocked,
                     resumeCommand = wait.ResumeCommand
                 }).ToArray(),
-                ["gateEvidence"] = selectedGoals
-                    .SelectMany(goal => goal.GateTestObligations.Where(item => item.BriefVersion == goal.AuthoritativeBrief.Version)
-                        .Select(item => new { goalId = goal.Id.Value, identity = item.PlannerIdentity,
-                            owner = "acceptance-gate", availability = "post-implementation", item.Selectors,
-                            payload = item.PlannerEvidence, nextAction = "Acceptance executes exact-candidate selectors" })).ToArray(),
+                ["gateEvidence"] = gateRows,
                 ["items"] = items.Select(item => new ItemRow(
                     item.Id, clarificationId(item), item.Type.ToString(), item.GoalId, item.Status.ToString(),
                     item.Subject, item.Body, item.CorrelationKey,
                     item.RaisedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
                     FeasibilityAnswerForm.IsFeasibilityClarification(item) ? FeasibilityAnswerForm.Text : null)).ToArray(),
-                ["ownerQuestionHolds"] = selectedGoals
-                    .Where(goal => goal.Status is not (GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded))
-                    .Select(OwnerQuestionHoldBlocker.TryRead).OfType<OwnerQuestionHoldBlocker>()
+                ["ownerQuestionHolds"] = holds
                     .Select(hold => new
                     {
                         goalId = hold.GoalId.Value,
@@ -69,9 +81,13 @@ internal static class AttentionShowAgentReadView
                     }).ToArray()
             }, amendmentHolds), decisions), AttentionAgentReadView.DutyRows(null, selectedGoals)), selectedGoals),
                 waits, selectedGoals, renderTime.GetUtcNow());
+        var finalPayload = WithRetryFeedbackDelivery(payload, selectedGoals);
+        var omittedGateEvidence = allGateRows.Length - gateRows.Length;
+        if (omittedGateEvidence > 0)
+            new GlobalAttentionJsonCompaction([], [], omittedGateEvidence, 0).AddOmissions(finalPayload);
+
         return AgentReadEnvelope.Serialize(AgentReadEnvelope.AttentionShowSchema, AgentReadEnvelope.AttentionShowSchemaVersion,
-            WithRetryFeedbackDelivery(payload, selectedGoals),
-            new JsonSerializerOptions(JsonSerializerDefaults.Web), renderTime);
+            finalPayload, new JsonSerializerOptions(JsonSerializerDefaults.Web), renderTime);
     }
 
     private sealed record ItemRow(string Id, string? ClarificationId, string Type, string? GoalId, string Status,

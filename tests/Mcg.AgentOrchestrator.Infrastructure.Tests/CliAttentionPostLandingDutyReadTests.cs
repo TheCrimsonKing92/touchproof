@@ -99,9 +99,11 @@ public sealed class CliAttentionPostLandingDutyReadTests : Xunit.IClassFixture<I
 
         using var document = JsonDocument.Parse(output);
         var payload = document.RootElement.GetProperty("payload");
-        foreach (var field in new[] { "waits", "gateEvidence", "items", "ownerQuestionHolds",
+        foreach (var field in new[] { "waits", "items", "ownerQuestionHolds",
             "postLandingDuties", "postLandingFollowUps", "retryFeedbackDelivery" })
             Assert.NotEmpty(payload.GetProperty(field).EnumerateArray());
+        Assert.Empty(payload.GetProperty("gateEvidence").EnumerateArray());
+        Assert.Equal(3, payload.GetProperty("omitted").GetProperty("gateEvidence").GetInt32());
 
         GoalSnapshot CompletedSnapshot(Goal goal)
         {
