@@ -42,7 +42,8 @@ public sealed class ConductorInvariantSliceTwoScenarioTests
         Assert.Equal(2, fixture.Attention.ListAsync().GetAwaiter().GetResult().Count);
         Assert.Equal(new[] { "finished-unreconciled", "relaunch-without-activation" },
             raised.Select(row => row.GetProperty("detail").GetString()!.Split(' ')[1]["kind=".Length..]));
-        Assert.All(raised, row => Assert.Equal("decision", row.GetProperty("operator").GetString()));
+        Assert.False(raised[0].TryGetProperty("operator", out _));
+        Assert.Equal("decision", raised[1].GetProperty("operator").GetString());
 
         fixture.Save(attempt with { ReconciledAt = fixture.Clock.Now });
         fixture.Append("ACTIVATION_ADOPTED adoptedCommit=main");
@@ -53,7 +54,8 @@ public sealed class ConductorInvariantSliceTwoScenarioTests
         Assert.Equal(new[] { $"INVARIANT_CLEARED kind=finished-unreconciled record={attempt.AttemptId}",
             $"INVARIANT_CLEARED kind=relaunch-without-activation record={fixture.Goals[0].Id.Value}" },
             cleared.Select(row => row.GetProperty("detail").GetString()));
-        Assert.All(cleared, row => Assert.Equal("outcome", row.GetProperty("operator").GetString()));
+        Assert.False(cleared[0].TryGetProperty("operator", out _));
+        Assert.Equal("outcome", cleared[1].GetProperty("operator").GetString());
         Assert.Empty(JsonNode.Parse(File.ReadAllText(fixture.State))!["invariants"]!.AsObject());
         fixture.Tick(scheduledAt.AddMinutes(18));
         Assert.Equal(2, fixture.Events("INVARIANT_BREACH").Length);

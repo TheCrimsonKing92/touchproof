@@ -404,19 +404,22 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
     }
 
     [Fact]
-    public void TypedAccept_BriefAlreadyRevisedIsRejectedUnanswered()
+    public void TypedAccept_AfterContextOnlyRevisionAppliesToCurrentBrief()
     {
         using var f = new Fixture(objective: DeclaredCriteriaObjective);
         f.Kernel.ReviseGoalBrief(f.Goal.Id, "Updated implementation context.\r\n\r\n" + DeclaredCriteriaObjective);
         var brief = f.Goal.AuthoritativeBrief;
         Assert.Equal(2, brief.Version);
 
-        var error = Assert.Throws<PlannerBriefAmendmentAcceptRejectedException>(() =>
-            f.Kernel.SubmitHumanInput(f.Request.Id, "Apply the proposal from brief version one.",
-                amendmentDisposition: PlannerBriefAmendmentDisposition.Accept));
+        f.Kernel.SubmitHumanInput(f.Request.Id, "Apply the proposal from brief version one.",
+            amendmentDisposition: PlannerBriefAmendmentDisposition.Accept);
 
-        Assert.Contains("current brief is v2", error.Message);
-        AssertAmendmentUnanswered(f, brief);
+        var revised = f.Goal.AuthoritativeBrief;
+        Assert.Equal(3, revised.Version);
+        Assert.Equal(ProposedCriterion, AcceptanceCriteriaParser.ParseDeclared(revised.Text)[0]);
+        Assert.Contains("Updated implementation context.", revised.Text, StringComparison.Ordinal);
+        Assert.True(f.Request.IsCompleted);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, f.Request.AuthoritativeAnswer!.AmendmentDisposition);
     }
 
     [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]

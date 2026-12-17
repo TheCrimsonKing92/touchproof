@@ -630,7 +630,7 @@ public static partial class WorkerProcessJobs
             process.Kill(entireProcessTree: true);
             return process.WaitForExit(5000) && process.HasExited;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
         {
             return false;
         }
@@ -1608,6 +1608,7 @@ public static partial class WorkerProcessJobs
 
     private static bool TryKillOrFallbackAndWait(int processId, TimeSpan timeout, bool allowProtectedDescendant)
     {
+        using var exitObservation = OperatingSystem.IsWindows() ? TryRetainProcessForExitWait(processId) : null;
         if (!TryKillOrFallback(processId, allowProtectedDescendant, markRegistryReleased: true, out _))
         {
             return false;
@@ -1616,7 +1617,7 @@ public static partial class WorkerProcessJobs
         var deadline = DateTimeOffset.UtcNow.Add(timeout);
         while (DateTimeOffset.UtcNow < deadline)
         {
-            if (!IsProcessRunning(processId))
+            if (HasConfirmedExit())
             {
                 return true;
             }
@@ -1624,7 +1625,26 @@ public static partial class WorkerProcessJobs
             Thread.Sleep(50);
         }
 
-        return !IsProcessRunning(processId);
+        return HasConfirmedExit();
+
+        // A Windows exit code can be available before the process handle is signaled.
+        bool HasConfirmedExit() => exitObservation?.WaitForExit(0) ?? !IsProcessRunning(processId);
+    }
+
+    private static Process? TryRetainProcessForExitWait(int processId)
+    {
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(processId);
+            _ = process.SafeHandle;
+            return process;
+        }
+        catch (Exception exception) when (ProcessProbeFailure.IsNotLive(exception))
+        {
+            process?.Dispose();
+            return null;
+        }
     }
 
     public static void Release(int processId)
@@ -2448,10 +2468,10 @@ public static partial class WorkerProcessJobs
 
     private static bool DefaultTryKillPidTree(int processId)
         => DefaultTryKillPidTree(processId, ReadHasExited,
-            pid => TryKillWindowsProcessTree(pid, TryTaskkillProcessTree));
+            static pid => TryKillWindowsProcessTree(pid, TryTaskkillProcessTree));
 
     internal static bool DefaultTryKillPidTree(
-        int processId, Func<int, bool> readHasExited, Func<int, bool> tryKillWindowsProcessTree)
+        int processId, Func<int, bool> readHasExited, Func<int, bool> tryTaskkillProcessTree)
     {
         try
         {
@@ -2467,7 +2487,7 @@ public static partial class WorkerProcessJobs
 
         if (OperatingSystem.IsWindows())
         {
-            return tryKillWindowsProcessTree(processId);
+            return tryTaskkillProcessTree(processId);
         }
 
         try
@@ -2493,21 +2513,10 @@ public static partial class WorkerProcessJobs
 
     internal static bool TryKillWindowsProcessTree(int processId, Func<int, bool> tryTaskkillProcessTree)
     {
-        try
-        {
-            using var target = Process.GetProcessById(processId);
-            // Retain the target's identity across both stop paths so a retry cannot hit a reused PID.
-            _ = target.SafeHandle;
-            return tryTaskkillProcessTree(processId) || TryKillMatchedProcess(target);
-        }
-        catch (ArgumentException)
-        {
-            return true;
-        }
-        catch (Exception exception) when (exception is AggregateException || ProcessProbeFailure.IsNotLive(exception))
-        {
-            return false;
-        }
+        // Pin the original process before taskkill so a failed attempt cannot redirect the
+        // in-process fallback to a recycled PID.
+        using var target = TryRetainProcessForExitWait(processId);
+        return tryTaskkillProcessTree(processId) || TryKillMatchedProcess(target);
     }
 
     private static bool TryTaskkillProcessTree(int processId)
