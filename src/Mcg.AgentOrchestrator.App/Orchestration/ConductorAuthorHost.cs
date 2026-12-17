@@ -127,10 +127,13 @@ internal sealed partial class ConductorAuthorHost
                     var attempt = _claims.Attempt(item.Identity);
                     var directory = _workingDirectory(goal);
                     var candidate = ScopeGrantCandidate(kernel, goal, item, _ => directory, includeWorkerRequests: true);
+                    var comparison = candidate?.CriterionRewrite is { } rewrite
+                        ? $"\n\nCurrent criterion:\n{rewrite.Current}\nProposed criterion:\n{rewrite.Proposed}"
+                        : "";
                     var promptItem = candidate is null ? item : item with
                     {
                         ForkKind = candidate.ForkKind,
-                        Question = $"{item.Question}\n\nScope eligibility:\n{candidate.Describe()}\nRequest purpose: {candidate.Purpose}"
+                        Question = $"{item.Question}\n\nScope eligibility:\n{candidate.Describe()}\nRequest purpose: {candidate.Purpose}{comparison}"
                     };
                     var input = new ConductorAuthorRoundInput(promptItem, goal.Objective,
                         JsonSerializer.Serialize(goal.RefinedSpec, Json), precedent,
@@ -339,7 +342,7 @@ internal sealed partial class ConductorAuthorHost
         var grants = paths.Select(path => new OperatorScopeGrant(path.CanonicalPath, candidate.Purpose, IsNew: false)).ToArray();
         SubmitAnswer(item, result!.Text!, paths.Select(path => path.Citation!).ToArray(), result.Precedent,
             AuthorScopeGrantEligibility.DecisionAction, grants[0],
-            candidate.ForkKind == AuthorScopeGrantEligibility.AmendmentFork ? PlannerBriefAmendmentDisposition.Accept : null,
+            candidate.AcceptsAmendment ? PlannerBriefAmendmentDisposition.Accept : null,
             grants.Length > 1 ? grants[1..] : null);
     }
 
