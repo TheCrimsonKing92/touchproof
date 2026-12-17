@@ -99,7 +99,16 @@ internal static class InProcessGitShowReadForms
             return true;
         }
 
-        if (!TryReadObject(writer, blobId, "blob", out var blob)) return Refuse(UnreadableShowBlob);
+        byte[] blob;
+        try
+        {
+            if (!TryReadObject(writer, blobId, "blob", out blob)) return Refuse(UnreadableShowBlob);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return Refuse(UnreadableShowBlob);
+        }
+
         if (blob.Length > MaximumBlobBytes) return Refuse(ShowBlobTooLarge);
         if (blob.Contains((byte)0)) return Refuse(BinaryShowBlob);
         output = StrictUtf8.GetString(blob);
