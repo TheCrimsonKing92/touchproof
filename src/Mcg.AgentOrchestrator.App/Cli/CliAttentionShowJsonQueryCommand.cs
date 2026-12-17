@@ -57,14 +57,15 @@ internal static class CliAttentionShowJsonQueryCommand
         var goal = prefix is null ? null : CliCommandHandlers.ResolveAttentionGoal(kernel, prefix);
         IReadOnlyList<CollaborationItem> items = [];
         IReadOnlyList<CollaborationItem> identityUniverse = [];
+        IReadOnlyList<string>? clarificationIdentityKeys = null;
         if (store.Value is { } itemStore)
         {
             if (goal is null)
             {
                 items = ReadQueue();
-                identityUniverse = CliInvocationPhases.Measure("collaboration-items",
-                    () => itemStore.ListAsync().GetAwaiter().GetResult()
-                        .Where(CliCommandHandlers.IsSpecClarification).ToArray());
+                clarificationIdentityKeys = CliInvocationPhases.Measure("collaboration-items",
+                    () => itemStore.ListCorrelationStatusesAsync(SpecClarificationKey.Prefix).GetAwaiter().GetResult()
+                        .Select(row => row.CorrelationKey).ToArray());
             }
             else
             {
@@ -83,7 +84,10 @@ internal static class CliAttentionShowJsonQueryCommand
         items = CliCommandHandlers.CollaborationItemsForAttention(items, kernel, goal?.Id, includeHistory: false);
         Console.WriteLine(AttentionShowAgentReadView.Render(goal?.Id.Value, waits, items,
             item => CliCommandHandlers.IsSpecClarification(item)
-                ? CliCommandHandlers.ClarificationId(item, identityUniverse) : null, time, kernel.Goals, decisions,
+                ? clarificationIdentityKeys is null
+                    ? CliCommandHandlers.ClarificationId(item, identityUniverse)
+                    : AttentionClarificationIdentity.DisplayId(item.CorrelationKey!, clarificationIdentityKeys)
+                : null, time, kernel.Goals, decisions,
             PlannerBriefAmendmentHoldAttentionView.Holds(kernel, kernel.Goals.Where(candidate => goal is null || candidate.Id == goal.Id))));
     }
 
