@@ -98,7 +98,8 @@ internal sealed partial class ConductorDriver
             return true;
         }
 
-        switch (TryEveryFailingTestIsInsideCandidateChanges(goal, batch, candidateOnlyRed.FailingTestIdentities ?? [], revisions))
+        switch (TryEveryFailingTestIsInsideCandidateChanges(goal, batch, candidateOnlyRed.FailingTestIdentities!, revisions,
+            FindingEvidenceCandidateAttribution.ReadCandidateFailureMessages(candidateOnlyRed)))
         {
             case true:
                 return true;
@@ -487,7 +488,8 @@ internal sealed partial class ConductorDriver
         IReadOnlyList<FindingEvidenceArmReceipt> arms,
         FindingEvidenceBatch batch, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null) =>
         FindingEvidenceCandidateAttribution.TryAttribute(candidateSha, arms, batch,
-            failures => EveryFailingTestIsInsideCandidateChanges(goal, batch, failures, revisions));
+            candidate => EveryFailingTestIsInsideCandidateChanges(goal, batch, candidate.FailingTestIdentities!, revisions,
+                FindingEvidenceCandidateAttribution.ReadCandidateFailureMessages(candidate)));
 
     private bool TryRouteReusableRedFindingEvidence(
         Goal goal,
@@ -645,7 +647,7 @@ internal sealed partial class ConductorDriver
                 developer.Id,
                 BuildFailedGoalAttemptIdentity(developer),
                 AppendActionableCandidateRedFailureDetail(
-                    FormatActionableCandidateRedMessage(candidateSha, receiptId, findingIds,
+                    FindingEvidenceCandidateAttribution.FormatActionableCandidateRedMessage(candidateSha, receiptId, findingIds,
                         attribution.FailingTestIdentities, additionalDetail, attribution.BaselineFailingTestIdentities),
                     receiptId, attribution.FailingTestIdentities, attribution.CandidateTestResultPaths),
                 null);
@@ -655,36 +657,28 @@ internal sealed partial class ConductorDriver
         goal.Tasks.TakeWhile(task => task.Id != requestingTask.Id)
             .LastOrDefault(task => task.RequiredRole == AgentRole.Developer);
 
-    private static string FormatActionableCandidateRedMessage(
-        string candidateSha,
-        string receiptId,
-        string findingIds,
-        IReadOnlyList<string> failingTestIdentities,
-        string? additionalDetail = null,
-        IReadOnlyList<string>? baselineFailingTestIdentities = null) =>
-        $"ACTIONABLE_CANDIDATE_RED candidate_sha={candidateSha}; receipt_id={receiptId}; finding_ids={findingIds}; " +
-        $"failing_tests={string.Join(',', failingTestIdentities)}" +
-        (baselineFailingTestIdentities is null ? "" : $"; baseline_failures={CandidateRedBaselineInheritance.FormatIdentities(baselineFailingTestIdentities)}") +
-        $". {additionalDetail} Repair the Developer-owned source/test anchor before any remaining focused evidence or downstream verification runs.";
-
     internal bool EveryFailingTestIsInsideCandidateChanges(Goal goal, FindingEvidenceBatch batch,
-        IReadOnlyList<string> failingTestIdentities, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null) =>
-        MeasureFailureSource(goal, batch, failingTestIdentities, revisions, () => () => _getLandingFileScopes(goal), null)!.Value;
+        IReadOnlyList<string> failingTestIdentities, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? failureMessages = null) =>
+        MeasureFailureSource(goal, batch, failingTestIdentities, revisions, () => () => _getLandingFileScopes(goal), null, failureMessages)!.Value;
 
     internal bool? TryEveryFailingTestIsInsideCandidateChanges(Goal goal, FindingEvidenceBatch batch,
-        IReadOnlyList<string> failingTestIdentities, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null) =>
+        IReadOnlyList<string> failingTestIdentities, RecoveryFailureSourceVerdictMemo.RevisionPair? revisions = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? failureMessages = null) =>
         MeasureFailureSource(goal, batch, failingTestIdentities, revisions,
-            () => _prepareRecoveryFailureSourceChangedPaths(goal), _recoveryFailureSourceChangedPaths);
+            () => _prepareRecoveryFailureSourceChangedPaths(goal), _recoveryFailureSourceChangedPaths, failureMessages);
     internal Task? FailureSourceChangedPathReadForTests(GoalId goalId) => _recoveryFailureSourceChangedPaths.ReadForTests(goalId);
     internal bool HasFailureSourceVerdictForTests(GoalId goalId) => _recoveryFailureSourceVerdicts.HasVerdictForTests(goalId);
 
     private bool? MeasureFailureSource(Goal goal, FindingEvidenceBatch batch, IReadOnlyList<string> failingTestIdentities,
         RecoveryFailureSourceVerdictMemo.RevisionPair? revisions, Func<Func<IReadOnlyList<string>>> prepareChangedPaths,
-        RecoveryFailureSourceChangedPathReads? changedPathReads) =>
+        RecoveryFailureSourceChangedPathReads? changedPathReads,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? failureMessages) =>
         ConductorTickStepLedger.MeasureWithinWalk("walk-recovery-failure-source",
             () => _recoveryFailureSourceVerdicts.GetVerdict(goal.Id, _executionDirectory, batch.TypedRequest,
                 failingTestIdentities, prepareChangedPaths, FindingFailureSources, revisions, _cohortWorkspace?.IntegrationBranch,
-                RecoveryCandidateRevision is null ? null : () => ReadRecoveryCandidateRevision(goal), PreTesterMainRevision, changedPathReads));
+                RecoveryCandidateRevision is null ? null : () => ReadRecoveryCandidateRevision(goal), PreTesterMainRevision,
+                changedPathReads, failureMessages));
 
     internal static string NormalizeFindingEvidencePath(string? path) =>
         (path ?? string.Empty).Replace('\\', '/').Trim().TrimStart('.', '/');
