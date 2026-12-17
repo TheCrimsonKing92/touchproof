@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
 using Mcg.AgentOrchestrator.Infrastructure;
+using static InProcessGitFunnel;
+using static InProcessGitRepositoryStateCauses;
 using static WorkerDispatchTestsSeededRepositoryFactory;
 
 internal static class InProcessGitShowReadForms
@@ -24,20 +26,21 @@ internal static class InProcessGitShowReadForms
             return true;
         }
 
-        if (args.Count == 2 && TryShowBlob(writer, args[1], out output, out error, out exit))
+        if (args.Count == 2)
         {
+            if (!TryShowBlob(writer, args[1], out output, out error, out exit)) return false;
             shape = "show-blob";
             return true;
         }
 
-        if (args.Count == 5 && args[1] == "-s" && args[2] == "--format=%cI" && args[4] == "--" &&
-            TryShowCommitDate(writer, args[3], out output))
+        if (args.Count == 5 && args[1] == "-s" && args[2] == "--format=%cI" && args[4] == "--")
         {
+            if (!TryShowCommitDate(writer, args[3], out output)) return false;
             shape = "show-commit-date";
             return true;
         }
 
-        return false;
+        return Refuse(ShowArguments);
     }
 
     private static bool TryVerifyRef(FixtureRepositoryWriter writer, string reference, bool quiet,
@@ -77,28 +80,37 @@ internal static class InProcessGitShowReadForms
         exit = 0;
         // No revision expression accepted by the resolver can contain a colon.
         var separator = operand.IndexOf(':');
-        if (separator <= 0) return false;
+        if (separator <= 0) return Refuse(ShowArguments);
         var revision = operand[..separator];
         var path = operand[(separator + 1)..];
-        if (path.Any(char.IsControl) || !FixtureRepositoryWriter.SafeFixturePath(path) ||
-            !TryReadCommit(writer, revision, out var commit) ||
-            !TryFindBlob(writer, commit, path, out var blobId))
-            return false;
+        if (path.Any(char.IsControl) || !FixtureRepositoryWriter.SafeFixturePath(path))
+            return Refuse(UnsupportedTreePath);
+        if (!TryReadCommit(writer, revision, out var commit)) return Refuse(UnreadableShowCommit);
+        if (!TryFindBlob(writer, commit, path, out var blobId)) return Refuse(UnreadableShowTree);
 
         if (blobId is null)
         {
             var diagnostic = GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(writer.Root, path))
                 ? $"fatal: path '{path}' exists on disk, but not in '{revision}'\n"
                 : $"fatal: path '{path}' does not exist in '{revision}'\n";
-            if (GitProbeResult.BoundDiagnostic(diagnostic) != diagnostic) return false;
+            if (GitProbeResult.BoundDiagnostic(diagnostic) != diagnostic) return Refuse(ShowDiagnosticTooLong);
             error = diagnostic;
             exit = 128;
             return true;
         }
 
-        if (!TryReadObject(writer, blobId, "blob", out var blob) ||
-            blob.Length > MaximumBlobBytes || blob.Contains((byte)0))
-            return false;
+        byte[] blob;
+        try
+        {
+            if (!TryReadObject(writer, blobId, "blob", out blob)) return Refuse(UnreadableShowBlob);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return Refuse(UnreadableShowBlob);
+        }
+
+        if (blob.Length > MaximumBlobBytes) return Refuse(ShowBlobTooLarge);
+        if (blob.Contains((byte)0)) return Refuse(BinaryShowBlob);
         output = StrictUtf8.GetString(blob);
         return true;
     }
@@ -133,25 +145,25 @@ internal static class InProcessGitShowReadForms
     private static bool TryShowCommitDate(FixtureRepositoryWriter writer, string revision, out string output)
     {
         output = "";
-        if (!TryReadCommit(writer, revision, out var commit)) return false;
+        if (!TryReadCommit(writer, revision, out var commit)) return Refuse(UnreadableShowCommit);
         var end = commit.AsSpan().IndexOf("\n\n"u8);
-        if (end < 0) return false;
+        if (end < 0) return Refuse(UnsupportedShowCommitDate);
         var committers = StrictUtf8.GetString(commit, 0, end).Split('\n')
             .Where(line => line.StartsWith("committer ", StringComparison.Ordinal)).Take(2).ToArray();
-        if (committers.Length != 1) return false;
+        if (committers.Length != 1) return Refuse(UnsupportedShowCommitDate);
         var committer = committers[0];
         var identityEnd = committer.LastIndexOf("> ", StringComparison.Ordinal);
-        if (identityEnd < 0) return false;
+        if (identityEnd < 0) return Refuse(UnsupportedShowCommitDate);
         var date = committer[(identityEnd + 2)..].Split(' ');
         if (date.Length != 2 || !long.TryParse(date[0], NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
-            return false;
+            return Refuse(UnsupportedShowCommitDate);
         var zone = date[1];
         if (zone.Length != 5 || zone[0] is not ('+' or '-') || !zone[1..].All(char.IsAsciiDigit))
-            return false;
+            return Refuse(UnsupportedShowCommitDate);
         var hours = int.Parse(zone.AsSpan(1, 2), CultureInfo.InvariantCulture);
         var minutes = int.Parse(zone.AsSpan(3, 2), CultureInfo.InvariantCulture);
         // Git versions differ between Z and +00:00 for the same zero-offset commit.
-        if (minutes >= 60 || hours == 0 && minutes == 0) return false;
+        if (minutes >= 60 || hours == 0 && minutes == 0) return Refuse(UnsupportedShowCommitDate);
         var offset = new TimeSpan(hours, minutes, 0);
         var timestamp = DateTimeOffset.FromUnixTimeSeconds(seconds).ToOffset(zone[0] == '-' ? -offset : offset);
         output = timestamp.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture) + "\n";
