@@ -109,19 +109,35 @@ internal static class MainFullVerificationConfirmation
         IGoalAcceptanceVerifier verifier, string checkout, DotnetBuildEnvironmentLease lease, OrchestratorWorkspace workspace,
         IReadOnlyList<AcceptanceCheckResult> checks, IReadOnlyList<string> tests, CancellationToken cancellationToken)
     {
-        var selection = ConductorAcceptanceCohortFocusedAttribution.TrySelect(tests,
-            checks.Where(check => !check.Passed && !check.Advisory).ToArray());
-        if (selection is null)
-            return Unavailable(tests, "focused selection unavailable");
+        var failedChecks = checks.Where(check => !check.Passed && !check.Advisory).ToArray();
+        var confirmations = new Dictionary<string, MainFullVerificationRerun>(StringComparer.Ordinal);
+        var selectable = new List<string>();
+        foreach (var test in tests.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            if (ConductorAcceptanceCohortFocusedAttribution.TrySelect([test], failedChecks) is null)
+                confirmations.Add(test, new(MainFullVerificationRerunStatus.Unavailable, "focused selection unavailable"));
+            else
+                selectable.Add(test);
+        }
 
-        // Read test rows while the focused execution owner still holds its artifacts.
-        IReadOnlyDictionary<string, MainFullVerificationRerun>? confirmation = null;
-        AcceptanceExecutionRunner.RunFocusedVerification(verifier, checkout, goalId: null, selection.Request,
-            lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, cancellationToken,
-            workspace.IntegrationBranch, workspace.OrchestratorDirectory,
-            projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull,
-            observeFocusedResult: result => confirmation = Classify(result, tests));
-        return confirmation ?? Unavailable(tests, null);
+        foreach (var batch in selectable.Chunk(AcceptanceFailureAttributionPlanner.MaxCandidateRerunIdentities))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var selection = ConductorAcceptanceCohortFocusedAttribution.TrySelect(batch, failedChecks)
+                ?? throw new InvalidOperationException("A batch of individually selectable confirmation identities must be selectable.");
+
+            // Read test rows while the focused execution owner still holds its artifacts.
+            IReadOnlyDictionary<string, MainFullVerificationRerun>? confirmation = null;
+            AcceptanceExecutionRunner.RunFocusedVerification(verifier, checkout, goalId: null, selection.Request,
+                lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, cancellationToken,
+                workspace.IntegrationBranch, workspace.OrchestratorDirectory,
+                projectHomeDirectory: workspace.ProjectHomeDirectoryOrNull,
+                observeFocusedResult: result => confirmation = Classify(result, batch));
+            foreach (var (test, result) in confirmation ?? Unavailable(batch, null))
+                confirmations.Add(test, result);
+        }
+
+        return confirmations;
     }
 
     internal static IReadOnlyDictionary<string, MainFullVerificationRerun> Classify(FocusedEvidenceRunResult result,
