@@ -21,6 +21,7 @@
     <Compile Include="..\GitProbeRefFileFastPath.cs" Link="GitProbeRefFileFastPath.cs" />
     <Compile Include="..\FixtureRepositoryWriter.cs" Link="FixtureRepositoryWriter.cs" />
     <Compile Include="..\InProcessGitFunnel.cs" Link="InProcessGitFunnel.cs" />
+    <Compile Include="..\InProcessGitRepositoryStateCauses.cs" Link="InProcessGitRepositoryStateCauses.cs" />
     <Compile Include="..\InProcessGitShowReadForms.cs" Link="InProcessGitShowReadForms.cs" />
     <Compile Include="..\InProcessGitMergeRevertForms.cs" Link="InProcessGitMergeRevertForms.cs" />
     <Compile Include="..\InProcessGitRankedRemainderForms.cs" Link="InProcessGitRankedRemainderForms.cs" />
