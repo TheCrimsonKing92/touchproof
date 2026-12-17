@@ -8,7 +8,8 @@ internal sealed class PlannerEvidenceRecorder(
     Action<Goal, TaskId?, ProgressKind, string> append,
     Func<Goal, TaskSpec, IReadOnlyList<DeclaredGateCheck>>? declaredGateCheckSource,
     Func<Goal, TaskSpec, IReadOnlyList<RunnerTestIdentity>?>? testIdentityListingSource,
-    Func<Goal, TaskSpec, IReadOnlyList<string>?>? testClassListingSource = null)
+    Func<Goal, TaskSpec, IReadOnlyList<string>?>? testClassListingSource = null,
+    Func<Goal, TaskSpec, IReadOnlyList<PlannerDeclaredClassTraits>?>? gateTraitListingSource = null)
 {
     internal static bool HasCurrentBlockingHumanInput(Goal goal, TaskSpec task, IEnumerable<HumanInputRequest> requests)
     {
@@ -95,7 +96,8 @@ internal sealed class PlannerEvidenceRecorder(
 
             var selectorDiagnostic = PlannerCommandSelectorValidation.Refusal(
                 gateSelectors, goal, task, declaredGateCheckSource, listing) ??
-                PlannerCommandSelectorValidation.ClassRefusal(homeGateSelectors, goal.AuthoritativeBrief.Text, classListing);
+                PlannerCommandSelectorValidation.ClassRefusal(homeGateSelectors, goal.AuthoritativeBrief.Text, classListing) ??
+                PlannerGateExcludedClassRefusal.Refusal(homeGateSelectors, goal, task, gateTraitListingSource);
             if (selectorDiagnostic is not null) return selectorDiagnostic;
 
             // Requests are not authority. Validate the entire ownership delta now,
