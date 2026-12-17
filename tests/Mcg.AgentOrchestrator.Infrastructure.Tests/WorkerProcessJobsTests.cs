@@ -2750,6 +2750,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true
         });
+        var originalKill = WorkerProcessJobs.TryKillPidTree;
         try
         {
             wrapper.BeginErrorReadLine();
@@ -2757,12 +2758,20 @@ public sealed class WorkerProcessJobsTests : IDisposable
             Assert.False(wrapper.HasExited);
             Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
 
+            // The tree-kill test exercises taskkill. Here the launcher owns the handle for the wrapper we wait on.
+            WorkerProcessJobs.TryKillPidTree = pid =>
+            {
+                Assert.Equal(wrapper.Id, pid);
+                wrapper.Kill();
+                return true;
+            };
             Assert.True(WorkerProcessJobs.TryKillOrFallbackAndWait(wrapper.Id, TestHangGuard.Bound),
                 $"Fallback stop did not confirm exit for ready wrapper {wrapper.Id}.");
-            Assert.False(IsRunning(wrapper.Id));
+            Assert.True(wrapper.HasExited);
         }
         finally
         {
+            WorkerProcessJobs.TryKillPidTree = originalKill;
             wrapper.Kill();
         }
     }
