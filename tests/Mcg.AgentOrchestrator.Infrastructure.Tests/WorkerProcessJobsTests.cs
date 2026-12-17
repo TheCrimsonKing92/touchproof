@@ -2665,8 +2665,10 @@ public sealed class WorkerProcessJobsTests : IDisposable
         }
     }
 
-    [Xunit.Fact(DisplayName = "WorkerProcessJobs_fallback_taskkill_tree_kills_unregistered_wrapper_and_grandchild")]
-    public async Task WorkerProcessJobsFallbackTaskkillTreeKillsUnregisteredWrapperAndGrandchild()
+    [Xunit.Theory(DisplayName = "WorkerProcessJobs_fallback_taskkill_tree_kills_unregistered_wrapper_and_grandchild")]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task WorkerProcessJobsFallbackTaskkillTreeKillsUnregisteredWrapperAndGrandchild(bool taskkillFails)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -2712,8 +2714,10 @@ public sealed class WorkerProcessJobsTests : IDisposable
             try
             {
                 Environment.SetEnvironmentVariable("PATH", Environment.GetFolderPath(Environment.SpecialFolder.Windows));
-                Assert.True(WorkerProcessJobs.TryKillOrFallback(wrapperIdentity.ProcessId),
-                    "The unregistered tree should be killed even without System32 on PATH.");
+                var stopped = taskkillFails
+                    ? WorkerProcessJobs.TryKillWindowsProcessTree(wrapperIdentity.ProcessId, _ => false)
+                    : WorkerProcessJobs.TryKillOrFallback(wrapperIdentity.ProcessId);
+                Assert.True(stopped, "The unregistered tree should be killed even without System32 on PATH.");
             }
             finally
             {

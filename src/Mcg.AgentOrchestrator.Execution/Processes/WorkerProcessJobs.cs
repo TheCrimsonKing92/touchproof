@@ -630,7 +630,7 @@ public static partial class WorkerProcessJobs
             process.Kill(entireProcessTree: true);
             return process.WaitForExit(5000) && process.HasExited;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
         {
             return false;
         }
@@ -2467,7 +2467,8 @@ public static partial class WorkerProcessJobs
     }
 
     private static bool DefaultTryKillPidTree(int processId)
-        => DefaultTryKillPidTree(processId, ReadHasExited, TryTaskkillProcessTree);
+        => DefaultTryKillPidTree(processId, ReadHasExited,
+            static pid => TryKillWindowsProcessTree(pid, TryTaskkillProcessTree));
 
     internal static bool DefaultTryKillPidTree(
         int processId, Func<int, bool> readHasExited, Func<int, bool> tryTaskkillProcessTree)
@@ -2508,6 +2509,14 @@ public static partial class WorkerProcessJobs
         {
             return false;
         }
+    }
+
+    internal static bool TryKillWindowsProcessTree(int processId, Func<int, bool> tryTaskkillProcessTree)
+    {
+        // Pin the original process before taskkill so a failed attempt cannot redirect the
+        // in-process fallback to a recycled PID.
+        using var target = TryRetainProcessForExitWait(processId);
+        return tryTaskkillProcessTree(processId) || TryKillMatchedProcess(target);
     }
 
     private static bool TryTaskkillProcessTree(int processId)
