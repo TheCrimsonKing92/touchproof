@@ -18,6 +18,8 @@ public sealed record AcceptanceCriterionOwnershipMarkerResult(
 public static partial class AcceptanceCriterionOwnershipMarker
 {
     private const int MaximumTrailingSentences = 4;
+    private const string OwnershipRolePattern =
+        @"(?:operator|developer|researcher|reviewer|tester|planner|acceptance(?:[\s-]+gate)?|gate)";
 
     internal static string ReadExecutor(string? criterion)
     {
@@ -144,8 +146,13 @@ public static partial class AcceptanceCriterionOwnershipMarker
     [GeneratedRegex(@"(?<=[.!?])(?:\s+|$)|[\r\n]+", RegexOptions.CultureInvariant)]
     private static partial Regex SentenceBoundaryRegex();
 
+    // Standalone role clauses are also used by the legacy ownership classifiers.
     [GeneratedRegex(
-        @"\b(?:owns?|owned|executes|executed)\b|TEST-VERIFIABLE|REAL-WORLD-DEPENDENT",
+        @"\b[A-Za-z]+(?:[\s-]+gate)?\s+owns;\s*[A-Za-z]+(?:[\s-]+gate)?\s+executes\b|" +
+        @"\b" + OwnershipRolePattern + @"\s+(?:owns|executes)\b|" +
+        @"\b(?:owned|executed)\s+by\s+(?:the\s+)?" + OwnershipRolePattern + @"\b(?!-\w)|" +
+        @"(?<![\w-])" + OwnershipRolePattern + @"(?:\s*-\s*|\s+)owned\b(?!-\w)|" +
+        @"(?<![\w-])(?:TEST-VERIFIABLE|REAL-WORLD-DEPENDENT|OPERATOR-OWNED|ACCEPTANCE-GATE-OWNED)(?![\w-])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TrailingRegionSignalRegex();
 
