@@ -73,6 +73,23 @@ public sealed class ActivationAdmissionWaitingCensusTests
         Assert.Equal(0, scope.Take(4).Waiting);
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData(false, 2)]
+    [Xunit.InlineData(true, 0)]
+    public void Count_WidthFilledByLiveGate_NoGoalWaits(bool widthFilled, int expected)
+    {
+        // 2026-12-16 20:05Z: a train admitted by the predecessor filled width 1, and the successor's
+        // probe counted the queued goals as missed admissions and reverted a healthy build.
+        var kernel = new AgentOrchestratorKernel();
+        var undecided = VerifiedGoal(kernel);
+        var admissible = VerifiedGoal(kernel);
+        var census = new ActivationAdmissionWaitingCensus();
+        census.Record(admissible.Id, Kind.Admissible);
+
+        Assert.Equal(expected, census.Count([undecided, admissible],
+            new Dictionary<string, ParallelLandingOutcome>(), widthFilled));
+    }
+
     [Xunit.Fact]
     public void RecordSolo_NoActiveScope_ReturnsSameDecision()
     {
