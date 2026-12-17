@@ -34,4 +34,27 @@ public sealed class IsolatedProcessSpawningShardCollectionTests
             Assert.Empty(lane.ExclusiveResourceKeys);
         }
     }
+
+    [Fact]
+    public void CollectionsStayWithinFiftyMemberClasses()
+    {
+        const string collectionPrefix = "IsolatedProcessSpawning";
+        const int maximumMemberCount = 50;
+        var root = InfrastructureTestSupport.FindRepositoryRoot();
+        var settings = AcceptanceGateEngineSettings.Load(root);
+        var classes = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, root);
+        var memberCounts = classes
+            .Where(item => item.Collection?.StartsWith(collectionPrefix, StringComparison.Ordinal) == true)
+            .GroupBy(item => item.Collection!, StringComparer.Ordinal)
+            .Select(group => (Name: group.Key, Count: group.Select(item => item.FullName).Distinct(StringComparer.Ordinal).Count()))
+            .ToArray();
+
+        Assert.Contains(memberCounts, item => item.Name == collectionPrefix);
+        var oversizedCollections = memberCounts
+            .Where(item => item.Count > maximumMemberCount)
+            .OrderBy(item => item.Name, StringComparer.Ordinal)
+            .Select(item => $"{item.Name}: {item.Count} member classes")
+            .ToArray();
+        Assert.True(oversizedCollections.Length == 0, string.Join(Environment.NewLine, oversizedCollections));
+    }
 }

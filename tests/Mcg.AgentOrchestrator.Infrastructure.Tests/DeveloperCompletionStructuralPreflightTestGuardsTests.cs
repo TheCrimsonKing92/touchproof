@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class DeveloperCompletionStructuralPreflightTestGuardsTests
 {
     private const string PassMessage = "source size ratchet and acceptance manifest lane consistency checks passed";

@@ -1,6 +1,6 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardD")]
 public sealed class RemoteFirstFocusedEvidenceScenarioTests : RemoteFirstFocusedEvidenceFixture
 {
     [Fact]

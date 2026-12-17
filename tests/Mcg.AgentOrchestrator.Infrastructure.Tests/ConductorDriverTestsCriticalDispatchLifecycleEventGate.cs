@@ -7,7 +7,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverTests;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardD")]
 public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
 {
     [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]

@@ -8,7 +8,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 
 // Real child processes; all environment overrides and artifacts belong to this invocation.
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class PackageHelperHiddenLaunchTestsLauncherScriptTests
 {
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(60);

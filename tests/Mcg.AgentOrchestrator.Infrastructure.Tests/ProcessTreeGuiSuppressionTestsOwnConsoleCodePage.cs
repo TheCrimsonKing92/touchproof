@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ProcessTreeGuiSuppressionTestsOwnConsoleCodePage(ITestOutputHelper output)
 {
     [Fact]

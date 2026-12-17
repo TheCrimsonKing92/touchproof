@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class WorkerBuildCheckRecoveryTests
 {
     private const string FirstError = "src/Feature.cs(12,4): error CS0103: The name 'missing' does not exist [App.csproj]";

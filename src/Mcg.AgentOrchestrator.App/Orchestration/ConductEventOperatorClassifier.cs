@@ -90,7 +90,8 @@ internal static class ConductEventOperatorClassifier
                 && HasToken("outcome=passed"))
                 || StartsWithToken("ACCEPTANCE_COHORT_RECONCILED_DEAD")
                 || StartsWithToken("ACCEPTANCE_COHORT_CHILD_COMPLETED") => Outcome,
-            "board-fill-draft" when StartsWithToken("BOARD_FILL_DRAFT") => Decision,
+            "board-fill-draft" when StartsWithToken("BOARD_FILL_DRAFT") =>
+                TypedFileable(tokens) == "false" ? null : Decision,
             "board-fill-draft" when StartsWithToken("BOARD_BELOW_TARGET") => Decision,
             "board-fill-draft" when StartsWithToken("BOARD_TARGET_RECOVERED") => Outcome,
             "board-fill-filed" when StartsWithToken("BOARD_FILL_FILED") => Decision,
@@ -117,6 +118,25 @@ internal static class ConductEventOperatorClassifier
 
         return owner is nameof(ConductorHoldOwner.BackgroundAttempt) or nameof(ConductorHoldOwner.AcceptanceQueue)
             or nameof(ConductorHoldOwner.DurableOutbox) or nameof(ConductorHoldOwner.WorkerCapacity);
+    }
+
+    private static string? TypedFileable(string[] tokens)
+    {
+        const string fileablePrefix = "fileable=";
+        string? fileable = null;
+        for (var index = 1; index < tokens.Length; index++)
+        {
+            var token = tokens[index];
+            if (token.StartsWith("reasons=", StringComparison.Ordinal))
+                break;
+            if (!token.StartsWith(fileablePrefix, StringComparison.Ordinal))
+                continue;
+            if (fileable is not null)
+                return null;
+            fileable = token[fileablePrefix.Length..];
+        }
+
+        return fileable;
     }
 
     private static string? ClassifyStateLogDivergence(string[] tokens)

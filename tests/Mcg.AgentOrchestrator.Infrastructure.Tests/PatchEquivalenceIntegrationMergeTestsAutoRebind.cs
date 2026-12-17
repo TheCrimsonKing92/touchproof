@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static LandingExecutorTests;
 
 // Real Git repositories and an inline acceptance coordinator, isolated to each fixture root.
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class PatchEquivalenceIntegrationMergeTestsAutoRebind : ConductorBatchLoopTests
     , IClassFixture<PatchEquivalenceAutoRebindRepositoryTemplate>
 {

@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class MtpTestRunnerScriptTestsAttributionReplayExecutionPolicy
 {
     [Fact]

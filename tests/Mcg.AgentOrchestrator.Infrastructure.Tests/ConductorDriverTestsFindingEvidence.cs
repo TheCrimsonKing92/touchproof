@@ -10,7 +10,7 @@ using System.Xml.Linq;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed partial class ConductorDriverTestsFindingEvidence
 {
     [Xunit.Theory(DisplayName = "ConductorDriver_reviewer_evidence_request_runs_focused_evidence_and_retries_reviewer_only")]

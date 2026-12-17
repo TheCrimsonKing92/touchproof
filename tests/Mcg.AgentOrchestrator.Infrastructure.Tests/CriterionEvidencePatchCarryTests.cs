@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using static ConductorDriverTests;
 using static LandingExecutorTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class CriterionEvidencePatchCarryTests : HostCapacityBoundTestBase
 {
     [Xunit.Fact]

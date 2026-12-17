@@ -284,7 +284,7 @@ public sealed class ConductorBoardFillHostTests
         Assert.Equal(1, h.Calls);
         using var entry = BoardFillTestHarness.Event(Assert.Single(h.Events()));
         Assert.Equal("board-fill-draft", entry.RootElement.GetProperty("eventKind").GetString());
-        Assert.Equal("decision", entry.RootElement.GetProperty("operator").GetString());
+        Assert.False(entry.RootElement.TryGetProperty("operator", out _));
         Assert.StartsWith($"BOARD_FILL_DRAFT backlog={h.Items[0].Id[..8]} outcome=draft checks=2/2 draft={h.Draft().DraftPath}",
             entry.RootElement.GetProperty("detail").GetString());
         h.Host.ServiceTick(h.Kernel);
