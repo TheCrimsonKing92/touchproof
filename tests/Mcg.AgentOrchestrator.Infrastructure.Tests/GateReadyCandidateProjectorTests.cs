@@ -13,6 +13,27 @@ public sealed class GateReadyCandidateProjectorTests
     private static readonly GoalId GoalId = new("a0d88a2a72a94a1297c295d1e027d08c");
 
     [Fact]
+    public void ProjectedRepairPendingHold_KeepsTheCapacityDecisionOwner()
+    {
+        var projected = new ProjectedSoloAcceptanceHolds(
+        [
+            new(GoalId, new GateReadyCandidateProjectionResult.Excluded(GateReadyCandidateExclusionReason.LandingHeld)
+            {
+                SoloHoldReason = SoloHoldReasons.RepairPending
+            })
+        ]);
+        var capacity = ConductorBatchLoop.DecideLiveAcceptanceAdmission(new(["live attempt"]), width: 1);
+        var admission = new ConductorBatchLoop.SoloAcceptanceAdmission(
+            ConductorBatchLoop.SoloAcceptanceAdmissionKind.Capacity, CapacityDecision: capacity);
+
+        var hold = projected.PreferSoloHold(GoalId, admission).CapacityDecision;
+
+        Assert.NotNull(hold);
+        Assert.Equal(SoloHoldReasons.RepairPending, hold.Reason);
+        Assert.Equal(ConductorHoldOwner.AcceptanceQueue, hold.Owner);
+    }
+
+    [Fact]
     public void ReadyFacts_ReturnImmutableRevisionBoundProjection()
     {
         var scope = new List<string>
