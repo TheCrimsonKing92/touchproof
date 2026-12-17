@@ -173,6 +173,61 @@ public sealed class CliAttentionShowAgentReadEnvelopeContractTests : CliTaskQuer
     }
 
     [Fact]
+    public void UnscopedShow_KeepsGateEvidenceOnlyForGoalsNamedByWaitOrItem()
+    {
+        var time = new FixedTimeProvider();
+        var (goals, wait, item) = GateEvidenceFixture(time);
+        using var json = JsonDocument.Parse(AttentionShowAgentReadView.Render(null, [wait], [item],
+            _ => null, time, goals));
+        var payload = json.RootElement.GetProperty("payload");
+        Assert.Equal(new[] { (item.GoalId!, "ItemGate"), (wait.GoalId.Value, "WaitGateB"),
+            (wait.GoalId.Value, "WaitGateA") }, GateEvidenceRows(payload));
+        var omitted = payload.GetProperty("omitted");
+        Assert.Equal(new[] { "gateEvidence", "postLandingFollowUps" },
+            omitted.EnumerateObject().Select(property => property.Name));
+        Assert.Equal(4, omitted.GetProperty("gateEvidence").GetInt32());
+        Assert.Equal(0, omitted.GetProperty("postLandingFollowUps").GetInt32());
+    }
+
+    [Fact]
+    public void GoalScopedShow_KeepsAllGateEvidenceForUnnamedGoal()
+    {
+        var time = new FixedTimeProvider();
+        var (goals, wait, item) = GateEvidenceFixture(time);
+        var unnamedGoal = goals[0].Id.Value;
+        using var scoped = JsonDocument.Parse(AttentionShowAgentReadView.Render(unnamedGoal, [], [],
+            _ => null, time, goals));
+        var payload = AssertEnvelope(scoped.RootElement);
+        Assert.Equal(new[] { (unnamedGoal, "UnnamedGateB"), (unnamedGoal, "UnnamedGateA") },
+            GateEvidenceRows(payload));
+
+        using var unscoped = JsonDocument.Parse(AttentionShowAgentReadView.Render(null, [wait], [item],
+            _ => null, time, goals));
+        Assert.DoesNotContain(GateEvidenceRows(unscoped.RootElement.GetProperty("payload")),
+            row => row.GoalId == unnamedGoal);
+    }
+
+    [Fact]
+    public void UnscopedShow_AllGateGoalsNamed_KeepsFieldSetWithoutOmitted()
+    {
+        var time = new FixedTimeProvider();
+        var (goals, wait, item) = GateEvidenceFixture(time, allNamed: true);
+        var holdGoal = goals[0].Id.Value;
+        using var json = JsonDocument.Parse(AttentionShowAgentReadView.Render(null, [wait], [item],
+            _ => null, time, goals));
+        var payload = AssertEnvelope(json.RootElement);
+        var hold = Assert.Single(payload.GetProperty("ownerQuestionHolds").EnumerateArray());
+        Assert.Equal(holdGoal, hold.GetProperty("goalId").GetString());
+        Assert.Equal(new[] { (holdGoal, "HoldGate"), (item.GoalId!, "ItemGate"),
+            (wait.GoalId.Value, "WaitGateB"), (wait.GoalId.Value, "WaitGateA") }, GateEvidenceRows(payload));
+
+        using var withoutWait = JsonDocument.Parse(AttentionShowAgentReadView.Render(null, [], [item],
+            _ => null, time, goals));
+        Assert.Equal(2, withoutWait.RootElement.GetProperty("payload").GetProperty("omitted")
+            .GetProperty("gateEvidence").GetInt32());
+    }
+
+    [Fact]
     public void GateOwnedProspectiveWaits_RenderGateOwnedNotAnswerRequired()
     {
         var goalId = new GoalId("d240dc0faaaaaaaaaaaaaaaaaaaaaaaa");
@@ -373,6 +428,68 @@ public sealed class CliAttentionShowAgentReadEnvelopeContractTests : CliTaskQuer
                     Assert.Contains($"Visible {type}", rendered);
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private static (string GoalId, string Selector)[] GateEvidenceRows(JsonElement payload) =>
+        payload.GetProperty("gateEvidence").EnumerateArray()
+            .Select(row => (row.GetProperty("goalId").GetString()!,
+                Assert.Single(row.GetProperty("selectors").EnumerateArray()).GetString()!))
+            .ToArray();
+
+    private static (Goal[] Goals, HumanInputRequest Wait, CollaborationItem Item) GateEvidenceFixture(
+        TimeProvider time, bool allNamed = false)
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var now = time.GetUtcNow();
+        var waitGoal = AddGoal(1, ["WaitGateB", "WaitGateA"]);
+        var itemGoal = AddGoal(2, ["ItemGate"]);
+        var wait = new HumanInputRequest(new HumanInputRequestId("gate-wait"), waitGoal.Id, null,
+            "Review the goal", now);
+        var item = new CollaborationItem("gate-item", CollaborationItemType.Decision, itemGoal.Id.Value,
+            CollaborationItemStatus.Raised, "Review the goal", "Confirm the result", null, now, null, null);
+        if (allNamed)
+        {
+            var holdGoal = AddGoal(3, ["HoldGate"]);
+            kernel.ActivateGoal(holdGoal.Id, AgentCatalog.Default().Agents);
+            kernel.ReplaceGoalWithSnapshot(kernel.ExportGoalSnapshot(holdGoal.Id) with
+            {
+                CurrentHold = new("fixture-hold", "author-owner-question",
+                    "author-owner-question item=HumanInput:fixture-wait reason=owner question=Choose? recommendation=Yes", now)
+            });
+            return ([kernel.GetGoal(holdGoal.Id), itemGoal, waitGoal], wait, item);
+        }
+
+        var unnamedGoal = AddGoal(3, ["UnnamedGateB", "UnnamedGateA"], supersededSelector: "OldGate");
+        return ([unnamedGoal, itemGoal, AddGoal(4, ["FourthGate"]), waitGoal, AddGoal(5, ["FifthGate"])], wait, item);
+
+        Goal AddGoal(int index, string[] selectors, string? supersededSelector = null)
+        {
+            var goal = kernel.CreateGoal(new GoalId($"abcdef00{index:x8}aaaaaaaaaaaaaaaa"), $"Gate goal {index}");
+            var snapshot = kernel.ExportGoalSnapshot(goal.Id);
+            var version = goal.AuthoritativeBrief.Version;
+            GateTestObligation? superseded = null;
+            if (supersededSelector is not null)
+            {
+                superseded = Obligation(supersededSelector, version);
+                var revisedBrief = new GoalBriefVersion(version + 1, "Revised brief", now);
+                snapshot = snapshot with
+                {
+                    Objective = revisedBrief.Text,
+                    BriefVersions = [goal.AuthoritativeBrief with { SupersededByVersion = revisedBrief.Version }, revisedBrief]
+                };
+                version = revisedBrief.Version;
+            }
+
+            var obligations = selectors.Select(selector => Obligation(selector, version)).ToArray();
+            kernel.ReplaceGoalWithSnapshot(snapshot with
+            {
+                GateTestObligations = superseded is null ? obligations : [superseded, .. obligations]
+            });
+            return kernel.GetGoal(goal.Id);
+        }
+
+        GateTestObligation Obligation(string selector, int version) =>
+            new(selector, version, [selector], null, "Verify the goal result", now);
     }
 
     private static JsonElement AssertEnvelope(JsonElement envelope, bool includeDecisions = false)

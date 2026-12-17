@@ -67,7 +67,7 @@ public sealed class StoreSchemaRegistryTests
             StoreSchemaRegistry.AuthorClaims.SourceFile);
         Assert.Equal(1, StoreSchemaRegistry.StewardTriggers.CurrentVersion);
         Assert.Equal("steward-triggers.db", StoreSchemaRegistry.StewardTriggers.Database);
-        Assert.Equal(2, StoreSchemaRegistry.JudgePanel.CurrentVersion);
+        Assert.Equal(3, StoreSchemaRegistry.JudgePanel.CurrentVersion);
         Assert.Equal("judge-panel.db", StoreSchemaRegistry.JudgePanel.Database);
         Assert.Equal("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorJudgePanelCaseStore.Schema.cs",
             StoreSchemaRegistry.JudgePanel.SourceFile);

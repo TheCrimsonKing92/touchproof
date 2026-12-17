@@ -67,6 +67,10 @@ public sealed class ConductEventOperatorClassifierTests
     [InlineData("other", "TRAIN_RECEIPT_HELD tick=1")]
     [InlineData("other", "TRAIN_RECEIPT_RELEASED reason=hold-limit")]
     [InlineData("judge-panel", "PANEL_CASE_EXTRA result=completed")]
+    [InlineData("judge-panel", "JUDGE_SUSPENDED_EXTRA judge=sol")]
+    [InlineData("judge-panel", " JUDGE_SUSPENDED judge=sol")]
+    [InlineData("judge-panel", "judge_suspended judge=sol")]
+    [InlineData("other", "JUDGE_SUSPENDED judge=sol")]
     [InlineData("acceptance", "")]
     public void Classify_NearMiss_ReturnsNone(string eventKind, string detail)
     {
@@ -77,6 +81,9 @@ public sealed class ConductEventOperatorClassifierTests
     [InlineData("acceptance", "result=failed", "decision")]
     [InlineData("judge-panel", "PANEL_CASE case=c result=completed", "outcome")]
     [InlineData("judge-panel", "PANEL_CASE case=c result=superseded", "outcome")]
+    [InlineData("judge-panel", "JUDGE_SUSPENDED judge=sol suspensions=4", "decision")]
+    [InlineData("judge-panel", "JUDGE_SUSPENDED", "decision")]
+    [InlineData("judge-panel", "JUDGE_SUSPENDED\tjudge=sol", "decision")]
     [InlineData("canary-gate", "\tresult=passed\r\nsha=s", "outcome")]
     [InlineData("author", "item=i\tkind=model-failure\nreason=r", "decision")]
     [InlineData("loop-handoff", "ACTIVATION_REVERTED", "decision")]
