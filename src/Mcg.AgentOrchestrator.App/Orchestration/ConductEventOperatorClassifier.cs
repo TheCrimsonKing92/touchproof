@@ -94,7 +94,9 @@ internal static class ConductEventOperatorClassifier
                 TypedFileable(tokens) == "false" ? null : Decision,
             "board-fill-draft" when StartsWithToken("BOARD_BELOW_TARGET") => Decision,
             "board-fill-draft" when StartsWithToken("BOARD_TARGET_RECOVERED") => Outcome,
-            "board-fill-filed" when StartsWithToken("BOARD_FILL_FILED") => Decision,
+            "board-fill-filed" when StartsWithToken("BOARD_FILL_FILED") =>
+                TypedFiledField(tokens, "result") == "refused" && TypedFiledField(tokens, "terminal") == "false"
+                    ? null : Decision,
             _ => null
         };
     }
@@ -137,6 +139,25 @@ internal static class ConductEventOperatorClassifier
         }
 
         return fileable;
+    }
+
+    private static string? TypedFiledField(string[] tokens, string name)
+    {
+        var prefix = name + "=";
+        string? value = null;
+        for (var index = 1; index < tokens.Length; index++)
+        {
+            var token = tokens[index];
+            if (token.StartsWith("reason=", StringComparison.Ordinal))
+                break;
+            if (!token.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
+            if (value is not null)
+                return null;
+            value = token[prefix.Length..];
+        }
+
+        return value;
     }
 
     private static string? ClassifyStateLogDivergence(string[] tokens)
