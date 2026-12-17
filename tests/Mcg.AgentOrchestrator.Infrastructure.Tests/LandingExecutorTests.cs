@@ -1720,7 +1720,17 @@ public sealed class LandingExecutorTests : Xunit.IClassFixture<IsolatedDotnetRoo
         var goalBranch = GoalWorktrees.BranchName(goal.Id);
         if (setupTemplate is not null && fileName == "src/delivery.txt")
             setupTemplate.AddLandingCandidate(repo, goal.Id);
-        else AddGoalBranchCommit(repo, goalBranch, fileName, "goal work");
+        else
+        {
+            try
+            {
+                CreateGoalBranchCommitWithWriter(repo, goalBranch, fileName, "goal work");
+            }
+            catch (InvalidDataException)
+            {
+                AddGoalBranchCommit(repo, goalBranch, fileName, "goal work");
+            }
+        }
         var worktree = GoalWorktrees.Ensure(repo, goal.Id);
         var branchHead = FixtureRefFileReader.Read(worktree, "HEAD");
         var mainHead = FixtureRefFileReader.Read(repo, "main");
@@ -1733,6 +1743,89 @@ public sealed class LandingExecutorTests : Xunit.IClassFixture<IsolatedDotnetRoo
             "passing acceptance for the candidate",
             DateTimeOffset.UtcNow.AddMinutes(-1));
         return (workspace, kernel, goal);
+    }
+
+    internal static void CreateGoalBranchCommitWithWriter(string repo, string goalBranch, string fileName, string content)
+    {
+        const string mainRef = "refs/heads/main";
+        var branchRef = $"refs/heads/{goalBranch}";
+        var writer = new FixtureRepositoryWriter(repo);
+        if (writer.HeadReference() != mainRef || writer.IsLinkedWorktree ||
+            InProcessGitFunnel.HasCommitInProgress(writer.GitDirectory, allowAutoMergeTree: true) ||
+            File.Exists(Path.Combine(writer.CommonDirectory, "packed-refs")) || writer.ReadRef(branchRef) is not null)
+            throw new InvalidDataException("Candidate creation requires main checked out and a new loose branch.");
+
+        var parent = writer.ReadRef(mainRef) ?? throw new InvalidDataException("Candidate creation requires a seeded main.");
+        Dictionary<string, string> files;
+        try
+        {
+            files = writer.ReadCommitFiles(parent);
+        }
+        catch (IOException exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new InvalidDataException("Candidate creation requires loose commit and tree objects.", exception);
+        }
+
+        if (File.Exists(Path.Combine(writer.CommonDirectory, "info", "attributes")) ||
+            files.Keys.Any(FixtureRepositoryWriter.IsAttributesFile))
+            throw new InvalidDataException("Candidate creation requires a repository without Git attributes.");
+        if (fileName.StartsWith('-') || files.ContainsKey(fileName) ||
+            !writer.TryReadTracked([fileName], out var existingFiles) || existingFiles.Count != 0)
+            throw new InvalidDataException("Candidate creation requires a new regular file path without Git attributes.");
+        if (!writer.TryReadIndex(out var index) || index.Count != files.Count ||
+            files.Any(file => !index.TryGetValue(file.Key, out var blob) || blob != file.Value))
+            throw new InvalidDataException("Candidate creation requires an index matching main.");
+
+        var newline = ReadCandidateLineEnding(writer.CommonDirectory);
+        files.Add(fileName, writer.WriteBlob(System.Text.Encoding.UTF8.GetBytes(content + newline)));
+        var identity = new FixtureRepositoryWriter.Identity("Tests", "tests@example.invalid", DateTimeOffset.Now);
+        var commit = writer.WriteCommit(writer.WriteTree(files), [parent], $"Add {fileName}", identity, identity);
+        // Publish last so a refusal leaves the refs, index and working tree ready for Git.
+        writer.WriteRef(branchRef, commit);
+    }
+
+    private static string ReadCandidateLineEnding(string gitDirectory)
+    {
+        if (!OperatingSystem.IsWindows()) return Environment.NewLine;
+
+        // AppendCommit stages through real Git on Windows. The seed's Git probe uses a different environment.
+        var (_, environment) = InfrastructureTestSupport.CapturePreparedGitEnvironment();
+        string? ReadEnvironment(string name) => environment.TryGetValue(name, out var value) ? value : null;
+        if (ReadEnvironment("GIT_CONFIG_COUNT") is not (null or "0") ||
+            !string.IsNullOrEmpty(ReadEnvironment("GIT_CONFIG_PARAMETERS")) ||
+            !WorktreeDirtyTreeHasher.TryGetConfigurationSources(ReadEnvironment, out var configSources) ||
+            !WorktreeDirtyTreeHasher.TryGetAttributeSources(gitDirectory, ReadEnvironment, out var attributeSources, out _))
+            throw new InvalidDataException("Candidate creation could not resolve Git configuration sources.");
+
+        var normalize = false;
+        foreach (var source in configSources.Append(Path.Combine(gitDirectory, "config")))
+        {
+            if (source.Equals("NUL", StringComparison.OrdinalIgnoreCase) || source == "/dev/null") continue;
+            if (!Path.IsPathFullyQualified(source)) throw new InvalidDataException("Expected an absolute Git config path.");
+            if (!File.Exists(source)) continue;
+            if (!GitScanConfigRelevance.TryReadAssignments(File.ReadAllText(source), out var assignments, out var error))
+                throw new InvalidDataException(error);
+            foreach (var assignment in assignments)
+            {
+                if (assignment.Kind == GitScanConfigRelevance.Setting.Include ||
+                    assignment.Name.Equals("core.attributesfile", StringComparison.OrdinalIgnoreCase) ||
+                    assignment.Name.Equals("core.safecrlf", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Candidate creation requires simple Git configuration.");
+                if (assignment.Kind != GitScanConfigRelevance.Setting.AutoCrlf) continue;
+                if (!assignment.TryParseValue(out var value)) throw new InvalidDataException("Invalid core.autocrlf value.");
+                normalize = string.Equals(value, "input", StringComparison.OrdinalIgnoreCase) ||
+                    (GitScanConfigRelevance.ParseBoolean(value) ?? throw new InvalidDataException("Invalid core.autocrlf value."));
+            }
+        }
+
+        // Git for Windows ships diff-only system attributes, which do not affect the staged blob.
+        if (attributeSources.Where(File.Exists).SelectMany(File.ReadLines).Any(line =>
+            !string.IsNullOrWhiteSpace(line) && !line.TrimStart().StartsWith('#') &&
+            !line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries).Skip(1)
+                .All(attribute => attribute.StartsWith("diff=", StringComparison.Ordinal))))
+            throw new InvalidDataException("Candidate creation requires Git attributes that do not affect file content.");
+
+        return normalize ? "\n" : Environment.NewLine;
     }
 
     private static (AgentOrchestratorKernel Kernel, Goal Goal) CreateCompletedGoalWithLeftoverWorkspace(string repo)
