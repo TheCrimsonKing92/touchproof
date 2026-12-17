@@ -148,6 +148,7 @@ public sealed class FindingEvidenceExecutionStateTests
     [Xunit.InlineData(FindingEvidenceNotHonouredReason.SupersededByActionableRed, FindingEvidenceExecutionState.PermanentlyRefused)]
     [Xunit.InlineData(FindingEvidenceNotHonouredReason.Unknown, FindingEvidenceExecutionState.PermanentlyRefused)]
     [Xunit.InlineData(FindingEvidenceNotHonouredReason.PerRoundCap, FindingEvidenceExecutionState.PermanentlyRefused)]
+    [Xunit.InlineData(FindingEvidenceNotHonouredReason.SelectorMatchedZeroTests, FindingEvidenceExecutionState.PermanentlyRefused)]
     [Xunit.InlineData(FindingEvidenceNotHonouredReason.RunFailed, FindingEvidenceExecutionState.PendingExecution)]
     [Xunit.InlineData(FindingEvidenceNotHonouredReason.ExecutorUnavailable, FindingEvidenceExecutionState.PendingExecution)]
     [Xunit.InlineData(FindingEvidenceNotHonouredReason.CandidateShaMissing, FindingEvidenceExecutionState.PendingExecution)]
@@ -169,7 +170,7 @@ public sealed class FindingEvidenceExecutionStateTests
         // The decision table above carries one row per reason, including the retired-but-persisted
         // PerRoundCap. A new reason must arrive with its own row rather than inherit the fail-safe
         // default silently, so this count is the reminder that the table is the contract.
-        Assert.Equal(9, Enum.GetValues<FindingEvidenceNotHonouredReason>().Length);
+        Assert.Equal(10, Enum.GetValues<FindingEvidenceNotHonouredReason>().Length);
     }
 
     [Xunit.Fact(DisplayName = "Legacy_receipt_with_a_null_request_covers_nothing_and_stays_pending")]
