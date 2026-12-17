@@ -98,24 +98,40 @@ internal static class CliAttentionShowJsonQueryCommand
             return new AgentOrchestratorKernel();
 
         IReadOnlyList<HumanInputRequestSnapshot> openWaits;
-        IReadOnlyList<GoalId> hotObligationIds;
-        AttentionReadProjection? projection;
         try
         {
             openWaits = CliInvocationPhases.Measure("open-human-waits",
                 () => queries.ListOpenHumanInputRequestsAsync().GetAwaiter().GetResult());
-            hotObligationIds = CliInvocationPhases.Measure("gate-obligation-goal-ids",
+        }
+        catch (NotSupportedException)
+        {
+            return RecordGlobalGoalLoadDecline("open-waits-unsupported");
+        }
+
+        try
+        {
+            // Keep the capability check for query implementations that require a full load.
+            CliInvocationPhases.Measure("gate-obligation-goal-ids",
                 () => queries.ListGateTestObligationGoalIdsAsync().GetAwaiter().GetResult());
+        }
+        catch (NotSupportedException)
+        {
+            return RecordGlobalGoalLoadDecline("gate-obligation-query-unsupported");
+        }
+
+        AttentionReadProjection? projection;
+        try
+        {
             projection = CliInvocationPhases.Measure("attention-projection",
                 () => queries.ReadAttentionProjectionAsync(new AttentionProjectionReadOptions(IncludeGateEvidence: true),
                     CancellationToken.None).GetAwaiter().GetResult());
         }
         catch (NotSupportedException)
         {
-            return null;
+            return RecordGlobalGoalLoadDecline("attention-projection-unsupported");
         }
         if (projection is null)
-            return null;
+            return RecordGlobalGoalLoadDecline("attention-projection-unavailable");
 
         // Parked goals can still contribute retry feedback. Skip them only when the projection rules it out.
         var parkedWithoutRetryFeedback = projection.Goals
@@ -123,20 +139,18 @@ internal static class CliAttentionShowJsonQueryCommand
             .Select(goal => goal.GoalId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (metadata.Any(goal => goal.Status.Equals(nameof(GoalStatus.Parked), StringComparison.OrdinalIgnoreCase) &&
                 !parkedWithoutRetryFeedback.Contains(goal.Id)))
-            return null;
+            return RecordGlobalGoalLoadDecline("parked-goal-retry-feedback");
 
         var queue = readQueue();
         var dutyIds = CliInvocationPhases.Measure("post-landing-duty-goal-ids",
             () => AttentionReadGoalSelection.ReadPostLandingDutyGoalIds(queries, metadata, projection));
         var selection = AttentionReadGoalSelection.Select(metadata, openWaits, queue, queue, dutyIds);
         if (selection.Decline)
-            return null;
+            return RecordGlobalGoalLoadDecline("parked-goal-attention-rows");
 
-        // The hot query misses archived gate evidence, and the duty helper skips parked owner-question holds.
-        var obligationIds = hotObligationIds.Select(id => id.Value)
-            .Concat(projection.GateEvidence.Select(row => row.GoalId)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var selectedIds = selection.GoalIds.Select(id => id.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        selectedIds.UnionWith(obligationIds);
+        // Like the renderer, the projection includes only authoritative-brief obligations, even for archived goals.
+        selectedIds.UnionWith(projection.GateEvidence.Select(row => row.GoalId));
         selectedIds.UnionWith(projection.OwnerQuestions.Select(row => row.GoalId));
         // Live goals can contribute retry feedback even when they have no open wait, item, or duty.
         string[] excludedStatuses =
@@ -146,13 +160,13 @@ internal static class CliAttentionShowJsonQueryCommand
         var ids = metadata.Where(goal => selectedIds.Contains(goal.Id) ||
                 !excludedStatuses.Contains(goal.Status, StringComparer.OrdinalIgnoreCase))
             .Select(goal => new GoalId(goal.Id)).ToArray();
-        var loaded = LoadGlobalGoals(queries, ids);
-        if (loaded.Goals.Count != ids.Length || loaded.Goals.Any(goal => goal.Status == GoalStatus.Parked ||
-                goal.GateTestObligations.Count > 0 && !obligationIds.Contains(goal.Id.Value)))
-            return null;
+        return LoadGlobalGoals(queries, ids);
+    }
 
-        // Preserve the full loader's goal order for payload rows.
-        return loaded;
+    private static AgentOrchestratorKernel? RecordGlobalGoalLoadDecline(string reason)
+    {
+        CliInvocationPhases.Start("global-goal-load-declined:" + reason)?.Dispose();
+        return null;
     }
 
     private static AgentOrchestratorKernel LoadGlobalGoals(IOrchestratorStateQueries queries, GoalId[] ids) =>

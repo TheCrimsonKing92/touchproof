@@ -1203,6 +1203,7 @@ internal sealed partial class ConductorDriver
         ConductorAutonomyPolicy policy,
         string? runningHoldReason = null)
         => ConductorTickStepLedger.MeasureWalkAdvance(goal.Id, () => _executionDirectory is { } root && GitRefFileResolver.TryResolve(GoalWorktrees.WorktreePath(root, goal.Id), "HEAD", out var revision) ? revision : null, () => ConductorTickStepLedger.MeasureWithinWalk("walk-hold-entry-gates", () => AdvanceCore(goal, policy, runningHoldReason)));
+    internal ConductorAdvanceResult? ReconcileSoloRepairOnPass(Goal goal, string goalPrefix, ConductorAutonomyPolicy policy) => _soloBaselineRepair?.TryAdvanceOnPass(goal, goalPrefix, policy, _soloBaselineRepair.OwningPass.ForTick(_isConductorTick, _conductorTick), CohortAttributionRevisionReader);
     private ConductorAdvanceResult AdvanceCore(Goal goal, ConductorAutonomyPolicy policy, string? runningHoldReason)
     {
         var goalId = goal.Id.Value;
@@ -1234,8 +1235,7 @@ internal sealed partial class ConductorDriver
             return MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Done(state));
         if (goal.CurrentHold?.State == EnvironmentHold.State && EnvironmentGate?.Check(goal, policy, state,
                 state is GoalLifecycleState.Verifying or GoalLifecycleState.Verified) is { } environmentHold) return environmentHold;
-        if (state is GoalLifecycleState.AcceptanceFailed or GoalLifecycleState.Verified or GoalLifecycleState.Verifying &&
-            _soloBaselineRepair?.TryAdvanceOnPass(goal, goalPrefix, policy, _soloBaselineRepair.OwningPass.ForTick(_isConductorTick, _conductorTick), CohortAttributionRevisionReader) is { } repairHold) return repairHold;
+        if (state is GoalLifecycleState.AcceptanceFailed or GoalLifecycleState.Verified or GoalLifecycleState.Verifying && ReconcileSoloRepairOnPass(goal, goalPrefix, policy) is { } repairHold) return repairHold;
         if (AcceptanceAttributionPendingHandler.TryHoldRetained(goal, goalPrefix, policy, RecordEscalation) is { } pendingAttribution) return pendingAttribution;
         walkSteps?.MoveTo("walk-hold-lifecycle-entry");
         if (TryDecideLifecycleEntry(goal, goalPrefix, policy, state, out var lifecycleEntryResult, out var lifecycleEntryDecision))
