@@ -10,14 +10,11 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
     [Fact]
     public void Census_RanksAndAccountsForEveryEligibleLaunch()
     {
-        var path = Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "docs", "triage",
-            "git-funnel-fallthrough-census-2026-12-16.md");
-        var document = File.ReadAllText(path);
+        var document = ReadCensus();
         var denominator = Regex.Match(document, @"The census denominator is \*\*(\d+)\*\*");
         Assert.True(denominator.Success);
         var total = int.Parse(denominator.Groups[1].Value, CultureInfo.InvariantCulture);
-        var rows = document.Split('\n').Where(line => line.StartsWith("| ", StringComparison.Ordinal))
-            .Skip(2).Select(line => line.TrimEnd().Trim('|').Split('|', StringSplitOptions.TrimEntries)).ToArray();
+        var rows = ReadCensusRows(document);
         Assert.NotEmpty(rows);
         var ranked = new List<(int Count, string Shape, string Cause)>();
         var cumulative = 0;
@@ -40,17 +37,45 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             .ThenBy(row => row.Cause, StringComparer.Ordinal).ToArray(), ranked.ToArray());
     }
 
+    public static TheoryData<string, string, string, string> ServedCases => new()
+    {
+        { "remove-dirty", "worktree <value> <value> <value> <value>", "worktree-remove-double-force", DirtyOrUnreadableWorkingTree },
+        { "remove-active", "worktree <value> <value> <value> <value>", "worktree-remove-double-force", CommitInProgress },
+        { "list-active", "worktree <value> --porcelain", "worktree-list-porcelain", CommitInProgress },
+        { "list-active-z", "worktree <value> --porcelain <value>", "worktree-list-porcelain", CommitInProgress },
+        { "show-active", "show <value>", "show-blob", CommitInProgress },
+        { "show-active-linked", "show <value>", "show-blob", CommitInProgress },
+        { "commit-autocrlf", "commit -m <value>", "commit-message", UnsupportedConfigSemantics },
+        { "commit-autocrlf-input", "commit -m <value>", "commit-message", UnsupportedConfigSemantics },
+        { "add-configured-start", "worktree <value> -b <value> <value> <value>", "worktree-add", UnresolvedWorktreeStart },
+    };
+
+    [Fact]
+    public void Census_ServedRowsCoverAtLeastSeventyPercent()
+    {
+        var document = ReadCensus();
+        var servedCases = ServedCases.Select(row => (row.Data.Item2, row.Data.Item3, row.Data.Item4)).ToHashSet();
+        var rows = ReadCensusRows(document);
+        var served = 0;
+        foreach (var row in rows)
+        {
+            var key = (row[1].Trim('`'), row[2].Trim('`'), row[3].Trim('`'));
+            if (servedCases.Remove(key)) served += int.Parse(row[4], CultureInfo.InvariantCulture);
+        }
+
+        Assert.Empty(servedCases);
+        Assert.Equal(ReadCensusCount(document, "The credited served count is"), served);
+        var total = rows.Sum(row => int.Parse(row[4], CultureInfo.InvariantCulture));
+        var allScopes = ReadCensusCount(document, "The baseline count across both scopes is");
+        var inScope = ReadCensusCount(document, "The baseline count inside counting scopes is");
+        Assert.Equal(total + inScope, allScopes);
+        Assert.True(100L * served >= 70L * allScopes,
+            $"The parity cases cover {served} of {allScopes} baseline launches. At least 70% is required.");
+    }
+
     [Theory]
-    [InlineData("remove-dirty", "worktree-remove-double-force")]
-    [InlineData("remove-active", "worktree-remove-double-force")]
-    [InlineData("list-active", "worktree-list-porcelain")]
-    [InlineData("list-active-z", "worktree-list-porcelain")]
-    [InlineData("show-active", "show-blob")]
-    [InlineData("show-active-linked", "show-blob")]
-    [InlineData("commit-autocrlf", "commit-message")]
-    [InlineData("commit-autocrlf-input", "commit-message")]
-    [InlineData("add-configured-start", "worktree-add")]
-    public void ServedRepositoryState_MatchesRealGit(string scenario, string shape)
+    [MemberData(nameof(ServedCases))]
+    public void ServedRepositoryState_MatchesRealGit(string scenario, string masked, string shape, string baselineCause)
     {
         if (!OperatingSystem.IsWindows()) return;
         var temp = InfrastructureTestSupport.CreateTempDirectory();
@@ -61,11 +86,17 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             var (actualCaller, actualArgs) = ArrangeServedState(actualRoot, scenario);
             var (expectedCaller, expectedArgs) = ArrangeServedState(expectedRoot, scenario);
 
+            var recorder = Path.Combine(temp, "served.tsv");
             using var observation = InProcessGitFunnel.Observe();
-            var actual = InfrastructureTestSupport.RunGitProbe(actualCaller, actualArgs, IdentityDates);
+            WorkerDispatchTestsSeededRepositoryFactory.GitProbeResult actual;
+            using (InProcessGitFunnel.RecordTo(recorder))
+                actual = InfrastructureTestSupport.RunGitProbe(actualCaller, actualArgs, IdentityDates);
             Assert.Equal(new[] { shape }, observation.Served);
             Assert.Empty(observation.LaunchRecords);
             Assert.Null(actual.ChildProcessId);
+            Assert.Equal(new[] { "served", actualArgs[0], masked, "outside-scope", "-", shape, "-" },
+                Assert.Single(File.ReadAllLines(recorder)).Split('\t'));
+            Assert.Contains(baselineCause, Unserved);
 
             using var realOnly = InProcessGitFunnel.Observe(realOnly: true);
             var expected = InfrastructureTestSupport.RunGitProbe(expectedCaller, expectedArgs, IdentityDates);
@@ -77,6 +108,20 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             Assert.Equal(ReadGitState(expectedRoot), ReadGitState(actualRoot));
         }
         finally { SharedTestSupport.RemoveTempDirectory(temp); }
+    }
+
+    private static string ReadCensus() => File.ReadAllText(Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(),
+        "docs", "triage", "git-funnel-fallthrough-census-2026-12-16.md"));
+
+    private static string[][] ReadCensusRows(string document) =>
+        document.Split('\n').Where(line => line.StartsWith("| ", StringComparison.Ordinal)).Skip(2)
+            .Select(line => line.TrimEnd().Trim('|').Split('|', StringSplitOptions.TrimEntries)).ToArray();
+
+    private static int ReadCensusCount(string document, string label)
+    {
+        var match = Regex.Match(document, $@"{Regex.Escape(label)} \*\*(\d+)\*\*");
+        Assert.True(match.Success, $"Missing census count for {label}.");
+        return int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
     }
 
     private static string Share(int count, int total) =>
@@ -102,7 +147,7 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             return (main, ["worktree", "add", "-b", "linked", linked, "main"]);
         }
         RunReal(main, "worktree", "add", "-b", "linked", linked, "HEAD");
-        if (scenario.StartsWith("remove", StringComparison.Ordinal))
+        if (scenario == "remove-dirty")
         {
             File.WriteAllText(Path.Combine(linked, "seed.txt"), "unstaged change\n");
             File.WriteAllText(Path.Combine(linked, "untracked.txt"), "untracked\n");
@@ -134,6 +179,8 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             RunReal(main, "cat-file", "--batch-all-objects", "--batch-check"),
             NormalizePaths(RunReal(main, "worktree", "list", "--porcelain", "-z"), root),
             RunReal(main, "ls-files", "--stage", "-z"),
+            RunReal(main, "ls-files", "-v", "-z"),
+            RunReal(main, "status", "--porcelain=v1", "-z", "--untracked-files=all"),
             RunReal(main, "reflog", "show", "--all", "--format=%H %gs"),
             RunReal(main, "fsck", "--strict"),
             Directory.Exists(linked).ToString(),
@@ -142,6 +189,8 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
         {
             state.Add(RunReal(linked, "rev-parse", "HEAD"));
             state.Add(RunReal(linked, "ls-files", "--stage", "-z"));
+            state.Add(RunReal(linked, "ls-files", "-v", "-z"));
+            state.Add(RunReal(linked, "status", "--porcelain=v1", "-z", "--untracked-files=all"));
             state.Add(NormalizePaths(File.ReadAllText(Path.Combine(linked, ".git")), root));
         }
         var registrations = Path.Combine(main, ".git", "worktrees");

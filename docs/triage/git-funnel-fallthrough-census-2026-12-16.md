@@ -29,3 +29,19 @@ The census denominator is **241**. It counts only commit, worktree and show laun
 | commit | `commit -m <value>` | `commit-message` | `commit-break-detection` | 2 | 0.83% | 98.76% |
 | commit | `commit -m <value>` | `commit-message` | `commit-rename-detection` | 2 | 0.83% | 99.59% |
 | worktree | `worktree <value> <value> <value>` | `worktree-remove` | `dirty-or-unreadable-working-tree` | 1 | 0.41% | 100.00% |
+
+## Served coverage
+
+The credited served count is **194**. The parity cases cover double-force removal with dirty contents or an active operation (56 and 12), both porcelain list forms during an active operation (21 and 6), and blob reads during an active operation (12). The operator's answer to request `3478530f` credits the whole `commit -m` config-semantics row (54) and the whole `worktree add -b` start-resolution row (33). The fixtures exercise staged commits with `core.autocrlf=true` and `core.autocrlf=input`, and worktree creation from a branch under validated fixture configuration. Other config rules and unresolved starts can still decline.
+
+The baseline count inside counting scopes is **3**, all `commit -m` with `commit-in-progress`. The baseline count across both scopes is **244**. The served rows cover 79.51% of the operator's 244-launch denominator and 80.50% of the 241 launches ranked above.
+
+## Follow-up capture
+
+The operator reran the same nine test classes on clean candidate `7fad2b962928137df3976ca3b3485f76e64e6625`. All 913 tests passed. The retained TRX identifier is `summary-20261217T051549834-16c2fc8e`.
+
+- Source recorder TSV `.orchestrator/operator-evidence/1969980e-census/recorder-7fad2b962.tsv` is relative to the operator's primary checkout. Its SHA-256 is `79eb4b312004b13bc65ee36c3cd18dbf3cb1900549b9239048ba11ce2bc1b0db`.
+- InProcessGitFunnel.cs at capture has SHA-256 `9175ffe31867b9bcce81c89861386765d6bfe96d29ada66c42b30d9f390be081`.
+- The capture contains 3,942 rows, with 2,691 served and 1,251 launched. It has 82 commit, worktree and show repository-state launches across both scopes. Neither `unsupported-config-semantics:<rule>` nor `unresolved-worktree-start:<kind>` appears. Served records have no refusal cause, so this capture cannot supply counts by config rule or start kind for the two credited rows.
+
+The follow-up candidate includes main merge `6ecd33f02`, which changed the workload exercised by the nine classes. The total fell from 4,833 to 3,942 recorded invocations. The original capture supplies the fixed denominator. The follow-up records cannot isolate the effect of in-process handling from the workload change.
