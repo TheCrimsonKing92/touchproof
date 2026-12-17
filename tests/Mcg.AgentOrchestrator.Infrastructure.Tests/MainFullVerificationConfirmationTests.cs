@@ -260,6 +260,86 @@ public sealed class MainFullVerificationConfirmationTests
     }
 
     [Fact]
+    public void ThirteenSelectableFailuresConfirmInTwoBatchesOnTheHeldLease()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var lease = AcquireFocusedSlot(fixture);
+        var workspace = fixture.Workspace;
+        var rows = ConfirmationBatchRows();
+        var tests = rows.Select(row => row.Test).ToArray();
+        var verification = ReadFailures(fixture, tests);
+        var verifier = new RecordingVerifier(request => FocusedBatchResult(fixture, request, rows));
+        string[] expectedRequests =
+        [
+            string.Join("; ", tests[..10].Select(test => $"FullyQualifiedName~{test}")),
+            string.Join("; ", tests[10..].Select(test => $"FullyQualifiedName~{test}")),
+        ];
+
+        var results = MainFullVerificationConfirmation.RunFocused(verifier, workspace.ExecutionDirectory, lease,
+            workspace, verification.Checks!, [.. Enumerable.Reverse(tests), tests[0]], CancellationToken.None);
+
+        Assert.Equal(expectedRequests, verifier.FocusedCalls.Select(call => call.Request));
+        Assert.All(verifier.FocusedCalls, call =>
+        {
+            Assert.Same(lease, call.Lease);
+            Assert.True(call.LockHeld);
+        });
+        Assert.Equal(tests.Length, results.Count);
+        Assert.All(rows, row => Assert.Equal(row.Outcome == "Failed" ? Confirmed : Unconfirmed, results[row.Test].Status));
+    }
+
+    [Fact]
+    public void UnselectableDataCaseIsUnavailableAloneWhileOthersAreConfirmed()
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var lease = AcquireFocusedSlot(fixture);
+        var workspace = fixture.Workspace;
+        const string dataCase = First + "(value: 1)";
+        string[] tests = [dataCase, Second, Third];
+        var verification = ReadFailures(fixture, tests);
+        var verifier = new RecordingVerifier(_ => FocusedResult(fixture, false, (Second, "Failed"), (Third, "Passed")));
+
+        var results = MainFullVerificationConfirmation.RunFocused(verifier, workspace.ExecutionDirectory, lease,
+            workspace, verification.Checks!, tests, CancellationToken.None);
+
+        Assert.Equal($"FullyQualifiedName~{Second}; FullyQualifiedName~{Third}", Assert.Single(verifier.FocusedCalls).Request);
+        Assert.Equal(tests.Length, results.Count);
+        Assert.Equal(new MainFullVerificationRerun(Unavailable, "focused selection unavailable"), results[dataCase]);
+        Assert.Equal(Confirmed, results[Second].Status);
+        Assert.Equal(Unconfirmed, results[Third].Status);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void UnusableBatchMarksOnlyItsOwnIdentitiesUnavailable(int unusableBatchIndex)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var lease = AcquireFocusedSlot(fixture);
+        var workspace = fixture.Workspace;
+        var rows = ConfirmationBatchRows();
+        var tests = rows.Select(row => row.Test).ToArray();
+        var verification = ReadFailures(fixture, tests);
+        const string detail = "focused-unusable";
+        var unusableBatchStart = unusableBatchIndex * 10;
+        var verifier = new RecordingVerifier(request =>
+            request.StartsWith($"FullyQualifiedName~{tests[unusableBatchStart]}; ", StringComparison.Ordinal)
+                ? new(request, true, false, detail, [])
+                : FocusedBatchResult(fixture, request, rows));
+
+        var results = MainFullVerificationConfirmation.RunFocused(verifier, workspace.ExecutionDirectory, lease,
+            workspace, verification.Checks!, tests, CancellationToken.None);
+
+        Assert.Equal(2, verifier.FocusedCalls.Count);
+        Assert.Equal(tests.Length, results.Count);
+        Assert.All(tests.Skip(unusableBatchStart).Take(10), test =>
+            Assert.Equal(new MainFullVerificationRerun(Unavailable, detail), results[test]));
+        var usableRows = unusableBatchIndex == 0 ? rows[10..] : rows[..10];
+        Assert.All(usableRows, row =>
+            Assert.Equal(row.Outcome == "Failed" ? Confirmed : Unconfirmed, results[row.Test].Status));
+    }
+
+    [Fact]
     public void MixedBatchMatchesEachIsolatedTestOutcome()
     {
         using var fixture = new ConductorVerbStartTests.Fixture();
@@ -408,6 +488,17 @@ public sealed class MainFullVerificationConfirmationTests
             new XElement("UnitTestResult", new XAttribute("testId", i), new XAttribute("testName", row.Test),
                 new XAttribute("outcome", row.Outcome))))).Save(path);
         return path;
+    }
+
+    private static (string Test, string Outcome)[] ConfirmationBatchRows() =>
+        Enumerable.Range(0, 13).Select(i => ($"Example.Batch.Case{i:D2}", i % 2 == 0 ? "Failed" : "Passed")).ToArray();
+
+    private static FocusedEvidenceRunResult FocusedBatchResult(ConductorVerbStartTests.Fixture fixture, string request,
+        (string Test, string Outcome)[] rows)
+    {
+        var selectors = request.Split("; ");
+        var selectedRows = rows.Where(row => selectors.Contains($"FullyQualifiedName~{row.Test}", StringComparer.Ordinal)).ToArray();
+        return FocusedResult(fixture, selectedRows.All(row => row.Outcome == "Passed"), selectedRows);
     }
 
     private static (MainFullVerificationStore Store, CollaborationItemStore Items) Stores(ConductorVerbStartTests.Fixture fixture)
