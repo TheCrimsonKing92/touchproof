@@ -2714,8 +2714,6 @@ public sealed class WorkerProcessJobsTests : IDisposable
             try
             {
                 Environment.SetEnvironmentVariable("PATH", Environment.GetFolderPath(Environment.SpecialFolder.Windows));
-                // A gate-launched test host can inherit a protected ancestor, which blocks the fallback.
-                using var protectedPidEnvironment = InfrastructureTestSupport.ClearProtectedPidEnvironment();
                 var stopped = taskkillFails
                     ? WorkerProcessJobs.TryKillWindowsProcessTree(wrapperIdentity.ProcessId, _ => false)
                     : WorkerProcessJobs.TryKillOrFallback(wrapperIdentity.ProcessId);
@@ -2764,7 +2762,6 @@ public sealed class WorkerProcessJobsTests : IDisposable
             Assert.False(wrapper.HasExited);
             Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
 
-            using var protectedPidEnvironment = InfrastructureTestSupport.ClearProtectedPidEnvironment();
             // Keep the wrapper behind its input gate until the second fallback request.
             var fallbackRequests = 0;
             WorkerProcessJobs.TryKillPidTree = processId =>
