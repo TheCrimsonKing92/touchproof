@@ -105,6 +105,72 @@ public sealed class BoardFillConcreteFileDependsTests
         Assert.False(BoardFillScopeDepends.CreatesDependency(collision));
     }
 
+    [Fact]
+    public void Propose_SharedRegistrationFileOnly_OmitsDependencyKeepsVerdict()
+    {
+        var manifest = AcceptanceManifestPath();
+        var kernel = new AgentOrchestratorKernel();
+        var active = kernel.CreateGoal($"Change {manifest} and src/Other/.");
+        var draft = $"Change {manifest} and src/Unrelated/.";
+        var report = GoalScopeCollisionAdvisor.Build([draft], kernel.Goals, "draft");
+        var collision = Assert.Single(report.Collisions);
+        Assert.Equal(active.Id.Value, collision.GoalId);
+        Assert.Equal(ScopeCollisionKind.ExactFile, collision.Kind);
+        Assert.Equal(manifest, collision.ProposedPath);
+        Assert.Equal(manifest, collision.ConflictingPath);
+
+        var proposal = BoardFillScopeDepends.Propose(draft, kernel.Goals, "draft");
+
+        Assert.Empty(proposal.Depends);
+        Assert.StartsWith("overlap-detected", proposal.Verdict);
+        Assert.Equal(report.VerdictToken, proposal.Verdict);
+    }
+
+    [Fact]
+    public void Propose_SharedRegistrationAndSourceFile_DependsOnSourceFileOnly()
+    {
+        var manifest = AcceptanceManifestPath();
+        const string source = "src/Feature/Shared.cs";
+        var kernel = new AgentOrchestratorKernel();
+        var active = kernel.CreateGoal($"Change {manifest} and {source}.");
+        var draft = $"Update {manifest} and {source}.";
+        var report = GoalScopeCollisionAdvisor.Build([draft], kernel.Goals, "draft");
+        Assert.Contains(report.Collisions, collision => collision.Kind == ScopeCollisionKind.ExactFile &&
+            collision.ProposedPath == manifest && collision.ConflictingPath == manifest);
+
+        var proposal = BoardFillScopeDepends.Propose(draft, kernel.Goals, "draft");
+
+        var dependency = Assert.Single(proposal.Depends);
+        Assert.Equal(active.Id.Value, dependency.GoalId);
+        Assert.Equal($"ExactFile {source}<->{source}", dependency.Reason);
+        Assert.DoesNotContain(manifest, dependency.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static TheoryData<string> SharedRegistrationPaths => new(BoardFillSharedRegistrationFiles.Paths);
+
+    [Theory]
+    [MemberData(nameof(SharedRegistrationPaths))]
+    public void CreatesDependency_SharedRegistrationFile_OmitsDependency(string path)
+    {
+        Assert.False(BoardFillScopeDepends.CreatesDependency(Collision(path, path)));
+
+        var variant = $" {path.ToUpperInvariant().Replace('/', '\\')} ";
+        Assert.False(BoardFillScopeDepends.CreatesDependency(Collision(variant, variant)));
+    }
+
+    [Fact]
+    public void SharedRegistrationFiles_DeclaresRequiredRegistrationPaths()
+    {
+        var paths = BoardFillSharedRegistrationFiles.Paths;
+        Assert.Equal(3, paths.Count);
+        Assert.Contains("config/acceptance-manifest.json", paths);
+        Assert.Contains("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceExecutedLaneCoverageTests.cs", paths);
+        Assert.Contains("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SourceSizeRatchet.cs", paths);
+    }
+
+    private static string AcceptanceManifestPath() => BoardFillSharedRegistrationFiles.Paths
+        .Single(path => path.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
+
     private static ScopeCollision Collision(string proposed, string conflicting) =>
         new("other-goal", "other", "Active", ScopeCollisionKind.ExactFile,
             proposed, FileScopeProvenance.Explicit, conflicting, FileScopeProvenance.Explicit);
