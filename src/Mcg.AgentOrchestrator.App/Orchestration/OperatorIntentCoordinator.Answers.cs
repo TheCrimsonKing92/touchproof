@@ -376,8 +376,7 @@ internal sealed partial class OperatorIntentCoordinator
                 if (request!.IsCompleted || request.TaskId is not { } taskId ||
                     !goal.Tasks.Any(task => task.Id == taskId && task.Status == WorkTaskStatus.WaitingForHuman))
                     throw new InvalidOperationException("The request no longer has an open human-input wait.");
-                var amendment = candidate.ForkKind == AuthorScopeGrantEligibility.AmendmentFork;
-                if ((amendment ? PlannerBriefAmendmentDisposition.Accept : (PlannerBriefAmendmentDisposition?)null) !=
+                if ((candidate.AcceptsAmendment ? PlannerBriefAmendmentDisposition.Accept : (PlannerBriefAmendmentDisposition?)null) !=
                     payload.AmendmentDisposition || payload.RouteRole is not null || payload.RouteCause is not null ||
                     payload.CriterionOwnerMapping is not null)
                     throw new InvalidOperationException("The answer contains a disposition or effect outside scope-grant authority.");
@@ -405,10 +404,15 @@ internal sealed partial class OperatorIntentCoordinator
                     return brief;
                 }
 
-                if (amendment)
+                if (candidate.AcceptsAmendment)
                 {
                     ReconcileExitedPlannerAmendmentRound(kernel, goal, request, payload.AmendmentDisposition);
-                    if (!PlannerBriefAmendmentAnswer.TryApplyScopeOnlyAnswer(kernel, goal, request, payload.Text, intent.Id,
+                    if (candidate.ForkKind == AuthorScopeGrantEligibility.CriterionRewriteFork)
+                    {
+                        kernel.SubmitHumanInput(request.Id, payload.Text,
+                            amendmentDisposition: PlannerBriefAmendmentDisposition.Accept, scopeGrantEdit: Edit);
+                    }
+                    else if (!PlannerBriefAmendmentAnswer.TryApplyScopeOnlyAnswer(kernel, goal, request, payload.Text, intent.Id,
                             effectiveGrants[0], () => Edit, isDecisionReplay: false,
                             validatedAdditions: candidate.Paths.Select(path => path.RequestedPath).ToArray()))
                         throw new InvalidOperationException("not-scope-only");

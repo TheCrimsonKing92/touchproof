@@ -108,7 +108,7 @@ public sealed class RemoteWorkerBuildCheckFallbackTests
                 remoteCalls++;
                 return RemoteWorkerBuildCheck.RunAsync(request, new(fixture.Configuration, fixture.Executor, fixture.Time,
                     TimeSpan.FromSeconds(1), fixture.GitRunner));
-            }, fixture.Local, fixture.Time);
+            }, fixture.Local, OrchestratorBuildEvidenceCheck.DefaultTimeout, fixture.Time);
         Assert.Equal(expected, actual);
         Assert.Equal(before, File.Exists(fixture.ReceiptPath) ? File.ReadAllBytes(fixture.ReceiptPath) : null);
         Assert.Equal(0, remoteCalls); // The only path to a claim was never entered.

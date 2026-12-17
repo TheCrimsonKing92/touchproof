@@ -133,7 +133,8 @@ public sealed class RemoteWorkerBuildCheckScenarioTests
         internal CompletionBuildPlacementResult Run(RemoteWorkerBuildCheckSettings settings,
             CompletionBuildEvidenceOperation? operation = null) => CompletionBuildPlacement.Run(operation ?? Operation,
                 ReceiptPath, LedgerPath, settings,
-                request => RemoteWorkerBuildCheck.RunAsync(request, new(Configuration, Executor, Time, TimeSpan.FromSeconds(1), GitRunner)), Local, Time);
+                request => RemoteWorkerBuildCheck.RunAsync(request, new(Configuration, Executor, Time, TimeSpan.FromSeconds(1), GitRunner)),
+                Local, OrchestratorBuildEvidenceCheck.DefaultTimeout, Time);
     }
 
     internal sealed class Clock(DateTimeOffset now) : TimeProvider
