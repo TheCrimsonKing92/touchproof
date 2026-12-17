@@ -333,6 +333,9 @@ internal sealed partial class ConductorContinuitySupervisor
                 var ended = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);
                 if (ended is not null && HasDeliberateStopArtifact(artifactPath))
                 {
+                    var finalSnapshot = monitor.Snapshot(readProgress);
+                    if (!probeDecisionRecorded && finalSnapshot.ProbeDecisionLine is { } finalDecision)
+                        TryAppendConductEvent(finalDecision.Format());
                     return new(false, null, Detail("deliberate-stop"), ended,
                         ended?.TerminationConfirmed == true, DeliberateStop: true);
                 }
@@ -569,7 +572,8 @@ internal sealed partial class ConductorContinuitySupervisor
         string detail,
         ConductorActivationSilenceWindow? silenceWindow = null)
     {
-        var (primaryRole, secondaryRole) = ActivationBuildRoles(status);
+        var (primaryRole, secondaryRole) = status == "superseded"
+            ? ("superseded", "successor") : ActivationBuildRoles(status);
         var derivation = silenceWindow is null ? "" : silenceWindow.Describe() + " ";
         var line = $"ACTIVATION_{status.ToUpperInvariant().Replace('-', '_')} " +
             $"{primaryRole}Commit={primaryBuild.CommitSha} {primaryRole}Build={primaryBuild.StagedBuildId} " +

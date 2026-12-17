@@ -16,6 +16,62 @@ public sealed class SoloRepairWorkflowTests
     private const string LandingBlocker = "fixture stops at landing mutation";
 
     [Fact]
+    public void FixtureConstruction_DefaultArguments_WritesRepositoryWithoutGitLaunches() =>
+        AssertFixtureRepository(() => new SoloAttributedFailureRouteFixture(), firstTestAbsentAtBaseline: false);
+
+    [Fact]
+    public void FixtureConstruction_FirstTestAbsentAtBaseline_WritesRepositoryWithoutGitLaunches() =>
+        AssertFixtureRepository(() => new SoloAttributedFailureRouteFixture(firstTestAbsentAtBaseline: true),
+            firstTestAbsentAtBaseline: true);
+
+    private static void AssertFixtureRepository(Func<SoloAttributedFailureRouteFixture> construct,
+        bool firstTestAbsentAtBaseline)
+    {
+        var launches = new ProspectiveEvidenceGateResolverClassLineageTests.GitLaunches();
+        SoloAttributedFailureRouteFixture fixture;
+        using (launches)
+        using (InProcessGitFunnel.Observe(realOnly: true))
+            fixture = construct();
+
+        using (fixture)
+        {
+            Assert.Empty(launches.Commands);
+            Assert.Equal("refs/heads/candidate", NativeGit("symbolic-ref", "HEAD"));
+            var context = fixture.Context;
+            Assert.Equal(new[] { context.CandidateSha, context.CandidateSha, context.BaselineSha, context.MainSha, context.CandidateTreeSha },
+                NativeGit("rev-parse", "HEAD", "refs/heads/candidate", "HEAD^", "refs/heads/main", "HEAD^{tree}").Split('\n'));
+            Assert.Equal(context.MainSha, context.BaselineSha);
+            Assert.Empty(NativeGit("status", "--porcelain"));
+
+            const string identity = "Solo Route Fixture <solo@example.invalid>";
+            Assert.Equal(new[] { $"{identity}|{identity}", $"{identity}|{identity}" },
+                NativeGit("log", "-2", "--format=%an <%ae>|%cn <%ce>").Split('\n'));
+            Assert.Equal("Solo Route Fixture", NativeGit("config", "--local", "user.name"));
+            Assert.Equal("solo@example.invalid", NativeGit("config", "--local", "user.email"));
+            const string manifest = "config/acceptance-manifest.json";
+            Assert.Equal(File.ReadAllText(Path.Combine(fixture.Repo, manifest)), NativeGit("show", $"main:{manifest}"));
+
+            const string testSource = "tests/Sample.Tests/SoloTests.cs";
+            string[] expectedChanges = firstTestAbsentAtBaseline ? ["README.md", testSource] : ["README.md"];
+            Assert.Equal(expectedChanges, NativeGit("diff", "--name-only", "main", "candidate").Split('\n'));
+            Assert.Equal("<Project />", NativeGit("show", $"main:{Project}"));
+            var baselineSource = NativeGit("show", $"main:{testSource}");
+            if (firstTestAbsentAtBaseline)
+                Assert.DoesNotContain("Fails()", baselineSource, StringComparison.Ordinal);
+            else
+                Assert.Contains("Fails()", baselineSource, StringComparison.Ordinal);
+            Assert.Contains("Fails()", NativeGit("show", $"candidate:{testSource}"), StringComparison.Ordinal);
+        }
+
+        string NativeGit(params string[] args)
+        {
+            var result = GitCli.Run(fixture.Repo, args);
+            Assert.True(result.Succeeded && !result.DrainTimedOut, $"git {string.Join(' ', args)}: {result.Error}");
+            return result.Output.ReplaceLineEndings("\n").TrimEnd('\n');
+        }
+    }
+
+    [Fact]
     public void InProcessRefReadsAndNewCandidate_LaunchNoRevParseAddOrCommit()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();

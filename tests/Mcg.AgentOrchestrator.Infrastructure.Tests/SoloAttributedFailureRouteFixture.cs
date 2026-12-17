@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -48,22 +49,32 @@ internal sealed class SoloAttributedFailureRouteFixture : IDisposable
                 "project": "{{project}}", "arguments": [] }
             ], "forbiddenChangedPathGlobs": [] }
             """);
-        Git("init", "-b", "main");
-        Git("config", "user.name", "Solo Route Fixture");
-        Git("config", "user.email", "solo@example.invalid");
-        Git("add", ".");
-        Git("commit", "-m", "Baseline");
-        var main = Git("rev-parse", "HEAD");
-        Git("checkout", "-b", "candidate");
+        var baselineFiles = Directory.EnumerateFiles(Repo, "*", SearchOption.AllDirectories)
+            .ToDictionary(path => Path.GetRelativePath(Repo, path).Replace('\\', '/'), File.ReadAllBytes,
+                StringComparer.Ordinal);
+        var writer = new FixtureRepositoryWriter(Repo);
+        var identity = new FixtureRepositoryWriter.Identity("Solo Route Fixture", "solo@example.invalid", DateTimeOffset.Now);
+        writer.Initialize("main");
+        File.AppendAllText(Path.Combine(writer.CommonDirectory, "config"),
+            $"[user]\n\tname = {identity.Name}\n\temail = {identity.Email}\n");
+        var main = writer.WriteSnapshot(baselineFiles, [], "Baseline", identity);
+        writer.SelectTip("main", main);
+        writer.WriteRef("refs/heads/candidate", main);
+        writer.WriteHead("candidate");
+
         File.WriteAllText(Path.Combine(Repo, "README.md"), "candidate");
-        Git("add", "README.md");
+        var candidateFiles = new List<string> { "README.md" };
         if (firstTestAbsentAtBaseline)
         {
             WriteProject(project);
-            Git("add", Path.GetDirectoryName(project)!);
+            candidateFiles.Add(project);
+            candidateFiles.Add(project[..(project.LastIndexOf('/') + 1)] + "SoloTests.cs");
         }
-        Git("commit", "-m", "Candidate");
-        Context = new(Git("rev-parse", "HEAD"), main, Git("rev-parse", "HEAD^{tree}"), main);
+        var candidate = writer.CommitFiles(candidateFiles, "Candidate", identity);
+        var commit = Encoding.UTF8.GetString(writer.ReadObject(candidate, "commit"));
+        if (!commit.StartsWith("tree ", StringComparison.Ordinal)) throw new InvalidDataException("Commit has no tree.");
+        var tree = commit.Substring(5, 40);
+        Context = new(candidate, main, tree, main);
         Goal = CompletedGoal(Kernel, committed: committed);
 
         static string Invocation(string path) => $$"""
