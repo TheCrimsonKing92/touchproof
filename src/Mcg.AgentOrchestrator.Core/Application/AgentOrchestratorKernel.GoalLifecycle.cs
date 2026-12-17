@@ -560,9 +560,30 @@ public sealed partial class AgentOrchestratorKernel
 
         if (invalidateDownstream)
         {
-            EnsureNoRunningDownstreamTasks(goal, task);
+            TaskRetryValidation.EnsureNoRunningDownstreamTasks(goal, task);
         }
 
+        ApplyTaskRetry(goal, task, retryMessage, retryCause, invalidateDownstream, retryRoundKind,
+            authoritativeRetryFeedback, preserveEquivalentPendingRetry, correctionSource, retryFeedbackSource,
+            obligation, retryCauseReceipt);
+        return task;
+    }
+
+    private void ApplyTaskRetry(
+        Goal goal,
+        TaskSpec task,
+        string retryMessage,
+        RetryCause retryCause,
+        bool invalidateDownstream,
+        RetryRoundKind? retryRoundKind,
+        bool authoritativeRetryFeedback,
+        bool preserveEquivalentPendingRetry = false,
+        CriteriaCorrectionSource correctionSource = CriteriaCorrectionSource.Operator,
+        CriteriaCorrectionSource? retryFeedbackSource = null,
+        RetryCorrectionObligation? obligation = null,
+        TaskRetryCauseReceipt? retryCauseReceipt = null)
+    {
+        var taskId = task.Id;
         var retryAt = _clock.UtcNow;
         var priorCandidate = task.LastDispatch?.ResultCommit;
         var reusePendingRetry = preserveEquivalentPendingRetry && !authoritativeRetryFeedback && retryCause != RetryCause.Unknown &&
@@ -605,7 +626,6 @@ public sealed partial class AgentOrchestratorKernel
         ReopenAcceptanceFailedGoalWithRetry(goal, task, $"Retry cleared failed acceptance gate because task {task.Id.Value[..8]} is dispatchable.");
         ReopenTerminalGoalWithNonTerminalTasks(goal, $"Retry reopened goal because task {task.Id.Value[..8]} is dispatchable.");
         RefreshGoalStatus(goal);
-        return task;
     }
 
     public bool NormalizeGoalLifecycleState(GoalId goalId, string reason)
@@ -802,7 +822,7 @@ public sealed partial class AgentOrchestratorKernel
             throw new InvalidOperationException($"Task '{taskId}' is waiting for human input; answer it before retrying.");
         }
 
-        ValidateInterruptedWorkCheckpoint(goalId, task, retryCause, interruptedDispatchId, checkpoint);
+        TaskRetryValidation.ValidateInterruptedWorkCheckpoint(goalId, task, retryCause, interruptedDispatchId, checkpoint);
 
         task.ClearLatestVerification();
         task.ClearLastExecution();
@@ -829,43 +849,6 @@ public sealed partial class AgentOrchestratorKernel
         RefreshGoalStatus(goal);
         return task;
     }
-
-    private static void ValidateInterruptedWorkCheckpoint(
-        GoalId goalId,
-        TaskSpec task,
-        RetryCause retryCause,
-        string? interruptedDispatchId,
-        InterruptedWorkCheckpoint? checkpoint)
-    {
-        if (checkpoint is null)
-        {
-            return;
-        }
-
-        var violation = retryCause != RetryCause.ProviderInterruption ? "checkpoint-retry-cause-mismatch" :
-            !string.Equals(checkpoint.GoalId, goalId.Value, StringComparison.Ordinal) ? "checkpoint-goal-mismatch" :
-            !string.Equals(checkpoint.TaskId, task.Id.Value, StringComparison.Ordinal) ? "checkpoint-task-mismatch" :
-            checkpoint.Role != task.RequiredRole ? "checkpoint-role-mismatch" :
-            string.IsNullOrWhiteSpace(interruptedDispatchId) ||
-                !string.Equals(checkpoint.DispatchId, interruptedDispatchId, StringComparison.Ordinal) ? "checkpoint-dispatch-mismatch" :
-            task.LastDispatch is null ? "checkpoint-dispatch-missing" :
-            !string.Equals(checkpoint.ParentCommit, task.LastDispatch.BaseCommit, StringComparison.Ordinal) ? "checkpoint-parent-mismatch" :
-            !PathsEqual(checkpoint.WorktreePath, task.LastDispatch.WorkingDirectory) ? "checkpoint-worktree-mismatch" :
-            string.IsNullOrWhiteSpace(checkpoint.CheckpointSha) ? "checkpoint-sha-missing" :
-            checkpoint.Cause != ProviderFailureKind.Connectivity ? "checkpoint-cause-mismatch" :
-            null;
-        if (violation is not null)
-        {
-            throw new InvalidOperationException(
-                $"Interrupted-work checkpoint cannot be applied: {violation}; task={task.Id.Value}; dispatch={interruptedDispatchId ?? "none"}.");
-        }
-    }
-
-    private static bool PathsEqual(string left, string right) =>
-        string.Equals(
-            Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     public int RecordCriterionRetryFeedback(GoalId goalId, TaskId taskId, IReadOnlyList<string> feedback) =>
         AcceptanceRetryFeedbackRecorder.Record(GetGoal(goalId), taskId, feedback);
@@ -1757,31 +1740,8 @@ public sealed partial class AgentOrchestratorKernel
         return reconciled;
     }
 
-    private static void EnsureNoRunningDownstreamTasks(Goal goal, TaskSpec retriedTask)
-    {
-        var runningDownstream = goal.Tasks.FirstOrDefault(task =>
-            IsDownstreamRole(retriedTask.RequiredRole, task.RequiredRole) &&
-            task.LastProcess is { IsRunning: true });
-        if (runningDownstream is not null)
-        {
-            throw new InvalidOperationException(
-                $"Cannot retry {retriedTask.RequiredRole} task '{retriedTask.Id}' while downstream {runningDownstream.RequiredRole} task '{runningDownstream.Id}' has a running process.");
-        }
-    }
-
     private static bool IsDownstreamRole(AgentRole upstream, AgentRole candidate) =>
-        SdlcRoleOrder(candidate) > SdlcRoleOrder(upstream);
-
-    private static int SdlcRoleOrder(AgentRole role) => role switch
-    {
-        AgentRole.Researcher => 0,
-        AgentRole.Planner => 1,
-        AgentRole.Ideation => 2,
-        AgentRole.Developer => 3,
-        AgentRole.Tester => 4,
-        AgentRole.Reviewer => 5,
-        _ => int.MaxValue
-    };
+        TaskRetryValidation.IsDownstreamRole(upstream, candidate);
 
     public HumanInputRequest RequestHumanInput(
         GoalId goalId,
@@ -1900,16 +1860,17 @@ public sealed partial class AgentOrchestratorKernel
         }
     }
 
-    /// <summary>Predicts a successful plain Operator answer using the current request state.</summary>
-    public HumanInputAnswerOutcome PredictHumanInputAnswerOutcome(HumanInputRequestId requestId)
+    /// <summary>Predicts a successful Operator answer using the current request state and reopen intent.</summary>
+    public HumanInputAnswerOutcome PredictHumanInputAnswerOutcome(HumanInputRequestId requestId, bool reopen = false)
     {
         lock (_humanInputRequestLock)
         {
             var request = HumanInputSubmission.GetPendingRequest(_humanInputRequests, requestId);
             var goal = GetGoal(request.GoalId);
             var task = request.TaskId is { } taskId ? goal.FindTask(taskId) : null;
+            if (reopen) ValidateHumanInputReopen(goal, request, task);
             return HumanInputAnswerOutcomePredictor.Predict(goal, task, request, _humanInputRequests.Values,
-                _clock.UtcNow, ShouldRequeueAnsweredTesterBlocker, GetRefusedUnstartedDispatch);
+                _clock.UtcNow, ShouldRequeueAnsweredTesterBlocker, GetRefusedUnstartedDispatch, reopen);
         }
     }
 
@@ -1919,9 +1880,10 @@ public sealed partial class AgentOrchestratorKernel
         IReadOnlyList<string>? gatedDeliverableIds = null,
         HumanInputAnswerOrigin origin = HumanInputAnswerOrigin.Operator,
         bool supersedeSiblings = true,
-        PlannerBriefAmendmentDisposition? amendmentDisposition = null, OperatorScopeGrantBriefEdit? scopeGrantEdit = null)
+        PlannerBriefAmendmentDisposition? amendmentDisposition = null, OperatorScopeGrantBriefEdit? scopeGrantEdit = null,
+        bool reopen = false)
         => SubmitHumanInputCore(requestId, answer, gatedDeliverableIds, origin, supersedeSiblings, isAutoDefaulted: false,
-            amendmentDisposition: amendmentDisposition, scopeGrantEdit: scopeGrantEdit);
+            amendmentDisposition: amendmentDisposition, scopeGrantEdit: scopeGrantEdit, reopen: reopen);
 
     internal void SubmitHumanInputCore(
         HumanInputRequestId requestId,
@@ -1930,7 +1892,8 @@ public sealed partial class AgentOrchestratorKernel
         HumanInputAnswerOrigin origin,
         bool supersedeSiblings,
         bool isAutoDefaulted, Func<int, bool>? hasCurrentSelectorlessGateReceipt = null,
-        PlannerBriefAmendmentDisposition? amendmentDisposition = null, OperatorScopeGrantBriefEdit? scopeGrantEdit = null)
+        PlannerBriefAmendmentDisposition? amendmentDisposition = null, OperatorScopeGrantBriefEdit? scopeGrantEdit = null,
+        bool reopen = false)
     {
         lock (_humanInputRequestLock)
         {
@@ -1939,6 +1902,8 @@ public sealed partial class AgentOrchestratorKernel
             var goal = GetGoal(request.GoalId);
             if (!PlannerHumanInputAnswerAuthorization.IsAuthorized(request, goal, origin, supersedeSiblings, isAutoDefaulted, hasCurrentSelectorlessGateReceipt))
                 throw new UnauthorizedAccessException("Typed Planner human-input evidence requires an authorized explicit Operator answer.");
+            if (reopen)
+                ValidateHumanInputReopen(goal, request, request.TaskId is { } taskId ? goal.FindTask(taskId) : null);
             if (amendmentDisposition == PlannerBriefAmendmentDisposition.Accept)
                 PlannerBriefAmendmentAnswer.Apply(this, goal, request, answer, origin, scopeGrantEdit);
             var answeredAt = _clock.UtcNow;
@@ -1958,6 +1923,7 @@ public sealed partial class AgentOrchestratorKernel
                 _humanInputRequests.Values, request, answer, answeredAt,
                 goal.AuthoritativeBrief.Version, supersedeSiblings, isAutoDefaulted);
 
+            TaskSpec? answeredTaskToReopen = null;
             TaskSpec? answeredTesterToRequeue = null;
             if (request.TaskId is not null && HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind))
             {
@@ -1975,6 +1941,8 @@ public sealed partial class AgentOrchestratorKernel
                         Append(goal, task.Id, ProgressKind.TaskFailed,
                             $"Historical Planner answer retained for brief v{request.PlannerIdentity!.BriefVersion}; retry planning against current brief v{goal.AuthoritativeBrief.Version}.");
                     }
+                    else if (reopen)
+                        answeredTaskToReopen = task;
                     else if (ShouldRequeueAnsweredTesterBlocker(goal, task, request, answer))
                         answeredTesterToRequeue = task;
                     else
@@ -1982,15 +1950,32 @@ public sealed partial class AgentOrchestratorKernel
                 }
             }
 
-            RefreshGoalStatus(goal);
+            if (answeredTaskToReopen is null)
+                RefreshGoalStatus(goal);
 
             var siblingReceipt = siblingCount == 0
                 ? string.Empty
                 : $" Resolved {siblingCount} sibling duplicate request(s).";
             Append(goal, request.TaskId, ProgressKind.HumanInputReceived, answer + siblingReceipt);
-            if (answeredTesterToRequeue is not null)
+            if (answeredTaskToReopen is not null)
+                // Reopen eligibility was checked before answering. Reset directly from the resolved wait.
+                ApplyTaskRetry(goal, answeredTaskToReopen, answer.Trim(), RetryCause.ContractClarification,
+                    invalidateDownstream: true, retryRoundKind: null, authoritativeRetryFeedback: true);
+            else if (answeredTesterToRequeue is not null)
                 RequeueAnsweredTesterBlocker(goal, answeredTesterToRequeue, answer);
         }
+    }
+
+    private static void ValidateHumanInputReopen(Goal goal, HumanInputRequest request, TaskSpec? task)
+    {
+        if (task is null || !HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind) ||
+            request.Kind == HumanWaitKind.PlannerBriefAmendment)
+            throw new InvalidOperationException($"Human input request '{request.Id}' does not support reopening a task.");
+
+        EnsureGoalCanResumeWork(goal);
+        if (task.Status == WorkTaskStatus.Running || task.LastProcess is { IsRunning: true })
+            throw new InvalidOperationException($"Task '{task.Id}' is already running; refresh or cancel it before reopening.");
+        TaskRetryValidation.EnsureNoRunningDownstreamTasks(goal, task);
     }
 
     public HumanInputAnswerRecord SupersedeHumanInput(
