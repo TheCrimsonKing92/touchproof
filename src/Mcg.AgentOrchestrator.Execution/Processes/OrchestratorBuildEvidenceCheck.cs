@@ -13,6 +13,11 @@ public sealed record OrchestratorBuildCheckResult(
     int ExitCode,
     string Output);
 
+internal interface ICompletionBuildBudgetSource
+{
+    WorkerBuildBudgetSizing.Result ResolveBudget(string worktreeRoot, IReadOnlyList<string> projects);
+}
+
 internal sealed record OrchestratorBuildEvidenceResolution(
     bool MissingEvidence,
     bool BuildFailed,
@@ -89,7 +94,8 @@ public static class OrchestratorBuildEvidenceCheck
         bool hasOperation = false,
         string? expectedScopeMetadataDigest = null,
         WorkerBuildProjectScope.DispatchContext? completedDispatch = null,
-        DotnetBuildTargetSelection? selection = null)
+        DotnetBuildTargetSelection? selection = null,
+        Func<IReadOnlyList<string>, WorkerBuildBudgetSizing.Result>? budgetResolver = null)
     {
         if (failedWorkerBuildCheck)
         {
@@ -141,11 +147,16 @@ public static class OrchestratorBuildEvidenceCheck
             : receipt.Reason;
         if (!receipt.Matches && !string.IsNullOrWhiteSpace(receipt.Detail))
             receiptReason += $"; digest_detail={receipt.Detail}";
+        if (reconcileOperation is null && selection is not null)
+            return new(true, false, "worker_build_target_selection=available; completion build coordinator is unavailable.");
+
+        var budget = ResolveBudget(projects, budgetResolver);
+        var budgetDiagnostic = $"build_budget={budget.Budget:c}; budget_derivation={budget.Derivation}";
         if (reconcileOperation is not null)
         {
-            var operation = reconcileOperation(new(worktreeRoot, projects, DefaultTimeout, targets));
+            var operation = reconcileOperation(new(worktreeRoot, projects, budget.Budget, targets));
             if (operation.IsPending)
-                return new(false, false, operation.Diagnostic, operation);
+                return new(false, false, $"{operation.Diagnostic} {budgetDiagnostic}".TrimStart(), operation);
             var finalReceipt = workerBuildReceipt();
             var covered = finalReceipt.Matches &&
                 WorkerBuildReceiptCoverage.FindMissingProjects(projects, finalReceipt.Projects).Count == 0;
@@ -155,14 +166,12 @@ public static class OrchestratorBuildEvidenceCheck
                 operation.Phase == CompletionBuildEvidencePhase.CompilerFailure,
                 $"worker_build_receipt={receiptReason}; build_evidence_producer=orchestrator; " +
                 $"build_evidence_operation={operation.Id}; build_evidence_outcome={operation.Phase}; " +
-                $"receipt_coverage={covered}; {operation.Diagnostic}", operation);
+                $"receipt_coverage={covered}; {operation.Diagnostic} {budgetDiagnostic}", operation);
         }
-        if (selection is not null)
-            return new(true, false, "worker_build_target_selection=available; completion build coordinator is unavailable.");
         OrchestratorBuildCheckResult result;
         try
         {
-            result = runBuildCheck(new(worktreeRoot, projects, DefaultTimeout));
+            result = runBuildCheck(new(worktreeRoot, projects, budget.Budget));
         }
         catch (Exception exception)
         {
@@ -176,13 +185,21 @@ public static class OrchestratorBuildEvidenceCheck
             return new(
                 MissingEvidence: true,
                 BuildFailed: false,
-                Diagnostic: $"worker_build_receipt={receiptReason}; build_evidence_attempt=orchestrator; {projectsDiagnostic}; no compile verdict produced. {boundedOutput}".Trim());
+                Diagnostic: $"worker_build_receipt={receiptReason}; build_evidence_attempt=orchestrator; {projectsDiagnostic}; no compile verdict produced. {budgetDiagnostic} {boundedOutput}".Trim());
         }
 
         return new(
             MissingEvidence: false,
             BuildFailed: result.ExitCode != 0,
-            Diagnostic: $"worker_build_receipt={receiptReason}; build_evidence_producer=orchestrator; {projectsDiagnostic}; {boundedOutput}".Trim());
+            Diagnostic: $"worker_build_receipt={receiptReason}; build_evidence_producer=orchestrator; {projectsDiagnostic}; {budgetDiagnostic} {boundedOutput}".Trim());
+    }
+
+    internal static WorkerBuildBudgetSizing.Result ResolveBudget(
+        IReadOnlyList<string> projects, Func<IReadOnlyList<string>, WorkerBuildBudgetSizing.Result>? budgetResolver)
+    {
+        var budget = budgetResolver?.Invoke(projects)
+            ?? WorkerBuildBudgetSizing.Size(projects, [], DefaultTimeout, WorkerBuildBudgetSizing.Ceiling);
+        return budget.Budget < DefaultTimeout ? budget with { Budget = DefaultTimeout } : budget;
     }
 
     public static string? ResolveScriptPath(Func<string, string?>? readEnvironment = null)
