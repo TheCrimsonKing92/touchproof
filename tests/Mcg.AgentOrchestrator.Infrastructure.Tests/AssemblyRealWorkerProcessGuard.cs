@@ -3,7 +3,10 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class AssemblyRealWorkerProcessGuard
 {
-    private static RealWorkerProcessSnapshot _assemblyBaseline = RealWorkerProcessGuard.CaptureSnapshot();
+    private static RealWorkerProcessSnapshot _assemblyBaseline =
+        DiscoveryExitHandlerPolicy.ShouldRegisterExitWork(Environment.GetCommandLineArgs())
+            ? RealWorkerProcessGuard.CaptureSnapshot()
+            : new RealWorkerProcessSnapshot(false, new HashSet<int>());
 
     [ModuleInitializer]
     internal static void Install()
@@ -12,6 +15,9 @@ internal static class AssemblyRealWorkerProcessGuard
             BackgroundDispatchRunner.TestRewriteRealWorkerCommandsVariable,
             "1",
             EnvironmentVariableTarget.Process);
+
+        if (!DiscoveryExitHandlerPolicy.ShouldRegisterExitWork(Environment.GetCommandLineArgs()))
+            return;
 
         _assemblyBaseline = RealWorkerProcessGuard.CaptureSnapshot();
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
