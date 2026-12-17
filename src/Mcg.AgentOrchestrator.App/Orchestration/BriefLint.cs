@@ -100,6 +100,12 @@ public static partial class BriefLint
             findings.Add((acceptanceCriteriaOffset ?? 0, new(realism.Name, BriefLintSeverity.BlocksDispatch, realism.Detail,
                 "Add numbered criteria for the missing commitments in the runtime record check.")));
 
+        var testClass = NewTestClassNamedCheck.Run(text);
+        if (!testClass.Passed)
+            findings.Add((acceptanceCriteriaOffset ?? 0, new(testClass.Name, BriefLintSeverity.BlocksDispatch, testClass.Detail,
+                "Name each requested test class as Class plus path in the same numbered item, " +
+                "for example `ExampleTests` in `tests/<Project>.Tests/ExampleTests.cs`.")));
+
         var tokens = GoalReadinessPreflight.EnumerateTokens(text).ToArray();
         foreach (var word in GoalReadinessPreflight.FindHighRiskSignals(text))
         {
