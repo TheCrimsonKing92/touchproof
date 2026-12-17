@@ -1288,7 +1288,15 @@ internal static class InProcessGitFunnel
             var old = previous.TryGetValue(path, out var before) ? writer.ReadObject(before, "blob") : [];
             commitFiles.TryGetValue(path, out var after);
             var next = selected.TryGetValue(path, out var bytes) ? bytes : after is null ? [] : writer.ReadObject(after, "blob");
-            if (!TryLineChange(old, next, out var plus, out var minus)) return Refuse(UnsupportedCommitLineDiff);
+            int plus, minus;
+            try
+            {
+                if (!TryLineChange(old, next, out plus, out minus)) return Refuse(UnsupportedCommitLineDiff);
+            }
+            catch (DecoderFallbackException)
+            {
+                return Refuse(UnsupportedCommitLineDiff);
+            }
             // Git's break detection can report a rewrite instead of this line summary.
             if (before is not null && after is not null && Math.Max(old.Length, next.Length) >= 400 && minus > 0)
                 return Refuse(CommitBreakDetection);

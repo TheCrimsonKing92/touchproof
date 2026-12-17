@@ -388,7 +388,9 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
                 return (main, commit);
             case UnreadableShowBlob:
                 var blob = RunReal(main, "rev-parse", "HEAD:seed.txt").Trim();
-                File.Delete(Path.Combine(git, "objects", blob[..2], blob[2..]));
+                var blobPath = Path.Combine(git, "objects", blob[..2], blob[2..]);
+                File.SetAttributes(blobPath, File.GetAttributes(blobPath) & ~FileAttributes.ReadOnly);
+                File.Delete(blobPath);
                 return (main, show);
             case UnreadableShowCommit:
                 return (main, ["show", "absent:seed.txt"]);
