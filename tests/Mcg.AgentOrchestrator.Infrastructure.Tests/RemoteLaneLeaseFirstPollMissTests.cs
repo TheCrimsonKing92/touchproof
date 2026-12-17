@@ -176,7 +176,7 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
         ["attemptId"] = request.AttemptId, ["state"] = "completed", ["executorId"] = request.ExecutorId,
         ["lane"] = request.Lane, ["filterHash"] = request.FilterHash, ["commitSha"] = request.VerifyingCommitSha,
         ["treeSha"] = request.CandidateTreeSha, ["mainSha"] = request.MainSha, ["manifestIdentity"] = request.ManifestIdentity,
-        ["testSettings"] = request.TestSettings, ["exitCode"] = 0, ["trx"] = new[] { "remote.trx" }
+        ["testSettings"] = request.TestSettings, ["exitCode"] = 0, ["trx"] = new[] { FakeSshRemoteLaneTransport.RunnerTrxOne }
     }, heartbeat);
 
     internal sealed class CoordinatorFixture : IAsyncDisposable
@@ -226,7 +226,7 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
             await Transport.WaitForPollStart();
         }
 
-        internal void SetPassingResult() => Transport.Fake.FetchContents["remote.trx"] = PassingTrx;
+        internal void SetPassingResult() => Transport.Fake.FetchContents[FakeSshRemoteLaneTransport.RunnerTrxOne] = PassingTrx;
         internal RemoteLaneRequest Request => Assert.Single(_executor.Requests);
         internal void Advance(int seconds) => Transport.Fake.Clock.Advance(TimeSpan.FromSeconds(seconds));
         internal IReadOnlyList<RemoteExecutorHealthRecord> Rows() =>
@@ -281,11 +281,13 @@ public sealed class RemoteLaneLeaseFirstPollMissTests : RemoteFirstFocusedEviden
     }
 
     internal sealed class EvidenceHandle(SshRemoteLaneHandle inner, RemoteLaneGatedDecisionHandle gate)
-        : IRemoteLaneHandle, IRemoteLaneLeaseEvidenceSource, IRemoteLaneAttemptDiagnosticsSource, IRemoteLaneQueuedJobCancellation
+        : IRemoteLaneHandle, IRemoteLaneLeaseEvidenceSource, IRemoteLaneAttemptDiagnosticsSource, IRemoteLaneQueuedJobCancellation,
+            IRemoteLaneIgnoredTrxSource
     {
         public DateTimeOffset? NewestHeartbeat => gate.NewestHeartbeat;
         public bool HasStartedExecution => inner.HasStartedExecution;
         public TimeSpan? ExecutionElapsed => inner.ExecutionElapsed;
+        public IReadOnlyList<string> IgnoredTrx => inner.IgnoredTrx;
         public RemoteLaneResult? TryGetResult() => gate.TryGetResult();
         public RemoteLaneLeaseVerdict EvaluateLease(DateTimeOffset heartbeat, TimeSpan lease) => inner.EvaluateLease(heartbeat, lease);
         public RemoteLaneHandleDiagnostics Snapshot() => inner.Snapshot();

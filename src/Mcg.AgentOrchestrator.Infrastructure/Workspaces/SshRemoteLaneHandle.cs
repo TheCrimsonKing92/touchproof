@@ -1,7 +1,12 @@
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
+internal interface IRemoteLaneIgnoredTrxSource
+{
+    IReadOnlyList<string> IgnoredTrx { get; }
+}
+
 internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemptDiagnosticsSource,
-    IRemoteLaneQueuedJobCancellation, IRemoteLaneLeaseEvidenceSource
+    IRemoteLaneQueuedJobCancellation, IRemoteLaneLeaseEvidenceSource, IRemoteLaneIgnoredTrxSource
 {
     private readonly object _sync = new();
     private readonly CancellationTokenSource _stop = new();
@@ -24,6 +29,7 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     private DateTimeOffset? _failureStreakStartedAt;
     private string? _lastState;
     private System.Text.Json.JsonElement? _lastStatus;
+    private readonly List<string> _ignoredTrx = new();
     private (long ObservedAt, TimeSpan Elapsed)? _execution;
     private TimeSpan? _terminalElapsed;
     private RemoteLaneStep? _lastFailedPoll;
@@ -31,6 +37,7 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
     internal Task PollLoop { get; }
     public bool HasStartedExecution { get { lock (_sync) return _hasStartedExecution; } }
     public DateTimeOffset? NewestHeartbeat { get { lock (_sync) return LatestRenewal; } }
+    public IReadOnlyList<string> IgnoredTrx { get { lock (_sync) return _ignoredTrx.ToArray(); } }
     private DateTimeOffset? LatestRenewal => _heartbeat is null || _queuedAliveAt > _heartbeat ? _queuedAliveAt : _heartbeat;
     public TimeSpan? ExecutionElapsed
     {
@@ -206,9 +213,20 @@ internal sealed class SshRemoteLaneHandle : IRemoteLaneHandle, IRemoteLaneAttemp
                         _stop.Token.ThrowIfCancellationRequested();
                         if (failed) { await ProbeQueueAsync(folder).ConfigureAwait(false); continue; }
                         var status = SshRemoteLaneStatus.Read(Path.Combine(folder, "status.json"));
-                        if (status is not null)
-                            lock (_sync) { _lastStatus = status.Fields; _lastState = status.String("state"); }
                         var statusAttemptId = status?.String("attemptId");
+                        if (status is not null)
+                        {
+                            var ignored = statusAttemptId == request.AttemptId && request.Kind != "build-check"
+                                ? status.IgnoredTrx()
+                                : [];
+                            lock (_sync)
+                            {
+                                _lastStatus = status.Fields;
+                                _lastState = status.String("state");
+                                foreach (var name in ignored)
+                                    if (!_ignoredTrx.Contains(name)) _ignoredTrx.Add(name);
+                            }
+                        }
                         if (status is null || statusAttemptId != request.AttemptId)
                         {
                             // A sibling can replace status in the shared results folder after our first heartbeat.

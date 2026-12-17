@@ -211,7 +211,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneBudget :
                     .ToDictionary(name => name, name => (object?)Job.GetProperty(name).GetString());
                 fields["state"] = "completed"; fields["commitSha"] = Job.GetProperty("sha").GetString();
                 fields["treeSha"] = "candidate-tree"; fields["exitCode"] = RunnerTimeout ? 29 : 0;
-                fields["trx"] = RunnerTimeout ? Array.Empty<string>() : new[] { "remote-lane.trx" };
+                fields["trx"] = RunnerTimeout ? Array.Empty<string>() : new[] { FakeSshRemoteLaneTransport.RunnerTrxOne };
                 fields["utc"] = _start.AddSeconds(500).ToString("o");
                 fields["seconds"] = RunnerTimeout ? 905 : 490;
                 fields["phases"] = new { worktreeSeconds = 4.2, buildWaitSeconds = 0, buildSeconds = 118.5, buildSkipped = false };

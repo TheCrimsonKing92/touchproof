@@ -69,9 +69,10 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
         Assert.Equal(RemoteLaneOutcomeCode.Accepted, row.Outcome);
         using var json = JsonDocument.Parse(Assert.Single(File.ReadAllLines(scenario.Ledger)));
         Assert.Equal(new[] { "observed_at", "executor_id", "gate_attempt_id", "lane", "outcome", "fault_owner",
-            "expected", "observed", "reason", "version", "attempt", "phases", "test_host_budget", "admission" }.Order(),
+            "expected", "observed", "reason", "version", "attempt", "phases", "test_host_budget", "admission", "ignored_trx" }.Order(),
             json.RootElement.EnumerateObject().Select(property => property.Name).Order());
         Assert.Equal(1, json.RootElement.GetProperty("version").GetInt32());
+        Assert.Empty(json.RootElement.GetProperty("ignored_trx").EnumerateArray());
     }
 
     [Fact]
@@ -193,7 +194,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
                 fields["state"] = "completed"; fields["commitSha"] = job.GetProperty("sha").GetString();
                 // The host retains receipts by basename, so concurrent lanes need distinct names.
                 var index = Enumerable.Range(0, _lanes).Single(index => Lane(index) == job.GetProperty("lane").GetString());
-                fields["treeSha"] = "candidate-tree"; fields["exitCode"] = 0; fields["trx"] = new[] { $"remote-lane-{index}.trx" };
+                fields["treeSha"] = "candidate-tree"; fields["exitCode"] = 0;
+                fields["trx"] = new[] { $"summary-Infrastructure-{index + 1}-r1--LaneTests-0123456789abcdef.trx" };
                 if (_resources)
                 {
                     fields["testHostCpuSeconds"] = 12.5; fields["testHostPeakWorkingSetBytes"] = 4096;

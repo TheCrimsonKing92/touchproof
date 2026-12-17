@@ -97,7 +97,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSshRemoteLaneFetch
                 var fields = new[] { "attemptId", "executorId", "filterHash", "mainSha", "manifestIdentity", "lane" }
                     .ToDictionary(name => name, name => (object?)_job.GetProperty(name).GetString());
                 fields["state"] = "completed"; fields["commitSha"] = _job.GetProperty("sha").GetString();
-                fields["treeSha"] = "candidate-tree"; fields["exitCode"] = 0; fields["trx"] = new[] { "remote-lane.trx" };
+                fields["treeSha"] = "candidate-tree"; fields["exitCode"] = 0; fields["trx"] = new[] { FakeSshRemoteLaneTransport.RunnerTrxOne };
                 File.WriteAllText(Path.Combine(destination, "status.json"), JsonSerializer.Serialize(fields));
                 File.WriteAllText(Path.Combine(destination, "heartbeat.txt"), "executor-time");
             }
