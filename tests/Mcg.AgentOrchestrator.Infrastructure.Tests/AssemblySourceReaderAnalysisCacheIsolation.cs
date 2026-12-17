@@ -14,6 +14,9 @@ internal static class AssemblySourceReaderAnalysisCacheIsolation
 
     internal static void Install(string? ownedRoot)
     {
+        if (!DiscoveryExitHandlerPolicy.ShouldRegisterExitWork(Environment.GetCommandLineArgs()))
+            return;
+
         try
         {
             // Register after temp-root selection: the test host already cleans its leased root
