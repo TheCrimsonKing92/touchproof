@@ -1,10 +1,12 @@
+using Mcg.AgentOrchestrator.Infrastructure;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class AcceptanceAdmissionPathSet
 {
-    // Full gates: median 17.1 min, p90 23.3 min, failed-then-rerun about 40 min.
-    // Allow 1.5 times that rerun duration after admission; waiting admission gets 5 min.
     internal static readonly TimeSpan AdmissionTimeout = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan ProgressStallWindow = AcceptanceLaneStallPolicy.StallLimit;
+    // The watchdog uses this elapsed ceiling to bound its activation probe observation window.
     internal static readonly TimeSpan CompletionTimeout = TimeSpan.FromMinutes(60);
 
     private static readonly string[] Prefixes =

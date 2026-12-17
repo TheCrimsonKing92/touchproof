@@ -1,12 +1,318 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
 
 [Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class ConductorDriverTestsCandidateRerunReceipts
 {
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void IdenticalRedWithUnstartedBaselineRoutesWithinTwoAttempts()
+    {
+        using var fixture = new UnstartedBaselineFixture();
+        fixture.Tick();
+        Assert.Equal(1, fixture.Runs);
+        Assert.Empty(BaselineAbsences(fixture.Goal));
+        Assert.Null(fixture.Escalation);
+
+        fixture.Tick();
+        Assert.Equal(2, fixture.Runs);
+        Assert.Equal(2, fixture.RefusedLaunches);
+        var absent = Assert.Single(BaselineAbsences(fixture.Goal));
+        Assert.Contains("receipt_id=", absent.Message, StringComparison.Ordinal);
+        var finding = Assert.Single(fixture.Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer)
+            .VerificationHistory.Last().MergedReviewFindings!);
+        var receiptId = Assert.IsType<string>(finding.EvidenceOutcome?.ReceiptId);
+        Assert.Contains(receiptId, fixture.Escalation, StringComparison.Ordinal);
+        Assert.Contains("Baseline execution failure", fixture.Escalation, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void IdenticalRedOnUnchangedHeadNeverLaunchesThirdAttempt()
+    {
+        using var fixture = new UnstartedBaselineFixture();
+        fixture.Tick(2);
+        var attempts = fixture.AttemptFiles();
+        Assert.Equal(2, attempts.Length);
+        fixture.Tick(10);
+        fixture.Reconstruct();
+        fixture.Tick(5);
+
+        Assert.Equal(2, fixture.Runs);
+        Assert.Equal(attempts, fixture.AttemptFiles());
+        Assert.Single(BaselineAbsences(fixture.Goal));
+        Assert.Single(fixture.Goal.Timeline, evt =>
+            evt.Message.StartsWith("finding-evidence disposition=candidate-rerun-red;", StringComparison.Ordinal));
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "CrossTick")]
+    public void ChangedHeadOrFailingSetGetsFreshAttempt(bool changeHead)
+    {
+        using var fixture = new UnstartedBaselineFixture();
+        var originalHead = fixture.Head;
+        var originalFailure = fixture.Failure;
+        fixture.Tick();
+        if (changeHead)
+            fixture.Head = "def5678";
+        else
+            fixture.Failure = "OutsideTests.DifferentFailure";
+        fixture.Tick();
+        Assert.Equal(2, fixture.Runs);
+        Assert.Empty(BaselineAbsences(fixture.Goal));
+
+        fixture.Head = originalHead;
+        fixture.Failure = originalFailure;
+        fixture.Tick();
+        Assert.Equal(3, fixture.Runs);
+        Assert.Empty(BaselineAbsences(fixture.Goal));
+        fixture.Tick();
+        Assert.Equal(4, fixture.Runs);
+        Assert.Single(BaselineAbsences(fixture.Goal));
+        Assert.Contains("Baseline execution failure", fixture.Escalation, StringComparison.Ordinal);
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData("running")]
+    [InlineData("fault")]
+    [InlineData("absent-arm")]
+    [InlineData("unresolved-main")]
+    [InlineData("advanced-main")]
+    [Trait("Category", "CrossTick")]
+    public void RequestedBaselineRecordsMainHeadOrEndsAbsent(string outcome)
+    {
+        using var repository = outcome == "advanced-main" ? new InProcessGitFixture("linked") : null;
+        if (repository is not null)
+            repository.Git("commit", "--allow-empty", "-m", "advance candidate");
+        var candidateHead = repository?.Git("rev-parse", "HEAD") ?? "abc1234";
+        var mainHead = repository?.Git("rev-parse", "trunk") ?? "def5678";
+        var root = ConductorDriverTests.CreateTempDirectory();
+        try
+        {
+            var (kernel, goal) = FailedReviewerWithBaselineRequest();
+            var launches = 0;
+            var liveProcesses = new HashSet<int>();
+            var currentMainHead = outcome == "unresolved-main" ? string.Empty : mainHead;
+            string? escalation = null;
+            var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
+                root, TrunkBranchName.Default, isProcessAlive: liveProcesses.Contains,
+                launchOwnedProcess: _ =>
+                {
+                    var process = 7100 + ++launches;
+                    liveProcesses.Add(process);
+                    return new ConductorParallelAcceptanceOwnedProcessLaunchResult(process);
+                },
+                acquireStableSlotLease: (_, _) => null, recentHeartbeatGrace: TimeSpan.Zero);
+            var driver = MakeDriver(
+                getPreReviewEvidenceContext: _ => NoPreReviewContext(candidateHead),
+                resolveAcceptanceHeads: _ => (candidateHead, currentMainHead),
+                focusedEvidenceAttemptCoordinator: coordinator,
+                getLandingFileScopes: _ => [],
+                runFocusedEvidence: (_, request) => CandidateOnlyRed(request, candidateHead, "OutsideTests.FailingMethod"),
+                recordFindingEvidenceRequest: (goalId, taskId, message) =>
+                    kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
+                recordFindingEvidenceOutcome: (goalId, taskId, stableId, result, receipt) =>
+                    kernel.RecordFindingEvidenceOutcome(goalId, taskId, stableId, result, receipt),
+                writeEscalation: (_, _, message) => escalation = message);
+
+            Tick();
+            Complete(Assert.Single(coordinator.GetUnreconciledAttempts([goal.Id.Value])));
+            Tick();
+            var next = Assert.Single(coordinator.GetUnreconciledAttempts([goal.Id.Value]));
+            if (outcome != "unresolved-main")
+            {
+                Assert.True(next.FocusedEvidenceRunsBaselineArm);
+                Assert.Equal(mainHead, next.MainHeadSha);
+                currentMainHead = "fed4321";
+                Tick();
+                var pending = Assert.Single(coordinator.GetUnreconciledAttempts([goal.Id.Value]));
+                Assert.Equal(next.AttemptId, pending.AttemptId);
+                Assert.Equal(mainHead, pending.MainHeadSha);
+                Assert.Equal(2, launches);
+                Assert.Empty(BaselineAbsences(goal));
+                if (outcome == "running")
+                    return;
+                if (repository is not null)
+                {
+                    var forkPoint = repository.Git("rev-parse", "HEAD^");
+                    Assert.NotEqual(forkPoint, mainHead);
+                    var verifier = new MergeBaseBaselineVerifier();
+                    var workspace = OrchestratorWorkspace.ForDirectory(root);
+                    var target = new KeyedRepositoryEvidenceTarget("fixture", repository.Worktree, root, "trunk", new(), candidateHead);
+                    var result = Complete(pending, (candidate, request, lease, token) =>
+                        FindingBaselineRecovery.CreatePinnedBaselineRunner(candidate, pending.MainHeadSha!, workspace, verifier, target)
+                            (goal, request, lease, token));
+
+                    Assert.Equal(mainHead, verifier.IntegrationBranch);
+                    var arm = Assert.Single(result.Arms!, arm => arm.Arm == FindingEvidenceArm.Baseline);
+                    Assert.Equal(FindingEvidenceArmDisposition.Green, arm.Disposition);
+                    Assert.Equal(forkPoint, arm.Sha);
+                    var completed = Assert.Single(coordinator.GetUnreconciledAttempts([goal.Id.Value]));
+                    Assert.Equal(pending.AttemptId, completed.AttemptId);
+                    Assert.Equal(mainHead, completed.MainHeadSha);
+                    Assert.True(File.Exists(completed.ResultPath));
+                    return;
+                }
+
+                if (outcome == "fault")
+                    liveProcesses.Clear();
+                else
+                    Complete(next);
+                Tick();
+                next = Assert.Single(coordinator.GetUnreconciledAttempts([goal.Id.Value]));
+            }
+            Assert.False(next.FocusedEvidenceRunsBaselineArm);
+            Complete(next);
+            Tick();
+            Assert.Single(BaselineAbsences(goal));
+            Assert.Contains("Baseline execution failure", escalation, StringComparison.Ordinal);
+            Assert.Equal(outcome == "unresolved-main" ? 2 : 3, launches);
+
+            void Tick() => driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+
+            FocusedEvidenceRunResult Complete(ConductorParallelAcceptanceAttempt attempt,
+                Func<ConductorParallelAcceptanceCandidate, string, DotnetBuildEnvironmentLease?, CancellationToken, FocusedEvidenceRunResult>? runBaseline = null)
+            {
+                liveProcesses.Clear();
+                var candidate = ConductorParallelAcceptanceCandidate.Create(goal, 0, [], candidateHead, attempt.MainHeadSha);
+                FocusedEvidenceRunResult? result = null;
+                ConductorParallelAcceptanceAttemptCoordinator.RunPreReviewEvidenceAttempt(
+                    coordinator, attempt, candidate, ConductorAutonomyPolicy.Permissive,
+                    (attemptCandidate, request, lease, runBaselineArm, token) =>
+                    {
+                        result = runBaselineArm && runBaseline is not null
+                            ? runBaseline(attemptCandidate, request, lease, token)
+                            : CandidateOnlyRed(request, candidateHead, "OutsideTests.FailingMethod");
+                        return ConductorParallelAcceptanceRunResult.Focused(attemptCandidate, result);
+                    });
+                return Assert.IsType<FocusedEvidenceRunResult>(result);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static IEnumerable<ProgressEvent> BaselineAbsences(Goal goal) =>
+        goal.Timeline.Where(evt =>
+            evt.Message.StartsWith("finding-evidence disposition=baseline-arm-absent;", StringComparison.Ordinal));
+
+    private static (AgentOrchestratorKernel Kernel, Goal Goal) FailedReviewerWithBaselineRequest()
+    {
+        var (kernel, goal) = SoftwareGoal();
+        var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
+        foreach (var task in goal.Tasks.Where(task => task.Id != reviewer.Id))
+            PassVerification(kernel, goal, task, hasCommittedChanges: task.RequiredRole == AgentRole.Developer);
+        FailReviewerNeedsWork(kernel, goal, reviewer, "candidate RED needs a usable baseline",
+            findings: [EvidenceFindingWithRequest("Run focused evidence", "bounded-baseline", classes: ["ConductorDriverTests"])]);
+        return (kernel, goal);
+    }
+
+    private static FocusedEvidenceRunResult CandidateOnlyRed(string request, string head, string failure)
+    {
+        var red = CandidateRedFindingEvidence(request, head, failure);
+        return red with { Arms = red.Arms!.Where(arm => arm.Arm == FindingEvidenceArm.Candidate).ToArray() };
+    }
+
+    private sealed class MergeBaseBaselineVerifier : IGoalAcceptanceVerifier
+    {
+        internal string? IntegrationBranch { get; private set; }
+
+        public Task<AcceptanceVerificationResult> RunOwnedAsync(
+            string worktreePath, GoalId? goalId, IReadOnlyList<string>? changedFiles,
+            int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
+            IAcceptanceAttemptExecutionOwner executionOwner) => throw new InvalidOperationException("Expected focused evidence.");
+
+        public Task<FocusedEvidenceRunResult> RunFocusedEvidenceOwnedAsync(
+            string worktreePath, GoalId? goalId, string request, IAcceptanceFocusedVerificationOwner executionOwner,
+            int? stableSlotIndex = null, DotnetBuildEnvironmentLease? stableSlotLease = null, bool runBaselineArm = false)
+        {
+            Assert.True(runBaselineArm);
+            var context = Assert.IsAssignableFrom<IAcceptanceRunExecutionContext>(executionOwner);
+            IntegrationBranch = context.IntegrationBranch;
+            var candidateHead = InProcessGitFixture.Run(worktreePath, "rev-parse", "HEAD");
+            var forkPoint = InProcessGitFixture.Run(worktreePath, "merge-base", candidateHead, context.IntegrationBranch);
+            var result = CandidateRedFindingEvidence(request, candidateHead, "OutsideTests.FailingMethod");
+            var baseline = Assert.Single(result.Arms!, arm => arm.Arm == FindingEvidenceArm.Baseline);
+            return Task.FromResult(result with
+            {
+                Arms = [.. result.Arms!.Where(arm => arm.Arm != FindingEvidenceArm.Baseline), baseline with { Sha = forkPoint }]
+            });
+        }
+    }
+
+    private sealed class UnstartedBaselineFixture : IDisposable
+    {
+        private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+        private AgentOrchestratorKernel _kernel;
+        private ConductorDriver _driver;
+        private bool _refuseNextLaunch;
+
+        internal UnstartedBaselineFixture()
+        {
+            (_kernel, Goal) = FailedReviewerWithBaselineRequest();
+            _driver = CreateDriver();
+        }
+
+        internal Goal Goal { get; private set; }
+        internal string Head { get; set; } = "abc1234";
+        internal string Failure { get; set; } = "OutsideTests.FailingMethod";
+        internal int Runs { get; private set; }
+        internal int RefusedLaunches { get; private set; }
+        internal string? Escalation { get; private set; }
+
+        internal void Tick(int count = 1)
+        {
+            for (var tick = 0; tick < count; tick++)
+                _driver.AdvanceOnce(Goal, ConductorAutonomyPolicy.Permissive);
+        }
+
+        internal void Reconstruct()
+        {
+            _kernel = AgentOrchestratorKernel.FromSnapshot(_kernel.ExportSnapshot());
+            Goal = _kernel.GetGoal(Goal.Id);
+            _driver = CreateDriver();
+        }
+
+        internal string[] AttemptFiles() =>
+            Directory.GetFiles(_root, "*.attempt.json", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
+
+        public void Dispose() => Directory.Delete(_root, recursive: true);
+
+        private ConductorDriver CreateDriver() => MakeDriver(
+            getPreReviewEvidenceContext: _ => NoPreReviewContext(Head),
+            resolveAcceptanceHeads: _ => (Head, "feed123"),
+            focusedEvidenceAttemptCoordinator: new ConductorParallelAcceptanceAttemptCoordinator(
+                _root, TrunkBranchName.Default, runInline: true, acquireStableSlotLease: (_, _) => null,
+                readPreReviewEvidenceCapacity: _ =>
+                {
+                    if (!_refuseNextLaunch)
+                        return new WorkerBuildCapacitySnapshot(2, 2, 0, true);
+                    _refuseNextLaunch = false;
+                    RefusedLaunches++;
+                    return new WorkerBuildCapacitySnapshot(0, 2, 0, true);
+                }),
+            getLandingFileScopes: _ => [],
+            runFocusedEvidence: (_, request) =>
+            {
+                Runs++;
+                _refuseNextLaunch = true;
+                return CandidateOnlyRed(request, Head, Failure);
+            },
+            recordFindingEvidenceRequest: (goalId, taskId, message) =>
+                _kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
+            recordFindingEvidenceOutcome: (goalId, taskId, stableId, outcome, receipt) =>
+                _kernel.RecordFindingEvidenceOutcome(goalId, taskId, stableId, outcome, receipt),
+            writeEscalation: (_, _, message) => Escalation = message);
+    }
+
     [Theory]
     [InlineData("fault")]
     [InlineData("cancelled")]

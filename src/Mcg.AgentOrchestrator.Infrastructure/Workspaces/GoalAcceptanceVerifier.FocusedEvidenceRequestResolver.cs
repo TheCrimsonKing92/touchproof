@@ -150,7 +150,7 @@ internal static partial class FocusedEvidenceRequestResolver
             var projectUnbatchedReasons = new HashSet<string>(StringComparer.Ordinal);
             var compatibleGroups = projectGroup
                 .Where(item => item.Filter is not null && IsPositiveFocusedEvidenceDisjunction(item.Filter))
-                .GroupBy(item => item.Filter!.Tokens[0].Kind);
+                .GroupBy(item => (item.Filter!.Tokens[0].Kind, item.Filter!.Tokens[0].ResolvedMethodOwner));
             foreach (var compatibleGroup in compatibleGroups)
             {
                 var compatible = compatibleGroup.ToArray();
@@ -161,7 +161,7 @@ internal static partial class FocusedEvidenceRequestResolver
                         .DistinctBy(token => token.CanonicalToken, StringComparer.Ordinal)
                         .OrderBy(token => token.CanonicalToken, StringComparer.Ordinal)
                         .ToArray();
-                    var canonical = string.Join("|", tokens.Select(token => token.CanonicalToken));
+                    var canonical = CanonicalLaunchFilter(tokens);
                     if (canonical.Length <= GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength)
                     {
                         planned.Add(new FocusedEvidencePlannedCheck(
@@ -248,8 +248,7 @@ internal static partial class FocusedEvidenceRequestResolver
     private static bool IsPositiveFocusedEvidenceDisjunction(FocusedEvidenceFilter filter) =>
         filter.Tokens.Count > 0 &&
         filter.Tokens.All(token => token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method) &&
-        filter.Tokens.Select(token => token.Kind).Distinct().Count() == 1 &&
-        !filter.CanonicalText.Contains('&', StringComparison.Ordinal);
+        filter.Tokens.Select(token => token.Kind).Distinct().Count() == 1;
 
     private static string? ResolveExtractedFocusedEvidenceProject(
         string worktreePath,
@@ -293,8 +292,7 @@ internal static partial class FocusedEvidenceRequestResolver
         var positiveTokens = filter.Tokens
             .Where(token => token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method)
             .ToArray();
-        var isPositiveDisjunction = positiveTokens.Length == filter.Tokens.Count &&
-            !filter.CanonicalText.Contains('&', StringComparison.Ordinal);
+        var isPositiveDisjunction = IsPositiveFocusedEvidenceDisjunction(filter);
         if (!isPositiveDisjunction)
         {
             var extractedProject = ResolveExtractedFocusedEvidenceProject(
@@ -350,7 +348,7 @@ internal static partial class FocusedEvidenceRequestResolver
                     group.Project,
                     new FocusedEvidenceFilter(
                         filter.OriginalToken,
-                        string.Join("|", group.Filters),
+                        CanonicalLaunchFilter(groupTokens),
                         groupTokens));
             })
             .ToArray();
@@ -468,8 +466,9 @@ internal static partial class FocusedEvidenceRequestResolver
                 throw new FocusedBooleanException(expression, "each alternative must name a positive test selection");
             }
             targetCount = resolvedCount;
-            filters = planned.Select(arm => (FocusedEvidenceFilter?)new FocusedEvidenceFilter(
-                expression, CanonicalLaunchFilter(arm), arm)).ToArray();
+            filters = PlanMethodOwnerLaunches(planned)
+                .Select(arm => (FocusedEvidenceFilter?)new FocusedEvidenceFilter(expression, CanonicalLaunchFilter(arm), arm))
+                .ToArray();
             return true;
 
             FocusedEvidenceFilterToken ResolveAtom(string original)

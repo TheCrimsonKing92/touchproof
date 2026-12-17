@@ -403,11 +403,12 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 if (takeover is null ? now - submittedAt > deadline :
                     takeover.Elapsed > timeout || now - submittedAt > timeout)
                     return await Fallback(RemoteLaneOutcomeCode.LaneTimeout).ConfigureAwait(false);
-                var heartbeatAge = now - heartbeat;
-                if (heartbeatAge > TimeSpan.FromSeconds(entry.LeaseSeconds))
+                var lease = RemoteLaneLeaseRule.Decide(handle, heartbeat, now, entry.LeaseSeconds);
+                heartbeat = lease.EffectiveHeartbeat;
+                if (lease.Expired)
                 {
-                    leaseDecision = new(now, submittedAt, heartbeat, heartbeatAge, entry.LeaseSeconds,
-                        request.ExecutorId, entry.RunnerAlias, request.Lane, request.AttemptId, Snapshot());
+                    leaseDecision = new(now, submittedAt, heartbeat, now - heartbeat, entry.LeaseSeconds,
+                        request.ExecutorId, entry.RunnerAlias, request.Lane, request.AttemptId, lease.Snapshot ?? Snapshot());
                     return await Fallback(RemoteLaneOutcomeCode.LeaseExpired,
                         reason: RemoteLaneQueuedLiveness.LeaseReason(leaseDecision.Snapshot?.Poll)).ConfigureAwait(false);
                 }

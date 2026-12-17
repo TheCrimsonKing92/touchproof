@@ -119,6 +119,7 @@ public static class FindingEvidenceExecutionClassifier
             FindingEvidenceNotHonouredReason.RunFailed => false, // Transient: the focused run may succeed later.
             FindingEvidenceNotHonouredReason.SupersededByActionableRed => true, // Permanent for this unchanged request.
             FindingEvidenceNotHonouredReason.PerRoundCap => true, // Retired persisted disposition; preserve suppression.
+            FindingEvidenceNotHonouredReason.SelectorMatchedZeroTests => true,
             null => true, // Persisted outcomes without a reason are unclassified and fail safe.
             _ => true // Future or unrecognized reasons fail safe against verbatim replay.
         };

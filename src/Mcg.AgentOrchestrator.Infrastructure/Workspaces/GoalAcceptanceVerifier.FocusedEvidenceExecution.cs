@@ -412,10 +412,9 @@ internal static class FocusedEvidenceExecution
             executionEnvironment, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false));
         var checksByName = focusedChecks.ToLookup(check => check.Name, StringComparer.Ordinal);
         checks = checks.Select(AcceptanceMissingToolClassifier.Attach).ToArray();
-        checks = checks.Select(check =>
-            check.TestProjectPath is null && checksByName[check.Name].ToArray() is [{ Project: { } project }]
-                ? check with { TestProjectPath = project }
-                : check).ToArray();
+        checks = checks.Select(check => checksByName[check.Name].ToArray() is [var planned]
+            ? check with { TestProjectPath = check.TestProjectPath ?? planned.Project }
+            : check).ToArray();
         var disposition = ClassifyFocusedEvidenceArm(checks);
         var notRun = FocusedEvidenceNotRunPlan.Compare(focusedChecks, checks, coverage, continueAfterFailure, worktreePath);
         if (notRun.Checks.Count > 0 && disposition == FindingEvidenceArmDisposition.Green)
@@ -444,6 +443,50 @@ internal static class FocusedEvidenceExecution
             Passed: disposition == FindingEvidenceArmDisposition.Green,
             summary,
             checks, NotRunSelections: notRun.Selections);
+    }
+
+    internal static AcceptanceCheckResult AttachZeroTestFilter(
+        AcceptanceManifestCheck planned, AcceptanceCheckResult check, IReadOnlyList<string> launchArguments)
+    {
+        var filter = ReadZeroTestFilter(planned, check, launchArguments);
+        return filter is null ? check : check with { FocusedEvidenceZeroTestFilter = filter };
+    }
+
+    private static string? ReadZeroTestFilter(
+        AcceptanceManifestCheck planned, AcceptanceCheckResult check, IReadOnlyList<string> launchArguments)
+    {
+        // Zero executed can also mean every discovered test was skipped. Use the completed
+        // shard's discovery evidence and exclude tooling, timeout and receipt failures.
+        if (!planned.IsFocusedEvidenceSelection || check.Passed ||
+            check.CompletionDecision is not { TimedOut: false, DiscoveredTestCount: 0, ExecutedTestCount: 0,
+                FailedPredicate: AcceptanceShardCompletionPredicates.ZeroTests or
+                    AcceptanceFailureClassifications.FocusedSelectionApparatusFailure } completion ||
+            check.FailureClassification is AcceptanceFailureClassifications.MissingTool or
+                AcceptanceFailureClassifications.BuildPhaseTimeout or AcceptanceFailureClassifications.FocusedSelectionReceiptUnreadable)
+            return null;
+
+        // MTP uses exit 8 when no tests run. A failed TRX otherwise needs its existing failure route.
+        if (completion.TrxOutcome is not ("Passed" or "Completed") &&
+            !(completion.TrxOutcome == "Failed" && planned.Runner == "mtp" && completion.ExitCode == 8))
+            return null;
+
+        if (planned.Runner != "mtp")
+        {
+            for (var index = launchArguments.Count - 2; index >= 0; index--)
+                if (launchArguments[index].Equals("--filter", StringComparison.OrdinalIgnoreCase))
+                    return launchArguments[index + 1];
+            return null;
+        }
+
+        // Report the native option/value pairs in the order they reached the test host.
+        var filters = new List<string>();
+        for (var index = 0; index < launchArguments.Count - 1; index++)
+        {
+            if (!launchArguments[index].StartsWith("--filter-", StringComparison.OrdinalIgnoreCase)) continue;
+            filters.Add(launchArguments[index]);
+            filters.Add(launchArguments[++index]);
+        }
+        return filters.Count == 0 ? null : string.Join(' ', filters);
     }
 
     internal static async Task<FocusedEvidenceArmRunResult> RunBaselineFocusedEvidenceArmAsync(
