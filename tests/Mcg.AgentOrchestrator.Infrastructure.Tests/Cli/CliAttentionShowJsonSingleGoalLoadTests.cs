@@ -50,7 +50,8 @@ public sealed class CliAttentionShowJsonSingleGoalLoadTests : CliTaskQueryTestSu
         Assert.Equal(Encoding.UTF8.GetBytes(reference), Encoding.UTF8.GetBytes(output));
         using var document = JsonDocument.Parse(output);
         var payload = document.RootElement.GetProperty("payload");
-        Assert.Equal(gate.Id.Value, SingleGoalId(payload, "gateEvidence"));
+        Assert.Empty(payload.GetProperty("gateEvidence").EnumerateArray());
+        Assert.Equal(1, payload.GetProperty("omitted").GetProperty("gateEvidence").GetInt32());
         Assert.Equal(followUp.Id.Value, SingleGoalId(payload, "postLandingFollowUps"));
     }
 
