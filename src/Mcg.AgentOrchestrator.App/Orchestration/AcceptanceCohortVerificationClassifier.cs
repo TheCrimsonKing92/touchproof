@@ -17,7 +17,7 @@ internal static class AcceptanceCohortVerificationClassifier
         ClassifyCohortVerificationResultWithPaths(result).Classification;
 
     internal static ClassifiedCohortVerification ClassifyCohortVerificationResultWithPaths(
-        AcceptanceVerificationResult result, bool allowNormalized = true)
+        AcceptanceVerificationResult result, bool allowNormalized = true, string? workspacePath = null)
     {
         ArgumentNullException.ThrowIfNull(result);
         IReadOnlyList<string> normalizedTestResultPaths;
@@ -78,7 +78,10 @@ internal static class AcceptanceCohortVerificationClassifier
                 "Crosswalk normalized-only evidence is incompatible with this TRX-required cohort consumer. Use standalone acceptance; cohort normalized evidence support is required."),
                 normalizedTestResultPaths);
         }
-        if (!AcceptanceCohortGateEvidence.HasCoherentTrxEvidence(normalizedTestResultPaths))
+        // Inspect the normalized paths in order and retain the evidence that made the check fail.
+        var incoherentTrxPath = normalizedTestResultPaths.FirstOrDefault(
+            path => !AcceptanceCohortGateEvidence.HasCoherentTrxEvidence([path]));
+        if (normalizedTestResultPaths.Count == 0 || incoherentTrxPath is not null)
         {
             var classification = IsSourceSizeContentFailure(result)
                 ? new AcceptanceCohortGateClassification(AcceptanceCohortGateOutcome.Failed)
@@ -90,7 +93,7 @@ internal static class AcceptanceCohortVerificationClassifier
                 ? new AcceptanceCohortGateClassification(AcceptanceCohortGateOutcome.Failed)
                 : InfrastructureClassification(
                     AcceptanceCohortInfrastructureReasonCodes.TrxEvidenceIncoherent,
-                    result.OutputTail ?? "Acceptance verification did not produce coherent TRX evidence.");
+                    DescribeIncoherentTrx(incoherentTrxPath, workspacePath, result.OutputTail));
             return new ClassifiedCohortVerification(classification, normalizedTestResultPaths);
         }
         return new ClassifiedCohortVerification(
@@ -99,6 +102,19 @@ internal static class AcceptanceCohortVerificationClassifier
                     ? AcceptanceCohortGateOutcome.Passed
                     : AcceptanceCohortGateOutcome.Failed),
             normalizedTestResultPaths);
+    }
+
+    private static string DescribeIncoherentTrx(string? path, string? workspacePath, string? outputTail)
+    {
+        var tail = outputTail ?? "Acceptance verification did not produce coherent TRX evidence.";
+        if (path is null) return $"No TRX result paths recorded. {tail}";
+
+        var name = Path.GetFileName(path);
+        var location = workspacePath is null ? path : Path.GetRelativePath(workspacePath, path);
+        var detail = $"{name} has incoherent TRX evidence";
+        var withLocation = $"{detail} ({location})";
+        if (withLocation.Length <= MergeTrainReceipt.InfrastructureDetailLimit) detail = withLocation;
+        return $"{detail}. {tail}";
     }
 
     internal sealed record ClassifiedCohortVerification(
@@ -149,6 +165,7 @@ internal static class AcceptanceCohortVerificationClassifier
     private static string BoundDetail(string value)
     {
         var singleLine = value.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
-        return singleLine.Length <= 256 ? singleLine : singleLine[..256];
+        const int limit = MergeTrainReceipt.InfrastructureDetailLimit;
+        return singleLine.Length <= limit ? singleLine : singleLine[..limit];
     }
 }

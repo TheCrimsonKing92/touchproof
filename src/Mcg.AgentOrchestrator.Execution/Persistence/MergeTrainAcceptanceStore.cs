@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Core;
 using Microsoft.Data.Sqlite;
 using static Mcg.AgentOrchestrator.Infrastructure.MergeTrainReceiptTransitions;
@@ -225,12 +226,34 @@ public sealed class MergeTrainAcceptanceStore
         }
         if (decision.Result == Result.Rejected)
             throw new InvalidOperationException(decision.Reason);
-        receipt = CaptureEvidence(receipt, freshGeneration: existing is not null);
+        receipt = CaptureEvidence(WithInfrastructureAttribution(receipt), freshGeneration: existing is not null);
         Persistence.SaveReceipt(connection, transaction, train, receipt.ReceiptId,
             JsonSerializer.Serialize(ToDto(receipt), JsonOptions));
         Persistence.WriteReceiptMembers(connection, transaction, train, receipt.Identity.Members);
         transaction.Commit();
         return receipt;
+    }
+
+    private static MergeTrainReceipt WithInfrastructureAttribution(MergeTrainReceipt receipt)
+    {
+        if (receipt.Outcome != MergeTrainGateOutcome.InfrastructureFailure)
+            return receipt with { InfrastructureReasonCode = null, InfrastructureDetail = null };
+
+        var detail = receipt.InfrastructureDetail;
+        if (string.IsNullOrWhiteSpace(detail))
+        {
+            detail = "Infrastructure attribution detail was unavailable.";
+            if (receipt.FailedChecks.FirstOrDefault() is { Length: > 0 } failedCheck)
+                detail += $" Failed check: {failedCheck}";
+        }
+
+        return receipt with
+        {
+            InfrastructureReasonCode = string.IsNullOrWhiteSpace(receipt.InfrastructureReasonCode)
+                ? MergeTrainReceipt.UnspecifiedInfrastructureReasonCode : receipt.InfrastructureReasonCode,
+            InfrastructureDetail = OneLineText.Flatten(detail,
+                new(CollapseCrLf: false, ReplaceNel: false, MaxLength: MergeTrainReceipt.InfrastructureDetailLimit))
+        };
     }
 
     private static bool HasFreshGateEvidence(MergeTrainReceipt receipt, ReceiptDto previous, bool coherent)
@@ -1069,7 +1092,9 @@ public sealed class MergeTrainAcceptanceStore
         receipt.Recheck,
         receipt.GateAttemptId,
         receipt.FailedCheckEvidence,
-        receipt.GateLanePlanPath);
+        receipt.GateLanePlanPath,
+        InfrastructureReasonCode: receipt.InfrastructureReasonCode,
+        InfrastructureDetail: receipt.InfrastructureDetail);
 
     private static MergeTrainReceipt FromDto(ReceiptDto dto) => new MergeTrainReceipt(
         dto.ReceiptId,
@@ -1082,7 +1107,8 @@ public sealed class MergeTrainAcceptanceStore
         dto.GateTestResultPaths,
         dto.ValidForLanding)
         { GateEvidenceArtifacts = dto.GateEvidenceArtifacts, Recheck = dto.Recheck, GateAttemptId = dto.GateAttemptId,
-            FailedCheckEvidence = dto.FailedCheckEvidence, GateLanePlanPath = dto.GateLanePlanPath };
+            FailedCheckEvidence = dto.FailedCheckEvidence, GateLanePlanPath = dto.GateLanePlanPath,
+            InfrastructureReasonCode = dto.InfrastructureReasonCode, InfrastructureDetail = dto.InfrastructureDetail };
 
     private sealed record ReceiptDto(
         string ReceiptId,
@@ -1104,7 +1130,26 @@ public sealed class MergeTrainAcceptanceStore
         string? GateLanePlanPath = null,
         InvalidationDto? Invalidation = null,
         Wait? Wait = null,
-        string? RecoveryEscalation = null);
+        string? RecoveryEscalation = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        [property: JsonConverter(typeof(OptionalDiagnosticStringConverter))]
+        string? InfrastructureReasonCode = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        [property: JsonConverter(typeof(OptionalDiagnosticStringConverter))]
+        string? InfrastructureDetail = null);
+
+    private sealed class OptionalDiagnosticStringConverter : JsonConverter<string>
+    {
+        public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.String) return reader.GetString();
+            reader.Skip();
+            return null;
+        }
+
+        public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(value);
+    }
 
     private sealed record InvalidationDto(string Reason, string Detail, DateTimeOffset InvalidatedAt);
 }
