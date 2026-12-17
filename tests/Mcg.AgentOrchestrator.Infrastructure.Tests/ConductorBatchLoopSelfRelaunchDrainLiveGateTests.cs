@@ -87,6 +87,9 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
         Assert.Null(result.BusyGoalReviewerDispatch);
         Assert.Null(result.GatedGoalDispatch);
         Assert.Equal(0, result.GateAdmissions);
+        Assert.Equal(2, result.StaleEvidenceAttempts.Count);
+        Assert.All(result.StaleEvidenceAttempts, attempts => Assert.Equal(attempts.Finished, attempts.Latest));
+        Assert.Equal(0, result.PendingFocusedEvidenceAttempts);
         Assert.Equal(1, result.Handoffs);
     }
 
@@ -152,6 +155,9 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
             TaskDispatchRecord? originalBusyDispatch = null;
             var walked = new List<GoalId>();
             var followUps = new List<FollowUp>();
+            var initialEvidenceContext = ConductorDriverTests.FocusedPreReviewContext("idle-drain-sha");
+            var evidenceContexts = new Dictionary<GoalId, PreReviewEvidenceContext>();
+            var staleEvidenceAttempts = new Dictionary<GoalId, string>();
 
             var driver = ConductorDriverTests.MakeDriver(
                 getFacts: goal => new GoalLifecycleFacts(WorkspaceExists: true,
@@ -167,7 +173,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                 },
                 getLandingFileScopes: _ => ["src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs"],
                 focusedEvidenceAttemptCoordinator: focused,
-                getPreReviewEvidenceContext: _ => ConductorDriverTests.FocusedPreReviewContext("idle-drain-sha"),
+                getPreReviewEvidenceContext: goal => evidenceContexts.GetValueOrDefault(goal.Id, initialEvidenceContext),
                 runFocusedEvidence: (_, request) => ConductorDriverTests.PassingPreReviewEvidence(request),
                 recordPreReviewEvidence: (goalId, taskId, receipt) => kernel.RecordPreReviewEvidence(goalId, taskId, receipt),
                 dispatchAndStart: goal =>
@@ -237,6 +243,15 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                                     // Keep the Reviewer ready while another task has a live process record.
                                     kernel.RecordTaskProcessRefreshed(busy.Id, earlierTask.Id, ProcessFor(busy, 444), null);
                                     Assert.True(GoalLiveDispatchPredicate.HasLiveDispatch(busy));
+                                    SupersedeFinishedEvidence("Goal with a new candidate",
+                                        initialEvidenceContext with { CandidateSha = "new-idle-drain-sha" });
+                                    SupersedeFinishedEvidence("Goal with a new evidence request", initialEvidenceContext with
+                                    {
+                                        FocusedRequest = $"Infrastructure.Tests: FullyQualifiedName~{nameof(ConductorBatchLoopSelfRelaunchDrainLiveGateTests)}",
+                                        SelectedFocusedTests = initialEvidenceContext.SelectedFocusedTests.Select(test => test.Replace(
+                                            nameof(ConductorDriverTests), nameof(ConductorBatchLoopSelfRelaunchDrainLiveGateTests),
+                                            StringComparison.Ordinal)).ToArray()
+                                    });
                                 }
                                 break;
                             case 3:
@@ -258,7 +273,9 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
             return new(output, idle!.Id, walked, followUps, checkpointedBeforeWait, gateAdmissions, handoffs,
                 detachedAtHandoff, detachedAfter, originalBusyDispatch, busy?.Tasks[0].LastDispatch,
                 busy is null ? null : Reviewer(busy).LastDispatch,
-                gated is null ? null : Reviewer(gated).LastDispatch);
+                gated is null ? null : Reviewer(gated).LastDispatch,
+                staleEvidenceAttempts.Select(entry => (entry.Value, focused.TryReadLatest(entry.Key.Value)?.AttemptId)).ToArray(),
+                completion.HeldCount);
 
             ConductorGroupedGateAttempt OpenTrainGate()
             {
@@ -299,6 +316,16 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                 return goal;
             }
 
+            void SupersedeFinishedEvidence(string objective, PreReviewEvidenceContext nextContext)
+            {
+                var goal = StartPreReviewEvidence(objective);
+                var handle = completion.RequiredHandleForTests(goal.Id.Value);
+                handle.CompleteForTests();
+                Assert.True(File.Exists(handle.Attempt.ResultPath));
+                staleEvidenceAttempts.Add(goal.Id, handle.Attempt.AttemptId);
+                evidenceContexts.Add(goal.Id, nextContext);
+            }
+
             TaskProcessRecord ProcessFor(Goal goal, int pid) =>
                 new(pid, "test-worker", root, Path.Combine(root, goal.Id.Value + ".out"),
                     Path.Combine(root, goal.Id.Value + ".err"), Path.Combine(root, goal.Id.Value + ".exit"),
@@ -321,7 +348,8 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
         string Output, GoalId IdleGoalId, IReadOnlyList<GoalId> GoalsWalked, IReadOnlyList<FollowUp> FollowUps,
         bool IdleWorkerCheckpointedBeforeWait, int GateAdmissions, int Handoffs, bool DetachedAtHandoff,
         TimeSpan? DetachedAfter, TaskDispatchRecord? OriginalBusyDispatch, TaskDispatchRecord? FinalBusyDispatch,
-        TaskDispatchRecord? BusyGoalReviewerDispatch, TaskDispatchRecord? GatedGoalDispatch);
+        TaskDispatchRecord? BusyGoalReviewerDispatch, TaskDispatchRecord? GatedGoalDispatch,
+        IReadOnlyList<(string Finished, string? Latest)> StaleEvidenceAttempts, int PendingFocusedEvidenceAttempts);
 
     private static ScenarioResult RunScenario(
         string kind, bool publishExit, bool runningDispatch, bool neverPublish = false)

@@ -611,10 +611,12 @@ internal sealed partial class ConductorBatchLoop
                             pass.ChangedGoalIds.Add(goal.Id);
                         }
 
-                        // A refreshed goal may have left the dispatch stage since selection.
+                        // Refresh can change dispatch readiness or the evidence the normal walk would use.
                         if (pass.IsRelaunchDrain &&
-                            GoalLifecycle.ResolveState(goal, driver.GetFacts(goal)) is not
-                                (GoalLifecycleState.WorkspaceReady or GoalLifecycleState.Dispatched))
+                            (!ConductorSelfRelaunchDrainIdleGoals.CanFollowUp(goal) ||
+                             GoalLifecycle.ResolveState(goal, driver.GetFacts(goal)) is not
+                                 (GoalLifecycleState.WorkspaceReady or GoalLifecycleState.Dispatched) ||
+                             !ConductorSelfRelaunchDrainIdleGoals.HasCurrentFinishedPreReviewEvidence(goal, driver, policy)))
                         {
                             return null;
                         }
@@ -777,7 +779,7 @@ internal sealed partial class ConductorBatchLoop
                 ConductorWorkingSet.SelectPreWalkGoals(kernel.Goals, onlyGoalId, intents,
                     sweepTerminalizedGoalIds, checkpointHeldGoals, excludedGoals, setAsideGoals)
                     .Where(goal => !intents.ChangedGoalIds.Contains(goal.Id)),
-                kernel, driver, goalProjectionCache, tick, sweepResult, pendingSelfRelaunch!.GoalId,
+                kernel, driver, policy, goalProjectionCache, tick, sweepResult, pendingSelfRelaunch!.GoalId,
                 watchSleep.IsStopRequested, WalkGoal, idleDrainWorkerTaskIds);
 
         SelfRelaunchDrainOutcome DrainSelfRelaunch(int tick, Func<bool> walkIdleGoals)
