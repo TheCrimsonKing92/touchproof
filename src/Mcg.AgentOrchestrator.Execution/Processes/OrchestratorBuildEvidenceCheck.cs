@@ -151,12 +151,11 @@ public static class OrchestratorBuildEvidenceCheck
             return new(true, false, "worker_build_target_selection=available; completion build coordinator is unavailable.");
 
         var budget = ResolveBudget(projects, budgetResolver);
-        var budgetDiagnostic = $"build_budget={budget.Budget:c}; budget_derivation={budget.Derivation}";
         if (reconcileOperation is not null)
         {
             var operation = reconcileOperation(new(worktreeRoot, projects, budget.Budget, targets));
             if (operation.IsPending)
-                return new(false, false, $"{operation.Diagnostic} {budgetDiagnostic}".TrimStart(), operation);
+                return new(false, false, AppendPendingBudgetDiagnostic(operation.Diagnostic, budget), operation);
             var finalReceipt = workerBuildReceipt();
             var covered = finalReceipt.Matches &&
                 WorkerBuildReceiptCoverage.FindMissingProjects(projects, finalReceipt.Projects).Count == 0;
@@ -166,7 +165,7 @@ public static class OrchestratorBuildEvidenceCheck
                 operation.Phase == CompletionBuildEvidencePhase.CompilerFailure,
                 $"worker_build_receipt={receiptReason}; build_evidence_producer=orchestrator; " +
                 $"build_evidence_operation={operation.Id}; build_evidence_outcome={operation.Phase}; " +
-                $"receipt_coverage={covered}; {operation.Diagnostic} {budgetDiagnostic}", operation);
+                $"receipt_coverage={covered}; {operation.Diagnostic} {FormatBudgetDiagnostic(budget)}", operation);
         }
         OrchestratorBuildCheckResult result;
         try
@@ -180,6 +179,7 @@ public static class OrchestratorBuildEvidenceCheck
 
         var projectsDiagnostic = $"projects={string.Join(",", projects)}";
         var boundedOutput = VerificationTextBounds.BoundText(result.Output.Trim(), path: null);
+        var budgetDiagnostic = FormatBudgetDiagnostic(budget);
         if (!result.Ran)
         {
             return new(
@@ -192,6 +192,20 @@ public static class OrchestratorBuildEvidenceCheck
             MissingEvidence: false,
             BuildFailed: result.ExitCode != 0,
             Diagnostic: $"worker_build_receipt={receiptReason}; build_evidence_producer=orchestrator; {projectsDiagnostic}; {budgetDiagnostic} {boundedOutput}".Trim());
+    }
+
+    private static string FormatBudgetDiagnostic(WorkerBuildBudgetSizing.Result budget) =>
+        $"build_budget={budget.Budget:c}; budget_derivation={budget.Derivation}";
+
+    internal static string AppendPendingBudgetDiagnostic(string? existingDiagnostic, WorkerBuildBudgetSizing.Result budget)
+    {
+        var diagnostic = FormatBudgetDiagnostic(budget);
+        if (string.IsNullOrWhiteSpace(existingDiagnostic))
+            return diagnostic;
+
+        return existingDiagnostic.Contains(diagnostic, StringComparison.Ordinal)
+            ? existingDiagnostic
+            : $"{existingDiagnostic} {diagnostic}";
     }
 
     internal static WorkerBuildBudgetSizing.Result ResolveBudget(

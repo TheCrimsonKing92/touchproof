@@ -349,10 +349,11 @@ internal sealed class CompletedProcessOutcomeBuilder
                 return AwaitBuild(recorded);
 
             CompletionBuildEvidenceOperation observed;
+            WorkerBuildBudgetSizing.Result budget;
             digestEvaluation.PollingPendingOperation = true;
             try
             {
-                var budget = ResolveCompletionBudget(recorded.Projects);
+                budget = ResolveCompletionBudget(recorded.Projects);
                 completionBudgets.TryAdd(recorded.Id, budget);
                 observed = _completionBuildEvidence.Reconcile(kernel, goalId, taskId,
                     new(processRecord.WorkingDirectory, recorded.Projects, budget.Budget,
@@ -363,7 +364,10 @@ internal sealed class CompletedProcessOutcomeBuilder
                 digestEvaluation.PollingPendingOperation = false;
             }
             if (observed.IsPending)
-                return AwaitBuild(observed);
+                return AwaitBuild(observed with
+                {
+                    Diagnostic = OrchestratorBuildEvidenceCheck.AppendPendingBudgetDiagnostic(observed.Diagnostic, budget)
+                });
 
             task = kernel.GetTask(goalId, taskId);
             currentBuild = observed;
@@ -511,8 +515,8 @@ internal sealed class CompletedProcessOutcomeBuilder
                 WorktreeTreeDigest.TryCompute(processRecord.WorkingDirectory, out _, out _);
             if (digestEvaluation.Deadline is { } scanDeadline)
                 return DeferForScanDeadline(scanDeadline);
-            if (buildEvidence.Pending)
-                return AwaitBuild(buildEvidence.Operation);
+            if (buildEvidence.Operation is { IsPending: true } pendingBuild)
+                return AwaitBuild(pendingBuild with { Diagnostic = buildEvidence.Diagnostic });
 
             buildEvidenceAllowsResultCommit = !failedWorkerBuildCheck && !buildEvidence.FailsRound;
             checkpointDisposition = buildEvidence.FailsRound

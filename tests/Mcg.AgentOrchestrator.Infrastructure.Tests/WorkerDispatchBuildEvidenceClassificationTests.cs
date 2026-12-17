@@ -309,7 +309,7 @@ public sealed class WorkerDispatchBuildEvidenceClassificationTests : WorkerDispa
         Xunit.Assert.Equal(projects, creation.Projects);
         Xunit.Assert.True(expected.Budget > OrchestratorBuildEvidenceCheck.DefaultTimeout);
         Xunit.Assert.Equal(expected.Budget, creation.Timeout);
-        Xunit.Assert.True(task.CompletionBuildEvidence is { IsPending: true });
+        AssertRecordedPendingDiagnostic(BudgetedPendingBuild.CreationDiagnostic);
 
         ledger.Add(BudgetReceipt(1_800_000, projects));
         Xunit.Assert.True(SizeCompletionBudget(projects, ledger).Budget > creation.Timeout);
@@ -320,6 +320,17 @@ public sealed class WorkerDispatchBuildEvidenceClassificationTests : WorkerDispa
         Xunit.Assert.Equal(2, builds.Requests.Count);
         Xunit.Assert.Equal(creation.Timeout, builds.Requests[1].Timeout);
         Xunit.Assert.Equal(1, builds.ResolverCalls);
+        AssertRecordedPendingDiagnostic(BudgetedPendingBuild.PollDiagnostic);
+
+        void AssertRecordedPendingDiagnostic(string existingDiagnostic)
+        {
+            var recorded = kernel.GetTask(goal.Id, task.Id).CompletionBuildEvidence;
+            Xunit.Assert.NotNull(recorded);
+            Xunit.Assert.True(recorded.IsPending);
+            Xunit.Assert.Contains(existingDiagnostic, recorded.Diagnostic, StringComparison.Ordinal);
+            Xunit.Assert.Contains($"build_budget={expected.Budget:c}", recorded.Diagnostic, StringComparison.Ordinal);
+            Xunit.Assert.Contains(expected.Derivation, recorded.Diagnostic, StringComparison.Ordinal);
+        }
     }
 
     private static string BudgetReceipt(double wallMs, string[] projects, string cache = "none") =>
@@ -339,6 +350,9 @@ public sealed class WorkerDispatchBuildEvidenceClassificationTests : WorkerDispa
 
     private sealed class BudgetedPendingBuild(List<string> ledger) : ICompletionBuildEvidenceOperation, ICompletionBuildBudgetSource
     {
+        internal const string CreationDiagnostic = "Fixture completion build started.";
+        internal const string PollDiagnostic = "Fixture completion build is still running.";
+
         public List<OrchestratorBuildCheckRequest> Requests { get; } = [];
         public int ResolverCalls { get; private set; }
 
@@ -353,7 +367,10 @@ public sealed class WorkerDispatchBuildEvidenceClassificationTests : WorkerDispa
         {
             Requests.Add(request);
             var task = kernel.GetTask(goalId, taskId);
-            return task.CompletionBuildEvidence ?? PendingBuild(request, worker, goalId.Value, taskId.Value, task.LastDispatch!.DispatchedAt);
+            return task.CompletionBuildEvidence is { } recorded
+                ? recorded with { Diagnostic = PollDiagnostic }
+                : PendingBuild(request, worker, goalId.Value, taskId.Value, task.LastDispatch!.DispatchedAt) with
+                { Diagnostic = CreationDiagnostic };
         }
 
         public void Cancel(AgentOrchestratorKernel kernel, GoalId goalId, TaskId taskId) => throw new NotSupportedException();
