@@ -2750,6 +2750,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true
         });
+        var originalKill = WorkerProcessJobs.TryKillPidTree;
         try
         {
             wrapper.BeginErrorReadLine();
@@ -2757,13 +2758,34 @@ public sealed class WorkerProcessJobsTests : IDisposable
             Assert.False(wrapper.HasExited);
             Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
 
+            // Keep the wrapper behind its input gate until the second fallback request.
+            var fallbackRequests = 0;
+            WorkerProcessJobs.TryKillPidTree = processId =>
+            {
+                Assert.Equal(wrapper.Id, processId);
+                fallbackRequests++;
+                if (fallbackRequests == 2)
+                {
+                    wrapper.StandardInput.WriteLine("release");
+                }
+
+                return true;
+            };
+
+            Assert.False(WorkerProcessJobs.TryKillOrFallbackAndWait(wrapper.Id, TimeSpan.Zero));
+            Assert.False(wrapper.HasExited);
             Assert.True(WorkerProcessJobs.TryKillOrFallbackAndWait(wrapper.Id, TestHangGuard.Bound),
                 $"Fallback stop did not confirm exit for ready wrapper {wrapper.Id}.");
-            Assert.False(IsRunning(wrapper.Id));
+            Assert.True(wrapper.HasExited);
+            Assert.Equal(2, fallbackRequests);
         }
         finally
         {
-            wrapper.Kill();
+            WorkerProcessJobs.TryKillPidTree = originalKill;
+            if (!wrapper.HasExited)
+            {
+                wrapper.Kill();
+            }
         }
     }
 
