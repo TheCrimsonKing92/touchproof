@@ -9,7 +9,7 @@ internal sealed record CompletionBuildChildLaunch(
     int Pid, DateTimeOffset StartedAt, string ImagePath, Action Authorize, Action Stop);
 
 // SQLite task state owns scheduling; files below the existing build artifacts home are only receipts.
-internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBuildEvidenceOperation
+internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBuildEvidenceOperation, ICompletionBuildBudgetSource
 {
     internal const string Subcommand = "__completion-build-evidence";
     internal const string OperationName = "conductor:completion-build-evidence";
@@ -66,6 +66,25 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
         _startProcess = startProcess;
         _readIdentity = readIdentity ?? SpawnProcessIdentityReader.ReadForRegistration;
         _hostReaders = hostReaders ?? (process => (process.StandardOutput, process.StandardError));
+    }
+
+    WorkerBuildBudgetSizing.Result ICompletionBuildBudgetSource.ResolveBudget(
+        string worktreeRoot, IReadOnlyList<string> projects) =>
+        SizeFromLedger(worktreeRoot, projects, root => SharedJsonlFile.ReadLines(BuildReceiptLedger.ResolveStorePath(root)));
+
+    internal static WorkerBuildBudgetSizing.Result SizeFromLedger(
+        string worktreeRoot, IReadOnlyList<string> projects, Func<string, IEnumerable<string>> readLedger)
+    {
+        var floor = OrchestratorBuildEvidenceCheck.DefaultTimeout;
+        try
+        {
+            return WorkerBuildBudgetSizing.Size(projects, readLedger(worktreeRoot), floor, WorkerBuildBudgetSizing.Ceiling);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            var fallback = WorkerBuildBudgetSizing.Size(projects, [], floor, WorkerBuildBudgetSizing.Ceiling);
+            return fallback with { Derivation = $"{fallback.Derivation} ledger=unreadable({failure.GetType().Name})" };
+        }
     }
 
     public CompletionBuildEvidenceOperation Reconcile(AgentOrchestratorKernel kernel, GoalId goalId,

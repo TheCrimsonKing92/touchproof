@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
@@ -7,6 +9,10 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed class CompletedProcessOutcomeBuilder
 {
+    // A conductor tick can replace task objects while retaining the kernel and operation ID.
+    private static readonly ConditionalWeakTable<AgentOrchestratorKernel,
+        ConcurrentDictionary<string, WorkerBuildBudgetSizing.Result>> CompletionBuildBudgets = new();
+
     private readonly BackgroundDispatchRunner _runner;
     private readonly IClock _clock;
     private readonly ProcessLogReader _processLogReader;
@@ -329,17 +335,28 @@ internal sealed class CompletedProcessOutcomeBuilder
 
         var currentBuild = CompletionBuildDispatchReconciliationPolicy.HasCurrentWorker(task)
             ? task.CompletionBuildEvidence : null;
+        var completionBudgets = CompletionBuildBudgets.GetOrCreateValue(kernel);
+        var budgetSource = _completionBuildEvidence as ICompletionBuildBudgetSource;
+        Func<IReadOnlyList<string>, WorkerBuildBudgetSizing.Result>? resolveFromLedger = budgetSource is null
+            ? null : projects => budgetSource.ResolveBudget(processRecord.WorkingDirectory, projects);
+        var appliedBudget = currentBuild is null ? null : completionBudgets.GetValueOrDefault(currentBuild.Id);
+        WorkerBuildBudgetSizing.Result ResolveCompletionBudget(IReadOnlyList<string> projects) =>
+            appliedBudget ??= OrchestratorBuildEvidenceCheck.ResolveBudget(projects, resolveFromLedger);
+
         if (currentBuild is { IsPending: true } recorded)
         {
             if (_completionBuildEvidence is null)
                 return AwaitBuild(recorded);
 
             CompletionBuildEvidenceOperation observed;
+            WorkerBuildBudgetSizing.Result budget;
             digestEvaluation.PollingPendingOperation = true;
             try
             {
+                budget = ResolveCompletionBudget(recorded.Projects);
+                completionBudgets.TryAdd(recorded.Id, budget);
                 observed = _completionBuildEvidence.Reconcile(kernel, goalId, taskId,
-                    new(processRecord.WorkingDirectory, recorded.Projects, OrchestratorBuildEvidenceCheck.DefaultTimeout,
+                    new(processRecord.WorkingDirectory, recorded.Projects, budget.Budget,
                         recorded.BuildTargets), completedProcess);
             }
             finally
@@ -347,7 +364,10 @@ internal sealed class CompletedProcessOutcomeBuilder
                 digestEvaluation.PollingPendingOperation = false;
             }
             if (observed.IsPending)
-                return AwaitBuild(observed);
+                return AwaitBuild(observed with
+                {
+                    Diagnostic = OrchestratorBuildEvidenceCheck.AppendPendingBudgetDiagnostic(observed.Diagnostic, budget)
+                });
 
             task = kernel.GetTask(goalId, taskId);
             currentBuild = observed;
@@ -467,10 +487,16 @@ internal sealed class CompletedProcessOutcomeBuilder
                     return receipt;
                 },
                 _runOrchestratorBuildCheck,
-                _completionBuildEvidence is null ? null : request => _completionBuildEvidence.Reconcile(
-                    kernel, goalId, taskId, request, completedProcess), goal.Id,
+                _completionBuildEvidence is null ? null : request =>
+                {
+                    var operation = _completionBuildEvidence.Reconcile(kernel, goalId, taskId, request, completedProcess);
+                    if (operation.IsPending)
+                        completionBudgets.TryAdd(operation.Id, ResolveCompletionBudget(request.Projects));
+                    return operation;
+                }, goal.Id,
                 task.RequiredRole is AgentRole.Developer or AgentRole.Tester
-                    ? _runner.WorkerBuildInvocations?.SelectBuildTargets(processRecord.WorkingDirectory) : null);
+                    ? _runner.WorkerBuildInvocations?.SelectBuildTargets(processRecord.WorkingDirectory) : null,
+                ResolveCompletionBudget);
             OrchestratorBuildEvidenceResolution buildEvidence;
             try
             {
@@ -489,8 +515,8 @@ internal sealed class CompletedProcessOutcomeBuilder
                 WorktreeTreeDigest.TryCompute(processRecord.WorkingDirectory, out _, out _);
             if (digestEvaluation.Deadline is { } scanDeadline)
                 return DeferForScanDeadline(scanDeadline);
-            if (buildEvidence.Pending)
-                return AwaitBuild(buildEvidence.Operation);
+            if (buildEvidence.Operation is { IsPending: true } pendingBuild)
+                return AwaitBuild(pendingBuild with { Diagnostic = buildEvidence.Diagnostic });
 
             buildEvidenceAllowsResultCommit = !failedWorkerBuildCheck && !buildEvidence.FailsRound;
             checkpointDisposition = buildEvidence.FailsRound
@@ -898,6 +924,8 @@ internal sealed class CompletedProcessOutcomeBuilder
             ProviderUsageUnavailableReason: providerUsage.UnavailableReason,
             DispatchAttemptAt: contextReceiptAttemptAt, ReceiptlessUsageAttemptAt: receiptlessUsageAttemptAt, FailedRoundReceipt: failedRoundReceipt,
             SkillsReceipt: ResolveSkillsReceipt(goalId, taskId, dispatchAttempt, processRecord.StandardOutputPath, verification)) { WtCalls = wtCalls };
+        if (currentBuild is { IsPending: false })
+            completionBudgets.TryRemove(currentBuild.Id, out _);
         _processLogReader.Evict(processRecord);
         return outcome;
     }
