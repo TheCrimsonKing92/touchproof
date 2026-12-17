@@ -115,6 +115,57 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
         finally { SharedTestSupport.RemoveTempDirectory(temp); }
     }
 
+    [Theory]
+    [InlineData("info/attributes", "*.txt -text\n", InProcessGitRepositoryStateCauses.AttributesFile)]
+    [InlineData("info/grafts", "# fixture grafts\n", InProcessGitRepositoryStateCauses.Grafts)]
+    [InlineData("info/sparse-checkout", "/seed.txt\n", InProcessGitRepositoryStateCauses.SparseCheckout)]
+    [InlineData("objects/info/alternates", "", InProcessGitRepositoryStateCauses.ObjectAlternates)]
+    [InlineData("hooks/pre-commit", "#!/bin/sh\nexit 0\n", InProcessGitRepositoryStateCauses.HookFiles)]
+    public void Recorder_CountsGitFallbackForSharedRepositoryMetadata(string relativePath, string contents, string cause)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var temp = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            var repository = Path.Combine(temp, "main");
+            Seed(repository);
+            var metadata = Path.Combine(repository, ".git", relativePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(metadata)!);
+            File.WriteAllText(metadata, contents);
+
+            var row = RecordLaunch(temp, repository, ["show", "HEAD:seed.txt"]);
+
+            Assert.Equal(new[] { "launched", "show", "show <value>", "outside-scope",
+                "repository-state", "show-blob", cause }, row);
+            Assert.Contains(cause, InProcessGitRepositoryStateCauses.Unserved);
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(temp); }
+    }
+
+    [Theory]
+    [InlineData("[core]\n\tautocrlf = true\n", InProcessGitRepositoryStateCauses.UnsupportedConfigSemantics)]
+    [InlineData("[user]\n\temail = alternate@example.com\n", InProcessGitRepositoryStateCauses.DuplicateConfigKey)]
+    [InlineData("[remote \"origin\"]\n\turl = .\n", InProcessGitRepositoryStateCauses.UnsupportedConfigSection)]
+    [InlineData("[commit]\n\tgpgsign\n", InProcessGitRepositoryStateCauses.UnsupportedConfigSyntax)]
+    public void Recorder_CountsGitFallbackForUnsupportedConfig(string config, string cause)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var temp = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            var repository = Path.Combine(temp, "main");
+            Seed(repository);
+            File.AppendAllText(Path.Combine(repository, ".git", "config"), config);
+
+            var row = RecordLaunch(temp, repository, ["worktree", "list", "--porcelain"]);
+
+            Assert.Equal(new[] { "launched", "worktree", "worktree <value> --porcelain", "outside-scope",
+                "repository-state", "worktree-list-porcelain", cause }, row);
+            Assert.Contains(cause, InProcessGitRepositoryStateCauses.Unserved);
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(temp); }
+    }
+
     private static void AddInfoAttributes(string repository)
     {
         var info = Path.Combine(repository, ".git", "info");
