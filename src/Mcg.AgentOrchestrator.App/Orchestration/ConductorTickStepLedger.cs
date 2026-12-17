@@ -44,7 +44,7 @@ internal sealed partial class ConductorTickStepLedger
         "walk-recovery-observe-finding",
         "walk-recovery-failure-source",
         "walk-recovery-evidence-attempt",
-        "walk-candidate-revision", "walk-goal-overhead"
+        "walk-candidate-revision", "walk-goal-overhead", "walk-intent-checkpoint"
     });
     internal const string WalkRemainderName = "walk-remainder";
     internal static readonly IReadOnlyList<string> OperatorIntentNames = Array.AsReadOnly(new[]

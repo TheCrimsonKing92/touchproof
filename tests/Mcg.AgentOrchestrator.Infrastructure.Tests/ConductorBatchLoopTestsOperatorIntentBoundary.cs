@@ -428,6 +428,351 @@ public sealed class ConductorBatchLoopTestsOperatorIntentBoundary(ITestOutputHel
         finally { TryDeleteDirectory(root); }
     }
 
+    [Xunit.Fact]
+    public void MidWalkIntent_IsAppliedBeforeLaterGoalVisit()
+    {
+        var root = CreateTempDirectory("mcg-intent-walk-later");
+        try
+        {
+            var (kernel, first) = SimpleGoal();
+            var later = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Later walk target");
+            kernel.ReportTaskProgress(later.Id, later.Tasks.Single().Id, WorkTaskStatus.Failed, "repair");
+            var saved = kernel.ExportGoalSnapshot(later.Id);
+            var store = Store(root);
+            var intent = Retry(later, "walk-later");
+            var visits = new List<GoalId>();
+            Goal? observedGoal = null;
+            WorkTaskStatus? observedTaskStatus = null;
+            OperatorIntentStatus? observedIntentStatus = null;
+            var observedApplications = 0;
+
+            new ConductorBatchLoop(operatorIntents: new OperatorIntentCoordinator(store),
+                prepareOperatorIntentTarget: (current, _, _) =>
+                {
+                    current.ReplaceGoalWithSnapshot(saved);
+                    return true;
+                },
+                refreshGoalDispatchesBeforeAdvance: (current, goal) =>
+                {
+                    visits.Add(goal.Id);
+                    if (goal.Id == first.Id)
+                        store.EnqueueAsync(intent).GetAwaiter().GetResult();
+                    if (goal.Id == later.Id)
+                    {
+                        observedGoal = goal;
+                        observedTaskStatus = goal.Tasks.Single().Status;
+                        observedIntentStatus = store.GetAsync(intent.Id).GetAwaiter().GetResult()?.Status;
+                        observedApplications = goal.Timeline.Count(item => item.OperatorIntentApplied?.IntentId == intent.Id);
+                    }
+                    return null;
+                }).Run(kernel, WalkBoundaryDriver(), ConductorAutonomyPolicy.Conservative, NoStopPath(),
+                    maxIterations: 1, persistGoalTick: (_, _) => { });
+
+            Assert.Equal(new[] { first.Id, later.Id }, visits);
+            Assert.Equal(OperatorIntentStatus.Applied, observedIntentStatus);
+            Assert.Equal(WorkTaskStatus.Assigned, observedTaskStatus);
+            Assert.Same(kernel.GetGoal(later.Id), observedGoal);
+            Assert.NotSame(later, observedGoal);
+            Assert.Equal(1, observedApplications);
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public async Task MidWalkIntent_LeavesParallelLandingTargetForNextTick()
+    {
+        var root = CreateTempDirectory("mcg-intent-walk-landing");
+        try
+        {
+            var (kernel, first) = SimpleGoal();
+            var landing = CreateVerifiedSimpleGoal(kernel, "Update src/Mcg.AgentOrchestrator.App/LandingIntent.cs");
+            var later = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Later walk target");
+            kernel.SetGoalPriority(first.Id, GoalPriority.High, "test", "Visit the submitting goal first");
+            foreach (var target in new[] { landing, later })
+                kernel.SetGoalRefinedSpec(target.Id, new RefinedSpec("mapping", ["criterion"],
+                    VerificationClass.TestVerifiable, [], []));
+            var store = Store(root);
+            var landingIntent = Mapping(landing, "walk-landing");
+            var laterIntent = Mapping(later, "walk-unrelated");
+            var invalidSlots = new List<GoalId>();
+            var ticks = new List<BatchTickSummary>();
+            OperatorIntentStatus? landingAtFirstTickEnd = null;
+            OperatorIntentStatus? landingAtSecondSweep = null;
+            OperatorIntentStatus? laterAtVisit = null;
+
+            var driver = MakeDriver(
+                getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+                getRunningCount: () => ConductorAutonomyPolicy.Conservative.MaxConcurrentPaidWorkers,
+                runAcceptanceWithSlot: (_, _) => AcceptanceVerificationSummary.PassedWithNoUnmetCriteria,
+                getAcceptanceSlotCount: goal =>
+                {
+                    invalidSlots.Add(goal.Id);
+                    return 0;
+                });
+            new ConductorBatchLoop(operatorIntents: new OperatorIntentCoordinator(store),
+                sweep: _ =>
+                {
+                    if (ticks.Count == 1)
+                        landingAtSecondSweep = store.GetAsync(landingIntent.Id).GetAwaiter().GetResult()?.Status;
+                },
+                refreshGoalDispatchesBeforeAdvance: (_, goal) =>
+                {
+                    if (ticks.Count == 0 && goal.Id == first.Id)
+                    {
+                        Assert.Equal(landing.Id, Assert.Single(invalidSlots));
+                        store.EnqueueAsync(landingIntent).GetAwaiter().GetResult();
+                        store.EnqueueAsync(laterIntent).GetAwaiter().GetResult();
+                    }
+                    if (ticks.Count == 0 && goal.Id == later.Id)
+                        laterAtVisit = store.GetAsync(laterIntent.Id).GetAwaiter().GetResult()?.Status;
+                    return null;
+                }).Run(kernel, driver, ConductorAutonomyPolicy.Conservative, NoStopPath(), maxIterations: 2,
+                    onTick: tick =>
+                    {
+                        ticks.Add(tick);
+                        if (tick.Tick == 1)
+                            landingAtFirstTickEnd = store.GetAsync(landingIntent.Id).GetAwaiter().GetResult()?.Status;
+                    },
+                    persistGoalTick: (_, _) => { });
+
+            Assert.Equal(2, ticks.Count);
+            Assert.Contains(ticks[0].ProgressLines!, line => line.Contains(
+                $"reason=parallel-acceptance-slot-settings goal={landing.Id.Value[..8]}", StringComparison.Ordinal));
+            Assert.Equal(1, ticks[0].Escalated);
+            Assert.Equal(OperatorIntentStatus.Applied, laterAtVisit);
+            Assert.Equal(OperatorIntentStatus.Pending, landingAtFirstTickEnd);
+            Assert.Equal(OperatorIntentStatus.Applied, landingAtSecondSweep);
+            Assert.Single(kernel.GetGoal(landing.Id).Timeline, item => item.OperatorIntentApplied?.IntentId == landingIntent.Id);
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
+    [Xunit.Fact]
+    public async Task MidWalkIntent_RevisitsEarlierGoalOnceAfterOriginalWalk()
+    {
+        var root = CreateTempDirectory("mcg-intent-walk-revisit");
+        try
+        {
+            var (kernel, first) = SimpleGoal();
+            var later = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Later walk goal");
+            kernel.SetGoalRefinedSpec(first.Id, new RefinedSpec("mapping", ["criterion"],
+                VerificationClass.TestVerifiable, [], []));
+            var store = Store(root);
+            var intent = Mapping(first, "walk-revisit");
+            var visits = new List<GoalId>();
+            OperatorIntentStatus? statusDuringLaterVisit = null;
+
+            new ConductorBatchLoop(operatorIntents: new OperatorIntentCoordinator(store),
+                refreshGoalDispatchesBeforeAdvance: (_, goal) =>
+                {
+                    visits.Add(goal.Id);
+                    if (visits.Count == 1 && goal.Id == first.Id)
+                        store.EnqueueAsync(intent).GetAwaiter().GetResult();
+                    if (goal.Id == later.Id)
+                        statusDuringLaterVisit = store.GetAsync(intent.Id).GetAwaiter().GetResult()?.Status;
+                    return null;
+                }).Run(kernel, WalkBoundaryDriver(), ConductorAutonomyPolicy.Conservative, NoStopPath(),
+                    maxIterations: 1, persistGoalTick: (_, _) => { });
+
+            Assert.Equal(new[] { first.Id, later.Id, first.Id }, visits);
+            Assert.Equal(OperatorIntentStatus.Applied, statusDuringLaterVisit);
+            Assert.Equal(OperatorIntentStatus.Applied, (await store.GetAsync(intent.Id))!.Status);
+            Assert.Single(kernel.GetGoal(first.Id).Timeline.Where(item => item.OperatorIntentApplied?.IntentId == intent.Id));
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public async Task MidWalkIntent_ForCheckpointHeldGoalStaysPending()
+    {
+        var root = CreateTempDirectory("mcg-intent-walk-held");
+        try
+        {
+            var (kernel, first) = SimpleGoal();
+            GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Later walk goal");
+            var held = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Checkpoint-held goal");
+            kernel.SetGoalRefinedSpec(held.Id, new RefinedSpec("mapping", ["criterion"],
+                VerificationClass.TestVerifiable, [], []));
+            var store = Store(root);
+            var intent = Mapping(held, "walk-held");
+            var completedTicks = 0;
+            var heldAtSecondSweep = false;
+            var secondTickVisits = new List<GoalId>();
+
+            var output = AsyncLocalConsoleRouter.Capture(() =>
+                new ConductorBatchLoop(operatorIntents: new OperatorIntentCoordinator(store),
+                    measuredSweepWithCheckpointHolds: (current, heldIds, _) =>
+                    {
+                        if (completedTicks == 1)
+                        {
+                            heldAtSecondSweep = heldIds.Contains(held.Id.Value);
+                            current.SetGoalPriority(first.Id, GoalPriority.High, "test", "Visit the submitting goal first");
+                        }
+                        return null;
+                    },
+                    refreshGoalDispatchesBeforeAdvance: (current, goal) =>
+                    {
+                        if (completedTicks == 0 && goal.Id == held.Id)
+                            current.SetGoalPriority(held.Id, GoalPriority.High, "test", "Create a checkpoint change");
+                        if (completedTicks == 1)
+                        {
+                            secondTickVisits.Add(goal.Id);
+                            if (goal.Id == first.Id)
+                                store.EnqueueAsync(intent).GetAwaiter().GetResult();
+                        }
+                        return null;
+                    }).Run(kernel, WalkBoundaryDriver(), ConductorAutonomyPolicy.Conservative, NoStopPath(),
+                        maxIterations: 2, onTick: _ => completedTicks++,
+                        checkpointGoalTick: (_, ids) => ids.Select(id => new GoalSnapshotCheckpointResult(id.Value,
+                            id == held.Id ? GoalSnapshotCheckpointDisposition.Held : GoalSnapshotCheckpointDisposition.Durable,
+                            null, "state", Path.Combine(root, "state.db"), "test-checkpoint")).ToArray()));
+
+            Assert.Equal(2, completedTicks);
+            Assert.True(heldAtSecondSweep);
+            Assert.Contains(first.Id, secondTickVisits);
+            Assert.DoesNotContain(held.Id, secondTickVisits);
+            Assert.Equal(OperatorIntentStatus.Pending, (await store.GetAsync(intent.Id))!.Status);
+            Assert.DoesNotContain(held.Timeline, item => item.OperatorIntentApplied?.IntentId == intent.Id);
+            var deferral = $"OPERATOR_INTENT goal={held.Id.Value[..8]} result=deferred reason=checkpoint-held ";
+            Assert.Single(output.Split('\n'), line => line.StartsWith(deferral, StringComparison.Ordinal));
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task MidWalkIntent_CheckpointsVisitChangesBeforeReload(bool holdCheckpoint)
+    {
+        var root = CreateTempDirectory("mcg-intent-walk-reload");
+        try
+        {
+            var (kernel, first) = SimpleGoal();
+            GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Later walk goal");
+            kernel.SetGoalRefinedSpec(first.Id, new RefinedSpec("mapping", ["criterion"],
+                VerificationClass.TestVerifiable, [], []));
+            var saved = kernel.ExportGoalSnapshot(first.Id);
+            var store = Store(root);
+            var intent = Mapping(first, "walk-reload");
+            var preparations = 0;
+            var submitted = false;
+
+            var output = AsyncLocalConsoleRouter.Capture(() =>
+                new ConductorBatchLoop(operatorIntents: new OperatorIntentCoordinator(store),
+                    prepareOperatorIntentTarget: (current, _, _) =>
+                    {
+                        preparations++;
+                        current.ReplaceGoalWithSnapshot(saved);
+                        return true;
+                    },
+                    refreshGoalDispatchesBeforeAdvance: (current, goal) =>
+                    {
+                        if (goal.Id == first.Id && !submitted)
+                        {
+                            current.SetGoalPriority(first.Id, GoalPriority.High, "test", "Change made during the visit");
+                            store.EnqueueAsync(intent).GetAwaiter().GetResult();
+                            submitted = true;
+                        }
+                        return null;
+                    }).Run(kernel, WalkBoundaryDriver(), ConductorAutonomyPolicy.Conservative, NoStopPath(),
+                        maxIterations: 1,
+                        checkpointGoalTick: (current, ids) => ids.Select(id =>
+                        {
+                            var held = id == first.Id && holdCheckpoint;
+                            if (id == first.Id && !held)
+                                saved = current.ExportGoalSnapshot(id);
+                            return new GoalSnapshotCheckpointResult(id.Value,
+                                held ? GoalSnapshotCheckpointDisposition.Held : GoalSnapshotCheckpointDisposition.Durable,
+                                null, "state", Path.Combine(root, "state.db"), "test-checkpoint");
+                        }).ToArray()));
+
+            Assert.True(submitted);
+            Assert.Equal(holdCheckpoint ? 0 : 1, preparations);
+            Assert.Equal(GoalPriority.High, kernel.GetGoal(first.Id).Priority);
+            Assert.Equal(holdCheckpoint ? OperatorIntentStatus.Pending : OperatorIntentStatus.Applied,
+                (await store.GetAsync(intent.Id))!.Status);
+            if (holdCheckpoint)
+            {
+                var deferral = $"OPERATOR_INTENT goal={first.Id.Value[..8]} result=deferred reason=checkpoint-held ";
+                Assert.Single(output.Split('\n'), line => line.StartsWith(deferral, StringComparison.Ordinal));
+            }
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
+    [Xunit.Fact]
+    public async Task MidWalkIntent_EarlyCheckpointCanEvictADurablySavedGoal()
+    {
+        var root = CreateTempDirectory("mcg-intent-walk-eviction");
+        try
+        {
+            var (kernel, first) = SimpleGoal();
+            var later = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Later walk target");
+            kernel.SetGoalRefinedSpec(later.Id, new RefinedSpec("mapping", ["criterion"],
+                VerificationClass.TestVerifiable, [], []));
+            var store = Store(root);
+            var intent = Mapping(later, "walk-eviction");
+            var firstEvictedDuringLaterVisit = false;
+
+            new ConductorBatchLoop(operatorIntents: new OperatorIntentCoordinator(store),
+                prepareOperatorIntentTarget: (_, id, _) => id == later.Id,
+                refreshGoalDispatchesBeforeAdvance: (current, goal) =>
+                {
+                    if (goal.Id == first.Id)
+                    {
+                        current.SetGoalPriority(first.Id, GoalPriority.High, "test", "Change made during the visit");
+                        store.EnqueueAsync(intent).GetAwaiter().GetResult();
+                    }
+                    if (goal.Id == later.Id)
+                        firstEvictedDuringLaterVisit = current.Goals.All(candidate => candidate.Id != first.Id);
+                    return null;
+                }).Run(kernel, WalkBoundaryDriver(), ConductorAutonomyPolicy.Conservative, NoStopPath(),
+                    maxIterations: 1,
+                    checkpointGoalTick: (current, ids) =>
+                    {
+                        var outcomes = ids.Where(id => current.Goals.Any(goal => goal.Id == id))
+                            .Select(id => new GoalSnapshotCheckpointResult(id.Value,
+                                GoalSnapshotCheckpointDisposition.Durable, null, "state",
+                                Path.Combine(root, "state.db"), "test-checkpoint")).ToArray();
+                        if (outcomes.Any(result => result.GoalId == first.Id.Value))
+                        {
+                            current.ReplaceGoalWithSnapshot(current.ExportGoalSnapshot(first.Id) with { Status = GoalStatus.Completed });
+                            current.EvictTerminalGoalAggregates([first.Id]);
+                        }
+                        return outcomes;
+                    });
+
+            Assert.True(firstEvictedDuringLaterVisit);
+            Assert.Equal(OperatorIntentStatus.Applied, (await store.GetAsync(intent.Id))!.Status);
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
+    [Xunit.Fact]
+    public void NoMidWalkArrivals_MeasuresCheckpointForEachVisit()
+    {
+        var root = CreateTempDirectory("mcg-intent-walk-empty");
+        try
+        {
+            var (kernel, _) = SimpleGoal();
+            GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Later walk goal");
+            var loop = new ConductorBatchLoop(operatorIntents: new OperatorIntentCoordinator(Store(root)));
+            var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, WalkBoundaryDriver());
+            var walk = ConductorBatchLoopTestsStepLedger.Phase(tick, "per-goal-walk");
+
+            Assert.Matches(@"(?:=|,)walk-intent-checkpoint:\d+:\d+:2(?:,| )", walk);
+            Assert.DoesNotContain("operator-intent-list:", walk, StringComparison.Ordinal);
+            Assert.DoesNotContain(tick.ProgressLines!, line => line.StartsWith("OPERATOR_INTENT ", StringComparison.Ordinal));
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
+    private static ConductorDriver WalkBoundaryDriver() => MakeDriver(
+        getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+        getRunningCount: () => ConductorAutonomyPolicy.Conservative.MaxConcurrentPaidWorkers);
+
     private static SqliteOperatorIntentStore Store(string root) =>
         new(Path.Combine(root, "intents.db"), Path.Combine(root, "logs"));
 

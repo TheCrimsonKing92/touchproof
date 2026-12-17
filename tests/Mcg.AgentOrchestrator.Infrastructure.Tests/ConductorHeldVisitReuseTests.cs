@@ -187,8 +187,8 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
 
             AssertFullHold(fixture.Tick());
 
-            Assert.Equal(OperatorIntentStatus.Pending, store.GetAsync(intent.Id).GetAwaiter().GetResult()!.Status);
-            Assert.Equal(fingerprint, fixture.LastAdvanceFingerprint);
+            Assert.Equal(OperatorIntentStatus.Applied, store.GetAsync(intent.Id).GetAwaiter().GetResult()!.Status);
+            Assert.NotEqual(fingerprint, fixture.LastAdvanceFingerprint);
             Assert.Equal(2, fixture.Advances);
         }
         finally { TryDeleteDirectory(root); }
@@ -235,9 +235,9 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
 
             Assert.Equal(3, second.Held);
             Assert.Matches($@"{first.Id.Value[..8]}:\d+ms:held-reused\b", WalkPhase(second));
-            Assert.Equal(OperatorIntentStatus.Pending, store.GetAsync(intent.Id).GetAwaiter().GetResult()!.Status);
+            Assert.Equal(OperatorIntentStatus.Applied, store.GetAsync(intent.Id).GetAwaiter().GetResult()!.Status);
             Assert.Equal(new[] { middle.Id, target.Id }, advances);
-            Assert.Equal(targetFingerprint, targetAdvanceFingerprint);
+            Assert.NotEqual(targetFingerprint, targetAdvanceFingerprint);
         }
         finally { TryDeleteDirectory(root); }
     }
