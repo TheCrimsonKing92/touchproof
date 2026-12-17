@@ -77,18 +77,23 @@ internal static class FindingEvidenceCandidateAttribution
     internal static IReadOnlyDictionary<string, IReadOnlyList<string>>? ReadCandidateFailureMessages(
         FindingEvidenceArmReceipt candidate)
     {
-        if (candidate.TestResultPaths is not { Count: > 0 } || candidate.FailingTestIdentities is not { Count: > 0 } identities)
+        if (candidate.FailingTestIdentities is not { Count: > 0 } identities ||
+            (candidate.TestResultPaths is not { Count: > 0 } && candidate.NormalizedTestResultPaths is not { Count: > 0 }))
             return null;
 
         var failingIdentities = identities.Where(identity => !string.IsNullOrWhiteSpace(identity))
             .Select(identity => identity.Trim()).ToHashSet(StringComparer.Ordinal);
         var check = new AcceptanceCheckResult("finding-evidence candidate arm", false, null, null,
-            TestResultPaths: candidate.TestResultPaths)
-        {
-            NormalizedTestResultPaths = candidate.NormalizedTestResultPaths
-        };
-        // The arm and TRX reader use the recorded test identity, including any theory case suffix.
-        return ReceiptTestFailureReader.Read(check)
+            TestResultPaths: candidate.TestResultPaths);
+        // The arm receipt records native normalized results separately from TRX results.
+        var normalizedSource = new NormalizedTestResultSource();
+        var normalizedFailures = (candidate.NormalizedTestResultPaths ?? [])
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(normalizedSource.Read)
+            .Where(result => result.Status == TestResultReadStatus.Readable)
+            .SelectMany(ReceiptTestFailureReader.ProjectFailures);
+
+        return ReceiptTestFailureReader.Read(check).Concat(normalizedFailures)
             .Where(failure => AcceptanceTrxOutcomeTaxonomy.IsFatal(failure.Outcome) &&
                 failure.TestName is { } name && failingIdentities.Contains(name) &&
                 !string.IsNullOrWhiteSpace(failure.Message))
