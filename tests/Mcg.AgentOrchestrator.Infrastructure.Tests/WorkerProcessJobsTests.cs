@@ -2282,34 +2282,34 @@ public sealed class WorkerProcessJobsTests : IDisposable
         var dbPath = Path.Combine(Path.GetTempPath(), "mcg-worker-job-tests", Guid.NewGuid().ToString("n"), "state.db");
         Directory.CreateDirectory(Path.GetDirectoryName(dbPath)!);
         _ = StateDbMigrations.EnsureUpToDate(dbPath);
-        Process? worker = null;
         try
         {
             WorkerProcessJobs.ConfigureRegistry(dbPath);
-            worker = StartLongRunningShell();
-            Assert.True(WorkerProcessJobs.TryRegister(worker, "runtime-handoff:test"));
+            using var worker = StartLongRunningShell();
+            var workerIdentity = SpawnedProcessIdentity.Read(worker);
+            try
+            {
+                Assert.True(WorkerProcessJobs.TryRegister(worker, "runtime-handoff:test"));
+                Assert.True(WorkerProcessJobs.TryHandOffToRuntimeOwnership(worker.Id, out var failure), failure);
+                Assert.False(WorkerProcessJobs.HasRegisteredJob(worker.Id));
+                Assert.False(worker.HasExited);
+                var detached = Assert.Single(WorkerProcessJobs.ListActiveRegistryEntriesForTests());
+                Assert.Equal(SpawnRegistryLifecycle.RuntimeOwned, detached.Lifecycle);
+                Assert.Contains("runtime-owned", detached.LastDiagnostic, StringComparison.Ordinal);
 
-            Assert.True(WorkerProcessJobs.TryHandOffToRuntimeOwnership(worker.Id, out var failure), failure);
-
-            Assert.False(WorkerProcessJobs.HasRegisteredJob(worker.Id));
-            Assert.True(IsRunning(worker.Id));
-            var detached = Assert.Single(WorkerProcessJobs.ListActiveRegistryEntriesForTests());
-            Assert.Equal(SpawnRegistryLifecycle.RuntimeOwned, detached.Lifecycle);
-            Assert.Contains("runtime-owned", detached.LastDiagnostic, StringComparison.Ordinal);
-            Assert.Equal(0, WorkerProcessJobs.SweepStartupOrphans());
-            Assert.True(IsRunning(worker.Id));
-
-            Assert.True(WorkerProcessJobs.TryKillOrFallbackAndWait(worker.Id, TimeSpan.FromSeconds(5)));
-            Assert.False(IsRunning(worker.Id));
+                Assert.Equal(0, WorkerProcessJobs.SweepStartupOrphans());
+                Assert.False(worker.HasExited);
+                var retained = Assert.Single(WorkerProcessJobs.ListActiveRegistryEntriesForTests());
+                Assert.Equal(detached.Id, retained.Id);
+                Assert.Equal(SpawnRegistryLifecycle.RuntimeOwned, retained.Lifecycle);
+            }
+            finally
+            {
+                TestOwnedProcessStop.StopRootIfSame(worker, workerIdentity, TestHangGuard.Bound);
+            }
         }
         finally
         {
-            if (worker is not null)
-            {
-                try { WorkerProcessJobs.TryKillOrFallback(worker.Id); } catch { }
-                worker.Dispose();
-            }
-
             WorkerProcessJobs.ClearRegistryForTests();
             try { Directory.Delete(Path.GetDirectoryName(dbPath)!, recursive: true); } catch { }
         }
