@@ -60,6 +60,168 @@ public sealed class TerminalGoalSweepOwnedRootTests
     }
 
     [Fact]
+    public void Unchanged_index_tick_skips_the_full_row_read()
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var reads = new IndexedRowReads();
+        var goals = Enumerable.Range(1, 3).Select(number =>
+        {
+            var id = GoalBuildRootFixture.Id(number);
+            fixture.StoreGoal(id, GoalStatus.Active);
+            fixture.CreateRoot(id, 1000 + number, register: true);
+            return (id, GoalStatus.Active);
+        }).ToArray();
+
+        fixture.Tick(goals, LiveBuildRootOwner, state: reads.State);
+        Assert.Single(reads.PreviousSnapshots);
+        Assert.Equal(3, reads.State.IndexedRows!.Rows.Count);
+        reads.PreviousSnapshots.Clear();
+
+        Assert.Equal(0, fixture.Tick(goals, LiveBuildRootOwner, state: reads.State).GoalRootsExamined);
+        Assert.Empty(reads.PreviousSnapshots);
+
+        fixture.StoreGoal(GoalBuildRootFixture.Id(4), GoalStatus.Active);
+        Assert.Equal(0, fixture.Tick(goals, LiveBuildRootOwner, state: reads.State).GoalRootsExamined);
+        Assert.Empty(reads.PreviousSnapshots);
+    }
+
+    [Fact]
+    public void Owner_recorded_by_another_connection_rereads_rows_once_and_selects_root()
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var reads = new IndexedRowReads();
+        var goal = GoalBuildRootFixture.Id(1);
+        fixture.StoreGoal(goal, GoalStatus.Active);
+        var root = fixture.CreateRoot(goal, 1001, register: true);
+        var newStart = fixture.Now.GetUtcNow();
+        TerminalBuildRootOwnerInspection Inspect(int pid, DateTimeOffset? startedAt) =>
+            startedAt == newStart ? new(TerminalBuildRootOwnerLiveness.Gone, "fixture owner exited")
+                : LiveBuildRootOwner(pid, startedAt);
+        TerminalGoalSweepOwnedRootResult Tick() => fixture.Tick([(goal, GoalStatus.Active)], Inspect, state: reads.State);
+
+        Tick();
+        Assert.Single(reads.PreviousSnapshots);
+        reads.PreviousSnapshots.Clear();
+        Assert.Equal(0, Tick().GoalRootsExamined);
+        Assert.Empty(reads.PreviousSnapshots);
+
+        GoalBuildRootIndex.RecordOwner(new GoalBuildRootIndex(fixture.Db), root, goal, fixture.Repo, newStart, () => { });
+
+        Assert.Equal(1, Tick().GoalRootsExamined);
+        Assert.Single(reads.PreviousSnapshots);
+        var refreshed = Assert.Single(reads.State.IndexedRows!.Rows);
+        Assert.Equal(root, refreshed.RootPath);
+        Assert.Equal(newStart, refreshed.StartedAt);
+    }
+
+    [Fact]
+    public void Row_removed_by_another_connection_rereads_rows_once_and_selects_root()
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var reads = new IndexedRowReads();
+        var goal = GoalBuildRootFixture.Id(1);
+        fixture.StoreGoal(goal, GoalStatus.Active);
+        var root = fixture.CreateRoot(goal, 1001, register: true);
+        TerminalGoalSweepOwnedRootResult Tick() =>
+            fixture.Tick([(goal, GoalStatus.Active)], LiveBuildRootOwner, state: reads.State);
+
+        Tick();
+        Assert.Single(reads.PreviousSnapshots);
+        Assert.Equal(root, Assert.Single(reads.State.IndexedRows!.Rows).RootPath);
+        reads.PreviousSnapshots.Clear();
+        Assert.Equal(0, Tick().GoalRootsExamined);
+        Assert.Empty(reads.PreviousSnapshots);
+
+        using (var connection = StateDbConnectionFactory.Open(fixture.Db, StateDbConnectionProfile.ReadWrite))
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM goal_build_roots WHERE root_path=$root";
+            command.Parameters.AddWithValue("$root", root);
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+
+        Assert.Equal(1, Tick().GoalRootsExamined);
+        Assert.Single(reads.PreviousSnapshots);
+        Assert.True(Directory.Exists(root));
+        Assert.Empty(reads.State.IndexedRows!.Rows);
+        reads.PreviousSnapshots.Clear();
+        Assert.Equal(0, Tick().GoalRootsExamined);
+        Assert.Empty(reads.PreviousSnapshots);
+    }
+
+    [Fact]
+    public void Terminal_transition_without_index_change_reclaims_from_cached_rows()
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var reads = new IndexedRowReads();
+        var goal = GoalBuildRootFixture.Id(1);
+        fixture.StoreGoal(goal, GoalStatus.Active);
+        var root = fixture.CreateRoot(goal, 1001, register: true);
+        TerminalGoalSweepOwnedRootResult Tick(GoalStatus status) => fixture.Tick([(goal, status)],
+            static (_, _) => new(TerminalBuildRootOwnerLiveness.Gone, "fixture owner exited"), state: reads.State);
+
+        Tick(GoalStatus.Active);
+        Assert.Single(reads.PreviousSnapshots);
+        Assert.Equal(0, Tick(GoalStatus.Active).GoalRootsExamined);
+        Assert.True(Directory.Exists(root));
+        reads.PreviousSnapshots.Clear();
+
+        fixture.ChangeGoal(goal, GoalStatus.Completed);
+        var result = Tick(GoalStatus.Completed);
+
+        Assert.Empty(reads.PreviousSnapshots);
+        Assert.Equal(1, result.GoalRootsExamined);
+        Assert.Contains("reclaimed=1", result.BuildRootRetentionSummary);
+        Assert.False(Directory.Exists(root));
+    }
+
+    [Fact]
+    public void Conductor_startup_discards_cached_rows_and_rereads_the_index()
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var reads = new IndexedRowReads();
+        var goal = GoalBuildRootFixture.Id(1);
+        fixture.StoreGoal(goal, GoalStatus.Active);
+        var root = fixture.CreateRoot(goal, 1001, register: true);
+        (GoalId, GoalStatus)[] goals = [(goal, GoalStatus.Active)];
+
+        fixture.Tick(goals, LiveBuildRootOwner, state: reads.State);
+        Assert.Single(reads.PreviousSnapshots);
+        var beforeStartup = Assert.IsType<GoalBuildRootIndexSnapshot>(reads.State.IndexedRows);
+        reads.PreviousSnapshots.Clear();
+        fixture.Tick(goals, LiveBuildRootOwner, state: reads.State);
+        Assert.Empty(reads.PreviousSnapshots);
+
+        Directory.Delete(root, recursive: true);
+        var discovered = fixture.CreateRoot(GoalBuildRootFixture.Id(2), 1002, register: false);
+        TerminalGoalSweep.ReapOwnedBuildRoots(fixture.Db, reclaimGoalRoots: true,
+            tempRoot: Path.Combine(fixture.Repo, "temp"), clock: fixture.Now, sweepState: reads.State,
+            storageRoot: fixture.Storage, orchestratorTempParent: Path.Combine(fixture.Repo, "janitor"),
+            goals: goals, goalRootFiles: fixture.Files, inspectGoalOwner: LiveBuildRootOwner, beginConductorStartup: true);
+
+        Assert.Null(Assert.Single(reads.PreviousSnapshots));
+        var afterStartup = Assert.IsType<GoalBuildRootIndexSnapshot>(reads.State.IndexedRows);
+        Assert.NotSame(beforeStartup, afterStartup);
+        Assert.Equal(discovered, Assert.Single(afterStartup.Rows).RootPath);
+        reads.PreviousSnapshots.Clear();
+        fixture.Tick(goals, LiveBuildRootOwner, state: reads.State);
+        Assert.Empty(reads.PreviousSnapshots);
+    }
+
+    private static TerminalBuildRootOwnerInspection LiveBuildRootOwner(int _, DateTimeOffset? __) =>
+        new(TerminalBuildRootOwnerLiveness.Live, "fixture owner is live");
+
+    private sealed class IndexedRowReads
+    {
+        internal List<GoalBuildRootIndexSnapshot?> PreviousSnapshots { get; } = [];
+        internal TerminalGoalSweep.OwnedRootSweepState State { get; }
+
+        internal IndexedRowReads() => State = new() { OnBuildRootRowsRead = Capture };
+
+        private void Capture() => PreviousSnapshots.Add(State.IndexedRows);
+    }
+
+    [Fact]
     public void Unchanged_sweep_performs_no_registered_or_observer_operations()
     {
         using var fixture = new SweepFixture();
