@@ -359,6 +359,7 @@ internal sealed partial class ConductorBatchLoop
             (selfRelaunchRetryAfterTick, relaunchTargetCommit) = (0, carried.TargetCommit);
         }
         DateTimeOffset? selfRelaunchDrainStartedAt = null;
+        var idleDrainWorkerTaskIds = new HashSet<TaskId>();
         var selfRelaunchDrainCap = new SelfRelaunchDrainCapState(
             ResolveRelaunchDrainCap(_readRelaunchDrainCap()));
         ConductorUpgradeDrainEpisode? upgradeDrain = null;
@@ -470,7 +471,316 @@ internal sealed partial class ConductorBatchLoop
                 EmitProgress($"POLICY_WARNING tick={tick} window={windowId:D} message=pretester-resolver-launch-unverified");
         }
         ReportUnverifiedResolverObservationRequest(policy.PreTesterResolverObservationWindowId, tick: 0);
-        SelfRelaunchDrainOutcome DrainSelfRelaunch(int tick)
+        void WalkGoal(Goal goal, GoalWalkPass pass)
+        {
+            var label = goal.Id.Value[..8];
+            using var visit = _slowGoalVisits.BeginVisit(goal, label, policy, pass.ParallelLandingResults.GetValueOrDefault(goal.Id.Value),
+                _stepLedger, pass.Tick, pass.Lines, pass.Timings);
+            using var goalWalkScope = ConductorTickStepLedger.OpenScope("walk-goal-overhead");
+
+            if (TrySkipGoalLeftWorkingSet(kernel, goal, pass.Tick, "walk-start", pass.Lines, visit.FinishGoalWalk))
+            {
+                _heldVisitMemo.Remove(goal.Id);
+                return;
+            }
+
+            var mustWalk = pass.IsRelaunchDrain || pass.ParallelLandingResults.ContainsKey(goal.Id.Value) || pass.IntentChangedGoalIds.Contains(goal.Id) ||
+                pass.ActionableIntentGoalIds.Contains(goal.Id.Value);
+            if (_heldVisitMemo.TryReuse(kernel, goal.Id, policy.Name, mustWalk, _operatorIntents, out _))
+            {
+                pass.Held++;
+                visit.FinishGoalWalk("held-reused");
+                return;
+            }
+            // Dependency ordering is a dispatch-start gate. Do not interrupt a worker that is
+            // currently in flight, but re-evaluate the edge before any later dispatch starts.
+            var dependencyRequiresPerson = true;
+            var depHoldReason = HasStartedGoalWork(goal)
+                ? null
+                : ConductorDependencyEdgeReconciler.Evaluate(goal, completedGoals, escalatedGoals, kernel, out dependencyRequiresPerson, dependencyEscalatedGoals, pass.ChangedGoalIds, observedAt: _utcNow());
+            if (depHoldReason is not null)
+            {
+                var progressLine = $"GOAL goal={label} result=held reason={SanitizeReason(depHoldReason)}";
+                if (ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(goal.Id.Value, progressLine, lastGoalDisposition, pass.ChangedGoalLines)))
+                {
+                    pass.ChangedGoalIds.Add(goal.Id);
+                    Console.WriteLine($"[conduct --loop] Tick {pass.Tick}: {label} [{policy.Name}] → held: {depHoldReason}");
+                    ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {pass.Tick}: held: {depHoldReason}"));
+                }
+                // A goal held due to a failed/escalated dependency will never unblock unless
+                // future condition-specific re-entry logic says otherwise.
+                if (depHoldReason.StartsWith("dependency escalated", StringComparison.Ordinal) ||
+                    depHoldReason.StartsWith("dependency-terminal-without-landing", StringComparison.Ordinal))
+                {
+                    ClearGoalHold(kernel, goal, pass.ChangedGoalIds);
+                    escalatedGoals.Add(goal.Id.Value);
+                    ConductorTickStepLedger.Measure("walk-reap", () => ReapGoalOnce(kernel, goal, reapedGoals, pass.Tick, pass.Lines));
+                    ConductorTickStepLedger.Measure("walk-set-aside", () => SetAsideDependencyEscalated(kernel, driver, goal, depHoldReason, setAsideGoals, selfClearedSetAsideEntries, dependencyEscalatedGoals));
+                    pass.Escalated++;
+                }
+                else
+                {
+                    if (dependencyRequiresPerson)
+                    {
+                        TrackGoalHold(
+                            kernel,
+                            goal,
+                            TryResolveLifecycleState(goalProjectionCache, driver, goal),
+                            depHoldReason,
+                            _utcNow(),
+                            effectiveGoalStallThreshold,
+                            pass.ChangedGoalIds,
+                            pass.Lines, driver: driver);
+                    }
+                    else
+                    {
+                        ClearGoalHold(kernel, goal, pass.ChangedGoalIds);
+                    }
+                    pass.Held++;
+                }
+
+                visit.FinishGoalWalk("dependency-held");
+                return;
+            }
+
+            if (_invalidatedAttemptStopPolicy.TryHold(driver.ParallelAcceptanceAttemptCoordinator, goal.Id.Value,
+                    InvalidatedAttemptStop, line => EmitProgress(line, pass.Lines), out var holdReason))
+            {
+                var progressLine = $"GOAL goal={label} result=held reason={SanitizeReason(holdReason)}";
+                if (ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(goal.Id.Value, progressLine, lastGoalDisposition, pass.ChangedGoalLines)))
+                {
+                    pass.ChangedGoalIds.Add(goal.Id);
+                    Console.WriteLine($"[conduct --loop] Tick {pass.Tick}: {label} [{policy.Name}] → held: {holdReason}");
+                    ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {pass.Tick}: held: {holdReason}"));
+                }
+
+                pass.Held++;
+                TrackGoalHold(
+                    kernel,
+                    goal,
+                    TryResolveLifecycleState(goalProjectionCache, driver, goal),
+                    holdReason,
+                    _utcNow(),
+                    effectiveGoalStallThreshold,
+                    pass.ChangedGoalIds,
+                    pass.Lines, driver: driver);
+                visit.FinishGoalWalk("acceptance-cancellation-pending");
+                return;
+            }
+
+            if (VerifiedAcceptanceEscalationDecision.HasUnresolvedPersistedVerifiedAcceptanceEscalation(goal, driver))
+            {
+                var progressLine = $"GOAL goal={label} result=escalated state={GoalLifecycleState.Verified}";
+                if (ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(goal.Id.Value, progressLine, lastGoalDisposition, pass.ChangedGoalLines)))
+                {
+                    pass.ChangedGoalIds.Add(goal.Id);
+                    Console.WriteLine($"[conduct --loop] Tick {pass.Tick}: {label} [{policy.Name}] → escalated at Verified — acceptance verification already requires operator action.");
+                }
+
+                escalatedGoals.Add(goal.Id.Value);
+                ClearGoalHold(kernel, goal, pass.ChangedGoalIds);
+                ConductorTickStepLedger.Measure("walk-reap", () => ReapGoalOnce(kernel, goal, reapedGoals, pass.Tick, pass.Lines));
+                ConductorTickStepLedger.Measure("walk-set-aside", () => SetAside(kernel, driver, goal, BatchSetAsideCondition.LifecycleEscalation, setAsideGoals, selfClearedSetAsideEntries, pass.SweepResult));
+                pass.Escalated++;
+                visit.FinishGoalWalk("verified-escalation");
+                return;
+            }
+
+            var beforeAdvance = GoalKernelChange.Capture(goal);
+            ConductorAdvanceResult result;
+            ParallelLandingOutcome? parallelLandingOutcome = null;
+            if (pass.ParallelLandingResults.TryGetValue(goal.Id.Value, out parallelLandingOutcome))
+            {
+                result = parallelLandingOutcome.Result;
+            }
+            else
+            {
+                if (!TryAdvanceGoal(
+                    () => ConductorTickStepLedger.Measure<ConductorAdvanceResult?>("walk-held-goal", () =>
+                    {
+                        var beforeRefresh = GoalProjectionCache.BuildFingerprint(goal);
+                        var runningHoldReason = ConductorTickStepLedger.Measure("walk-running-refresh", () => DetachedDispatchHoldReasonBuilder.Build(goal, _refreshGoalDispatchesBeforeAdvance(kernel, goal)));
+                        if (pass.TryApplyProgressiveReview(goal, kernel, driver, policy, watchInterval,
+                            _progressiveReviewGlances, _progressiveReviewSteering, goalProjectionCache, visit.FinishGoalWalk, out var reviewResult))
+                            return reviewResult;
+
+                        ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
+                        var afterRefresh = GoalProjectionCache.BuildFingerprint(goal);
+                        if (!string.Equals(beforeRefresh, afterRefresh, StringComparison.Ordinal))
+                        {
+                            pass.ChangedGoalIds.Add(goal.Id);
+                        }
+
+                        // A refreshed goal may have left the dispatch stage since selection.
+                        if (pass.IsRelaunchDrain &&
+                            GoalLifecycle.ResolveState(goal, driver.GetFacts(goal)) is not
+                                (GoalLifecycleState.WorkspaceReady or GoalLifecycleState.Dispatched))
+                        {
+                            return null;
+                        }
+
+                        if (goal.Status == GoalStatus.Verified && pass.AdmissionHold?.FleetHeld() == true)
+                            return ParallelAcceptanceHeld(goal, policy, "Fleet restart is draining acceptance.");
+                        var engineHealth = _acceptanceEngineCircuit?.Read();
+                        return IsAcceptanceEngineCircuitHoldRequired(goal.Status, engineHealth)
+                            ? ParallelAcceptanceHeld(
+                                goal,
+                                policy,
+                                BuildAcceptanceEngineHoldReason(engineHealth!))
+                            : ConductorTickStepLedger.Measure("walk-advance", () => driver.AdvanceOnce(goal, policy, runningHoldReason));
+                    }),
+                    kernel,
+                    driver,
+                    goal,
+                    policy,
+                    pass.Tick,
+                    label,
+                    pass.ChangedGoalLines,
+                    lastGoalDisposition,
+                    pass.ChangedGoalIds,
+                    escalatedGoals,
+                    reapedGoals,
+                    setAsideGoals,
+                    selfClearedSetAsideEntries,
+                    dispatchRecordWriteSkips,
+                    pass.DispatchRecordWriteSkippedGoals,
+                    pass.DispatchRecordWriteBoundGoalIds,
+                    pass.Lines,
+                    ref pass.Held,
+                    ref pass.Escalated,
+                    visit.FinishGoalWalk,
+                    out result))
+                {
+                    if (GoalKernelChange.Changed(beforeAdvance, kernel, goal.Id)) pass.ChangedGoalIds.Add(goal.Id);
+                    return;
+                }
+            }
+
+            // Auto-retry transient acceptance verification failures (up to maxVerifyRetries re-verifications)
+            var serialRetryRan = false;
+            if (!isDeferringMaxDurationStop && result.WasEscalated && VerifiedAcceptanceEscalationDecision.IsTransientVerificationFailure(result))
+            {
+                retryCounts.TryGetValue(goal.Id.Value, out var retries);
+                var retryAdvanceFaulted = false;
+                while (retries < maxVerifyRetries &&
+                    result.WasEscalated && VerifiedAcceptanceEscalationDecision.IsTransientVerificationFailure(result))
+                {
+                    if (HoldsRelaunchAdmission())
+                    {
+                        const string retryDeferredReason = "Acceptance retry deferred to relaunch successor.";
+                        if (goal.Status == GoalStatus.AcceptanceFailed)
+                            kernel.RestoreVerifiedForClassifiedAcceptanceFailure(goal.Id, retryDeferredReason);
+                        result = ParallelAcceptanceHeld(goal, policy, retryDeferredReason);
+                        break;
+                    }
+
+                    var nextRetry = retries + 1;
+                    if (!TryAdvanceGoal(
+                        () =>
+                        {
+                            var retryResult = ConductorTickStepLedger.Measure("walk-retry-advance", () => driver.AdvanceOnce(goal, policy));
+                            serialRetryRan = true;
+                            retries = nextRetry;
+                            retryCounts[goal.Id.Value] = retries;
+                            pass.Retried++;
+                            pass.ChangedGoalLines.Add($"GOAL goal={label} result=retry attempt={retries}/{maxVerifyRetries}");
+                            lastGoalDisposition[goal.Id.Value] = pass.ChangedGoalLines[^1];
+                            pass.ChangedGoalIds.Add(goal.Id);
+                            Console.WriteLine($"[conduct --loop] Tick {pass.Tick}: {goal.Id.Value[..8]} acceptance flake (retry {retries}/{maxVerifyRetries})");
+                            ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop auto-retry acceptance verification (attempt {retries}/{maxVerifyRetries})"));
+                            ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
+                            return retryResult;
+                        },
+                        kernel,
+                        driver,
+                        goal,
+                        policy,
+                        pass.Tick,
+                        label,
+                        pass.ChangedGoalLines,
+                        lastGoalDisposition,
+                        pass.ChangedGoalIds,
+                        escalatedGoals,
+                        reapedGoals,
+                        setAsideGoals,
+                        selfClearedSetAsideEntries,
+                        dispatchRecordWriteSkips,
+                        pass.DispatchRecordWriteSkippedGoals,
+                        pass.DispatchRecordWriteBoundGoalIds,
+                        pass.Lines,
+                        ref pass.Held,
+                        ref pass.Escalated,
+                        visit.FinishGoalWalk,
+                        out result))
+                    {
+                        if (GoalKernelChange.Changed(beforeAdvance, kernel, goal.Id)) pass.ChangedGoalIds.Add(goal.Id);
+                        retryAdvanceFaulted = true;
+                        break;
+                    }
+                }
+
+                if (retryAdvanceFaulted)
+                    return;
+            }
+
+            if (TrySkipGoalLeftWorkingSet(kernel, goal, pass.Tick, "post-advance", pass.Lines, visit.FinishGoalWalk)) return;
+
+            if (GoalKernelChange.Changed(beforeAdvance, kernel, goal.Id)) pass.ChangedGoalIds.Add(goal.Id);
+            if (ReconcileAwaitingVerificationHold(kernel, goal, result.Outcome, pass.Tick) is { } reconciledOutcome)
+            {
+                pass.ChangedGoalIds.Add(goal.Id);
+                result = result with { Outcome = reconciledOutcome };
+                ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
+            }
+
+            if (!AdmissionFactsPendingAdmission.IsPending(result)) ConductorTickStepLedger.Measure("walk-outcome-capacity", () => TrackGoalOutcomeAndCapacity(
+                kernel,
+                driver,
+                goal,
+                result.Outcome,
+                _utcNow(),
+                effectiveGoalStallThreshold,
+                pass.ChangedGoalIds,
+                pass.Lines));
+
+            var slotIndex = serialRetryRan ? null : parallelLandingOutcome?.SlotIndex;
+            var goalProgressLine = FormatGoalProgressLine(label, result.Outcome, slotIndex);
+            pass.ProgressFields[goalProgressLine] = GoalProgressEventFields.From(goal.Id.Value, result.Outcome, slotIndex);
+            if (!AdmissionFactsPendingAdmission.IsPending(result) && ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(
+                goal.Id.Value,
+                goalProgressLine,
+                lastGoalDisposition,
+                pass.ChangedGoalLines,
+                ShouldAlwaysEmitDisposition(result.Outcome))))
+            {
+                // Changed held advances are already included by the before/after comparison.
+                if (!result.IsHeld)
+                    pass.ChangedGoalIds.Add(goal.Id);
+                Console.WriteLine($"[conduct --loop] Tick {pass.Tick}: {label} [{policy.Name}] → {ConductorOutcomeText.Format(result.Outcome)}");
+                ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {pass.Tick}: {ConductorOutcomeText.Format(result.Outcome)}",
+                    VerifiedAcceptanceEscalationDecision.BuildTickOutcomePayload(result.Outcome)));
+            }
+
+            if (result.WasExecuted)        { pass.Advanced++; }
+            else if (result.IsHeld)        { pass.Held++; }
+            else if (result.WasEscalated)  { pass.Escalated++; escalatedGoals.Add(goal.Id.Value); ConductorTickStepLedger.Measure("walk-reap", () => ReapGoalOnce(kernel, goal, reapedGoals, pass.Tick, pass.Lines)); ConductorTickStepLedger.Measure("walk-set-aside", () => SetAside(kernel, driver, goal, GetSetAsideCondition(result), setAsideGoals, selfClearedSetAsideEntries, pass.SweepResult)); }
+            else if (result.IsDone)        { pass.Done++;      completedGoals.Add(goal.Id.Value); excludedGoals.Add(goal.Id.Value); }
+            ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
+            _heldVisitMemo.Refresh(kernel, goal.Id, policy.Name, result.Outcome);
+            visit.FinishGoalWalk(result.Outcome.GetType().Name);
+        }
+
+        bool WalkIdleDrainGoals(
+            int tick, ConductorOperatorIntentBoundary.Result intents,
+            IReadOnlyCollection<GoalId> sweepTerminalizedGoalIds, TerminalGoalSweepResult? sweepResult) =>
+            ConductorSelfRelaunchDrainIdleGoals.Walk(
+                ConductorWorkingSet.SelectPreWalkGoals(kernel.Goals, onlyGoalId, intents,
+                    sweepTerminalizedGoalIds, checkpointHeldGoals, excludedGoals, setAsideGoals)
+                    .Where(goal => !intents.ChangedGoalIds.Contains(goal.Id)),
+                kernel, driver, goalProjectionCache, tick, sweepResult, pendingSelfRelaunch!.GoalId,
+                watchSleep.IsStopRequested, WalkGoal, idleDrainWorkerTaskIds);
+
+        SelfRelaunchDrainOutcome DrainSelfRelaunch(int tick, Func<bool> walkIdleGoals)
         {
             if (pendingSelfRelaunch?.HomeBuildTarget is { } homeTarget)
             {
@@ -543,9 +853,17 @@ internal sealed partial class ConductorBatchLoop
                     selfRelaunchRetryAfterTick = totalTicks + 1;
                     (pendingSelfRelaunch, upgradeDrain) = (null, null);
                     selfRelaunchDrainStartedAt = null;
+                    idleDrainWorkerTaskIds.Clear();
                 }
                 if (pendingSelfRelaunch is not null)
                 {
+                    if (upgradeDrain is null && !selfRelaunchDrainCap.Detached &&
+                        !isDeferringMaxDurationStop && !watchSleep.IsStopRequested() &&
+                        RunJanitorialPhase("self-relaunch-idle-goal-walk", tick, walkIdleGoals))
+                    {
+                        activeDispatches = CountRunningDispatches(kernel, onlyGoalId);
+                        drainHold = drainHold with { DispatchesPending = activeDispatches.Value > 0 };
+                    }
                     EmitProgress(drainHold.DescribeProgress(upgradeDrain is null ? totalTicks : tick,
                         pendingSelfRelaunch.GoalId, activeDispatches.Value, capDecision.DrainSuffix));
                     TryPersistCheckpoint(
@@ -624,6 +942,7 @@ internal sealed partial class ConductorBatchLoop
             (pendingSelfRelaunch, upgradeDrain) = (null, null);
             selfRelaunchDrainStartedAt = null;
             selfRelaunchDrainCap.Reset();
+            idleDrainWorkerTaskIds.Clear();
             canaryDrain.ResetAfterDeclinedHandoff();
             return new(SelfRelaunchDrainDisposition.Proceed);
         }
@@ -928,7 +1247,8 @@ internal sealed partial class ConductorBatchLoop
                 pendingSelfRelaunch = RunJanitorialPhase("self-relaunch-reservation", nextTick, () => coordinator.TryReserve(nextTick, HomeBuildBlockers), isolateFailures: false);
             if (!drain.IsDraining && pendingSelfRelaunch is not null)
             {
-                var drainOutcome = RunJanitorialPhase("self-relaunch-drain", nextTick, () => DrainSelfRelaunch(nextTick));
+                var drainOutcome = RunJanitorialPhase("self-relaunch-drain", nextTick, () => DrainSelfRelaunch(nextTick,
+                    () => WalkIdleDrainGoals(nextTick, intentBoundary, sweepTerminalizedGoalIds, sweepResult)));
                 drainOutcome?.ThrowIfFaulted();
                 if (drainOutcome is null || drainOutcome.Disposition == SelfRelaunchDrainDisposition.ContinueTick)
                 {
@@ -952,7 +1272,10 @@ internal sealed partial class ConductorBatchLoop
                     {
                         RunJanitorialPhase("self-relaunch-drain-admission", nextTick, () => ConductorSelfRelaunchDrainAdmission.TryAdmit(
                             kernel, driver, onlyGoalId, nextTick,
-                            () => _utcNow() - drainStartedAt < selfRelaunchDrainCap.Cap && !drain.IsDraining && !watchSleep.IsStopRequested(),
+                            // Idle follow-ups count for the drain without opening the acceptance admission window.
+                            () => _utcNow() - drainStartedAt < selfRelaunchDrainCap.Cap && !drain.IsDraining &&
+                                !watchSleep.IsStopRequested() &&
+                                ConductorSelfRelaunchDrainIdleGoals.HasPreexistingDrainWorker(kernel, onlyGoalId, idleDrainWorkerTaskIds),
                             () => new ConductorAcceptanceAdmissionHold(_workspace?.OrchestratorDirectory ?? leaseDirectory,
                                 _utcNow, line => EmitProgress(line), () => CountActiveAcceptanceForRestart(kernel, driver), nextTick),
                             isDeferringMaxDurationStop,
@@ -1343,29 +1666,6 @@ internal sealed partial class ConductorBatchLoop
                     line => EmitProgress(line, tickLines), _utcNow, _priorityStarvationGuard.BeginTick(kernel, totalTicks),
                     recordDecision: kernel.RecordGoalPolicyDecision));
             });
-            var liveChangeSnapshots = new Dictionary<(string Worktree, string? BaseCommit), DispatchLiveChangeSnapshot>();
-            DispatchLiveChangeSnapshot LiveChangesFor(TaskSpec task)
-            {
-                var dispatch = task.LastDispatch!;
-                var key = (dispatch.WorkingDirectory, dispatch.BaseCommit);
-                if (!liveChangeSnapshots.TryGetValue(key, out var snapshot))
-                {
-                    snapshot = GoalChangesReader.BuildLiveDispatchSnapshot(
-                        dispatch.WorkingDirectory,
-                        dispatch.BaseCommit,
-                        displayLimit: 3);
-                    liveChangeSnapshots[key] = snapshot;
-                }
-
-                return snapshot;
-            }
-            var tickAdvanced = 0;
-            var tickHeld = 0;
-            var tickEscalated = 0;
-            var tickRetried = 0;
-            var tickDone = 0;
-            var dispatchRecordWriteSkippedGoals = new HashSet<string>(StringComparer.Ordinal);
-            var dispatchRecordWriteBoundGoalIds = new HashSet<GoalId>();
             using var testImpactPlanMemoScope = driver.BeginTestImpactPlanTick();
             ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks, changedGoalIds));
             var drainGoals = drain.IsDraining ? kernel.Goals.Where(goal =>
@@ -1391,7 +1691,17 @@ internal sealed partial class ConductorBatchLoop
             var previousPhaseTimingSink = driver.PhaseTimingSink;
             var perGoalPhaseTimingLines = new List<string>();
             driver.PhaseTimingSink = line => perGoalPhaseTimingLines.Add($"PHASE_TIMING tick={totalTicks} {line}");
-            var goalWalkTimings = new List<GoalWalkTiming>();
+            var walkPass = new GoalWalkPass(totalTicks, sweepResult)
+            {
+                AdmissionHold = admissionHold,
+                Lines = tickLines,
+                ChangedGoalLines = changedGoalLines,
+                ChangedGoalIds = changedGoalIds,
+                ProgressFields = goalProgressFields,
+                ParallelLandingResults = parallelLandingResults,
+                IntentChangedGoalIds = preWalkIntentChangedGoalIds,
+                ActionableIntentGoalIds = actionableIntentGoalIds,
+            };
             // Batch reconciliation needs tick context; its admission observations must not leak into the walk.
             ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks, changedGoalIds));
             admissionClock.Stop();
@@ -1402,7 +1712,7 @@ internal sealed partial class ConductorBatchLoop
             var goalWalkClock = StartDiagnosticTimer();
             _stepLedger.EnterPhase("walk");
             var goalWalkCpuStart = ReadProcessCpu();
-            var glanceDurationStats = drain.IsDraining || _progressiveReviewGlances is null
+            walkPass.GlanceDurationStats = drain.IsDraining || _progressiveReviewGlances is null
                 ? Array.Empty<TaskDurationStatsRecord>()
                 : kernel.BuildTaskDurationStats();
             var walkOrder = drain.IsDraining ? Array.Empty<Goal>() : GoalWalkOrder.Order(eligible);
@@ -1431,331 +1741,13 @@ internal sealed partial class ConductorBatchLoop
                     break;
                 }
 
-                var label = goal.Id.Value[..8];
-                using var visit = _slowGoalVisits.BeginVisit(goal, label, policy, parallelLandingResults.GetValueOrDefault(goal.Id.Value),
-                    _stepLedger, totalTicks, tickLines, goalWalkTimings);
-                using var goalWalkScope = ConductorTickStepLedger.OpenScope("walk-goal-overhead");
-
-                if (TrySkipGoalLeftWorkingSet(kernel, goal, totalTicks, "walk-start", tickLines, visit.FinishGoalWalk))
-                {
-                    _heldVisitMemo.Remove(goal.Id);
-                    continue;
-                }
-
-                var mustWalk = parallelLandingResults.ContainsKey(goal.Id.Value) || preWalkIntentChangedGoalIds.Contains(goal.Id) ||
-                    actionableIntentGoalIds.Contains(goal.Id.Value);
-                if (_heldVisitMemo.TryReuse(kernel, goal.Id, policy.Name, mustWalk, _operatorIntents, out _))
-                {
-                    tickHeld++;
-                    visit.FinishGoalWalk("held-reused");
-                    continue;
-                }
-                // Dependency ordering is a dispatch-start gate. Do not interrupt a worker that is
-                // currently in flight, but re-evaluate the edge before any later dispatch starts.
-                var dependencyRequiresPerson = true;
-                var depHoldReason = HasStartedGoalWork(goal)
-                    ? null
-                    : ConductorDependencyEdgeReconciler.Evaluate(goal, completedGoals, escalatedGoals, kernel, out dependencyRequiresPerson, dependencyEscalatedGoals, changedGoalIds, observedAt: _utcNow());
-                if (depHoldReason is not null)
-                {
-                    var progressLine = $"GOAL goal={label} result=held reason={SanitizeReason(depHoldReason)}";
-                    if (ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(goal.Id.Value, progressLine, lastGoalDisposition, changedGoalLines)))
-                    {
-                        changedGoalIds.Add(goal.Id);
-                        Console.WriteLine($"[conduct --loop] Tick {totalTicks}: {label} [{policy.Name}] → held: {depHoldReason}");
-                        ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {totalTicks}: held: {depHoldReason}"));
-                    }
-                    // A goal held due to a failed/escalated dependency will never unblock unless
-                    // future condition-specific re-entry logic says otherwise.
-                    if (depHoldReason.StartsWith("dependency escalated", StringComparison.Ordinal) ||
-                        depHoldReason.StartsWith("dependency-terminal-without-landing", StringComparison.Ordinal))
-                    {
-                        ClearGoalHold(kernel, goal, changedGoalIds);
-                        escalatedGoals.Add(goal.Id.Value);
-                        ConductorTickStepLedger.Measure("walk-reap", () => ReapGoalOnce(kernel, goal, reapedGoals, totalTicks, tickLines));
-                        ConductorTickStepLedger.Measure("walk-set-aside", () => SetAsideDependencyEscalated(kernel, driver, goal, depHoldReason, setAsideGoals, selfClearedSetAsideEntries, dependencyEscalatedGoals));
-                        tickEscalated++;
-                    }
-                    else
-                    {
-                        if (dependencyRequiresPerson)
-                        {
-                            TrackGoalHold(
-                                kernel,
-                                goal,
-                                TryResolveLifecycleState(goalProjectionCache, driver, goal),
-                                depHoldReason,
-                                _utcNow(),
-                                effectiveGoalStallThreshold,
-                                changedGoalIds,
-                                tickLines, driver: driver);
-                        }
-                        else
-                        {
-                            ClearGoalHold(kernel, goal, changedGoalIds);
-                        }
-                        tickHeld++;
-                    }
-
-                    visit.FinishGoalWalk("dependency-held");
-                    continue;
-                }
-
-                if (_invalidatedAttemptStopPolicy.TryHold(driver.ParallelAcceptanceAttemptCoordinator, goal.Id.Value,
-                        InvalidatedAttemptStop, line => EmitProgress(line, tickLines), out var holdReason))
-                {
-                    var progressLine = $"GOAL goal={label} result=held reason={SanitizeReason(holdReason)}";
-                    if (ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(goal.Id.Value, progressLine, lastGoalDisposition, changedGoalLines)))
-                    {
-                        changedGoalIds.Add(goal.Id);
-                        Console.WriteLine($"[conduct --loop] Tick {totalTicks}: {label} [{policy.Name}] → held: {holdReason}");
-                        ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {totalTicks}: held: {holdReason}"));
-                    }
-
-                    tickHeld++;
-                    TrackGoalHold(
-                        kernel,
-                        goal,
-                        TryResolveLifecycleState(goalProjectionCache, driver, goal),
-                        holdReason,
-                        _utcNow(),
-                        effectiveGoalStallThreshold,
-                        changedGoalIds,
-                        tickLines, driver: driver);
-                    visit.FinishGoalWalk("acceptance-cancellation-pending");
-                    continue;
-                }
-
-                if (VerifiedAcceptanceEscalationDecision.HasUnresolvedPersistedVerifiedAcceptanceEscalation(goal, driver))
-                {
-                    var progressLine = $"GOAL goal={label} result=escalated state={GoalLifecycleState.Verified}";
-                    if (ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(goal.Id.Value, progressLine, lastGoalDisposition, changedGoalLines)))
-                    {
-                        changedGoalIds.Add(goal.Id);
-                        Console.WriteLine($"[conduct --loop] Tick {totalTicks}: {label} [{policy.Name}] → escalated at Verified — acceptance verification already requires operator action.");
-                    }
-
-                    escalatedGoals.Add(goal.Id.Value);
-                    ClearGoalHold(kernel, goal, changedGoalIds);
-                    ConductorTickStepLedger.Measure("walk-reap", () => ReapGoalOnce(kernel, goal, reapedGoals, totalTicks, tickLines));
-                    ConductorTickStepLedger.Measure("walk-set-aside", () => SetAside(kernel, driver, goal, BatchSetAsideCondition.LifecycleEscalation, setAsideGoals, selfClearedSetAsideEntries, sweepResult));
-                    tickEscalated++;
-                    visit.FinishGoalWalk("verified-escalation");
-                    continue;
-                }
-
-                var beforeAdvance = GoalKernelChange.Capture(goal);
-                ConductorAdvanceResult result;
-                ParallelLandingOutcome? parallelLandingOutcome = null;
-                if (parallelLandingResults.TryGetValue(goal.Id.Value, out parallelLandingOutcome))
-                {
-                    result = parallelLandingOutcome.Result;
-                }
-                else
-                {
-                    if (!TryAdvanceGoal(
-                        () => ConductorTickStepLedger.Measure<ConductorAdvanceResult?>("walk-held-goal", () =>
-                        {
-                            var beforeRefresh = GoalProjectionCache.BuildFingerprint(goal);
-                            var runningHoldReason = ConductorTickStepLedger.Measure("walk-running-refresh", () => DetachedDispatchHoldReasonBuilder.Build(goal, _refreshGoalDispatchesBeforeAdvance(kernel, goal)));
-                            if (_progressiveReviewGlances is not null && watchInterval is not null)
-                            {
-                                var glanceResult = ConductorTickStepLedger.Measure("walk-running-glance", () => _progressiveReviewGlances.Observe(
-                                    kernel,
-                                    [goal],
-                                    glanceDurationStats,
-                                    LiveChangesFor));
-                                foreach (var line in glanceResult.ProgressLines)
-                                {
-                                    EmitProgress(line, tickLines);
-                                }
-
-                                if (glanceResult.MutatedTaskState)
-                                {
-                                    changedGoalIds.Add(goal.Id);
-                                }
-                            }
-
-                            if (_progressiveReviewSteering?.CanExecutePending(goal, driver, watchInterval) == true)
-                            {
-                                if (driver.EnvironmentGate?.Check(goal, policy, GoalLifecycleState.Running) is { } environmentHold)
-                                    return environmentHold;
-
-                                var steerResult = _progressiveReviewSteering.ExecutePending(kernel, goal, policy);
-                                foreach (var line in steerResult.ProgressLines)
-                                {
-                                    EmitProgress(line, tickLines);
-                                }
-
-                                if (steerResult.MutatedTaskState)
-                                {
-                                    changedGoalIds.Add(goal.Id);
-                                    kernel.ClearGoalHold(goal.Id);
-                                    tickHeld++;
-                                    ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
-                                    visit.FinishGoalWalk("progressive-review-steer");
-                                    return null;
-                                }
-                            }
-
-                            ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
-                            var afterRefresh = GoalProjectionCache.BuildFingerprint(goal);
-                            if (!string.Equals(beforeRefresh, afterRefresh, StringComparison.Ordinal))
-                            {
-                                changedGoalIds.Add(goal.Id);
-                            }
-
-                            if (goal.Status == GoalStatus.Verified && admissionHold.FleetHeld())
-                                return ParallelAcceptanceHeld(goal, policy, "Fleet restart is draining acceptance.");
-                            var engineHealth = _acceptanceEngineCircuit?.Read();
-                            return IsAcceptanceEngineCircuitHoldRequired(goal.Status, engineHealth)
-                                ? ParallelAcceptanceHeld(
-                                    goal,
-                                    policy,
-                                    BuildAcceptanceEngineHoldReason(engineHealth!))
-                                : ConductorTickStepLedger.Measure("walk-advance", () => driver.AdvanceOnce(goal, policy, runningHoldReason));
-                        }),
-                        kernel,
-                        driver,
-                        goal,
-                        policy,
-                        totalTicks,
-                        label,
-                        changedGoalLines,
-                        lastGoalDisposition,
-                        changedGoalIds,
-                        escalatedGoals,
-                        reapedGoals,
-                        setAsideGoals,
-                        selfClearedSetAsideEntries,
-                        dispatchRecordWriteSkips,
-                        dispatchRecordWriteSkippedGoals,
-                        dispatchRecordWriteBoundGoalIds,
-                        tickLines,
-                        ref tickHeld,
-                        ref tickEscalated,
-                        visit.FinishGoalWalk,
-                        out result))
-                    {
-                        if (GoalKernelChange.Changed(beforeAdvance, kernel, goal.Id)) changedGoalIds.Add(goal.Id);
-                        continue;
-                    }
-                }
-
-                // Auto-retry transient acceptance verification failures (up to maxVerifyRetries re-verifications)
-                var serialRetryRan = false;
-                if (!isDeferringMaxDurationStop && result.WasEscalated && VerifiedAcceptanceEscalationDecision.IsTransientVerificationFailure(result))
-                {
-                    retryCounts.TryGetValue(goal.Id.Value, out var retries);
-                    var retryAdvanceFaulted = false;
-                    while (retries < maxVerifyRetries &&
-                        result.WasEscalated && VerifiedAcceptanceEscalationDecision.IsTransientVerificationFailure(result))
-                    {
-                        if (HoldsRelaunchAdmission())
-                        {
-                            const string retryDeferredReason = "Acceptance retry deferred to relaunch successor.";
-                            if (goal.Status == GoalStatus.AcceptanceFailed)
-                                kernel.RestoreVerifiedForClassifiedAcceptanceFailure(goal.Id, retryDeferredReason);
-                            result = ParallelAcceptanceHeld(goal, policy, retryDeferredReason);
-                            break;
-                        }
-
-                        var nextRetry = retries + 1;
-                        if (!TryAdvanceGoal(
-                            () =>
-                            {
-                                var retryResult = ConductorTickStepLedger.Measure("walk-retry-advance", () => driver.AdvanceOnce(goal, policy));
-                                serialRetryRan = true;
-                                retries = nextRetry;
-                                retryCounts[goal.Id.Value] = retries;
-                                tickRetried++;
-                                changedGoalLines.Add($"GOAL goal={label} result=retry attempt={retries}/{maxVerifyRetries}");
-                                lastGoalDisposition[goal.Id.Value] = changedGoalLines[^1];
-                                changedGoalIds.Add(goal.Id);
-                                Console.WriteLine($"[conduct --loop] Tick {totalTicks}: {goal.Id.Value[..8]} acceptance flake (retry {retries}/{maxVerifyRetries})");
-                                ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop auto-retry acceptance verification (attempt {retries}/{maxVerifyRetries})"));
-                                ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
-                                return retryResult;
-                            },
-                            kernel,
-                            driver,
-                            goal,
-                            policy,
-                            totalTicks,
-                            label,
-                            changedGoalLines,
-                            lastGoalDisposition,
-                            changedGoalIds,
-                            escalatedGoals,
-                            reapedGoals,
-                            setAsideGoals,
-                            selfClearedSetAsideEntries,
-                            dispatchRecordWriteSkips,
-                            dispatchRecordWriteSkippedGoals,
-                            dispatchRecordWriteBoundGoalIds,
-                            tickLines,
-                            ref tickHeld,
-                            ref tickEscalated,
-                            visit.FinishGoalWalk,
-                            out result))
-                        {
-                            if (GoalKernelChange.Changed(beforeAdvance, kernel, goal.Id)) changedGoalIds.Add(goal.Id);
-                            retryAdvanceFaulted = true;
-                            break;
-                        }
-                    }
-
-                    if (retryAdvanceFaulted)
-                        continue;
-                }
-
-                if (TrySkipGoalLeftWorkingSet(kernel, goal, totalTicks, "post-advance", tickLines, visit.FinishGoalWalk)) continue;
-
-                if (GoalKernelChange.Changed(beforeAdvance, kernel, goal.Id)) changedGoalIds.Add(goal.Id);
-                if (ReconcileAwaitingVerificationHold(kernel, goal, result.Outcome, totalTicks) is { } reconciledOutcome)
-                {
-                    changedGoalIds.Add(goal.Id);
-                    result = result with { Outcome = reconciledOutcome };
-                    ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
-                }
-
-                if (!AdmissionFactsPendingAdmission.IsPending(result)) ConductorTickStepLedger.Measure("walk-outcome-capacity", () => TrackGoalOutcomeAndCapacity(
-                    kernel,
-                    driver,
-                    goal,
-                    result.Outcome,
-                    _utcNow(),
-                    effectiveGoalStallThreshold,
-                    changedGoalIds,
-                    tickLines));
-
-                var slotIndex = serialRetryRan ? null : parallelLandingOutcome?.SlotIndex;
-                var goalProgressLine = FormatGoalProgressLine(label, result.Outcome, slotIndex);
-                goalProgressFields[goalProgressLine] = GoalProgressEventFields.From(goal.Id.Value, result.Outcome, slotIndex);
-                if (!AdmissionFactsPendingAdmission.IsPending(result) && ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(
-                    goal.Id.Value,
-                    goalProgressLine,
-                    lastGoalDisposition,
-                    changedGoalLines,
-                    ShouldAlwaysEmitDisposition(result.Outcome))))
-                {
-                    // Changed held advances are already included by the before/after comparison.
-                    if (!result.IsHeld)
-                        changedGoalIds.Add(goal.Id);
-                    Console.WriteLine($"[conduct --loop] Tick {totalTicks}: {label} [{policy.Name}] → {ConductorOutcomeText.Format(result.Outcome)}");
-                    ConductorTickStepLedger.Measure("walk-policy-decision", () => kernel.RecordGoalPolicyDecision(goal.Id, $"Batch loop tick {totalTicks}: {ConductorOutcomeText.Format(result.Outcome)}",
-                        VerifiedAcceptanceEscalationDecision.BuildTickOutcomePayload(result.Outcome)));
-                }
-
-                if (result.WasExecuted)        { tickAdvanced++; }
-                else if (result.IsHeld)        { tickHeld++; }
-                else if (result.WasEscalated)  { tickEscalated++; escalatedGoals.Add(goal.Id.Value); ConductorTickStepLedger.Measure("walk-reap", () => ReapGoalOnce(kernel, goal, reapedGoals, totalTicks, tickLines)); ConductorTickStepLedger.Measure("walk-set-aside", () => SetAside(kernel, driver, goal, GetSetAsideCondition(result), setAsideGoals, selfClearedSetAsideEntries, sweepResult)); }
-                else if (result.IsDone)        { tickDone++;      completedGoals.Add(goal.Id.Value); excludedGoals.Add(goal.Id.Value); }
-                ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
-                _heldVisitMemo.Refresh(kernel, goal.Id, policy.Name, result.Outcome);
-                visit.FinishGoalWalk(result.Outcome.GetType().Name);
+                WalkGoal(goal, walkPass);
             }
             goalWalkClock.Stop();
+            var (tickAdvanced, tickHeld, tickEscalated, tickRetried, tickDone) =
+                (walkPass.Advanced, walkPass.Held, walkPass.Escalated, walkPass.Retried, walkPass.Done);
+            var dispatchRecordWriteSkippedGoals = walkPass.DispatchRecordWriteSkippedGoals;
+            var dispatchRecordWriteBoundGoalIds = walkPass.DispatchRecordWriteBoundGoalIds;
             _stepLedger.LeavePhase();
             var goalWalkOwnerCpu = ReadProcessCpu() - goalWalkCpuStart;
             ObserveWorkerCapacityTick(kernel, effectiveGoalStallThreshold);
@@ -1775,7 +1767,7 @@ internal sealed partial class ConductorBatchLoop
             }
 
             EmitProgress(FormatPhaseTiming(totalTicks, "per-goal-walk", goalWalkClock.Elapsed,
-                $"goals={goalWalkTimings.Count} slowest={FormatSlowestGoalWalks(goalWalkTimings)} {FormatWalkSteps(goalWalkClock.Elapsed, goalWalkOwnerCpu)}", cpuMs: EndCpuPhase(goalWalkCpuStart, ref _tickCpuWalkMs)), tickLines);
+                $"goals={walkPass.Timings.Count} slowest={FormatSlowestGoalWalks(walkPass.Timings)} {FormatWalkSteps(goalWalkClock.Elapsed, goalWalkOwnerCpu)}", cpuMs: EndCpuPhase(goalWalkCpuStart, ref _tickCpuWalkMs)), tickLines);
 
             totalAdvanced  += tickAdvanced;
             totalHeld      += tickHeld;
@@ -1787,7 +1779,7 @@ internal sealed partial class ConductorBatchLoop
             if (watchInterval is not null)
             {
                 EmitWatchProgress(eligible, quiet, policy, watchInterval, stallWarningThreshold,
-                    liveChangeSnapshots, totalTicks, tickLines);
+                    walkPass.LiveChangeSnapshots, totalTicks, tickLines);
             }
 
             if (emitTickSummary)
