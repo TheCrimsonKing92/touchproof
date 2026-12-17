@@ -142,6 +142,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
             var kernel = new AgentOrchestratorKernel();
             var landing = CreateVerifiedSimpleGoal(kernel, "Update conductor runtime");
             var landed = false;
+            var drainPolls = 0;
             var waits = 0;
             var handoffs = 0;
             var gateAdmissions = 0;
@@ -194,6 +195,8 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                 readRelaunchDrainCap: () => null,
                 countLiveGroupedGates: () =>
                 {
+                    // A fault can retry the drain before it reaches the sleep callback.
+                    if (++drainPolls == 7) File.WriteAllText(stopPath, "relaunch did not hand off");
                     gate ??= OpenTrainGate();
                     return ConductorLiveGroupedGateCount.Count(grouped);
                 },
@@ -204,10 +207,15 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                 },
                 detachGoalRunningDispatches: (_, goal) =>
                 {
-                    var task = Reviewer(goal);
-                    kernel.RecordTaskProcessGracefullyDetached(goal.Id, task.Id,
-                        task.LastProcess! with { WasGracefullyDetachedByConductor = true });
-                    detachedAfter = now - DateTimeOffset.UnixEpoch;
+                    foreach (var task in goal.Tasks)
+                    {
+                        if (task.LastProcess is not { IsRunning: true, WasGracefullyDetachedByConductor: false } process)
+                            continue;
+
+                        kernel.RecordTaskProcessGracefullyDetached(goal.Id, task.Id,
+                            process with { WasGracefullyDetachedByConductor = true });
+                        detachedAfter = now - DateTimeOffset.UnixEpoch;
+                    }
                 },
                 selfRelaunchEnabled: true,
                 selfRelaunch: _ =>
@@ -266,7 +274,6 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                                     FinishProcess(idle!, Reviewer(idle!));
                                 break;
                         }
-                        if (waits >= 7) File.WriteAllText(stopPath, "relaunch did not hand off");
                         return false;
                     }));
 
