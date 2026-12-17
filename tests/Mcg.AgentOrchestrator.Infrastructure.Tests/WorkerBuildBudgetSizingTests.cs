@@ -65,6 +65,17 @@ public sealed class WorkerBuildBudgetSizingTests
     }
 
     [Fact]
+    public void Size_NoRequiredProjects_AppliesFloorEvenWithUsableHistory()
+    {
+        var result = WorkerBuildBudgetSizing.Size([], [Row(900_000, ["a.csproj"])], Floor, Ceiling);
+
+        Assert.Equal(Floor, result.Budget);
+        Assert.Equal(1, result.RowsUsed);
+        Assert.Empty(result.Estimates);
+        Assert.Contains("branch=floor (no required projects)", result.Derivation);
+    }
+
+    [Fact]
     public void Size_IneligibleRows_DoNotChangeEstimatesOrBudget()
     {
         var projects = new[] { "src/A.csproj", "src/B.csproj" };

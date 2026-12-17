@@ -36,6 +36,8 @@ internal static class ConductEventOperatorClassifier
             "program-health" when StartsWithToken("PROGRAM_HEALTH_CLEARED") => Outcome,
             CapabilityHealthMonitor.EventKind when StartsWithToken(CapabilityHealthMonitor.DegradedEvent) => Decision,
             CapabilityHealthMonitor.EventKind when StartsWithToken(CapabilityHealthMonitor.RestoredEvent) => Outcome,
+            "invariant-breach" when (StartsWithToken("INVARIANT_BREACH") || StartsWithToken("INVARIANT_CLEARED"))
+                && InvariantKind(tokens) == ConductorInvariantThresholds.FinishedUnreconciledKind => null,
             "invariant-breach" when StartsWithToken("INVARIANT_BREACH") => Decision,
             "invariant-breach" when StartsWithToken("INVARIANT_CLEARED") => Outcome,
             "remote-executor-health" when StartsWithToken("REMOTE_EXECUTOR_WARNING") => Decision,
@@ -159,6 +161,14 @@ internal static class ConductEventOperatorClassifier
         }
 
         return value;
+    }
+
+    private static string? InvariantKind(string[] tokens)
+    {
+        const string kindPrefix = "kind=";
+        return tokens.Length >= 2 && tokens[1].StartsWith(kindPrefix, StringComparison.Ordinal)
+            ? tokens[1][kindPrefix.Length..]
+            : null;
     }
 
     private static string? ClassifyStateLogDivergence(string[] tokens)
