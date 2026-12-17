@@ -2447,10 +2447,11 @@ public static partial class WorkerProcessJobs
     }
 
     private static bool DefaultTryKillPidTree(int processId)
-        => DefaultTryKillPidTree(processId, ReadHasExited, TryTaskkillProcessTree);
+        => DefaultTryKillPidTree(processId, ReadHasExited,
+            pid => TryKillWindowsProcessTree(pid, TryTaskkillProcessTree));
 
     internal static bool DefaultTryKillPidTree(
-        int processId, Func<int, bool> readHasExited, Func<int, bool> tryTaskkillProcessTree)
+        int processId, Func<int, bool> readHasExited, Func<int, bool> tryKillWindowsProcessTree)
     {
         try
         {
@@ -2466,7 +2467,7 @@ public static partial class WorkerProcessJobs
 
         if (OperatingSystem.IsWindows())
         {
-            return tryTaskkillProcessTree(processId);
+            return tryKillWindowsProcessTree(processId);
         }
 
         try
@@ -2485,6 +2486,25 @@ public static partial class WorkerProcessJobs
             return true;
         }
         catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool TryKillWindowsProcessTree(int processId, Func<int, bool> tryTaskkillProcessTree)
+    {
+        try
+        {
+            using var target = Process.GetProcessById(processId);
+            // Retain the target's identity across both stop paths so a retry cannot hit a reused PID.
+            _ = target.SafeHandle;
+            return tryTaskkillProcessTree(processId) || TryKillMatchedProcess(target);
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+        catch (Exception exception) when (exception is AggregateException || ProcessProbeFailure.IsNotLive(exception))
         {
             return false;
         }
