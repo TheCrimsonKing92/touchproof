@@ -43,6 +43,7 @@ internal static class BoardFillFiledEvent
         return $"BOARD_FILL_FILED backlog={Id8(draft.BacklogItemId)} draft={draft.Id} result={attempt.Result} " +
             $"goal={(attempt.GoalId is null ? "none" : Id8(attempt.GoalId))} " +
             $"depends={(depends.Length == 0 ? "none" : string.Join(',', depends))} " +
+            $"terminal={(attempt.Terminal ? "true" : "false")} " +
             "reason=" + string.Join(' ', attempt.Reason.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 }

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 public sealed class ConductorBoardFillFilingTests
@@ -137,18 +138,76 @@ public sealed class ConductorBoardFillFilingTests
         Assert.Empty(h.FilingEvents());
     }
 
+    [Fact]
+    public void Already_filed_backlog_item_is_retired_on_first_pass_at_target()
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var draft = h.Assessed();
+        h.Drafts.Item = h.Drafts.Item with { Status = BacklogItemStatus.Done };
+        h.Board = new(h.Policy.BoardFillTargetActiveGoals, new HashSet<string>());
+
+        var first = h.Host.AttemptFiling(draft.Id);
+        Assert.Equal("refused", first.Result);
+        Assert.Equal("not-fileable:backlog-changed", first.Reason);
+        Assert.True(first.Terminal);
+
+        h.Drafts.Clock.UtcNow = h.Drafts.Clock.UtcNow.AddMinutes(2);
+        h.Host.ServiceTick(h.Drafts.Kernel);
+        Assert.Null(h.Host.CurrentFiling);
+        var stored = Assert.Single(Assert.Single(h.Drafts.Store.ReadAll()).Filings!);
+        Assert.Equal(first.Id, stored.Id);
+        Assert.True(stored.Terminal);
+        Assert.Empty(h.Intake.Requests);
+        using var receipt = JsonDocument.Parse(Assert.Single(h.FilingEvents()));
+        Assert.Equal("decision", receipt.RootElement.GetProperty("operator").GetString());
+    }
+
+    [Fact]
+    public void Open_draft_at_target_stays_retryable_and_created_receipt_bypasses_capacity()
+    {
+        using var open = new BoardFillFilingTestFixture();
+        var openDraft = open.Assessed();
+        open.Board = new(open.Policy.BoardFillTargetActiveGoals, new HashSet<string>());
+
+        var refusal = open.Host.AttemptFiling(openDraft.Id);
+        Assert.Equal("refused", refusal.Result);
+        Assert.Equal("target-reached", refusal.Reason);
+        Assert.False(refusal.Terminal);
+        Assert.Empty(open.Intake.Requests);
+        open.Policy = open.Policy with { BoardFillMode = ConductorBoardFillMode.Shadow };
+        open.Host.ServiceTick(open.Drafts.Kernel);
+        using var receipt = JsonDocument.Parse(Assert.Single(open.FilingEvents()));
+        Assert.False(receipt.RootElement.TryGetProperty("operator", out _));
+
+        using var recovery = new BoardFillFilingTestFixture();
+        var recoveryDraft = recovery.Assessed();
+        var pending = recovery.Drafts.Store.BeginFiling(recoveryDraft.Id, recovery.Drafts.Clock.UtcNow);
+        var created = recovery.Intake.File(new(recoveryDraft.Id, recovery.Drafts.DraftPath, recoveryDraft.BacklogItemId), default);
+        recovery.Board = new(recovery.Policy.BoardFillTargetActiveGoals, new HashSet<string> { recoveryDraft.BacklogItemId });
+        recovery.Policy = recovery.Policy with { BoardFillMaxDraftsPerDay = 0 };
+        recovery.Drafts.Item = recovery.Drafts.Item with { UpdatedAt = recovery.Drafts.Item.UpdatedAt.AddMinutes(1) };
+        recovery.BeforeBoard = () => throw new InvalidOperationException("Committed replay needs no board read.");
+
+        var filed = recovery.Host.AttemptFiling(recoveryDraft.Id);
+        Assert.Equal(pending.Id, filed.Id);
+        Assert.Equal("filed", filed.Result);
+        Assert.Equal("replayed", filed.Intake!.Kind);
+        Assert.Equal(created.GoalId, filed.GoalId);
+        Assert.Single(recovery.Intake.Goals);
+    }
+
     [Theory]
-    [InlineData("mode", "mode-changed")]
-    [InlineData("target", "target-reached")]
-    [InlineData("cap", "daily-cap-reached")]
-    [InlineData("fileability", "not-fileable:changed")]
-    [InlineData("head", "stale-head")]
-    [InlineData("linked", "backlog-linked")]
-    [InlineData("owner", "not-fileable:owner-gated")]
-    [InlineData("missing-head", "main-head-unavailable")]
-    [InlineData("changed-backlog", "not-fileable:backlog-changed")]
-    [InlineData("missing-draft", "not-fileable:draft-missing")]
-    public void Immediate_recheck_refuses_without_intake(string fault, string reason)
+    [InlineData("mode", "mode-changed", false)]
+    [InlineData("target", "target-reached", false)]
+    [InlineData("cap", "daily-cap-reached", false)]
+    [InlineData("fileability", "not-fileable:changed", true)]
+    [InlineData("head", "stale-head", true)]
+    [InlineData("linked", "backlog-linked", true)]
+    [InlineData("owner", "not-fileable:owner-gated", true)]
+    [InlineData("missing-head", "main-head-unavailable", false)]
+    [InlineData("changed-backlog", "not-fileable:backlog-changed", true)]
+    [InlineData("missing-draft", "not-fileable:draft-missing", true)]
+    public void Immediate_recheck_refuses_without_intake(string fault, string reason, bool terminal)
     {
         using var h = new BoardFillFilingTestFixture();
         var draft = h.Assessed(fileable: fault != "fileability");
@@ -158,7 +217,10 @@ public sealed class ConductorBoardFillFilingTests
             case "target": h.Board = new(h.Policy.BoardFillTargetActiveGoals, new HashSet<string>()); break;
             case "cap": h.Policy = h.Policy with { BoardFillMaxDraftsPerDay = 0 }; break;
             case "head": h.Head = "moved"; break;
-            case "linked": h.Board = new(0, new HashSet<string> { draft.BacklogItemId }); break;
+            case "linked":
+                h.Board = new(h.Policy.BoardFillTargetActiveGoals, new HashSet<string> { draft.BacklogItemId });
+                h.Policy = h.Policy with { BoardFillMaxDraftsPerDay = 0 };
+                break;
             case "owner": h.Drafts.Item = h.Drafts.Item with { Tags = "owner-gated" }; break;
             case "missing-head": h.Head = null; break;
             case "changed-backlog": h.Drafts.Item = h.Drafts.Item with { UpdatedAt = h.Drafts.Item.UpdatedAt.AddMinutes(1) }; break;
@@ -167,14 +229,20 @@ public sealed class ConductorBoardFillFilingTests
         var result = h.Host.AttemptFiling(draft.Id);
         Assert.Equal("refused", result.Result);
         Assert.Equal(reason, result.Reason);
+        Assert.Equal(terminal, result.Terminal);
         Assert.Empty(h.Intake.Requests);
         Assert.Equal(fault == "head", Assert.Single(h.Drafts.Store.ReadAll()).StaleHead);
         h.Policy = h.Policy with { BoardFillMode = ConductorBoardFillMode.Shadow };
         h.Host.ServiceTick(h.Drafts.Kernel);
         var json = Assert.Single(h.FilingEvents());
         using var receipt = JsonDocument.Parse(json);
-        Assert.Equal(BoardFillFiledEvent.Format(draft, result), receipt.RootElement.GetProperty("detail").GetString());
-        Assert.Equal("decision", receipt.RootElement.GetProperty("operator").GetString());
+        Assert.Equal($"BOARD_FILL_FILED backlog={draft.BacklogItemId[..8]} draft={draft.Id} result=refused " +
+            $"goal=none depends=none terminal={(terminal ? "true" : "false")} reason={reason}",
+            receipt.RootElement.GetProperty("detail").GetString());
+        if (terminal)
+            Assert.Equal("decision", receipt.RootElement.GetProperty("operator").GetString());
+        else
+            Assert.False(receipt.RootElement.TryGetProperty("operator", out _));
     }
 
     [Theory]
@@ -218,7 +286,7 @@ public sealed class ConductorBoardFillFilingTests
         Assert.True(result.Dependencies![0].Applied);
         Assert.False(result.Dependencies[1].Applied);
         Assert.Contains(throws ? "dependency fault" : "dep err", result.Dependencies[1].Stderr);
-        Assert.Contains("depends=bbbbbbbb reason=dependency-failed:cccccccc", BoardFillFiledEvent.Format(draft, result));
+        Assert.Contains("depends=bbbbbbbb terminal=true reason=dependency-failed:cccccccc", BoardFillFiledEvent.Format(draft, result));
         Assert.Equal(2, Assert.Single(h.Drafts.Store.ReadAll()).Filings!.Single().Dependencies!.Count);
         var replay = h.Host.AttemptFiling(draft.Id);
         Assert.Equal("replayed", replay.Result);
@@ -245,7 +313,7 @@ public sealed class ConductorBoardFillFilingTests
         h.Host.ServiceTick(h.Drafts.Kernel);
         using var receipt = JsonDocument.Parse(Assert.Single(h.FilingEvents()));
         Assert.Equal($"BOARD_FILL_FILED backlog={draft.BacklogItemId[..8]} draft={draft.Id} result={kind} " +
-            $"goal={goal} depends=none reason={reason}", receipt.RootElement.GetProperty("detail").GetString());
+            $"goal={goal} depends=none terminal=true reason={reason}", receipt.RootElement.GetProperty("detail").GetString());
         Assert.Equal("decision", receipt.RootElement.GetProperty("operator").GetString());
         var stored = Assert.Single(h.Drafts.Store.ReadAll()).Filings!.Single();
         Assert.Equal(stdout, stored.Stdout);
