@@ -54,7 +54,7 @@ public sealed class ConductorBoardFillFilingRecoveryTests
         h.Policy = h.Policy with { BoardFillMode = ConductorBoardFillMode.Shadow };
         h.Host.ServiceTick(h.Drafts.Kernel);
         var filingEvent = Assert.Single(h.FilingEvents());
-        Assert.Contains("result=refused goal=none depends=none reason=board-unavailable", filingEvent);
+        Assert.Contains("result=refused goal=none depends=none terminal=false reason=board-unavailable", filingEvent);
         h.BeforeBoard = null;
         h.Policy = h.Policy with { BoardFillMode = ConductorBoardFillMode.File };
         Assert.Equal("filed", h.Host.AttemptFiling(draft.Id).Result);
