@@ -9,14 +9,66 @@ public sealed class FixtureGitHelperFunnelRoutingTests
     {
         if (!OperatingSystem.IsWindows()) return;
 
-        AssertParity(() =>
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
         {
-            using var fixture = new SoloAttributedFailureRouteFixture();
-            Assert.Equal("2", fixture.Git("rev-list", "--count", "HEAD"));
-            fixture.Git("rev-list", "--max-count=2", "HEAD");
-            return Snapshot(fixture.Repo, "main", "candidate");
-        }, ["config-set", "config-set", "add-all", "commit-message", "rev-parse",
-            "checkout-new", "add-paths", "commit-message", "rev-parse"], "rev-list");
+            var routedRepo = Directory.CreateDirectory(Path.Combine(root, "routed")).FullName;
+            var realRepo = Directory.CreateDirectory(Path.Combine(root, "real")).FullName;
+            const string identityName = "Solo Route Fixture";
+            const string identityEmail = "solo@example.invalid";
+            // Native Git inherits the acceptance host's identity unless the call supplies one.
+            var commitEnvironment = new Dictionary<string, string>(InProcessGitFunnelCensusShapeParityTests.IdentityDates)
+            {
+                ["GIT_AUTHOR_NAME"] = identityName,
+                ["GIT_AUTHOR_EMAIL"] = identityEmail,
+                ["GIT_COMMITTER_NAME"] = identityName,
+                ["GIT_COMMITTER_EMAIL"] = identityEmail
+            };
+
+            using var observation = InProcessGitFunnel.Observe();
+            CompareCall("init", "-q", "-b", "main", "--template=");
+            CompareCall("config", "user.name", identityName);
+            CompareCall("config", "user.email", identityEmail);
+            WriteFile("Sample.Tests.csproj", "<Project />");
+            CompareCall("add", ".");
+            CompareCall("commit", "-m", "Baseline");
+            CompareCall("rev-parse", "HEAD");
+            CompareCall("checkout", "-b", "candidate");
+            WriteFile("README.md", "candidate");
+            CompareCall("add", "README.md");
+            CompareCall("commit", "-m", "Candidate");
+            CompareCall("rev-parse", "HEAD");
+            CompareCall("rev-parse", "HEAD^{tree}");
+            CompareCall("rev-list", "--count", "HEAD");
+            CompareCall("rev-list", "--max-count=2", "HEAD");
+
+            Assert.Equal(["init", "config-set", "config-set", "add-all", "commit-message", "rev-parse",
+                "checkout-new", "add-paths", "commit-message", "rev-parse", "rev-parse", "rev-list-count"],
+                observation.Served);
+            Assert.Equal(["rev-list"], observation.Launched);
+            Assert.Equal(Snapshot(realRepo, "main", "candidate"), Snapshot(routedRepo, "main", "candidate"));
+
+            void WriteFile(string path, string content)
+            {
+                File.WriteAllText(Path.Combine(routedRepo, path), content);
+                File.WriteAllText(Path.Combine(realRepo, path), content);
+            }
+
+            void CompareCall(params string[] arguments)
+            {
+                var real = GitCli.RunDirect(realRepo, null, commitEnvironment, arguments);
+                var routed = InfrastructureTestSupport.RunFixtureGit(routedRepo, arguments,
+                    () => GitCli.RunDirect(routedRepo, null, commitEnvironment, arguments), commitEnvironment);
+                Assert.True(real.Succeeded && !real.DrainTimedOut, real.Error);
+                Assert.True(routed.Succeeded && !routed.DrainTimedOut, routed.Error);
+                Assert.Equal(real.Output.ReplaceLineEndings("\n"), routed.Output.ReplaceLineEndings("\n"));
+                Assert.Equal(real.Error.ReplaceLineEndings("\n"), routed.Error.ReplaceLineEndings("\n"));
+            }
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(root);
+        }
     }
 
     [Fact]

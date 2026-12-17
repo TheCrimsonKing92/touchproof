@@ -6,6 +6,8 @@ internal sealed record AuthorOwnerQuestionHold(
     string TargetKind, string TargetId, string Reason, string Question,
     string Recommendation, OwnerQuestionReversibility Reversibility)
 {
+    internal const string UnownedActionReason = "recommendation-assigns-unowned-action";
+
     internal string BlastRadius => $"{Reversibility switch
     {
         OwnerQuestionReversibility.Reversible => "reversible",
@@ -45,8 +47,16 @@ internal sealed record AuthorOwnerQuestionHold(
         recommendationStart += recommendationMarker.Length;
         if (recommendationStart == blocker.Length) return null;
 
-        return new(item[..colon], item[(colon + 1)..], reason, question,
-            blocker[recommendationStart..], Classify(reason));
+        var recommendation = blocker[recommendationStart..];
+        var reversibility = Classify(reason);
+        if (reversibility == OwnerQuestionReversibility.Reversible &&
+            AuthorRecommendationActionClassifier.AssignsUnownedAction(recommendation))
+        {
+            reason = UnownedActionReason;
+            reversibility = OwnerQuestionReversibility.Irreversible;
+        }
+
+        return new(item[..colon], item[(colon + 1)..], reason, question, recommendation, reversibility);
     }
 
     internal static OwnerQuestionReversibility Classify(string reason) => reason switch

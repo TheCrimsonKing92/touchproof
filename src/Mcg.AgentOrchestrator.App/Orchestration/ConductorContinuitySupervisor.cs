@@ -362,6 +362,7 @@ internal sealed partial class ConductorContinuitySupervisor(
             var launchCheckpoint = resolverObservationHandoff;
             resolverObservationHandoff = null;
             ConductorSupervisorProcessResult result;
+            ActivationDeliberateStopOutcome? pendingStopOutcome = null;
             string? launchFailure = null;
             string? stallFailure = null;
             var silenceWindow = successor is not null || restoring ? ResolveActivationSilenceWindow(args) : null;
@@ -610,14 +611,23 @@ internal sealed partial class ConductorContinuitySupervisor(
                         currentBuild.Lease?.Dispose();
                         var previousBuild = currentBuild;
                         currentBuild = candidateBuild;
-                        if (activation.DeliberateStop) appliedUpgrade = null;
-                        if (activation.Adopted)
+                        ActivationDeliberateStopOutcome? adoptedStop = null;
+                        if (activation.DeliberateStop)
                         {
                             appliedUpgrade = null;
-                            if (activation.ProbeSkippedReason is { } skipReason)
+                            var final = activationMonitor.Snapshot();
+                            var stopOutcome = ActivationDeliberateStopOutcome.Decide(candidateBuild, final.Ticks,
+                                _activationHealthyTicks, final.AdmissionHealth.State, final.AdmissionHealthyAtLastTick, final.Probe);
+                            if (stopOutcome.MeetsBar) adoptedStop = stopOutcome;
+                            else pendingStopOutcome = stopOutcome;
+                        }
+                        if (activation.Adopted || adoptedStop is not null)
+                        {
+                            appliedUpgrade = null;
+                            if ((activation.ProbeSkippedReason ?? adoptedStop?.ProbeSkippedReason) is { } skipReason)
                                 RecordProbeSkipped(skipReason, candidateBuild, previousBuild);
                             RecordActivation("adopted", attempt, candidateBuild, previousBuild,
-                                null, activation.Detail, silenceWindow);
+                                null, adoptedStop?.AdoptedDetail ?? activation.Detail, silenceWindow);
                             NoteAdoptedBuild(candidateBuild);
                             ConductorSupervisorActiveChild? handoffChild = null;
                             if (!runTask.IsCompleted && supervisorHandoff is not null)
@@ -776,6 +786,7 @@ internal sealed partial class ConductorContinuitySupervisor(
 
             if (stallFailure is null && (observedCleanExit || inheritedArtifactOnly) && artifact is { RestartRequested: false })
             {
+                pendingStopOutcome?.RecordSuperseded(this, attempt, null, null, silenceWindow);
                 Record("stopped", observedCleanExit ? "completed" : "exit-unobserved", attempt,
                     artifact.StopReason, result.ProcessId, stdoutPath, stderrPath);
                 return observedCleanExit ? 0 : 1;
@@ -945,6 +956,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                 if (stagingFailed && handedOffRelaunch is not null)
                     carriedRelaunch = handedOffRelaunch.ScheduleRetry($"attempt={attempt} carried=true", TryAppendConductEvent,
                         commit => PendingSelfRelaunchState.WriteGivenUp(artifactPath, commit));
+                pendingStopOutcome?.RecordSuperseded(this, attempt, pendingSuccessor, currentBuild, silenceWindow);
                 if (carriedRelaunch is null && appliedUpgrade is null && await TryHandOffSupervisionAsync(args, workingDirectory, outputDirectory,
                     pendingSuccessor, renewalsWithoutProgress, blockedActivationCommit,
                     cancellationToken, resolverObservationHandoff: resolverObservationHandoff).ConfigureAwait(false))
