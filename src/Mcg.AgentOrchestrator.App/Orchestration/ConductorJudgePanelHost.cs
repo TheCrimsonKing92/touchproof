@@ -11,6 +11,7 @@ internal sealed partial class ConductorJudgePanelHost
     private readonly ConductEventLogWriter _conduct;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly Dictionary<string, string> _reportedSuspensions = new(StringComparer.Ordinal);
     private PanelCase? _running;
     private Task? _round;
     internal Task? CurrentCase => _round;
@@ -47,6 +48,7 @@ internal sealed partial class ConductorJudgePanelHost
             _store.ExpireStale(now, _running?.Id);
             Harvest(kernel);
             ReportTerminals();
+            ReportSuspensions();
         });
         DetectTriggers(onlyGoalId);
         if (_round is not null) return;
@@ -71,6 +73,24 @@ internal sealed partial class ConductorJudgePanelHost
         }
         // Reservation happens before launch. Reading a result happens only after IsCompleted in Harvest.
         _round = Task.Run(() => Task.WhenAll(launches.Select(judge => RunJudge(claim, judge))));
+    }
+
+    private void ReportSuspensions()
+    {
+        foreach (var judge in _judges)
+        {
+            var health = _store.Health(judge.Judge);
+            if (!ConductorJudgeSuspensionEvent.IsAtCap(health))
+                continue;
+
+            var eventId = ConductorJudgeSuspensionEvent.EventId(health);
+            if (_reportedSuspensions.TryGetValue(judge.Judge, out var reportedId) && reportedId == eventId)
+                continue;
+
+            if (_conduct.AppendRequired(ConductorJudgeSuspensionEvent.Kind, null,
+                ConductorJudgeSuspensionEvent.Detail(health), _utcNow(), eventId))
+                _reportedSuspensions[judge.Judge] = eventId;
+        }
     }
 
     private async Task RunJudge(PanelCase claim, IConductorPanelJudgeRunner judge)

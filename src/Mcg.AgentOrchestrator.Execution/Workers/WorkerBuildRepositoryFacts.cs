@@ -36,7 +36,7 @@ internal static class WorkerBuildRepositoryFacts
     {
         var paths = Git(root, "diff", "--name-only", "-z", "--no-renames", baseline, "--")
             .Split('\0', StringSplitOptions.RemoveEmptyEntries).ToList();
-        if (WorktreeChangeSetScanner.TryReadStatus(root, "WorkerBuildRepositoryFacts.Git", out var scanned, out var deadline))
+        if (WorktreeChangeSetScanner.TryReadTickStatus(root, "WorkerBuildRepositoryFacts.Git", out var scanned, out var deadline))
         {
             paths.AddRange(scanned.Tracked.Where(entry => entry.Worktree != ' ').Select(entry => entry.Path));
             paths.AddRange(scanned.Tracked.Where(entry => entry.Index != ' ').Select(entry => entry.Path));
