@@ -1608,6 +1608,7 @@ public static partial class WorkerProcessJobs
 
     private static bool TryKillOrFallbackAndWait(int processId, TimeSpan timeout, bool allowProtectedDescendant)
     {
+        using var exitObservation = OperatingSystem.IsWindows() ? TryRetainProcessForExitWait(processId) : null;
         if (!TryKillOrFallback(processId, allowProtectedDescendant, markRegistryReleased: true, out _))
         {
             return false;
@@ -1616,7 +1617,7 @@ public static partial class WorkerProcessJobs
         var deadline = DateTimeOffset.UtcNow.Add(timeout);
         while (DateTimeOffset.UtcNow < deadline)
         {
-            if (!IsProcessRunning(processId))
+            if (HasConfirmedExit())
             {
                 return true;
             }
@@ -1624,7 +1625,26 @@ public static partial class WorkerProcessJobs
             Thread.Sleep(50);
         }
 
-        return !IsProcessRunning(processId);
+        return HasConfirmedExit();
+
+        // A Windows exit code can be available before the process handle is signaled.
+        bool HasConfirmedExit() => exitObservation?.WaitForExit(0) ?? !IsProcessRunning(processId);
+    }
+
+    private static Process? TryRetainProcessForExitWait(int processId)
+    {
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(processId);
+            _ = process.SafeHandle;
+            return process;
+        }
+        catch (Exception exception) when (ProcessProbeFailure.IsNotLive(exception))
+        {
+            process?.Dispose();
+            return null;
+        }
     }
 
     public static void Release(int processId)

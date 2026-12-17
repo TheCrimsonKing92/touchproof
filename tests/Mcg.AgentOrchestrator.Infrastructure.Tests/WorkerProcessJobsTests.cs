@@ -2776,7 +2776,8 @@ public sealed class WorkerProcessJobsTests : IDisposable
             Assert.False(wrapper.HasExited);
             Assert.True(WorkerProcessJobs.TryKillOrFallbackAndWait(wrapper.Id, TestHangGuard.Bound),
                 $"Fallback stop did not confirm exit for ready wrapper {wrapper.Id}.");
-            Assert.True(wrapper.HasExited);
+            Assert.True(wrapper.HasExited,
+                $"Fallback stop returned success before the exit handle for wrapper {wrapper.Id} was signaled.");
             Assert.Equal(2, fallbackRequests);
         }
         finally
