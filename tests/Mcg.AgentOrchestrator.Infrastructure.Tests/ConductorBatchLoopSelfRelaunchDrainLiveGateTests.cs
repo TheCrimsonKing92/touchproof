@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -77,6 +78,16 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
     }
 
     [Xunit.Fact]
+    public void IdleGoal_PendingOperatorIntent_DefersFollowUpDuringGateOnlyDrain()
+    {
+        var result = RunIdleScenario(queueIdleGoalIntent: true);
+
+        Assert.Empty(result.FollowUps);
+        Assert.Equal(OperatorIntentStatus.Pending, result.IdleGoalIntentStatus);
+        Assert.Equal(1, result.Handoffs);
+    }
+
+    [Xunit.Fact]
     public void IdleGoalSelection_SkipsLiveDispatchAndOwnGateGoals_AdmitsNoGate()
     {
         var result = RunIdleScenario(includeExcludedGoals: true);
@@ -123,13 +134,18 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
         Assert.Equal(0, result.Handoffs);
     }
 
-    private static IdleScenarioResult RunIdleScenario(bool includeExcludedGoals = false, bool detachAtCap = false)
+    private static IdleScenarioResult RunIdleScenario(
+        bool includeExcludedGoals = false, bool detachAtCap = false, bool queueIdleGoalIntent = false)
     {
         var root = CreateTempDirectory("relaunch-idle-evidence");
         try
         {
             var now = DateTimeOffset.UnixEpoch;
             var stopPath = Path.Combine(root, "stop");
+            const string idleGoalIntentId = "idle-goal-isolation";
+            var intentStore = queueIdleGoalIntent
+                ? new SqliteOperatorIntentStore(Path.Combine(root, "intents.db"), Path.Combine(root, "wake"), utcNow: () => now)
+                : null;
             var holders = new AcceptanceHolderExitFixture();
             var grouped = new ConductorGroupedGateAttemptCoordinator(
                 Path.Combine(root, "gates"), generationId: 111, isProcessAlive: pid => pid == 222,
@@ -192,6 +208,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
 
             var output = AsyncLocalConsoleRouter.Capture(() => new ConductorBatchLoop(
                 utcNow: () => now,
+                operatorIntents: intentStore is null ? null : new OperatorIntentCoordinator(intentStore, utcNow: () => now),
                 readRelaunchDrainCap: () => null,
                 countLiveGroupedGates: () =>
                 {
@@ -239,7 +256,19 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                                 break;
                             case 2:
                                 Assert.Empty(followUps);
-                                completion.RequiredHandleForTests(idle!.Id.Value).CompleteForTests();
+                                var idleGoalId = idle!.Id.Value;
+                                var idleEvidence = completion.RequiredHandleForTests(idleGoalId);
+                                idleEvidence.CompleteForTests();
+                                if (intentStore is not null)
+                                {
+                                    Assert.True(File.Exists(idleEvidence.Attempt.ResultPath));
+                                    var payload = JsonSerializer.Serialize(
+                                        new GoalIsolationOperatorIntentPayload("solo", "Operator requested isolation"),
+                                        OperatorIntentJson.Options);
+                                    intentStore.EnqueueAsync(new OperatorIntentRecord(
+                                        idleGoalIntentId, idleGoalIntentId, OperatorIntentVerbs.GoalIsolation, idleGoalId,
+                                        null, payload, [], "operator", "test", "local-process", now)).GetAwaiter().GetResult();
+                                }
                                 if (gated is not null)
                                 {
                                     completion.RequiredHandleForTests(gated.Id.Value).CompleteForTests();
@@ -282,7 +311,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                 busy is null ? null : Reviewer(busy).LastDispatch,
                 gated is null ? null : Reviewer(gated).LastDispatch,
                 staleEvidenceAttempts.Select(entry => (entry.Value, focused.TryReadLatest(entry.Key.Value)?.AttemptId)).ToArray(),
-                completion.HeldCount);
+                completion.HeldCount, intentStore?.GetAsync(idleGoalIntentId).GetAwaiter().GetResult()?.Status);
 
             ConductorGroupedGateAttempt OpenTrainGate()
             {
@@ -356,7 +385,8 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
         bool IdleWorkerCheckpointedBeforeWait, int GateAdmissions, int Handoffs, bool DetachedAtHandoff,
         TimeSpan? DetachedAfter, TaskDispatchRecord? OriginalBusyDispatch, TaskDispatchRecord? FinalBusyDispatch,
         TaskDispatchRecord? BusyGoalReviewerDispatch, TaskDispatchRecord? GatedGoalDispatch,
-        IReadOnlyList<(string Finished, string? Latest)> StaleEvidenceAttempts, int PendingFocusedEvidenceAttempts);
+        IReadOnlyList<(string Finished, string? Latest)> StaleEvidenceAttempts, int PendingFocusedEvidenceAttempts,
+        OperatorIntentStatus? IdleGoalIntentStatus);
 
     private static ScenarioResult RunScenario(
         string kind, bool publishExit, bool runningDispatch, bool neverPublish = false)

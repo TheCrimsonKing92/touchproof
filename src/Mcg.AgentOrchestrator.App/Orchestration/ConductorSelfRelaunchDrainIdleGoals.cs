@@ -10,10 +10,13 @@ internal static class ConductorSelfRelaunchDrainIdleGoals
         IEnumerable<Goal> scoped, AgentOrchestratorKernel kernel, ConductorDriver driver,
         ConductorAutonomyPolicy policy, GoalProjectionCache projectionCache, int tick,
         TerminalGoalSweepResult? sweepResult, string relaunchGoalId,
-        Func<bool> stopRequested, Action<Goal, GoalWalkPass> walkGoal, HashSet<TaskId> idleDrainWorkerTaskIds)
+        Func<bool> stopRequested, Action<Goal, GoalWalkPass> walkGoal, HashSet<TaskId> idleDrainWorkerTaskIds,
+        IReadOnlyList<OperatorIntentRecord>? pendingIntents)
     {
+        // A gate-only hold can skip intent servicing. Leave captured targets for the boundary.
+        var pendingIntentGoalIds = pendingIntents?.Select(intent => intent.GoalId).ToHashSet(StringComparer.Ordinal);
         using var planMemo = driver.BeginTestImpactPlanTick();
-        var selected = Select(scoped,
+        var selected = Select(scoped.Where(goal => pendingIntentGoalIds?.Contains(goal.Id.Value) != true),
             goal => ConductorWorkingSet.IsLoopEligibleGoal(goal, driver, projectionCache),
             driver, policy);
         if (selected.Count == 0) return false;

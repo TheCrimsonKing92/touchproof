@@ -360,6 +360,7 @@ internal sealed partial class ConductorBatchLoop
         }
         DateTimeOffset? selfRelaunchDrainStartedAt = null;
         var idleDrainWorkerTaskIds = new HashSet<TaskId>();
+        IReadOnlySet<string>? lastIntentUnavailableGoalIds = null;
         var selfRelaunchDrainCap = new SelfRelaunchDrainCapState(
             ResolveRelaunchDrainCap(_readRelaunchDrainCap()));
         ConductorUpgradeDrainEpisode? upgradeDrain = null;
@@ -778,9 +779,10 @@ internal sealed partial class ConductorBatchLoop
             ConductorSelfRelaunchDrainIdleGoals.Walk(
                 ConductorWorkingSet.SelectPreWalkGoals(kernel.Goals, onlyGoalId, intents,
                     sweepTerminalizedGoalIds, checkpointHeldGoals, excludedGoals, setAsideGoals)
-                    .Where(goal => !intents.ChangedGoalIds.Contains(goal.Id)),
+                    .Where(goal => !intents.ChangedGoalIds.Contains(goal.Id) &&
+                        lastIntentUnavailableGoalIds?.Contains(goal.Id.Value) != true),
                 kernel, driver, policy, goalProjectionCache, tick, sweepResult, pendingSelfRelaunch!.GoalId,
-                watchSleep.IsStopRequested, WalkGoal, idleDrainWorkerTaskIds);
+                watchSleep.IsStopRequested, WalkGoal, idleDrainWorkerTaskIds, _operatorIntents?.CaptureGoalBatch());
 
         SelfRelaunchDrainOutcome DrainSelfRelaunch(int tick, Func<bool> walkIdleGoals)
         {
@@ -1198,6 +1200,8 @@ internal sealed partial class ConductorBatchLoop
                 ? ServiceOperatorIntentBoundary(kernel, driver, onlyGoalId, checkpointHeldGoals,
                     nextTick, persistTick, persistGoalTick, checkpointGoalTick, busyWriteDelay)
                 : new ConductorOperatorIntentBoundary.Result();
+            if (ranIntentBoundaryAtTickStart)
+                lastIntentUnavailableGoalIds = intentBoundary.UnavailableGoalIds;
             intentBoundary.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries,
                 escalatedGoals, completedGoals, reapedGoals, goalProjectionCache);
             intentBoundaryClock.Stop();
@@ -1262,6 +1266,7 @@ internal sealed partial class ConductorBatchLoop
                             intentBoundary = ServiceOperatorIntentBoundary(
                                 kernel, driver, onlyGoalId, checkpointHeldGoals, nextTick,
                                 persistTick, persistGoalTick, checkpointGoalTick, busyWriteDelay);
+                            lastIntentUnavailableGoalIds = intentBoundary.UnavailableGoalIds;
                             intentBoundary.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries,
                                 escalatedGoals, completedGoals, reapedGoals, goalProjectionCache);
                             foreach (var line in intentBoundary.Lines) EmitProgress(line);
