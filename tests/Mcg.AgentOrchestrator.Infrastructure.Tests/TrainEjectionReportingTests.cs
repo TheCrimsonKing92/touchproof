@@ -139,6 +139,85 @@ public sealed class TrainEjectionReportingTests
     }
 
     [Theory]
+    [InlineData("Reconciled", false)]
+    [InlineData("Running", true)]
+    [InlineData("Reconciled", true)]
+    public void EndedTrainAttempt_WaitingHoldReturnsRawReason(string outcome, bool reconciled)
+    {
+        using var fixture = new Fixture();
+        fixture.EjectNewest();
+        var goalId = fixture.Goals[2].Id;
+        var held = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, Fixture.WaitingReason, "capacity");
+        Assert.EndsWith("surviving-receipt=pending",
+            TrainEjectionReport.DescribeWaitingHold(fixture.Driver, goalId, held, held.Reason));
+
+        ConductorGroupedGateAttemptCoordinator.Save(fixture.Attempt with
+        {
+            Outcome = outcome,
+            ReconciledAt = reconciled ? fixture.Initial.CompletedAt.AddMinutes(1) : null
+        });
+
+        Assert.Equal(held.Reason, TrainEjectionReport.DescribeWaitingHold(fixture.Driver, goalId, held, held.Reason));
+        Assert.Equal(fixture.InFlightDetail, TrainEjectionReport.DescribeHold(fixture.Root, goalId, fixture.InFlightDetail));
+    }
+
+    [Fact]
+    public void UnrelatedLaterTrain_WaitingHoldReturnsRawReason()
+    {
+        using var fixture = new Fixture();
+        fixture.EjectNewest();
+        fixture.ReconcileAttempt();
+        fixture.StartUnrelatedTrain();
+        var goalId = fixture.Goals[2].Id;
+        var held = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, Fixture.WaitingReason, "capacity");
+
+        Assert.Equal(held.Reason, TrainEjectionReport.DescribeWaitingHold(fixture.Driver, goalId, held, held.Reason));
+        Assert.Equal(fixture.InFlightDetail, TrainEjectionReport.DescribeHold(fixture.Root, goalId, fixture.InFlightDetail));
+    }
+
+    [Fact]
+    public void LiveTrainAttempt_WaitingHoldKeepsPendingEjectionLabel()
+    {
+        using var fixture = new Fixture();
+        fixture.EjectNewest();
+        var goalId = fixture.Goals[2].Id;
+        var held = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, Fixture.WaitingReason, "capacity");
+
+        var label = $"ejected from train {fixture.Original.Value} reason=RedNewestMember surviving-receipt=pending";
+        Assert.Equal(label, TrainEjectionReport.DescribeWaitingHold(fixture.Driver, goalId, held, held.Reason));
+        Assert.Equal(label, TrainEjectionReport.DescribeHold(fixture.Root, goalId, fixture.InFlightDetail));
+    }
+
+    [Fact]
+    public void EndedTrainAttempt_DescribeWaitingResultKeepsAcceptanceQueueOwnerAndRawReason()
+    {
+        using var fixture = new Fixture();
+        fixture.EjectNewest();
+        var goalId = fixture.Goals[2].Id;
+        const string reason = "acceptance width 1 reached; live acceptance occupants goal:b3c41184; retry on next conduct tick";
+        var held = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, reason, "capacity")
+        {
+            Owner = ConductorHoldOwner.AcceptanceQueue
+        };
+        var result = new ConductorAdvanceResult(goalId.Value, goalId.Value[..8], "test", held);
+        var pending = TrainEjectionReport.DescribeWaitingResult(fixture.Driver, goalId, result);
+        var pendingHold = Assert.IsType<ConductorAdvanceOutcome.Held>(pending.Outcome);
+        Assert.EndsWith("surviving-receipt=pending", pendingHold.Reason);
+        Assert.Equal(ConductorHoldOwner.AcceptanceQueue, pendingHold.Owner);
+
+        fixture.ReconcileAttempt();
+
+        var described = TrainEjectionReport.DescribeWaitingResult(fixture.Driver, goalId, result);
+
+        Assert.Same(result, described);
+        var outcome = Assert.IsType<ConductorAdvanceOutcome.Held>(described.Outcome);
+        Assert.Equal(ConductorHoldOwner.AcceptanceQueue, outcome.Owner);
+        Assert.Equal(reason, outcome.Reason);
+        Assert.Equal(reason, TrainEjectionReport.OriginalHoldReason(outcome));
+        Assert.Equal(held, TrainEjectionReport.DescribeWaitingResult(fixture.Driver, goalId, pending).Outcome);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ReAdmission_AfterSweep_DoesNotRestorePreviousEjection(bool grouped)
@@ -283,6 +362,27 @@ public sealed class TrainEjectionReportingTests
 
         internal void EjectNewest() => Store.RecordEjections(AttemptId,
             [new(Goals[2].Id, MergeTrainEjectionReason.RedNewestMember, [], "Dropped after RED receipt original-receipt.")]);
+
+        internal void StartUnrelatedTrain()
+        {
+            var attempt = Coordinator.Create("train", Attempt.Members.Take(2).Select(member =>
+                member.ToProjection(Attempt.MainRevision)).ToArray(), Attempt.MainRevision,
+                new string('f', 40), Attempt.ManifestIdentity, "unrelated-train", _worktree,
+                ConductorAutonomyPolicy.Conservative) with
+            {
+                StartedAt = Initial.CompletedAt,
+                OwnerProcessStartedAt = Initial.CompletedAt.AddSeconds(1),
+                OwnerProcessId = 4244
+            };
+            ConductorGroupedGateAttemptCoordinator.Save(attempt);
+        }
+
+        internal void ReconcileAttempt() =>
+            ConductorGroupedGateAttemptCoordinator.Save(Attempt with
+            {
+                Outcome = "Reconciled",
+                ReconciledAt = Started.AddMinutes(2)
+            });
 
         internal ConductorAdvanceOutcome.Held CompletionBuildHold(GoalLifecycleState state)
         {
