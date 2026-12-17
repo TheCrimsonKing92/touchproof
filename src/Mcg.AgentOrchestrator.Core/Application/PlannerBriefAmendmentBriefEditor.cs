@@ -21,13 +21,14 @@ internal static class PlannerBriefAmendmentBriefEditor
         : StringComparer.Ordinal;
 
     internal static (string Text, string? Reason) Apply(GoalBriefVersion brief, PlannerBriefAmendmentPayload amendment,
-        OperatorScopeGrantBriefEdit? scopeGrantEdit)
+        OperatorScopeGrantBriefEdit? scopeGrantEdit, IReadOnlyList<GoalBriefVersion> briefHistory)
     {
         var proposed = amendment.ProposedText;
         if (string.IsNullOrWhiteSpace(proposed))
             throw new PlannerBriefAmendmentAcceptRejectedException("The amendment has no stored proposed text.");
         var grant = scopeGrantEdit?.Target as PlannerAmendmentScopeGrant;
-        if (brief.Version > amendment.RequestedBriefVersion && grant?.IsContinuation != true)
+        if (brief.Version > amendment.RequestedBriefVersion && grant?.IsContinuation != true &&
+            !TargetsUnchangedCriterion(brief, amendment, briefHistory))
             throw new PlannerBriefAmendmentAcceptRejectedException(
                 $"The amendment targets brief v{amendment.RequestedBriefVersion}, but the current brief is v{brief.Version}.");
 
@@ -105,6 +106,20 @@ internal static class PlannerBriefAmendmentBriefEditor
         if (!AcceptanceCriteriaParser.ParseDeclared(revised).SequenceEqual(expected, StringComparer.Ordinal))
             throw new PlannerBriefAmendmentAcceptRejectedException(ScopeChangesCriteria);
         return (revised, null);
+    }
+
+    private static bool TargetsUnchangedCriterion(GoalBriefVersion brief, PlannerBriefAmendmentPayload amendment,
+        IReadOnlyList<GoalBriefVersion> briefHistory)
+    {
+        var requestedBrief = briefHistory.FirstOrDefault(version => version.Version == amendment.RequestedBriefVersion);
+        if (requestedBrief is null)
+            return false;
+
+        var requestedCriteria = AcceptanceCriteriaParser.ParseDeclared(requestedBrief.Text);
+        var currentCriteria = AcceptanceCriteriaParser.ParseDeclared(brief.Text);
+        var index = amendment.CriterionIndex;
+        return requestedCriteria.Count == currentCriteria.Count && index >= 1 && index <= currentCriteria.Count &&
+            string.Equals(requestedCriteria[index - 1], currentCriteria[index - 1], StringComparison.Ordinal);
     }
 
     internal static string[]? GetScopeOnlyAdditions(PlannerBriefAmendmentPayload amendment)
@@ -219,7 +234,8 @@ internal static class PlannerBriefAmendmentAnswer
             throw new PlannerBriefAmendmentAcceptRejectedException(
                 "An answered amendment can only be accepted while it is waiting for a brief revision.");
 
-        var (text, reason) = PlannerBriefAmendmentBriefEditor.Apply(goal.AuthoritativeBrief, request.Amendment!, scopeGrantEdit);
+        var (text, reason) = PlannerBriefAmendmentBriefEditor.Apply(
+            goal.AuthoritativeBrief, request.Amendment!, scopeGrantEdit, goal.BriefVersions);
         try
         {
             kernel.ReviseGoalBrief(goal.Id, text, reason ?? note);
