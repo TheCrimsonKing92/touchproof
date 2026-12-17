@@ -7,6 +7,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class AuthorScopeGrantEligibility
 {
     internal const string AmendmentFork = "planner-brief-amendment";
+    internal const string CriterionRewriteFork = "planner-criterion-rewrite";
     internal const string WorkerFork = "worker-file-request";
     internal const string Disposition = "scope-add:";
     internal const string Rejection = "author-grant-ineligible";
@@ -19,6 +20,12 @@ internal static class AuthorScopeGrantEligibility
         """\x60(?<path>[^\x60\r\n]+?):(?<line>[0-9]+)\x60|(?<![\w:/\\.-])(?<path>[\w./\\:-]+):(?<line>[0-9]+)(?![\w:-])""",
         RegexOptions.CultureInvariant);
     private static readonly Regex QuotedPath = new(@"\x60(?<path>[^\x60\r\n]+)\x60", RegexOptions.CultureInvariant);
+    private static readonly Regex RewriteCriterionIndex = new(
+        @"\A\s*(?:(?<index>[0-9]+)[.)](?=\s|$)|criterion\s+#?\s*(?<index>[0-9]+)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex RewritePathToken = new(
+        """\x60[^\x60\r\n]+\x60|[\w./\\:*?\[\]-]*[/\\][\w./\\:*?\[\]-]+|[\w-]*(?:\.[\w-]+)+(?::[0-9]+)?|(?<bare>[\w-]+(?::[0-9]+)?)""",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private const string WorkerRequestTarget = """(?:\x60[^\x60\r\n]+\x60|[\w./\\:-]+)""";
     private const string WorkerEditAction = "(?:edit|modify|change|update|touch|include|add)";
     // Bind targets to the request's action and its file list. Other citations supply evidence.
@@ -70,6 +77,9 @@ internal static class AuthorScopeGrantEligibility
 
     internal sealed record Candidate(string ForkKind, string Purpose, IReadOnlyList<Result> Paths, string? RejectionReason)
     {
+        internal (string Current, string Proposed)? CriterionRewrite { get; init; }
+        internal bool AcceptsAmendment => ForkKind is AmendmentFork or CriterionRewriteFork;
+
         internal bool Eligible => RejectionReason is null && Paths.Count > 0 && Paths.All(path => path.Eligible);
         internal string Describe() => string.Join("\n", Paths.SelectMany(path => path.Eligible
             ? new[] { $"{path.CanonicalPath}=eligible ({path.Citation}, base {path.BaseRevision})" }
@@ -87,9 +97,25 @@ internal static class AuthorScopeGrantEligibility
             return null;
         var workerRequests = amendment ? null : FileRequest.Matches(question);
         var forkKind = amendment ? AmendmentFork : WorkerFork;
+        (string Current, string Proposed)? rewrite = null;
+        (string Path, bool Bare)[]? rewritePaths = null;
         var paths = amendment
             ? request.Amendment is { } proposal ? PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(proposal) : null
             : ExtractWorkerFileRequestPaths(workerRequests!, brief);
+        if (amendment && paths is null && request.Amendment is { } payload)
+        {
+            rewrite = GetCriterionRewrite(payload, brief, out var rejection);
+            if (rejection is not null)
+                return new(CriterionRewriteFork, "", [], rejection);
+
+            if (rewrite is { } criterion)
+            {
+                rewritePaths = ExtractRewritePaths(criterion.Proposed, brief);
+                paths = rewritePaths.Select(path => path.Path).ToArray();
+                if (paths.Length > 0)
+                    forkKind = CriterionRewriteFork;
+            }
+        }
         if (paths is null || paths.Length == 0)
             return amendment ? new(forkKind, "", [], "not-scope-only") : null;
 
@@ -109,9 +135,12 @@ internal static class AuthorScopeGrantEligibility
             var directory = checkout?.Invoke(goal);
             if (directory is null)
                 return new(forkKind, purpose, [], "grant-checkout-unavailable");
-            var checkedPaths = EvaluatePaths(directory, brief, paths, question);
+            var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths);
+            if (checkedPaths.Length == 0)
+                return new(AmendmentFork, "", [], "not-scope-only");
             var mixed = !amendment && checkedPaths.Select(path => path.CanonicalPath).Distinct(PathComparer).Skip(1).Any();
-            return new(forkKind, purpose, checkedPaths, mixed ? "mixed-file-request" : null);
+            return new(forkKind, purpose, checkedPaths, mixed ? "mixed-file-request" : null)
+                { CriterionRewrite = rewrite };
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -119,10 +148,53 @@ internal static class AuthorScopeGrantEligibility
         }
     }
 
+    private static (string Current, string Proposed)? GetCriterionRewrite(
+        PlannerBriefAmendmentPayload amendment, string brief, out string? rejection)
+    {
+        rejection = null;
+        var criteria = AcceptanceCriteriaParser.ParseDeclared(brief);
+        if (amendment.CriterionIndex < 1 || amendment.CriterionIndex > criteria.Count ||
+            amendment.ProposedText is not { } proposed || string.IsNullOrWhiteSpace(proposed))
+            return null;
+
+        var target = RewriteCriterionIndex.Match(proposed);
+        if (target.Success && (!int.TryParse(target.Groups["index"].ValueSpan, out var index) ||
+            index != amendment.CriterionIndex))
+            return null;
+
+        var current = criteria[amendment.CriterionIndex - 1];
+        var currentOwnership = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(current);
+        var proposedOwnership = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(proposed);
+        // The brief editor carries the existing trailing region forward when it is omitted.
+        if (proposedOwnership.Length > 0 &&
+            !string.Equals(Regex.Replace(currentOwnership, @"\s+", " "), Regex.Replace(proposedOwnership, @"\s+", " "),
+                StringComparison.Ordinal))
+        {
+            rejection = "criterion-owner-or-tag-changed";
+            return null;
+        }
+
+        return (current, proposed);
+    }
+
+    private static (string Path, bool Bare)[] ExtractRewritePaths(string proposed, string brief)
+    {
+        var scope = ExplicitScope(brief);
+        return RewritePathToken.Matches(proposed)
+            .Select(token => (Text: token.Value.TrimEnd('.'), Bare: token.Groups["bare"].Success))
+            .Select(token => (Path: (WorkerFilePath(token.Text) ?? token.Text.Trim('\x60')).Trim(), token.Bare))
+            .Where(token =>
+            {
+                var normalized = PlannerBriefAmendmentBriefEditor.NormalizeScopePath(token.Path);
+                return !scope.Any(item => PathComparer.Equals(item, normalized) || CoversDirectory(item, normalized));
+            }).ToArray();
+    }
+
     internal static Result Evaluate(string checkout, string brief, string path, string question) =>
         EvaluatePaths(checkout, brief, [path], question)[0];
 
-    private static Result[] EvaluatePaths(string checkout, string brief, string[] paths, string question)
+    private static Result[] EvaluatePaths(string checkout, string brief, string[] paths, string question,
+        (string Path, bool Bare)[]? rewritePaths = null)
     {
         try
         {
@@ -138,6 +210,24 @@ internal static class AuthorScopeGrantEligibility
             var citations = Citation.Matches(question)
                 .Select(match => (Path: ReadCanonicalPath(root, match.Groups["path"].Value),
                     Line: int.TryParse(match.Groups["line"].ValueSpan, out var line) ? line : 0)).ToArray();
+            if (rewritePaths is not null)
+            {
+                // Bare words can name files such as LICENSE, and dotted names can name test methods.
+                var rootEntries = ReadGit(root, "ls-tree", "-z", "--format=%(objecttype)%x09%(path)", revision)
+                    .Split('\0', StringSplitOptions.RemoveEmptyEntries);
+                var rootNames = rootEntries.Select(entry => entry[(entry.IndexOf('\t') + 1)..]).ToHashSet(PathComparer);
+                var rootFiles = rootEntries.Where(entry => !entry.StartsWith("tree\t", StringComparison.Ordinal))
+                    .Select(entry => entry[(entry.IndexOf('\t') + 1)..]).ToHashSet(PathComparer);
+                var citedPaths = citations.Select(citation => citation.Path.Relative).OfType<string>().ToHashSet(PathComparer);
+                paths = rewritePaths.Where(token =>
+                    {
+                        var relative = token.Path.Replace('\\', '/');
+                        return IsMetadata(relative) || (token.Bare ? rootFiles : rootNames).Contains(relative) ||
+                            citedPaths.Contains(relative) || relative.Contains('/');
+                    })
+                    .Select(token => PlannerBriefAmendmentBriefEditor.NormalizeScopePath(token.Path))
+                    .Distinct(PathComparer).ToArray();
+            }
             return paths.Select(path => CheckPath(root, revision, metadata, denylist, scope, citations, path)).ToArray();
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)

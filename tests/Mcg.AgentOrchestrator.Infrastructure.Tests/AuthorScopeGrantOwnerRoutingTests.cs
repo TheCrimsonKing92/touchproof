@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
@@ -25,6 +27,78 @@ public sealed class AuthorScopeGrantOwnerRoutingTests
         AssertOwnerHold(fixture, reason);
         if (mixed)
             AssertOwnerHold(fixture, $"{Fixture.Denied}=denylisted (landing-policy)");
+    }
+
+    [Fact]
+    public async Task Author_accept_applies_the_proposed_criterion_and_every_scope_grant()
+    {
+        using var fixture = new Fixture(AgentRole.Planner);
+        var before = fixture.Goal.AuthoritativeBrief;
+        var proposed = $"Existing input behavior remains stable. Allow edits to `{Fixture.Source}` and " +
+            $"`{Fixture.Second}` to update the input handling. Every other assertion is kept.";
+        var request = fixture.Amendment(proposed,
+            $"{Fixture.Source}:1 {Fixture.Second}:1\nFallback: Existing input behavior may change.");
+
+        var prompt = await fixture.RunAuthor($"scope-add: Update the input handling.\n" +
+            $"(a) \"`{Fixture.Source}` and `{Fixture.Second}`\" names the two added files.");
+
+        Assert.Contains(ConductorAuthorPrompt.PlannerCriterionRewrite, prompt, StringComparison.Ordinal);
+        Assert.Contains("Current criterion:\nExisting input behavior remains stable.", prompt, StringComparison.Ordinal);
+        Assert.Contains($"Proposed criterion:\n{proposed}", prompt, StringComparison.Ordinal);
+        var intent = Assert.Single(await fixture.Pending());
+        var payload = Assert.IsType<AnswerOperatorIntentPayload>(
+            JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, Fixture.Json));
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, payload.AmendmentDisposition);
+        Assert.Equal(Fixture.Source, Assert.IsType<OperatorScopeGrant>(payload.ScopeGrant).Path);
+        Assert.Equal(Fixture.Second, Assert.Single(payload.AdditionalScopeGrants!).Path);
+
+        var applied = await fixture.Apply(intent);
+
+        Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
+        Assert.True(request.IsCompleted);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, request.AuthoritativeAnswer?.AmendmentDisposition);
+        var revised = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(before.Version + 1, revised.Version);
+        Assert.Equal(proposed, Assert.Single(AcceptanceCriteriaParser.ParseDeclared(revised.Text)));
+        Assert.Contains($"- `{Fixture.Source}`", revised.Text, StringComparison.Ordinal);
+        Assert.Contains($"- `{Fixture.Second}`", revised.Text, StringComparison.Ordinal);
+        Assert.Equal(2, fixture.GrantDecisions().Length);
+    }
+
+    [Fact]
+    public async Task Ask_owner_on_an_eligible_rewrite_holds_without_applying_it()
+    {
+        using var fixture = new Fixture(AgentRole.Planner);
+        var before = fixture.Goal.AuthoritativeBrief;
+        var request = fixture.Amendment($"Existing input behavior may change in `{Fixture.Source}`.", $"{Fixture.Source}:1");
+
+        var prompt = await fixture.RunAuthorAskOwner("May existing input behavior change?", "The proposal changes what the criterion proves.");
+
+        Assert.Contains(ConductorAuthorPrompt.PlannerCriterionRewrite, prompt, StringComparison.Ordinal);
+        AssertOwnerHold(fixture, "author-grant-owner-requested");
+        AssertOwnerHold(fixture, $"{Fixture.Source}=eligible");
+        Assert.Equal(before, fixture.Goal.AuthoritativeBrief);
+        Assert.False(request.IsCompleted);
+        Assert.Empty(await fixture.Pending());
+        Assert.Empty(fixture.GrantDecisions());
+    }
+
+    [Fact]
+    public async Task Owner_change_holds_even_when_the_author_answers_scope_add()
+    {
+        using var fixture = new Fixture(AgentRole.Planner);
+        var before = fixture.Goal.AuthoritativeBrief;
+        var request = fixture.Amendment(
+            $"Existing input behavior remains stable for `{Fixture.Source}`. Operator owns; Operator executes.",
+            $"{Fixture.Source}:1");
+
+        await fixture.RunAuthor("scope-add: Update the input handling.");
+
+        AssertOwnerHold(fixture, "criterion-owner-or-tag-changed");
+        Assert.Equal(before, fixture.Goal.AuthoritativeBrief);
+        Assert.False(request.IsCompleted);
+        Assert.Empty(await fixture.Pending());
+        Assert.Empty(fixture.GrantDecisions());
     }
 
     [Fact]

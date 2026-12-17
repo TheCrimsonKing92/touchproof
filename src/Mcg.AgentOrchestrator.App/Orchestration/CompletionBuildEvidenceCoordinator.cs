@@ -70,6 +70,10 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
 
     WorkerBuildBudgetSizing.Result ICompletionBuildBudgetSource.ResolveBudget(
         string worktreeRoot, IReadOnlyList<string> projects) =>
+        SizeFromBuildReceiptLedger(worktreeRoot, projects);
+
+    private static WorkerBuildBudgetSizing.Result SizeFromBuildReceiptLedger(
+        string worktreeRoot, IReadOnlyList<string> projects) =>
         SizeFromLedger(worktreeRoot, projects, root => SharedJsonlFile.ReadLines(BuildReceiptLedger.ResolveStorePath(root)));
 
     internal static WorkerBuildBudgetSizing.Result SizeFromLedger(
@@ -150,7 +154,10 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
             {
                 child.Stop();
                 return Store(kernel, operation with
-                { Phase = CompletionBuildEvidencePhase.WaitingForLease, Diagnostic = "Completion build lease is held by another operation." }, previous);
+                {
+                    Phase = CompletionBuildEvidencePhase.WaitingForLease,
+                    Diagnostic = WithRelaunchRecoveryDiagnostic(operation, "Completion build lease is held by another operation.")
+                }, previous);
             }
             operation = Store(kernel, operation with
             {
@@ -375,7 +382,11 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
     private CompletionBuildEvidenceOperation SaveTerminal(AgentOrchestratorKernel kernel, Goal goal,
         CompletionBuildEvidenceOperation operation, CompletionBuildEvidencePhase phase, string diagnostic, int? exitCode = null) =>
         ReleaseCustody(kernel, goal, Store(kernel, operation with
-        { Phase = phase, Diagnostic = diagnostic, BuildExitCode = exitCode }, operation));
+        {
+            Phase = phase, BuildExitCode = exitCode,
+            Diagnostic = phase == CompletionBuildEvidencePhase.TimedOut
+                ? WithRelaunchRecoveryDiagnostic(operation, diagnostic) : diagnostic
+        }, operation));
 
     private CompletionBuildEvidenceOperation ReleaseCustody(AgentOrchestratorKernel kernel, Goal goal,
         CompletionBuildEvidenceOperation operation)
@@ -553,7 +564,8 @@ internal sealed partial class CompletionBuildEvidenceCoordinator : ICompletionBu
                     request => RemoteWorkerBuildCheck.RunAsync(request, new(configuration, executor, TimeProvider.System,
                         TimeSpan.FromSeconds(1), RemoteBuildCandidateCommit.RunGit)),
                     budget => CompletionBuildPlacement.RunLocalWithExecutionQos(operation, args[1], receiptPath, budget,
-                        () => CompletionBuildPlacement.DefaultLocalBuild(operation, budget)), TimeProvider.System);
+                        () => CompletionBuildPlacement.DefaultLocalBuild(operation, budget)),
+                    SizeFromBuildReceiptLedger(operation.WorktreeRoot, operation.Projects).Budget, TimeProvider.System);
                 result = operation with
                 {
                     Phase = placement.Phase, BuildExitCode = placement.BuildExitCode, Diagnostic = placement.Diagnostic

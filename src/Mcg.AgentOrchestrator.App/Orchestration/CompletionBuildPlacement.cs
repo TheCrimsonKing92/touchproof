@@ -13,7 +13,7 @@ internal static class CompletionBuildPlacement
     internal static CompletionBuildPlacementResult Run(CompletionBuildEvidenceOperation operation, string receiptPath,
         string ledgerPath, RemoteWorkerBuildCheckSettings settings,
         Func<RemoteWorkerBuildCheckRequest, Task<RemoteWorkerBuildCheckOutcome>> remote,
-        Func<TimeSpan, CompletionBuildPlacementResult> local, TimeProvider clock)
+        Func<TimeSpan, CompletionBuildPlacementResult> local, TimeSpan localBudget, TimeProvider clock)
     {
         if (settings.Mode != "remote-first") return local(operation.Deadline - clock.GetUtcNow());
         var started = clock.GetUtcNow();
@@ -21,7 +21,7 @@ internal static class CompletionBuildPlacement
         try
         {
             outcome = remote(new(operation.GoalId, operation.TaskId, operation.Id, operation.WorktreeRoot,
-                operation.TreeDigest, operation.Projects, operation.Deadline - OrchestratorBuildEvidenceCheck.DefaultTimeout))
+                operation.TreeDigest, operation.Projects, operation.Deadline - localBudget))
                 .GetAwaiter().GetResult();
         }
         catch (Exception) { outcome = new(null, "transport-fault", null, null, null); }
