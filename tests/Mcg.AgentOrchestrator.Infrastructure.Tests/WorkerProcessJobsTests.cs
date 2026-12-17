@@ -2712,6 +2712,8 @@ public sealed class WorkerProcessJobsTests : IDisposable
             try
             {
                 Environment.SetEnvironmentVariable("PATH", Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+                // A gate-launched test host can inherit a protected ancestor, which blocks the fallback.
+                using var protectedPidEnvironment = InfrastructureTestSupport.ClearProtectedPidEnvironment();
                 Assert.True(WorkerProcessJobs.TryKillOrFallback(wrapperIdentity.ProcessId),
                     "The unregistered tree should be killed even without System32 on PATH.");
             }
@@ -2757,6 +2759,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
             Assert.False(wrapper.HasExited);
             Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
 
+            using var protectedPidEnvironment = InfrastructureTestSupport.ClearProtectedPidEnvironment();
             Assert.True(WorkerProcessJobs.TryKillOrFallbackAndWait(wrapper.Id, TestHangGuard.Bound),
                 $"Fallback stop did not confirm exit for ready wrapper {wrapper.Id}.");
             Assert.False(IsRunning(wrapper.Id));
