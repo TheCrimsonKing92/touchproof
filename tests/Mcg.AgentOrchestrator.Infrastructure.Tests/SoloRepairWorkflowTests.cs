@@ -289,23 +289,33 @@ public sealed class SoloRepairWorkflowTests
     public void InProcessRefReadsAndNewCandidate_LaunchNoRevParseAddOrCommit()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
-        NativeGit(fixture.Repo, "checkout", "main");
         var baseline = NativeGit(fixture.Repo, "rev-parse", "main");
+        Assert.NotEqual(baseline, NativeGit(fixture.Repo, "rev-parse", "HEAD"));
         Goal goal;
         using (var launches = new ProspectiveEvidenceGateResolverClassLineageTests.GitLaunches())
         {
             goal = NewCandidate(fixture, fixture.Kernel);
             Assert.DoesNotContain("add", launches.Commands);
             Assert.DoesNotContain("commit", launches.Commands);
+            Assert.DoesNotContain("worktree", launches.Commands);
+            Assert.DoesNotContain("merge", launches.Commands);
+            Assert.DoesNotContain("rev-parse", launches.Commands);
         }
 
         var checkout = Worktree(fixture, goal);
+        Assert.Equal(GoalWorktrees.WorktreePath(fixture.Repo, goal.Id), checkout);
+        var reference = $"refs/heads/{GoalWorktrees.BranchName(goal.Id)}";
         var candidate = NativeGit(checkout, "rev-parse", "HEAD");
         Assert.True(File.Exists(Path.Combine(checkout, ".git")));
-        Assert.Equal(candidate, NativeGit(fixture.Repo, "rev-parse", $"refs/heads/{GoalWorktrees.BranchName(goal.Id)}"));
+        Assert.Equal(Path.Combine(fixture.Repo, ".git", "worktrees", Path.GetFileName(checkout)),
+            FixtureRepositoryWriter.ReadDirectoryPointer(Path.Combine(checkout, ".git"), "gitdir: "));
+        Assert.Equal(candidate, NativeGit(fixture.Repo, "rev-parse", reference));
         Assert.Equal(baseline, NativeGit(checkout, "rev-parse", "HEAD^"));
         Assert.Equal(goal.Id.Value, NativeGit(checkout, "show", "HEAD:README.md"));
         Assert.Empty(NativeGit(checkout, "status", "--porcelain"));
+        Assert.Contains($"worktree {checkout.Replace('\\', '/')}\0HEAD {candidate}\0branch {reference}\0",
+            NativeGit(fixture.Repo, "worktree", "list", "--porcelain", "-z"), StringComparison.Ordinal);
+        Assert.Empty(NativeGit(fixture.Repo, "status", "--porcelain"));
         NativeGit(fixture.Repo, "branch", "packed", baseline);
         NativeGit(fixture.Repo, "pack-refs", "--all");
         NativeGit(fixture.Repo, "branch", "loose", baseline);
@@ -2491,12 +2501,47 @@ public sealed class SoloRepairWorkflowTests
     internal static Goal NewCandidate(SoloAttributedFailureRouteFixture fixture, AgentOrchestratorKernel kernel)
     {
         var goal = CompletedGoal(kernel, fixture.Repo);
-        var worktree = GoalWorktrees.Ensure(fixture.Repo, goal.Id);
-        var taskId = goal.Tasks.Single().Id;
-        kernel.RecordDispatchBaseCommit(goal.Id, taskId, RunGit(worktree, "rev-parse", "HEAD"));
-        File.WriteAllText(Path.Combine(worktree, "README.md"), goal.Id.Value);
         var identity = new FixtureRepositoryWriter.Identity("Solo Route Fixture", "solo@example.invalid", DateTimeOffset.Now);
-        var candidate = new FixtureRepositoryWriter(worktree).CommitFiles(["README.md"], "Candidate changes", identity);
+        var worktree = GoalWorktrees.TryResolve(fixture.Repo, goal.Id);
+        if (worktree is null)
+        {
+            worktree = GoalWorktrees.WorktreePath(fixture.Repo, goal.Id);
+            var repository = new FixtureRepositoryWriter(fixture.Repo);
+            var reference = $"refs/heads/{GoalWorktrees.BranchName(goal.Id)}";
+            var tip = repository.ReadRef(reference);
+            if (tip is null)
+            {
+                const string mainReference = "refs/heads/main";
+                if (!GitRefFileResolver.TryResolve(fixture.Repo, mainReference, out tip))
+                    throw new InvalidOperationException($"Could not resolve {mainReference} in the solo repair fixture.");
+                repository.WriteRef(reference, tip);
+                repository.AppendReflog(reference, null, tip, identity, $"branch: Created from {mainReference}");
+            }
+
+            var info = Path.Combine(repository.CommonDirectory, "info");
+            Directory.CreateDirectory(info);
+            var exclude = Path.Combine(info, "exclude");
+            var existing = File.Exists(exclude) ? File.ReadAllText(exclude) : string.Empty;
+            const string ignoreEntry = GoalWorktreeLayout.DirectoryName + "/";
+            if (!existing.Split('\n', StringSplitOptions.TrimEntries).Contains(ignoreEntry, StringComparer.Ordinal))
+            {
+                var separator = existing.Length > 0 && !existing.EndsWith('\n') ? "\n" : string.Empty;
+                File.AppendAllText(exclude, separator + ignoreEntry + "\n");
+            }
+
+            var blobs = repository.ReadCommitFiles(tip);
+            var contents = blobs.ToDictionary(pair => pair.Key, pair => repository.ReadObject(pair.Value, "blob"), StringComparer.Ordinal);
+            var registration = Path.Combine(repository.CommonDirectory, "worktrees", Path.GetFileName(worktree));
+            repository.CreateLinkedWorktree(worktree, registration, reference, tip, contents, blobs, identity);
+        }
+
+        var checkout = new FixtureRepositoryWriter(worktree);
+        var baseCommit = checkout.ReadHeadId()
+            ?? throw new InvalidOperationException("The solo repair fixture checkout has no HEAD commit.");
+        var taskId = goal.Tasks.Single().Id;
+        kernel.RecordDispatchBaseCommit(goal.Id, taskId, baseCommit);
+        File.WriteAllText(Path.Combine(worktree, "README.md"), goal.Id.Value);
+        var candidate = checkout.CommitFiles(["README.md"], "Candidate changes", identity);
         kernel.RecordDispatchResultCommit(goal.Id, taskId, candidate);
         return goal;
     }
