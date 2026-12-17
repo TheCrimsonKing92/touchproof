@@ -489,6 +489,136 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         Assert.Equal(WorkTaskStatus.Assigned, f.Planner.Status);
     }
 
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FullRoute_AmendmentAcceptBeforeTextFile_QueuesAcceptIntent(bool repl)
+    {
+        using var f = new Fixture(objective: DeclaredCriteriaObjective);
+        var workspace = CreateRefinedWorkspace(f.Root);
+        const string note = "Apply the proposed criterion.";
+        var notePath = Path.Combine(f.Root, "answer.txt");
+        await File.WriteAllTextAsync(notePath, note);
+        var repository = await SaveFullRouteState(f, workspace);
+
+        ExecuteFullRouteAnswer(f, workspace, repository, repl, ["--amendment", "accept", "--text-file", notePath]);
+
+        await AssertPendingAnswer(f, workspace, PlannerBriefAmendmentDisposition.Accept, note);
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FullRoute_TextFileBeforeAmendmentAccept_QueuesSameIntentAsAmendmentFirst(bool repl)
+    {
+        using var amendmentFirst = new Fixture(objective: DeclaredCriteriaObjective);
+        using var fileFirst = new Fixture(amendmentFirst);
+        const string note = "Apply the proposed criterion.";
+        const string idempotencyKey = "apply-proposed-criterion";
+        var notePath = Path.Combine(amendmentFirst.Root, "answer.txt");
+        await File.WriteAllTextAsync(notePath, note);
+
+        var expected = await SubmitAnswer(amendmentFirst, ["--amendment", "accept", "--text-file", notePath]);
+        var actual = await SubmitAnswer(fileFirst, ["--text-file", notePath, "--amendment", "accept"]);
+
+        Assert.NotEqual(expected.Intent.Id, actual.Intent.Id);
+        Assert.Equivalent(expected.Payload, actual.Payload, strict: true);
+        Assert.Equivalent(ComparableIntentFields(expected.Intent), ComparableIntentFields(actual.Intent), strict: true);
+
+        async Task<(OperatorIntentRecord Intent, AnswerOperatorIntentPayload Payload)> SubmitAnswer(
+            Fixture fixture, string[] orderedArgs)
+        {
+            var workspace = CreateRefinedWorkspace(fixture.Root);
+            var repository = await SaveFullRouteState(fixture, workspace);
+            var before = DateTimeOffset.UtcNow;
+            ExecuteFullRouteAnswer(fixture, workspace, repository, repl,
+                [.. orderedArgs, "--idempotency-key", idempotencyKey]);
+            var after = DateTimeOffset.UtcNow;
+
+            var answer = await AssertPendingAnswer(fixture, workspace, PlannerBriefAmendmentDisposition.Accept, note);
+            Assert.Equal(idempotencyKey, answer.Intent.IdempotencyKey);
+            Assert.Matches("^[0-9a-fA-F]{32}$", answer.Intent.Id);
+            Assert.NotEqual(default(DateTimeOffset), answer.Intent.CreatedAt);
+            Assert.InRange(answer.Intent.CreatedAt, before, after);
+            return answer;
+        }
+
+        static object ComparableIntentFields(OperatorIntentRecord intent) => new
+        {
+            intent.IdempotencyKey,
+            intent.Verb,
+            intent.GoalId,
+            intent.TaskId,
+            intent.PayloadFileReferences,
+            intent.Actor,
+            intent.Channel,
+            intent.AuthenticationAssurance,
+            intent.Status,
+            intent.ClaimOwner,
+            intent.ClaimedAt,
+            intent.CompletedAt,
+            intent.Outcome,
+            intent.ActorKind,
+            intent.AdmissionExpiresAt,
+            intent.DriverSessionId
+        };
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(false, "decline", "amendment-first")]
+    [InlineData(true, "decline", "amendment-first")]
+    [InlineData(false, "decline", "file-first")]
+    [InlineData(true, "decline", "file-first")]
+    [InlineData(false, "decline", "inline")]
+    [InlineData(true, "decline", "inline")]
+    [InlineData(false, "accept", "inline")]
+    [InlineData(true, "accept", "inline")]
+    public async Task FullRoute_DeclineAndInlineOrders_QueueRequestedDisposition(bool repl, string disposition, string order)
+    {
+        using var f = new Fixture(objective: DeclaredCriteriaObjective);
+        var workspace = CreateRefinedWorkspace(f.Root);
+        const string note = "Record the decision on the proposed criterion.";
+        var notePath = Path.Combine(f.Root, "answer.txt");
+        await File.WriteAllTextAsync(notePath, note);
+        var repository = await SaveFullRouteState(f, workspace);
+        string[] answerArgs = order switch
+        {
+            "amendment-first" => ["--amendment", disposition, "--text-file", notePath],
+            "file-first" => ["--text-file", notePath, "--amendment", disposition],
+            "inline" => [note, "--amendment", disposition],
+            _ => throw new ArgumentOutOfRangeException(nameof(order))
+        };
+
+        ExecuteFullRouteAnswer(f, workspace, repository, repl, answerArgs);
+
+        var expected = disposition == "accept" ? PlannerBriefAmendmentDisposition.Accept : PlannerBriefAmendmentDisposition.Decline;
+        await AssertPendingAnswer(f, workspace, expected, note);
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(false, "--amendment accepts only accept or decline.", "--amendment", "maybe", "--text-file", "{path}")]
+    [InlineData(true, "--amendment accepts only accept or decline.", "--amendment", "maybe", "--text-file", "{path}")]
+    [InlineData(false, "--amendment requires a value.", "--text-file", "{path}", "--amendment")]
+    [InlineData(true, "--amendment requires a value.", "--text-file", "{path}", "--amendment")]
+    [InlineData(false, "Unknown option '--bogus'", "--bogus", "--text-file", "{path}")]
+    [InlineData(true, "Unknown option '--bogus'", "--bogus", "--text-file", "{path}")]
+    [InlineData(false, "Unknown option '--amendment accept'", "--amendment accept", "--text-file", "{path}")]
+    public async Task FullRoute_InvalidAmendmentArguments_RejectWithoutQueuedIntent(bool repl, string diagnostic, params string[] tokens)
+    {
+        using var f = new Fixture(objective: DeclaredCriteriaObjective);
+        var workspace = CreateRefinedWorkspace(f.Root);
+        var notePath = Path.Combine(f.Root, "answer.txt");
+        await File.WriteAllTextAsync(notePath, "Record the decision.");
+        var repository = await SaveFullRouteState(f, workspace);
+        var answerArgs = tokens.Select(token => token == "{path}" ? notePath : token).ToArray();
+
+        var error = Assert.Throws<ArgumentException>(() => ExecuteFullRouteAnswer(f, workspace, repository, repl, answerArgs));
+
+        Assert.StartsWith(diagnostic, error.Message);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        Assert.Empty(await intents.ListForGoalAsync(f.Goal.Id.Value));
+    }
+
     [Fact]
     public void Snapshot_RoundTripsProposedTextAndLoadsPayloadWithoutIt()
     {
@@ -543,6 +673,47 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         var amendment = request![nameof(HumanInputRequestSnapshot.Amendment)]!.AsObject();
         Assert.True(amendment.Remove(nameof(PlannerBriefAmendmentPayload.ProposedText)));
         f.Kernel = AgentOrchestratorKernel.FromSnapshot(snapshot.Deserialize<OrchestratorSnapshot>()!);
+    }
+
+    private static async Task<SqliteOrchestratorStateRepository> SaveFullRouteState(Fixture f, OrchestratorWorkspace workspace)
+    {
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        await repository.SaveAsync(f.Kernel);
+        return repository;
+    }
+
+    private static void ExecuteFullRouteAnswer(Fixture f, OrchestratorWorkspace workspace,
+        SqliteOrchestratorStateRepository repository, bool repl, string[] answerArgs)
+    {
+        var goal = f.Goal.Id.Value[..8];
+        var request = f.Request.Id.Value[..8];
+        var args = repl
+            ? CliArgumentParser.SplitCommand($"attention answer {goal} {request} " + string.Join(' ', answerArgs.Select((arg, index) =>
+                index > 0 && answerArgs[index - 1] == "--text-file" && arg.Any(char.IsWhiteSpace) ? $"\"{arg}\"" : arg)))
+            : CliArgumentParser.NormalizeArgs(["attention", "answer", goal, request, .. answerArgs]);
+
+        IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
+        var profiles = WorkerProfileCatalog.Default();
+        Goal? currentGoal = null;
+        CaptureConsole(() => CliPersistentStateRunner.ExecuteCommand(
+            args, repository, workspace, ref agents, new InMemoryModelProviderRegistry([]), ref profiles, ref currentGoal));
+    }
+
+    private static async Task<(OperatorIntentRecord Intent, AnswerOperatorIntentPayload Payload)> AssertPendingAnswer(
+        Fixture f, OrchestratorWorkspace workspace, PlannerBriefAmendmentDisposition disposition, string note)
+    {
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var pending = Assert.Single(await intents.ListForGoalAsync(f.Goal.Id.Value));
+        Assert.Equal(OperatorIntentVerbs.Answer, pending.Verb);
+        Assert.Equal(OperatorIntentStatus.Pending, pending.Status);
+        var payload = Assert.IsType<AnswerOperatorIntentPayload>(
+            JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(pending.PayloadJson, OperatorIntentJson.Options));
+        Assert.Equal(OperatorAnswerTargetKind.HumanInput, payload.TargetKind);
+        Assert.Equal(f.Request.Id.Value, payload.TargetId);
+        Assert.Equal(f.Goal.Id.Value, payload.GoalId);
+        Assert.Equal(disposition, payload.AmendmentDisposition);
+        Assert.Equal(note, payload.Text);
+        return (pending, payload);
     }
 
     internal static void ExecuteAttentionAnswer(Fixture f, OrchestratorWorkspace workspace, string[] answerArgs)
@@ -606,6 +777,14 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
             Assert.Equal(HumanWaitKind.PlannerBriefAmendment, request.Kind);
             Assert.Equal(1, request.Amendment!.CriterionIndex);
             requestId = request.Id;
+        }
+
+        internal Fixture(Fixture source)
+        {
+            Kernel = AgentOrchestratorKernel.FromSnapshot(source.Kernel.ExportSnapshot());
+            goalId = source.goalId;
+            plannerId = source.plannerId;
+            requestId = source.requestId;
         }
 
         internal void Revise() => Kernel.ReviseGoalBrief(goalId, "Authoritative revision preserves the current regression.");

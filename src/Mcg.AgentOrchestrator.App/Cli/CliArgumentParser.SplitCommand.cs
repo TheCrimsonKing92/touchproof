@@ -121,32 +121,39 @@ public static IReadOnlyList<string> SplitCommand(string line)
 
     if (command.Equals("attention", StringComparison.OrdinalIgnoreCase))
     {
+        IReadOnlyList<string> answerFlags = [];
         if (remainder.StartsWith("answer ", StringComparison.OrdinalIgnoreCase))
         {
             var flags = System.Text.RegularExpressions.Regex.Matches(remainder,
-                "\"(?:\\\\.|[^\"\\\\])*\"|(?<json>(?:^|\\s)--json(?=\\s|$))|(?<verdict>(?:^|\\s)--verdict(?=[=\\s]|$))",
+                "\"(?:\\\\.|[^\"\\\\])*\"|(?<json>(?:^|\\s)--json(?=\\s|$))|(?<verdict>(?:^|\\s)--verdict(?=[=\\s]|$))" +
+                "|(?<file>(?:^|\\s)--text-file(?=\\s|$))|(?<amendment>(?:^|\\s)(?-i:--amendment)(?=\\s|$))",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (flags.Any(match => match.Groups["verdict"].Success))
                 return [command, .. TokenizeQuotedArguments(remainder)];
             var jsonFlag = flags.FirstOrDefault(match => match.Groups["json"].Success);
             if (jsonFlag is not null)
                 return [.. SplitCommand($"{command} {remainder.Remove(jsonFlag.Index, jsonFlag.Length)}"), "--json"];
-        }
 
-        if (remainder.StartsWith("answer ", StringComparison.OrdinalIgnoreCase) &&
-            IndexOfAnyFileFlag(remainder, "--text-file") >= 0)
-        {
-            return SplitAttentionAnswerWithFileFlag(command, remainder);
+            if (flags.Any(match => match.Groups["amendment"].Success))
+            {
+                var firstFlag = flags.First(match => match.Groups["file"].Success || match.Groups["amendment"].Success);
+                answerFlags = TokenizeQuotedArguments(remainder[firstFlag.Index..]);
+                remainder = remainder[..firstFlag.Index].TrimEnd();
+            }
+            else if (IndexOfAnyFileFlag(remainder, "--text-file") >= 0)
+            {
+                return SplitAttentionAnswerWithFileFlag(command, remainder);
+            }
         }
 
         var rest = remainder.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries);
         return rest.Length >= 4 &&
             rest[0].Equals("answer", StringComparison.OrdinalIgnoreCase) &&
             LooksLikeAttentionClarificationId(rest[2])
-            ? [command, rest[0], rest[1], rest[2], rest[3]]
+            ? [command, rest[0], rest[1], rest[2], rest[3], .. answerFlags]
             : rest.Length >= 3 && rest[0].Equals("answer", StringComparison.OrdinalIgnoreCase)
-                ? [command, rest[0], rest[1], string.Join(' ', rest.Skip(2))]
-                : [command, .. remainder.Split(' ', StringSplitOptions.RemoveEmptyEntries)];
+                ? [command, rest[0], rest[1], string.Join(' ', rest.Skip(2)), .. answerFlags]
+                : [command, .. remainder.Split(' ', StringSplitOptions.RemoveEmptyEntries), .. answerFlags];
     }
 
     if (command.Equals("verify", StringComparison.OrdinalIgnoreCase))
