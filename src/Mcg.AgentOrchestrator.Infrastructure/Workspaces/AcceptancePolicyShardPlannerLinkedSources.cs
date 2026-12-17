@@ -22,6 +22,7 @@ internal static class AcceptancePolicyShardPlannerLinkedSources
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FixtureRepositoryWriter.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GitProbeRefFileFastPath.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitFunnel.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
+            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitRepositoryStateCauses.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitShowReadForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitMergeRevertForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
             ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitRankedRemainderForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
