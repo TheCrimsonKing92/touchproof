@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Mcg.AgentOrchestrator.Core;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
@@ -35,13 +37,16 @@ internal sealed class RemoteLaneCoordinator : IDisposable
     private readonly Dictionary<string, SortedDictionary<int, IDisposable>> _claims = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IDisposable> _keyClaims = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Executor, int Slot), (string? Lane, RemoteLaneAdmissionRecord Admission)> _reservations = new();
+    private readonly RemoteLaneAdmissionHistory? _injectedAdmissionHistory;
     private RemoteLaneAdmissionHistory? _admissionHistory;
     private RemoteLaneCostModel? _costModel;
+    private RemoteLaneCostModel.MemoryEstimates? _memoryEstimates;
+    private (long Length, DateTime LastWriteUtc)? _memoryLedgerStamp;
 
     internal RemoteLaneAdmissionHistory AdmissionHistory
     {
-        get => _admissionHistory ??= RemoteLaneAdmissionHistory.Read(_ledgerPath);
-        init => _admissionHistory = value;
+        get => _injectedAdmissionHistory ?? (_admissionHistory ??= RemoteLaneAdmissionHistory.Read(_ledgerPath));
+        init => _injectedAdmissionHistory = value;
     }
 
     internal IReadOnlyDictionary<(string Lane, string Filter), RemoteExecutorLaneSeconds> RemoteLaneHistory { get; init; }
@@ -108,13 +113,14 @@ internal sealed class RemoteLaneCoordinator : IDisposable
     internal RemoteLaneExecutorEntry? TryClaimIdleExecutor(out string? yieldReason)
         => TryClaimIdleExecutor(null, out yieldReason);
 
-    private RemoteLaneExecutorEntry? TryClaimIdleExecutor(string? lane, out string? yieldReason)
+    private RemoteLaneExecutorEntry? TryClaimIdleExecutor(string? lane, out string? yieldReason,
+        Dictionary<string, RemoteLaneAdmissionRecord>? memoryRefusals = null)
     {
         lock (_gate)
         {
             yieldReason = _configuration.Executors.Any(entry => entry.AdmissionEnabled) ? null : "no-enabled-executor";
             // OrderBy is stable: equally occupied executors retain configuration order.
-            foreach (var entry in EligibleExecutors(lane))
+            foreach (var entry in SlotAndCostEligibleExecutors(lane))
             {
                 if (_arbiter.YieldReason(entry.Id, _configuration.FocusedEvidence) is { } reason)
                 {
@@ -122,7 +128,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                         reason == "yield-to-focused-evidence" && yieldReason == "idle-only") yieldReason = reason;
                     continue;
                 }
-                if (TryClaimOn(entry.Id, lane) is { } claimed) { yieldReason = null; return claimed; }
+                if (TryClaimOn(entry.Id, lane, memoryRefusals) is { } claimed) { yieldReason = null; return claimed; }
             }
             if (_claimClass == RemoteExecutorClaimClass.FocusedEvidence)
                 _arbiter.WriteDemand(_configuration.Executors.Where(entry => entry.AdmissionEnabled).Select(entry => entry.Id));
@@ -130,37 +136,206 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         }
     }
 
-    private IEnumerable<RemoteLaneExecutorEntry> EligibleExecutors(string? lane) => _configuration.Executors
+    private IEnumerable<RemoteLaneExecutorEntry> SlotAndCostEligibleExecutors(string? lane) => _configuration.Executors
         .Where(entry => entry.AdmissionEnabled && !_retired.Contains(entry.Id) && HeldSlotCount(entry.Id) < entry.Slots &&
             RemoteLaneAdmissionPolicy.Fits(HeldSlotCount(entry.Id), entry.Slots, ReservedCost(entry.Id),
                 CostModel.Estimate(lane, entry.Id).Cost, entry.CostBudget) &&
             (!_busyUntil.TryGetValue(entry.Id, out var until) || until <= _clock.GetUtcNow()))
         .OrderBy(entry => HeldSlotCount(entry.Id));
 
+    // Preempting a shadow cannot recover memory held by this gate's own lanes.
+    private IEnumerable<RemoteLaneExecutorEntry> PreemptionCandidates(string lane) => SlotAndCostEligibleExecutors(lane)
+        .Where(entry =>
+        {
+            if (entry.MemoryBudgetMb is not { } budget) return true;
+            var (estimate, samples) = ReadMemoryEstimates().EstimateMemoryMb(lane, entry.Id, budget);
+            var held = _reservations.Where(pair => pair.Key.Executor == entry.Id)
+                .Sum(pair => pair.Value.Admission.MemoryEstimateMb ?? 0);
+            return new MemoryAdmission(estimate, samples, held, budget).Fits;
+        });
+
     private RemoteLaneCostModel CostModel => _costModel ??= RemoteLaneCostModel.Build(AdmissionHistory.Records);
     private double ReservedCost(string executorId) => _reservations.Where(pair => pair.Key.Executor == executorId)
         .Sum(pair => pair.Value.Admission.ReservedCost);
 
-    private RemoteLaneExecutorEntry? TryClaimOn(string executorId, string? lane)
+    private readonly record struct MemoryAdmission(double EstimateMb, int Samples, double ReservedMb, int BudgetMb)
+    {
+        internal bool Fits => ReservedMb + EstimateMb <= BudgetMb;
+    }
+
+    // The executor memory lock is held through the check and publication of the slot reservation.
+    private bool MemoryFits(RemoteLaneExecutorEntry entry, string? lane,
+        string folder, (double Mb, int Samples) estimate, Dictionary<string, RemoteLaneAdmissionRecord>? memoryRefusals,
+        out MemoryAdmission? admission)
+    {
+        admission = null;
+        if (entry.MemoryBudgetMb is not { } budgetMb) return true;
+        var reservedMb = ReadReservedMemory(entry, folder, budgetMb);
+        var memory = new MemoryAdmission(estimate.Mb, estimate.Samples, reservedMb, budgetMb);
+        admission = memory;
+        if (memory.Fits)
+        {
+            memoryRefusals?.Remove(entry.Id);
+            return true;
+        }
+        if (memoryRefusals is not null)
+            memoryRefusals[entry.Id] = CreateAdmission(entry, lane, HeldSlotCount(entry.Id), memory);
+        return false;
+    }
+
+    private double ReadReservedMemory(RemoteLaneExecutorEntry entry, string folder, int budgetMb)
+    {
+        double reservedMb = 0;
+        for (var slot = 0; slot < RemoteLaneExecutorConfiguration.MaximumSlots; slot++)
+        {
+            var path = MemoryReservationPath(folder, slot);
+            if (slot >= entry.Slots && !File.Exists(path)) continue;
+            using var idleSlot = RemoteExecutorOccupancy.TryClaimExclusive(_occupancyRoot, entry.Id, slot);
+            // An occupied slot without a live reservation may belong to an older or unbudgeted owner.
+            if (idleSlot is null) reservedMb += ReadSlotMemory(path) ?? budgetMb;
+        }
+        return reservedMb;
+    }
+
+    private static string MemoryReservationPath(string folder, int slot) => Path.Combine(folder, $"slot-{slot}.memory");
+
+    private static long? ReadSlotMemory(string path)
+    {
+        try
+        {
+            try
+            {
+                // A stale reservation can be opened exclusively. Budgeted slot owners hold this file open for reading.
+                using var idleReservation = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                return null;
+            }
+            catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException)
+            {
+                using var reader = new BinaryReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                var estimate = reader.ReadInt64();
+                return estimate > 0 ? estimate : null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private sealed class ExecutorMemoryLock : IDisposable
+    {
+        private readonly Mutex _mutex;
+        internal string Name { get; }
+
+        internal static ExecutorMemoryLock AcquireFor(string folder)
+        {
+            var path = Path.GetFullPath(folder);
+            var identity = OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path;
+            var prefix = OperatingSystem.IsWindows() ? @"Global\Mcg.RemoteExecutorMemory." : "Mcg.RemoteExecutorMemory.";
+            return new(prefix + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))));
+        }
+
+        internal ExecutorMemoryLock(string name)
+        {
+            Name = name;
+            _mutex = new(false, name);
+            try { _mutex.WaitOne(); }
+            catch (AbandonedMutexException) { /* Slot handles establish which reservations survived. */ }
+            catch { _mutex.Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            try { _mutex.ReleaseMutex(); }
+            finally { _mutex.Dispose(); }
+        }
+    }
+
+    private sealed class MemorySlotClaim(IDisposable slot, FileStream reservation, string lockName) : IDisposable
+    {
+        public void Dispose()
+        {
+            using var memoryLock = new ExecutorMemoryLock(lockName);
+            try { reservation.Dispose(); }
+            finally { slot.Dispose(); }
+        }
+    }
+
+    private static IDisposable? AttachMemoryReservation(IDisposable slot, string path, long estimateMb, string lockName)
+    {
+        FileStream? reservation = null;
+        try
+        {
+            reservation = File.Open(path, FileMode.Create, FileAccess.Write, FileShare.Read);
+            using (var writer = new BinaryWriter(reservation, Encoding.UTF8, leaveOpen: true)) writer.Write(estimateMb);
+            return new MemorySlotClaim(slot, reservation, lockName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try { reservation?.Dispose(); }
+            finally { slot.Dispose(); }
+            return null;
+        }
+    }
+
+    private RemoteLaneCostModel.MemoryEstimates ReadMemoryEstimates()
+    {
+        if (_injectedAdmissionHistory is { } history) return _memoryEstimates ??= new(history.Records);
+        try
+        {
+            var ledger = new FileInfo(_ledgerPath);
+            if (ledger.Exists)
+            {
+                var stamp = (ledger.Length, ledger.LastWriteTimeUtc);
+                if (_memoryEstimates is { } cached && _memoryLedgerStamp == stamp) return cached;
+
+                // Memory uses every available peak. CPU and duration estimates keep their bounded history.
+                var estimates = new RemoteLaneCostModel.MemoryEstimates(SharedJsonlFile.ReadLines(_ledgerPath)
+                    .Select(RemoteExecutorHealthLedger.TryParse).OfType<RemoteExecutorHealthRecord>());
+                _memoryLedgerStamp = stamp;
+                return _memoryEstimates = estimates;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        _memoryLedgerStamp = null;
+        return new([]);
+    }
+
+    private RemoteLaneAdmissionRecord CreateAdmission(RemoteLaneExecutorEntry entry, string? lane, int concurrency,
+        MemoryAdmission? memory)
+    {
+        var estimate = CostModel.Estimate(lane, entry.Id);
+        var peers = _reservations.Where(pair => pair.Key.Executor == entry.Id)
+            .Select(pair => pair.Value.Lane).OfType<string>().ToArray();
+        return new(entry.Id, concurrency, Array.AsReadOnly(peers), estimate.Cost, estimate.Samples,
+            RemoteLaneAdmissionPolicy.Classify(estimate.Cost), entry.CostBudget, ReservedCost(entry.Id) + estimate.Cost,
+            memory?.EstimateMb, memory?.Samples, memory?.ReservedMb, memory?.BudgetMb);
+    }
+
+    private RemoteLaneExecutorEntry? TryClaimOn(string executorId, string? lane,
+        Dictionary<string, RemoteLaneAdmissionRecord>? memoryRefusals)
     {
         lock (_gate)
         {
-            var entry = EligibleExecutors(lane).FirstOrDefault(entry => entry.Id == executorId);
+            var entry = SlotAndCostEligibleExecutors(lane).FirstOrDefault(entry => entry.Id == executorId);
             if (entry is null) return null;
+            var folder = RemoteExecutorOccupancy.Folder(_occupancyRoot, entry.Id);
+            var estimate = entry.MemoryBudgetMb is { } budgetMb
+                ? ReadMemoryEstimates().EstimateMemoryMb(lane, entry.Id, budgetMb) : default;
+            using var memoryLock = entry.MemoryBudgetMb.HasValue ? ExecutorMemoryLock.AcquireFor(folder) : null;
+            if (!MemoryFits(entry, lane, folder, estimate, memoryRefusals, out var memory)) return null;
             _claims.TryGetValue(entry.Id, out var slots);
             for (var slotIndex = 0; slotIndex < entry.Slots; slotIndex++)
             {
                 if (slots?.ContainsKey(slotIndex) == true) continue;
                 var claim = RemoteExecutorOccupancy.TryClaimExclusive(_occupancyRoot, entry.Id, slotIndex);
                 if (claim is null) continue;
+                if (memory is { } reservation)
+                {
+                    claim = AttachMemoryReservation(claim, MemoryReservationPath(folder, slotIndex),
+                        (long)reservation.EstimateMb, memoryLock!.Name);
+                    if (claim is null) return null;
+                }
                 if (slots is null) _claims.Add(entry.Id, slots = new());
                 slots.Add(slotIndex, claim);
-                var estimate = CostModel.Estimate(lane, entry.Id);
-                var peers = _reservations.Where(pair => pair.Key.Executor == executorId)
-                    .Select(pair => pair.Value.Lane).OfType<string>().ToArray();
-                var admission = new RemoteLaneAdmissionRecord(entry.Id, slots.Count, Array.AsReadOnly(peers),
-                    estimate.Cost, estimate.Samples, RemoteLaneAdmissionPolicy.Classify(estimate.Cost),
-                    entry.CostBudget, ReservedCost(entry.Id) + estimate.Cost);
+                var admission = CreateAdmission(entry, lane, slots.Count, memory);
                 _reservations.Add((entry.Id, slotIndex), (lane, admission));
                 RemoteExecutorOccupancy.Claim(_occupancyRoot, entry.Id, _cache.AttemptId, slotIndex, _claimClass);
                 _arbiter.Claimed(entry.Id);
@@ -175,17 +350,18 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         if (_claimClass != RemoteExecutorClaimClass.Gate) throw new InvalidOperationException("Only Gate claims may preempt.");
         var keys = check.ExclusiveResourceKeys.Intersect(_configuration.ExecutorSerializedResourceKeys, StringComparer.Ordinal).ToArray();
         if (keys.Length > 0) return await ClaimWithSerializedKeysAsync(check, keys, cancellationToken).ConfigureAwait(false);
-        if (TryClaimIdleExecutor(check.Name, out _) is { } idle) return idle;
+        var memoryRefusals = new Dictionary<string, RemoteLaneAdmissionRecord>(StringComparer.Ordinal);
+        if (TryClaimIdleExecutor(check.Name, out _, memoryRefusals) is { } idle) return idle;
         RemoteExecutorSlotArbiter.Target? target = null;
         var settings = _configuration.FocusedEvidence;
         lock (_gate)
             if (settings.FaultReason is null && settings.Mode == "shadow" && settings.ShadowPreemption == "cancellable")
-                target = _arbiter.RequestPreemption(EligibleExecutors(check.Name).Select(entry => entry.Id), check.Name);
-        if (target is not null && await _arbiter.WaitForGateAsync(target, _pollInterval, id => TryClaimOn(id, check.Name),
+                target = _arbiter.RequestPreemption(PreemptionCandidates(check.Name).Select(entry => entry.Id), check.Name);
+        if (target is not null && await _arbiter.WaitForGateAsync(target, _pollInterval, id => TryClaimOn(id, check.Name, memoryRefusals),
             (released, waited) => Record(CreateRequest(check, ""), RemoteLaneOutcomeCode.ShadowPreemptRequested,
                 reason: $"shadow_attempt={target.ShadowAttempt} executor={target.Executor} released={released.ToString().ToLowerInvariant()} waited_ms={waited}"),
             cancellationToken).ConfigureAwait(false) is { } claimed) return claimed;
-        RecordNoSlot(check);
+        RecordNoSlot(check, memoryRefusals);
         _arbiter.WriteDemand(_configuration.Executors.Where(entry => entry.AdmissionEnabled).Select(entry => entry.Id));
         return null;
     }
@@ -194,14 +370,15 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {
         string? busyKey = null;
+        var memoryRefusals = new Dictionary<string, RemoteLaneAdmissionRecord>(StringComparer.Ordinal);
         lock (_gate)
         {
-            foreach (var entry in EligibleExecutors(check.Name))
+            foreach (var entry in SlotAndCostEligibleExecutors(check.Name))
             {
                 if (_arbiter.YieldReason(entry.Id, _configuration.FocusedEvidence) is not null) continue;
                 var claim = RemoteExecutorSerializedKeyClaim.TryClaim(_occupancyRoot, entry.Id, keys, out var busy);
                 if (claim is null) { busyKey ??= busy; continue; }
-                if (TryClaimOn(entry.Id, check.Name) is { } claimed)
+                if (TryClaimOn(entry.Id, check.Name, memoryRefusals) is { } claimed)
                 {
                     _keyClaims.Add(check.Name, claim);
                     return claimed;
@@ -213,7 +390,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
         if (settings.FaultReason is null && settings.Mode == "shadow" && settings.ShadowPreemption == "cancellable")
         {
             RemoteLaneExecutorEntry[] candidates;
-            lock (_gate) candidates = EligibleExecutors(check.Name).ToArray();
+            lock (_gate) candidates = PreemptionCandidates(check.Name).ToArray();
             foreach (var entry in candidates)
             {
                 IDisposable? claim = RemoteExecutorSerializedKeyClaim.TryClaim(_occupancyRoot, entry.Id, keys, out var busy);
@@ -224,7 +401,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                     lock (_gate) target = _arbiter.RequestPreemption([entry.Id], check.Name);
                     if (target is null) continue;
                     // Hold the keys throughout the slot wait: a busy key never enters that wait.
-                    if (await _arbiter.WaitForGateAsync(target, _pollInterval, id => TryClaimOn(id, check.Name),
+                    if (await _arbiter.WaitForGateAsync(target, _pollInterval, id => TryClaimOn(id, check.Name, memoryRefusals),
                         (released, waited) => Record(CreateRequest(check, ""), RemoteLaneOutcomeCode.ShadowPreemptRequested,
                             reason: $"shadow_attempt={target.ShadowAttempt} executor={target.Executor} released={released.ToString().ToLowerInvariant()} waited_ms={waited}"),
                         cancellationToken).ConfigureAwait(false) is { } claimed)
@@ -237,7 +414,7 @@ internal sealed class RemoteLaneCoordinator : IDisposable
                 finally { claim?.Dispose(); }
             }
         }
-        RecordNoSlot(check, busyKey);
+        RecordNoSlot(check, memoryRefusals, busyKey);
         _arbiter.WriteDemand(_configuration.Executors.Where(entry => entry.AdmissionEnabled).Select(entry => entry.Id));
         return null;
     }
@@ -247,22 +424,34 @@ internal sealed class RemoteLaneCoordinator : IDisposable
 
     internal RemoteLaneExecutorEntry? TryClaimIdleExecutor(Check check)
     {
-        if (TryClaimIdleExecutor(check.Name, out _) is { } entry) return entry;
-        RecordNoSlot(check);
+        var memoryRefusals = new Dictionary<string, RemoteLaneAdmissionRecord>(StringComparer.Ordinal);
+        if (TryClaimIdleExecutor(check.Name, out _, memoryRefusals) is { } entry) return entry;
+        RecordNoSlot(check, memoryRefusals);
         return null;
     }
 
-    private void RecordNoSlot(Check check, string? busyKey = null)
+    private void RecordNoSlot(Check check, Dictionary<string, RemoteLaneAdmissionRecord> memoryRefusals,
+        string? busyKey = null)
     {
         RemoteLaneRequest request;
         IReadOnlyList<RemoteExecutorOccupancyEntry> occupancy;
+        var refusal = memoryRefusals.Values.FirstOrDefault();
         lock (_gate)
         {
-            request = CreateRequest(check, "");
-            if (!_noSlotLanes.Add(request.Lane)) return;
+            if (!_noSlotLanes.Add(check.Name)) return;
+            request = CreateRequest(check, refusal?.ExecutorId ?? "");
             occupancy = RemoteExecutorOccupancyCensus.Take(_occupancyRoot,
                 _configuration.Executors.Select(executor => (executor.Id, !executor.AdmissionEnabled ? executor.DisabledReason ?? "disabled" : _retired.Contains(executor.Id) ? "retired" :
-                    _busyUntil.TryGetValue(executor.Id, out var until) && until > _clock.GetUtcNow() ? "backoff" : "full")));
+                    _busyUntil.TryGetValue(executor.Id, out var until) && until > _clock.GetUtcNow() ? "backoff" :
+                    memoryRefusals.ContainsKey(executor.Id) ? "memory" : "full")));
+        }
+        if (refusal is not null)
+        {
+            Record(request, RemoteLaneOutcomeCode.ExecutorBusy,
+                reason: $"memory-budget executor={refusal.ExecutorId} estimate_mb={refusal.MemoryEstimateMb} " +
+                    $"reserved_memory_mb={refusal.ReservedMemoryMb} memory_budget_mb={refusal.MemoryBudgetMb}",
+                occupancy: occupancy, admission: refusal);
+            return;
         }
         Record(request, RemoteLaneOutcomeCode.OfferSkippedNoExecutor,
             reason: (busyKey is null ? "" : $"serialized-key-busy={busyKey} ") +
