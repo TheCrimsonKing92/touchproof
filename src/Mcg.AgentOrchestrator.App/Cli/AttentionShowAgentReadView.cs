@@ -13,7 +13,7 @@ internal static class AttentionShowAgentReadView
     internal static string Render(string? goalId, IReadOnlyList<HumanInputRequest> waits,
         IReadOnlyList<CollaborationItem> items, Func<CollaborationItem, string?> clarificationId,
         TimeProvider? time = null, IReadOnlyCollection<Goal>? goals = null, OwnerDecisionRead? decisions = null,
-        IReadOnlyList<PlannerBriefAmendmentRevisionPendingHold>? amendmentHolds = null)
+        IReadOnlyList<PlannerBriefAmendmentRevisionPendingHold>? amendmentHolds = null, int unloadedGateEvidence = 0)
     {
         var renderTime = PostLandingFollowUpAttention.CaptureRenderTime(time);
         var selectedGoals = (goals ?? []).Where(goal => goalId is null || goal.Id.Value == goalId).ToArray();
@@ -82,7 +82,7 @@ internal static class AttentionShowAgentReadView
             }, amendmentHolds), decisions), AttentionAgentReadView.DutyRows(null, selectedGoals)), selectedGoals),
                 waits, selectedGoals, renderTime.GetUtcNow());
         var finalPayload = WithRetryFeedbackDelivery(payload, selectedGoals);
-        var omittedGateEvidence = allGateRows.Length - gateRows.Length;
+        var omittedGateEvidence = allGateRows.Length - gateRows.Length + unloadedGateEvidence;
         if (omittedGateEvidence > 0)
             new GlobalAttentionJsonCompaction([], [], omittedGateEvidence, 0).AddOmissions(finalPayload);
 
