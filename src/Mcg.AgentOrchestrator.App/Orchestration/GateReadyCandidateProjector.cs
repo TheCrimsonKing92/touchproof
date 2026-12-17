@@ -230,8 +230,30 @@ internal sealed class ProjectedSoloAcceptanceHolds
         if (admission is { Kind: ConductorBatchLoop.SoloAcceptanceAdmissionKind.Capacity,
                 CapacityDecision: { Owner: ConductorHoldOwner.AcceptanceQueue } capacity } &&
             _reasons.TryGetValue(goal, out var reason))
-            return admission with { CapacityDecision = capacity with { Reason = reason, Owner = ConductorHoldOwner.None } };
+        {
+            var owner = reason == SoloHoldReasons.RepairPending ? capacity.Owner : ConductorHoldOwner.None;
+            return admission with { CapacityDecision = capacity with { Reason = reason, Owner = owner } };
+        }
 
         return admission;
+    }
+
+    internal ParallelLandingOutcome? HoldOrReconcile(
+        Goal goal, ConductorBatchLoop.SoloAcceptanceAdmission admission, ConductorDriver driver,
+        ConductorAutonomyPolicy policy, List<string> changedGoalLines)
+    {
+        var preferred = PreferSoloHold(goal.Id, admission);
+        if (!ReferenceEquals(preferred, admission) && preferred.CapacityDecision?.Reason == SoloHoldReasons.RepairPending &&
+            driver.ReconcileSoloRepairOnPass(goal, goal.Id.Value[..8], policy) is
+                { Outcome: ConductorAdvanceOutcome.Held or ConductorAdvanceOutcome.Escalated } repair)
+        {
+            if (repair.Outcome is ConductorAdvanceOutcome.Held
+                { Owner: ConductorHoldOwner.None, Decision.DiscriminatingEvidence: SoloHoldReasons.RepairPending } pending)
+                repair = repair with { Outcome = pending with { Owner = ConductorHoldOwner.AcceptanceQueue } };
+
+            return new(repair, null);
+        }
+
+        return ConductorBatchLoop.ApplySoloAcceptanceHold(preferred, driver, goal, policy, changedGoalLines);
     }
 }

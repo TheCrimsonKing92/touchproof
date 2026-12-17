@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.App.Cli;
@@ -14,6 +15,219 @@ public sealed class SoloRepairWorkflowTests
 {
     private static readonly ConductorAutonomyPolicy Policy = ConductorAutonomyPolicy.Permissive with { MaxCriterionRetries = 0 };
     private const string LandingBlocker = "fixture stops at landing mutation";
+
+    [Fact]
+    public void CapacityHeldRepair_RecordsFirstOwningAttributionObservation()
+    {
+        using var scenario = new CapacityHeldRepairScenario(candidatePrepared: false);
+        Assert.Equal(SoloRepairAttributionState.Absent, scenario.ReadAttribution().State);
+        var firstTickAt = scenario.Clock.GetUtcNow();
+
+        scenario.Run(1);
+
+        var attribution = scenario.ReadAttribution();
+        Assert.Equal(SoloRepairAttributionState.AttributionWaiting, attribution.State);
+        Assert.Equal(firstTickAt.UtcTicks, attribution.FirstWaitAt);
+        Assert.Empty(scenario.Verifier.FocusedRuns);
+    }
+
+    [Fact]
+    public void CapacityHeldRepair_LaunchesFocusedCheckWithoutTakingAnAcceptanceSlot()
+    {
+        using var scenario = new CapacityHeldRepairScenario(candidatePrepared: true);
+
+        scenario.Run(1);
+
+        Assert.Equal((scenario.Finding.Request!, scenario.Finding.Candidate), Assert.Single(scenario.Verifier.FocusedRuns));
+        var requestKey = SoloBaselineRepairStore.AttributionKey(
+            scenario.Waiter.Id.Value, scenario.Finding, scenario.Finding.Candidate, scenario.Finding.Main);
+        Assert.NotNull(scenario.Store.ReadCheck(requestKey));
+        Assert.Empty(scenario.Verifier.NormalRuns);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void CapacityHeldRepair_EscalatesExpiredAttributionOnFirstLaterOwningTick()
+    {
+        using var scenario = new CapacityHeldRepairScenario(candidatePrepared: false);
+        var firstTickAt = scenario.Clock.GetUtcNow();
+
+        scenario.Run(2, tick =>
+        {
+            var attribution = scenario.ReadAttribution();
+            Assert.Equal(firstTickAt.UtcTicks, attribution.FirstWaitAt);
+            if (tick.Tick == 1)
+            {
+                Assert.Equal(SoloRepairAttributionState.AttributionWaiting, attribution.State);
+                scenario.Clock.AdvanceForTests(SoloBaselineRepairTransitions.AttributionBudget + TimeSpan.FromTicks(1));
+                return;
+            }
+
+            Assert.Equal(SoloRepairAttributionState.AttributionEscalated, attribution.State);
+            Assert.Contains("60-minute deadline", attribution.Detail);
+            Assert.Contains(tick.ProgressLines!, line => scenario.IsWaiterHold(line, ConductorHoldOwner.Operator,
+                SoloHoldReasons.RepairEvidenceRequired));
+        });
+        Assert.Empty(scenario.Verifier.FocusedRuns);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void CapacityHeldRepair_TracksRepairPendingAsAnAcceptanceQueueHold()
+    {
+        using var scenario = new CapacityHeldRepairScenario(candidatePrepared: false);
+
+        scenario.Run(2, tick =>
+        {
+            if (tick.Tick == 1)
+            {
+                Assert.Contains(tick.ProgressLines!, line => scenario.IsWaiterHold(line, ConductorHoldOwner.AcceptanceQueue,
+                    SoloHoldReasons.RepairPending));
+                scenario.Clock.AdvanceForTests(TimeSpan.FromMinutes(2));
+            }
+
+            Assert.Null(scenario.Waiter.CurrentHold);
+            Assert.DoesNotContain(tick.ProgressLines!, line =>
+                line.StartsWith($"GOAL_STALLED goal={scenario.Waiter.Id.Value[..8]} ", StringComparison.Ordinal));
+        });
+    }
+
+    private sealed class CapacityHeldRepairScenario : IDisposable
+    {
+        private static readonly ConductorAutonomyPolicy AdmissionPolicy = Policy with { AcceptanceWidth = 1 };
+        private readonly SoloAttributedFailureRouteFixture _fixture = new();
+        private readonly AgentOrchestratorKernel _kernel = new();
+        private readonly ConductorDriver _driver;
+        private readonly ConductorParallelAcceptanceAttemptCoordinator _attempts;
+        private readonly ConductorParallelAcceptanceAttempt _occupant;
+
+        internal CapacityHeldRepairScenario(bool candidatePrepared)
+        {
+            _fixture.Git("checkout", "main");
+            var workspace = Workspace(_fixture);
+            var occupant = NewCandidate(_fixture, _kernel);
+            Waiter = NewCandidate(_fixture, _kernel);
+            var main = _fixture.Git("rev-parse", "main");
+            GateReadyCandidateRevisionPair ReadRevisions(Goal goal) =>
+                new(RunGit(Worktree(_fixture, goal), "rev-parse", "HEAD"), main);
+            // Test paths reserve distinct resources so both goals have a projectable landing scope.
+            static string[] LandingScope(GoalId id) => [$"tests/{id.Value}/Candidate.cs"];
+
+            Finding = SoloRepairReplayTests.Finding() with
+            {
+                Candidate = ReadRevisions(Waiter).BranchRevision!,
+                Main = main,
+                Baseline = main,
+                Identity = First,
+                Request = $"{Project}: FullyQualifiedName~{First}",
+                Inherited = false,
+                Proof = null,
+                Reason = "Attribution is waiting for focused evidence"
+            };
+            Store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+            Store.Retain(Waiter.Id.Value, [Finding]);
+            Verifier = new ControlledVerifier(_fixture.Root) { UnresolvedAttributionRequests = [Finding.Request!] };
+            _attempts = new ConductorParallelAcceptanceAttemptCoordinator(Path.Combine(_fixture.Root, "attempts"), "main",
+                utcNow: Clock.GetUtcNow, isProcessAlive: pid => pid == int.MaxValue,
+                launchOwnedProcess: _ => new(int.MaxValue), recentHeartbeatGrace: TimeSpan.FromDays(1));
+            var projector = new GateReadyCandidateProjector(
+                id => ReadRevisions(_kernel.GetGoal(id)),
+                id => new(true, LandingScope(id)),
+                (_, _, _) => new(true));
+            _driver = new ConductorDriver(
+                getFacts: _ => new(WorkspaceExists: true), getRunningPaidWorkerCount: () => 0,
+                createWorkspace: goal => Worktree(_fixture, goal),
+                dispatchAndStart: _ => throw new InvalidOperationException("Unexpected worker dispatch."),
+                startRecordedDispatches: null, buildServerShutdown: null,
+                runAcceptanceVerification: _ => throw new InvalidOperationException("Unexpected normal verification."),
+                runAdvisorySemanticAcceptance: null, retryTask: null, recordTaskNote: null,
+                recordCriterionRetryFeedback: null, clearCriterionRetryFeedback: null,
+                rebaseOntoMain: _ => throw new InvalidOperationException("Unexpected acceptance rebase."),
+                land: (_, _) => throw new InvalidOperationException("Unexpected landing."),
+                afterSuccessfulLanding: null, record: _ => { },
+                cleanup: _ => throw new InvalidOperationException("Unexpected cleanup."), writeEscalation: (_, _, _) => { },
+                classifyChangeRisk: _ => ChangeRiskTier.DocsOnly,
+                getLandingFileScopes: goal => LandingScope(goal.Id),
+                runAcceptanceVerificationWithSlot: (_, _) => throw new InvalidOperationException("Unexpected parallel acceptance verification."),
+                parallelAcceptanceAttemptCoordinator: _attempts, getAcceptanceSlotCount: _ => 1,
+                isVerificationGateSatisfied: _ => true, gateReadyCandidateProjector: projector,
+                resolveAcceptanceHeads: goal => (ReadRevisions(goal).BranchRevision, main), utcNow: Clock.GetUtcNow)
+            {
+                MergeTrainsFeatureEnabled = false
+            };
+            var repair = new SoloBaselineRepairCoordinator(workspace, _kernel, Verifier,
+                ReadRevisions, _ => null, () => throw new InvalidOperationException("Unexpected repair routing."),
+                _ => new(WorkspaceExists: true), (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+                (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory),
+                readRecheckScope: (_, _, _) => SoloRepairRecheckScope.Unknown,
+                readTestSources: (_, _) => SoloRepairTestSourceScan.Unknown("Fixture has no test-source inventory."),
+                clock: Clock, checkMainMergeBase: (_, _, _) => candidatePrepared);
+            var field = typeof(ConductorDriver).GetField(nameof(ConductorDriver._soloBaselineRepair),
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            field.SetValue(_driver, repair);
+            _driver.CohortAttributionRevisionReader = ReadRevisions;
+            var projectedHold = Assert.IsType<GateReadyCandidateProjectionResult.Excluded>(
+                _driver.ProjectGateReadyCandidate(Waiter, AdmissionPolicy));
+            Assert.Equal(GateReadyCandidateExclusionReason.LandingHeld, projectedHold.Reason);
+            Assert.Equal(SoloHoldReasons.RepairPending, projectedHold.SoloHoldReason);
+
+            var candidate = ConductorParallelAcceptanceCandidate.Create(
+                occupant, 0, LandingScope(occupant.Id), ReadRevisions(occupant).BranchRevision, main);
+            var start = _attempts.Evaluate(candidate, AdmissionPolicy, _driver.RunParallelLandingAcceptance);
+            Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, start.Kind);
+            _occupant = start.Attempt;
+            AssertAcceptanceOccupant();
+        }
+
+        internal ManualConductorTimeProviderForTests Clock { get; } = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        internal Goal Waiter { get; }
+        internal SoloRepairFinding Finding { get; }
+        internal ControlledVerifier Verifier { get; }
+        internal SoloBaselineRepairStore Store { get; }
+
+        internal SoloRepairAttributionTransitionOutcome ReadAttribution() =>
+            SoloBaselineRepairTransitions.ReadAttribution(Store, new(Waiter.Id.Value,
+                SoloBaselineRepairStore.AttributionFindingKey(Finding), Finding.Candidate, Finding.Main));
+
+        internal bool IsWaiterHold(string line, ConductorHoldOwner owner, string reason) =>
+            line.StartsWith($"GOAL goal={Waiter.Id.Value[..8]} result=held ", StringComparison.Ordinal) &&
+            line.Contains($" owner={owner} reason={reason}", StringComparison.Ordinal);
+
+        internal void Run(int ticks, Action<BatchTickSummary>? assertTick = null)
+        {
+            var observedTicks = 0;
+            var loop = new ConductorBatchLoop(utcNow: Clock.GetUtcNow);
+            loop.Run(_kernel, _driver, AdmissionPolicy, Path.Combine(_fixture.Root, "stop.txt"),
+                maxIterations: ticks, watchInterval: TimeSpan.FromSeconds(1), sleepFunc: _ => false,
+                goalStallThreshold: TimeSpan.FromMinutes(1),
+                onTick: tick =>
+                {
+                    observedTicks++;
+                    Assert.Equal(observedTicks, tick.Tick);
+                    AssertAcceptanceOccupant();
+                    Assert.Empty(_attempts.GetUnreconciledAttempts([Waiter.Id.Value]));
+                    Assert.Contains(tick.ProgressLines!, line => line.StartsWith(
+                        $"ADMISSION tick={tick.Tick} result=deferred reason=parallel-acceptance-slot-cap cap=1 deferred=1 ts=",
+                        StringComparison.Ordinal));
+                    Assert.DoesNotContain(tick.ProgressLines!, line =>
+                        line.StartsWith($"ACCEPTANCE goal={Waiter.Id.Value[..8]} ", StringComparison.Ordinal) &&
+                        line.Contains(" result=started ", StringComparison.Ordinal));
+                    assertTick?.Invoke(tick);
+                });
+            Assert.Equal(ticks, observedTicks);
+        }
+
+        private void AssertAcceptanceOccupant()
+        {
+            var current = Assert.Single(_attempts.GetAllCapacityReservingAttempts());
+            Assert.Equal((_occupant.GoalId, _occupant.AttemptId, _occupant.SlotIndex),
+                (current.GoalId, current.AttemptId, current.SlotIndex));
+            Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running, current.Outcome);
+        }
+
+        public void Dispose() => _fixture.Dispose();
+    }
 
     [Fact]
     public void FixtureConstruction_DefaultArguments_WritesRepositoryWithoutGitLaunches() =>
