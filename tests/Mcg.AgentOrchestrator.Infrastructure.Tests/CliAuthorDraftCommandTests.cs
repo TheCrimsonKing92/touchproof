@@ -230,10 +230,11 @@ public sealed class CliAuthorDraftCommandTests
         var markdown = ValidMarkdown.Replace("## What to build", "## Implementation") + "\n`missing/outside-premise.cs:1`";
         Assert.Equal(1, fixture.Run(Draft(markdown)));
         using var receipt = fixture.Receipt();
-        var failed = Assert.Single(receipt.RootElement.GetProperty("checks").EnumerateArray()
-            .Where(check => !check.GetProperty("passed").GetBoolean()));
-        Assert.Equal("sections", failed.GetProperty("name").GetString());
-        Assert.Contains("What to build", failed.GetProperty("detail").GetString());
+        var failed = receipt.RootElement.GetProperty("checks").EnumerateArray()
+            .Where(check => !check.GetProperty("passed").GetBoolean()).ToArray();
+        Assert.Equal(new[] { "sections", "scope-coverage" }, failed.Select(check => check.GetProperty("name").GetString()));
+        Assert.Contains("What to build", failed[0].GetProperty("detail").GetString());
+        Assert.Contains("`missing/outside-premise.cs`", failed[1].GetProperty("detail").GetString());
     }
 
     [Fact]

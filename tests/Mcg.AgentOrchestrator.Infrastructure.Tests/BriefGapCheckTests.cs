@@ -81,6 +81,38 @@ public sealed class BriefGapCheckTests
         Assert.Empty(scenario.Collaboration.Items);
     }
 
+    [Theory]
+    [InlineData("A new class MainVerificationShardPlanFeed in its own file", "src/MainVerificationShardPlanFeed.cs")]
+    [InlineData("A new test class MainVerificationShardPlanFeedTests in", "tests/MainVerificationShardPlanFeedTests.cs")]
+    [InlineData("Add the new test class FooTests in", "tests/FooTests.cs")]
+    [InlineData("A new _Foo in the file", "src/Foo.cs")]
+    public async Task NewNamedTypeBeforePathMarksMissingPathNew(string introduction, string path)
+    {
+        using var scenario = new Scenario(Scenario.CompleteBrief
+            .Replace("Update `src/Service.cs`.", $"{introduction} `{path}`.", StringComparison.Ordinal)
+            .Replace("- `src/Service.cs`", $"- `{path}`", StringComparison.Ordinal));
+
+        var result = await scenario.Refine();
+
+        Assert.Equal(RefinementOutcome.AutoRefined, result.Outcome);
+        Assert.Empty(result.Spec.OpenQuestions);
+        Assert.Empty(scenario.Collaboration.Items);
+    }
+
+    [Fact]
+    public async Task ExistingNamedTypeBeforeMissingPathRaisesMissingPathGap()
+    {
+        var brief = WithMissingPath.Replace("Update `src/Missing.cs`.",
+            "Update the existing class Foo in `src/Missing.cs`.", StringComparison.Ordinal);
+        await AssertSingleGap(brief, "MissingPath",
+            $"Repository path 'src/Missing.cs' does not exist at base revision '{Scenario.Revision}'. What existing path should be used, or should this path be marked new?");
+
+        using var markedNew = new Scenario(brief.Replace("Update the existing", "A new", StringComparison.Ordinal));
+        var result = await markedNew.Refine();
+        Assert.Equal(RefinementOutcome.AutoRefined, result.Outcome);
+        Assert.Empty(result.Spec.OpenQuestions);
+    }
+
     [Fact]
     public async Task BareTokensInBuildAndCriteriaDoNotRaiseClarifications()
     {
