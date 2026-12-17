@@ -5,7 +5,7 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
 {
     [Theory]
     [InlineData("commit", "commit -m <value>", "commit-message", "nothing-to-commit")]
-    [InlineData("worktree", "worktree <value> <value> <value> <value>", "worktree-add", "worktree-branch-checked-out")]
+    [InlineData("worktree", "worktree <value> <value> <value>", "worktree-add", "worktree-branch-checked-out")]
     [InlineData("show", "show <value>", "show-blob", "show-blob-too-large")]
     public void Recorder_NamesRepositoryStateRefusal(string command, string masked, string shape, string cause)
     {
