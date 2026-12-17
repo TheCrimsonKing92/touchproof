@@ -131,7 +131,7 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
             var grouped = new ConductorGroupedGateAttemptCoordinator(
                 Path.Combine(root, "gates"), generationId: 111, isProcessAlive: pid => pid == 222,
                 utcNow: () => now, classifyHolder: holders.Classify);
-            var gate = ConductorLiveGroupedGateCountTests.SaveAttempt(grouped, root, "train");
+            ConductorGroupedGateAttempt? gate = null;
             var completion = new ConductorParallelAcceptanceAttemptCompletionGateForTests();
             var focused = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(root, "evidence"), TrunkBranchName.Default, utcNow: () => now, isProcessAlive: _ => true,
@@ -177,7 +177,8 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                     kernel.RecordTaskDispatch(goal.Id, reviewer.Id,
                         new TaskDispatchRecord("test-worker", process.Command, process.WorkingDirectory, now, BaseCommit: "abc123"));
                     kernel.RecordTaskProcessStarted(goal.Id, reviewer.Id, process);
-                    followUps.Add(new(goal.Id, reviewer.RequiredRole, handoffs, grouped.ReservesCapacity(gate)));
+                    followUps.Add(new(goal.Id, reviewer.RequiredRole, handoffs,
+                        gate is not null && grouped.ReservesCapacity(gate)));
                     return DispatchStartOutcome.Started([reviewer]);
                 });
             driver._groupedGateAttempts = grouped;
@@ -185,7 +186,11 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
             var output = AsyncLocalConsoleRouter.Capture(() => new ConductorBatchLoop(
                 utcNow: () => now,
                 readRelaunchDrainCap: () => null,
-                countLiveGroupedGates: () => ConductorLiveGroupedGateCount.Count(grouped),
+                countLiveGroupedGates: () =>
+                {
+                    gate ??= OpenTrainGate();
+                    return ConductorLiveGroupedGateCount.Count(grouped);
+                },
                 refreshGoalDispatchesBeforeAdvance: (_, goal) =>
                 {
                     if (waits > 0) walked.Add(goal.Id);
@@ -213,16 +218,10 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                         switch (++waits)
                         {
                             case 1:
-                                Assert.True(grouped.ReservesCapacity(gate));
+                                Assert.True(grouped.ReservesCapacity(Assert.IsType<ConductorGroupedGateAttempt>(gate)));
                                 idle = StartPreReviewEvidence("Idle follow-up");
                                 if (includeExcludedGoals)
-                                {
-                                    gated = StartPreReviewEvidence("Goal with its own gate");
-                                    gate = gate with { Members = [new(gated.Id.Value, gate.MainRevision,
-                                        gate.CombinedTreeRevision, [], [], default)] };
-                                    ConductorGroupedGateAttemptCoordinator.Save(gate);
                                     CreateVerifiedSimpleGoal(kernel, "Unrelated gate-ready goal");
-                                }
                                 break;
                             case 2:
                                 Assert.Empty(followUps);
@@ -242,8 +241,9 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                                 break;
                             case 3:
                                 checkpointedBeforeWait = checkpointed;
-                                File.WriteAllText(gate.ExitCodePath, "0");
-                                holders.RecordExit(gate);
+                                var liveGate = Assert.IsType<ConductorGroupedGateAttempt>(gate);
+                                File.WriteAllText(liveGate.ExitCodePath, "0");
+                                holders.RecordExit(liveGate);
                                 if (busy is not null) FinishProcess(busy, busy.Tasks[0]);
                                 if (detachAtCap)
                                     now += TimeSpan.FromMinutes(3);
@@ -259,6 +259,32 @@ public sealed class ConductorBatchLoopSelfRelaunchDrainLiveGateTests : Conductor
                 detachedAtHandoff, detachedAfter, originalBusyDispatch, busy?.Tasks[0].LastDispatch,
                 busy is null ? null : Reviewer(busy).LastDispatch,
                 gated is null ? null : Reviewer(gated).LastDispatch);
+
+            ConductorGroupedGateAttempt OpenTrainGate()
+            {
+                Assert.True(landed, "The train holds the drain after the relaunch-triggering landing.");
+                if (includeExcludedGoals)
+                    gated = StartPreReviewEvidence("Goal with its own gate");
+
+                var first = gated ?? CreateVerifiedSimpleGoal(kernel, "First train member");
+                var second = CreateVerifiedSimpleGoal(kernel, "Second train member");
+                var mainRevision = new string('a', 40);
+                var treeRevision = new string('b', 40);
+                GateReadyCandidateProjection Member(Goal goal) => new(
+                    goal.Id, GoalLifecycleState.Verified, GateReadyVerificationState.Satisfied, ChangeRiskTier.Behavior,
+                    ConductorTransitionDecision.Auto, [$"src/{goal.Id.Value}.cs"], [], new GateReadyMergeEvidence(
+                        treeRevision, mainRevision, GateReadyMergeStatus.Clean, GateReadyMergeReason.NoConflictsDetected));
+
+                var attempt = grouped.Create("train", [Member(first), Member(second)], mainRevision, treeRevision,
+                    "manifest", "test-gate", root, ConductorAutonomyPolicy.Permissive) with
+                {
+                    OwnerProcessId = 222,
+                    OwnerProcessStartedAt = now,
+                    OwnerExecutablePath = "C:\\dotnet.exe"
+                };
+                ConductorGroupedGateAttemptCoordinator.Save(attempt);
+                return attempt;
+            }
 
             Goal StartPreReviewEvidence(string objective)
             {
