@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -76,13 +77,14 @@ internal sealed partial class ConductorJudgePanelCaseStore
             reason = "queue-cap";
         Execute(connection, transaction, """
             INSERT INTO panel_cases(case_id, goal_id, candidate_sha, base_sha, criteria_version, trigger_id,
-                key_json, packet_hash, enrollment_window, admitted, status, terminal, reason)
-            VALUES ($id, $goal, $candidate, $base, $criteria, $trigger, $json, $hash, $window, $admitted, $status, $terminal, $reason)
+                key_json, packet_hash, enrollment_window, admitted, status, terminal, reason, admitted_at)
+            VALUES ($id, $goal, $candidate, $base, $criteria, $trigger, $json, $hash, $window, $admitted, $status, $terminal, $reason, $admittedAt)
             """, ("$id", id), ("$goal", key.GoalId), ("$candidate", key.CandidateSha), ("$base", key.BaseSha),
             ("$criteria", key.CriteriaVersion), ("$trigger", key.TriggerId), ("$json", JsonSerializer.Serialize(key)),
             ("$hash", Hash(key.Packet)), ("$window", window), ("$admitted", reason is null ? 1 : 0),
             ("$status", reason is null ? "pending" : "terminal"),
-            ("$terminal", reason is null ? null : PanelV0Contract.Token(PanelCaseTerminal.BudgetSkip)), ("$reason", reason));
+            ("$terminal", reason is null ? null : PanelV0Contract.Token(PanelCaseTerminal.BudgetSkip)), ("$reason", reason),
+            ("$admittedAt", reason is null ? DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture) : null));
         var result = ReadCase(connection, transaction, id)!;
         transaction.Commit();
         return result;
@@ -156,7 +158,7 @@ internal sealed partial class ConductorJudgePanelCaseStore
         return ids.Select(id => ReadCase(connection, null, id)!).ToArray();
     }
 
-    private static List<(PanelJudgeResult Result, bool Launched, string? ProbeEpisode)> ReadCompletedCalls(
+    internal static List<(PanelJudgeResult Result, bool Launched, string? ProbeEpisode)> ReadCompletedCalls(
         SqliteConnection connection, SqliteTransaction? transaction, string id)
     {
         var calls = new List<(PanelJudgeResult, bool, string?)>();

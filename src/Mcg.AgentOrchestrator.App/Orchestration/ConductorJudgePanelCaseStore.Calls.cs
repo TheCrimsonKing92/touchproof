@@ -107,8 +107,9 @@ internal sealed partial class ConductorJudgePanelCaseStore
 
         Execute(connection, transaction, """
             UPDATE panel_cases SET status = 'terminal', terminal = $terminal, reason = $reason,
-                claim_token = NULL, claimed_at = NULL WHERE case_id = $id
-            """, ("$terminal", PanelV0Contract.Token(terminal)), ("$reason", reason), ("$id", claim.Id));
+                claim_token = NULL, claimed_at = NULL, completed_at = $completedAt WHERE case_id = $id
+            """, ("$terminal", PanelV0Contract.Token(terminal)), ("$reason", reason), ("$id", claim.Id),
+            ("$completedAt", completedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)));
         transaction.Commit();
     }
 

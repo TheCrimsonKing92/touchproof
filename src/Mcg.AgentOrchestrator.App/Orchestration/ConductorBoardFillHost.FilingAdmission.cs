@@ -26,16 +26,6 @@ internal sealed partial class ConductorBoardFillHost
             // Also check after a retryable refusal: cancellation or a policy change during recovery
             // must not erase the ability to replay a goal that was committed before a crash.
             var created = _filingSeams.Intake.FindCreatedGoal(attempt.RequestKey) is not null;
-            BoardFillGoalBoard? board = null;
-            if (!created)
-            {
-                phase = "board";
-                board = _filingSeams.Board();
-                if (board.NonTerminalCount >= policy.BoardFillTargetActiveGoals) return Refuse("target-reached");
-                phase = "daily-cap";
-                if (policy.BoardFillMaxDraftsPerDay is { } cap && _store.FiledOnUtcDay(_utcNow()) >= cap)
-                    return Refuse("daily-cap-reached");
-            }
             phase = "fileability";
             if (draft.StaleHead) return Refuse("stale-head", true);
             if (draft.Outcome != "draft" || draft.Assessment?.Fileable != true)
@@ -59,7 +49,13 @@ internal sealed partial class ConductorBoardFillHost
                         return Refuse("stale-head", true);
                     revalidated = true;
                 }
-                if (board!.LinkedBacklogItemIds.Contains(draft.BacklogItemId)) return Refuse("backlog-linked", true);
+                phase = "board";
+                var board = _filingSeams.Board();
+                if (board.LinkedBacklogItemIds.Contains(draft.BacklogItemId)) return Refuse("backlog-linked", true);
+                if (board.NonTerminalCount >= policy.BoardFillTargetActiveGoals) return Refuse("target-reached");
+                phase = "daily-cap";
+                if (policy.BoardFillMaxDraftsPerDay is { } cap && _store.FiledOnUtcDay(_utcNow()) >= cap)
+                    return Refuse("daily-cap-reached");
             }
             phase = "epic-membership";
             var members = _epicMembership.Read(items, _utcNow());

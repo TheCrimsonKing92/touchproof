@@ -221,6 +221,50 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
         finally { TryDeleteDirectory(root); }
     }
 
+    [Fact]
+    public void OwnedRootReapWithExitWatchIncludesOwnTimeAndAllSubSteps()
+    {
+        var (kernel, _) = SimpleGoal();
+        using var fixture = new GoalBuildRootFixture();
+        var owner = new TempArtifactOwner(1001, fixture.Now.GetUtcNow());
+        var tempRoot = Path.Combine(fixture.Repo, "temp");
+        var tempParent = Path.Combine(fixture.Repo, "janitor");
+        new TempArtifactOwnerLedger(tempParent).RecordCreated(TempArtifactKind.Capture,
+            Path.Combine(tempRoot, $"mcg-acc-{Guid.NewGuid():N}.out"), owner);
+        var watcher = new GoalBuildRootChangeTriggerTests.OwnerExitWatchProbe();
+        using var exits = new OwnerExitWatchSet(watcher);
+        var cpu = TimeSpan.Zero;
+        var state = new TerminalGoalSweep.OwnedRootSweepState
+        {
+            TempArtifactOwnerExits = exits,
+            RunRootDirectories = new MeasuredRunRootDirectories(() => cpu += TimeSpan.FromMilliseconds(7))
+        };
+        var loop = new ConductorBatchLoop(measuredSweep: _ =>
+        {
+            ConductorTickStepLedger.Measure("owned-root-reap", () =>
+            {
+                cpu += TimeSpan.FromMilliseconds(5);
+                TerminalGoalSweep.ReapOwnedBuildRoots(fixture.Db, reclaimGoalRoots: false,
+                    tempRoot: tempRoot, clock: fixture.Now, sweepState: state, storageRoot: fixture.Storage,
+                    orchestratorTempParent: tempParent, inspectGoalOwner: (pid, start) =>
+                    {
+                        Assert.Equal(owner, new TempArtifactOwner(pid, start!.Value));
+                        cpu += TimeSpan.FromMilliseconds(11);
+                        return new(TerminalBuildRootOwnerLiveness.Live, "fixture owner live");
+                    });
+            });
+            return null;
+        }, processCpuTime: () => cpu);
+
+        var sweep = Phase(OneTick(loop, kernel, MakeDriver()), "sweep");
+
+        Assert.Equal(owner.StartedAt, Assert.Single(watcher.Subscriptions).Owner.StartedAt);
+        Assert.Contains(" owned_root_reap_steps=own:5:1,owned-root-build-roots:0:0," +
+            "owned-root-temp-janitor:11:1,owned-root-orphan-fixtures:0:1,registered-run-roots:7:1 ", sweep);
+        var partition = Regex.Match(sweep, @" sweep_steps=(\S+)").Groups[1].Value.Split(',');
+        Assert.Contains("owned-root-reap:23:1", partition);
+    }
+
     private sealed class MeasuredRunRootDirectories(Action onEnumerate) : IOwnedRunRootDirectoryEnumerator
     {
         public OwnedRunRootDirectoryPage EnumerateBuildRoots(string storageRoot, int afterIndex, int maxRoots)
