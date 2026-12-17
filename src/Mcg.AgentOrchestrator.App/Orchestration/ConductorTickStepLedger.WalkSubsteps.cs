@@ -42,16 +42,17 @@ internal sealed partial class ConductorTickStepLedger
         {
             return _steps.Where(entry => IsWalkVisitStep(entry.Key))
                 .ToDictionary(entry => entry.Key.Name, entry => new WalkVisitTiming(
-                    entry.Value.InclusiveWallTicks, entry.Value.InclusiveTicks, entry.Value.Calls), StringComparer.Ordinal);
+                    entry.Value.InclusiveWallTicks, entry.Value.InclusiveTicks, entry.Value.Calls,
+                    entry.Value.WallTicks, entry.Value.Ticks), StringComparer.Ordinal);
         }
     }
 
     internal string? ReadWalkVisitCandidate() =>
         _walkVisitAdvances.LastOrDefault(scope => scope.Candidate is not null)?.Candidate;
 
-    internal WalkVisitStep? ReadTopWalkVisitStep(Dictionary<string, WalkVisitTiming> start)
+    internal IReadOnlyList<WalkVisitStep> ReadWalkVisitSteps(Dictionary<string, WalkVisitTiming> start)
     {
-        var topSteps = new Dictionary<string, WalkVisitTiming>(StringComparer.Ordinal);
+        var steps = new Dictionary<string, (long WallTicks, long CpuTicks)>(StringComparer.Ordinal);
         lock (_gate)
         {
             foreach (var (key, timing) in _steps)
@@ -59,8 +60,7 @@ internal sealed partial class ConductorTickStepLedger
                 if (!IsWalkVisitStep(key)) continue;
                 var before = start.GetValueOrDefault(key.Name);
                 if (timing.Calls > before.Calls)
-                    topSteps.Add(key.Name, new(timing.InclusiveWallTicks - before.WallTicks,
-                        timing.InclusiveTicks - before.CpuTicks, timing.Calls - before.Calls));
+                    steps.Add(key.Name, (timing.WallTicks - before.SelfWallTicks, timing.Ticks - before.SelfCpuTicks));
             }
         }
 
@@ -71,18 +71,21 @@ internal sealed partial class ConductorTickStepLedger
                 substeps[name] = substeps.GetValueOrDefault(name).Add(sample);
         }
         foreach (var (name, sample) in substeps)
-            topSteps.TryAdd(name, new(sample.WallTicks, sample.CpuTicks, sample.Calls));
+            steps.TryAdd(name, (sample.WallTicks, sample.CpuTicks));
 
-        return topSteps.OrderByDescending(entry => entry.Value.WallTicks)
+        return steps.Where(entry => entry.Value.WallTicks > 0 || entry.Value.CpuTicks > 0)
+            .OrderByDescending(entry => entry.Value.WallTicks)
             .ThenBy(entry => entry.Key, StringComparer.Ordinal)
+            .Take(3)
             .Select(entry => new WalkVisitStep(entry.Key, entry.Value.WallTicks, entry.Value.CpuTicks))
-            .FirstOrDefault();
+            .ToArray();
     }
 
     private static bool IsWalkVisitStep((string Phase, string Name) key) =>
         key.Phase == "walk";
 
-    internal readonly record struct WalkVisitTiming(long WallTicks, long CpuTicks, long Calls);
+    internal readonly record struct WalkVisitTiming(long InclusiveWallTicks, long InclusiveCpuTicks, long Calls,
+        long SelfWallTicks, long SelfCpuTicks);
     internal sealed record WalkVisitStep(string Name, long WallTicks, long CpuTicks);
 
     internal static string? ObserveWalkSubstepCandidate(string? revision)

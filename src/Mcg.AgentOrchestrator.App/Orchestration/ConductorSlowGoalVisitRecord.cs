@@ -9,16 +9,21 @@ internal sealed record ConductorSlowGoalVisitRecord(
     string Outcome,
     ConductorHoldOwner? Owner,
     TimeSpan VisitElapsed,
-    ConductorTickStepLedger.WalkVisitStep? TopStep,
+    IReadOnlyList<ConductorTickStepLedger.WalkVisitStep> Steps,
     bool RepeatedInput,
     string UnavailableInputs)
 {
     private const string Unavailable = "unavailable";
 
-    internal string Format(int tick) =>
-        FormattableString.Invariant($"PHASE_TIMING tick={tick} phase=slow-goal-visit goal={Goal} outcome={Outcome} owner={Owner?.ToString() ?? Unavailable} visit_ms={Milliseconds(VisitElapsed.Ticks)}") +
-        $" top_step={TopStep?.Name ?? Unavailable} top_step_wall_ms={Milliseconds(TopStep?.WallTicks)} top_step_cpu_ms={Milliseconds(TopStep?.CpuTicks)}" +
-        $" repeated_input={(RepeatedInput ? "true" : "false")} unavailable_inputs={UnavailableInputs}";
+    internal string Format(int tick)
+    {
+        var topStep = Steps.FirstOrDefault();
+        var steps = Steps.Count == 0 ? "none" : string.Join(',', Steps.Select(step =>
+            $"{step.Name}:{Milliseconds(step.WallTicks)}:{Milliseconds(step.CpuTicks)}"));
+        return FormattableString.Invariant($"PHASE_TIMING tick={tick} phase=slow-goal-visit goal={Goal} outcome={Outcome} owner={Owner?.ToString() ?? Unavailable} visit_ms={Milliseconds(VisitElapsed.Ticks)}") +
+            $" top_step={topStep?.Name ?? Unavailable} top_step_wall_ms={Milliseconds(topStep?.WallTicks)} top_step_cpu_ms={Milliseconds(topStep?.CpuTicks)}" +
+            $" steps={steps} repeated_input={(RepeatedInput ? "true" : "false")} unavailable_inputs={UnavailableInputs}";
+    }
 
     private static string Milliseconds(long? ticks) => ticks is { } value
         ? (value / TimeSpan.TicksPerMillisecond).ToString(CultureInfo.InvariantCulture)
@@ -71,7 +76,7 @@ internal sealed class ConductorSlowGoalVisitRecorder
             if (_clock.Elapsed < TimeSpan.FromSeconds(1)) return;
 
             var record = new ConductorSlowGoalVisitRecord(label, _outcome, owner, _clock.Elapsed,
-                ledger.ReadTopWalkVisitStep(_start), repeated, current.NameUnavailableInputs());
+                ledger.ReadWalkVisitSteps(_start), repeated, current.NameUnavailableInputs());
             ConductorBatchLoop.EmitProgress(record.Format(tick), tickLines);
         }
     }
