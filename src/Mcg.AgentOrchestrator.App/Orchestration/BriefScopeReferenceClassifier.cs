@@ -8,9 +8,13 @@ internal static class BriefScopeReferenceClassifier
 {
     internal static readonly Regex CodeSpan = new(@"`([^`\r\n]+)`", RegexOptions.CultureInvariant);
     private static readonly Regex Heading = new(@"^#{1,6}\s+(?<name>.+?)\s*#*\s*$", RegexOptions.CultureInvariant);
+    private const string NewPathModifiers = @"(?:\s+(?:a|the|following|new|test|check|file|files|directory|directories|type|types|class|classes))*";
     private static readonly Regex NewBeforePath = new(
-        @"\b(?:create|add|new)(?:\s+(?:a|the|following|new|test|check|file|files|directory|directories|type|types|class|classes))*\s*:?\s*$",
+        @"\b(?:create|add|new)" + NewPathModifiers + @"\s*:?\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex NewNamedTypeBeforePath = new(
+        @"\bnew" + NewPathModifiers + @"\s+[\p{L}_]\w*\s+in(?:\s+(?:its\s+own\s+file|the\s+file))?\s*:?\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex NewAfterPath = new(
         @"^\s*(?:\(\s*new\b|[—–-]\s*new\b|new\s+(?:file|directory|type)\b|is\s+new\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -149,7 +153,7 @@ internal static class BriefScopeReferenceClassifier
         {
             var before = line[previousEnd..match.Index];
             previousEnd = match.Index + match.Length;
-            newGroup = NewBeforePath.IsMatch(before) ||
+            newGroup = NewBeforePath.IsMatch(before) || NewNamedTypeBeforePath.IsMatch(before) ||
                 newGroup && before.Trim() is "," or "and" or ", and";
             var after = line.AsSpan(previousEnd);
             var isNew = newGroup || NewAfterPath.IsMatch(after);

@@ -16,14 +16,24 @@ internal static class AuthorBriefDraftScopeGapCheck
             return new(Name, false, $"Validation could not be completed at {mainHead}: {exception.Message}");
         }
 
-        var paths = gaps.Where(gap => gap.Kind == BriefGapKind.OutOfScopePath)
+        var outOfScopePaths = gaps.Where(gap => gap.Kind == BriefGapKind.OutOfScopePath)
             .Select(gap => $"`{gap.Subject}`")
             .ToArray();
-        if (paths.Length == 0)
-            return new(Name, true, "No out-of-scope path gaps found.");
+        var missingPaths = gaps.Where(gap => gap.Kind == BriefGapKind.MissingPath)
+            .Select(gap => $"`{gap.Subject}`")
+            .ToArray();
 
-        return new(Name, false, $"Paths outside every Scope entry: {string.Join(", ", paths)}. " +
-            "Move exemplar-only references to Measured premise, add paths to Scope, or mark new paths as new and cover them with a Scope entry marked new.");
+        var details = new List<string>(2);
+        if (outOfScopePaths.Length > 0)
+            details.Add($"Paths outside every Scope entry: {string.Join(", ", outOfScopePaths)}. " +
+                "Move exemplar-only references to Measured premise, add paths to Scope, or mark new paths as new and cover them with a Scope entry marked new.");
+        if (missingPaths.Length > 0)
+            details.Add($"Paths missing at {mainHead} and not marked new: {string.Join(", ", missingPaths)}. " +
+                "Correct each path to an existing one, or mark it new in What to build or Scope.");
+
+        return details.Count == 0
+            ? new(Name, true, "No out-of-scope path gaps found.")
+            : new(Name, false, string.Join(" ", details));
     }
 
     private sealed class Repository(string mainHead, IAuthorBriefDraftRepository inner) : IBriefGapRepository
