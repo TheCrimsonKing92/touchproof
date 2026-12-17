@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class WorkerBuildDiagnosticDefaultsTests
 {
     [Xunit.Fact]

@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Repository = GoalWorktreeIsolatedDotnetTestsGitFactIndex.Repository;
 using static CandidateMergeBaseResolverParityTests;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardF")]
 public sealed class CandidateMergeBaseResolverCallerTests
 {
     private const string IntegrationBranch = "trunk";

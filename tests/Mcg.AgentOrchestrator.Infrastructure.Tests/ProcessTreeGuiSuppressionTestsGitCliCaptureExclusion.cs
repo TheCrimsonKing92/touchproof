@@ -3,7 +3,7 @@ using System.Diagnostics;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Support = ProcessTreeGuiSuppressionTestsHandleListSupport;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

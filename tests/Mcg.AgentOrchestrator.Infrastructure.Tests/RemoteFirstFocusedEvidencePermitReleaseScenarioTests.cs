@@ -2,7 +2,7 @@ using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class RemoteFirstFocusedEvidencePermitReleaseScenarioTests : RemoteFirstFocusedEvidenceFixture
 {
     [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]

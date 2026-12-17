@@ -8,7 +8,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class DispatchProcessHostTestsConductorSupervisorRealHandoff(Xunit.ITestOutputHelper output)
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

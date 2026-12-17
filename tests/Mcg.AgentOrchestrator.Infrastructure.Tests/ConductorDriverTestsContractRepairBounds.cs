@@ -9,7 +9,7 @@ using System.Xml.Linq;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ConductorDriverTestsContractRepairBounds
 {
     private static string CreateTempDirectory() => ConductorDriverTests.CreateTempDirectory();

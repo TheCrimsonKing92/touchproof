@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverTests;
 using static LandingExecutorTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class PatchEquivalenceContextOnlyDriftTests : HostCapacityBoundTestBase
 {
     [Xunit.Fact]

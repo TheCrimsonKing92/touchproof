@@ -7,7 +7,7 @@ using Xunit;
 
 using static ConductorDriverTests;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardF")]
 public sealed class ConductorDriverTestsDeferredNoChangeInterruption
 {
     private static readonly string Candidate = new('b', 40);

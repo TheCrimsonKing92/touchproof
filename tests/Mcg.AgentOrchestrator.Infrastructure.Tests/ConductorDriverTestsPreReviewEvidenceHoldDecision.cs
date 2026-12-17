@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverTests;
 
 // Process liveness and build slots are seamed; the completion gate and fixed clock control each attempt.
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ConductorDriverTestsPreReviewEvidenceHoldDecision
 {
     [Fact]

@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 using static ConductorDriverTests;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardD")]
 public sealed class ConductorDriverRetryOnlyRemediationTests
 {
     [Fact]

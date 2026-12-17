@@ -5,7 +5,7 @@ using Repository = GoalWorktreeIsolatedDotnetTestsGitFactIndex.Repository;
 
 // Serial: the repository helper installs a thread-local git environment observer.
 // Every case owns and removes its real repository; this prefix selects ProcessSpawning.
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class GoalWorktreeIsolatedDotnetTestsBranchTreeContent
 {
     [Xunit.Fact]

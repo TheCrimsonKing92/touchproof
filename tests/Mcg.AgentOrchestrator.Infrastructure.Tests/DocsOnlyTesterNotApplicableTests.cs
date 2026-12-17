@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class DocsOnlyTesterNotApplicableTests
 {
     private const string TesterOwnerCriterion = "Verify that the examples render. Tester owns; Acceptance executes. TEST-VERIFIABLE.";

@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverTests;
 
 // Process liveness and build slots are seamed; all artifacts and clocks belong to this fixture.
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class ConductorDriverTestsPreReviewHoldOwner
 {
     [Fact]

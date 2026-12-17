@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class ConductorDriverTestsUnparseableFindingBlockersRoute
 {
     [Xunit.Fact]

@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Fixtures own their files. The single child uses the isolated process-spawning collection and the launcher's monitor.
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class GateStatsHostMeasurementReadTests
 {
     private static readonly TimeSpan HangTimeout = TimeSpan.FromSeconds(30);

@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class ConductorDriverTestsFailedGoalRecoveryDecision
 {
     private static readonly DateTimeOffset ObservedAt = new(2026, 10, 7, 12, 0, 0, TimeSpan.Zero);

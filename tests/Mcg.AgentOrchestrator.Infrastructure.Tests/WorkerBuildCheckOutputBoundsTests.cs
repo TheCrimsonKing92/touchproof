@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class WorkerBuildCheckOutputBoundsTests
 {
     // Hang-only bound must cover two 270-second child guards in series plus 60 seconds of setup.

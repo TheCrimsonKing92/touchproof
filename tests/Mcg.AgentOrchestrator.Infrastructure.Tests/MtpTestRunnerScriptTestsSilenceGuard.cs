@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class MtpTestRunnerScriptTestsSilenceGuard
 {
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(1);

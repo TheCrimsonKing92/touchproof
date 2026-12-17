@@ -5,7 +5,7 @@ using Microsoft.Win32.SafeHandles;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Support = ProcessTreeGuiSuppressionTestsHandleListSupport;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class ProcessTreeGuiSuppressionTestsHandleListIsolation
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

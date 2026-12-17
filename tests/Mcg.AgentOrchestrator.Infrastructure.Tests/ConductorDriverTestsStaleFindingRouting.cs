@@ -6,7 +6,7 @@ using System.Text.Json;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ConductorDriverTestsStaleFindingRouting
 {
     [Xunit.Fact(DisplayName = "Completed Developer repair reconciles a retained failed Reviewer across reload")]

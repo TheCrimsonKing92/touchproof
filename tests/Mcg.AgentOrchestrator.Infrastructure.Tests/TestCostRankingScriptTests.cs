@@ -4,7 +4,7 @@ using System.Xml.Linq;
 using Xunit;
 
 // Parallel-safe: each invocation owns its corpus, child environment, and temporary git repository.
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardD")]
 public sealed class TestCostRankingScriptTests
 {
     private static readonly DateTime Epoch = new(2026, 1, 5, 0, 0, 0, DateTimeKind.Utc);
