@@ -435,7 +435,7 @@ internal sealed partial class ConductorBatchLoop
                 if (soloAdmission.Kind == SoloAcceptanceAdmissionKind.Capacity) state.DeferredByAdmission++;
                 if (drainAdmissionOnly && soloAdmission.Kind is (SoloAcceptanceAdmissionKind.VerificationGate or SoloAcceptanceAdmissionKind.SlotSettings))
                     continue;
-                var hold = ApplySoloAcceptanceHold(_projectedSoloHolds.PreferSoloHold(goal.Id, soloAdmission), driver, goal, policy, changedGoalLines) ??
+                var hold = _projectedSoloHolds.HoldOrReconcile(goal, soloAdmission, driver, policy, changedGoalLines) ??
                     (reservation.IsReserved(goal) ? new(ParallelAcceptanceHeld(goal, policy, SoloRepairPassedPairReservation.CandidateUnavailableReason, ConductorHoldOwner.AcceptanceQueue), null) : null);
                 if (hold is not null) state.Results[goal.Id.Value] = hold;
                 continue;
