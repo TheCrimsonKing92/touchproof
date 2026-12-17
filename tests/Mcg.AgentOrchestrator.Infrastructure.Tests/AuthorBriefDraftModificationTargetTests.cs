@@ -34,9 +34,10 @@ public sealed class AuthorBriefDraftModificationTargetTests
             - `src/Excluded/`
             """);
 
-        var failed = Assert.Single(checks.Where(check => !check.Passed));
-        Assert.Equal("modification-targets", failed.Name);
-        Assert.Equal("src/Missing: not tracked at fixed-main", failed.Detail);
+        var failed = checks.Where(check => !check.Passed).ToArray();
+        Assert.Equal(new[] { "modification-targets", "scope-coverage" }, failed.Select(check => check.Name));
+        Assert.Equal("src/Missing: not tracked at fixed-main", failed[0].Detail);
+        Assert.Contains("`src/Missing`", failed[1].Detail);
     }
 
     [Fact]
