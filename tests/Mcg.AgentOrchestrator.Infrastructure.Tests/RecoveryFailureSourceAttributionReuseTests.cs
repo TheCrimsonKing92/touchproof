@@ -170,6 +170,61 @@ public sealed class RecoveryFailureSourceAttributionReuseTests
         }
     }
 
+    [Fact]
+    public void Check_FailureMessageEvidence_RecomputesWhenMessagesChangeAndReusesWhenEqual()
+    {
+        var root = ConductorDriverTests.CreateTempDirectory();
+        try
+        {
+            var goal = CreateGoal("aaaaaaaa");
+            var batch = PrepareBackgroundRead(root, goal);
+            const string changedManifest = "tests/P/CandidateManifest.json";
+            const string deletedManifest = "tests/P/DeletedManifest.json";
+            File.WriteAllText(Path.Combine(GoalWorktreeLayout.WorktreePath(root, goal.Id), changedManifest), "{}");
+            const string declared = "N.Candidate0.Fact0";
+            const string guard = "N.GuardShapedOther.Fact0";
+            const string matchingMessage = "Missing registration in tests/P/CandidateManifest.json";
+            const string unmatchedMessage = "Missing registration in tests/P/DeletedManifest.json";
+            string[] identities = [declared, guard];
+            var revisions = new RecoveryFailureSourceVerdictMemo.RevisionPair("candidate-1", "integration-1");
+            var landingReads = 0;
+            var driver = MakeDriver(executionDirectory: root, getLandingFileScopes: _ =>
+            {
+                landingReads++;
+                return [FirstChangedPath, changedManifest, deletedManifest];
+            });
+
+            Check(null, expected: false, expectedReads: 1);
+            Check(null, expected: false, expectedReads: 0);
+            Check(new Dictionary<string, IReadOnlyList<string>>
+            {
+                [declared] = [matchingMessage],
+                [guard] = [unmatchedMessage]
+            }, expected: false, expectedReads: 1);
+            Check(new Dictionary<string, IReadOnlyList<string>>
+            {
+                [declared] = [matchingMessage],
+                [guard] = [unmatchedMessage, matchingMessage]
+            }, expected: true, expectedReads: 1);
+            Check(new Dictionary<string, IReadOnlyList<string>>
+            {
+                [guard] = [matchingMessage, unmatchedMessage],
+                [declared] = [matchingMessage]
+            }, expected: true, expectedReads: 0);
+
+            void Check(IReadOnlyDictionary<string, IReadOnlyList<string>>? messages, bool expected, int expectedReads)
+            {
+                landingReads = 0;
+                Assert.Equal(expected, driver.EveryFailingTestIsInsideCandidateChanges(goal, batch, identities, revisions, messages));
+                Assert.Equal(expectedReads, landingReads);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("N.Candidate0.Fact0", true)]
     [InlineData("N.Unchanged.Fact0", false)]

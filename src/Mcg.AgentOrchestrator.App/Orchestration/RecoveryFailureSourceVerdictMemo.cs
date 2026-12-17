@@ -24,11 +24,18 @@ internal sealed class RecoveryFailureSourceVerdictMemo
             string integrationBaseRevision,
             IReadOnlyList<string> rootProjects,
             IReadOnlyList<string> worktreeProjects,
-            IReadOnlyList<string> identities) =>
+            IReadOnlyList<string> identities,
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? failureMessages) =>
             new(goalId, candidateRevision, integrationBaseRevision,
                 JsonSerializer.Serialize(new[] { OrderedProjects(rootProjects), OrderedProjects(worktreeProjects) }),
                 JsonSerializer.Serialize(identities.Select(identity => identity?.Trim() ?? string.Empty)
-                    .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)));
+                    .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+                    .Select(identity => new
+                    {
+                        Identity = identity,
+                        Messages = MessagesFor(identity, failureMessages)
+                            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+                    })));
 
         private static IEnumerable<string> OrderedProjects(IReadOnlyList<string> projects) =>
             projects.Select(project => project.ToUpperInvariant()).Order(StringComparer.Ordinal);
@@ -45,7 +52,8 @@ internal sealed class RecoveryFailureSourceVerdictMemo
         string? integrationBranch,
         Func<string?>? readCandidate,
         Func<string, string>? readBase,
-        RecoveryFailureSourceChangedPathReads? changedPathReads)
+        RecoveryFailureSourceChangedPathReads? changedPathReads,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? failureMessages = null)
     {
         // The home change/source inventory cannot attribute failures in another repository.
         if (!FindingEvidenceRequestNormalization.IsHomeRepository(request.Repository) || identities.Count == 0)
@@ -64,7 +72,7 @@ internal sealed class RecoveryFailureSourceVerdictMemo
         var revisions = observedRevisions ?? readRevisions?.Invoke();
         var read = changedPathReads?.Observe(goalId, revisions);
         var key = revisions is { } pair
-            ? Key.Create(goalId, pair.Candidate, pair.IntegrationTip, rootProjects, worktreeProjects, identities)
+            ? Key.Create(goalId, pair.Candidate, pair.IntegrationTip, rootProjects, worktreeProjects, identities, failureMessages)
             : null;
         if (key is not null && _latest.TryGetValue(goalId, out var entry) && entry.Key == key)
             return entry.Verdict;
@@ -90,7 +98,8 @@ internal sealed class RecoveryFailureSourceVerdictMemo
                 return null;
 
             var verdict = RecoveryFailureSourceChangedPathResolver.EveryIdentityDeclared(
-                declarations, rootProjects, worktreeProjects, identities);
+                declarations, rootProjects, worktreeProjects,
+                IdentitiesWithoutMessageAttribution(declarations.Paths));
             // A movement during the diff or source reads must not publish a verdict for the old pair.
             if (readRevisions is not null && readRevisions() != revisions)
             {
@@ -107,11 +116,30 @@ internal sealed class RecoveryFailureSourceVerdictMemo
             return null;
 
         var synchronousVerdict = RecoveryFailureSourceChangedPathResolver.EveryIdentityDeclaredInChangedFiles(
-            sourceRoot, goalWorktree, rootProjects, worktreeProjects, paths, identities, openCheckout);
+            sourceRoot, goalWorktree, rootProjects, worktreeProjects, paths,
+            IdentitiesWithoutMessageAttribution(paths), openCheckout);
         if (canStore && (readRevisions is null || readRevisions() == revisions))
             _latest[goalId] = (key!, synchronousVerdict);
         return synchronousVerdict;
+
+        IReadOnlyList<string> IdentitiesWithoutMessageAttribution(IReadOnlyList<string> landingPaths)
+        {
+            if (failureMessages is not { Count: > 0 })
+                return identities;
+
+            var changedPaths = RecoveryFailureSourceChangedPathResolver.ExistingChangedPaths(
+                goalWorktree ?? sourceRoot, landingPaths);
+            return identities.Where(identity =>
+                string.IsNullOrWhiteSpace(identity) ||
+                AcceptanceTestSourceResolver.ExtractClassName(identity) is not { Length: > 0 } ||
+                !MessagesFor(identity.Trim(), failureMessages).Any(message =>
+                    ApparatusRedClassifier.MessageNamesCandidatePath(message, changedPaths))).ToArray();
+        }
     }
+
+    private static IReadOnlyList<string> MessagesFor(
+        string identity, IReadOnlyDictionary<string, IReadOnlyList<string>>? failureMessages) =>
+        failureMessages is not null && failureMessages.TryGetValue(identity, out var messages) ? messages : [];
 
     internal bool HasVerdictForTests(GoalId goalId) => _latest.ContainsKey(goalId);
 

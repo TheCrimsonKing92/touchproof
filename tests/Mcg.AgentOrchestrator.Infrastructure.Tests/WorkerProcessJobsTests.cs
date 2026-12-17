@@ -2665,8 +2665,10 @@ public sealed class WorkerProcessJobsTests : IDisposable
         }
     }
 
-    [Xunit.Fact(DisplayName = "WorkerProcessJobs_fallback_taskkill_tree_kills_unregistered_wrapper_and_grandchild")]
-    public async Task WorkerProcessJobsFallbackTaskkillTreeKillsUnregisteredWrapperAndGrandchild()
+    [Xunit.Theory(DisplayName = "WorkerProcessJobs_fallback_taskkill_tree_kills_unregistered_wrapper_and_grandchild")]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task WorkerProcessJobsFallbackTaskkillTreeKillsUnregisteredWrapperAndGrandchild(bool taskkillFails)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -2714,8 +2716,10 @@ public sealed class WorkerProcessJobsTests : IDisposable
                 Environment.SetEnvironmentVariable("PATH", Environment.GetFolderPath(Environment.SpecialFolder.Windows));
                 // A gate-launched test host can inherit a protected ancestor, which blocks the fallback.
                 using var protectedPidEnvironment = InfrastructureTestSupport.ClearProtectedPidEnvironment();
-                Assert.True(WorkerProcessJobs.TryKillOrFallback(wrapperIdentity.ProcessId),
-                    "The unregistered tree should be killed even without System32 on PATH.");
+                var stopped = taskkillFails
+                    ? WorkerProcessJobs.TryKillWindowsProcessTree(wrapperIdentity.ProcessId, _ => false)
+                    : WorkerProcessJobs.TryKillOrFallback(wrapperIdentity.ProcessId);
+                Assert.True(stopped, "The unregistered tree should be killed even without System32 on PATH.");
             }
             finally
             {
@@ -2752,6 +2756,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true
         });
+        var originalKill = WorkerProcessJobs.TryKillPidTree;
         try
         {
             wrapper.BeginErrorReadLine();
@@ -2760,13 +2765,35 @@ public sealed class WorkerProcessJobsTests : IDisposable
             Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
 
             using var protectedPidEnvironment = InfrastructureTestSupport.ClearProtectedPidEnvironment();
+            // Keep the wrapper behind its input gate until the second fallback request.
+            var fallbackRequests = 0;
+            WorkerProcessJobs.TryKillPidTree = processId =>
+            {
+                Assert.Equal(wrapper.Id, processId);
+                fallbackRequests++;
+                if (fallbackRequests == 2)
+                {
+                    wrapper.StandardInput.WriteLine("release");
+                }
+
+                return true;
+            };
+
+            Assert.False(WorkerProcessJobs.TryKillOrFallbackAndWait(wrapper.Id, TimeSpan.Zero));
+            Assert.False(wrapper.HasExited);
             Assert.True(WorkerProcessJobs.TryKillOrFallbackAndWait(wrapper.Id, TestHangGuard.Bound),
                 $"Fallback stop did not confirm exit for ready wrapper {wrapper.Id}.");
-            Assert.False(IsRunning(wrapper.Id));
+            Assert.True(wrapper.HasExited,
+                $"Fallback stop returned success before the exit handle for wrapper {wrapper.Id} was signaled.");
+            Assert.Equal(2, fallbackRequests);
         }
         finally
         {
-            wrapper.Kill();
+            WorkerProcessJobs.TryKillPidTree = originalKill;
+            if (!wrapper.HasExited)
+            {
+                wrapper.Kill();
+            }
         }
     }
 

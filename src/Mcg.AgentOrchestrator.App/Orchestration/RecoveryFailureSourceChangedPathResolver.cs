@@ -7,7 +7,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class RecoveryFailureSourceChangedPathResolver
 {
     internal sealed record ChangedDeclarations(
-        bool HasChangedPaths,
+        ImmutableArray<string> Paths,
         ImmutableArray<FileDeclarations> RootFiles,
         ImmutableArray<FileDeclarations> WorktreeFiles);
 
@@ -48,13 +48,13 @@ internal static class RecoveryFailureSourceChangedPathResolver
         Func<string, AcceptanceTestSourceResolver.Request> openCheckout)
     {
         var changedPaths = NormalizeChangedPaths(landingPaths);
-        if (changedPaths.Count == 0) return new(false, [], []);
+        if (changedPaths.Count == 0) return new([], [], []);
 
         // Collect all eligible files so another project selection can use the same revision pair.
         var rootFiles = ReadDeclarations(sourceRoot, changedPaths, openCheckout(sourceRoot)).ToImmutableArray();
         var worktreeFiles = goalWorktree is null ? []
             : ReadDeclarations(goalWorktree, changedPaths, openCheckout(goalWorktree)).ToImmutableArray();
-        return new(true, rootFiles, worktreeFiles);
+        return new([.. changedPaths], rootFiles, worktreeFiles);
     }
 
     internal static bool EveryIdentityDeclared(
@@ -63,7 +63,7 @@ internal static class RecoveryFailureSourceChangedPathResolver
         IReadOnlyList<string> worktreeProjects,
         IReadOnlyList<string> identities)
     {
-        if (!declarations.HasChangedPaths) return false;
+        if (declarations.Paths.IsEmpty) return false;
 
         var declared = new HashSet<string>(StringComparer.Ordinal);
         AddProjectDeclarations(declarations.RootFiles, ProjectDirectories(rootProjects), declared);
@@ -80,6 +80,11 @@ internal static class RecoveryFailureSourceChangedPathResolver
         landingPaths.Select(path => path?.Replace('\\', '/').Trim() ?? string.Empty)
             .Where(path => path.Length > 0)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    internal static string[] ExistingChangedPaths(string checkout, IReadOnlyList<string> landingPaths) =>
+        NormalizeChangedPaths(landingPaths).Where(path =>
+            !Path.IsPathRooted(path) && PathInsideCheckout(checkout, path) is { } absolutePath &&
+            File.Exists(absolutePath)).ToArray();
 
     private static string[] ProjectDirectories(IReadOnlyList<string> projects) =>
         projects.Select(project => Path.GetDirectoryName(project)!).ToArray();
