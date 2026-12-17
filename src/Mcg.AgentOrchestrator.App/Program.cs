@@ -280,6 +280,7 @@ try
     PlannerCommandSelectorValidation.InstallDefaultSource(DeclaredGateCheckSource.For(workspace.ProjectHomeDirectoryOrNull));
     PlannerTestIdentityListing.InstallDefaultSource(CargoNextestTestIdentityListing.For(workspace.ProjectHomeDirectoryOrNull));
     PlannerTestClassListing.InstallDefaultSource(DotnetTestClassListing.Read);
+    PlannerGateExcludedClassRefusal.InstallDefaultSource(PlannerGateTraitListingSource.For(workspace.ProjectHomeDirectoryOrNull));
     CliAskGoalCommand.ValidateStartupArguments(startupArgs, workspace);
     GateHeartbeatOwner.Bind(workspace.OrchestratorDirectory);
     HostLedgerStateDirectory.InstallRoute(host => HostLedgerStateDirectoryLocator.Resolve(host, projectRegistry));
@@ -949,6 +950,93 @@ static bool IsGoalEventsFollowCommand(IReadOnlyList<string> startupArgs)
     return startupArgs.Count >= 3 &&
         startupArgs[0].Equals("goal-events", StringComparison.OrdinalIgnoreCase) &&
         startupArgs.Any(arg => arg.Equals("--follow", StringComparison.OrdinalIgnoreCase));
+}
+
+internal static class PlannerGateTraitListingSource
+{
+    internal static Func<Goal, TaskSpec, IReadOnlyList<PlannerDeclaredClassTraits>?> For(string? projectHome) =>
+        (_, task) =>
+        {
+            if (task.LastDispatch is not { } dispatch || !Directory.Exists(dispatch.WorkingDirectory)) return null;
+
+            var root = dispatch.WorkingDirectory;
+            var manifest = GoalAcceptanceVerifier.AcceptanceManifest.Load(root, changedFiles: null,
+                projectHomeDirectory: projectHome);
+            var checks = (manifest.Checks ?? []).Where(check =>
+                string.Equals(check.Type, "dotnet-test", StringComparison.OrdinalIgnoreCase)).ToArray();
+            // A solution or implicit project leaves the applicable runner binding unknown.
+            if (checks.Any(check => check.Project?.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) != true))
+                return null;
+
+            var projects = checks.GroupBy(check => Path.GetFullPath(check.Project!.Replace('\\', '/'), root),
+                    OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+                .Select(group => (Path: group.Key, Excludes: group.All(ExcludesHostIntegration))).ToArray();
+            if (!projects.Any(project => project.Excludes)) return null;
+
+            return projects.SelectMany(project => ReadProject(root, project.Path, project.Excludes)).ToArray();
+        };
+
+    private static IEnumerable<PlannerDeclaredClassTraits> ReadProject(string root, string project, bool excludes)
+    {
+        if (!File.Exists(project)) return [];
+
+        var projectDirectory = Path.GetDirectoryName(project)!;
+        var declarations = FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(root, project)
+            .GroupBy(path => Path.GetDirectoryName(path), StringComparer.Ordinal)
+            .Where(files => RepositoryProjectOwnership.FindNestedProjectFile(root, projectDirectory, files.First()) is null)
+            .SelectMany(files => files.SelectMany(path => ReadClasses(root, path)));
+        return declarations.GroupBy(type => type.QualifiedName, StringComparer.Ordinal)
+            .Select(group => new PlannerDeclaredClassTraits(group.Key, group.SelectMany(type => type.Shape.Attributes)
+                .Where(attribute => attribute.HasTwoStringLiteralArguments &&
+                    PlannerGateExcludedClassRefusal.IsTraitAttributeName(attribute.Name))
+                .Select(attribute => KeyValuePair.Create(attribute.FirstArgument!, attribute.SecondArgument!))
+                .Distinct().ToArray(), excludes));
+    }
+
+    private static IEnumerable<FocusedEvidenceDeclarationFacts.DeclaredType> ReadClasses(string root, string path)
+    {
+        try
+        {
+            var facts = FocusedEvidenceDeclarationFactStore.Current.Read(path, root);
+            return facts.ContainsErrorDiagnostics ? [] : facts.Types.Where(type => type.IsClassOrNonStructRecord);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    private static bool ExcludesHostIntegration(GoalAcceptanceVerifier.AcceptanceManifestCheck check)
+    {
+        var unattended = AcceptanceCheckCommandBuilder.NeedsUnattendedHostIntegrationExclusion(check);
+        if (AcceptanceCheckCommandBuilder.UsesVstestRunner(check))
+        {
+            var filter = AcceptanceCheckCommandBuilder.ExtractFilterArguments(check.Arguments, []);
+            return string.IsNullOrWhiteSpace(filter) ? unattended :
+                !filter.Contains('|') && filter.Split('&').Any(term => term.Trim(' ', '\t', '(', ')')
+                    .Equals("Category!=HostIntegration", StringComparison.OrdinalIgnoreCase));
+        }
+        if (!AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check)) return false;
+
+        var arguments = new List<string>();
+        var mtpFilter = AcceptanceCheckCommandBuilder.ExtractMtpCompatibleArguments(check.Arguments, arguments);
+        if (arguments.Contains("--filter-query", StringComparer.Ordinal)) return false;
+        if (unattended || AcceptanceCheckCommandBuilder.HasMtpTraitExclusion(arguments,
+                PlannerGateExcludedClassRefusal.HostIntegrationTrait)) return true;
+        if (string.IsNullOrWhiteSpace(mtpFilter)) return false;
+
+        try
+        {
+            return AcceptanceCheckCommandBuilder.HasMtpTraitExclusion(
+                AcceptanceCheckCommandBuilder.TranslateMtpFilter(mtpFilter).ToArray(),
+                PlannerGateExcludedClassRefusal.HostIntegrationTrait);
+        }
+        catch (InvalidOperationException)
+        {
+            // Unsupported filter syntax supplies no evidence of exclusion.
+            return false;
+        }
+    }
 }
 
 internal static class ProgramStartupLifecycle
