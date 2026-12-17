@@ -3,7 +3,7 @@ using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardF")]
 public sealed class RemoteFocusedEvidenceShadowPhaseTests : GoalAcceptanceVerifierTestBase
 {
     [Theory]

@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class DeferredNoChangeEvidenceClassSetChangeTests
 {
     private static readonly string Candidate = new('b', 40);

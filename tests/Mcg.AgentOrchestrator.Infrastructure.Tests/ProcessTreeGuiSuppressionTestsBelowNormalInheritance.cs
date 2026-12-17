@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class ProcessTreeGuiSuppressionTestsBelowNormalInheritance
 {
     [Fact]

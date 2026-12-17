@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ConductorDriverTestsDeveloperCompletionStructuralPreflight
 {
     [Xunit.Fact]

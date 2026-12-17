@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Repository = GoalWorktreeIsolatedDotnetTestsGitFactIndex.Repository;
 
 // Each fixture owns its repositories and pins Git's environment on the calling thread.
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class GoalWorktreeIsolatedDotnetTestsPatchEquivalenceParity
 {
     [Theory]

@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class AcceptanceRevalidationPlannerTests : GoalAcceptanceVerifierTestBase, IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"mcg-revalidation-{Guid.NewGuid():N}");

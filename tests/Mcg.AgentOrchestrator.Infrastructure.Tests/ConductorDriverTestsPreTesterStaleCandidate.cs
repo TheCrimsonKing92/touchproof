@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class ConductorDriverTestsPreTesterStaleCandidate
 {
     // Bounds only detect a missing runner-entered/released event; ordering comes from those events.

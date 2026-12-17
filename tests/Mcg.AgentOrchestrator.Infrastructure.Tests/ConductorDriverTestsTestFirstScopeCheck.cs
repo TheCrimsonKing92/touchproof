@@ -6,7 +6,7 @@ using Xunit;
 using static ConductorDriverTests;
 using static Mcg.AgentOrchestrator.App.Orchestration.TestFirstScopeCheck;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardE")]
 public sealed class ConductorDriverTestsTestFirstScopeCheck
 {
     [Fact]

@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static FocusedEvidenceUnionPlanningSupport;
 using static MtpTestRunnerScriptTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 [Xunit.TestCaseOrderer(typeof(FocusedEvidenceUnionManagedTests.LedgerLastOrderer))]
 public sealed class FocusedEvidenceUnionManagedTests(
     FocusedEvidenceUnionManagedTests.DiscoveryFixture fixture) :

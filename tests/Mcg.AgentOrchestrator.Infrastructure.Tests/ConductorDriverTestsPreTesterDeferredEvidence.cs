@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class ConductorDriverTestsPreTesterDeferredEvidence
 {
     private const string CandidateSha = "bbb2222";

@@ -1,6 +1,6 @@
 using static MtpTestRunnerScriptTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class MtpTestRunnerScriptTestsMethodSelectors
 {
     private const string FixtureSource = """

@@ -9,7 +9,7 @@ using System.Xml.Linq;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class ConductorDriverTestsAdmissionRefusal
 {
     private static async Task<(OrchestratorWorkspace Workspace, RetryContextFingerprint Fingerprint)>

@@ -2,7 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class WorkerDispatchTestsReviewFindingFormatRepair : WorkerDispatchTestSupport
 {
     [Xunit.Fact]

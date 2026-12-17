@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // A cost unit is one average CPU core during testing, excluding build and queue time.
@@ -29,4 +31,39 @@ internal sealed class RemoteLaneCostModel
 
     internal static double Median(double[] sorted) => sorted.Length % 2 == 1 ? sorted[sorted.Length / 2] :
         sorted[sorted.Length / 2 - 1] / 2 + sorted[sorted.Length / 2] / 2;
+
+    internal sealed class MemoryEstimates
+    {
+        private const int BytesPerMb = 1_048_576;
+        private static readonly Regex BalancedLane = new(@"(^|\s)Balanced [0-9]+\z");
+
+        private readonly Dictionary<(string Lane, string Executor), (double Mb, int Samples)> _lanes;
+        private readonly Dictionary<string, (double Mb, int Samples)> _balancedExecutors;
+
+        internal MemoryEstimates(IEnumerable<RemoteExecutorHealthRecord> records)
+        {
+            var samples = records.Where(record => !string.IsNullOrWhiteSpace(record.Lane) &&
+                    !string.IsNullOrWhiteSpace(record.ExecutorId) &&
+                    record.RemoteTestHostPeakWorkingSetBytes is { } bytes && double.IsFinite(bytes) && bytes > 0)
+                .ToLookup(record => (record.Lane, record.ExecutorId),
+                    record => record.RemoteTestHostPeakWorkingSetBytes!.Value);
+            _lanes = samples.ToDictionary(group => group.Key, group => EstimateP90(group));
+            _balancedExecutors = samples.Where(group => BalancedLane.IsMatch(group.Key.Lane))
+                .GroupBy(group => group.Key.ExecutorId, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => EstimateP90(group.SelectMany(lane => lane)), StringComparer.Ordinal);
+        }
+
+        internal (double Mb, int Samples) EstimateMemoryMb(string? lane, string executorId, int budgetMb)
+        {
+            if (lane is not null && _lanes.TryGetValue((lane, executorId), out var laneEstimate)) return laneEstimate;
+            return _balancedExecutors.TryGetValue(executorId, out var executorEstimate) ? executorEstimate : (budgetMb, 0);
+        }
+
+        private static (double Mb, int Samples) EstimateP90(IEnumerable<double> bytes)
+        {
+            var sorted = bytes.Order().ToArray();
+            var peak = sorted[(int)Math.Ceiling(0.9 * sorted.Length) - 1];
+            return (Math.Max(1, Math.Ceiling(peak / BytesPerMb)), sorted.Length);
+        }
+    }
 }

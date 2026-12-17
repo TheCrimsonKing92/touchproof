@@ -1,5 +1,5 @@
 // Parallel-safe: the lazy template is read-only after creation; each fact mutates only its own GUID copy.
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class GitCliTestsSeededRepositoryTemplate
 {
     [Xunit.Fact]

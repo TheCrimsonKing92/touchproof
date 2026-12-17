@@ -7,7 +7,7 @@ internal sealed record RemoteLaneExecutorEntry(string Id, int LeaseSeconds,
     string? Transport = null, string? RunnerAlias = null, string? AdminAlias = null,
     string? RemoteRepository = null, string? RunRoot = null, int PollSeconds = 10, int Slots = 1,
     bool OccupancyProbe = false, bool ToolsDigestCheck = false, bool AdmissionEnabled = true,
-    double? CostBudget = null)
+    double? CostBudget = null, int? MemoryBudgetMb = null)
 {
     internal const string InvalidTestSettings = "invalid-test-settings";
     internal IReadOnlyDictionary<string, string>? TestSettings { get; init; }
@@ -107,6 +107,15 @@ internal sealed record RemoteLaneExecutorConfiguration(
                         return Disabled("invalid");
                     costBudget = value;
                 }
+                int? memoryBudgetMb = null;
+                if (executor.TryGetProperty("memoryBudgetMb", out var memoryBudget) &&
+                    memoryBudget.ValueKind != JsonValueKind.Null)
+                {
+                    if (memoryBudget.ValueKind != JsonValueKind.Number || !memoryBudget.TryGetInt32(out var value) ||
+                        value <= 0)
+                        return Disabled("invalid");
+                    memoryBudgetMb = value;
+                }
                 IReadOnlyDictionary<string, string>? testSettings = null;
                 string? disabledReason = null;
                 try
@@ -123,7 +132,8 @@ internal sealed record RemoteLaneExecutorConfiguration(
                 if (!executor.TryGetProperty("transport", out var transport))
                 {
                     entries.Add(new(id.GetString()!, seconds, Slots: slots, AdmissionEnabled: admissionEnabled,
-                        CostBudget: costBudget) { TestSettings = testSettings, DisabledReason = disabledReason });
+                        CostBudget: costBudget, MemoryBudgetMb: memoryBudgetMb)
+                        { TestSettings = testSettings, DisabledReason = disabledReason });
                     continue;
                 }
                 if (transport.ValueKind != JsonValueKind.String || transport.GetString() != "ssh")
@@ -159,7 +169,7 @@ internal sealed record RemoteLaneExecutorConfiguration(
                     toolsDigestCheck = digestCheck.GetBoolean();
                 }
                 entries.Add(new(id.GetString()!, seconds, "ssh", runner, admin, repository, runRoot,
-                    pollSeconds, slots, occupancyProbe, toolsDigestCheck, admissionEnabled, costBudget)
+                    pollSeconds, slots, occupancyProbe, toolsDigestCheck, admissionEnabled, costBudget, memoryBudgetMb)
                     { TestSettings = testSettings, DisabledReason = disabledReason });
             }
             var names = new List<string>();
