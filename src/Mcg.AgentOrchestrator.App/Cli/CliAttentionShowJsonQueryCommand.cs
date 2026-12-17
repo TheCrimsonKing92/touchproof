@@ -39,8 +39,9 @@ internal static class CliAttentionShowJsonQueryCommand
             ? CliInvocationPhases.Measure("attention-queue", () => queueStore.GetAttentionQueueAsync().GetAwaiter().GetResult())
             : [];
 
+        var unloadedGateEvidence = 0;
         var kernel = prefix is null
-            ? TryLoadGlobalGoals(stateQueries, metadata, ReadQueue)
+            ? TryLoadGlobalGoals(stateQueries, metadata, ReadQueue, out unloadedGateEvidence)
                 ?? LoadGlobalGoals(stateQueries, metadata.Select(goal => new GoalId(goal.Id)).ToArray())
             : CliInvocationPhases.Measure("goal-load", () =>
             {
@@ -88,12 +89,15 @@ internal static class CliAttentionShowJsonQueryCommand
                     ? CliCommandHandlers.ClarificationId(item, identityUniverse)
                     : AttentionClarificationIdentity.DisplayId(item.CorrelationKey!, clarificationIdentityKeys)
                 : null, time, kernel.Goals, decisions,
-            PlannerBriefAmendmentHoldAttentionView.Holds(kernel, kernel.Goals.Where(candidate => goal is null || candidate.Id == goal.Id))));
+            PlannerBriefAmendmentHoldAttentionView.Holds(kernel, kernel.Goals.Where(candidate => goal is null || candidate.Id == goal.Id)),
+            unloadedGateEvidence: unloadedGateEvidence));
     }
 
     private static AgentOrchestratorKernel? TryLoadGlobalGoals(IOrchestratorStateQueries queries,
-        IReadOnlyList<GoalSummary> metadata, Func<IReadOnlyList<CollaborationItem>> readQueue)
+        IReadOnlyList<GoalSummary> metadata, Func<IReadOnlyList<CollaborationItem>> readQueue,
+        out int unloadedGateEvidence)
     {
+        unloadedGateEvidence = 0;
         if (metadata.Count == 0)
             return new AgentOrchestratorKernel();
 
@@ -106,17 +110,6 @@ internal static class CliAttentionShowJsonQueryCommand
         catch (NotSupportedException)
         {
             return RecordGlobalGoalLoadDecline("open-waits-unsupported");
-        }
-
-        try
-        {
-            // Keep the capability check for query implementations that require a full load.
-            CliInvocationPhases.Measure("gate-obligation-goal-ids",
-                () => queries.ListGateTestObligationGoalIdsAsync().GetAwaiter().GetResult());
-        }
-        catch (NotSupportedException)
-        {
-            return RecordGlobalGoalLoadDecline("gate-obligation-query-unsupported");
         }
 
         AttentionReadProjection? projection;
@@ -149,8 +142,6 @@ internal static class CliAttentionShowJsonQueryCommand
             return RecordGlobalGoalLoadDecline("parked-goal-attention-rows");
 
         var selectedIds = selection.GoalIds.Select(id => id.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        // Like the renderer, the projection includes only authoritative-brief obligations, even for archived goals.
-        selectedIds.UnionWith(projection.GateEvidence.Select(row => row.GoalId));
         selectedIds.UnionWith(projection.OwnerQuestions.Select(row => row.GoalId));
         // Live goals can contribute retry feedback even when they have no open wait, item, or duty.
         string[] excludedStatuses =
@@ -160,6 +151,9 @@ internal static class CliAttentionShowJsonQueryCommand
         var ids = metadata.Where(goal => selectedIds.Contains(goal.Id) ||
                 !excludedStatuses.Contains(goal.Status, StringComparer.OrdinalIgnoreCase))
             .Select(goal => new GoalId(goal.Id)).ToArray();
+        // The projection supplies the current-brief rows the renderer would count as omitted in a full load.
+        var loadedIds = ids.Select(id => id.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        unloadedGateEvidence = projection.GateEvidence.Count(row => !loadedIds.Contains(row.GoalId));
         return LoadGlobalGoals(queries, ids);
     }
 
