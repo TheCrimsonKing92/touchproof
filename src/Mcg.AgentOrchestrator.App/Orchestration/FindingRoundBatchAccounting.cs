@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -7,15 +8,18 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Savings are never inferred from the number of requests or from polling frequency.
 internal static class FindingRoundBatchAccounting
 {
+    internal const string SelectorRefused = "selector-refused";
+
     internal sealed record Member(string RequestIdentity, string[] FindingIds);
     internal sealed record Observation(string BatchKey, string Kind, string Identity, string[] FindingIds,
         string? ReceiptId = null, AgentRole? Role = null, string? Eligibility = null);
     internal sealed record Summary(int BatchSize, int NewlyExecuted, int Covered, int Unavailable,
         int CoalescedSelectionCount, int TesterCallsAvoided, int ReviewerCallsAvoided,
         int UnknownSelections, int? PaidVerificationCallsAvoided, string RoutingReason, Observation[] EligibilityWitnesses,
-        int Superseded = 0, int Deferred = 0)
+        int Superseded = 0, int Deferred = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int Refused = 0)
     {
-        internal bool IsSettled => NewlyExecuted + Covered + Unavailable + Superseded + Deferred == BatchSize;
+        internal bool IsSettled => NewlyExecuted + Covered + Unavailable + Superseded + Deferred + Refused == BatchSize;
     }
     private const string Prefix = "finding-evidence batch-observation ";
 
@@ -91,7 +95,7 @@ internal static class FindingRoundBatchAccounting
             goal.EffectiveAcceptanceCriteriaCorrections).Select(finding => finding.StableId).ToHashSet(StringComparer.Ordinal);
 
     internal static HashSet<string> NonExecutableFindingIds(Goal goal, FindingEvidenceBatchIdentity identity) =>
-        Read(goal, identity).Where(item => item.Kind is "unavailable" or "superseded")
+        Read(goal, identity).Where(item => item.Kind is "unavailable" or "superseded" or SelectorRefused)
             .SelectMany(item => item.FindingIds).ToHashSet(StringComparer.Ordinal);
 
     internal static Summary Summarize(Goal goal, TaskSpec task, FindingEvidenceBatchIdentity identity, string reason)
@@ -103,10 +107,12 @@ internal static class FindingRoundBatchAccounting
         var unavailable = 0;
         var superseded = 0;
         var deferred = 0;
+        var refused = 0;
         foreach (var member in members)
         {
             var outcomes = observations.Where(item => item.FindingIds.Intersect(member.FindingIds).Any()).ToArray();
             if (outcomes.Any(item => item.Kind == "unavailable")) unavailable++;
+            else if (outcomes.Any(item => item.Kind == SelectorRefused)) refused++;
             else if (outcomes.Any(item => item.Kind == "executed")) executed++;
             else if (outcomes.Any(item => item.Kind == "covered")) covered++;
             else if (outcomes.Any(item => item.Kind == "superseded")) superseded++;
@@ -119,6 +125,6 @@ internal static class FindingRoundBatchAccounting
             selections.Count(item => item.Role == AgentRole.Reviewer),
             selections.Count(item => item.Role is null),
             selections.Any(item => item.Role is null) ? null : selections.Count(item => item.Role is AgentRole.Tester or AgentRole.Reviewer),
-            reason, selections, superseded, deferred);
+            reason, selections, superseded, deferred, refused);
     }
 }

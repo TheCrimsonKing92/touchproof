@@ -18,9 +18,22 @@ internal sealed record FocusedEvidenceAllSkippedSelectionDecision(
         var line = detail[(start + marker.Length)..].Split(['\r', '\n'], 2)[0].Trim();
         if (!line.EndsWith(".", StringComparison.Ordinal)) return [];
         return line[..^1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Where(name => name.StartsWith("FullyQualifiedName~", StringComparison.Ordinal))
-            .Select(name => name["FullyQualifiedName~".Length..])
+            .Select(ReadSelectionName)
+            .OfType<string>()
             .Where(name => !string.IsNullOrWhiteSpace(name)).Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    private static string? ReadSelectionName(string token)
+    {
+        const string substringPrefix = "FullyQualifiedName~";
+        const string exactPrefix = "FullyQualifiedName=";
+        const string methodOperand = "&Name~";
+        if (token.StartsWith(substringPrefix, StringComparison.Ordinal))
+            return token[substringPrefix.Length..];
+        var method = token.IndexOf(methodOperand, StringComparison.Ordinal);
+        return token.StartsWith(exactPrefix, StringComparison.Ordinal) && method > exactPrefix.Length
+            ? $"{token[exactPrefix.Length..method]}.{token[(method + methodOperand.Length)..]}"
+            : null;
     }
 
     internal static FocusedEvidenceAllSkippedSelectionDecision Decide(
