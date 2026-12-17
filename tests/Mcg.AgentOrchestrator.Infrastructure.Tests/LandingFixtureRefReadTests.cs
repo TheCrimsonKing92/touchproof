@@ -59,6 +59,62 @@ public sealed class LandingFixtureRefReadTests : IClassFixture<IsolatedDotnetRoo
         Assert.Equal(ReadFromGit(fixture.Repository, "main"), fixture.Main);
     }
 
+    [Fact]
+    public void DefaultFixtureBuildsGitEquivalentCandidateWithoutCheckoutAddOrCommit()
+    {
+        const string fileName = "src/delivery.txt";
+        var (delivery, launches) = ObserveGitLaunches(() => new PullRequestLandingTestFixture());
+        using var fixture = delivery;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var repoPrefix = fixture.Repository + Path.DirectorySeparatorChar;
+        Assert.Empty(launches.Where(launch =>
+            (launch.WorkingDirectory.Equals(fixture.Repository, comparison) ||
+                launch.WorkingDirectory.StartsWith(repoPrefix, comparison)) &&
+            launch.Arguments.ElementAtOrDefault(GitCli.HardeningArguments.Count) is "checkout" or "add" or "commit"));
+
+        var branchRef = $"refs/heads/{GoalWorktrees.BranchName(fixture.Goal.Id)}";
+        var referenceRepo = LandingExecutorTests.CreateGitRepository();
+        try
+        {
+            const string referenceBranch = "git-built-candidate";
+            LandingExecutorTests.AddGoalBranchCommit(referenceRepo, referenceBranch, fileName, "goal work");
+            var expectedContent = ReadGitOutput(referenceRepo, "cat-file", "blob", $"{referenceBranch}:{fileName}");
+            Assert.Equal("goal work\n", expectedContent.ReplaceLineEndings("\n"));
+            AssertCandidateGitState(fixture.Repository, branchRef, fileName, fixture.Main, expectedContent);
+            Assert.Equal(ReadGitOutput(referenceRepo, "rev-parse", $"{referenceBranch}^{{tree}}"),
+                ReadGitOutput(fixture.Repository, "rev-parse", $"{branchRef}^{{tree}}"));
+        }
+        finally
+        {
+            LandingExecutorTests.TryDeleteDirectory(referenceRepo);
+        }
+    }
+
+    [Fact]
+    public void AcceptedCandidateFallsBackWhenWriterRefusesGitAttributes()
+    {
+        const string fileName = "src/fallback.txt";
+        const string refusedBranch = "refused-candidate";
+        var repo = LandingExecutorTests.CreateGitRepository();
+        try
+        {
+            LandingExecutorTests.AppendCommit(repo, ".gitattributes", $"{fileName} text eol=lf");
+            var main = ReadGitOutput(repo, "rev-parse", "refs/heads/main").Trim();
+            var refusal = Assert.Throws<InvalidDataException>(() =>
+                LandingExecutorTests.CreateGoalBranchCommitWithWriter(repo, refusedBranch, fileName, "goal work"));
+            Assert.Contains("Git attributes", refusal.Message, StringComparison.Ordinal);
+            Assert.Null(new FixtureRepositoryWriter(repo).ReadRef($"refs/heads/{refusedBranch}"));
+
+            var (_, _, goal) = LandingExecutorTests.CreateAcceptedCandidate(repo, fileName);
+            var branchRef = $"refs/heads/{GoalWorktrees.BranchName(goal.Id)}";
+            AssertCandidateGitState(repo, branchRef, fileName, main, "goal work\n");
+        }
+        finally
+        {
+            LandingExecutorTests.TryDeleteDirectory(repo);
+        }
+    }
+
     [Theory]
     [InlineData("HEAD^", true)]
     [InlineData("ambiguous", true)]
@@ -122,6 +178,21 @@ public sealed class LandingFixtureRefReadTests : IClassFixture<IsolatedDotnetRoo
         var result = RunRefReadWithGit(repo, revision);
         Assert.True(result.Succeeded, result.Error);
         return result.Output.Trim();
+    }
+
+    private static void AssertCandidateGitState(string repo, string branchRef, string fileName, string main, string content)
+    {
+        Assert.Equal(main, ReadGitOutput(repo, "rev-parse", $"{branchRef}^@").Trim());
+        Assert.Equal(content, ReadGitOutput(repo, "cat-file", "blob", $"{branchRef}:{fileName}"));
+        Assert.Equal(main, ReadGitOutput(repo, "rev-parse", "refs/heads/main").Trim());
+        Assert.Equal("refs/heads/main", ReadGitOutput(repo, "symbolic-ref", "HEAD").Trim());
+    }
+
+    private static string ReadGitOutput(string repo, params string[] arguments)
+    {
+        var result = GitCli.RunDirect(repo, arguments);
+        Assert.True(result.Succeeded, result.Error);
+        return result.Output;
     }
 
     private static GitCli.GitResult RunRefReadWithGit(string repo, string revision)
