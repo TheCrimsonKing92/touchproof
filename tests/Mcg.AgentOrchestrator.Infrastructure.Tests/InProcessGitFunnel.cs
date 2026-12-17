@@ -533,7 +533,8 @@ internal static class InProcessGitFunnel
             Path.IsPathRooted(target) && !Path.IsPathFullyQualified(target)) return Refuse(WorktreeArguments);
         var ambiguous = !GitRefFileResolver.TryResolve(writer.Root, start, out var id, _ => null) &&
             !(createBranch && TryResolveValidatedWorktreeStart(writer, start, out id));
-        if (ambiguous && (!detach || !TryResolveAmbiguousWorktreeStart(writer, start, out id))) return Refuse(UnresolvedWorktreeStart);
+        if (ambiguous && (!detach || !TryResolveAmbiguousWorktreeStart(writer, start, out id)))
+            return RefuseUnresolvedWorktreeStart(start);
         target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target, writer.Root));
         var volume = Path.GetPathRoot(target)!;
         var name = Path.GetFileName(target);
@@ -557,7 +558,7 @@ internal static class InProcessGitFunnel
             if (!SafeFileLocation(writer.CommonDirectory, reference) || !SafeFileLocation(writer.CommonDirectory, "logs/" + reference))
                 return Refuse(UnsafeMetadata);
             if (createBranch ? RefExists(writer, reference) : writer.ReadRef(reference) != id)
-                return Refuse(createBranch ? WorktreeBranchExists : UnresolvedWorktreeStart);
+                return createBranch ? Refuse(WorktreeBranchExists) : RefuseUnresolvedWorktreeStart(start);
         }
         var abbreviation = Abbreviate(writer, id);
         error = detach ? $"Preparing worktree (detached HEAD {abbreviation})\n" :
@@ -608,6 +609,27 @@ internal static class InProcessGitFunnel
         };
         shape = ambiguous ? "worktree-add-ambiguous" : "worktree-add";
         return true;
+    }
+
+    private static bool RefuseUnresolvedWorktreeStart(string start)
+    {
+        if (EffectiveRecordingPath is null) return false;
+
+        // Classify the operand by syntax without recording any part of it.
+        var kind = start switch
+        {
+            "" => "empty",
+            "HEAD" => "head",
+            _ when start.StartsWith("refs/heads/", StringComparison.Ordinal) => "qualified-branch",
+            _ when start.StartsWith("refs/tags/", StringComparison.Ordinal) => "qualified-tag",
+            _ when start.StartsWith("refs/remotes/", StringComparison.Ordinal) => "qualified-remote",
+            _ when start.StartsWith("refs/", StringComparison.Ordinal) => "other-qualified-ref",
+            _ when start.Length is 40 or 64 && start.All(char.IsAsciiHexDigit) => "full-object-id",
+            _ when start.Length is >= 4 and < 40 && start.All(char.IsAsciiHexDigit) => "hex-prefix",
+            _ when ValidBranchArgument(start) => "ref-name",
+            _ => "revision-expression-or-invalid"
+        };
+        return Refuse(UnresolvedWorktreeStart + ":" + kind);
     }
 
     private static bool TryResolveAmbiguousWorktreeStart(FixtureRepositoryWriter writer, string start, out string id)
@@ -1025,17 +1047,27 @@ internal static class InProcessGitFunnel
         foreach (var (key, value) in config)
         {
             // Explicitly bound the semantics whose implementation this fixture owns.
-            if (key.ToLowerInvariant() switch
+            var rule = key.ToLowerInvariant();
+            var rejectedRule = rule switch
+            {
+                "core.repositoryformatversion" => value != "0" ? rule : null,
+                "core.bare" or "core.filemode" or "core.symlinks" or "core.trustctime" or "commit.gpgsign" =>
+                    value != "false" ? rule : null,
+                // Plain commits obtain file bytes from the index, where Git has already applied EOL conversion.
+                "core.autocrlf" => value switch
                 {
-                    "core.repositoryformatversion" => value != "0",
-                    "core.bare" or "core.filemode" or "core.symlinks" or "core.trustctime" or "commit.gpgsign" => value != "false",
-                    // Plain commits obtain file bytes from the index, where Git has already applied EOL conversion.
-                    "core.autocrlf" => value != "false" && !(readsStagedCommit && value is ("true" or "input")),
-                    "core.logallrefupdates" => value != "true" && !(allowDisabledReflogs && value == "false"),
-                    "core.ignorecase" => value != "true",
-                    "user.name" or "user.email" or "core.hookspath" => false,
-                    _ => true
-                }) return Refuse(UnsupportedConfigSemantics);
+                    "false" => null,
+                    "true" or "input" => readsStagedCommit ? null : rule,
+                    _ => "core.autocrlf-other"
+                },
+                "core.logallrefupdates" => value != "true" && !(allowDisabledReflogs && value == "false") ? rule : null,
+                "core.ignorecase" => value != "true" ? rule : null,
+                "user.name" or "user.email" or "core.hookspath" => null,
+                // An unrecognized key may contain repository-specific text.
+                _ => "unknown-rule"
+            };
+            if (rejectedRule is not null)
+                return Refuse(UnsupportedConfigSemantics + ":" + rejectedRule);
         }
         return true;
     }

@@ -246,7 +246,8 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             var main = Path.Combine(temp, "main");
             Seed(main);
             var (caller, args) = ArrangeUnservedState(temp, main, cause);
-            var row = RecordLaunch(temp, caller, args);
+            var causeDetail = cause == UnresolvedWorktreeStart ? "ref-name" : null;
+            var row = RecordLaunch(temp, caller, args, causeDetail);
             Assert.Equal("launched", row[0]);
             Assert.Equal(args[0], row[1]);
             Assert.Equal(cause, row[6]);
@@ -587,11 +588,12 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
     }
 
     [Theory]
-    [InlineData("[core]\n\tautocrlf = true\n", InProcessGitRepositoryStateCauses.UnsupportedConfigSemantics)]
-    [InlineData("[user]\n\temail = alternate@example.com\n", InProcessGitRepositoryStateCauses.DuplicateConfigKey)]
-    [InlineData("[remote \"origin\"]\n\turl = .\n", InProcessGitRepositoryStateCauses.UnsupportedConfigSection)]
-    [InlineData("[commit]\n\tgpgsign\n", InProcessGitRepositoryStateCauses.UnsupportedConfigSyntax)]
-    public void Recorder_CountsGitFallbackForUnsupportedConfig(string config, string cause)
+    [InlineData("[core]\n\tautocrlf = true\n", InProcessGitRepositoryStateCauses.UnsupportedConfigSemantics, "core.autocrlf")]
+    [InlineData("[fixture]\n\tprivatekey = fixture-value\n", InProcessGitRepositoryStateCauses.UnsupportedConfigSemantics, "unknown-rule")]
+    [InlineData("[user]\n\temail = alternate@example.com\n", InProcessGitRepositoryStateCauses.DuplicateConfigKey, null)]
+    [InlineData("[remote \"origin\"]\n\turl = .\n", InProcessGitRepositoryStateCauses.UnsupportedConfigSection, null)]
+    [InlineData("[commit]\n\tgpgsign\n", InProcessGitRepositoryStateCauses.UnsupportedConfigSyntax, null)]
+    public void Recorder_CountsGitFallbackForUnsupportedConfig(string config, string cause, string? causeDetail)
     {
         if (!OperatingSystem.IsWindows()) return;
         var temp = InfrastructureTestSupport.CreateTempDirectory();
@@ -601,7 +603,7 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             Seed(repository);
             File.AppendAllText(Path.Combine(repository, ".git", "config"), config);
 
-            var row = RecordLaunch(temp, repository, ["worktree", "list", "--porcelain"]);
+            var row = RecordLaunch(temp, repository, ["worktree", "list", "--porcelain"], causeDetail);
 
             Assert.Equal(new[] { "launched", "worktree", "worktree <value> --porcelain", "outside-scope",
                 "repository-state", "worktree-list-porcelain", cause }, row);
@@ -617,7 +619,7 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
         File.WriteAllText(Path.Combine(info, "attributes"), "*.txt -text\n");
     }
 
-    private static string[] RecordLaunch(string temp, string repository, string[] args)
+    private static string[] RecordLaunch(string temp, string repository, string[] args, string? expectedCauseDetail = null)
     {
         var path = Path.Combine(temp, "recorder.tsv");
         var before = Snapshot(temp);
@@ -632,7 +634,14 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             Assert.Equal("repository-state", launch.Reason);
             Assert.Equal(args[0], launch.Command);
         }
-        return Assert.Single(File.ReadAllLines(path)).Split('\t');
+        var row = Assert.Single(File.ReadAllLines(path)).Split('\t');
+        if (expectedCauseDetail is not null)
+        {
+            var suffix = ":" + expectedCauseDetail;
+            Assert.EndsWith(suffix, row[6], StringComparison.Ordinal);
+            row[6] = row[6][..^suffix.Length];
+        }
+        return row;
     }
 
     private static string[] Snapshot(string root) =>
