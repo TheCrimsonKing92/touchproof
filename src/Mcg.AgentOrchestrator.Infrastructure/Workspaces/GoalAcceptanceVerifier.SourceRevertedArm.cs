@@ -38,14 +38,14 @@ public sealed partial class GoalAcceptanceVerifier
         if (mode != FindingEvidenceNegativeControl.RevertSrc)
             throw new ArgumentOutOfRangeException(nameof(mode));
         var candidate = evidence.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate);
-        EmitFocusedEvidenceArmStarted(FindingEvidenceArm.SourceReverted, candidate.Sha);
+        FocusedEvidenceExecution.EmitFocusedEvidenceArmStarted(FindingEvidenceArm.SourceReverted, candidate.Sha);
         var reverted = candidate.Disposition == FindingEvidenceArmDisposition.Green
             ? await RunSourceRevertedFocusedEvidenceArmAsync(worktreePath, candidate.Sha,
                 mergeBase ?? ResolveFocusedEvidenceMergeBase(worktreePath, executionOwner.IntegrationBranch), goalId, checks, coverage,
                 stableSlotIndex, stableSlotLease, executionOwner, revertPaths, mutation, declaredPaths).ConfigureAwait(false)
             : InconclusiveSourceReverted(candidate.Sha,
                 $"Candidate arm is {candidate.Disposition}; source-reverted arm not run");
-        EmitFocusedEvidenceArmResolved(reverted);
+        FocusedEvidenceExecution.EmitFocusedEvidenceArmResolved(reverted);
         var compilerErrors = ExtractSourceRevertedCompilerErrors(reverted);
         var outcome = reverted.Disposition switch
         {

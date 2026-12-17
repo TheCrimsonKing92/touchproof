@@ -89,7 +89,7 @@ public sealed partial class GoalAcceptanceVerifier
                 if (surviving.Any(token => token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method))
                 {
                     survivingGroups.Add($"{ProjectLabel(check.Project)}: " +
-                        string.Join("|", surviving.Select(token => token.CanonicalToken)));
+                        string.Join("|", surviving.Select(token => token.SourceSelector)));
                 }
             }
 

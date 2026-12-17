@@ -45,9 +45,9 @@ internal static class FocusedEvidenceOverflowPacker
         double Cost(FocusedEvidencePlannedCheck check) =>
             FocusedEvidenceGroupCostModel.Sum(check.SelectionFilters.Select(filter => model.PredictSeconds(filter.Tokens))) ?? double.MaxValue;
 
-        int CanonicalLength(IEnumerable<int> members) => string.Join("|", members
+        int CanonicalLength(IEnumerable<int> members) => FocusedEvidenceRequestResolver.CanonicalLaunchFilter(members
             .SelectMany(index => compatible[index].Filter!.Tokens)
-            .Select(token => token.CanonicalToken).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)).Length;
+            .DistinctBy(token => token.CanonicalToken, StringComparer.Ordinal).ToArray()).Length;
     }
 
     private static IReadOnlyList<FocusedEvidencePlannedCheck> PackLegacy(
@@ -65,7 +65,7 @@ internal static class FocusedEvidenceOverflowPacker
                 .DistinctBy(token => token.CanonicalToken, StringComparer.Ordinal)
                 .OrderBy(token => token.CanonicalToken, StringComparer.Ordinal)
                 .ToArray();
-            var candidateCanonical = string.Join("|", candidateTokens.Select(token => token.CanonicalToken));
+            var candidateCanonical = FocusedEvidenceRequestResolver.CanonicalLaunchFilter(candidateTokens);
             if (group.Count > 0 &&
                 (candidateCanonical.Length > GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength ||
                  item.Filter!.CanonicalText.Length >= GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength))
@@ -108,7 +108,7 @@ internal static class FocusedEvidenceOverflowPacker
                     project,
                     new FocusedEvidenceFilter(
                         string.Join("; ", group.Select(item => item.Target)),
-                        string.Join("|", groupTokens.Select(token => token.CanonicalToken)),
+                        FocusedEvidenceRequestResolver.CanonicalLaunchFilter(groupTokens),
                         groupTokens),
                     group.Select(item => item.Filter!).ToArray()));
             }

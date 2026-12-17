@@ -460,6 +460,11 @@ internal sealed partial class ConductorDriver
         var (receipt, unverifiedReviewerResult) = FindingEvidenceRequestCompletion.PrepareReceipt(goal, requestingTask,
             runnable, evidence, receiptId, candidateSha!, findingRoundFingerprint, executionBasisIdentity, armReceipts,
             initialRequestDispositions, repositoryTarget is null, actionableCandidateRed is null ? null : batches.Skip(1), candidateIdentity: evidenceAttempt?.CandidateIdentity);
+        if (FindingRoundBatchCoordinator.TrySettleZeroTestEvidence(this, goal, requestingTask,
+                new(requestingTask.Id, batchCandidateSha, findingRoundFingerprint, batchBasisIdentity),
+                runnable, evidence, receipt, evidenceAttempt!, policy, reusedRedDecision, out decision))
+            return true;
+
         var retryableFailure = evidence.OutcomeReason switch
         {
             FindingEvidenceOutcomeReason.ApparatusFailure when !armReceipts.Any(arm =>
@@ -612,15 +617,9 @@ internal sealed partial class ConductorDriver
         CreateFindingEvidenceReceiptId(candidateSha, findingRoundFingerprint,
             executionBasisIdentity is null ? identity : $"finding-evidence-basis-v1:{identity}:{executionBasisIdentity}");
 
-    internal static string CreateFindingEvidenceBatchId(
-        string candidateSha,
-        string findingRoundFingerprint,
-        string policyName,
-        string identity) =>
-        "evidence-batch-" + Convert.ToHexString(
-            SHA256.HashData(Encoding.UTF8.GetBytes(
-                $"{candidateSha}:{findingRoundFingerprint}:{policyName}:{identity}")))
-            .ToLowerInvariant()[..16];
+    internal static string CreateFindingEvidenceBatchId(string candidateSha, string findingRoundFingerprint,
+        string policyName, string identity) =>
+        FindingRoundBatchCoordinator.CreateBatchId(candidateSha, findingRoundFingerprint, policyName, identity);
 
     internal static ConductorAdvanceOutcome.Held FocusedEvidencePendingHeld(
         GoalLifecycleState state,

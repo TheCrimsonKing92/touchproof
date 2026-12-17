@@ -23,7 +23,9 @@ internal static class BoardFillScopeDepends
 
     internal static bool CreatesDependency(ScopeCollision collision) =>
         collision.Kind == ScopeCollisionKind.ExactFile &&
-        IsConcreteFilePath(collision.ProposedPath) && IsConcreteFilePath(collision.ConflictingPath);
+        IsConcreteFilePath(collision.ProposedPath) && IsConcreteFilePath(collision.ConflictingPath) &&
+        !BoardFillSharedRegistrationFiles.Contains(collision.ProposedPath) &&
+        !BoardFillSharedRegistrationFiles.Contains(collision.ConflictingPath);
 
     private static bool IsConcreteFilePath(string path)
     {
