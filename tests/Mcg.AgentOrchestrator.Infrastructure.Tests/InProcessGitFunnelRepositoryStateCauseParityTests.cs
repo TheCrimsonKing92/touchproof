@@ -1,8 +1,452 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using static InProcessGitFunnelCensusShapeParityTests;
+using static InProcessGitRepositoryStateCauses;
 
 [LiveTreeStructural]
 public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
 {
+    [Fact]
+    public void Census_RanksAndAccountsForEveryEligibleLaunch()
+    {
+        var path = Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "docs", "triage",
+            "git-funnel-fallthrough-census-2026-12-16.md");
+        var document = File.ReadAllText(path);
+        var denominator = Regex.Match(document, @"The census denominator is \*\*(\d+)\*\*");
+        Assert.True(denominator.Success);
+        var total = int.Parse(denominator.Groups[1].Value, CultureInfo.InvariantCulture);
+        var rows = document.Split('\n').Where(line => line.StartsWith("| ", StringComparison.Ordinal))
+            .Skip(2).Select(line => line.TrimEnd().Trim('|').Split('|', StringSplitOptions.TrimEntries)).ToArray();
+        Assert.NotEmpty(rows);
+        var ranked = new List<(int Count, string Shape, string Cause)>();
+        var cumulative = 0;
+        foreach (var row in rows)
+        {
+            Assert.Equal(7, row.Length);
+            Assert.Contains(row[0], new[] { "commit", "worktree", "show" });
+            Assert.StartsWith("`" + row[0] + " ", row[1]);
+            Assert.NotEqual("`-`", row[3]);
+            var count = int.Parse(row[4], CultureInfo.InvariantCulture);
+            Assert.True(count > 0);
+            ranked.Add((count, row[1].Trim('`'), row[3].Trim('`')));
+            cumulative += count;
+            Assert.Equal(Share(count, total), row[5]);
+            Assert.Equal(Share(cumulative, total), row[6]);
+        }
+        Assert.Equal(total, cumulative);
+        Assert.Equal(ranked.Count, ranked.Select(row => (row.Shape, row.Cause)).Distinct().Count());
+        Assert.Equal(ranked.OrderByDescending(row => row.Count).ThenBy(row => row.Shape, StringComparer.Ordinal)
+            .ThenBy(row => row.Cause, StringComparer.Ordinal).ToArray(), ranked.ToArray());
+    }
+
+    [Theory]
+    [InlineData("remove-dirty", "worktree-remove-double-force")]
+    [InlineData("remove-active", "worktree-remove-double-force")]
+    [InlineData("list-active", "worktree-list-porcelain")]
+    [InlineData("list-active-z", "worktree-list-porcelain")]
+    [InlineData("show-active", "show-blob")]
+    [InlineData("show-active-linked", "show-blob")]
+    [InlineData("commit-autocrlf", "commit-message")]
+    [InlineData("commit-autocrlf-input", "commit-message")]
+    [InlineData("add-configured-start", "worktree-add")]
+    public void ServedRepositoryState_MatchesRealGit(string scenario, string shape)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var temp = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            var actualRoot = Path.Combine(temp, "actual");
+            var expectedRoot = Path.Combine(temp, "expected");
+            var (actualCaller, actualArgs) = ArrangeServedState(actualRoot, scenario);
+            var (expectedCaller, expectedArgs) = ArrangeServedState(expectedRoot, scenario);
+
+            using var observation = InProcessGitFunnel.Observe();
+            var actual = InfrastructureTestSupport.RunGitProbe(actualCaller, actualArgs, IdentityDates);
+            Assert.Equal(new[] { shape }, observation.Served);
+            Assert.Empty(observation.LaunchRecords);
+            Assert.Null(actual.ChildProcessId);
+
+            using var realOnly = InProcessGitFunnel.Observe(realOnly: true);
+            var expected = InfrastructureTestSupport.RunGitProbe(expectedCaller, expectedArgs, IdentityDates);
+            Assert.NotNull(expected.ChildProcessId);
+            Assert.Equal(0, expected.ExitCode);
+            Assert.Equal(expected.ExitCode, actual.ExitCode);
+            Assert.Equal(NormalizePaths(expected.StandardOutput, expectedRoot), NormalizePaths(actual.StandardOutput, actualRoot));
+            Assert.Equal(NormalizePaths(expected.StandardError, expectedRoot), NormalizePaths(actual.StandardError, actualRoot));
+            Assert.Equal(ReadGitState(expectedRoot), ReadGitState(actualRoot));
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(temp); }
+    }
+
+    private static string Share(int count, int total) =>
+        (100m * count / total).ToString("F2", CultureInfo.InvariantCulture) + "%";
+
+    private static (string Caller, string[] Arguments) ArrangeServedState(string root, string scenario)
+    {
+        var main = Path.Combine(root, "main");
+        var linked = Path.Combine(root, "linked");
+        Seed(main);
+        if (scenario is "commit-autocrlf" or "commit-autocrlf-input")
+        {
+            RunReal(main, "config", "core.autocrlf", scenario == "commit-autocrlf" ? "true" : "input");
+            var file = Path.Combine(main, "seed.txt");
+            File.WriteAllText(file, "seed\r\nstaged\r\n");
+            RunReal(main, "add", "seed.txt");
+            File.WriteAllText(file, scenario == "commit-autocrlf" ? "seed\r\nstaged\r\nunstaged\r\n" : "seed\nstaged\nunstaged\n");
+            return (main, ["commit", "-m", "Commit staged bytes"]);
+        }
+        if (scenario == "add-configured-start")
+        {
+            RunReal(main, "config", "core.trustctime", "false");
+            return (main, ["worktree", "add", "-b", "linked", linked, "main"]);
+        }
+        RunReal(main, "worktree", "add", "-b", "linked", linked, "HEAD");
+        if (scenario.StartsWith("remove", StringComparison.Ordinal))
+        {
+            File.WriteAllText(Path.Combine(linked, "seed.txt"), "unstaged change\n");
+            File.WriteAllText(Path.Combine(linked, "untracked.txt"), "untracked\n");
+        }
+        if (scenario != "remove-dirty")
+        {
+            var markerRoot = scenario == "show-active" ? main : linked;
+            var writer = new FixtureRepositoryWriter(markerRoot);
+            File.WriteAllText(Path.Combine(writer.GitDirectory, "MERGE_HEAD"), RunReal(main, "rev-parse", "HEAD").Trim() + "\n");
+        }
+        return scenario switch
+        {
+            "remove-dirty" or "remove-active" => (main, ["worktree", "remove", "--force", "--force", linked]),
+            "list-active" => (main, ["worktree", "list", "--porcelain"]),
+            "list-active-z" => (linked, ["worktree", "list", "--porcelain", "-z"]),
+            "show-active" => (main, ["show", "HEAD:seed.txt"]),
+            "show-active-linked" => (linked, ["show", "HEAD:seed.txt"]),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+        };
+    }
+
+    private static string[] ReadGitState(string root)
+    {
+        var main = Path.Combine(root, "main");
+        var linked = Path.Combine(root, "linked");
+        var state = new List<string>
+        {
+            RunReal(main, "show-ref"),
+            RunReal(main, "cat-file", "--batch-all-objects", "--batch-check"),
+            NormalizePaths(RunReal(main, "worktree", "list", "--porcelain", "-z"), root),
+            RunReal(main, "ls-files", "--stage", "-z"),
+            RunReal(main, "reflog", "show", "--all", "--format=%H %gs"),
+            RunReal(main, "fsck", "--strict"),
+            Directory.Exists(linked).ToString(),
+        };
+        if (Directory.Exists(linked))
+        {
+            state.Add(RunReal(linked, "rev-parse", "HEAD"));
+            state.Add(RunReal(linked, "ls-files", "--stage", "-z"));
+            state.Add(NormalizePaths(File.ReadAllText(Path.Combine(linked, ".git")), root));
+        }
+        var registrations = Path.Combine(main, ".git", "worktrees");
+        state.Add(Directory.Exists(registrations).ToString());
+        if (Directory.Exists(registrations))
+        {
+            foreach (var file in Directory.EnumerateFiles(registrations, "*", SearchOption.AllDirectories)
+                .Order(StringComparer.Ordinal))
+            {
+                if (Path.GetFileName(file) == "index") continue; // Logical entries are compared through Git above.
+                state.Add(Path.GetRelativePath(registrations, file));
+                state.Add(NormalizePaths(File.ReadAllText(file), root));
+            }
+        }
+        return state.ToArray();
+    }
+
+    private static string NormalizePaths(string value, string root) => value
+        .Replace(root.Replace('\\', '/'), "<fixture>", StringComparison.OrdinalIgnoreCase)
+        .Replace(root, "<fixture>", StringComparison.OrdinalIgnoreCase);
+
+    private static readonly string[] AdditionalFallbackCauses =
+    [
+        BinaryShowBlob,
+        CaseCollidingTreePaths,
+        CommitBreakDetection,
+        CommitInProgress,
+        CommitRenameDetection,
+        DirtyOrUnreadableWorkingTree,
+        EmptyCommitMessage,
+        HeadNotBranch,
+        InvalidLinkedWorktreePointers,
+        InvalidWorktreeBranch,
+        LinkedWorktreeCaller,
+        LockedWorktreeRegistration,
+        MissingLinkedWorktreeBranch,
+        MissingRegisteredWorktree,
+        MissingRepositoryDirectories,
+        NestedWorktreeTarget,
+        OccupiedWorktreeTarget,
+        PackedObjects,
+        PackedRefs,
+        PlannerIoError,
+        ReplacementRefs,
+        ShallowRepository,
+        ShowArguments,
+        ShowDiagnosticTooLong,
+        UnreadableHead,
+        UnreadableIndex,
+        UnreadableShowBlob,
+        UnreadableShowCommit,
+        UnreadableShowTree,
+        UnregisteredWorktreeTarget,
+        UnresolvedWorktreeStart,
+        UnsafeMetadata,
+        UnsafeWorktreeDeletion,
+        UnsafeWorktreeRegistration,
+        UnsafeWorktreeTarget,
+        UnsupportedCommitLineDiff,
+        UnsupportedCommitPathspec,
+        UnsupportedConfigValue,
+        UnsupportedHooksPath,
+        UnsupportedHost,
+        UnsupportedIdentity,
+        UnsupportedShowCommitDate,
+        UnsupportedTreePath,
+        UnsupportedWorktreeCommitMessage,
+        UnsupportedWorktreeLockReason,
+        WorktreeArguments,
+        WorktreeBranchExists,
+        WorktreeConfig,
+        WorktreeLocalObjects,
+        WorktreeLocalRefs,
+        WorktreeRegistrationExists,
+    ];
+
+    public static TheoryData<string> FallbackCauses => new(AdditionalFallbackCauses);
+
+    [Fact]
+    public void FallbackCases_CoverTheReachableCauseInventory()
+    {
+        string[] otherFixtures =
+        [
+            AttributesFile, DuplicateConfigKey, Grafts, HookFiles, NothingToCommit, ObjectAlternates,
+            ShowBlobTooLarge, SparseCheckout, UnsupportedConfigSection, UnsupportedConfigSemantics,
+            UnsupportedConfigSyntax, WorktreeBranchCheckedOut,
+        ];
+        // CommitArguments is rejected by shape recognition. RegisteredLinkedWorktrees is checkout-only.
+        var exercised = AdditionalFallbackCauses.Concat(otherFixtures).Order(StringComparer.Ordinal);
+        var reachable = Unserved.Except([CommitArguments, RegisteredLinkedWorktrees]).Order(StringComparer.Ordinal);
+        Assert.Equal(reachable.ToArray(), exercised.ToArray());
+    }
+
+    [Theory]
+    [MemberData(nameof(FallbackCauses))]
+    public void UnservedRepositoryState_RecordsCauseAndCountsRealLaunch(string cause)
+    {
+        if (OperatingSystem.IsWindows() == (cause == UnsupportedHost)) return;
+        var temp = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            var main = Path.Combine(temp, "main");
+            Seed(main);
+            var (caller, args) = ArrangeUnservedState(temp, main, cause);
+            var row = RecordLaunch(temp, caller, args);
+            Assert.Equal("launched", row[0]);
+            Assert.Equal(args[0], row[1]);
+            Assert.Equal(cause, row[6]);
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(temp); }
+    }
+
+    private static (string Caller, string[] Arguments) ArrangeUnservedState(string root, string main, string cause)
+    {
+        var git = Path.Combine(main, ".git");
+        var target = Path.Combine(root, "target");
+        var tracked = Path.Combine(main, "seed.txt");
+        string[] commit = ["commit", "-m", "Commit fixture"];
+        string[] show = ["show", "HEAD:seed.txt"];
+        string[] list = ["worktree", "list", "--porcelain"];
+        string[] add = ["worktree", "add", "-b", "topic", target, "HEAD"];
+        string[] remove = ["worktree", "remove", "--force", target];
+        string Tip() => RunReal(main, "rev-parse", "HEAD").Trim();
+        void Write(string relative, string data = "")
+        {
+            var file = Path.Combine(git, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, data);
+        }
+
+        switch (cause)
+        {
+            case BinaryShowBlob:
+                File.WriteAllBytes(tracked, [1, 0, 2]);
+                RunReal(main, "add", "seed.txt");
+                RunReal(main, commit);
+                return (main, show);
+            case CaseCollidingTreePaths:
+                var writer = new FixtureRepositoryWriter(main);
+                var identity = new FixtureRepositoryWriter.Identity("Census Tests", "census@example.com", DateTimeOffset.UnixEpoch);
+                var collision = writer.WriteSnapshot(new Dictionary<string, byte[]>
+                {
+                    ["seed.txt"] = [97],
+                    ["SEED.txt"] = [98],
+                }, [Tip()], "Case collision", identity);
+                RunReal(main, "update-ref", "refs/heads/collision", collision);
+                return (main, ["worktree", "add", "--detach", target, "collision"]);
+            case CommitBreakDetection:
+                File.WriteAllText(tracked, new string('x', 500) + "\n");
+                RunReal(main, "add", "seed.txt");
+                return (main, commit);
+            case CommitInProgress:
+                Write("MERGE_HEAD", Tip() + "\n");
+                return (main, commit);
+            case CommitRenameDetection:
+                RunReal(main, "mv", "seed.txt", "renamed.txt");
+                return (main, commit);
+            case EmptyCommitMessage:
+                return (main, ["commit", "-m", " "]);
+            case HeadNotBranch:
+                RunReal(main, "checkout", "--detach", "HEAD");
+                return (main, commit);
+            case InvalidWorktreeBranch:
+                return (main, ["worktree", "add", "-b", "HEAD", target, "main"]);
+            case MissingRepositoryDirectories:
+                return (root, commit);
+            case OccupiedWorktreeTarget:
+                File.WriteAllText(target, "occupied");
+                return (main, add);
+            case PackedObjects:
+                RunReal(main, "repack", "-ad");
+                return (main, show);
+            case PackedRefs:
+                RunReal(main, "pack-refs", "--all");
+                return (main, show);
+            case PlannerIoError:
+                File.Delete(Path.Combine(git, "config"));
+                return (main, show);
+            case ReplacementRefs:
+                Write("refs/replace/" + Tip(), Tip() + "\n");
+                return (main, show);
+            case ShallowRepository:
+                Write("shallow", Tip() + "\n");
+                return (main, show);
+            case ShowArguments:
+                return (main, ["show", ":seed.txt"]);
+            case ShowDiagnosticTooLong:
+                return (main, ["show", "HEAD:" + string.Join('/', Enumerable.Repeat(new string('x', 100), 42))]);
+            case UnreadableHead:
+                Write("HEAD", "invalid\n");
+                return (main, commit);
+            case UnreadableIndex:
+                Write("index", "invalid index");
+                return (main, commit);
+            case UnreadableShowBlob:
+                var blob = RunReal(main, "rev-parse", "HEAD:seed.txt").Trim();
+                File.Delete(Path.Combine(git, "objects", blob[..2], blob[2..]));
+                return (main, show);
+            case UnreadableShowCommit:
+                return (main, ["show", "absent:seed.txt"]);
+            case UnreadableShowTree:
+                RunReal(main, "update-index", "--chmod=+x", "seed.txt");
+                RunReal(main, commit);
+                return (main, show);
+            case UnregisteredWorktreeTarget:
+                return (main, remove);
+            case UnresolvedWorktreeStart:
+                return (main, ["worktree", "add", "-b", "topic", target, "absent"]);
+            case UnsafeMetadata:
+                Write("index.lock");
+                return (main, commit);
+            case UnsafeWorktreeRegistration:
+                Write("worktrees.lock");
+                return (main, list);
+            case UnsafeWorktreeTarget:
+                return (main, ["worktree", "add", "-b", "topic", Path.Combine(root, "tárget"), "HEAD"]);
+            case UnsupportedCommitLineDiff:
+                File.WriteAllBytes(tracked, [0xff, 0xfe, 10]);
+                RunReal(main, "add", "seed.txt");
+                return (main, commit);
+            case UnsupportedCommitPathspec:
+                return (main, ["commit", "-m", "Commit fixture", "--", "absent.txt"]);
+            case UnsupportedConfigValue:
+                File.AppendAllText(Path.Combine(git, "config"), "[user]\n\tname = \"Quoted User\"\n");
+                return (main, show);
+            case UnsupportedHooksPath:
+                Directory.CreateDirectory(Path.Combine(main, "active-hooks"));
+                RunReal(main, "config", "core.hooksPath", "active-hooks");
+                return (main, show);
+            case UnsupportedHost:
+                return (main, list);
+            case UnsupportedIdentity:
+                RunReal(main, "config", "--unset", "user.name");
+                File.WriteAllText(tracked, "staged\n");
+                RunReal(main, "add", "seed.txt");
+                return (main, commit);
+            case UnsupportedShowCommitDate:
+                using (InProcessGitFunnel.Observe(realOnly: true))
+                {
+                    var utc = new Dictionary<string, string>(IdentityDates)
+                    {
+                        ["GIT_COMMITTER_DATE"] = "2026-01-02T03:04:05+00:00",
+                    };
+                    var seeded = InfrastructureTestSupport.RunGitProbe(main, ["commit", "--allow-empty", "-m", "UTC"], utc);
+                    Assert.True(seeded.Succeeded, seeded.ToString());
+                }
+                return (main, ["show", "-s", "--format=%cI", "HEAD", "--"]);
+            case UnsupportedTreePath:
+                return (main, ["show", "HEAD:../seed.txt"]);
+            case UnsupportedWorktreeCommitMessage:
+                RunReal(main, "commit", "--allow-empty", "-m", "Subject\ncontinuation");
+                return (main, add);
+            case WorktreeArguments:
+                return (main, ["worktree", "remove", "target"]);
+            case WorktreeBranchExists:
+                RunReal(main, "branch", "topic");
+                return (main, add);
+        }
+
+        RunReal(main, "worktree", "add", "-b", "linked", target, "HEAD");
+        switch (cause)
+        {
+            case DirtyOrUnreadableWorkingTree:
+                File.WriteAllText(Path.Combine(target, "seed.txt"), "modified\n");
+                return (main, remove);
+            case InvalidLinkedWorktreePointers:
+                Write("worktrees/target/gitdir", Path.Combine(main, ".git").Replace('\\', '/') + "\n");
+                return (main, list);
+            case LinkedWorktreeCaller:
+                return (target, ["worktree", "add", "--detach", Path.Combine(root, "other"), "HEAD"]);
+            case LockedWorktreeRegistration:
+                RunReal(main, "worktree", "lock", target);
+                return (main, ["worktree", "remove", "--force", "--force", target]);
+            case MissingLinkedWorktreeBranch:
+                File.Delete(Path.Combine(git, "refs", "heads", "linked"));
+                return (target, show);
+            case MissingRegisteredWorktree:
+                SharedTestSupport.RemoveTempDirectory(target);
+                return (main, ["worktree", "add", "--detach", Path.Combine(root, "other"), "HEAD"]);
+            case NestedWorktreeTarget:
+                RunReal(main, "worktree", "add", "--detach", Path.Combine(target, "nested"), "HEAD");
+                return (main, remove);
+            case UnsafeWorktreeDeletion:
+                var readOnly = Path.Combine(target, "seed.txt");
+                File.SetAttributes(readOnly, File.GetAttributes(readOnly) | FileAttributes.ReadOnly);
+                return (main, ["worktree", "remove", "--force", "--force", target]);
+            case UnsupportedWorktreeLockReason:
+                RunReal(main, "worktree", "lock", "--reason", "reason with \"quotes\"", target);
+                return (main, list);
+            case WorktreeConfig:
+                Write("worktrees/target/config.worktree");
+                return (target, show);
+            case WorktreeLocalObjects:
+                Directory.CreateDirectory(Path.Combine(git, "worktrees", "target", "objects"));
+                return (target, show);
+            case WorktreeLocalRefs:
+                Directory.CreateDirectory(Path.Combine(git, "worktrees", "target", "refs", "bisect"));
+                return (target, show);
+            case WorktreeRegistrationExists:
+                return (main, ["worktree", "add", "--detach", Path.Combine(main, "target"), "HEAD"]);
+            default:
+                throw new ArgumentOutOfRangeException(nameof(cause), cause, "No fallback fixture was arranged.");
+        }
+    }
+
     [Theory]
     [InlineData("commit", "commit -m <value>", "commit-message", "nothing-to-commit")]
     [InlineData("worktree", "worktree <value> <value> <value>", "worktree-add", "worktree-branch-checked-out")]
@@ -176,15 +620,25 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
     private static string[] RecordLaunch(string temp, string repository, string[] args)
     {
         var path = Path.Combine(temp, "recorder.tsv");
+        var before = Snapshot(temp);
         using (InProcessGitFunnel.RecordTo(path))
         using (var observation = InProcessGitFunnel.Observe())
         {
+            observation.Launching += () => Assert.Equal(before, Snapshot(temp));
             var result = InfrastructureTestSupport.RunGitProbe(repository, args, IdentityDates);
             Assert.NotNull(result.ChildProcessId);
             Assert.Empty(observation.Served);
             var launch = Assert.Single(observation.LaunchRecords);
             Assert.Equal("repository-state", launch.Reason);
+            Assert.Equal(args[0], launch.Command);
         }
         return Assert.Single(File.ReadAllLines(path)).Split('\t');
     }
+
+    private static string[] Snapshot(string root) =>
+        Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+            .Select(path => Directory.Exists(path)
+                ? Path.GetRelativePath(root, path) + "/"
+                : Path.GetRelativePath(root, path) + "=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))))
+            .ToArray();
 }
