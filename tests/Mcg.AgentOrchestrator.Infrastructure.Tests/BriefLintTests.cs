@@ -118,6 +118,36 @@ public sealed class BriefLintTests
         });
     }
 
+    private const string UnnamedNewTestClassBrief = """
+        ## What to build
+        1. Update the lint.
+
+        ## Acceptance criteria
+        1. The receipt exists.
+        2. A new test class proves the receipt. Developer owns; Acceptance executes.
+        """;
+
+    [Xunit.Fact]
+    public void UnnamedNewTestClassCriterionBlocksDispatch()
+    {
+        var finding = Xunit.Assert.Single(BriefLint.Lint(UnnamedNewTestClassBrief), item => item.Kind == "new-test-class-named");
+        Xunit.Assert.Equal(BriefLintSeverity.BlocksDispatch, finding.Severity);
+        Xunit.Assert.Contains("criterion 2", finding.Message, StringComparison.Ordinal);
+        Xunit.Assert.DoesNotContain("criterion 1", finding.Message, StringComparison.Ordinal);
+        Xunit.Assert.Contains("Class plus path in the same numbered item", finding.Remedy, StringComparison.Ordinal);
+        Xunit.Assert.Contains("`ExampleTests` in `tests/<Project>.Tests/ExampleTests.cs`", finding.Remedy, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void NamedNewTestClassCriterionDoesNotReportUnnamedClass()
+    {
+        var brief = UnnamedNewTestClassBrief.Replace("A new test class proves",
+            "A new test class `ReceiptTests` in `tests/Project.Tests/ReceiptTests.cs` proves", StringComparison.Ordinal);
+
+        Xunit.Assert.Contains(BriefLint.Lint(UnnamedNewTestClassBrief), finding => finding.Kind == "new-test-class-named");
+        Xunit.Assert.DoesNotContain(BriefLint.Lint(brief), finding => finding.Kind == "new-test-class-named");
+    }
+
     public static IEnumerable<object[]> SingleTrapBriefs()
     {
         yield return ["Create the .git-keep marker.", "git-directory-reference", "blocks-dispatch"];
