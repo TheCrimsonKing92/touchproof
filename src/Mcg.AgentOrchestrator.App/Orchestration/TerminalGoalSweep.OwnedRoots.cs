@@ -98,6 +98,9 @@ internal static partial class TerminalGoalSweep
         internal OwnerExitWatchSet? TempArtifactOwnerExits;
         internal bool TempArtifactsStartupReconciled;
         internal readonly object TempArtifactGate = new();
+        internal OrphanFixturePassGate OrphanFixtureGate { get; init; } =
+            new(TimeProvider.System, OrphanFixturePassGate.DefaultCadence);
+        internal Func<string, IReadOnlyList<string>> OrphanFixturePass { get; init; } = ReapOrphanFixtures;
         internal BuildRootChangeTrigger BuildRootTrigger = new();
         internal OwnerExitWatchSet? BuildRootOwnerExits;
         internal readonly object GoalRootGate = new();
@@ -155,7 +158,7 @@ internal static partial class TerminalGoalSweep
             ObserveOnlyReports = [.. result.ObserveOnlyReports, observation, .. diagnostics],
             UnknownTempArtifactsDiscovered = unknownArtifacts,
             OrphanFixtureEvents = ConductorTickStepLedger.Measure("owned-root-orphan-fixtures",
-                () => ReapOrphanFixtures(stateDbPath))
+                () => state.OrphanFixtureGate.TryBeginPass() ? state.OrphanFixturePass(stateDbPath) : [])
         };
     }
 
@@ -268,6 +271,7 @@ internal static partial class TerminalGoalSweep
                 state.BuildRootTrigger = new();
                 state.RunRootTrigger.Dispose();
                 state.RunRootTrigger = new();
+                state.OrphanFixtureGate.Reset();
                 state.StartupReconciled = false;
                 state.TreeOutputStoreSwept = false;
             }
