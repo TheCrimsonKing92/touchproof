@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -6,7 +5,6 @@ using System.Xml;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 using Microsoft.Data.Sqlite;
-using Microsoft.Win32.SafeHandles;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
@@ -1447,7 +1445,7 @@ internal sealed class SoloBaselineRepairStore
     internal sealed class EvidenceFiles
     {
         private readonly string[] _envelopes;
-        private readonly SortedDictionary<string, FileStamp> _files = new(StringComparer.Ordinal);
+        private readonly SortedDictionary<string, string?> _files = new(StringComparer.Ordinal);
         private readonly bool _hasLinkedEvidence;
 
         private EvidenceFiles(string[] envelopes)
@@ -1460,7 +1458,7 @@ internal sealed class SoloBaselineRepairStore
                 try { attributes = File.GetAttributes(path); }
                 catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                 {
-                    _files[path] = new(default, 0, 0, 0, ex.GetType().Name);
+                    _files[path] = ex.GetType().Name;
                     continue;
                 }
                 RequireOrdinaryPath(attributes);
@@ -1513,19 +1511,12 @@ internal sealed class SoloBaselineRepairStore
             }
         }
 
-        private static FileStamp ReadFile(string path, FileAttributes attributes)
+        private static string ReadFile(string path, FileAttributes attributes)
         {
             RequireOrdinaryPath(attributes);
-            if (!OperatingSystem.IsWindows())
-                return new(default, 0, 0, 0, Digest(File.ReadAllBytes(path)));
-
-            // A length and last-write stamp alone misses same-length edits that restore mtime.
-            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!ReadBasicInfo(handle, 0, out var basic, (uint)Marshal.SizeOf<FileBasicInformation>()) ||
-                !ReadFileId(handle, 18, out var id, (uint)Marshal.SizeOf<FileIdentity>()) ||
-                basic.ChangeTime == 0 || (id.Low == 0 && id.High == 0))
-                throw new IOException("Could not identify a solo repair evidence file.");
-            return new(id, basic.ChangeTime, basic.LastWriteTime, RandomAccess.GetLength(handle), null);
+            // Windows can report identical change timestamps after a same-length rewrite restores mtime.
+            using var stream = File.OpenRead(path);
+            return Convert.ToHexString(SHA256.HashData(stream));
         }
 
         private static void RequireOrdinaryPath(FileAttributes attributes)
@@ -1533,26 +1524,6 @@ internal sealed class SoloBaselineRepairStore
             if (attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new IOException("A solo repair evidence path is a reparse point.");
         }
-
-        private readonly record struct FileStamp(FileIdentity Id, long ChangeTime, long LastWriteTime, long Length, string? Digest);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private readonly record struct FileIdentity(ulong Volume, ulong Low, ulong High);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct FileBasicInformation
-        {
-            public long CreationTime, LastAccessTime, LastWriteTime, ChangeTime;
-            public uint Attributes;
-        }
-
-        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool ReadBasicInfo(SafeFileHandle handle, int kind, out FileBasicInformation info, uint size);
-
-        [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool ReadFileId(SafeFileHandle handle, int kind, out FileIdentity info, uint size);
     }
 
     internal SqliteConnection Open() => SqliteStoreConnectionPolicy.Open(_path, readOnly: false,
