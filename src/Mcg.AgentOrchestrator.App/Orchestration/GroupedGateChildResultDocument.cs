@@ -9,9 +9,11 @@ internal static class GroupedGateChildResultDocument
         outcome is null
             ? JsonSerializer.Serialize(new { IdentityValue = identityValue, Status = "completed" })
             : JsonSerializer.Serialize(new CompletedResult(identityValue, "completed", outcome.Verdict,
-                outcome.ReceiptId, outcome.Detail));
+                outcome.ReceiptId, outcome.Detail, outcome.InfrastructureReasonCode, outcome.InfrastructureDetail));
 
     private sealed record CompletedResult(string IdentityValue, string Status, string Verdict,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReceiptId,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Detail);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Detail,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InfrastructureReasonCode,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InfrastructureDetail);
 }

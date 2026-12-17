@@ -51,9 +51,10 @@ internal static class MergeTrainGateReceiptExecution
             });
         clock.Stop();
         var resultPaths = AcceptanceCohortVerificationClassifier.NormalizeCohortTestResultPaths(verification.TestResultPaths);
-        var outcome = MergeTrainTimeoutAttribution.ResolveGateOutcome(
-            AcceptanceCohortVerificationClassifier.ClassifyCohortVerificationResultWithPaths(
-                verification, allowNormalized: false).Classification, resultPaths, workspacePath, members);
+        var classification = AcceptanceCohortVerificationClassifier.ClassifyCohortVerificationResultWithPaths(
+            verification, allowNormalized: false, workspacePath: workspacePath).Classification;
+        var outcome = MergeTrainTimeoutAttribution.ResolveGateOutcome(classification, resultPaths, workspacePath, members);
+        var infrastructure = outcome == MergeTrainGateOutcome.InfrastructureFailure ? classification : null;
         var receiptId = $"merge-train-receipt-{identity.Value[(MergeTrainIdentity.Version.Length + 1)..]}";
         var receiptPaths = GroupedReceiptTestResultPaths.Apply(Console.Out, "train", receiptId, verification, resultPaths);
         var failedChecks = verification.Checks?.Where(check => !check.Passed && !check.Advisory).ToArray() ?? [];
@@ -71,7 +72,9 @@ internal static class MergeTrainGateReceiptExecution
         {
             GateAttemptId = attemptId,
             GateLanePlanPath = owner.ResultsPrefix + AcceptanceGateLanePlan.ArtifactSuffix,
-            FailedCheckEvidence = failedChecks.Select(check => ReadFailedCheckEvidence(check, receiptPaths)).ToArray()
+            FailedCheckEvidence = failedChecks.Select(check => ReadFailedCheckEvidence(check, receiptPaths)).ToArray(),
+            InfrastructureReasonCode = infrastructure?.InfrastructureReasonCode,
+            InfrastructureDetail = infrastructure?.InfrastructureDetail
         };
         if (flakeLanding is not null)
         {
@@ -88,6 +91,8 @@ internal static class MergeTrainGateReceiptExecution
                         Outcome = MergeTrainGateOutcome.Passed,
                         ValidForLanding = true,
                         GateExitCode = 0,
+                        InfrastructureReasonCode = null,
+                        InfrastructureDetail = null,
                         // Retain evidence of the waived checks so recovery can require the sidecar even if it is missing.
                         FailedChecks = []
                     };
