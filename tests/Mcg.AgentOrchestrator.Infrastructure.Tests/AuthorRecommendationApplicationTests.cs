@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Assert = Xunit.Assert;
@@ -10,6 +11,22 @@ public sealed class AuthorRecommendationApplicationTests
 {
     private const string Question = "Which runtime should be used?";
     private const string Recommendation = "Use Windows.\nKeep the current runtime version.";
+    private const string IncidentRecommendation =
+        "The conductor should run the nine classes with the recorder at a detached checkout, " +
+        "then hand the Developer the resulting TSV as a file path.";
+    private const string PlainRecommendation = "Use Windows. Keep the current runtime version.";
+    private const string ProhibitedRecommendation = "The operator should under no circumstances run the gate.";
+    private const string DeferredRecommendation = "The owner picks the runtime tomorrow.";
+    private const string ArchiveRecommendation = "The operator archives the test results tomorrow.";
+    private const string BareArchiveRecommendation = "The operator archives test results tomorrow.";
+    private const string ConductorRunsFirstRecommendation =
+        "The conductor first runs the nine classes with the recorder at a detached checkout, " +
+        "then hands the Developer the resulting TSV as a file path.";
+    private const string OwnerDecidesLaterRecommendation = "The owner later decides the runtime.";
+    private const string ArchiveMentionRecommendation = "The operator archives contain the reports. Use the cached copy.";
+    private const string ArchiveRecordsRecommendation = "The operator archive records all changes. Use the cached copy.";
+    private const string DeadlineRecommendation = "The operator must publish no later than Friday.";
+    private const string ExpectationRecommendation = "The owner expects the audit report tomorrow.";
     private static readonly TimeSpan Wait = TimeSpan.FromMinutes(5);
 
     [Xunit.Fact]
@@ -261,6 +278,210 @@ public sealed class AuthorRecommendationApplicationTests
         Assert.Equal(CollaborationItemStatus.Resolved, (await clarification.Reload()).Status);
     }
 
+    [Xunit.Fact]
+    public async Task ConductorAssignedRecommendation_AfterTenWaits_RemainsHeld()
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion("missing-evidence", IncidentRecommendation);
+        var hold = Assert.IsType<GoalHoldState>(fixture.Goal.CurrentHold);
+        Assert.Contains($" reason=missing-evidence question={Question} recommendation={IncidentRecommendation}", hold.Blocker);
+        fixture.Now = hold.StartedAt + Wait * 10;
+
+        fixture.Tick();
+
+        Assert.Empty(await fixture.Answers());
+        Assert.Empty(fixture.ApplicationEvents());
+        Assert.Equal(hold, fixture.Goal.CurrentHold);
+        Assert.Equal(CollaborationItemStatus.Raised, (await fixture.Reload()).Status);
+        var parsed = Assert.IsType<AuthorOwnerQuestionHold>(AuthorOwnerQuestionHold.TryParse(fixture.Goal.CurrentHold));
+        Assert.Equal("recommendation-assigns-unowned-action", parsed.Reason);
+        Assert.Equal(OwnerQuestionReversibility.Irreversible, parsed.Reversibility);
+        Assert.Equal(IncidentRecommendation, parsed.Recommendation);
+    }
+
+    [Xunit.Fact]
+    public async Task ConductorAssignedRecommendation_OwnerQuestion_ShowsUnownedActionReasonAndRecommendation()
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion("missing-evidence", IncidentRecommendation);
+        var model = new OwnerQuestionReadModel(new OwnerConsoleHarness.FakeState(fixture.Kernel), fixture.OrchestratorDirectory);
+
+        var snapshot = await model.ReadAsync(CancellationToken.None);
+
+        var question = Assert.Single(snapshot.Live, question => question.ItemId == fixture.Item.Id);
+        Assert.Equal("recommendation-assigns-unowned-action", question.AuthorReason);
+        Assert.Equal(IncidentRecommendation, question.ProposedDefault);
+        Assert.Equal("irreversible (Author reason: recommendation-assigns-unowned-action)", question.BlastRadius);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(IncidentRecommendation, true)]
+    [Xunit.InlineData("The operator will supply the baseline file.", true)]
+    [Xunit.InlineData(DeadlineRecommendation, true)]
+    [Xunit.InlineData("The operator publishes no earlier than Friday.", true)]
+    [Xunit.InlineData("The owner decides later which runtime to use.", true)]
+    [Xunit.InlineData(DeferredRecommendation, true)]
+    [Xunit.InlineData(ConductorRunsFirstRecommendation, true)]
+    [Xunit.InlineData(OwnerDecidesLaterRecommendation, true)]
+    [Xunit.InlineData(ArchiveRecommendation, true)]
+    [Xunit.InlineData(BareArchiveRecommendation, true)]
+    [Xunit.InlineData("The operator then archives test results.", true)]
+    [Xunit.InlineData("The operators archive records tomorrow.", true)]
+    [Xunit.InlineData("The owner archives deployment evidence.", true)]
+    [Xunit.InlineData("The operator archives them tomorrow.", true)]
+    [Xunit.InlineData("Operator, archive test results.", true)]
+    [Xunit.InlineData("The owner settles the runtime choice after the build.", true)]
+    [Xunit.InlineData("The orchestrator must run the gate first.", true)]
+    [Xunit.InlineData("Use the cached file, but the OWNER should then reconcile the results.", true)]
+    [Xunit.InlineData("\"Operator: please review the report.\"", true)]
+    [Xunit.InlineData("Orchestrator, publish the report.", true)]
+    [Xunit.InlineData(PlainRecommendation, false)]
+    [Xunit.InlineData(Recommendation, false)]
+    [Xunit.InlineData("The operator need not act; use the cached file.", false)]
+    [Xunit.InlineData("The conductor should probably not run the gate.", false)]
+    [Xunit.InlineData(ProhibitedRecommendation, false)]
+    [Xunit.InlineData("The operator must by no means publish the artifact.", false)]
+    [Xunit.InlineData("The operator must publish no files.", false)]
+    [Xunit.InlineData(ProhibitedRecommendation + " The owner must review the report.", true)]
+    [Xunit.InlineData("Operator, do not run the gate.", false)]
+    [Xunit.InlineData("The owner will be notified.", false)]
+    [Xunit.InlineData("The owner has the runtime file tomorrow.", false)]
+    [Xunit.InlineData(ExpectationRecommendation, false)]
+    [Xunit.InlineData(ArchiveMentionRecommendation, false)]
+    [Xunit.InlineData(ArchiveRecordsRecommendation, false)]
+    [Xunit.InlineData("The operator archives contain test results. Use the cached copy.", false)]
+    [Xunit.InlineData("The operator archive contains the reports. Use the cached copy.", false)]
+    [Xunit.InlineData("The owner anticipates the audit report tomorrow.", false)]
+    [Xunit.InlineData("Use the operator's existing config.", false)]
+    [Xunit.InlineData("The co-owner will upload the files.", false)]
+    [Xunit.InlineData("They should supply the file.", false)]
+    [Xunit.InlineData(null, false)]
+    [Xunit.InlineData("", false)]
+    [Xunit.InlineData("   ", false)]
+    public void AssignsUnownedAction_ClassifiesRecommendation(string? recommendation, bool expected) =>
+        Assert.Equal(expected, AuthorRecommendationActionClassifier.AssignsUnownedAction(recommendation));
+
+    [Xunit.Theory]
+    [Xunit.InlineData("missing-evidence", "The operator will supply the baseline file.")]
+    [Xunit.InlineData("missing-evidence", DeadlineRecommendation)]
+    [Xunit.InlineData("model-ask-owner", "The owner decides later which runtime to use.")]
+    [Xunit.InlineData("missing-evidence", DeferredRecommendation)]
+    [Xunit.InlineData("missing-evidence", ConductorRunsFirstRecommendation)]
+    [Xunit.InlineData("model-ask-owner", OwnerDecidesLaterRecommendation)]
+    [Xunit.InlineData("missing-evidence", ArchiveRecommendation)]
+    [Xunit.InlineData("missing-evidence", BareArchiveRecommendation)]
+    [Xunit.InlineData("missing-evidence", "The orchestrator must run the gate first.")]
+    public async Task RoleAssignedRecommendation_AfterTenWaits_RemainsHeld(string reason, string recommendation)
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion(reason, recommendation);
+        var hold = Assert.IsType<GoalHoldState>(fixture.Goal.CurrentHold);
+        fixture.Now = hold.StartedAt + Wait * 10;
+
+        fixture.Tick();
+
+        Assert.Empty(await fixture.Answers());
+        Assert.Empty(fixture.ApplicationEvents());
+        Assert.Equal(hold, fixture.Goal.CurrentHold);
+        Assert.Equal(CollaborationItemStatus.Raised, (await fixture.Reload()).Status);
+    }
+
+    [Xunit.Fact]
+    public async Task PlainWorkerInstruction_AtDeadline_IsApplied()
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion("missing-evidence", PlainRecommendation);
+        fixture.Now = fixture.Goal.CurrentHold!.StartedAt + Wait;
+
+        fixture.Tick();
+
+        var intent = Assert.Single(await fixture.Answers());
+        var answer = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, OperatorIntentJson.Options)!;
+        Assert.Equal($"AUTHOR_RECOMMENDATION_APPLIED\nquestion={Question}\nreason=missing-evidence\n" +
+            $"class=reversible\nwait-seconds=300\n{PlainRecommendation}", answer.Text);
+        Assert.Contains("class=reversible", Assert.Single(fixture.ApplicationEvents()));
+    }
+
+    [Xunit.Fact]
+    public async Task ProhibitedRoleAction_AtDeadline_IsApplied()
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion("missing-evidence", ProhibitedRecommendation);
+        fixture.Now = fixture.Goal.CurrentHold!.StartedAt + Wait;
+
+        fixture.Tick();
+
+        var intent = Assert.Single(await fixture.Answers());
+        var answer = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, OperatorIntentJson.Options)!;
+        Assert.Equal($"AUTHOR_RECOMMENDATION_APPLIED\nquestion={Question}\nreason=missing-evidence\n" +
+            $"class=reversible\nwait-seconds=300\n{ProhibitedRecommendation}", answer.Text);
+        Assert.Contains("class=reversible", Assert.Single(fixture.ApplicationEvents()));
+    }
+
+    [Xunit.Fact]
+    public async Task RoleExpectation_AtDeadline_IsApplied()
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion("missing-evidence", ExpectationRecommendation);
+        fixture.Now = fixture.Goal.CurrentHold!.StartedAt + Wait;
+
+        fixture.Tick();
+
+        var intent = Assert.Single(await fixture.Answers());
+        var answer = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, OperatorIntentJson.Options)!;
+        Assert.Equal($"AUTHOR_RECOMMENDATION_APPLIED\nquestion={Question}\nreason=missing-evidence\n" +
+            $"class=reversible\nwait-seconds=300\n{ExpectationRecommendation}", answer.Text);
+        Assert.Contains("class=reversible", Assert.Single(fixture.ApplicationEvents()));
+    }
+
+    [Xunit.Fact]
+    public async Task RoleArchiveMention_AtDeadline_IsApplied()
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion("missing-evidence", ArchiveMentionRecommendation);
+        fixture.Now = fixture.Goal.CurrentHold!.StartedAt + Wait;
+
+        fixture.Tick();
+
+        var intent = Assert.Single(await fixture.Answers());
+        var answer = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, OperatorIntentJson.Options)!;
+        Assert.Equal($"AUTHOR_RECOMMENDATION_APPLIED\nquestion={Question}\nreason=missing-evidence\n" +
+            $"class=reversible\nwait-seconds=300\n{ArchiveMentionRecommendation}", answer.Text);
+        Assert.Contains("class=reversible", Assert.Single(fixture.ApplicationEvents()));
+    }
+
+    [Xunit.Fact]
+    public async Task SingularRoleArchiveMention_AtDeadline_IsApplied()
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion("missing-evidence", ArchiveRecordsRecommendation);
+        fixture.Now = fixture.Goal.CurrentHold!.StartedAt + Wait;
+
+        fixture.Tick();
+
+        var intent = Assert.Single(await fixture.Answers());
+        var answer = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, OperatorIntentJson.Options)!;
+        Assert.Equal(fixture.Item.Id, answer.TargetId);
+        Assert.Equal($"AUTHOR_RECOMMENDATION_APPLIED\nquestion={Question}\nreason=missing-evidence\n" +
+            $"class=reversible\nwait-seconds=300\n{ArchiveRecordsRecommendation}", answer.Text);
+        Assert.Contains("kind=recommendation-applied reason=missing-evidence class=reversible",
+            Assert.Single(fixture.ApplicationEvents()));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("acceptance-weakening", nameof(OwnerQuestionReversibility.CriterionWeakening))]
+    [Xunit.InlineData("irreversible-action", nameof(OwnerQuestionReversibility.Irreversible))]
+    public async Task AssignedRecommendation_PreservesExistingNonReversibleReason(
+        string reason, string reversibility)
+    {
+        using var fixture = new Fixture();
+        await fixture.RaiseQuestion(reason, IncidentRecommendation);
+
+        var parsed = Assert.IsType<AuthorOwnerQuestionHold>(AuthorOwnerQuestionHold.TryParse(fixture.Goal.CurrentHold));
+        Assert.Equal(reason, parsed.Reason);
+        Assert.Equal(reversibility, parsed.Reversibility.ToString());
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), $"author-recommendation-{Guid.NewGuid():N}");
@@ -277,6 +498,7 @@ public sealed class AuthorRecommendationApplicationTests
         internal SqliteOperatorIntentStore Intents { get; }
         internal ConductorAuthorHost Host { get; private set; }
         internal string Identity => $"{Goal.Id.Value}:Clarification:{Item.Id}";
+        internal string OrchestratorDirectory => _workspace.OrchestratorDirectory;
 
         internal Fixture()
         {

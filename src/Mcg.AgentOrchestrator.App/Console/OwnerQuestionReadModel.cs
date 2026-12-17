@@ -133,7 +133,8 @@ internal sealed class OwnerQuestionReadModel(
                     Field(item.Body, "Question:") ?? item.Subject,
                     matches ? hold!.BlastRadius : Field(item.Body, "Blast radius:"),
                     Field(item.Body, "Refiner confidence:"),
-                    Field(item.Body, "Proposed default:") ?? Field(item.Body, "Default:"),
+                    Field(item.Body, "Proposed default:") ?? Field(item.Body, "Default:") ??
+                    (matches ? hold!.Recommendation : null),
                     AuthorPending: !matches && ConductorAuthorItems.IsAuthorOfferedClarification(item),
                     AuthorReason: matches ? hold!.Reason : null), item.RaisedAt));
             }
