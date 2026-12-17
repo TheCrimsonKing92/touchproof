@@ -1,4 +1,4 @@
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class ManagedDiscoveryNonAsciiDiscoveryTests
 {
     [Xunit.Fact]

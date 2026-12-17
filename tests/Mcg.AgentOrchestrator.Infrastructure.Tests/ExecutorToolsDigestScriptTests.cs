@@ -3,7 +3,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Real PowerShell contract: child environment and all output paths belong to the fixture.
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ExecutorToolsDigestScriptTests : IDisposable
 {
     private readonly string _root = InfrastructureTestSupport.CreateTempDirectory();

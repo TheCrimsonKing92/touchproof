@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class AcceptanceGateFlakeInventoryGeneratorTests
 {
     [Xunit.Fact]

@@ -2,7 +2,7 @@ using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static WorkerBuildNoBuildTestSupport;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class MtpTestRunnerScriptTestsWorkerBuildNoBuildRejection
 {
     [Xunit.Theory]

@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Only the isolated build-root fixture is shared; executor overrides are per instance.
 // This collection preserves the class's existing Remainder lane membership.
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardF")]
 public sealed class RemoteFocusedEvidenceShadowTests : GoalAcceptanceVerifierTestBase
 {
     [Xunit.Fact]

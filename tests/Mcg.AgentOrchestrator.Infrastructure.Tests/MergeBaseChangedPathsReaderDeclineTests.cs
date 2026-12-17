@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Repository = GoalWorktreeIsolatedDotnetTestsGitFactIndex.Repository;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardE")]
 public sealed class MergeBaseChangedPathsReaderDeclineTests
 {
     [Theory]

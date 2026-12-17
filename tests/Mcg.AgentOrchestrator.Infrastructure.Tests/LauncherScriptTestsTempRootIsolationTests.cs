@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using Mcg.AgentOrchestrator.App.Orchestration;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class LauncherScriptTestsTempRootIsolationTests
 {
     private static readonly string[] ScenarioNames =

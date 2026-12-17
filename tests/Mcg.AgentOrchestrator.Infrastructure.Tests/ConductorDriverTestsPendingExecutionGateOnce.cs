@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ConductorDriverTestsPendingExecutionGateOnce
 {
     [Fact]

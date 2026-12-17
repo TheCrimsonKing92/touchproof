@@ -5,7 +5,7 @@ using System.Text.Json;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class ConductorDriverTestsUnusableBaselineCandidateRerun
 {
     [Theory]

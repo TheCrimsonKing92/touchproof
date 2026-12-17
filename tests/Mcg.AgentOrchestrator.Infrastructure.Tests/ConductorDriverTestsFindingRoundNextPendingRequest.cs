@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ConductorDriverTestsFindingRoundNextPendingRequest
 {
     private const string FirstRequest = "Infrastructure.Tests:ConductorDriverTests";

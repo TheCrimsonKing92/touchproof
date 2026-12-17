@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardF")]
 public sealed class ConsoleIoPreservationTests
 {
     [Xunit.Theory]

@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // The real intent store is scoped to this test's unique root; no OS process is spawned.
-[Xunit.Collection("IsolatedProcessSpawning")]
+[Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class AnsweredTesterBlockerRequeueIsolatedProcessSpawningConductorTests
 {
     [Xunit.Fact]

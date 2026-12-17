@@ -3,7 +3,7 @@ using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardE")]
 public sealed class RemoteFocusedEvidenceShadowAgreementTests : GoalAcceptanceVerifierTestBase
 {
     private const string CheckName = "focused agreement";

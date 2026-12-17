@@ -1,0 +1,2 @@
+[Xunit.CollectionDefinition(IsolatedProcessSpawningShardCollections.ShardE)]
+public sealed class IsolatedProcessSpawningShardECollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;

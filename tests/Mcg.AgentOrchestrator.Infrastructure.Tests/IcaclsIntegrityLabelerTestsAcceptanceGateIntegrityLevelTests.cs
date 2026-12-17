@@ -1,6 +1,6 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardE")]
 public sealed class IcaclsIntegrityLabelerTestsAcceptanceGateIntegrityLevelTests
 {
     [Fact]

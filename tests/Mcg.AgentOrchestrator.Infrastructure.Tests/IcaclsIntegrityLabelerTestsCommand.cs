@@ -3,7 +3,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardF")]
 public sealed class IcaclsIntegrityLabelerTestsCommand
 {
     [Theory]

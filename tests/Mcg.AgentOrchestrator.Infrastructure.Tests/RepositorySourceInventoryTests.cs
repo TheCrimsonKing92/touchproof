@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Diagnostics;
 
-[Collection("IsolatedProcessSpawning")]
+[Collection("IsolatedProcessSpawningShardF")]
 public sealed class RepositorySourceInventoryTests
 {
     [Fact]
