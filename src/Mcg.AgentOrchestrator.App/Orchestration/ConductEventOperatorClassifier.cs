@@ -83,6 +83,7 @@ internal static class ConductEventOperatorClassifier
                 || StartsWithToken("LOOP_RELAUNCH_NOT_REQUIRED") => Outcome,
             ConductProgressEventClassifier.UpgradeDrainKind when HasToken("state=Escalated") => Decision,
             "judge-panel" when StartsWithToken("PANEL_CASE") => Outcome,
+            ConductorJudgeSuspensionEvent.Kind when StartsWithToken(ConductorJudgeSuspensionEvent.Token) => Decision,
             "failure-clusters" when StartsWithToken("FAILURE_CLUSTERS_DAILY") => Outcome,
             "acceptance" when HasToken("result=passed") => Outcome,
             "canary-gate" when HasToken("result=passed") => Outcome,

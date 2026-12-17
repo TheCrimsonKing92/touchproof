@@ -81,7 +81,8 @@ internal static partial class TerminalGoalSweep
         new(GoalBuildRootIndex.PathComparer);
 
     private static OwnedRootSweepState GetOwnedRootSweepState(string stateDbPath, DotnetBuildStorageRoot storage) =>
-        s_ownedRootStates.GetOrAdd(Path.GetFullPath(stateDbPath) + "|" + storage.RootPath, _ => new());
+        s_ownedRootStates.GetOrAdd(Path.GetFullPath(stateDbPath) + "|" + storage.RootPath,
+            _ => new() { OwnerExitWatcher = new SystemOwnedRunRootProcessInspector() });
 
     internal sealed class OwnedRootSweepState
     {
@@ -92,10 +93,13 @@ internal static partial class TerminalGoalSweep
         internal IOwnedRunRootDirectoryEnumerator RunRootDirectories { get; init; } = new RunRootDirectoryEnumerator();
         internal Func<string, IOwnedRunRootStore> RunRootStoreFactory { get; init; } = path => new OwnedRunRootRegistry(path);
         internal TimeProvider RunRootClock { get; init; } = TimeProvider.System;
+        internal IOwnedRunRootProcessInspector? OwnerExitWatcher { get; init; }
         internal TempArtifactEndTrigger TempArtifactTrigger = new();
+        internal OwnerExitWatchSet? TempArtifactOwnerExits;
         internal bool TempArtifactsStartupReconciled;
         internal readonly object TempArtifactGate = new();
         internal BuildRootChangeTrigger BuildRootTrigger = new();
+        internal OwnerExitWatchSet? BuildRootOwnerExits;
         internal readonly object GoalRootGate = new();
         internal GoalBuildRootIndex? Index;
         internal bool StartupReconciled;
@@ -163,6 +167,8 @@ internal static partial class TerminalGoalSweep
         {
             if (beginConductorStartup)
             {
+                state.TempArtifactOwnerExits?.Dispose();
+                state.TempArtifactOwnerExits = new(state.OwnerExitWatcher);
                 state.TempArtifactTrigger = new();
                 state.TempArtifactsStartupReconciled = false;
             }
@@ -174,7 +180,8 @@ internal static partial class TerminalGoalSweep
                 var janitorTempParent = orchestratorTempParent ?? OrchestratorTempRoot.GetParent(janitorTempRoot);
                 var ledger = new TempArtifactOwnerLedger(janitorTempParent);
                 var owners = ledger.ReadOwners(diagnostic => diagnostics.Add($"temp-artifact-janitor {diagnostic}"));
-                var endedOwners = state.TempArtifactTrigger.SelectEndedOwners(owners, inspect);
+                var exits = state.TempArtifactOwnerExits ??= new(state.OwnerExitWatcher);
+                var endedOwners = state.TempArtifactTrigger.SelectEndedOwners(owners, inspect, exits);
                 TempArtifactJanitorReport report;
                 string trigger;
                 if (startup)
@@ -256,6 +263,8 @@ internal static partial class TerminalGoalSweep
             if (beginConductorStartup)
             {
                 state.Index = null;
+                state.BuildRootOwnerExits?.Dispose();
+                state.BuildRootOwnerExits = new(state.OwnerExitWatcher);
                 state.BuildRootTrigger = new();
                 state.RunRootTrigger.Dispose();
                 state.RunRootTrigger = new();
@@ -290,7 +299,8 @@ internal static partial class TerminalGoalSweep
                 state.StartupReconciled = true;
             }
             var indexed = index.ReadAll(storageRoot);
-            var selected = state.BuildRootTrigger.Select(indexed, goals ?? [], state.ReconciledPaths, inspect);
+            var exits = state.BuildRootOwnerExits ??= new(state.OwnerExitWatcher);
+            var selected = state.BuildRootTrigger.Select(indexed, goals ?? [], state.ReconciledPaths, inspect, exits);
             if (state.ReconciledPaths.Count != 0)
                 state.ReconciledPaths = new HashSet<string>(GoalBuildRootIndex.PathComparer);
             var deferred = new List<GoalBuildRootIndexRow>();

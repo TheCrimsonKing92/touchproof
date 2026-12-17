@@ -22,7 +22,7 @@ public static class JudgePanelStoreSetup
         try
         {
             // A concurrent setup may have upgraded the store while this connection waited for the lock.
-            state = StoreSchemaVersions.Verify(connection, StoreSchemaRegistry.JudgePanel);
+            state = StoreSchemaVersions.Verify(connection, StoreSchemaRegistry.JudgePanel, out var version);
             if (state is StoreSchemaState.Current or StoreSchemaState.Newer)
             {
                 RunNonQuery(connection, "COMMIT");
@@ -50,7 +50,10 @@ public static class JudgePanelStoreSetup
                 CREATE TABLE IF NOT EXISTS panel_goals (ordinal INTEGER PRIMARY KEY,
                     goal_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
                 """);
-            UpgradeSuspensionMetadata(connection);
+            if (version is null or < 2)
+                UpgradeSuspensionMetadata(connection);
+            EnsureColumn(connection, "panel_cases", "admitted_at", "TEXT");
+            EnsureColumn(connection, "panel_cases", "completed_at", "TEXT");
             StoreSchemaVersions.UpgradeToCurrent(connection, StoreSchemaRegistry.JudgePanel);
             RunNonQuery(connection, "COMMIT");
         }

@@ -109,6 +109,119 @@ public sealed class WorktreeScanCacheTests
     }
 
     [Fact]
+    public void ReadChangedPathsSharesTickScanAndPreservesPathOrder()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var root = CreateDirtyLinkedWorktree(fixture);
+        var baseline = fixture.Git("rev-parse", "HEAD").Trim();
+        var launchedCommands = new List<string>();
+        using var observer = FixtureGitLaunchBudget.ObserveThreadStarts(start =>
+            launchedCommands.Add(start.ArgumentList[GitCli.HardeningArguments.Count]));
+
+        Assert.Null(WorktreeScanCache.Current);
+        var direct = WorkerBuildRepositoryFacts.ReadChangedPaths(root, baseline);
+        Assert.Equal<string>(["tracked.txt", "tracked.txt", "notes/new.txt"], direct);
+        Assert.Equal(["diff"], launchedCommands);
+        launchedCommands.Clear();
+
+        var cache = new WorktreeScanCache(_ => false, fixture.ReadEnvironment);
+        using var scope = cache.Activate();
+        var candidate = GoalWorktrees.InspectCandidateWorktreeStatus(root);
+        Assert.True(candidate.Succeeded, candidate.Error);
+        Assert.Equal(1L, cache.Scans);
+        Assert.Equal(0L, cache.CacheHits);
+        Assert.Empty(launchedCommands);
+
+        var cached = WorkerBuildRepositoryFacts.ReadChangedPaths(root, baseline);
+
+        Assert.Equal<string>(direct, cached);
+        Assert.Equal(1L, cache.Scans);
+        Assert.Equal(1L, cache.CacheHits);
+        Assert.Equal(["diff"], launchedCommands);
+    }
+
+    [Fact]
+    public void RepeatedCanReuseSharesOneScanWithChangedPaths()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var root = Path.Combine(fixture.Root, "candidate");
+        fixture.Git("worktree", "add", "--detach", root, "HEAD");
+        var head = fixture.Git("rev-parse", "HEAD").Trim();
+        var candidate = new TickTestImpactPlanMemo.Candidate(root, head, head, head);
+        var cache = new WorktreeScanCache(_ => false, fixture.ReadEnvironment);
+        using var scope = cache.Activate();
+        var scannedRoots = new List<string>();
+        using var scanObserver = WorktreeScanDeadline.UseFactory((directory, _) =>
+        {
+            scannedRoots.Add(directory);
+            return null;
+        });
+        var launchedCommands = new List<string>();
+        using var observer = FixtureGitLaunchBudget.ObserveThreadStarts(start =>
+            launchedCommands.Add(start.ArgumentList[GitCli.HardeningArguments.Count]));
+
+        var first = TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment);
+        Assert.True(first, WorktreeChangeSetScanner.LastDeclineReason);
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(first, TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment));
+
+        Assert.Equal(1L, cache.Scans);
+        Assert.Equal(3L, cache.CacheHits);
+        Assert.Empty(launchedCommands);
+
+        Assert.Empty(WorkerBuildRepositoryFacts.ReadChangedPaths(root, head));
+        Assert.Equal(1L, cache.Scans);
+        Assert.Equal(4L, cache.CacheHits);
+        Assert.Equal(WorktreeScanCache.ResolvePhysicalRoot(root), Assert.Single(scannedRoots));
+        Assert.Equal(["diff"], launchedCommands);
+    }
+
+    [Fact]
+    public void RunningDispatchRescansCanReuseAndChangedPaths()
+    {
+        using var fixture = new WorktreeTreeDigestFixture();
+        var root = fixture.Repo;
+        var head = fixture.Git("rev-parse", "HEAD").Trim();
+        var candidate = new TickTestImpactPlanMemo.Candidate(root, head, head, head);
+        var cache = new WorktreeScanCache(_ => true, fixture.ReadEnvironment);
+        using var scope = cache.Activate();
+        var launchedCommands = new List<string>();
+        using var observer = FixtureGitLaunchBudget.ObserveThreadStarts(start =>
+            launchedCommands.Add(start.ArgumentList[GitCli.HardeningArguments.Count]));
+
+        AssertCanReuse(true);
+        AssertChangedPaths([]);
+
+        var file = Path.Combine(root, "worker.txt");
+        File.WriteAllText(file, "worker output\n");
+        AssertCanReuse(false);
+        AssertChangedPaths(["worker.txt"]);
+
+        File.Delete(file);
+        AssertCanReuse(true);
+        AssertChangedPaths([]);
+
+        void AssertCanReuse(bool expected)
+        {
+            var before = cache.Scans;
+            Assert.Equal(expected, TickTestImpactPlanMemo.CanReuse(candidate, [], fixture.ReadEnvironment));
+            Assert.Equal(before + 1, cache.Scans);
+            Assert.Equal(0L, cache.CacheHits);
+            Assert.Empty(launchedCommands);
+        }
+
+        void AssertChangedPaths(string[] expected)
+        {
+            var before = cache.Scans;
+            Assert.Equal<string>(expected, WorkerBuildRepositoryFacts.ReadChangedPaths(root, head));
+            Assert.Equal(before + 1, cache.Scans);
+            Assert.Equal(0L, cache.CacheHits);
+            Assert.Equal(["diff"], launchedCommands);
+            launchedCommands.Clear();
+        }
+    }
+
+    [Fact]
     public void RoutedStatusCallersWithoutActiveCacheMatchDirectScan()
     {
         using var fixture = new WorktreeTreeDigestFixture();

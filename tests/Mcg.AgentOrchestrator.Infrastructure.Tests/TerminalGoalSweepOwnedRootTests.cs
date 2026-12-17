@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
@@ -290,6 +291,122 @@ public sealed class TerminalGoalSweepOwnedRootTests
         Assert.Empty(fixture.Sweep().ObserveOnlyReports);
         Assert.Equal(2, fixture.Files.Enumerations);
         Assert.Equal(0, fixture.Store.ForeignScans);
+    }
+
+    [Fact]
+    public void Temp_artifact_watches_distinguish_owners_with_the_same_pid()
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var watcher = new GoalBuildRootChangeTriggerTests.OwnerExitWatchProbe();
+        using var exits = new OwnerExitWatchSet(watcher);
+        var state = new TerminalGoalSweep.OwnedRootSweepState { TempArtifactOwnerExits = exits };
+        var start = fixture.Now.GetUtcNow();
+        var exiting = new TempArtifactOwner(1001, start);
+        var live = new TempArtifactOwner(1001, start.AddTicks(1));
+        var exitingPath = RecordTempCapture(fixture, exiting);
+        var livePath = RecordTempCapture(fixture, live);
+        var inspections = new List<TempArtifactOwner>();
+        var exited = false;
+
+        for (var tick = 0; tick < 4; tick++)
+        {
+            Assert.Contains(Tick().OperatorEvents, line => line.Contains("trigger=none entries_enumerated=0"));
+            Assert.True(File.Exists(exitingPath));
+            Assert.True(File.Exists(livePath));
+        }
+        Assert.Equal(new[] { exiting, live }, inspections.OrderBy(owner => owner.StartedAt));
+        Assert.Equal(2, watcher.Attempts.Count);
+        inspections.Clear();
+
+        exited = true;
+        Assert.Single(watcher.Subscriptions, watch => watch.Owner.StartedAt == exiting.StartedAt).SignalExit();
+        Assert.Contains(Tick().OperatorEvents, line => line.Contains("trigger=owner-ended records_removed=1"));
+        Assert.Equal(new[] { exiting }, inspections);
+        Assert.False(File.Exists(exitingPath));
+        Assert.True(File.Exists(livePath));
+        Assert.Equal(2, watcher.Attempts.Count);
+
+        TerminalGoalSweepOwnedRootResult Tick() =>
+            TerminalGoalSweep.ReapOwnedBuildRoots(fixture.Db, reclaimGoalRoots: false,
+                tempRoot: Path.Combine(fixture.Repo, "temp"), clock: fixture.Now,
+                sweepState: state, storageRoot: fixture.Storage, orchestratorTempParent: Path.Combine(fixture.Repo, "janitor"),
+                inspectGoalOwner: (pid, startedAt) =>
+                {
+                    var owner = new TempArtifactOwner(pid, startedAt!.Value);
+                    inspections.Add(owner);
+                    return new(exited && owner == exiting ? TerminalBuildRootOwnerLiveness.Gone :
+                        TerminalBuildRootOwnerLiveness.Live, "fixture");
+                });
+    }
+
+    [Fact]
+    public void Conductor_startup_disposes_and_recreates_both_owner_watch_sets_and_triggers()
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var watcher = new GoalBuildRootChangeTriggerTests.OwnerExitWatchProbe();
+        var state = new TerminalGoalSweep.OwnedRootSweepState { OwnerExitWatcher = watcher };
+        var id = GoalBuildRootFixture.Id(1);
+        fixture.CreateRoot(id, 1001, register: true);
+        var row = Assert.Single(fixture.Index.ReadAll(fixture.Storage));
+        RecordTempCapture(fixture, new TempArtifactOwner(row.ProcessId!.Value, row.StartedAt!.Value));
+        var inspections = 0;
+
+        try
+        {
+            Tick();
+            var buildTrigger = state.BuildRootTrigger;
+            var tempTrigger = state.TempArtifactTrigger;
+            var buildExits = Assert.IsType<OwnerExitWatchSet>(state.BuildRootOwnerExits);
+            var tempExits = Assert.IsType<OwnerExitWatchSet>(state.TempArtifactOwnerExits);
+            Assert.NotSame(buildExits, tempExits);
+            var oldSubscriptions = watcher.Subscriptions.ToArray();
+            Assert.Equal(2, oldSubscriptions.Length);
+            Assert.Equal(oldSubscriptions[0].Owner, oldSubscriptions[1].Owner);
+            Assert.All(oldSubscriptions, watch => Assert.Equal(0, watch.Disposals));
+
+            Tick(startup: true);
+
+            Assert.NotSame(buildTrigger, state.BuildRootTrigger);
+            Assert.NotSame(tempTrigger, state.TempArtifactTrigger);
+            Assert.NotSame(buildExits, state.BuildRootOwnerExits);
+            Assert.NotSame(tempExits, state.TempArtifactOwnerExits);
+            Assert.Equal(4, watcher.Subscriptions.Count);
+            Assert.All(oldSubscriptions, watch =>
+            {
+                Assert.Equal(1, watch.Disposals);
+                watch.SignalExit();
+            });
+            Assert.Equal(0, buildExits.Version);
+            Assert.Equal(0, tempExits.Version);
+            Assert.Equal(2, inspections);
+            Tick();
+            Assert.Equal(2, inspections);
+        }
+        finally
+        {
+            state.BuildRootOwnerExits?.Dispose();
+            state.TempArtifactOwnerExits?.Dispose();
+        }
+
+        void Tick(bool startup = false) =>
+            TerminalGoalSweep.ReapOwnedBuildRoots(fixture.Db, reclaimGoalRoots: false,
+                tempRoot: Path.Combine(fixture.Repo, "temp"), clock: fixture.Now,
+                sweepState: state, storageRoot: fixture.Storage, orchestratorTempParent: Path.Combine(fixture.Repo, "janitor"),
+                goals: [(id, GoalStatus.Active)], goalRootFiles: fixture.Files,
+                inspectGoalOwner: (_, _) =>
+                {
+                    inspections++;
+                    return new(TerminalBuildRootOwnerLiveness.Live, "fixture owner live");
+                }, beginConductorStartup: startup);
+    }
+
+    private static string RecordTempCapture(GoalBuildRootFixture fixture, TempArtifactOwner owner)
+    {
+        var tempRoot = Directory.CreateDirectory(Path.Combine(fixture.Repo, "temp")).FullName;
+        var path = Path.Combine(tempRoot, $"mcg-acc-{Guid.NewGuid():N}.out");
+        File.WriteAllText(path, "log");
+        new TempArtifactOwnerLedger(Path.Combine(fixture.Repo, "janitor")).RecordCreated(TempArtifactKind.Capture, path, owner);
+        return path;
     }
 
     private sealed class SweepFixture : IDisposable

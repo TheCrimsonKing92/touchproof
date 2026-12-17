@@ -191,4 +191,131 @@ public sealed class GoalBuildRootChangeTriggerTests
 
     private static TerminalBuildRootOwnerInspection Live(int pid, DateTimeOffset? start) =>
         new(TerminalBuildRootOwnerLiveness.Live, $"fixture live pid={pid}");
+
+    [Fact]
+    public void Watched_owners_are_inspected_once_across_unchanged_ticks()
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var watcher = new OwnerExitWatchProbe();
+        using var exits = new OwnerExitWatchSet(watcher);
+        var state = new TerminalGoalSweep.OwnedRootSweepState { BuildRootOwnerExits = exits };
+        var pids = new[] { 1001, 1002, 1003 };
+        var goals = pids.Select(pid =>
+        {
+            var id = GoalBuildRootFixture.Id(pid);
+            fixture.CreateRoot(id, pid, register: true);
+            return (id, GoalStatus.Active);
+        }).ToArray();
+        var inspections = new List<int>();
+
+        for (var tick = 0; tick < 4; tick++)
+            Assert.Equal(0, fixture.Tick(goals, Inspect, state: state).GoalRootsExamined);
+
+        Assert.Equal(pids, inspections.Order());
+        Assert.Equal(pids, watcher.Attempts.Select(owner => owner.ProcessId).Order());
+
+        TerminalBuildRootOwnerInspection Inspect(int pid, DateTimeOffset? start)
+        {
+            inspections.Add(pid);
+            return Live(pid, start);
+        }
+    }
+
+    [Fact]
+    public void Watched_exit_reinspects_only_that_owner_and_selects_its_root()
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var watcher = new OwnerExitWatchProbe();
+        using var exits = new OwnerExitWatchSet(watcher);
+        var state = new TerminalGoalSweep.OwnedRootSweepState { BuildRootOwnerExits = exits };
+        var completed = GoalBuildRootFixture.Id(1);
+        var active = GoalBuildRootFixture.Id(2);
+        var exitingRoot = fixture.CreateRoot(completed, 1001, register: true);
+        var liveRoot = fixture.CreateRoot(active, 1002, register: true);
+        fixture.StoreGoal(completed, GoalStatus.Completed);
+        fixture.StoreGoal(active, GoalStatus.Active);
+        (GoalId, GoalStatus)[] goals = [(completed, GoalStatus.Completed), (active, GoalStatus.Active)];
+        var inspections = new List<int>();
+        var exited = false;
+
+        fixture.Tick(goals, Inspect, state: state);
+        Assert.True(Directory.Exists(exitingRoot));
+        Assert.True(Directory.Exists(liveRoot));
+        Assert.Equal(new[] { 1001, 1002 }, inspections.Order());
+        inspections.Clear();
+        exited = true;
+        Assert.Single(watcher.Subscriptions, watch => watch.Owner.ProcessId == 1001).SignalExit();
+        Assert.Equal(1, exits.Version);
+
+        Assert.Equal(1, fixture.Tick(goals, Inspect, state: state).GoalRootsExamined);
+        Assert.Equal(new[] { 1001 }, inspections);
+        Assert.False(Directory.Exists(exitingRoot));
+        Assert.True(Directory.Exists(liveRoot));
+        Assert.Equal(2, watcher.Attempts.Count);
+
+        TerminalBuildRootOwnerInspection Inspect(int pid, DateTimeOffset? start)
+        {
+            inspections.Add(pid);
+            return exited && pid == 1001
+                ? new(TerminalBuildRootOwnerLiveness.Gone, "fixture owner exited")
+                : Live(pid, start);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Unavailable_watch_or_exit_during_registration_keeps_inspection_due(bool exitDuringRegistration)
+    {
+        using var fixture = new GoalBuildRootFixture();
+        var watcher = new OwnerExitWatchProbe(available: exitDuringRegistration, exitDuringRegistration: exitDuringRegistration);
+        using var exits = new OwnerExitWatchSet(watcher);
+        var state = new TerminalGoalSweep.OwnedRootSweepState { BuildRootOwnerExits = exits };
+        var active = GoalBuildRootFixture.Id(1);
+        fixture.CreateRoot(active, 1001, register: true);
+        var inspections = 0;
+
+        for (var tick = 0; tick < 4; tick++)
+        {
+            Assert.Equal(0, fixture.Tick([(active, GoalStatus.Active)], (pid, start) =>
+            {
+                inspections++;
+                return Live(pid, start);
+            }, state: state).GoalRootsExamined);
+            Assert.Equal(tick + 1, inspections);
+        }
+
+        Assert.Equal(1001, Assert.Single(watcher.Attempts).ProcessId);
+        Assert.Equal(exitDuringRegistration ? 1L : 0L, exits.Version);
+    }
+
+    internal sealed class OwnerExitWatchProbe(bool available = true, bool exitDuringRegistration = false)
+        : IOwnedRunRootProcessInspector
+    {
+        internal List<SpawnProcessIdentity> Attempts { get; } = [];
+        internal List<Subscription> Subscriptions { get; } = [];
+
+        public OwnedRunRootOwnerInspection Inspect(SpawnProcessIdentity owner) =>
+            throw new InvalidOperationException("Use the sweep's owner inspection delegate.");
+
+        public IDisposable? WatchForExit(SpawnProcessIdentity owner, Action onExited)
+        {
+            Attempts.Add(owner);
+            if (!available)
+                return null;
+            var subscription = new Subscription(owner, onExited);
+            Subscriptions.Add(subscription);
+            if (exitDuringRegistration)
+                subscription.SignalExit();
+            return subscription;
+        }
+
+        internal sealed class Subscription(SpawnProcessIdentity owner, Action onExited) : IDisposable
+        {
+            internal SpawnProcessIdentity Owner { get; } = owner;
+            internal int Disposals { get; private set; }
+            internal void SignalExit() => onExited();
+            public void Dispose() => Disposals++;
+        }
+    }
 }

@@ -28,7 +28,7 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
 
         Assert.True(File.Exists(Db));
         using var connection = Open(Db);
-        Assert.Equal(2, StoreSchemaVersions.Read(connection, "judge-panel"));
+        Assert.Equal(3, StoreSchemaVersions.Read(connection, "judge-panel"));
         var schema = Schema(connection);
         foreach (var row in LegacyRows())
         {
@@ -56,10 +56,10 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
 
         using (var connection = Open(Db))
         {
-            Assert.Equal(2, StoreSchemaVersions.Read(connection, "judge-panel"));
+            Assert.Equal(3, StoreSchemaVersions.Read(connection, "judge-panel"));
             var after = Schema(connection);
             var added = after.Except(schema).Select(entry => entry.Split('|')[1]).Order(StringComparer.Ordinal).ToArray();
-            Assert.Equal(new[] { "panel_calls", "panel_judge_health", "store_schema_versions" }, added);
+            Assert.Equal(new[] { "panel_calls", "panel_cases", "panel_judge_health", "store_schema_versions" }, added);
             Assert.Equal(schema.Except(after).Select(entry => entry.Split('|')[1]).Order(StringComparer.Ordinal).ToArray(),
                 added.Where(name => name != StoreSchemaVersions.TableName).ToArray());
             AssertLegacyRows(connection, upgraded: true);
@@ -94,7 +94,7 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
         JudgePanelStoreSetup.Setup(Db);
 
         using (var connection = Open(Db))
-            Assert.Equal(2, StoreSchemaVersions.Read(connection, "judge-panel"));
+            Assert.Equal(3, StoreSchemaVersions.Read(connection, "judge-panel"));
         var store = new ConductorJudgePanelCaseStore(Db);
         var suspended = store.Health(Result.Judge);
         Assert.Equal(PanelJudgeHealthState.Suspended, suspended.State);
@@ -126,6 +126,35 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
     }
 
     [Fact]
+    public void Setup_Version2_AddsNullableDeliveryTimesWithoutChangingSuspensionMetadata()
+    {
+        SetupLegacy();
+        using (var connection = Open(Db, SqliteOpenMode.ReadWrite))
+        {
+            InsertLegacyRows(connection);
+            RunNonQuery(connection, """
+                ALTER TABLE panel_calls ADD COLUMN probe_episode TEXT;
+                ALTER TABLE panel_judge_health ADD COLUMN suspended_at TEXT;
+                ALTER TABLE panel_judge_health ADD COLUMN suspension_count INTEGER NOT NULL DEFAULT 0;
+                UPDATE panel_judge_health SET suspended_at = '2026-10-10T12:00:00+00:00', suspension_count = 3;
+                CREATE TABLE store_schema_versions (
+                    store_name TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL, applied_at TEXT NOT NULL
+                ) WITHOUT ROWID;
+                INSERT INTO store_schema_versions VALUES ('judge-panel', 2, 'legacy');
+                """);
+        }
+
+        JudgePanelStoreSetup.Setup(Db);
+
+        using var upgraded = Open(Db);
+        Assert.Equal(3, StoreSchemaVersions.Read(upgraded, "judge-panel"));
+        AssertLegacyRows(upgraded, upgraded: true);
+        Assert.Equal(1L, Scalar(upgraded, "SELECT COUNT(*) FROM panel_cases WHERE admitted_at IS NULL AND completed_at IS NULL"));
+        Assert.Equal("2026-10-10T12:00:00+00:00", Scalar(upgraded, "SELECT suspended_at FROM panel_judge_health"));
+        Assert.Equal(3L, Scalar(upgraded, "SELECT suspension_count FROM panel_judge_health"));
+    }
+
+    [Fact]
     public async Task StoreWrite_Start_RecordsVersionAndOwnerDigestAbsentReadCreatesNothing()
     {
         var store = new ConductorJudgePanelCaseStore(Db);
@@ -135,7 +164,7 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
 
         using (var connection = Open(Db))
         {
-            Assert.Equal(2, StoreSchemaVersions.Read(connection, "judge-panel"));
+            Assert.Equal(3, StoreSchemaVersions.Read(connection, "judge-panel"));
             Assert.Equal(Now.ToUniversalTime().ToString("O"),
                 Scalar(connection, "SELECT value FROM panel_meta WHERE key = 'first-start'"));
         }
@@ -193,7 +222,7 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
         JudgePanelStoreSetup.Setup(Db);
 
         using var current = Open(Db);
-        Assert.Equal(2, StoreSchemaVersions.Read(current, "judge-panel"));
+        Assert.Equal(3, StoreSchemaVersions.Read(current, "judge-panel"));
         Assert.Equal("original", Scalar(current, "SELECT applied_at FROM store_schema_versions WHERE store_name = 'judge-panel'"));
         Assert.Equal(schema, Schema(current));
         Assert.Equal(rows, ContentRows(current));
@@ -268,6 +297,7 @@ public sealed class JudgePanelStoreTestsVersionedSetup : IDisposable
 
     private static string[] CurrentColumns(SeedRow row) => row.Table switch
     {
+        "panel_cases" => [.. row.Columns, "admitted_at", "completed_at"],
         "panel_calls" => [.. row.Columns, "probe_episode"],
         "panel_judge_health" => [.. row.Columns, "suspended_at", "suspension_count"],
         _ => row.Columns

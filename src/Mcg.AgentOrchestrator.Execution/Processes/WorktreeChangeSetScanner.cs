@@ -94,17 +94,24 @@ internal static partial class WorktreeChangeSetScanner
     internal static bool TryReadTickStatusOutput(string root, string site, StatusUntracked untracked,
         bool nulDelimited, out GitCli.GitResult result, out WorktreeScanDeadlineFailure? deadlineFailure)
     {
+        result = default;
+        if (!TryReadTickStatus(root, site, out var status, out deadlineFailure)) return false;
+        return TryFormatStatusOutput(site, untracked, nulDelimited, status, out result);
+    }
+
+    internal static bool TryReadTickStatus(string root, string site, [NotNullWhen(true)] out StatusSnapshot? status,
+        out WorktreeScanDeadlineFailure? deadlineFailure)
+    {
         var cache = WorktreeScanCache.Current;
         if (cache is null)
-            return TryReadStatusOutput(root, site, untracked, nulDelimited, out result, out deadlineFailure);
+            return TryReadStatus(root, site, out status, out deadlineFailure);
 
-        result = default;
+        status = null;
         deadlineFailure = null;
         lastDeclineReason = null;
         var resolve = Volatile.Read(ref WorktreeCleanTreeFastPath.HeadTreeResolver);
         if (resolve is null) return RecordDecline(site, "HEAD tree resolver unavailable");
         var shared = cache.Read(root, cache.EnvironmentReader, resolve, site);
-        StatusSnapshot status;
         if (shared is null)
         {
             if (!TryScan(root, cache.EnvironmentReader, resolve,
@@ -119,7 +126,7 @@ internal static partial class WorktreeChangeSetScanner
             if (shared.StatusProblem is { } statusProblem) return RecordDecline(site, statusProblem);
             status = shared.Result!.Status!;
         }
-        return TryFormatStatusOutput(site, untracked, nulDelimited, status, out result);
+        return true;
     }
 
     internal static bool TryReadTickPlanningScan(string root, Func<string, string?> environment,

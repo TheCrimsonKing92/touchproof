@@ -3,6 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.Data.Sqlite;
 
 // Parallel-safe: unique files per case, in-memory head observations and fake holder operations.
 public sealed class GateCandidateSupersessionStopTests
@@ -90,6 +91,110 @@ public sealed class GateCandidateSupersessionStopTests
         f.Tick();
         Assert.Single(f.Stops);
         Assert.Single(f.Events());
+    }
+
+    [Fact]
+    public void TrainAttempt_EjectedMemberHeadMoved_KeepsAttemptRunning()
+    {
+        using var f = new Fixture();
+        var members = new[] { f.Goal(), f.Goal(), f.Goal() };
+        var attempt = f.Train("inner", members);
+        f.Eject("inner", members[0]);
+        var before = File.ReadAllBytes(attempt.MetadataPath);
+        f.Heads[members[0].Id] = New;
+
+        var result = f.Tick();
+
+        Assert.Equal(before, File.ReadAllBytes(attempt.MetadataPath));
+        Assert.True(f.Grouped.ReservesCapacity(ConductorGroupedGateAttemptCoordinator.Read(attempt.MetadataPath)));
+        Assert.Empty(f.Stops);
+        Assert.Empty(f.Events());
+        Assert.Empty(result.Progress);
+        Assert.DoesNotContain(members[0].Id, f.Reads.Keys);
+        Assert.All(members.Skip(1), member => Assert.Equal(1, f.Reads[member.Id]));
+    }
+
+    [Fact]
+    public void TrainAttempt_SurvivorHeadMovedAfterEjection_StopsAndNamesSurvivor()
+    {
+        using var f = new Fixture();
+        var members = new[] { f.Goal(), f.Goal(), f.Goal() };
+        var attempt = f.Train("inner", members);
+        f.Eject("inner", members[0]);
+        ConductorGroupedGateAttemptCoordinator.Save(attempt with
+        {
+            Members = [attempt.Members[0] with { BranchRevision = "invalid" }, .. attempt.Members.Skip(1)]
+        });
+        var survivor = members[1];
+        f.Heads[survivor.Id] = New;
+
+        f.Tick();
+
+        Assert.Equal(new[] { attempt.AttemptId }, f.Stops);
+        var stopped = ConductorGroupedGateAttemptCoordinator.Read(attempt.MetadataPath);
+        Assert.Equal("Reconciled", stopped.Outcome);
+        Assert.Equal($"refused:candidate-superseded member={survivor.Id.Value} gated={Old} head={New}", stopped.Detail);
+        f.AssertEvent(attempt.AttemptId, "train", survivor, members);
+    }
+
+    [Fact]
+    public void TrainAttempt_EjectedAndSurvivorHeadsMoved_CancellationNamesSurvivor()
+    {
+        using var f = new Fixture();
+        var members = new[] { f.Goal(), f.Goal(), f.Goal() };
+        var attempt = f.Train("inner", members);
+        f.Eject("inner", members[0]);
+        var survivor = members[1];
+        f.Heads[members[0].Id] = New;
+        f.Heads[survivor.Id] = New;
+
+        f.Tick();
+
+        Assert.Equal(new[] { attempt.AttemptId }, f.Stops);
+        var stopped = ConductorGroupedGateAttemptCoordinator.Read(attempt.MetadataPath);
+        Assert.Equal($"refused:candidate-superseded member={survivor.Id.Value} gated={Old} head={New}", stopped.Detail);
+        f.AssertEvent(attempt.AttemptId, "train", survivor, members);
+    }
+
+    [Theory]
+    [InlineData("invalid-store")]
+    [InlineData("missing-receipt")]
+    [InlineData("unknown-ejection-reason")]
+    public void TrainAttempt_EjectionEvidenceUnavailable_MovedMemberStillStops(string unavailable)
+    {
+        using var f = new Fixture();
+        var members = new[] { f.Goal(), f.Goal(), f.Goal() };
+        var attempt = f.Train("inner", members);
+        var moved = members[0];
+        f.Eject("inner", moved);
+        f.Heads[moved.Id] = New;
+        f.Tick();
+        Assert.Empty(f.Stops);
+
+        if (unavailable == "invalid-store")
+        {
+            var stateDirectory = Path.GetDirectoryName(attempt.MetadataPath)!;
+            File.WriteAllText(Path.Combine(stateDirectory, "merge-train-acceptance.db"), "invalid database");
+            attempt = attempt with { StateDirectory = stateDirectory };
+        }
+        else if (unavailable == "missing-receipt")
+        {
+            attempt = attempt with { IdentityValue = "missing" };
+        }
+        else
+        {
+            f.Eject("inner", members[1]);
+            f.CorruptEjectionReason("inner", members[1]);
+        }
+        ConductorGroupedGateAttemptCoordinator.Save(attempt);
+
+        f.Tick();
+
+        Assert.Equal(new[] { attempt.AttemptId }, f.Stops);
+        var stopped = ConductorGroupedGateAttemptCoordinator.Read(attempt.MetadataPath);
+        Assert.Equal("Reconciled", stopped.Outcome);
+        Assert.Equal($"refused:candidate-superseded member={moved.Id.Value} gated={Old} head={New}", stopped.Detail);
+        f.AssertEvent(attempt.AttemptId, "train", moved, members);
     }
 
     [Theory]
@@ -339,6 +444,42 @@ public sealed class GateCandidateSupersessionStopTests
                 Path.Combine(dir, "out"), Path.Combine(dir, "err"), root, "{}", Earlier, holder.ImagePath);
             ConductorGroupedGateAttemptCoordinator.Save(attempt);
             return attempt;
+        }
+
+        internal ConductorGroupedGateAttempt Train(string innerAttemptId, params Goal[] members)
+        {
+            var bindings = members.Select(goal => new MergeTrainMemberBinding(goal.Id, Old, Old, [], [],
+                ChangeRiskTier.Behavior, ConductorTransitionDecision.Auto, "Clean", "NoConflictsDetected", Old)).ToArray();
+            var identity = MergeTrainIdentity.Create(bindings, Old, Old, "manifest");
+            var store = new MergeTrainAcceptanceStore(Path.Combine(root, "merge-train-acceptance.db"));
+            store.SaveGateReceipt(new MergeTrainReceipt("receipt-train", identity, MergeTrainGateOutcome.Failed,
+                Earlier, 10, ["gate"], 1, []) { GateAttemptId = innerAttemptId });
+            var attempt = Group("train", "train", members) with { IdentityValue = identity.Value, StateDirectory = root };
+            ConductorGroupedGateAttemptCoordinator.Save(attempt);
+            return attempt;
+        }
+
+        internal void Eject(string innerAttemptId, Goal goal) =>
+            new MergeTrainAcceptanceStore(Path.Combine(root, "merge-train-acceptance.db")).RecordEjections(
+                innerAttemptId, [new(goal.Id, MergeTrainEjectionReason.RedAttributedMember, [], "Dropped after attributed RED.")]);
+
+        internal void CorruptEjectionReason(string innerAttemptId, Goal goal)
+        {
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(root, "merge-train-acceptance.db"),
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false
+            }.ConnectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE merge_train_ejections SET reason='unknown-reason'
+                WHERE train_attempt_id=$attempt AND goal_id=$goal;
+                """;
+            command.Parameters.AddWithValue("$attempt", innerAttemptId);
+            command.Parameters.AddWithValue("$goal", goal.Id.Value);
+            Assert.Equal(1, command.ExecuteNonQuery());
         }
 
         internal ConductorParallelAcceptanceAttempt Single(Goal goal, bool inProcess = false)

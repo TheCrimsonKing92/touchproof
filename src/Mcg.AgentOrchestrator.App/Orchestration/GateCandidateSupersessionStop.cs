@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -33,9 +34,15 @@ internal sealed class GateCandidateSupersessionStop(
             (string GoalId, string? Revision)[] members = attempt.Grouped is { } group
                 ? group.Members.Select(m => (m.GoalId, Revision: (string?)m.BranchRevision)).ToArray()
                 : [(attempt.Solo!.GoalId, Revision: attempt.Solo.BranchHeadSha)];
-            if (members.Length == 0 || members.Any(m => !ConductorGitRevisionReader.IsValid(m.Revision))) continue;
+            var gatedMembers = members;
+            if (attempt.Grouped is { Kind: "train" } train)
+            {
+                var ejectedGoalIds = ReadEjectedGoalIds(train);
+                gatedMembers = members.Where(m => !ejectedGoalIds.Contains(m.GoalId)).ToArray();
+            }
+            if (gatedMembers.Length == 0 || gatedMembers.Any(m => !ConductorGitRevisionReader.IsValid(m.Revision))) continue;
             var kind = attempt.Grouped?.Kind ?? "solo";
-            var observed = members.Select(m => (m.GoalId, Gated: m.Revision!.Trim().ToLowerInvariant(),
+            var observed = gatedMembers.Select(m => (m.GoalId, Gated: m.Revision!.Trim().ToLowerInvariant(),
                 Head: heads.Observe(new GoalId(m.GoalId)))).ToArray();
             var unreadable = observed.FirstOrDefault(m => m.Head is null);
             if (unreadable.GoalId is not null)
@@ -78,5 +85,39 @@ internal sealed class GateCandidateSupersessionStop(
                 changed.Add(goal.Id);
         }
         return new(progress, changed);
+    }
+
+    private static HashSet<string> ReadEjectedGoalIds(ConductorGroupedGateAttempt attempt)
+    {
+        if (string.IsNullOrWhiteSpace(attempt.StateDirectory)) return [];
+        try
+        {
+            var path = Path.Combine(attempt.StateDirectory, "merge-train-acceptance.db");
+            if (!File.Exists(path)) return [];
+            var store = MergeTrainAcceptanceStore.OpenReadOnly(path);
+            var receipt = store.TryReadReceipt(attempt.IdentityValue);
+            if (receipt?.GateAttemptId is not { } attemptId) return [];
+            var ejections = store.ReadAttemptEjections(attemptId);
+            // The store skips unknown reasons. Count the append-only rows after decoding so a
+            // partial result, including one overtaken by a concurrent append, cannot exempt a member.
+            if (ejections.Count == 0 || ejections.Count != CountAttemptEjectionRows(path, attemptId)) return [];
+            return ejections.Select(e => e.GoalId.Value).ToHashSet(StringComparer.Ordinal);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException))
+        {
+            // Check every member when ejection evidence is unavailable.
+            return [];
+        }
+    }
+
+    private static long CountAttemptEjectionRows(string path, string attemptId)
+    {
+        using var connection = SqliteStoreConnectionPolicy.Open(path, readOnly: true,
+            SqliteStoreDurability.PreserveDefaults, foreignKeys: true,
+            operationTag: nameof(CountAttemptEjectionRows), busyTimeoutMilliseconds: 5_000);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM merge_train_ejections WHERE train_attempt_id=$attempt;";
+        command.Parameters.AddWithValue("$attempt", attemptId);
+        return (long)command.ExecuteScalar()!;
     }
 }
