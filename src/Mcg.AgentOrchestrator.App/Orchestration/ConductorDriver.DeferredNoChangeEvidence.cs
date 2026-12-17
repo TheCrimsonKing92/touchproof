@@ -173,7 +173,7 @@ internal sealed partial class ConductorDriver
     {
         var feedback = failingTests.Count > 0
             ? AppendActionableCandidateRedFailureDetail(
-                FormatActionableCandidateRedMessage(
+                FindingEvidenceCandidateAttribution.FormatActionableCandidateRedMessage(
                     outcome.CandidateSha, receiptId, "deferred-no-change", failingTests,
                     $"Originating deferred no-change task={developer.Id.Value}."),
                 receiptId, failingTests, testResultPaths)

@@ -235,7 +235,8 @@ internal sealed partial class ConductorDriver
             return true;
 
         var feedback = AppendActionableCandidateRedFailureDetail(
-            FormatActionableCandidateRedMessage(candidateSha!, receiptId, "pre-tester-deferred", failingTests),
+            FindingEvidenceCandidateAttribution.FormatActionableCandidateRedMessage(
+                candidateSha!, receiptId, "pre-tester-deferred", failingTests),
             receiptId, failingTests, candidate?.TestResultPaths);
         RetryDeveloperWithAcceptedFeedback(
             goal.Id, developer.Id, feedback, RetryRoundKind.Mechanical, RetryCause.NewSourceFinding);

@@ -38,14 +38,14 @@ internal static class FindingEvidenceCandidateAttribution
 
     internal static ActionableCandidateRedAttribution? TryAttribute(
         string candidateSha, IReadOnlyList<FindingEvidenceArmReceipt> arms, FindingEvidenceBatch batch,
-        Func<IReadOnlyList<string>, bool> everyFailingTestIsInsideCandidateChanges)
+        Func<FindingEvidenceArmReceipt, bool> everyFailingTestIsInsideCandidateChanges)
     {
         var candidate = arms.SingleOrDefault(arm => arm.Arm == FindingEvidenceArm.Candidate);
         var baseline = arms.SingleOrDefault(arm => arm.Arm == FindingEvidenceArm.Baseline);
         if (candidate is not { Accepted: true, Disposition: FindingEvidenceArmDisposition.Red,
                 FailingTestIdentities.Count: > 0 } ||
             !string.Equals(candidate.Sha, candidateSha, StringComparison.OrdinalIgnoreCase) ||
-            (baseline is null && !everyFailingTestIsInsideCandidateChanges(candidate.FailingTestIdentities)))
+            (baseline is null && !everyFailingTestIsInsideCandidateChanges(candidate)))
             return null;
 
         var (failures, baselineFailures) = CandidateRedBaselineInheritance.AttributableFailures(candidate, baseline);
@@ -73,6 +73,47 @@ internal static class FindingEvidenceCandidateAttribution
             attributableFindings.DistinctBy(finding => finding.StableId).ToArray(),
             attributableFailingTests.ToArray(), candidate.TestResultPaths ?? [], baselineFailures);
     }
+
+    internal static IReadOnlyDictionary<string, IReadOnlyList<string>>? ReadCandidateFailureMessages(
+        FindingEvidenceArmReceipt candidate)
+    {
+        if (candidate.FailingTestIdentities is not { Count: > 0 } identities ||
+            (candidate.TestResultPaths is not { Count: > 0 } && candidate.NormalizedTestResultPaths is not { Count: > 0 }))
+            return null;
+
+        var failingIdentities = identities.Where(identity => !string.IsNullOrWhiteSpace(identity))
+            .Select(identity => identity.Trim()).ToHashSet(StringComparer.Ordinal);
+        var check = new AcceptanceCheckResult("finding-evidence candidate arm", false, null, null,
+            TestResultPaths: candidate.TestResultPaths);
+        // The arm receipt records native normalized results separately from TRX results.
+        var normalizedSource = new NormalizedTestResultSource();
+        var normalizedFailures = (candidate.NormalizedTestResultPaths ?? [])
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(normalizedSource.Read)
+            .Where(result => result.Status == TestResultReadStatus.Readable)
+            .SelectMany(ReceiptTestFailureReader.ProjectFailures);
+
+        return ReceiptTestFailureReader.Read(check).Concat(normalizedFailures)
+            .Where(failure => AcceptanceTrxOutcomeTaxonomy.IsFatal(failure.Outcome) &&
+                failure.TestName is { } name && failingIdentities.Contains(name) &&
+                !string.IsNullOrWhiteSpace(failure.Message))
+            .GroupBy(failure => failure.TestName!, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key,
+                group => (IReadOnlyList<string>)group.Select(failure => failure.Message!).ToArray(),
+                StringComparer.Ordinal);
+    }
+
+    internal static string FormatActionableCandidateRedMessage(
+        string candidateSha,
+        string receiptId,
+        string findingIds,
+        IReadOnlyList<string> failingTestIdentities,
+        string? additionalDetail = null,
+        IReadOnlyList<string>? baselineFailingTestIdentities = null) =>
+        $"ACTIONABLE_CANDIDATE_RED candidate_sha={candidateSha}; receipt_id={receiptId}; finding_ids={findingIds}; " +
+        $"failing_tests={string.Join(',', failingTestIdentities)}" +
+        (baselineFailingTestIdentities is null ? "" : $"; baseline_failures={CandidateRedBaselineInheritance.FormatIdentities(baselineFailingTestIdentities)}") +
+        $". {additionalDetail} Repair the Developer-owned source/test anchor before any remaining focused evidence or downstream verification runs.";
 
     internal static bool IsDeveloperOwnedFindingAnchor(string path) =>
         string.Equals(path, ReviewFindingConvergence.NoFileAnchor, StringComparison.Ordinal) ||
