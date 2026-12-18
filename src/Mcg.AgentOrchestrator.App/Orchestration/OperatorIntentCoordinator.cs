@@ -325,7 +325,7 @@ internal sealed partial class OperatorIntentCoordinator
             // requests; dispatch never drops protection while an applier could still mutate the goal.
             var taskSnapshot = ReadTaskSnapshot(goal, intent);
             var now = _utcNow();
-            if (EvaluateAdmissionBound(intent, taskSnapshot, examinedThisTick, now) is { } bound)
+            if (EvaluateAdmissionBound(kernel, goal, intent, taskSnapshot, examinedThisTick, now) is { } bound)
             {
                 var token = bound.Token();
                 _store.CompleteAsync(intent.Id, ClaimOwner, OperatorIntentStatus.Rejected,
@@ -491,17 +491,44 @@ internal sealed partial class OperatorIntentCoordinator
             ? (task.Status.ToString(), TaskIntentAdmissionLimits.AttemptKey(task.LastDispatch?.DispatchedAt))
             : null;
 
-    private TaskIntentAdmissionBound? EvaluateAdmissionBound(OperatorIntentRecord intent,
+    private TaskIntentAdmissionBound? EvaluateAdmissionBound(AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent,
         (string Status, string? Attempt)? snapshot, HashSet<string>? examinedThisTick, DateTimeOffset now)
     {
         if (intent.SubmittedTaskStatus is { } submittedStatus &&
-            snapshot != (submittedStatus, intent.SubmittedTaskAttempt))
+            snapshot != (submittedStatus, intent.SubmittedTaskAttempt) &&
+            !WasRestoredAfterRetryClarification(kernel, goal, intent, snapshot))
             return TaskIntentAdmissionBound.TaskChanged;
         // Charge only a tick that left the intent unapplied. A repeat visit in that tick
         // can still apply it, even when that tick consumed the last examination.
         if (intent.TicksExamined >= _ticksExaminedLimit && examinedThisTick?.Contains(intent.Id) != true)
             return TaskIntentAdmissionBound.TicksExamined;
         return intent.AdmissionExpiresAt is { } ceiling && ceiling <= now ? TaskIntentAdmissionBound.WallCeiling : null;
+    }
+
+    private static bool WasRestoredAfterRetryClarification(AgentOrchestratorKernel kernel, Goal goal,
+        OperatorIntentRecord intent, (string Status, string? Attempt)? snapshot)
+    {
+        if (intent.Verb != OperatorIntentVerbs.Retry || intent.TaskId is null ||
+            intent.SubmittedTaskStatus != nameof(WorkTaskStatus.WaitingForHuman) ||
+            snapshot is not { } current || current.Attempt != intent.SubmittedTaskAttempt)
+            return false;
+
+        var taskId = new TaskId(intent.TaskId);
+        var clarification = FindRetryCauseClarification(kernel, goal.Id, taskId, RetryCauseFingerprint(intent));
+        if (clarification?.AuthoritativeAnswer is not { } answer)
+            return false;
+
+        // The last blocking answer can restore the same attempt after the retry's own
+        // question was answered. Require the restoration to still be the latest task change.
+        var lastChange = goal.Timeline.LastOrDefault(item => item.TaskId == taskId && item.Kind is
+            ProgressKind.TaskUpdated or ProgressKind.TaskStarted or ProgressKind.TaskCompleted or ProgressKind.TaskFailed or
+            ProgressKind.TaskDispatchRecorded or ProgressKind.TaskProcessStarted or ProgressKind.TaskRetried or
+            ProgressKind.TaskCancelled or ProgressKind.TaskDelegated or ProgressKind.TaskRedelegated or
+            ProgressKind.TaskSubscriptionLimitReviewAcknowledged);
+        return lastChange is { Kind: ProgressKind.TaskUpdated } && lastChange.OccurredAt >= answer.AnsweredAt &&
+            (lastChange.Message == $"Human input resolved; restored task status to {current.Status}." ||
+                (current.Status == nameof(WorkTaskStatus.Assigned) && lastChange.Message.StartsWith(
+                    "Human input resolved; returned task to Assigned for redispatch;", StringComparison.Ordinal)));
     }
 
     private static bool ShouldPreserveRecoveryHold(GoalHoldState? hold, OperatorIntentRecord intent) =>
@@ -851,7 +878,7 @@ internal sealed partial class OperatorIntentCoordinator
             throw new InvalidOperationException("Operator retry intent is missing its task identity.");
 
         var taskId = new TaskId(intent.TaskId);
-        var blockerFingerprint = $"operator-retry-cause:{intent.Id}";
+        var blockerFingerprint = RetryCauseFingerprint(intent);
         var clarification = FindRetryCauseClarification(kernel, goal.Id, taskId, blockerFingerprint);
         if (clarification is null)
         {
@@ -936,6 +963,8 @@ internal sealed partial class OperatorIntentCoordinator
         });
         return $"Held: {reason}; {string.Join("; ", requests)}.";
     }
+
+    private static string RetryCauseFingerprint(OperatorIntentRecord intent) => $"operator-retry-cause:{intent.Id}";
 
     private static HumanInputRequest? FindRetryCauseClarification(
         AgentOrchestratorKernel kernel,

@@ -67,6 +67,50 @@ public sealed class TaskIntentAdmissionBoundTests
         Assert.Equal(WorkTaskStatus.Failed, f.Task.Status);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnsweredRetryClarification_ResumesOnlyIfTaskHasNotMovedOn(bool subsequentProgress)
+    {
+        using var f = new Fixture();
+        f.Kernel.ReportTaskProgress(f.Goal.Id, f.Task.Id, WorkTaskStatus.Failed, "Work failed.");
+        await f.Repository.SaveAsync(f.Kernel);
+        var intent = await f.Store.EnqueueAsync(f.Intent(OperatorIntentVerbs.Retry,
+            new RetryOperatorIntentPayload("Retry this work.", null, RetryCause: RetryCause.Unknown)));
+        Assert.Contains("result=awaiting-retry-cause", Assert.Single(f.Tick().ProgressLines));
+        Assert.Equal(nameof(WorkTaskStatus.WaitingForHuman), (await f.Store.GetAsync(intent.Id))!.SubmittedTaskStatus);
+
+        var clarification = Assert.Single(f.Kernel.GetPendingHumanInput(f.Goal.Id));
+        f.Kernel.SubmitHumanInput(clarification.Id, nameof(RetryCause.NewSourceFinding));
+        Assert.Equal(WorkTaskStatus.Assigned, f.Task.Status);
+        if (subsequentProgress)
+            f.Kernel.ReportTaskProgress(f.Goal.Id, f.Task.Id, WorkTaskStatus.Running, "Later task progress.");
+        await f.Repository.SaveAsync(f.Kernel);
+
+        var restored = await f.Repository.LoadAsync();
+        var goal = restored.GetGoal(f.Goal.Id);
+        var coordinator = f.CreateCoordinator();
+        using var tick = new ConductorTickStepLedger(() => TimeSpan.Zero).Activate();
+        var result = coordinator.ExecutePending(restored, goal);
+        coordinator.CompletePersisted([goal.Id]);
+        var stored = (await f.Store.GetAsync(intent.Id))!;
+        if (subsequentProgress)
+        {
+            Assert.False(result.MutatedGoalState);
+            Assert.Equal(OperatorIntentStatus.Rejected, stored.Status);
+            Assert.Contains("bound=task-changed", Assert.Single(result.ProgressLines));
+            Assert.DoesNotContain(goal.Timeline, entry => entry.Kind == ProgressKind.TaskRetried);
+        }
+        else
+        {
+            Assert.True(result.MutatedGoalState);
+            Assert.Equal(OperatorIntentStatus.Applied, stored.Status);
+            Assert.Contains("result=retry-resumed-pending-commit", Assert.Single(result.ProgressLines));
+            Assert.Equal(RetryCause.NewSourceFinding, goal.Tasks.Single().PendingRetryCause);
+            Assert.Single(goal.Timeline, entry => entry.Kind == ProgressKind.TaskRetried);
+        }
+    }
+
     [Fact]
     public async Task ConfiguredExaminingTicks_CountOnceEachAndSurviveCoordinatorRestart()
     {
