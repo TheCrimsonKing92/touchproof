@@ -49,7 +49,7 @@ public sealed class GateJobImageAccountingTests : IDisposable
                 accessRequests.Enqueue(access);
                 if (pid != Volatile.Read(ref gonePid)) return;
                 attemptingGone.TrySetResult();
-                if (!releasedGone.Wait(HangGuard)) throw new TimeoutException("Test did not release the exited member's handles.");
+                Assert.True(releasedGone.Wait(HangGuard), "Test did not release the exited member's handles.");
             },
             Opened: pid => Opened(pid).TrySetResult()));
         using var job = OwnedProcessGroup.CreateContained();
