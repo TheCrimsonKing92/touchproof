@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 
@@ -22,7 +23,7 @@ internal static class AcceptanceLaneMembership
 
         var prefix = check.IsResolvedInfrastructureLane &&
                      check.Name.StartsWith(FocusedReverseDependentLaneSplitter.ShardNamePrefix, StringComparison.OrdinalIgnoreCase)
-            ? FocusedReverseDependentLaneSplitter.ShardNamePrefix : "infrastructure tests: ";
+            ? FocusedReverseDependentLaneSplitter.ShardNamePrefix : DeclaredTestProjectCatalog.InfrastructureCheck + ": ";
         if (!check.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrWhiteSpace(check.Name[prefix.Length..]))
         {

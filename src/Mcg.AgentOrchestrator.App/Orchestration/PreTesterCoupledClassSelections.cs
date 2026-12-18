@@ -47,33 +47,44 @@ internal static class PreTesterCoupledClassSelections
             var project = check.Command[projectIndex + 1];
             var label = GoalAcceptanceVerifier.ProjectLabel(project);
             // Resolve within the check's project, including projects nested under another test source root.
-            // Unavailable candidate inventories leave planner hints unresolved rather than creating NotRun obligations.
-            IReadOnlyList<AcceptanceTestClassDescriptor> resolved;
-            try
-            {
-                resolved = AcceptanceTestClassSourceScanner.ScanProject(worktreePath, project);
-            }
-            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
-            {
-                resolved = [];
-            }
-            foreach (var name in names)
-            {
-                if (resolved.Count(item => item.FullName == name ||
-                        item.FullName.EndsWith("." + name, StringComparison.Ordinal)) != 1)
-                {
-                    (progress ?? Console.WriteLine)(
-                        $"PRE_TESTER_GUARD_SELECTED class={name} kind=coupled-impact-unresolved path={triggers[0]}");
-                    continue;
-                }
-                selected.Add(new(label, name));
-                reasons.AddRange(triggers.Select(path => new Provenance(name, "coupled-impact", path)));
-            }
+            ResolveCheck(label, names, () => AcceptanceTestClassSourceScanner.ScanProject(worktreePath, project),
+                triggers, progress ?? Console.WriteLine, selected, reasons);
         }
         return (selected.Distinct().ToArray(), reasons.Distinct().ToArray());
 
         void Degraded(string reason) => (progress ?? Console.WriteLine)(
             $"PRE_TESTER_GUARD_SELECTED class=none kind=coupled-impact-degraded reason={reason} path={triggers[0]}");
+    }
+
+    internal static void ResolveCheck(
+        string label, IReadOnlyList<string> names, Func<IEnumerable<AcceptanceTestClassDescriptor>> scan,
+        IReadOnlyList<string> triggers, Action<string> progress, List<FindingEvidenceSelection> selected,
+        List<Provenance> reasons)
+    {
+        IEnumerable<AcceptanceTestClassDescriptor> inventory;
+        try
+        {
+            inventory = scan();
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            // Unavailable candidate inventories leave planner hints unresolved rather than creating NotRun obligations.
+            inventory = [];
+        }
+
+        var uniqueMatches = PreTesterReverseDependencySelections.UniqueClassMatches(names, inventory);
+        for (var i = 0; i < uniqueMatches.Length; i++)
+        {
+            var name = names[i];
+            if (!uniqueMatches[i])
+            {
+                progress($"PRE_TESTER_GUARD_SELECTED class={name} kind=coupled-impact-unresolved path={triggers[0]}");
+                continue;
+            }
+
+            selected.Add(new(label, name));
+            reasons.AddRange(triggers.Select(path => new Provenance(name, "coupled-impact", path)));
+        }
     }
 
     internal static IReadOnlyList<string>? ReadStructuralPaths(string worktreePath, string mainRevision)

@@ -7,7 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Adapts shipping-source dependency evidence independently of the planner's Core-only policy.
 internal static class PreTesterReverseDependencySelections
 {
-    private const string Project = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
+    // Historical resolver replays read this default by reflection.
+    private const string Project = DeclaredTestProjectCatalog.InfrastructurePath;
 
     internal static string[] ShippingSourcePaths(IReadOnlyList<string> changedPaths) =>
         RepositoryChangeClassifier.Classify(changedPaths.Select(PreTesterChangedFileGuardClasses.Normalize))
@@ -51,27 +52,34 @@ internal static class PreTesterReverseDependencySelections
         if (result.TestClasses.Count == 0) return ([], []);
 
         var ordinal = resolverBoundary is null ? null : resolverTick?.Enter();
-        IReadOnlyList<AcceptanceTestClassDescriptor>? observedInventory = null;
-        var unresolvedName = Measure("resolve-class-names", () =>
+        var projectClasses = result.TestClassesByProject ??
+            new Dictionary<string, IReadOnlyList<string>> { [Project] = result.TestClasses };
+        var validation = Measure("resolve-class-names", () => projectClasses.Select(pair =>
         {
-            var inventory = ReadClassNameInventory(worktreePath, sourceTexts);
-            if (ordinal.HasValue) observedInventory = inventory;
-            return FirstUnresolvedClass(result.TestClasses, inventory);
-        });
+            var inventory = ReadClassNameInventory(worktreePath, sourceTexts, pair.Key);
+            return (Project: pair.Key, Names: pair.Value, Inventory: inventory,
+                Unresolved: FirstUnresolvedClass(pair.Value, inventory));
+        }).ToArray());
+        var firstUnresolved = Array.FindIndex(validation, project => project.Unresolved is not null);
+        var unresolvedName = firstUnresolved < 0 ? null : validation[firstUnresolved].Unresolved;
         var selected = CompleteSelection(result.TestClasses, unresolvedName, paths, progress ?? Console.WriteLine,
-            costDecision ?? ReadCostDecision, out var decision);
-        RecordObservation(decision);
+            costDecision ?? ReadCostDecision, out var decision, projectClasses);
+        if (ordinal.HasValue)
+        {
+            var observed = firstUnresolved < 0 ? validation : [validation[firstUnresolved]];
+            for (var index = 0; index < observed.Length && ordinal is { } entered; index++)
+            {
+                var project = observed[index];
+                resolverTick!.Record(entered, resolverBoundary!, project.Project, project.Names,
+                    project.Inventory, paths, project.Unresolved, decision);
+                if (index + 1 < observed.Length)
+                    ordinal = resolverTick.Enter();
+            }
+        }
         return selected;
 
         void Degraded(string reason) => (progress ?? Console.WriteLine)(
             $"PRE_TESTER_GUARD_SELECTED class=none kind=reverse-dependency-degraded reason={reason} path={paths[0]}");
-
-        void RecordObservation(ReverseDependencyEvidenceCostRule.Decision? cost)
-        {
-            if (ordinal is { } entered)
-                resolverTick!.Record(entered, resolverBoundary!, Project, result.TestClasses,
-                    observedInventory!, paths, unresolvedName, cost);
-        }
 
         ReverseDependencyEvidenceCostRule.Decision ReadCostDecision(IReadOnlyList<string> selectedClasses)
         {
@@ -86,11 +94,11 @@ internal static class PreTesterReverseDependencySelections
     }
 
     internal static IReadOnlyList<AcceptanceTestClassDescriptor> ReadClassNameInventory(
-        string worktreePath, SelectionSourceTexts sourceTexts)
+        string worktreePath, SelectionSourceTexts sourceTexts, string project = Project)
     {
         try
         {
-            return AcceptanceTestClassSourceScanner.ScanProjectForClassNameResolution(worktreePath, Project, sourceTexts);
+            return AcceptanceTestClassSourceScanner.ScanProjectForClassNameResolution(worktreePath, project, sourceTexts);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {
@@ -102,6 +110,25 @@ internal static class PreTesterReverseDependencySelections
     internal static string? FirstUnresolvedClass(
         IReadOnlyList<string> names, IEnumerable<AcceptanceTestClassDescriptor> inventory)
     {
+        if (names.Count == 0)
+        {
+            // Preserve the reverse-dependency resolver's full inventory traversal for empty requests.
+            foreach (var _ in inventory) { }
+            return null;
+        }
+
+        var uniqueMatches = UniqueClassMatches(names, inventory);
+        for (var i = 0; i < uniqueMatches.Length; i++)
+            if (!uniqueMatches[i])
+                return names[i];
+        return null;
+    }
+
+    internal static bool[] UniqueClassMatches(
+        IReadOnlyList<string> names, IEnumerable<AcceptanceTestClassDescriptor> inventory)
+    {
+        if (names.Count == 0) return [];
+
         var counts = new Dictionary<string, int>(names.Count, StringComparer.Ordinal);
         foreach (var name in names)
             counts.TryAdd(name, 0);
@@ -121,16 +148,17 @@ internal static class PreTesterReverseDependencySelections
             }
         }
 
-        foreach (var name in names)
-            if (counts[name] != 1)
-                return name;
-        return null;
+        var uniqueMatches = new bool[names.Count];
+        for (var i = 0; i < uniqueMatches.Length; i++)
+            uniqueMatches[i] = counts[names[i]] == 1;
+        return uniqueMatches;
     }
 
     internal static (IReadOnlyList<FindingEvidenceSelection> Selections, IReadOnlyList<Provenance> Provenance)
         CompleteSelection(IReadOnlyList<string> names, string? unresolved, IReadOnlyList<string> paths,
             Action<string> progress, Func<IReadOnlyList<string>, ReverseDependencyEvidenceCostRule.Decision> costDecision,
-            out ReverseDependencyEvidenceCostRule.Decision? evaluatedCost)
+            out ReverseDependencyEvidenceCostRule.Decision? evaluatedCost,
+            IReadOnlyDictionary<string, IReadOnlyList<string>> classesByProject)
     {
         if (unresolved is not null)
         {
@@ -147,7 +175,8 @@ internal static class PreTesterReverseDependencySelections
             progress($"PRE_TESTER_GUARD_SELECTED class=none kind=reverse-dependency-skipped-cost {decision.Line}");
             return ([], []);
         }
-        var selections = classes.Select(name => new FindingEvidenceSelection(GoalAcceptanceVerifier.ProjectLabel(Project), name)).ToArray();
+        var selections = classesByProject.SelectMany(pair => pair.Value.Distinct(StringComparer.Ordinal).Select(name =>
+            new FindingEvidenceSelection(GoalAcceptanceVerifier.ProjectLabel(pair.Key), name))).ToArray();
         return (selections, selections.SelectMany(selection => paths.Select(path =>
             new Provenance(selection.TestClass, "reverse-dependency", path))).ToArray());
     }
@@ -158,11 +187,12 @@ internal static class PreTesterReverseDependencySelections
 
     internal static IEnumerable<FindingEvidenceSelection> RecordedSelections(IReadOnlyList<string> selections)
     {
-        var label = GoalAcceptanceVerifier.ProjectLabel(Project);
+        var labels = DeclaredTestProjectCatalog.Default.InfrastructureFallbackProjects
+            .Select(project => GoalAcceptanceVerifier.ProjectLabel(project.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var selection in selections)
         {
             var parts = selection.Split(':', 2);
-            if (parts.Length == 2 && parts[0].Equals(label, StringComparison.OrdinalIgnoreCase))
+            if (parts.Length == 2 && labels.Contains(parts[0]))
                 yield return new(parts[0], parts[1]);
         }
     }

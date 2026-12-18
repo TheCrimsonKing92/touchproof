@@ -9,8 +9,7 @@ namespace Mcg.AgentOrchestrator.Core;
 internal static class ReverseDependencyTestImpactReader
 {
     // Home planner routing guards this path; foreign selected execution fails closed on absence via Read and AcceptanceSelectedExecutionPlan.Create.
-    private const string InfrastructureTestProject =
-        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
+    private const string InfrastructureTestProject = DeclaredTestProjectCatalog.InfrastructurePath;
     private const int MaximumDependencyHops = 2;
     // The Infrastructure test closure reached 8,007 source files on 2026-11-29 and 8,500 on
     // 2026-12-07 (about 70 a day). Keep bounded growth headroom. Exceeding this cap abandons
@@ -28,7 +27,8 @@ internal static class ReverseDependencyTestImpactReader
         SelectionSourceTexts? sourceTexts = null,
         IReadOnlyList<string>? additionalTargetTestProjects = null,
         IReadOnlyDictionary<string, IReadOnlyList<(int StartLine, int EndLine)>>? changedLineRanges = null,
-        ReverseDependencyIndexCache? cache = null)
+        ReverseDependencyIndexCache? cache = null,
+        DeclaredTestProjectCatalog? catalog = null)
     {
         var headroom = new RepositoryTestImpactHeadroom(
             null, maximumIndexedSourceFiles, null,
@@ -60,7 +60,11 @@ internal static class ReverseDependencyTestImpactReader
             }
 
             var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { testProjectPath };
-            foreach (var project in additionalTargetTestProjects ?? [])
+            var declaredTargets = (catalog ?? DeclaredTestProjectCatalog.Default).InfrastructureFallbackProjects
+                .Where(project => project.Path != InfrastructureTestProject &&
+                    File.Exists(Path.Combine(repositoryRoot, project.Path)))
+                .Select(project => project.Path);
+            foreach (var project in declaredTargets.Concat(additionalTargetTestProjects ?? []))
             {
                 var target = ResolveWithinRepository(repositoryRoot, project);
                 if (target is null || !File.Exists(target))
@@ -106,7 +110,8 @@ internal static class ReverseDependencyTestImpactReader
                 index = cachedIndex;
                 disposition = ReverseDependencyCacheDisposition.Hit;
                 var hitReceipt = CreateReceipt(snapshot, disposition, reparsedFileCount, hitCount);
-                return Select(index, changedSourcePaths, repositoryRoot, hitReceipt, headroom, propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
+                return Select(index, sourceOwnership, changedSourcePaths, repositoryRoot, hitReceipt, headroom,
+                    propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
             }
 
             using var build = bypassCache ? null : selectedCache.BeginBuild(repositoryRoot, snapshot.Sources.Select(
@@ -127,7 +132,8 @@ internal static class ReverseDependencyTestImpactReader
                 ? selectedCache.Retain(snapshot.Fingerprint, index, build)
                 : selectedCache.Count;
             var receipt = CreateReceipt(snapshot, disposition, reparsedFileCount, retainedSnapshotCount);
-            return Select(index, changedSourcePaths, repositoryRoot, receipt, headroom, propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
+            return Select(index, sourceOwnership, changedSourcePaths, repositoryRoot, receipt, headroom,
+                propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
         }
         catch (IOException exception)
         {
@@ -163,6 +169,7 @@ internal static class ReverseDependencyTestImpactReader
 
     private static ReverseDependencyTestSelection Select(
         ReverseDependencyIndex index,
+        IReadOnlyDictionary<string, string?> sourceOwnership,
         IReadOnlyList<string> changedSourcePaths,
         string repositoryRoot,
         ReverseDependencyCacheReceipt receipt,
@@ -253,7 +260,7 @@ internal static class ReverseDependencyTestImpactReader
                     .Select(name => new FrontierSymbol(name, TestSelectionMode.AllReferencingClasses))));
 
             var seenPaths = changedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var selectedTestClasses = new SortedSet<string>(StringComparer.Ordinal);
+            var selectedByProject = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
             HashSet<string>? shippingFrontier = null;
             for (var hop = 1; hop <= MaximumDependencyHops; hop++)
             {
@@ -294,8 +301,7 @@ internal static class ReverseDependencyTestImpactReader
                         .Where(symbol => symbol.TestSelectionMode == TestSelectionMode.OwnedClassOnly)
                         .Select(symbol => $"{symbol.Name}Tests")
                         .ToHashSet(StringComparer.Ordinal);
-                    selectedTestClasses.UnionWith(
-                        consumer.Symbols!.DeclaredTypes
+                    var selected = consumer.Symbols!.DeclaredTypes
                             .Where(declaration => consumer.Symbols.TestClassNames.Contains(
                                 declaration.Name,
                                 StringComparer.Ordinal))
@@ -303,7 +309,14 @@ internal static class ReverseDependencyTestImpactReader
                                 ownedClassNames.Contains(declaration.Name) ||
                                 declaration.ReferencedIdentifiers.Overlaps(allReferencingSymbols) ||
                                 filteredReferencingSymbols.Any(symbol => References(declaration, symbol, knownMembersByType)))
-                            .Select(declaration => declaration.Name));
+                            .Select(declaration => declaration.Name).ToArray();
+                    if (selected.Length > 0)
+                    {
+                        var project = sourceOwnership[consumer.Path]!;
+                        if (!selectedByProject.TryGetValue(project, out var classes))
+                            selectedByProject.Add(project, classes = new SortedSet<string>(StringComparer.Ordinal));
+                        classes.UnionWith(selected);
+                    }
                     if (shippingReachDiagnostics is not null && hop == 2)
                     {
                         foreach (var declaration in consumer.Symbols!.DeclaredTypes.Where(declaration =>
@@ -389,8 +402,16 @@ internal static class ReverseDependencyTestImpactReader
                 }
             }
 
+            var selectedTestClasses = selectedByProject.Values.SelectMany(classes => classes)
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             return ReverseDependencyTestSelection.Resolved(selectedTestClasses, receipt,
-                headroom with { SelectedTestClassCount = selectedTestClasses.Count });
+                headroom with { SelectedTestClassCount = selectedTestClasses.Length }) with
+            {
+                TestClassesByProject = new ReadOnlyDictionary<string, IReadOnlyList<string>>(
+                    selectedByProject.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                        .ToDictionary(pair => pair.Key, pair => (IReadOnlyList<string>)Array.AsReadOnly(pair.Value.ToArray()),
+                            StringComparer.OrdinalIgnoreCase))
+            };
         }
         catch (IOException exception)
         {
@@ -453,26 +474,31 @@ internal static class ReverseDependencyTestImpactReader
         }
     }
 
-    private static (ProjectSnapshot[] Projects, Dictionary<string, bool> SourceOwnership)? ReadIndexedSourceClosure(
+    private static (ProjectSnapshot[] Projects, Dictionary<string, string?> SourceOwnership)? ReadIndexedSourceClosure(
         string repositoryRoot, string testProjectPath, out string? failure,
         IReadOnlySet<string>? targetTestProjects = null)
     {
         targetTestProjects ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase) { testProjectPath };
         var projects = ReadProjectClosure(repositoryRoot, targetTestProjects, out failure);
         if (projects is null) return null;
-        var sourceOwnership = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        return (projects, ReadSourceOwnership(repositoryRoot, projects, targetTestProjects));
+    }
+
+    private static Dictionary<string, string?> ReadSourceOwnership(string repositoryRoot,
+        IReadOnlyList<ProjectSnapshot> projects, IReadOnlySet<string> targetTestProjects)
+    {
+        var sourceOwnership = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (var project in projects)
         {
             var projectDirectory = Path.GetDirectoryName(project.Path)!;
+            var owner = targetTestProjects.Contains(project.Path) ? ToRepositoryPath(repositoryRoot, project.Path) : null;
             foreach (var sourcePath in FileSystemTestClassDeclarationReader
                 .EnumerateProjectSourceFiles(projectDirectory))
             {
-                sourceOwnership.TryAdd(
-                    sourcePath,
-                    targetTestProjects.Contains(project.Path));
+                sourceOwnership.TryAdd(sourcePath, owner);
             }
         }
-        return (projects, sourceOwnership);
+        return sourceOwnership;
     }
 
     private static ProjectSnapshot[]? ReadProjectClosure(
@@ -529,7 +555,7 @@ internal static class ReverseDependencyTestImpactReader
     private static SourceSnapshot? ReadSnapshot(
         string repositoryRoot,
         IReadOnlyList<ProjectSnapshot> projects,
-        IReadOnlyDictionary<string, bool> sourceOwnership,
+        IReadOnlyDictionary<string, string?> sourceOwnership,
         out string? failure, SelectionSourceTexts? sourceTexts, IReadOnlySet<string> targetTestProjects)
     {
         failure = null;
@@ -550,7 +576,7 @@ internal static class ReverseDependencyTestImpactReader
             sourceBytes += after.Length;
             sources.Add(new SourceFileSnapshot(
                 pair.Key,
-                pair.Value,
+                pair.Value is not null,
                 source,
                 HashText(source),
                 after));
@@ -566,17 +592,7 @@ internal static class ReverseDependencyTestImpactReader
             }
         }
 
-        var currentOwnership = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        foreach (var project in projects)
-        {
-            foreach (var sourcePath in FileSystemTestClassDeclarationReader.EnumerateProjectSourceFiles(
-                Path.GetDirectoryName(project.Path)!))
-            {
-                currentOwnership.TryAdd(
-                    sourcePath,
-                    targetTestProjects.Contains(project.Path));
-            }
-        }
+        var currentOwnership = ReadSourceOwnership(repositoryRoot, projects, targetTestProjects);
 
         if (currentOwnership.Count != sourceOwnership.Count ||
             currentOwnership.Any(pair =>

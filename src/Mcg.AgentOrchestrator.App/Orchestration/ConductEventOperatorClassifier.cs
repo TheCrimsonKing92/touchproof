@@ -122,7 +122,8 @@ internal static class ConductEventOperatorClassifier
         }
 
         return owner is nameof(ConductorHoldOwner.BackgroundAttempt) or nameof(ConductorHoldOwner.AcceptanceQueue)
-            or nameof(ConductorHoldOwner.DurableOutbox) or nameof(ConductorHoldOwner.WorkerCapacity);
+            or nameof(ConductorHoldOwner.DurableOutbox) or nameof(ConductorHoldOwner.WorkerCapacity)
+            or nameof(ConductorHoldOwner.BuildCapacity);
     }
 
     private static string? TypedFileable(string[] tokens)

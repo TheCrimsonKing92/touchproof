@@ -24,7 +24,7 @@ public sealed class ConductorDriverTestsPreReviewEvidenceBuildSlotsBusy
         Assert.Equal(goalStatus, fixture.Goal.Status);
         Assert.Equal(taskStatuses, fixture.Goal.Tasks.Select(task => task.Status).ToArray());
         Assert.Null(held.StableIdentity);
-        Assert.Equal(ConductorHoldOwner.WorkerCapacity, held.Owner);
+        Assert.Equal(ConductorHoldOwner.BuildCapacity, held.Owner);
         AssertCounts(held.Reason);
         var decision = Assert.IsType<PolicyDecisionRecord>(held.Decision);
         Assert.Equal("pre-review-evidence", decision.Stage);
@@ -81,7 +81,7 @@ public sealed class ConductorDriverTestsPreReviewEvidenceBuildSlotsBusy
         Assert.Null(attempt);
         Assert.Null(attemptKind);
         Assert.Equal(FailedGoalFindingObservationKind.FindingEvidencePending, observation.Kind);
-        Assert.Equal(ConductorHoldOwner.WorkerCapacity, observation.HoldOwner);
+        Assert.Equal(ConductorHoldOwner.BuildCapacity, observation.HoldOwner);
         AssertCounts(observation.Evidence);
         Assert.Equal(state, fixture.State);
         Assert.Equal(status, fixture.Reviewer.Status);

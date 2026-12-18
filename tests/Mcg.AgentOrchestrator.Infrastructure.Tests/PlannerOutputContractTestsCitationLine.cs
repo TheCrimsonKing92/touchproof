@@ -17,6 +17,7 @@ public sealed class PlannerOutputContractTestsCitationLine : WorkerDispatchTestS
         var spanStart = validated.IndexOf(citation, StringComparison.Ordinal);
         var lineNumber = validated[..spanStart].Count(character => character == '\n') + 1;
         var expectedPrefix = $"target citation '{citation}' does not exist and is not marked as a new file; source span [{spanStart}..{spanStart + citation.Length})." +
+            " " + Mcg.AgentOrchestrator.Core.NewFileCitationMarkerRule.AcceptedMarkersSentence +
             $"{Environment.NewLine}Offending citation: '{citation}'";
         Xunit.Assert.StartsWith(expectedPrefix, diagnostic, StringComparison.Ordinal);
         Xunit.Assert.EndsWith($"Offending plan line {lineNumber}: '{line.Trim()}'", diagnostic, StringComparison.Ordinal);

@@ -6,7 +6,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Project membership is discovered for a new attempt, never inferred as failure attribution.
 internal static class PreTesterCliSurfaceSelections
 {
-    internal const string Project = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/Mcg.AgentOrchestrator.Infrastructure.Cli.Tests.csproj";
+    internal const string Project = DeclaredTestProjectCatalog.CliPath;
 
     internal static (IReadOnlyList<FindingEvidenceSelection> Selections,
         IReadOnlyList<PreTesterChangedFileGuardClasses.Provenance> Provenance) Select(
