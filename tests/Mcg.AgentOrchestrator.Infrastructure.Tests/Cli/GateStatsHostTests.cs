@@ -217,7 +217,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     [Fact]
     public void Headroom_UsesTheWorstCompleteGateForEachResource()
     {
-        WriteStore(
+        WriteStore([
+            .. MinuteSamples("g1"),
             Summary("g1", """
                 "busyMillicores":{"peak":4500,"p95":3000},
                 "userTimeTicks":{"peak":1200000000,"p95":1000000000},
@@ -226,6 +227,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 "peakJobBytes":{"peak":1000000000,"p95":800000000},
                 "commitLimitBytes":{"peak":9000000000,"p95":8000000000}
                 """),
+            .. MinuteSamples("g2"),
             Summary("g2", """
                 "busyMillicores":{"peak":5000,"p95":4500},
                 "userTimeTicks":{"peak":600000000,"p95":500000000},
@@ -233,7 +235,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 "committedBytes":{"peak":6000000000,"p95":5000000000},
                 "peakJobBytes":{"peak":500000000,"p95":400000000},
                 "commitLimitBytes":{"peak":10000000000,"p95":9000000000}
-                """));
+                """)]);
 
         Assert.Equal(new[]
         {
@@ -254,6 +256,99 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         using var newest = JsonDocument.Parse(Report(10, "--last", "1", "--json"));
         AssertPrediction(newest.RootElement.GetProperty("headroom").GetProperty("busyCores"), 4, 1, 10, 8, 6, 2);
         Assert.Equal("committedBytes", newest.RootElement.GetProperty("binding").GetString());
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(0)]
+    public void Headroom_CpuDemandUsesMeasuredSampleSpan(int summarySampleCount)
+    {
+        WriteStore(
+            Sample("key-measured", "2026-01-01T00:01:00Z"),
+            Sample("key-unrelated", "2026-01-01T12:00:00Z"),
+            Sample("key-measured", "2026-01-01T00:01:30Z"),
+            Summary("measured", """
+                "busyMillicores":{"peak":4000,"p95":3000},
+                "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+                "kernelTimeTicks":{"peak":600000000,"p95":500000000}
+                """, sampleCount: summarySampleCount),
+            Sample("key-measured", "2026-01-01T02:00:00+02:00"),
+            Sample("key-measured", "2026-01-01T00:00:30Z"));
+
+        Assert.Contains(
+            "resource=busyCores\tstatus=available\tB=2\tD=2\tC=10\tlimit=8\tpredictedUsage=6\theadroom=2",
+            Lines(Report(10)));
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        AssertPrediction(json.RootElement.GetProperty("headroom").GetProperty("busyCores"), 2, 2, 10, 8, 6, 2);
+    }
+
+    [Theory]
+    [InlineData(12000000000L, true)]
+    [InlineData(6000000000L, false)]
+    public void Headroom_DemandAboveProcessorCountIsRejectedAndNamed(long cpuTicks, bool rejected)
+    {
+        WriteStore([
+            .. MinuteSamples("valid"),
+            Summary("valid", """
+                "busyMillicores":{"peak":4500,"p95":3000},
+                "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+                "kernelTimeTicks":{"peak":600000000,"p95":500000000}
+                """),
+            .. MinuteSamples("runaway"),
+            Summary("runaway", FormattableString.Invariant($$"""
+                "busyMillicores":{"peak":8000,"p95":8000},
+                "userTimeTicks":{"peak":{{cpuTicks}},"p95":{{cpuTicks}}},
+                "kernelTimeTicks":{"peak":0,"p95":0},
+                "committedBytes":{"peak":200,"p95":175},
+                "peakJobBytes":{"peak":40,"p95":35},
+                "commitLimitBytes":{"peak":1000,"p95":1000}
+                """))]);
+
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        var report = json.RootElement;
+        var headroom = report.GetProperty("headroom");
+        AssertPrediction(headroom.GetProperty("committedBytes"), 160, 40, 1000, 800, 240, 560);
+        var cpu = headroom.GetProperty("busyCores");
+        var rejections = report.GetProperty("rejectedCpuDemands");
+        var text = Lines(Report(10));
+        if (rejected)
+        {
+            AssertPrediction(cpu, 1.5, 3, 10, 8, 7.5, 0.5);
+            var rejection = Assert.Single(rejections.EnumerateArray());
+            Assert.Equal("runaway", rejection.GetProperty("attemptId").GetString());
+            Assert.Equal("key-runaway", rejection.GetProperty("attemptKey").GetString());
+            Assert.Equal(20, rejection.GetProperty("demand").GetDouble());
+            Assert.Contains("rejectedCpuDemand\tattemptId=runaway\tattemptKey=key-runaway\tdemand=20\tC=10", text);
+        }
+        else
+        {
+            AssertPrediction(cpu, 0, 10, 10, 8, 20, -12);
+            Assert.Empty(rejections.EnumerateArray());
+            Assert.DoesNotContain(text, line => line.StartsWith("rejectedCpuDemand\t", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Headroom_MissingOrZeroSampleSpanYieldsNoCpuDemand(int timestampedSampleCount)
+    {
+        WriteStore([
+            .. Enumerable.Repeat(Sample("key-no-span", "2026-01-01T00:01:00Z"), timestampedSampleCount),
+            Sample("key-no-span", "not-a-timestamp"),
+            Summary("no-span", """
+                "busyMillicores":{"peak":4000,"p95":3000},
+                "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+                "kernelTimeTicks":{"peak":600000000,"p95":500000000}
+                """)]);
+
+        Assert.Equal(EmptyReport, Lines(Report(10))[1..]);
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        var report = json.RootElement;
+        Assert.Equal("no-span", Assert.Single(Attempts(report)));
+        AssertUnavailable(report.GetProperty("headroom").GetProperty("busyCores"));
+        Assert.Empty(report.GetProperty("rejectedCpuDemands").EnumerateArray());
     }
 
     [Fact]
@@ -296,6 +391,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     public void Binding_WithSpawnLatencyUsesSmallestHeadroomFraction(int worstTicks, int jobBytes, string expected)
     {
         var report = GateHostHeadroomReport.Parse([
+            .. MinuteSamples("solo"),
             Summary("solo", """
                 "createP95Ticks":{"peak":20000,"p95":5000},
                 "busyMillicores":{"peak":4500,"p95":3000},
@@ -357,7 +453,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     [Fact]
     public void HostReport_PrintsKernelPeakCoreSecondsInTextAndJson()
     {
-        WriteStore(
+        WriteStore([
+            .. MinuteSamples("capacity"),
             Summary("capacity", """
                 "busyMillicores":{"peak":4500,"p95":3000},
                 "userTimeTicks":{"peak":1200000000,"p95":1000000000},
@@ -368,7 +465,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 """),
             Summary("fractional", """
                 "kernelTimeTicks":{"peak":12345678,"p95":10000000}
-                """));
+                """)]);
 
         var lines = Lines(Report(10));
         Assert.EndsWith("\tkernelCoreSeconds=1.2345678", lines[0], StringComparison.Ordinal);
@@ -399,15 +496,15 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
             "peakJobBytes":{"peak":1000000000,"p95":800000000},
             "commitLimitBytes":{"peak":9000000000,"p95":8000000000}
             """;
-        WriteStore(Summary("g1", predictionResources));
+        WriteStore([.. MinuteSamples("g1"), Summary("g1", predictionResources)]);
         using var before = JsonDocument.Parse(Report(10, "--json"));
 
-        WriteStore(Summary("g1", predictionResources + """
+        WriteStore([.. MinuteSamples("g1"), Summary("g1", predictionResources + """
             ,"diskQueueDepthMilli":{"peak":1000000,"p95":900000},
             "createP50Ticks":{"peak":5000000,"p95":4000000},
             "createP95Ticks":{"peak":10000000,"p95":9000000},
             "waitP95Ticks":{"peak":20000000,"p95":19000000}
-            """));
+            """)]);
         using var after = JsonDocument.Parse(Report(10, "--json"));
         var gate = Assert.Single(after.RootElement.GetProperty("gates").EnumerateArray());
         Assert.Equal(1000000ul, gate.GetProperty("resources").GetProperty("diskQueueDepthMilli").GetProperty("peak").GetUInt64());
@@ -425,7 +522,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     [Fact]
     public void Headroom_TiedPredictionsUseNewestAndClampBaseline()
     {
-        WriteStore(
+        WriteStore([
+            .. MinuteSamples("older"),
             Summary("older", """
                 "busyMillicores":{"peak":3000,"p95":3000},
                 "userTimeTicks":{"peak":600000000,"p95":600000000},
@@ -433,6 +531,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 "committedBytes":{"peak":300,"p95":300},
                 "peakJobBytes":{"peak":100,"p95":100}
                 """),
+            .. MinuteSamples("newer"),
             Summary("newer", """
                 "busyMillicores":{"peak":1000,"p95":1000},
                 "userTimeTicks":{"peak":1200000000,"p95":1200000000},
@@ -443,7 +542,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 """),
             Summary("capacity-only", """
                 "commitLimitBytes":{"peak":500,"p95":500}
-                """));
+                """)]);
 
         var lines = Lines(Report(5));
         Assert.Equal(new[]
@@ -639,8 +738,17 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     private static string Summary(string attempt, string resources, string outcome = "completed",
         int sampleCount = 12, string launchRate = "null", int observedDay = 1, int version = 1) =>
         FormattableString.Invariant($$"""
-            {"kind":"summary","version":{{version}},"attemptKey":"distinct-key","gateAttemptId":"{{attempt}}","observedAt":"2026-01-{{observedDay:00}}T00:00:00Z","outcome":"{{outcome}}","sampleCount":{{sampleCount}},"launchesPerSecond":{{launchRate}},"resources":{ {{resources}} } }
+            {"kind":"summary","version":{{version}},"attemptKey":"key-{{attempt}}","gateAttemptId":"{{attempt}}","observedAt":"2026-01-{{observedDay:00}}T00:00:00Z","outcome":"{{outcome}}","sampleCount":{{sampleCount}},"launchesPerSecond":{{launchRate}},"resources":{ {{resources}} } }
             """).ReplaceLineEndings("");
+
+    private static string Sample(string attemptKey, string observedAt) =>
+        $$"""{"kind":"sample","version":1,"attemptKey":"{{attemptKey}}","observedAt":"{{observedAt}}"}""";
+
+    private static string[] MinuteSamples(string attempt) =>
+    [
+        Sample($"key-{attempt}", "2025-12-31T23:58:00Z"),
+        Sample($"key-{attempt}", "2025-12-31T23:59:00Z")
+    ];
 
     private void WriteStore(params string[] lines)
     {
