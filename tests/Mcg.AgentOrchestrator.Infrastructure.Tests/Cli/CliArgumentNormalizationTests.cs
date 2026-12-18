@@ -126,6 +126,38 @@ public sealed class CliArgumentNormalizationTests
         Xunit.Assert.Equal(expected, CliArgumentParser.SplitCommand(input));
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData("answer deadbeef Use design A --route-developer",
+        new[] { "answer", "deadbeef", "Use design A", "--route-developer" })]
+    [Xunit.InlineData("answer deadbeef Use --ROUTE-DEVELOPER design A --gate-deliverable contract",
+        new[] { "answer", "deadbeef", "Use design A", "--gate-deliverable", "contract", "--route-developer" })]
+    [Xunit.InlineData("answer deadbeef \"Document --route-developer here\"",
+        new[] { "answer", "deadbeef", "\"Document --route-developer here\"" })]
+    [Xunit.InlineData("answer deadbeef Document --route-developers",
+        new[] { "answer", "deadbeef", "Document --route-developers" })]
+    public void SplitCommand_Answer_SeparatesOnlyStandaloneUnquotedRouteDeveloper(string input, string[] expected)
+    {
+        Xunit.Assert.Equal(expected, CliArgumentParser.SplitCommand(input));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(new[] { "answer", "deadbeef", "Use", "design A", "--route-developer" },
+        new[] { "answer", "deadbeef", "Use design A", "--route-developer" })]
+    [Xunit.InlineData(new[] { "answer", "deadbeef", "Use", "design A" },
+        new[] { "answer", "deadbeef", "Use design A" })]
+    [Xunit.InlineData(new[] { "answer", "deadbeef", "Use", "design A", "--reopen" },
+        new[] { "answer", "deadbeef", "Use design A", "--reopen" })]
+    [Xunit.InlineData(new[] { "answer", "deadbeef", "Document --route-developer here" },
+        new[] { "answer", "deadbeef", "Document --route-developer here" })]
+    [Xunit.InlineData(new[] { "answer", "deadbeef", "Record this", "--gate-deliverable", "--route-developer" },
+        new[] { "answer", "deadbeef", "Record this", "--gate-deliverable", "--route-developer" })]
+    [Xunit.InlineData(new[] { "answer", "deadbeef", "--text-file", @"C:\operator records\ruling.md", "--route-developer" },
+        new[] { "answer", "deadbeef", "--text-file", @"C:\operator records\ruling.md", "--route-developer" })]
+    public void NormalizeArgs_Answer_SeparatesRouteDeveloperFromAnswerText(string[] input, string[] expected)
+    {
+        Xunit.Assert.Equal(expected, CliArgumentParser.NormalizeArgs(input));
+    }
+
     [Xunit.Fact]
     public void GoalReplace_ExternalArgv_PreservesPredecessorAndFlags()
     {

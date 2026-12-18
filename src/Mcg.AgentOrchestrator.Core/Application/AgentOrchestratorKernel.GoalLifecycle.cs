@@ -1860,17 +1860,20 @@ public sealed partial class AgentOrchestratorKernel
         }
     }
 
-    /// <summary>Predicts a successful Operator answer using the current request state and reopen intent.</summary>
-    public HumanInputAnswerOutcome PredictHumanInputAnswerOutcome(HumanInputRequestId requestId, bool reopen = false)
+    /// <summary>Predicts a successful Operator answer using the current request state and selected retry option.</summary>
+    public HumanInputAnswerOutcome PredictHumanInputAnswerOutcome(
+        HumanInputRequestId requestId, bool reopen = false, bool routeDeveloper = false)
     {
         lock (_humanInputRequestLock)
         {
             var request = HumanInputSubmission.GetPendingRequest(_humanInputRequests, requestId);
             var goal = GetGoal(request.GoalId);
             var task = request.TaskId is { } taskId ? goal.FindTask(taskId) : null;
-            if (reopen) ValidateHumanInputReopen(goal, request, task);
+            var routedDeveloper = routeDeveloper ? HumanInputAnswerRouting.ValidateDeveloperRoute(goal, request, task,
+                reopen, supersedeSiblings: true, _humanInputRequests.Values, EnsureGoalCanResumeWork) : null;
+            if (reopen) HumanInputAnswerRouting.ValidateReopen(goal, request, task, EnsureGoalCanResumeWork);
             return HumanInputAnswerOutcomePredictor.Predict(goal, task, request, _humanInputRequests.Values,
-                _clock.UtcNow, ShouldRequeueAnsweredTesterBlocker, GetRefusedUnstartedDispatch, reopen);
+                _clock.UtcNow, ShouldRequeueAnsweredTesterBlocker, GetRefusedUnstartedDispatch, reopen, routedDeveloper);
         }
     }
 
@@ -1885,7 +1888,7 @@ public sealed partial class AgentOrchestratorKernel
         => SubmitHumanInputCore(requestId, answer, gatedDeliverableIds, origin, supersedeSiblings, isAutoDefaulted: false,
             amendmentDisposition: amendmentDisposition, scopeGrantEdit: scopeGrantEdit, reopen: reopen);
 
-    internal void SubmitHumanInputCore(
+    internal HumanInputAnswerOutcome? SubmitHumanInputCore(
         HumanInputRequestId requestId,
         string answer,
         IReadOnlyList<string>? gatedDeliverableIds,
@@ -1893,23 +1896,28 @@ public sealed partial class AgentOrchestratorKernel
         bool supersedeSiblings,
         bool isAutoDefaulted, Func<int, bool>? hasCurrentSelectorlessGateReceipt = null,
         PlannerBriefAmendmentDisposition? amendmentDisposition = null, OperatorScopeGrantBriefEdit? scopeGrantEdit = null,
-        bool reopen = false)
+        bool reopen = false, bool routeDeveloper = false)
     {
         lock (_humanInputRequestLock)
         {
             var request = HumanInputSubmission.GetPendingRequest(_humanInputRequests, requestId);
-            PlannerBriefAmendmentAnswer.ValidateDisposition(request, amendmentDisposition);
             var goal = GetGoal(request.GoalId);
+            var routedDeveloper = routeDeveloper
+                ? HumanInputAnswerRouting.ValidateDeveloperRoute(goal, request,
+                    request.TaskId is { } reviewerId ? goal.FindTask(reviewerId) : null, reopen, supersedeSiblings,
+                    _humanInputRequests.Values, EnsureGoalCanResumeWork)
+                : null;
+            PlannerBriefAmendmentAnswer.ValidateDisposition(request, amendmentDisposition);
             if (!PlannerHumanInputAnswerAuthorization.IsAuthorized(request, goal, origin, supersedeSiblings, isAutoDefaulted, hasCurrentSelectorlessGateReceipt))
                 throw new UnauthorizedAccessException("Typed Planner human-input evidence requires an authorized explicit Operator answer.");
             if (reopen)
-                ValidateHumanInputReopen(goal, request, request.TaskId is { } taskId ? goal.FindTask(taskId) : null);
+                HumanInputAnswerRouting.ValidateReopen(goal, request, request.TaskId is { } taskId ? goal.FindTask(taskId) : null, EnsureGoalCanResumeWork);
             if (amendmentDisposition == PlannerBriefAmendmentDisposition.Accept)
                 PlannerBriefAmendmentAnswer.Apply(this, goal, request, answer, origin, scopeGrantEdit);
             var answeredAt = _clock.UtcNow;
             if (HumanInputSubmission.TryCompleteGateEvidence(request, goal, answer, answeredAt,
                     gatedDeliverableIds, origin, supersedeSiblings, _eventWriter, () => RefreshGoalStatus(goal)))
-                return;
+                return null;
             request.Complete(
                 answer,
                 answeredAt,
@@ -1923,9 +1931,9 @@ public sealed partial class AgentOrchestratorKernel
                 _humanInputRequests.Values, request, answer, answeredAt,
                 goal.AuthoritativeBrief.Version, supersedeSiblings, isAutoDefaulted);
 
-            TaskSpec? answeredTaskToReopen = null;
+            var retryTarget = routedDeveloper;
             TaskSpec? answeredTesterToRequeue = null;
-            if (request.TaskId is not null && HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind))
+            if (routedDeveloper is null && request.TaskId is not null && HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind))
             {
                 var task = goal.FindTask(request.TaskId);
                 if (!HumanInputAnswerRouting.HasOpenBlockingRequest(goal, task, _humanInputRequests.Values))
@@ -1942,7 +1950,7 @@ public sealed partial class AgentOrchestratorKernel
                             $"Historical Planner answer retained for brief v{request.PlannerIdentity!.BriefVersion}; retry planning against current brief v{goal.AuthoritativeBrief.Version}.");
                     }
                     else if (reopen)
-                        answeredTaskToReopen = task;
+                        retryTarget = task;
                     else if (ShouldRequeueAnsweredTesterBlocker(goal, task, request, answer))
                         answeredTesterToRequeue = task;
                     else
@@ -1950,32 +1958,24 @@ public sealed partial class AgentOrchestratorKernel
                 }
             }
 
-            if (answeredTaskToReopen is null)
+            if (retryTarget is null)
                 RefreshGoalStatus(goal);
 
             var siblingReceipt = siblingCount == 0
                 ? string.Empty
                 : $" Resolved {siblingCount} sibling duplicate request(s).";
             Append(goal, request.TaskId, ProgressKind.HumanInputReceived, answer + siblingReceipt);
-            if (answeredTaskToReopen is not null)
-                // Reopen eligibility was checked before answering. Reset directly from the resolved wait.
-                ApplyTaskRetry(goal, answeredTaskToReopen, answer.Trim(), RetryCause.ContractClarification,
+            if (retryTarget is not null)
+                ApplyTaskRetry(goal, retryTarget, answer.Trim(),
+                    routedDeveloper is null ? RetryCause.ContractClarification : RetryCause.NewSourceFinding,
                     invalidateDownstream: true, retryRoundKind: null, authoritativeRetryFeedback: true);
             else if (answeredTesterToRequeue is not null)
                 RequeueAnsweredTesterBlocker(goal, answeredTesterToRequeue, answer);
+
+            return routedDeveloper is null
+                ? null
+                : new(HumanInputAnswerEffect.RoutesOwningDeveloper, routedDeveloper.Status) { RoutedTaskId = routedDeveloper.Id };
         }
-    }
-
-    private static void ValidateHumanInputReopen(Goal goal, HumanInputRequest request, TaskSpec? task)
-    {
-        if (task is null || !HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind) ||
-            request.Kind == HumanWaitKind.PlannerBriefAmendment)
-            throw new InvalidOperationException($"Human input request '{request.Id}' does not support reopening a task.");
-
-        EnsureGoalCanResumeWork(goal);
-        if (task.Status == WorkTaskStatus.Running || task.LastProcess is { IsRunning: true })
-            throw new InvalidOperationException($"Task '{task.Id}' is already running; refresh or cancel it before reopening.");
-        TaskRetryValidation.EnsureNoRunningDownstreamTasks(goal, task);
     }
 
     public HumanInputAnswerRecord SupersedeHumanInput(

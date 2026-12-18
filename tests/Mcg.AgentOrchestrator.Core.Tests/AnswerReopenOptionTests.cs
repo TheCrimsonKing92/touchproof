@@ -130,6 +130,151 @@ public sealed class AnswerReopenOptionTests
         Assert.Equal(WorkTaskStatus.WaitingForHuman, reviewer.Status);
     }
 
+    [Xunit.Fact]
+    public void Reviewer_answer_routes_only_the_last_earlier_developer_and_records_one_retry()
+    {
+        var (kernel, goal, developer, reviewer, request, tester) = DeveloperRouteRound();
+        var earlierDeveloper = goal.Tasks[0];
+        kernel.ReportTaskProgress(goal.Id, tester.Id, WorkTaskStatus.Completed, "Candidate verified.");
+        var timelineStart = goal.Timeline.Count;
+
+        var prediction = kernel.PredictHumanInputAnswerOutcome(request.Id, routeDeveloper: true);
+        Assert.Equal(HumanInputAnswerEffect.RoutesOwningDeveloper, prediction.Effect);
+        Assert.Equal(developer.Id, prediction.RoutedTaskId);
+        Assert.Equal(WorkTaskStatus.Assigned, prediction.ResultingStatus);
+        Assert.False(request.IsCompleted);
+        Assert.Equal(WorkTaskStatus.Completed, developer.Status);
+
+        kernel.SubmitHumanInputCore(request.Id, Answer, null, HumanInputAnswerOrigin.Operator,
+            supersedeSiblings: true, isAutoDefaulted: false, routeDeveloper: true);
+        var duplicate = Assert.Throws<InvalidOperationException>(() =>
+            kernel.SubmitHumanInputCore(request.Id, "A different answer.", null, HumanInputAnswerOrigin.Operator,
+                supersedeSiblings: true, isAutoDefaulted: false, routeDeveloper: true));
+
+        Assert.Contains("has already been answered", duplicate.Message);
+        Assert.True(request.IsCompleted);
+        Assert.Equal(Answer, request.Answer);
+        Assert.Equal(WorkTaskStatus.Assigned, reviewer.Status);
+        Assert.Equal(WorkTaskStatus.Assigned, tester.Status);
+        Assert.Equal(WorkTaskStatus.Assigned, developer.Status);
+        Assert.Equal(WorkTaskStatus.Completed, earlierDeveloper.Status);
+        Assert.Equal(Answer, developer.AcceptedRetryFeedback?.Message);
+        Assert.Equal(RetryCause.NewSourceFinding, developer.PendingRetryCause);
+        var entries = goal.Timeline.Skip(timelineStart).ToArray();
+        Assert.Equal(Answer, Assert.Single(entries,
+            entry => entry.TaskId == developer.Id && entry.Kind == ProgressKind.TaskRetried).Message);
+        Assert.DoesNotContain(entries, entry => entry.TaskId == reviewer.Id && entry.Kind == ProgressKind.TaskCompleted);
+    }
+
+    [Xunit.Fact]
+    public async Task Routed_answer_and_developer_retry_exclude_a_concurrent_reader_under_the_request_lock()
+    {
+        var (kernel, _, developer, reviewer, request, _) = DeveloperRouteRound();
+        var requestLock = kernel.PlannerEvidenceRequestLock;
+        using var readerTriedLock = new ManualResetEventSlim();
+        var enteredDuringAnswer = false;
+        Task<(bool Answered, WorkTaskStatus DeveloperStatus)>? reader = null;
+        var recorder = new SubmissionEvents(reviewer, developer, entry =>
+        {
+            Assert.True(Monitor.IsEntered(requestLock));
+            if (entry?.Kind != ProgressKind.HumanInputReceived)
+                return;
+
+            Assert.True(request.IsCompleted);
+            Assert.Equal(WorkTaskStatus.Completed, developer.Status);
+            reader = Task.Run(() =>
+            {
+                enteredDuringAnswer = Monitor.TryEnter(requestLock);
+                if (enteredDuringAnswer)
+                    Monitor.Exit(requestLock);
+                readerTriedLock.Set();
+                lock (requestLock)
+                    return (request.IsCompleted, developer.Status);
+            });
+            Assert.True(readerTriedLock.Wait(TimeSpan.FromSeconds(10)),
+                "The concurrent reader did not attempt to acquire the human-input lock.");
+        });
+        kernel.SetEventWriter(recorder);
+
+        kernel.SubmitHumanInputCore(request.Id, Answer, null, HumanInputAnswerOrigin.Operator,
+            supersedeSiblings: true, isAutoDefaulted: false, routeDeveloper: true);
+
+        Assert.False(enteredDuringAnswer);
+        Assert.NotNull(reader);
+        Assert.Equal((true, WorkTaskStatus.Assigned), await reader.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Contains((developer.Id, WorkTaskStatus.Completed, WorkTaskStatus.Assigned), recorder.Transitions);
+        Assert.DoesNotContain(recorder.States, state => state.Asking == WorkTaskStatus.Completed);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(AgentRole.Tester, "must be from a Reviewer")]
+    [Xunit.InlineData(AgentRole.Reviewer, "has no earlier Developer")]
+    public void Routing_requires_a_reviewer_with_an_earlier_developer(AgentRole askingRole, string reason)
+    {
+        var (kernel, goal, asking, request, _) = QuestionRound(askingRole, AgentRole.Developer);
+
+        AssertRouteRefused(kernel, goal, asking, request, reason);
+    }
+
+    [Xunit.Fact]
+    public void Routing_refuses_a_running_task_downstream_of_the_developer()
+    {
+        var (kernel, goal, _, reviewer, request, tester) = DeveloperRouteRound();
+        kernel.RecordTaskDispatch(goal.Id, tester.Id, new TaskDispatchRecord("tester", "worker.exe", "repo", request.RequestedAt));
+        kernel.RecordTaskProcessStarted(goal.Id, tester.Id,
+            new TaskProcessRecord(12345, "worker.exe", "repo", "out.log", "err.log", "exit.txt", request.RequestedAt, null, null));
+        Assert.True(tester.LastProcess!.IsRunning);
+
+        AssertRouteRefused(kernel, goal, reviewer, request, "downstream Tester task");
+    }
+
+    [Xunit.Fact]
+    public void Routing_and_reopen_are_mutually_exclusive()
+    {
+        var (kernel, goal, _, reviewer, request, _) = DeveloperRouteRound();
+
+        AssertRouteRefused(kernel, goal, reviewer, request, "Cannot combine --reopen and --route-developer", reopen: true);
+    }
+
+    private static void AssertRouteRefused(AgentOrchestratorKernel kernel, Goal goal, TaskSpec asking,
+        HumanInputRequest request, string reason, bool reopen = false)
+    {
+        var timelineStart = goal.Timeline.Count;
+        var prediction = Assert.Throws<InvalidOperationException>(() =>
+            kernel.PredictHumanInputAnswerOutcome(request.Id, reopen: reopen, routeDeveloper: true));
+        var submission = Assert.Throws<InvalidOperationException>(() =>
+            kernel.SubmitHumanInputCore(request.Id, Answer, null, HumanInputAnswerOrigin.Operator,
+                supersedeSiblings: true, isAutoDefaulted: false, reopen: reopen, routeDeveloper: true));
+
+        Assert.Contains(reason, submission.Message);
+        Assert.Equal(prediction.Message, submission.Message);
+        Assert.False(request.IsCompleted);
+        Assert.Null(request.Answer);
+        Assert.Equal(WorkTaskStatus.WaitingForHuman, asking.Status);
+        Assert.Equal(timelineStart, goal.Timeline.Count);
+    }
+
+    private static (AgentOrchestratorKernel Kernel, Goal Goal, TaskSpec Developer, TaskSpec Reviewer,
+        HumanInputRequest Request, TaskSpec Tester) DeveloperRouteRound()
+    {
+        var clock = new FakeClock();
+        var kernel = new AgentOrchestratorKernel(clock);
+        var earlierDeveloper = new TaskSpec(TaskId.New(), "Prepare the original candidate.", AgentRole.Developer);
+        var developer = new TaskSpec(TaskId.New(), "Prepare the current candidate.", AgentRole.Developer);
+        var reviewer = new TaskSpec(TaskId.New(), "Review the candidate.", AgentRole.Reviewer);
+        var tester = new TaskSpec(TaskId.New(), "Test the candidate.", AgentRole.Tester);
+        var goal = kernel.CreateGoal("Clarify the candidate contract.", [earlierDeveloper, developer, reviewer, tester]);
+        kernel.ActivateGoal(goal.Id, DefaultAgents());
+        kernel.ReportTaskProgress(goal.Id, earlierDeveloper.Id, WorkTaskStatus.Completed, "Original candidate ready.");
+        kernel.ReportTaskProgress(goal.Id, developer.Id, WorkTaskStatus.Completed, "Current candidate ready.");
+        kernel.RecordTaskDispatch(goal.Id, reviewer.Id, new TaskDispatchRecord("reviewer", "worker.exe", "repo", clock.UtcNow));
+        var request = kernel.RequestHumanInput(goal.Id, reviewer.Id, "Which contract applies?", HumanWaitKind.SpecClarification);
+        kernel.RecordTaskVerification(goal.Id, reviewer.Id, PassedVerification(clock.UtcNow));
+        Assert.Equal(WorkTaskStatus.WaitingForHuman, reviewer.Status);
+        Assert.True(Assert.IsType<TaskVerificationRecord>(reviewer.LastVerification).Succeeded);
+        return (kernel, goal, developer, reviewer, request, tester);
+    }
+
     private static (AgentOrchestratorKernel Kernel, Goal Goal, TaskSpec Asking, HumanInputRequest Request, TaskSpec Other)
         QuestionRound(AgentRole askingRole, AgentRole otherRole)
     {
@@ -152,7 +297,8 @@ public sealed class AnswerReopenOptionTests
     private static TaskVerificationRecord PassedVerification(DateTimeOffset at) =>
         new("verify", "repo", 0, "passed", "", at);
 
-    private sealed class SubmissionEvents(TaskSpec asking, TaskSpec downstream) : IGoalLifecycleEventWriter
+    private sealed class SubmissionEvents(TaskSpec asking, TaskSpec downstream, Action<ProgressEvent?>? observe = null)
+        : IGoalLifecycleEventWriter
     {
         private readonly List<ProgressEvent> _timeline = [];
         public List<(TaskId Task, WorkTaskStatus From, WorkTaskStatus To)> Transitions { get; } = [];
@@ -166,12 +312,14 @@ public sealed class AnswerReopenOptionTests
         {
             _timeline.Add(entry);
             States.Add((asking.Status, downstream.Status));
+            observe?.Invoke(entry);
         }
 
         public void AppendTaskStatusTransition(GoalId goalId, TaskId taskId, WorkTaskStatus from, WorkTaskStatus to, string site)
         {
             Transitions.Add((taskId, from, to));
             States.Add((asking.Status, downstream.Status));
+            observe?.Invoke(null);
         }
 
         public void AppendGoalCreated(GoalId goalId, string objective) { }
