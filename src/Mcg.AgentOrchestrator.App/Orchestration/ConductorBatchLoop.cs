@@ -1720,9 +1720,10 @@ internal sealed partial class ConductorBatchLoop
             _stepLedger.EnterPhase("walk");
             var goalWalkCpuStart = ReadProcessCpu();
             walkPass.GlanceDurationStats = drain.IsDraining || _progressiveReviewGlances is null
-                ? Array.Empty<TaskDurationStatsRecord>()
-                : kernel.BuildTaskDurationStats();
-            var walkOrder = drain.IsDraining ? Array.Empty<Goal>() : FinishedEvidenceWalkPromotion.Order(GoalWalkOrder.Order(eligible), driver, policy);
+                ? Array.Empty<TaskDurationStatsRecord>() : kernel.BuildTaskDurationStats();
+            var walkOrder = drain.IsDraining ? Array.Empty<Goal>() : FinishedEvidenceWalkPromotion.Order(
+                GoalWalkOrder.Order(eligible), driver, policy, (goal, ex) => EmitProgress(
+                    $"GOAL_WALK_PROMOTION_FAILED tick={totalTicks} goal={ShortGoalId(goal.Id.Value)} exception={ex.GetType().Name} message={SanitizeReason(ex.Message)}", tickLines));
             if (drain.IsDraining)
             {
                 foreach (var goal in drainGoals.Where(goal => goal.Tasks.Any(ConductorDrainSignal.DispatchNeedsReconciliation)))
@@ -1747,7 +1748,6 @@ internal sealed partial class ConductorBatchLoop
                 {
                     break;
                 }
-
                 WalkGoal(goal, walkPass);
             }
             goalWalkClock.Stop();

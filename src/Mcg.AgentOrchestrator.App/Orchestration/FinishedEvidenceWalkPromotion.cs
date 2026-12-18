@@ -6,7 +6,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class FinishedEvidenceWalkPromotion
 {
     internal static IReadOnlyList<Goal> Order(
-        IReadOnlyList<Goal> walkOrder, ConductorDriver driver, ConductorAutonomyPolicy policy)
+        IReadOnlyList<Goal> walkOrder, ConductorDriver driver, ConductorAutonomyPolicy policy,
+        Action<Goal, Exception> reportReadFailure)
     {
         var ordered = new Goal[walkOrder.Count];
         var withoutFinishedEvidence = new List<Goal>();
@@ -24,7 +25,19 @@ internal static class FinishedEvidenceWalkPromotion
                 currentLevel = level;
             }
 
-            if (ConductorSelfRelaunchDrainIdleGoals.HasCurrentFinishedPreReviewEvidence(goal, driver, policy))
+            bool hasFinishedEvidence;
+            try
+            {
+                hasFinishedEvidence = ConductorSelfRelaunchDrainIdleGoals.HasCurrentFinishedPreReviewEvidence(goal, driver, policy);
+            }
+            catch (Exception ex)
+            {
+                // A failed ordering read leaves the goal for the ordinary walk.
+                reportReadFailure(goal, ex);
+                hasFinishedEvidence = false;
+            }
+
+            if (hasFinishedEvidence)
                 ordered[nextIndex++] = goal;
             else
                 withoutFinishedEvidence.Add(goal);

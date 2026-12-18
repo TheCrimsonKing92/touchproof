@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -10,6 +11,7 @@ public sealed class FinishedEvidenceWalkPromotionTests : ConductorBatchLoopTests
     private readonly ConductorParallelAcceptanceAttemptCompletionGateForTests _completion = new();
     private readonly ConductorDriver _driver;
     private PreReviewEvidenceContext _context = ConductorDriverTests.FocusedPreReviewContext("current-candidate");
+    private GoalId? _unreadableContextGoalId;
 
     public FinishedEvidenceWalkPromotionTests(ITestOutputHelper output) : base(output)
     {
@@ -20,7 +22,9 @@ public sealed class FinishedEvidenceWalkPromotionTests : ConductorBatchLoopTests
         _driver = ConductorDriverTests.MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             focusedEvidenceAttemptCoordinator: focused,
-            getPreReviewEvidenceContext: _ => _context,
+            getPreReviewEvidenceContext: goal => goal.Id == _unreadableContextGoalId
+                ? throw new InvalidOperationException("Evidence context read failed.")
+                : _context,
             runFocusedEvidence: (_, request) => ConductorDriverTests.PassingPreReviewEvidence(request),
             recordPreReviewEvidence: (goalId, taskId, receipt) => _kernel.RecordPreReviewEvidence(goalId, taskId, receipt),
             executionDirectory: _root);
@@ -62,10 +66,13 @@ public sealed class FinishedEvidenceWalkPromotionTests : ConductorBatchLoopTests
         var aged = _kernel.CreateGoal("Normal promoted by dispatch overtakes");
         for (var overtake = 0; overtake < 3; overtake++)
             GoalEffectivePriorityIndex.IncrementDispatchOvertakes(aged);
-        var walkOrder = GoalWalkOrder.Order([normal, finished, aged]);
+        var critical = StartPreReviewEvidence("Critical with finished evidence");
+        CompleteEvidence(critical);
+        _kernel.SetGoalPriority(critical.Id, GoalPriority.Critical, "test", "setup");
+        var walkOrder = GoalWalkOrder.Order([normal, finished, aged, critical]);
 
-        Assert.Equal(new[] { aged, normal, finished }, walkOrder);
-        Assert.Equal(new[] { aged, finished, normal }, Promote(walkOrder));
+        Assert.Equal(new[] { aged, critical, normal, finished }, walkOrder);
+        Assert.Equal(new[] { critical, aged, finished, normal }, Promote(walkOrder));
     }
 
     [Xunit.Fact]
@@ -112,6 +119,24 @@ public sealed class FinishedEvidenceWalkPromotionTests : ConductorBatchLoopTests
     }
 
     [Xunit.Fact]
+    public void SupersededAttemptStopsPromotingItsGoal()
+    {
+        var first = _kernel.CreateGoal("First without evidence");
+        var evidence = StartPreReviewEvidence("Evidence to supersede");
+        CompleteEvidence(evidence);
+        var walkOrder = GoalWalkOrder.Order([first, evidence]);
+        Assert.Equal(new[] { evidence, first }, Promote(walkOrder));
+
+        var coordinator = _driver.FocusedEvidenceAttemptCoordinator;
+        var attempt = Assert.IsType<ConductorParallelAcceptanceAttempt>(coordinator.TryReadLatest(evidence.Id.Value));
+        File.WriteAllText(attempt.MetadataPath, JsonSerializer.Serialize(
+            attempt with { SupersededBy = "successor-attempt" }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+        Assert.Equal("successor-attempt", coordinator.TryReadLatest(evidence.Id.Value)?.SupersededBy);
+        Assert.Equal(walkOrder, Promote(walkOrder));
+    }
+
+    [Xunit.Fact]
     public void RunningAttemptPromotesOnlyAfterATerminalArtifactAppears()
     {
         var first = _kernel.CreateGoal("First without evidence");
@@ -129,8 +154,30 @@ public sealed class FinishedEvidenceWalkPromotionTests : ConductorBatchLoopTests
         Assert.Equal(new[] { evidence, first }, Promote(walkOrder));
     }
 
+    [Xunit.Fact]
+    public void EvidenceContextReadFailureReportsFaultAndKeepsBaselineOrder()
+    {
+        var first = _kernel.CreateGoal("First without evidence");
+        var evidence = StartPreReviewEvidence("Finished evidence with an unreadable context");
+        var last = _kernel.CreateGoal("Last without evidence");
+        CompleteEvidence(evidence);
+        var walkOrder = GoalWalkOrder.Order([first, evidence, last]);
+        Assert.Equal(new[] { evidence, first, last }, Promote(walkOrder));
+        _unreadableContextGoalId = evidence.Id;
+        var failures = new List<(Goal Goal, Exception Error)>();
+
+        var promoted = FinishedEvidenceWalkPromotion.Order(walkOrder, _driver, ConductorAutonomyPolicy.Permissive,
+            (goal, error) => failures.Add((goal, error)));
+
+        Assert.Equal(walkOrder, promoted);
+        var failure = Assert.Single(failures);
+        Assert.Same(evidence, failure.Goal);
+        Assert.IsType<InvalidOperationException>(failure.Error);
+    }
+
     private IReadOnlyList<Goal> Promote(IReadOnlyList<Goal> walkOrder) =>
-        FinishedEvidenceWalkPromotion.Order(walkOrder, _driver, ConductorAutonomyPolicy.Permissive);
+        FinishedEvidenceWalkPromotion.Order(walkOrder, _driver, ConductorAutonomyPolicy.Permissive,
+            (_, error) => throw new InvalidOperationException("Unexpected evidence context read failure.", error));
 
     private Goal StartPreReviewEvidence(string objective)
     {
