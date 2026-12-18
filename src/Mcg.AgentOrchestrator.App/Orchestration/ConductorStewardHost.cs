@@ -267,7 +267,7 @@ internal sealed partial class ConductorStewardHost
                         item.OccurredAt == claim.Trigger.OccurredAt);
                     if (!current)
                     {
-                        _triggers.MarkServiced(claim.Key, "no-action", null);
+                        _triggers.MarkServiced(claim.Key, ConductorStewardTriggerStore.SupersededOutcome, null);
                         Record(claim.Trigger, "no-action", "trigger-superseded", null);
                         _running = null;
                     }
@@ -422,7 +422,7 @@ internal sealed partial class ConductorStewardHost
         }
         if (HarvestTriggerSuperseded(goal, trigger))
         {
-            _triggers.MarkServiced(stored.Key, "no-action", null);
+            _triggers.MarkServiced(stored.Key, ConductorStewardTriggerStore.SupersededOutcome, null);
             Record(trigger, "no-action", "trigger-superseded", null);
             return;
         }
