@@ -19,11 +19,12 @@ internal sealed partial class ConductorConflictIntegration(
 {
     internal const string OperationName = "conductor:conflict-integration";
     private const string BlockerRetryOperation = "conductor:conflict-round-blocker-retry";
+    private const string BriefScopePermission = "You may also edit files covered by these task brief scope entries:";
     private sealed record Round(string OriginalHead, string MainSha, string[] ConflictPaths,
         string DeveloperTaskId, string[] LandingGoalPrefixes, DateTimeOffset? RetryAt = null, bool Admitted = false,
         string? BuildCheck = null, string? RoundId = null, ScopeDecision[]? ScopeDecisions = null,
         bool ScopeRequired = false, AdmissionScope? Admission = null, bool QueuedDispatch = false);
-    private sealed record RoundNotes(string Instruction, string Diff);
+    private sealed record RoundNotes(string MergeBase, string Diff);
     private sealed record BlockerRetryClaim(string DeveloperTaskId, DateTimeOffset? RetryAt = null,
         DateTimeOffset? OriginalRetryAt = null, AdmissionScope? Admission = null);
 
@@ -59,6 +60,8 @@ internal sealed partial class ConductorConflictIntegration(
         }
         var paths = tree.ConflictPaths.Order(StringComparer.Ordinal).ToArray();
         var notes = BuildNote(worktree, original, main, paths, objectiveReader ?? ReadObjective, out var prefixes);
+        var instruction = RenderConflictRoundInstruction(worktree, paths, original, main, notes.MergeBase,
+            CaptureBriefScope(goal, developer));
         var round = new Round(original, main, paths, developer.Id.Value, prefixes, RoundId: Guid.NewGuid().ToString("N"));
         Save(goal, round, GoalOperationStatus.Begin);
         try
@@ -71,7 +74,7 @@ internal sealed partial class ConductorConflictIntegration(
             Save(goal, round, GoalOperationStatus.Failed);
             return (false, "Developer retry failed: " + exception.Message);
         }
-        kernel.RecordTaskNote(goal.Id, developer.Id, notes.Instruction);
+        kernel.RecordTaskNote(goal.Id, developer.Id, instruction);
         return (true, "conductor integration recorded; Developer retried for " + string.Join(", ", paths));
     }
 
@@ -96,6 +99,7 @@ internal sealed partial class ConductorConflictIntegration(
                 resumed = resumed with { Admission = CaptureAdmissionScope(goal, task, round) };
                 SaveBlockerRetry(goal, roundId, claim with { Admission = resumed.Admission });
                 RecordAdmittedScopeNote(goal, task, round, resumed.Admission!);
+                ReconcileBriefScopeInstruction(goal, task, round, resumed.Admission!);
             }
             return AdmittedResult(round, resumed.Admission!);
         }
@@ -159,7 +163,8 @@ internal sealed partial class ConductorConflictIntegration(
                 return false;
 
             var mergeBase = Run(worktree, "merge-base", round.OriginalHead, round.MainSha).Trim();
-            var instruction = RenderConflictRoundInstruction(worktree, round.ConflictPaths, round.OriginalHead, round.MainSha, mergeBase);
+            var instruction = RenderConflictRoundInstruction(worktree, round.ConflictPaths, round.OriginalHead,
+                round.MainSha, mergeBase, CaptureBriefScope(goal, developer));
             var note = instruction + "\nThe previous result wrongly reported this round's own merge markers as pre-existing: " + blocker;
             var claim = new BlockerRetryClaim(developer.Id.Value, OriginalRetryAt: developer.LatestRetryAt);
             if (!TryClaimBlockerRetry(goal, roundId, claim)) return false;
@@ -371,11 +376,15 @@ internal sealed partial class ConductorConflictIntegration(
         var tree = mergeTree.Output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
         if (mergeTree.DrainTimedOut || mergeTree.ExitCode is not (0 or 1) || tree is null || tree.Length != 40 || !tree.All(Uri.IsHexDigit))
             return "scope check: could not read original merge tree";
+        var admission = ValidatedAdmissionScope(goalId, round);
+        var mergePaths = round.ConflictPaths.Concat(admission?.Paths ?? []);
+        var briefScope = admission?.BriefScope ?? [];
         var outside = Run(worktree, "diff", "--name-only", "-z", tree, head).Split('\0', StringSplitOptions.RemoveEmptyEntries)
-            .Except(round.ConflictPaths.Concat(AdmittedPaths(goalId, round)), StringComparer.Ordinal).ToArray();
+            .Except(mergePaths, StringComparer.Ordinal)
+            .Where(path => !IsWithinBriefScope(path, briefScope)).ToArray();
         if (outside.Length > 0) return "scope check: changed outside recorded paths: " + string.Join(", ", outside);
         if (GitCli.IsWorktreeDirty(worktree)) return "resolution worktree is dirty";
-        foreach (var path in round.ConflictPaths.Concat(AdmittedPaths(goalId, round)).Distinct(StringComparer.Ordinal))
+        foreach (var path in mergePaths.Distinct(StringComparer.Ordinal))
         {
             // A resolved deletion has no blob to scan.
             if (Run(worktree, "ls-tree", head, "--", path).Length == 0) continue;
@@ -401,12 +410,18 @@ internal sealed partial class ConductorConflictIntegration(
         if (round.QueuedDispatch)
         {
             queuedNotes ??= BuildNote(worktree, round.OriginalHead, round.MainSha, round.ConflictPaths, objectiveReader ?? ReadObjective, out _);
+            var instruction = RenderConflictRoundInstruction(worktree, round.ConflictPaths, round.OriginalHead,
+                round.MainSha, queuedNotes.MergeBase, admission.BriefScope);
             var recordedNotes = goal.Timeline.Where(evt => evt.TaskId == task.Id && evt.Kind == ProgressKind.TaskNote)
                 .Select(evt => evt.Message).ToHashSet(StringComparer.Ordinal);
-            if (!recordedNotes.Contains(queuedNotes.Instruction))
-                kernel.RecordTaskNote(goal.Id, task.Id, queuedNotes.Instruction);
+            if (!recordedNotes.Contains(instruction))
+                kernel.RecordTaskNote(goal.Id, task.Id, instruction);
             if (!recordedNotes.Contains(queuedNotes.Diff))
                 kernel.RecordTaskNote(goal.Id, task.Id, queuedNotes.Diff);
+        }
+        else
+        {
+            ReconcileBriefScopeInstruction(goal, task, round, admission);
         }
         return AdmittedResult(round, admission);
     }
@@ -420,15 +435,36 @@ internal sealed partial class ConductorConflictIntegration(
                 "This admission's captured authority is recorded in the integration journal.");
     }
 
+    private void ReconcileBriefScopeInstruction(Goal goal, TaskSpec task, Round round, AdmissionScope admission)
+    {
+        var prefix = $"Integration brief scope at admission for round {round.RoundId}.";
+        var latestInstruction = goal.Timeline.LastOrDefault(evt => evt.TaskId == task.Id &&
+            evt.Kind == ProgressKind.TaskNote &&
+            (evt.Message.StartsWith(PromptContextFormatter.ConflictRoundInstructionPrefix, StringComparison.Ordinal) ||
+             evt.Message.StartsWith(prefix, StringComparison.Ordinal)))?.Message;
+        var briefScope = admission.BriefScope ?? [];
+        if (briefScope.Length == 0 && latestInstruction?.Contains(BriefScopePermission, StringComparison.Ordinal) != true)
+            return;
+
+        var instruction = briefScope.Length > 0 ? BriefScopeInstruction(briefScope)
+            : "Edit only the recorded conflict paths and any operator-approved paths.";
+        if (latestInstruction?.Contains(instruction, StringComparison.Ordinal) != true)
+            kernel.RecordTaskNote(goal.Id, task.Id, $"{prefix} {instruction} This replaces earlier brief scope instructions for this round.");
+    }
+
     private static AdmissionScope CaptureAdmissionScope(Goal goal, TaskSpec task, Round round) =>
         new(goal.Id.Value, round.RoundId, round.OriginalHead, round.MainSha, task.LatestRetryAt,
             ActiveApprovals(round).Select(item => item.IntentId).ToArray(),
             ActiveApprovals(round).SelectMany(item => item.Request.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
-            task.DispatchHistory.Count + 1);
+            task.DispatchHistory.Count + 1,
+            BriefScope: CaptureBriefScope(goal, task));
 
     private static DeveloperBranchIntegrationResult AdmittedResult(Round round, AdmissionScope admission) =>
         new(DeveloperBranchIntegrationStatus.ConflictAdmitted, "Conductor admitted integration merge; edit only " +
-            string.Join(", ", round.ConflictPaths.Concat(admission.Paths)),
+            string.Join(", ", round.ConflictPaths.Concat(admission.Paths)) +
+            (admission.BriefScope is { Length: > 0 } briefScope
+                ? " and files covered by task brief scope entries " + string.Join(", ", briefScope)
+                : ""),
             round.ConflictPaths, round.OriginalHead, round.MainSha, round.OriginalHead) { ApprovedAdditionalPaths = admission.Paths };
 
     private Round? OpenRound(Goal goal) =>
@@ -540,10 +576,11 @@ internal sealed partial class ConductorConflictIntegration(
             if (omitted > 0) note.AppendLine($"{omitted} more lines omitted");
         }
         prefixes = goals.Order(StringComparer.Ordinal).ToArray();
-        return new(RenderConflictRoundInstruction(worktree, paths, original, main, mergeBase), note.ToString().TrimEnd());
+        return new(mergeBase, note.ToString().TrimEnd());
     }
 
-    internal static string RenderConflictRoundInstruction(string worktree, IReadOnlyList<string> paths, string goalHead, string main, string mergeBase)
+    internal static string RenderConflictRoundInstruction(string worktree, IReadOnlyList<string> paths, string goalHead,
+        string main, string mergeBase, IReadOnlyList<string>? briefScope = null)
     {
         var mainId = Run(worktree, "rev-parse", "--short", main).Trim();
         var baseId = Run(worktree, "rev-parse", "--short", mergeBase).Trim();
@@ -557,7 +594,10 @@ internal sealed partial class ConductorConflictIntegration(
         AddCommits("Main", main);
         lines.Add("Preserve the behavior from both sides in each conflict block. The round succeeds only when every listed path is resolved without conflict markers, the merge completes as a two-parent commit with the original goal head and recorded main as its parents, the worktree is clean, and the build check passes.");
         lines.Add("Check for <<<<<<<, |||||||, ======= and >>>>>>> markers before finishing. Leave the merge for the conductor's commit step. Do not abort, reset or commit it yourself.");
-        lines.Add("Edit only the listed paths. Before editing any other path, request integration scope through HUMAN_INPUT with the exact path and wait for an approved integration-scope amendment naming it.");
+        var allowedEdits = briefScope is { Count: > 0 }
+            ? BriefScopeInstruction(briefScope)
+            : "Edit only the listed paths.";
+        lines.Add(allowedEdits + " Before editing any other path, request integration scope through HUMAN_INPUT with the exact path and wait for an approved integration-scope amendment naming it.");
         return string.Join('\n', lines);
 
         void AddCommits(string side, string head)
@@ -571,6 +611,10 @@ internal sealed partial class ConductorConflictIntegration(
                 lines.AddRange(commits.Select(commit => "- " + commit));
         }
     }
+
+    private static string BriefScopeInstruction(IReadOnlyList<string> entries) =>
+        "This round carries open findings. " + BriefScopePermission + " " +
+        string.Join(", ", entries) + ".";
 
     private sealed record RestoreResult(bool Restored, string? StaleHead = null,
         string? PreservedRef = null, string? PreservationFailure = null, string? RestoreFailure = null);

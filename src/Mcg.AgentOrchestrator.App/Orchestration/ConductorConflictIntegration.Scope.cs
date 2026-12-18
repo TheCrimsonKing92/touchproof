@@ -11,7 +11,8 @@ internal sealed partial class ConductorConflictIntegration
     private sealed record ScopeDecision(string IntentId, string IdempotencyKey, string PayloadJson, IntegrationScopeAuthorization Request,
         string Actor, string Channel, string AuthenticationAssurance, DateTimeOffset RequestedAt, DateTimeOffset AppliedAt);
     private sealed record AdmissionScope(string GoalId, string? RoundId, string OriginalHead, string MainSha,
-        DateTimeOffset? RetryAt, string[] ApprovalIds, string[] Paths, int? DispatchOrdinal = null);
+        DateTimeOffset? RetryAt, string[] ApprovalIds, string[] Paths, int? DispatchOrdinal = null,
+        string[]? BriefScope = null);
 
     private static bool IsCurrentAdmission(Round round, TaskSpec task)
     {
@@ -105,9 +106,9 @@ internal sealed partial class ConductorConflictIntegration
             !(round.ScopeDecisions ?? []).Any(revoke => revoke.Request.Action == IntegrationScopeAction.Revoke &&
                 revoke.Request.ApprovalId == item.IntentId));
 
-    private static string[] AdmittedPaths(string goalId, Round round)
+    private static AdmissionScope? ValidatedAdmissionScope(string goalId, Round round)
     {
-        if (round.Admission is not { } admission) return []; // Legacy rounds grant only original conflicts.
+        if (round.Admission is not { } admission) return null; // Legacy rounds grant only original conflicts.
         if (admission.GoalId != goalId || admission.RoundId != round.RoundId || admission.OriginalHead != round.OriginalHead ||
             admission.MainSha != round.MainSha || admission.RetryAt != round.RetryAt)
             throw new InvalidOperationException("Integration admission scope identity mismatch.");
@@ -117,7 +118,42 @@ internal sealed partial class ConductorConflictIntegration
             item.Request.MainSha != round.MainSha) ||
             !SamePaths(admission.Paths, grants.SelectMany(item => item.Request.Paths).Distinct(StringComparer.Ordinal)))
             throw new InvalidOperationException("Integration admission scope lacks matching approval provenance.");
-        return admission.Paths;
+        return admission;
+    }
+
+    private static string[] CaptureBriefScope(Goal goal, TaskSpec task)
+    {
+        // Verification tasks belong to the Developer phase preceding them.
+        var findings = goal.Tasks.SkipWhile(candidate => candidate.Id != task.Id).Skip(1)
+            .TakeWhile(candidate => candidate.RequiredRole != AgentRole.Developer)
+            .Where(candidate => candidate.RequiredRole is AgentRole.Tester or AgentRole.Reviewer)
+            .GroupBy(candidate => candidate.RequiredRole)
+            .SelectMany(role => role.SelectMany(candidate => candidate.VerificationHistory)
+                .Where(verification => verification.MergedReviewFindings is not null)
+                .OrderBy(verification => verification.CompletedAt)
+                .LastOrDefault()?.MergedReviewFindings ?? []);
+        if (ReviewFindings.GetEffectiveOpenFindings(findings, goal.EffectiveAcceptanceCriteriaCorrections).Count == 0)
+            return [];
+
+        return GoalFileScopeInference.FromTextParts(
+                string.IsNullOrWhiteSpace(task.VerificationPlan)
+                    ? [task.Description]
+                    : [task.Description, task.VerificationPlan!],
+                64_000,
+                out _)
+            .Where(scope => scope.IsTrusted)
+            .Select(scope => scope.Path.TrimEnd('/'))
+            .Where(IsSafeScopePath)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static bool IsWithinBriefScope(string path, IReadOnlyList<string> briefScope)
+    {
+        var normalized = RepositoryPathOverlap.Normalize(path);
+        return briefScope.Any(entry => normalized.Equals(entry, StringComparison.OrdinalIgnoreCase) ||
+            normalized.StartsWith(entry + "/", StringComparison.OrdinalIgnoreCase));
     }
 
     private DeveloperBranchIntegrationResult RequireScope(Goal goal, Round round)
@@ -192,10 +228,7 @@ internal sealed partial class ConductorConflictIntegration
         foreach (var path in paths)
         {
             var file = path.Replace('\\', '/');
-            var segments = file.Split('/');
-            if (string.IsNullOrWhiteSpace(file) || Path.IsPathRooted(file) || file.IndexOfAny(['*', '?', ':', '\0', '\r', '\n']) >= 0 ||
-                segments.Any(item => item is "" or "." or ".." || item.TrimEnd(' ', '.') != item || item.Equals(".git", StringComparison.OrdinalIgnoreCase)) ||
-                segments[0].StartsWith(".orchestrator", StringComparison.OrdinalIgnoreCase))
+            if (!IsSafeScopePath(file))
                 throw new InvalidOperationException("Integration scope accepts exact repository files, without metadata, traversal, directories or globs.");
             var absolute = Path.GetFullPath(file, worktree);
             if (!absolute.StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) || Directory.Exists(absolute))
@@ -206,5 +239,13 @@ internal sealed partial class ConductorConflictIntegration
             normalized.Add(file);
         }
         return normalized.Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private static bool IsSafeScopePath(string path)
+    {
+        var segments = path.Split('/');
+        return !string.IsNullOrWhiteSpace(path) && !Path.IsPathRooted(path) && path.IndexOfAny(['*', '?', ':', '\0', '\r', '\n']) < 0 &&
+            !segments.Any(item => item is "" or "." or ".." || item.TrimEnd(' ', '.') != item || item.Equals(".git", StringComparison.OrdinalIgnoreCase)) &&
+            !segments[0].StartsWith(".orchestrator", StringComparison.OrdinalIgnoreCase);
     }
 }
