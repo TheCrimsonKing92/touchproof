@@ -73,6 +73,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var repositoryStateCauseLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(InProcessGitFunnelRepositoryStateCauseParityTests).FullName!));
         Assert.StartsWith("Balanced ", repositoryStateCauseLane.Name, StringComparison.Ordinal);
+        var mainShardPlanFeedLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(MainVerificationShardPlanFeedTests).FullName!));
+        Assert.StartsWith("Balanced ", mainShardPlanFeedLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,
