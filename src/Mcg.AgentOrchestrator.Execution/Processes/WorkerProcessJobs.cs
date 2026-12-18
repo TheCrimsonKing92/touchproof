@@ -2704,6 +2704,7 @@ public static partial class WorkerProcessJobs
     private static bool TryGetParentProcessId(int processId, out int parentProcessId)
     {
         parentProcessId = 0;
+        KnownProcessReader.RecordSnapshot();
         var snapshot = CreateToolhelp32Snapshot(0x00000002, 0);
         if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1))
         {

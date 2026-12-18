@@ -7,6 +7,24 @@ internal sealed record GateLaneReceipt(
     GateLoadSample CpuMilliseconds, GateLoadSample PeakMemoryBytes, GateLoadSample IoBytes,
     string? AccountingSource, GateLoadSample HostAvailableMemoryMb)
 {
+    internal static object ImageAccountingField(AcceptanceCheckResult result, bool remote = false)
+    {
+        try
+        {
+            if (remote) return GateJobImageAccounting.Result.Unavailable("remote").ToReceiptField();
+            if (result.TestResultIsExplicitCrossAttemptReuse)
+                return GateJobImageAccounting.Result.Unavailable("reused").ToReceiptField();
+            if (result.ChildProcessId is not { } pid)
+                return GateJobImageAccounting.Result.Unavailable("no-child").ToReceiptField();
+            return (GateJobImageAccounting.TryTake(pid, result.ChildProcessStartedAt) ??
+                GateJobImageAccounting.Result.Unavailable("collector-error", "result-not-found")).ToReceiptField();
+        }
+        catch (Exception error)
+        {
+            return GateJobImageAccounting.Result.Unavailable("collector-error", error.GetType().Name).ToReceiptField();
+        }
+    }
+
     internal static GateLaneReceipt FromSummary(
         string laneName, int runOrdinal, TimeSpan wall, string? summary, GateLoadSample memory)
     {
