@@ -54,8 +54,7 @@ public sealed class PlannerOutputContractTestsBareNewMarker : WorkerDispatchTest
         const string heading = "## Target seams and symbols";
         var bodyStart = plan.IndexOf(heading, StringComparison.Ordinal) + heading.Length;
         var bodyEnd = plan.IndexOf("\n## ", bodyStart, StringComparison.Ordinal);
-        // Short markers still need a substantive section body; keep their suffix unchanged.
-        var sectionLine = line.Length < 40 ? "Target seam: " + line : line;
-        return plan[..bodyStart] + "\n\n" + sectionLine + "\n" + plan[bodyEnd..];
+        const string targetContext = "The planner validates the cited path against the repository.";
+        return plan[..bodyStart] + "\n\n" + targetContext + "\n" + line + "\n" + plan[bodyEnd..];
     }
 }
