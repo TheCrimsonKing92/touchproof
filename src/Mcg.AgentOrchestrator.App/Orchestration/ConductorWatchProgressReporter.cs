@@ -257,12 +257,18 @@ internal sealed partial class ConductorWatchProgressReporter
             commit = commit[..12];
         }
 
+        var deliversFiles = ConductorWatchRoleDeliverable.DeliversCommittedFiles(previous.Role);
+        var files = deliversFiles ? $"{previous.ChangedFileCount}" : "n/a";
+        var elapsed = FormatDuration(previous.Elapsed);
         var machine =
             $"WATCH_TRANSITION goal={previous.GoalPrefix} {previous.Role}=✓ commit={commit} " +
-            $"files={previous.ChangedFileCount} elapsed={FormatDuration(previous.Elapsed)} next={next.RequiredRole} task={TaskDisplayNumber.Resolve(goal, next.Id)}/{goal.Tasks.Count}";
+            $"files={files} elapsed={elapsed} next={next.RequiredRole} task={TaskDisplayNumber.Resolve(goal, next.Id)}/{goal.Tasks.Count}";
         var humanCommit = commit == "unknown" ? commit : commit[..Math.Min(7, commit.Length)];
+        var deliverable = deliversFiles
+            ? $"committed {humanCommit} ({FormatFileCount(previous.ChangedFileCount)}, {elapsed})"
+            : $"plan recorded in task ({elapsed})";
         var human =
-            $"[{previous.GoalPrefix}] {previous.Role} - committed {humanCommit} ({FormatFileCount(previous.ChangedFileCount)}, {FormatDuration(previous.Elapsed)}) -> {next.RequiredRole} dispatched";
+            $"[{previous.GoalPrefix}] {previous.Role} - {deliverable} -> {next.RequiredRole} dispatched";
         return [machine, human];
     }
 
@@ -292,13 +298,19 @@ internal sealed partial class ConductorWatchProgressReporter
         }
 
         var taskNumber = TaskDisplayNumber.Resolve(goal, priorTask.Id);
+        var deliversFiles = ConductorWatchRoleDeliverable.DeliversCommittedFiles(previous.Role);
+        var files = deliversFiles ? $"{previous.ChangedFileCount}" : "n/a";
+        var elapsed = FormatDuration(previous.Elapsed);
         var machine =
             $"WATCH_TRANSITION goal={previous.GoalPrefix} {previous.Role}=✓ commit={commit} " +
-            $"files={previous.ChangedFileCount} elapsed={FormatDuration(previous.Elapsed)} next={next} task={taskNumber}/{goal.Tasks.Count}";
+            $"files={files} elapsed={elapsed} next={next} task={taskNumber}/{goal.Tasks.Count}";
         var humanCommit = commit == "unknown" ? commit : commit[..Math.Min(7, commit.Length)];
+        var deliverable = deliversFiles
+            ? $"committed {humanCommit} ({FormatFileCount(previous.ChangedFileCount)}, {elapsed})"
+            : $"plan recorded in task ({elapsed})";
         var humanNext = next == "none" ? "complete" : next;
         var human =
-            $"[{previous.GoalPrefix}] {previous.Role} - committed {humanCommit} ({FormatFileCount(previous.ChangedFileCount)}, {FormatDuration(previous.Elapsed)}) -> {humanNext}";
+            $"[{previous.GoalPrefix}] {previous.Role} - {deliverable} -> {humanNext}";
         return [machine, human];
     }
 
