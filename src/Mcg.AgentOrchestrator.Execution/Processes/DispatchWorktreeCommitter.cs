@@ -62,9 +62,7 @@ internal sealed class DispatchWorktreeCommitter
                 return CommitWorktreeEditsResult.Failed("Orchestrator commit-on-behalf skipped: no commit-worthy dirty paths.");
             }
 
-            var addArgs = new List<string>(dirtyPaths.Count + 3) { "add", "-A", "--" };
-            addArgs.AddRange(dirtyPaths);
-            var add = _runGit(workingDirectory, addArgs.ToArray());
+            var (add, _) = StageFromPathspecFile(workingDirectory, dirtyPaths);
             if (!add.Succeeded || !add.ProcessStarted)
             {
                 var fallback = TryStageUnstagedDirtyPaths(workingDirectory, dirtyPaths);
@@ -100,13 +98,28 @@ internal sealed class DispatchWorktreeCommitter
                     substantive);
             }
 
-            var commitArgs = string.IsNullOrWhiteSpace(body)
-                ? new[] { "commit", "-m", subject }
-                : new[] { "commit", "-m", subject, "-m", body };
-            var commit = _runGit(workingDirectory, commitArgs);
-            return commit.Succeeded
-                ? CommitWorktreeEditsResult.Success
-                : CommitWorktreeEditsResult.FromGitFailure("commit", commitArgs, commit);
+            var messageFile = Path.Combine(GetCommitTempDirectory(workingDirectory), $"commit-message-{Guid.NewGuid():N}.txt");
+            try
+            {
+                var message = string.IsNullOrWhiteSpace(body) ? subject : $"{subject}\n\n{body}";
+                File.WriteAllText(messageFile, message, new UTF8Encoding(false));
+                string[] commitArgs = ["commit", "-F", messageFile];
+                var commit = _runGit(workingDirectory, commitArgs);
+                return commit.Succeeded
+                    ? CommitWorktreeEditsResult.Success
+                    : CommitWorktreeEditsResult.FromGitFailure("commit", commitArgs, commit);
+            }
+            finally
+            {
+                try
+                {
+                    File.Delete(messageFile);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Preserve the commit result or the original write failure.
+                }
+            }
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
         {
@@ -132,6 +145,31 @@ internal sealed class DispatchWorktreeCommitter
             return CommitWorktreeEditsResult.Success;
         }
 
+        var (add, addArgs) = StageFromPathspecFile(workingDirectory, paths);
+        return add.Succeeded && add.ProcessStarted && !add.DrainTimedOut
+            ? CommitWorktreeEditsResult.Success
+            : CommitWorktreeEditsResult.FromGitFailure("add", addArgs, add);
+    }
+
+    private (GitCli.GitResult Result, string[] Arguments) StageFromPathspecFile(
+        string workingDirectory,
+        IReadOnlyList<string> paths)
+    {
+        var pathspecFile = Path.Combine(GetCommitTempDirectory(workingDirectory), $"pathspec-{Guid.NewGuid():N}.nul");
+        try
+        {
+            File.WriteAllText(pathspecFile, string.Join('\0', paths) + '\0', new UTF8Encoding(false));
+            string[] addArgs = ["add", "-A", $"--pathspec-from-file={pathspecFile}", "--pathspec-file-nul"];
+            return (_runGit(workingDirectory, addArgs), addArgs);
+        }
+        finally
+        {
+            File.Delete(pathspecFile);
+        }
+    }
+
+    private static string GetCommitTempDirectory(string workingDirectory)
+    {
         var tempDirectory = OrchestratorTempRoot.GetPurposeDirectory("commit-pathspecs");
         var relativeTemp = Path.GetRelativePath(Path.GetFullPath(workingDirectory), tempDirectory);
         if (!Path.IsPathRooted(relativeTemp) && relativeTemp != ".." &&
@@ -140,20 +178,7 @@ internal sealed class DispatchWorktreeCommitter
             throw new InvalidOperationException("The system temp directory must be outside the worktree.");
         }
 
-        var pathspecFile = Path.Combine(tempDirectory, $"pathspec-{Guid.NewGuid():N}.nul");
-        try
-        {
-            File.WriteAllText(pathspecFile, string.Join('\0', paths) + '\0', new UTF8Encoding(false));
-            string[] addArgs = ["add", "-A", $"--pathspec-from-file={pathspecFile}", "--pathspec-file-nul"];
-            var add = _runGit(workingDirectory, addArgs);
-            return add.Succeeded && add.ProcessStarted && !add.DrainTimedOut
-                ? CommitWorktreeEditsResult.Success
-                : CommitWorktreeEditsResult.FromGitFailure("add", addArgs, add);
-        }
-        finally
-        {
-            File.Delete(pathspecFile);
-        }
+        return tempDirectory;
     }
 
     private static IReadOnlyList<string> ParseUnstagedDirtyPaths(
