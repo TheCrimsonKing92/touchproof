@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Core;
@@ -1042,9 +1043,12 @@ public sealed class MergeTrainAcceptanceStore
         Directory.CreateDirectory(evidenceDirectory);
         var artifacts = new List<AcceptanceCohortEvidenceArtifact>();
         var trxPaths = new List<string>();
+        // The index prefix must sort like the number, so pad to the widest index: D2 put "100-" before "11-".
+        var indexWidth = Math.Max(2, (receipt.GateTestResultPaths.Count - 1).ToString(CultureInfo.InvariantCulture).Length);
         foreach (var source in receipt.GateTestResultPaths.Order(StringComparer.OrdinalIgnoreCase))
         {
-            var target = Path.Combine(evidenceDirectory, $"{trxPaths.Count:D2}-{Path.GetFileName(source)}");
+            var index = trxPaths.Count.ToString("D" + indexWidth.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+            var target = Path.Combine(evidenceDirectory, $"{index}-{Path.GetFileName(source)}");
             File.Copy(source, target);
             trxPaths.Add(Path.GetFullPath(target));
             artifacts.Add(Artifact("trx", target));
