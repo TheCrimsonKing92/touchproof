@@ -17,12 +17,18 @@ internal static class GateHostHeadroomReport
     {
         [JsonIgnore]
         public DateTimeOffset? ObservedAt { get; init; }
+        [JsonIgnore]
+        public string? AttemptKey { get; init; }
+        [JsonIgnore]
+        public double? WallSeconds { get; init; }
     }
     internal sealed record Prediction(double B, double D, double C, double Limit, double PredictedUsage, double Headroom);
+    internal sealed record RejectedCpuDemand(string AttemptId, string AttemptKey, double Demand);
     internal sealed record Result(IReadOnlyList<Gate> Gates, Prediction? Cpu, Prediction? Memory,
         GateHostSpawnLatencyPrediction? SpawnLatency, string Binding, int Skipped)
     {
         internal IReadOnlyList<GateHostOwnerWindow> Owners { get; init; } = [];
+        internal IReadOnlyList<RejectedCpuDemand> RejectedCpuDemands { get; init; } = [];
     }
 
     internal static Result Read(string storePath, int last, int processorCount)
@@ -71,13 +77,21 @@ internal static class GateHostHeadroomReport
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(last);
         var recent = new Queue<Gate>();
+        var sampleSpans = new Dictionary<string, (DateTimeOffset First, DateTimeOffset Last)>(StringComparer.Ordinal);
         var skipped = 0;
         foreach (var line in lines)
         {
-            if (!TryReadLine(line, out var gate))
+            if (!TryReadLine(line, out var gate, out var sample))
             {
                 skipped++;
                 continue;
+            }
+
+            if (sample is { } timestamp)
+            {
+                var (first, lastSample) = sampleSpans.GetValueOrDefault(timestamp.Key, (timestamp.At, timestamp.At));
+                sampleSpans[timestamp.Key] = (timestamp.At < first ? timestamp.At : first,
+                    timestamp.At > lastSample ? timestamp.At : lastSample);
             }
 
             if (gate is null) continue;
@@ -87,20 +101,37 @@ internal static class GateHostHeadroomReport
 
         var gates = recent.Reverse().ToArray();
         var commitLimit = 0d;
-        foreach (var gate in gates)
+        for (var i = 0; i < gates.Length; i++)
+        {
+            var gate = gates[i];
+            // Different extrema establish both a positive span and at least two timestamped samples.
+            if (gate.AttemptKey is { } key && sampleSpans.TryGetValue(key, out var span) && span.Last > span.First)
+                gates[i] = gate with { WallSeconds = (span.Last - span.First).TotalSeconds };
+
             if (TryPeak(gate, "commitLimitBytes", out var peak))
                 commitLimit = Math.Max(commitLimit, peak);
+        }
 
         Prediction? cpu = null;
         Prediction? memory = null;
+        var rejectedCpuDemands = new List<RejectedCpuDemand>();
         foreach (var gate in gates)
         {
-            if (gate.SampleCount > 0 && TryPeak(gate, "busyMillicores", out var busy) &&
+            if (gate is { WallSeconds: { } wallSeconds, AttemptKey: { } attemptKey } &&
+                TryPeak(gate, "busyMillicores", out var busy) &&
                 TryPeak(gate, "userTimeTicks", out var user) && TryPeak(gate, "kernelTimeTicks", out var kernel))
             {
                 var jobSeconds = (user + kernel) / TimeSpan.TicksPerSecond;
-                var demand = jobSeconds / (gate.SampleCount * 5d);
-                cpu = SelectWorst(cpu, busy / 1000, demand, processorCount);
+                var demand = jobSeconds / wallSeconds;
+                if (demand > processorCount)
+                {
+                    if (double.IsFinite(demand))
+                        rejectedCpuDemands.Add(new(gate.AttemptId, attemptKey, demand));
+                }
+                else
+                {
+                    cpu = SelectWorst(cpu, busy / 1000, demand, processorCount);
+                }
             }
 
             if (TryPeak(gate, CommittedBytes, out var committed) && TryPeak(gate, "peakJobBytes", out var jobBytes))
@@ -116,12 +147,13 @@ internal static class GateHostHeadroomReport
             spawnLatency.HeadroomMs / spawnLatency.LimitMs < capacityBinding.Headroom / capacityBinding.Limit))
             binding = SpawnLatency;
 
-        return new(gates, cpu, memory, spawnLatency, binding, skipped);
+        return new(gates, cpu, memory, spawnLatency, binding, skipped) { RejectedCpuDemands = rejectedCpuDemands };
     }
 
-    private static bool TryReadLine(string line, out Gate? gate)
+    private static bool TryReadLine(string line, out Gate? gate, out (string Key, DateTimeOffset At)? sample)
     {
         gate = null;
+        sample = null;
         try
         {
             var utf8 = Encoding.UTF8.GetBytes(line);
@@ -138,7 +170,11 @@ internal static class GateHostHeadroomReport
                 }
 
                 if (reader.TokenType != JsonTokenType.String) return false;
-                if (reader.ValueTextEquals("sample"u8)) return true;
+                if (reader.ValueTextEquals("sample"u8))
+                {
+                    sample = ReadSampleTimestamp(utf8);
+                    return true;
+                }
                 if (!reader.ValueTextEquals("summary"u8)) return false;
 
                 using var summary = JsonDocument.Parse(utf8);
@@ -157,6 +193,44 @@ internal static class GateHostHeadroomReport
         }
 
         return false;
+    }
+
+    private static (string Key, DateTimeOffset At)? ReadSampleTimestamp(byte[] utf8)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(utf8);
+            var sample = document.RootElement;
+            if (sample.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.Number &&
+                version.TryGetInt32(out var number) && number == 1 &&
+                ReadAttemptKey(sample) is { } key &&
+                sample.TryGetProperty("observedAt", out var observed) &&
+                observed.ValueKind == JsonValueKind.String && observed.TryGetDateTimeOffset(out var at))
+                return (key, at);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            // A malformed sample still does not count as a skipped summary.
+        }
+
+        return null;
+    }
+
+    private static string? ReadAttemptKey(JsonElement record)
+    {
+        if (!record.TryGetProperty("attemptKey", out var key) || key.ValueKind != JsonValueKind.String)
+            return null;
+
+        try
+        {
+            var value = key.GetString();
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+        catch (InvalidOperationException)
+        {
+            // An undecodable optional key cannot correlate samples with a summary.
+            return null;
+        }
     }
 
     private static Gate? ReadSummary(JsonElement summary)
@@ -193,7 +267,11 @@ internal static class GateHostHeadroomReport
         var observedAt = summary.TryGetProperty("observedAt", out var observed) &&
             observed.ValueKind == JsonValueKind.String && observed.TryGetDateTimeOffset(out var time)
             ? time : (DateTimeOffset?)null;
-        return new(attempt.GetString()!, outcome.GetString()!, count, rate, values) { ObservedAt = observedAt };
+        return new(attempt.GetString()!, outcome.GetString()!, count, rate, values)
+        {
+            ObservedAt = observedAt,
+            AttemptKey = ReadAttemptKey(summary)
+        };
     }
 
     internal static double? KernelCoreSeconds(Gate gate) =>

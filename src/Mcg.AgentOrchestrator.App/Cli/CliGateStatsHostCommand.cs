@@ -51,6 +51,7 @@ internal static class CliGateStatsHostCommand
                 },
                 report.Binding,
                 report.Skipped,
+                report.RejectedCpuDemands,
                 report.Owners
             }, JsonOptions));
             return;
@@ -63,6 +64,8 @@ internal static class CliGateStatsHostCommand
         PrintSpawnLatency(output, report.SpawnLatency);
         output.WriteLine($"binding={report.Binding}");
         output.WriteLine(FormattableString.Invariant($"skipped={report.Skipped}"));
+        foreach (var rejection in report.RejectedCpuDemands)
+            output.WriteLine(FormattableString.Invariant($"rejectedCpuDemand\tattemptId={Cell(rejection.AttemptId)}\tattemptKey={Cell(rejection.AttemptKey)}\tdemand={rejection.Demand:R}\tC={processorCount}"));
         foreach (var window in report.Owners)
             PrintOwnerWindow(output, window);
     }
