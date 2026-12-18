@@ -13,6 +13,7 @@ public sealed class MainVerificationShardPlanFeedTests
     private const string Skipped = "Example.YSkippedTests";
     private const string Green = "Example.AGreenTests";
     private const string HostOnly = "Example.HostOnlyTests";
+    private const string FixtureTestCheck = "fixture tests";
     private static readonly DateTimeOffset Now = new(2026, 12, 17, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
@@ -314,9 +315,10 @@ public sealed class MainVerificationShardPlanFeedTests
         var result = MainFullVerificationAttemptCoordinator.ExecuteOwnedRun(path, claimed, run, fixture.Store,
             CancellationToken.None, () => throw new InvalidOperationException("A whole-tree gate cannot publish a shard hold."));
 
-        Assert.Equal("passed", result.Outcome);
+        Assert.True(result.Outcome == "passed", $"Expected a passed whole-tree gate. Outcome={result.Outcome}, detail={result.Detail}");
         Assert.Null(result.Shards);
         Assert.Null(Assert.Single(verifier.ShardSelections));
+        Assert.Equal(1, result.ExecutedClassCount);
         Assert.True(MainFullVerificationAttemptCoordinator.Publish(path, claimed, result, Now));
         coordinator.Poll();
         Assert.Equal("passed", fixture.Store.Latest("completed")?.Result?.Outcome);
@@ -392,8 +394,17 @@ public sealed class MainVerificationShardPlanFeedTests
             IReadOnlyList<string>? changedFiles, int? stableSlotIndex, DotnetBuildEnvironmentLease? stableSlotLease,
             IAcceptanceAttemptExecutionOwner executionOwner)
         {
-            ShardSelections.Add(((AcceptanceAttemptExecutionOwner)executionOwner).MainShardClasses);
-            return Task.FromResult(fixture.PassWithEvidenceFor([Green]));
+            var owner = (AcceptanceAttemptExecutionOwner)executionOwner;
+            ShardSelections.Add(owner.MainShardClasses);
+            var lanePlan = new AcceptanceGateLanePlan(AcceptanceGateLanePlan.CurrentSchemaVersion,
+                owner.Identity.AttemptId, [FixtureTestCheck], []);
+            File.WriteAllText(owner.ResultsPrefix + AcceptanceGateLanePlan.ArtifactSuffix, lanePlan.ToJson());
+            var verification = fixture.PassWithEvidenceFor([Green]);
+            return Task.FromResult(verification with
+            {
+                Checks = [new(FixtureTestCheck, true, 0, null, TestResultPaths: verification.TestResultPaths)],
+                RequiredTestCheckNames = [FixtureTestCheck]
+            });
         }
 
         public Task<FocusedEvidenceRunResult> RunFocusedEvidenceOwnedAsync(string worktreePath, GoalId? goalId,
@@ -466,7 +477,7 @@ public sealed class MainVerificationShardPlanFeedTests
             if (defineConstants is not null)
                 project.Add(new XElement("PropertyGroup", new XElement("DefineConstants", defineConstants)));
             project.Save(Path.Combine(tests, "Fixture.Tests.csproj"));
-            File.WriteAllText(Path.Combine(root, "config", "acceptance-manifest.json"), """
+            File.WriteAllText(Path.Combine(root, "config", "acceptance-manifest.json"), $$"""
                 {
                   "engine": { "mtpInvocations": [{
                     "project": "tests/Fixture.Tests.csproj",
@@ -474,7 +485,7 @@ public sealed class MainVerificationShardPlanFeedTests
                     "arguments": ["{executable}"]
                   }] },
                   "checks": [{
-                    "name": "fixture tests", "type": "dotnet-test", "runner": "mtp", "project": "tests/Fixture.Tests.csproj"
+                    "name": "{{FixtureTestCheck}}", "type": "dotnet-test", "runner": "mtp", "project": "tests/Fixture.Tests.csproj"
                   }]
                 }
                 """);
