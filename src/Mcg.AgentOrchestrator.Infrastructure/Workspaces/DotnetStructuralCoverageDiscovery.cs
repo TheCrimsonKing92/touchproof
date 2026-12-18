@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 using StructuralCoverageDeclarationPlan = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.StructuralCoverageDeclarationPlan;
 
@@ -73,7 +74,7 @@ internal static class DotnetStructuralCoverageDiscovery
 
         return new AcceptanceManifestCheck
         {
-            Name = $"trusted structural discovery: {Path.GetFileNameWithoutExtension(project)}",
+            Name = $"trusted structural discovery: {DeclaredTestProjectCatalog.Default.FindProject(project)?.AssemblyName ?? Path.GetFileNameWithoutExtension(project)}",
             Type = "dotnet-test",
             Project = project,
             Runner = DotnetTestCheckTranslator.ResolveRunner(worktreePath, project)

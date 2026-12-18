@@ -11,6 +11,19 @@ internal static class ConductorAuthorPrompt
     public const string FeasibilityDispositions = "This is a feasibility clarification: answer with kind answer and start text with exactly one disposition the clarification parser accepts. When the criterion text stays unchanged, because it is feasible as written or because the question's premise is wrong, start with `supply-reproducing-scenario: ` and give the worker-accessible scenario or the corrected premise with path:line evidence. Use `re-scope: <replacement criterion>` or `OPERATOR-OWNED` only to change the criterion; those go to the owner. " +
         FeasibilityBriefIsNotEvidence;
     internal const string PlannerAmendmentScopeGrant = "This is a Planner brief amendment. Use the eligibility result shown. When it confirms a scope-only amendment and every file is eligible, answer with `scope-add: <request purpose>` and use the shown citations as evidence. State the work purpose in the answer text. Otherwise return ask-owner and quote the rejection reasons.";
+    internal const string PlannerCriterionRewrite = """
+        Compare the current and proposed criterion clause by clause. When every file is eligible, answer with
+        `scope-add: <request purpose>` only when every difference does one of the following.
+        (a) Names a file the amendment adds to Scope.
+        (b) Names existing tests or assertions allowed to change because the goal's stated behavior change breaks
+            them, and states that every other assertion is kept.
+        (c) Widens a limit on changed files by exactly the files the amendment adds to Scope.
+        Return ask-owner if any file is ineligible or any difference falls outside (a), (b) and (c), removes or
+        weakens an assertion unnamed under (b), changes a number, threshold or bar,
+        or changes what the criterion proves. Never apply the fallback text.
+        Quote each difference and the clause (a), (b) or (c) it falls under in the answer text.
+        Use the shown citations as evidence. For ask-owner, quote the differences or eligibility reasons that require the owner.
+        """;
     internal const string WorkerFileRequestGrant = "Answer normally when the question can be resolved within Scope. To add the file the worker requested, use the eligibility result shown. When it confirms one eligible file, answer with `scope-add: <request purpose>` and use the shown citation as evidence. If adding the requested file requires the owner, return ask-owner and quote the rejection reasons.";
     internal const string CiteStandingRuling = "Follow the applicable standing ruling ahead of conflicting precedent guidance and cite its ruling id in your answer. If the decisions agree after trimming, cite the first ruling.";
     internal const string EscalateConflictingRulings = "If the covering standing rulings disagree after trimming their decision texts, return ask-owner and name the conflicting ruling ids.";
@@ -57,6 +70,7 @@ internal static class ConductorAuthorPrompt
     {
         AcceptanceCriterionFeasibility.ForkKind => "\n" + FeasibilityDispositions,
         AuthorScopeGrantEligibility.AmendmentFork => "\n" + PlannerAmendmentScopeGrant,
+        AuthorScopeGrantEligibility.CriterionRewriteFork => "\n" + PlannerCriterionRewrite,
         AuthorScopeGrantEligibility.WorkerFork => "\n" + WorkerFileRequestGrant,
         _ => string.Empty
     };

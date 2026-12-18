@@ -1734,7 +1734,7 @@ internal sealed partial class ConductorBatchLoop
                 }
                 drain.ReconcileFocusedEvidence(driver, drainGoals, totalTicks, line => EmitProgress(line, tickLines));
             }
-            foreach (var goal in walkOrder)
+            foreach (var goal in new ConductorWalkIntentCheckpoint(kernel, _operatorIntents, onlyGoalId, actionableIntentGoalIds, parallelLandingResults, checkpointHeldGoals, changedGoalIds, walkPass.DispatchRecordWriteBoundGoalIds, goalProjectionCache, _landedThisTick, tickLines, _prepareOperatorIntentTarget is not null, mayApply: () => ranIntentBoundaryAtTickStart && !isDeferringMaxDurationStop && !HoldsRelaunchAdmission(), apply: targetGoalId => ServiceOperatorIntentBoundary(kernel, driver, targetGoalId, checkpointHeldGoals, totalTicks, persistTick, persistGoalTick, checkpointGoalTick, busyWriteDelay), checkpointGoals: checkpointGoalTick is null ? null : ids => ApplyCheckpointOutcomes(checkpointGoalTick(kernel, ids), ids, checkpointHeldGoals, totalTicks, "operator-intent", tickLines), persistGoals: persistGoalTick is null ? null : ids => PersistGoalTickOrThrow(persistGoalTick, kernel, ids, totalTicks, tickLines, busyWriteDelay), persistTick: ids => persistTick is not null && TryPersistTick(persistTick, kernel, totalTicks, ResolveGoalContext(ids, onlyGoalId), "operator-intent", tickLines, busyWriteDelay), complete: CompletePersistedOperatorIntents, readmit: result => result.ReadmitAppliedGoals(excludedGoals, setAsideGoals, selfClearedSetAsideEntries, escalatedGoals, completedGoals, reapedGoals, goalProjectionCache)).Walk(walkOrder))
             {
                 if (isDeferringMaxDurationStop &&
                     !parallelLandingResults.ContainsKey(goal.Id.Value))

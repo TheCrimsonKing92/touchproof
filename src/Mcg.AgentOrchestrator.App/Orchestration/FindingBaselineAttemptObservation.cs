@@ -44,7 +44,7 @@ internal static class FindingEvidencePendingObservation
             (attempt.Detail ?? "no result artifact was produced")) with
         {
             HoldOwner = attempt.Outcome == ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot
-                ? ConductorHoldOwner.WorkerCapacity
+                ? ConductorHoldOwner.BuildCapacity
                 : ConductorHoldOwner.None
         };
 

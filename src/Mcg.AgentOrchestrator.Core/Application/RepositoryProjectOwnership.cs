@@ -2,7 +2,7 @@ namespace Mcg.AgentOrchestrator.Core;
 
 internal static class RepositoryProjectOwnership
 {
-    internal const string InfrastructureTestsRoot = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/";
+    internal const string InfrastructureTestsRoot = DeclaredTestProjectCatalog.InfrastructureRoot;
 
     internal static string? FindNestedProjectFile(string repositoryRoot, string projectDirectory, string sourcePath)
     {
@@ -40,14 +40,16 @@ internal static class RepositoryProjectOwnership
 
     internal static bool IsExtractedInfrastructureProject(string? project)
     {
+        if (DeclaredTestProjectCatalog.Default.FindProject(project) is { } entry)
+            return entry.ExtractedInfrastructure;
         if (string.IsNullOrWhiteSpace(project))
             return false;
 
+        // Manifests can declare extracted projects outside the repository catalog.
         var normalized = project.Replace('\\', '/').Trim();
         var fileName = Path.GetFileName(normalized);
         return normalized.Contains(InfrastructureTestsRoot, StringComparison.OrdinalIgnoreCase) &&
-            !normalized.EndsWith(InfrastructureTestsRoot + "Mcg.AgentOrchestrator.Infrastructure.Tests.csproj",
-                StringComparison.OrdinalIgnoreCase) &&
+            !normalized.EndsWith(DeclaredTestProjectCatalog.InfrastructurePath, StringComparison.OrdinalIgnoreCase) &&
             fileName.StartsWith("Mcg.AgentOrchestrator.Infrastructure.", StringComparison.OrdinalIgnoreCase) &&
             fileName.EndsWith(".Tests.csproj", StringComparison.OrdinalIgnoreCase);
     }

@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -9,10 +11,12 @@ internal static partial class PreReviewFocusedRequestSplitter
 
     internal static bool TryResolveBrokerAlias(string project, out string? alias)
     {
-        alias = project.Contains("Core.Tests", StringComparison.OrdinalIgnoreCase)
-            ? "Core.Tests"
-            : project.Contains("Infrastructure.Tests", StringComparison.OrdinalIgnoreCase)
-                ? "Infrastructure.Tests"
+        var core = GoalAcceptanceVerifier.ProjectLabel(DeclaredTestProjectCatalog.CorePath);
+        var infrastructure = GoalAcceptanceVerifier.ProjectLabel(DeclaredTestProjectCatalog.InfrastructurePath);
+        alias = project.Contains(core, StringComparison.OrdinalIgnoreCase)
+            ? core
+            : project.Contains(infrastructure, StringComparison.OrdinalIgnoreCase)
+                ? infrastructure
                 : null;
         return alias is not null;
     }

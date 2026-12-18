@@ -42,6 +42,7 @@ public sealed class ConductorBatchLoopTestsStepLedgerFormatParity(ITestOutputHel
         Assert.Single(lines, line => line.Contains(" load_counters="));
         var worktreeScans = Assert.Single(lines, line => line.Contains(" phase=worktree-scan ", StringComparison.Ordinal));
         Assert.Contains(" worktree_scan=worktree-scan:0:0 ", worktreeScans, StringComparison.Ordinal);
+        Assert.StartsWith("PHASE_TIMING tick=1 phase=worktree-scan elapsed_ms=0 ", worktreeScans, StringComparison.Ordinal);
         var admission = Assert.Single(lines, line => line.Contains(" phase=acceptance-admission ", StringComparison.Ordinal));
         Assert.DoesNotContain("prep-approval-hold:", admission, StringComparison.Ordinal);
         Assert.DoesNotContain("approval-inputs:", admission, StringComparison.Ordinal);

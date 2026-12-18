@@ -127,6 +127,7 @@ internal static class TrainEjectionReport
             if (ejection is not null)
             {
                 if (HasLaterAdmission(stateDirectory!, goalId, initial.CompletedAt)) return detail;
+                if (surviving is null && !IsLiveTrainAttempt(stateDirectory!, initial.Identity.Value)) return detail;
                 return $"ejected from train {initial.Identity.Value} reason={ejection.Reason} " +
                     $"surviving-receipt={surviving?.ReceiptId ?? "pending"}";
             }
@@ -164,6 +165,15 @@ internal static class TrainEjectionReport
                 attempt.Kind == ConductorParallelAcceptanceAttemptCoordinator.GateDispatchKind &&
                 (attempt.OwnerProcessStartedAt ?? attempt.StartedAt) > completedAt &&
                 attempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.LaunchFailed);
+    }
+
+    private static bool IsLiveTrainAttempt(string state, string identityValue)
+    {
+        var grouped = Path.Combine(state, "grouped-gate-attempts");
+        return Directory.Exists(grouped) && AttemptReceiptEnumerator.Enumerate(grouped)
+            .Select(ConductorGroupedGateAttemptCoordinator.Read).Any(attempt =>
+                attempt.Kind == "train" && attempt.IdentityValue == identityValue &&
+                attempt.Outcome == "Running" && attempt.ReconciledAt is null);
     }
 
     private static MergeTrainAcceptanceStore? Open(string? stateDirectory)

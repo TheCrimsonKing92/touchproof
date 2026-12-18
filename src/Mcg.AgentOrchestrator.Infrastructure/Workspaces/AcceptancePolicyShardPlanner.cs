@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using ShardDependencies = Mcg.AgentOrchestrator.Core.DeclaredTestProjectCatalog.ShardDependencies;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -10,39 +11,49 @@ internal static partial class AcceptancePolicyShardPlanner
     internal const string ExecutionProject = "src/Mcg.AgentOrchestrator.Execution/Mcg.AgentOrchestrator.Execution.csproj";
     internal const string InfrastructureProject = "src/Mcg.AgentOrchestrator.Infrastructure/Mcg.AgentOrchestrator.Infrastructure.csproj";
     internal const string AppProject = "src/Mcg.AgentOrchestrator.App/Mcg.AgentOrchestrator.App.csproj";
-    internal const string CoreTestsProject = "tests/Mcg.AgentOrchestrator.Core.Tests/Mcg.AgentOrchestrator.Core.Tests.csproj";
-    internal const string InfrastructureTestsProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
-    internal const string AcceptanceTestsProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Acceptance/Mcg.AgentOrchestrator.Infrastructure.Acceptance.Tests.csproj";
-    internal const string TestSupportProject = "tests/Mcg.AgentOrchestrator.TestSupport/Mcg.AgentOrchestrator.TestSupport.csproj";
-    internal const string ProviderEnvironmentTestsProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProviderEnvironment/Mcg.AgentOrchestrator.Infrastructure.ProviderEnvironment.Tests.csproj";
-    internal const string CliTestsProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/Mcg.AgentOrchestrator.Infrastructure.Cli.Tests.csproj";
-    internal const string ExecutionTestsProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Execution/Mcg.AgentOrchestrator.Infrastructure.Execution.Tests.csproj";
+    internal const string CoreTestsProject = DeclaredTestProjectCatalog.CorePath;
+    internal const string InfrastructureTestsProject = DeclaredTestProjectCatalog.InfrastructurePath;
+    internal const string AcceptanceTestsProject = DeclaredTestProjectCatalog.AcceptancePath;
+    internal const string TestSupportProject = DeclaredTestProjectCatalog.TestSupportPath;
+    internal const string ProviderEnvironmentTestsProject = DeclaredTestProjectCatalog.ProviderEnvironmentPath;
+    internal const string CliTestsProject = DeclaredTestProjectCatalog.CliPath;
+    internal const string ExecutionTestsProject = DeclaredTestProjectCatalog.ExecutionPath;
 
-    internal const string OwnerConsoleTestsProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/OwnerConsole/Mcg.AgentOrchestrator.Infrastructure.OwnerConsole.Tests.csproj";
-    internal const string StorageRetentionTestsProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/StorageRetention/Mcg.AgentOrchestrator.Infrastructure.StorageRetention.Tests.csproj";
+    internal const string OwnerConsoleTestsProject = DeclaredTestProjectCatalog.OwnerConsolePath;
+    internal const string StorageRetentionTestsProject = DeclaredTestProjectCatalog.StorageRetentionPath;
 
     internal enum BaseCacheEligibility { Ineligible, Always, WhenTargeted }
 
     internal sealed record ProjectTopologyEntry(BaseCacheEligibility CacheEligibility, string[] ReferencingProjects);
 
     // This graph owns impact propagation and cache eligibility. Edges point to consumers.
-    internal static readonly IReadOnlyDictionary<string, ProjectTopologyEntry> ProjectTopology = new Dictionary<string, ProjectTopologyEntry>(StringComparer.OrdinalIgnoreCase)
+    internal static readonly IReadOnlyDictionary<string, ProjectTopologyEntry> ProjectTopology =
+        BuildProjectTopology(DeclaredTestProjectCatalog.Default);
+
+    internal static IReadOnlyDictionary<string, ProjectTopologyEntry> BuildProjectTopology(DeclaredTestProjectCatalog catalog)
     {
-        [CoreProject] = new(BaseCacheEligibility.Always, [ExecutionProject, ProvidersProject, InfrastructureProject, AppProject, CoreTestsProject, InfrastructureTestsProject, AcceptanceTestsProject, TestSupportProject, ProviderEnvironmentTestsProject, CliTestsProject, ExecutionTestsProject, OwnerConsoleTestsProject, StorageRetentionTestsProject]),
-        [ProvidersProject] = new(BaseCacheEligibility.Always, [ExecutionProject, InfrastructureProject, AppProject, InfrastructureTestsProject, ProviderEnvironmentTestsProject]),
-        [ExecutionProject] = new(BaseCacheEligibility.Always, [InfrastructureProject, AppProject, InfrastructureTestsProject, AcceptanceTestsProject, TestSupportProject, ProviderEnvironmentTestsProject, CliTestsProject, ExecutionTestsProject]),
-        [InfrastructureProject] = new(BaseCacheEligibility.Always, [AppProject, InfrastructureTestsProject, AcceptanceTestsProject, TestSupportProject, ProviderEnvironmentTestsProject, CliTestsProject, OwnerConsoleTestsProject, StorageRetentionTestsProject]),
-        [AppProject] = new(BaseCacheEligibility.Always, [InfrastructureTestsProject, AcceptanceTestsProject, TestSupportProject, ProviderEnvironmentTestsProject, CliTestsProject, OwnerConsoleTestsProject, StorageRetentionTestsProject]),
-        [CoreTestsProject] = new(BaseCacheEligibility.Always, [InfrastructureTestsProject]),
-        [InfrastructureTestsProject] = new(BaseCacheEligibility.Always, []),
-        [AcceptanceTestsProject] = new(BaseCacheEligibility.WhenTargeted, []),
-        [TestSupportProject] = new(BaseCacheEligibility.Always, [InfrastructureTestsProject, OwnerConsoleTestsProject, StorageRetentionTestsProject]),
-        [ProviderEnvironmentTestsProject] = new(BaseCacheEligibility.Always, []),
-        [CliTestsProject] = new(BaseCacheEligibility.Always, []),
-        [ExecutionTestsProject] = new(BaseCacheEligibility.WhenTargeted, []),
-        [OwnerConsoleTestsProject] = new(BaseCacheEligibility.WhenTargeted, []),
-        [StorageRetentionTestsProject] = new(BaseCacheEligibility.WhenTargeted, [])
-    };
+        var graph = new Dictionary<string, ProjectTopologyEntry>(StringComparer.OrdinalIgnoreCase)
+        {
+            [CoreProject] = Always(ShardDependencies.Core, ExecutionProject, ProvidersProject, InfrastructureProject, AppProject, TestSupportProject),
+            [ProvidersProject] = Always(ShardDependencies.Providers, ExecutionProject, InfrastructureProject, AppProject),
+            [ExecutionProject] = Always(ShardDependencies.Execution, InfrastructureProject, AppProject, TestSupportProject),
+            [InfrastructureProject] = Always(ShardDependencies.Infrastructure, AppProject, TestSupportProject),
+            [AppProject] = Always(ShardDependencies.App, TestSupportProject),
+            [TestSupportProject] = Always(ShardDependencies.TestSupport)
+        };
+        foreach (var project in catalog.ShardProjects)
+        {
+            var consumers = catalog.ShardProjects.Where(consumer => consumer.TestProjectReferences?.Contains(
+                    project.Path, StringComparer.OrdinalIgnoreCase) == true)
+                .Select(consumer => consumer.Path).ToArray();
+            graph.Add(project.Path, new(project.AlwaysCache ? BaseCacheEligibility.Always : BaseCacheEligibility.WhenTargeted, consumers));
+        }
+        return graph;
+
+        ProjectTopologyEntry Always(ShardDependencies dependency, params string[] productionConsumers) =>
+            new(BaseCacheEligibility.Always, [.. productionConsumers,
+                .. catalog.ShardProjects.Where(project => project.ShardInputs.HasFlag(dependency)).Select(project => project.Path)]);
+    }
 
     internal static IReadOnlyList<string> CacheEligibleProjects(
         IEnumerable<string> targetedProjects, PolicyShardPlan policyShardPlan)
@@ -412,7 +423,7 @@ internal static partial class AcceptancePolicyShardPlanner
         return $"changed projects: {changed}; dependency closure: {affected}";
     }
 
-    internal static string? TryMapPathToProject(string? path)
+    internal static string? TryMapPathToProject(string? path, DeclaredTestProjectCatalog? catalog = null)
     {
         if (string.IsNullOrWhiteSpace(path))
             return null;
@@ -428,21 +439,9 @@ internal static partial class AcceptancePolicyShardPlanner
             return InfrastructureProject;
         if (normalized.StartsWith("src/Mcg.AgentOrchestrator.App/", StringComparison.OrdinalIgnoreCase))
             return AppProject;
-        if (normalized.StartsWith("tests/Mcg.AgentOrchestrator.Core.Tests/", StringComparison.OrdinalIgnoreCase))
-            return CoreTestsProject;
-        if (normalized.StartsWith("tests/Mcg.AgentOrchestrator.TestSupport/", StringComparison.OrdinalIgnoreCase))
+        if (normalized.StartsWith(TestSupportProject[..(TestSupportProject.LastIndexOf('/') + 1)], StringComparison.OrdinalIgnoreCase))
             return TestSupportProject;
-        if (normalized.StartsWith("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProviderEnvironment/", StringComparison.OrdinalIgnoreCase))
-            return ProviderEnvironmentTestsProject;
-        if (normalized.StartsWith("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/", StringComparison.OrdinalIgnoreCase))
-            return CliTestsProject;
-        if (normalized.StartsWith("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Acceptance/", StringComparison.OrdinalIgnoreCase)) return AcceptanceTestsProject;
-        if (normalized.StartsWith("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Execution/", StringComparison.OrdinalIgnoreCase)) return ExecutionTestsProject;
-        if (normalized.StartsWith("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/OwnerConsole/", StringComparison.OrdinalIgnoreCase)) return OwnerConsoleTestsProject;
-        if (normalized.StartsWith("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/StorageRetention/", StringComparison.OrdinalIgnoreCase)) return StorageRetentionTestsProject;
-        if (normalized.StartsWith("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/", StringComparison.OrdinalIgnoreCase))
-            return InfrastructureTestsProject;
-        return null;
+        return (catalog ?? DeclaredTestProjectCatalog.Default).OwningShardProject(normalized)?.Path;
     }
 
     internal static string ProjectLabel(string project) =>
@@ -451,11 +450,13 @@ internal static partial class AcceptancePolicyShardPlanner
         project.Equals(ExecutionProject, StringComparison.OrdinalIgnoreCase) ? "Execution" :
         project.Equals(InfrastructureProject, StringComparison.OrdinalIgnoreCase) ? "Infrastructure" :
         project.Equals(AppProject, StringComparison.OrdinalIgnoreCase) ? "App" :
-        project.Equals(CoreTestsProject, StringComparison.OrdinalIgnoreCase) ? "Core.Tests" :
-        project.Equals(InfrastructureTestsProject, StringComparison.OrdinalIgnoreCase) ? "Infrastructure.Tests" :
         project.Equals(TestSupportProject, StringComparison.OrdinalIgnoreCase) ? "TestSupport" :
-        IsExtractedInfrastructureProject(project) ? ExtractedInfrastructureProjectLabel(project) :
-        project;
+        DeclaredTestProjectCatalog.Default.FindProject(project) switch
+        {
+            { PolicyShardCheck: true } testProject => ExtractedInfrastructureProjectLabel(testProject.Path),
+            null when IsExtractedInfrastructureProject(project) => ExtractedInfrastructureProjectLabel(project),
+            _ => project
+        };
 
     private static string ExtractedInfrastructureProjectLabel(string project)
     {
@@ -487,24 +488,26 @@ internal static partial class AcceptancePolicyShardPlanner
         !check.Arguments.Any(argument => argument.Equals("--filter", StringComparison.OrdinalIgnoreCase));
 
     internal static bool IsPolicyShardProjectCheck(AcceptanceManifestCheck check) =>
+        IsPolicyShardProjectCheck(check, AcceptanceProjectTopologySource.Home);
+
+    private static bool IsPolicyShardProjectCheck(AcceptanceManifestCheck check, AcceptanceProjectTopologySource topology) =>
         check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
         !string.IsNullOrWhiteSpace(check.Project) &&
-        (ProjectMatches(check.Project, CoreTestsProject) ||
-         ProjectMatches(check.Project, InfrastructureTestsProject) ||
-         IsExtractedInfrastructureProject(check.Project));
+        topology.FindRegisteredProject(check.Project)?.PolicyShardCheck == true;
 
     internal static bool IsSkippedPolicyShardCheck(AcceptanceManifestCheck check, PolicyShardPlan policyShardPlan) =>
         (check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
          policyShardPlan.IsAbsentProject(check.Project)) ||
         (policyShardPlan.Topology.IsHome && policyShardPlan.Applies &&
         !policyShardPlan.ForceFull &&
-        IsFullPolicyShardCheck(check) &&
+        IsPolicyShardProjectCheck(check, policyShardPlan.Topology) &&
+        !check.Arguments.Any(argument => argument.Equals("--filter", StringComparison.OrdinalIgnoreCase)) &&
         !policyShardPlan.IncludesProject(check.Project));
 
     internal static bool IsRunnablePolicyShardCheck(AcceptanceManifestCheck check, PolicyShardPlan policyShardPlan) =>
         policyShardPlan.Topology.IsHome && policyShardPlan.Applies &&
         !policyShardPlan.ForceFull &&
-        IsPolicyShardProjectCheck(check) &&
+        IsPolicyShardProjectCheck(check, policyShardPlan.Topology) &&
         policyShardPlan.IncludesProject(check.Project);
 
     internal static bool IsExtractedInfrastructureProject(string project) =>

@@ -18,7 +18,8 @@ public enum ConductorHoldOwner
     WorkerCapacity,
     Environment,
     PullRequestReview,
-    Operator
+    Operator,
+    BuildCapacity
 }
 
 public abstract record ConductorAdvanceOutcome

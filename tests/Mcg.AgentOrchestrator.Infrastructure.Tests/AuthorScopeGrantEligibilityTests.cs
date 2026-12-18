@@ -1,10 +1,99 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 using Fixture = AuthorWorkerFileRequestGrantTests.Fixture;
 using Reason = Mcg.AgentOrchestrator.App.Orchestration.AuthorScopeGrantEligibility.ReasonCode;
 
 public sealed class AuthorScopeGrantEligibilityTests
 {
+    private const string InputTests = "tests/Example/InputTests.cs";
+    private const string Ownership = "Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+
+    [Fact]
+    public void Pinned_test_rewrite_names_only_the_eligible_added_file()
+    {
+        var candidate = EvaluateRewrite(InputTests, Ownership);
+
+        Assert.Equal("planner-criterion-rewrite", candidate.ForkKind);
+        Assert.True(candidate.Eligible, candidate.Describe());
+        var path = Assert.Single(candidate.Paths);
+        Assert.Equal(InputTests, path.CanonicalPath);
+        Assert.Equal($"{InputTests}:1", path.Citation);
+    }
+
+    [Theory]
+    [InlineData("Operator owns; Operator executes. TEST-VERIFIABLE.")]
+    [InlineData("Developer owns; Acceptance executes. REAL-WORLD-DEPENDENT.")]
+    public void Rewrite_with_changed_owner_or_tag_is_ineligible(string ownership)
+    {
+        var candidate = EvaluateRewrite(InputTests, ownership);
+
+        Assert.False(candidate.Eligible);
+        Assert.Equal("criterion-owner-or-tag-changed", candidate.RejectionReason);
+    }
+
+    [Fact]
+    public void Rewrite_with_a_denylisted_file_is_ineligible()
+    {
+        var candidate = EvaluateRewrite(Fixture.Denied, Ownership);
+
+        Assert.Equal("planner-criterion-rewrite", candidate.ForkKind);
+        Assert.False(candidate.Eligible);
+        var path = Assert.Single(candidate.Paths);
+        Assert.Equal(Fixture.Denied, path.CanonicalPath);
+        Assert.Equal(Reason.Denylisted, Assert.Single(path.Reasons).Code);
+    }
+
+    [Theory]
+    [InlineData("Directory.Build.props", "`Directory.Build.props`")]
+    [InlineData("Directory.Build.props", "Directory.Build.props")]
+    [InlineData("LICENSE", "`LICENSE`")]
+    [InlineData("LICENSE", "LICENSE")]
+    [InlineData("docs/NOTICE", "`docs/NOTICE`")]
+    [InlineData("docs/NOTICE", "docs/NOTICE")]
+    public void Rewrite_with_an_uncited_file_is_ineligible(string path, string mention)
+    {
+        var candidate = EvaluateRewrite(InputTests, Ownership, uncitedFile: (path, mention));
+
+        Assert.Equal("planner-criterion-rewrite", candidate.ForkKind);
+        Assert.False(candidate.Eligible);
+        Assert.Collection(candidate.Paths,
+            test =>
+            {
+                Assert.Equal(InputTests, test.CanonicalPath);
+                Assert.True(test.Eligible);
+            },
+            uncited =>
+            {
+                Assert.Equal(path, uncited.CanonicalPath);
+                Assert.True(uncited.ExistsAtBase);
+                Assert.Equal(Reason.MissingCitation, Assert.Single(uncited.Reasons).Code);
+            });
+    }
+
+    [Fact]
+    public void Rewrite_with_a_cited_root_file_names_it_as_the_added_path()
+    {
+        const string rootFile = "Directory.Build.props";
+        var candidate = EvaluateRewrite(rootFile, Ownership);
+
+        Assert.Equal("planner-criterion-rewrite", candidate.ForkKind);
+        Assert.True(candidate.Eligible, candidate.Describe());
+        var path = Assert.Single(candidate.Paths);
+        Assert.Equal(rootFile, path.CanonicalPath);
+        Assert.Equal($"{rootFile}:1", path.Citation);
+    }
+
+    [Fact]
+    public void Rewrite_numbered_for_a_different_criterion_is_ineligible()
+    {
+        var candidate = EvaluateRewrite(InputTests, Ownership, "2. ");
+
+        Assert.False(candidate.Eligible);
+        Assert.Equal("not-scope-only", candidate.RejectionReason);
+    }
+
     [Fact]
     public void Base_citations_and_protected_paths_produce_typed_results()
     {
@@ -54,5 +143,34 @@ public sealed class AuthorScopeGrantEligibilityTests
         Reject("tests/Example/NewTests.cs", "", Reason.NewFileUncited);
         Reject("../outside.cs", "", Reason.InvalidOrOutsideRepository);
         Assert.True(Evaluate(allowedLookalike, $"{allowedLookalike}:2").Eligible);
+    }
+
+    private static AuthorScopeGrantEligibility.Candidate EvaluateRewrite(
+        string path, string ownership, string prefix = "3. ", (string Path, string Mention)? uncitedFile = null)
+    {
+        using var repository = new GoalRepositoryWorktreeProvisionerFixture();
+        Fixture.CommitFiles(repository, uncitedFile is { } file ? [path, file.Path] : [path]);
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal($"""
+            Keep gate-only goals out of the input load set.
+
+            ## Acceptance Criteria
+            1. Existing payloads are preserved.
+            2. Input loads exclude gate-only goals.
+            3. Change only the declared file and preserve every existing test expectation. {Ownership}
+
+            ## Scope
+            - `{Fixture.Source}`
+            """, [new TaskSpec(TaskId.New(), "Inspect the pinned input tests.", AgentRole.Planner)]);
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        var additionalFile = uncitedFile is { } extra ? $" and {extra.Mention}" : "";
+        var proposed = $"""
+            {prefix}Change only `{Fixture.Source}` and `{path}`{additionalFile}. In the tests `InputTests.First_load`, `InputTests.Second_load` and `InputTests.Third_load`, exclude gate-only goals from the expected load set. Every payload-equality and other assertion is kept unchanged. {ownership}
+            """;
+        var request = kernel.RequestHumanInputDeduplicated(goal.Id, goal.Tasks.Single().Id,
+            $"Defect: Three input tests expect gate-only goals.\nEvidence: {path}:1",
+            HumanWaitKind.PlannerBriefAmendment, amendmentCriterionIndex: 3, amendmentProposedText: proposed).Request;
+        return Assert.IsType<AuthorScopeGrantEligibility.Candidate>(
+            AuthorScopeGrantEligibility.ForRequest(request, goal, _ => repository.CheckoutPath));
     }
 }

@@ -73,7 +73,7 @@ internal static class PreTesterDiffTestClasses
         {
             if (!owners.TryGetValue(path, out var project)) continue;
             var directory = ParentPath(project);
-            var selector = project == AcceptancePolicyShardPlanner.InfrastructureTestsProject ||
+            var selector = project == DeclaredTestProjectCatalog.InfrastructurePath ||
                 configured.Contains(project) || ParentPath(directory) != "tests"
                 ? project : Path.GetFileName(directory);
             selections.AddRange(probe.TestClassesDeclaredIn(project, path, sourcesByProject[project], readSource)

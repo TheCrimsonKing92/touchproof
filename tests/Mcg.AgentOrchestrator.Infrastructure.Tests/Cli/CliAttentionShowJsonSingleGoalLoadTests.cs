@@ -45,8 +45,7 @@ public sealed class CliAttentionShowJsonSingleGoalLoadTests : CliTaskQueryTestSu
 
         Assert.Single(phases, phase => phase == "goal-load");
         Assert.DoesNotContain(phases, IsDecline);
-        Assert.Equal(new[] { gate.Id, followUp.Id }.OrderBy(id => id.Value, StringComparer.Ordinal),
-            Assert.Single(queries.Loads).OrderBy(id => id.Value, StringComparer.Ordinal));
+        Assert.Equal(new[] { followUp.Id }, Assert.Single(queries.Loads));
         Assert.Equal(Encoding.UTF8.GetBytes(reference), Encoding.UTF8.GetBytes(output));
         using var document = JsonDocument.Parse(output);
         var payload = document.RootElement.GetProperty("payload");
@@ -55,10 +54,54 @@ public sealed class CliAttentionShowJsonSingleGoalLoadTests : CliTaskQueryTestSu
         Assert.Equal(followUp.Id.Value, SingleGoalId(payload, "postLandingFollowUps"));
     }
 
+    [Fact]
+    public async Task UnscopedShow_QuietTerminalGateGoals_AreNotLoadedAndPayloadMatchesFullLoad()
+    {
+        using var fixture = new Fixture();
+        var firstArchived = fixture.CreateGoal("First quiet archived gate");
+        var secondArchived = fixture.CreateGoal("Second quiet archived gate");
+        fixture.CompleteWithGate(firstArchived, superseded: false);
+        fixture.CompleteWithGate(secondArchived, superseded: false);
+
+        var waiting = fixture.CreateGoal("Live gate with an open wait");
+        fixture.Kernel.ReplaceGoalWithSnapshot(fixture.Kernel.ExportGoalSnapshot(waiting.Id) with
+        {
+            GateTestObligations = [new("waiting-gate", waiting.AuthoritativeBrief.Version,
+                ["WaitingGateTests"], null, "Pending", Now)]
+        });
+        fixture.Kernel.RequestHumanInput(waiting.Id, null, "Review the result", HumanWaitKind.RiskReview);
+        await fixture.Repository.SaveAsync(fixture.Kernel);
+        Assert.Equal(2, await fixture.Repository.ArchiveTerminalGoalSnapshotsAsync(Now.AddDays(1), compressSnapshots: true));
+
+        var hot = fixture.CreateGoal("Quiet hot gate");
+        await fixture.Repository.SaveGoalSnapshotsAsync([fixture.CompleteWithGate(hot, superseded: false)]);
+
+        var repository = fixture.OpenQueries();
+        var projection = Assert.IsType<AttentionReadProjection>(await repository.ReadAttentionProjectionAsync(
+            new AttentionProjectionReadOptions(IncludeGateEvidence: true), CancellationToken.None));
+        Assert.Equal(new[] { firstArchived.Id.Value, secondArchived.Id.Value, hot.Id.Value, waiting.Id.Value }
+                .OrderBy(id => id, StringComparer.Ordinal),
+            projection.GateEvidence.Select(row => row.GoalId).OrderBy(id => id, StringComparer.Ordinal));
+
+        var reference = await fixture.RenderFullGlobalShow();
+        var queries = new RecordingQueries(repository);
+        var (output, phases) = fixture.Execute(queries);
+
+        Assert.Single(phases, phase => phase == "goal-load");
+        Assert.DoesNotContain(phases, IsDecline);
+        Assert.DoesNotContain("gate-obligation-goal-ids", phases);
+        Assert.Equal(0, queries.GateObligationReads);
+        Assert.Equal(new[] { waiting.Id }, Assert.Single(queries.Loads));
+        Assert.Equal(Encoding.UTF8.GetBytes(reference), Encoding.UTF8.GetBytes(output));
+        using var document = JsonDocument.Parse(output);
+        var payload = document.RootElement.GetProperty("payload");
+        Assert.Equal(waiting.Id.Value, SingleGoalId(payload, "gateEvidence"));
+        Assert.Equal(3, payload.GetProperty("omitted").GetProperty("gateEvidence").GetInt32());
+    }
+
     public enum DeclineCase
     {
         OpenWaitsUnsupported,
-        GateObligationQueryUnsupported,
         ProjectionUnsupported,
         ProjectionUnavailable,
         ParkedRetryFeedback,
@@ -67,7 +110,6 @@ public sealed class CliAttentionShowJsonSingleGoalLoadTests : CliTaskQueryTestSu
 
     [Theory]
     [InlineData(DeclineCase.OpenWaitsUnsupported, "open-waits-unsupported")]
-    [InlineData(DeclineCase.GateObligationQueryUnsupported, "gate-obligation-query-unsupported")]
     [InlineData(DeclineCase.ProjectionUnsupported, "attention-projection-unsupported")]
     [InlineData(DeclineCase.ProjectionUnavailable, "attention-projection-unavailable")]
     [InlineData(DeclineCase.ParkedRetryFeedback, "parked-goal-retry-feedback")]
@@ -181,7 +223,7 @@ public sealed class CliAttentionShowJsonSingleGoalLoadTests : CliTaskQueryTestSu
 
         Assert.Single(phases, phase => phase == "goal-load");
         Assert.DoesNotContain(phases, IsDecline);
-        GoalId[] expected = [currentGate.Id, duty.Id, waiting.Id, item.Id, ownerQuestion.Id, live.Id];
+        GoalId[] expected = [duty.Id, waiting.Id, item.Id, ownerQuestion.Id, live.Id];
         Assert.Equal(expected.OrderBy(id => id.Value, StringComparer.Ordinal),
             Assert.Single(queries.Loads).OrderBy(id => id.Value, StringComparer.Ordinal));
     }
@@ -300,6 +342,7 @@ public sealed class CliAttentionShowJsonSingleGoalLoadTests : CliTaskQueryTestSu
         Func<AgentOrchestratorKernel, AgentOrchestratorKernel>? afterLoad = null) : IOrchestratorStateQueries
     {
         public List<GoalId[]> Loads { get; } = [];
+        public int GateObligationReads { get; private set; }
 
         public Task<IReadOnlyList<GoalSummary>> ListGoalMetadataAsync(CancellationToken cancellationToken = default) =>
             inner.ListGoalMetadataAsync(cancellationToken);
@@ -310,10 +353,11 @@ public sealed class CliAttentionShowJsonSingleGoalLoadTests : CliTaskQueryTestSu
                 : inner.ListOpenHumanInputRequestsAsync(cancellationToken);
 
         public Task<IReadOnlyList<GoalId>> ListGateTestObligationGoalIdsAsync(
-            IReadOnlyCollection<GoalId>? goalIds = null, CancellationToken cancellationToken = default) =>
-            condition == DeclineCase.GateObligationQueryUnsupported
-                ? throw new NotSupportedException()
-                : inner.ListGateTestObligationGoalIdsAsync(goalIds, cancellationToken);
+            IReadOnlyCollection<GoalId>? goalIds = null, CancellationToken cancellationToken = default)
+        {
+            GateObligationReads++;
+            return inner.ListGateTestObligationGoalIdsAsync(goalIds, cancellationToken);
+        }
 
         public Task<AttentionReadProjection?> ReadAttentionProjectionAsync(AttentionProjectionReadOptions options,
             CancellationToken cancellationToken) => condition switch

@@ -11,6 +11,7 @@ public sealed class OwnerConsoleHoldPhraseTests
     [InlineData(ConductorHoldOwner.AcceptanceQueue, "waiting for gate")]
     [InlineData(ConductorHoldOwner.BackgroundAttempt, "focused tests running")]
     [InlineData(ConductorHoldOwner.WorkerCapacity, "waiting for a free worker")]
+    [InlineData(ConductorHoldOwner.BuildCapacity, "waiting for build capacity")]
     [InlineData(ConductorHoldOwner.DurableOutbox, "waiting for spec refinement")]
     public void OwnersUsePlainPhrases(ConductorHoldOwner owner, string expected)
     {

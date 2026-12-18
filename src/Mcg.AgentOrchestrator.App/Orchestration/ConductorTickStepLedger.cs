@@ -44,7 +44,7 @@ internal sealed partial class ConductorTickStepLedger
         "walk-recovery-observe-finding",
         "walk-recovery-failure-source",
         "walk-recovery-evidence-attempt",
-        "walk-candidate-revision", "walk-goal-overhead"
+        "walk-candidate-revision", "walk-goal-overhead", "walk-intent-checkpoint"
     });
     internal const string WalkRemainderName = "walk-remainder";
     internal static readonly IReadOnlyList<string> OperatorIntentNames = Array.AsReadOnly(new[]
@@ -119,7 +119,6 @@ internal sealed partial class ConductorTickStepLedger
     private readonly Func<string, bool>? _hasRunningDispatch;
     private IDisposable? _worktreeScanActivation;
     private WorktreeScanCache? _worktreeScanCache;
-    private ConductorBatchLoop.DiagnosticTimer? _worktreeScanTimer;
     private readonly int _ownerThread = Environment.CurrentManagedThreadId;
     private readonly object _gate = new();
     private readonly Dictionary<(string Phase, string Name), StepTiming> _steps = new();
@@ -166,8 +165,6 @@ internal sealed partial class ConductorTickStepLedger
         return new Lifetime(this, previous);
     }
 
-    internal void StartWorktreeScanTiming() => _worktreeScanTimer = ConductorBatchLoop.StartDiagnosticTimer();
-
     internal static void PublishTick(BatchTickSummary summary, GoalSnapshotByteAccounting snapshotBytes,
         Action<BatchTickSummary>? onTick, bool pendingReadWork)
     {
@@ -178,19 +175,20 @@ internal sealed partial class ConductorTickStepLedger
 
     internal void EmitWorktreeScans(int tick, List<string>? lines = null)
     {
-        if (FinishWorktreeScans() is { } record)
+        if (FinishWorktreeScans() is { } finished)
             ConductorBatchLoop.EmitProgress(ConductorBatchLoop.FormatPhaseTiming(tick, "worktree-scan",
-                _worktreeScanTimer!.Elapsed, $"worktree_scan={record}"), lines);
+                finished.ScanWallTime, $"worktree_scan={finished.Record}"), lines);
     }
 
-    private string? FinishWorktreeScans()
+    private (string Record, TimeSpan ScanWallTime)? FinishWorktreeScans()
     {
         var activation = Interlocked.Exchange(ref _worktreeScanActivation, null);
         if (activation is null) return null;
         activation.Dispose();
-        var record = _worktreeScanCache!.Format();
+        var cache = _worktreeScanCache!;
+        var finished = (cache.Format(), cache.ScanWallTime);
         _worktreeScanCache = null;
-        return record;
+        return finished;
     }
 
     internal void EnterPhase(string? phase)

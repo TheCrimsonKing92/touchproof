@@ -1,61 +1,44 @@
+using System.Xml.Linq;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Linked sources have compile consumers beyond their containing project.
 internal static class AcceptancePolicyShardPlannerLinkedSources
 {
-    internal static readonly IReadOnlyDictionary<string, string[]> Table =
-        new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceLaneWaitArtifactFixture.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AcceptanceLaneWaitTestClock.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AssemblyCleanupFailureDiagnostic.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject, AcceptancePolicyShardPlanner.ExecutionTestsProject, AcceptancePolicyShardPlanner.AcceptanceTestsProject, AcceptancePolicyShardPlanner.ProviderEnvironmentTestsProject, AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AssemblyTempRedirect.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject, AcceptancePolicyShardPlanner.ExecutionTestsProject, AcceptancePolicyShardPlanner.AcceptanceTestsProject, AcceptancePolicyShardPlanner.ProviderEnvironmentTestsProject, AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AssemblyTempRootCleanupFixture.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject, AcceptancePolicyShardPlanner.ExecutionTestsProject, AcceptancePolicyShardPlanner.AcceptanceTestsProject, AcceptancePolicyShardPlanner.ProviderEnvironmentTestsProject, AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AssemblyTempRootCleanupHolderDiagnostics.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject, AcceptancePolicyShardPlanner.ExecutionTestsProject, AcceptancePolicyShardPlanner.AcceptanceTestsProject, AcceptancePolicyShardPlanner.ProviderEnvironmentTestsProject, AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AssemblyTestClassCpuActivity.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject, AcceptancePolicyShardPlanner.ExecutionTestsProject, AcceptancePolicyShardPlanner.AcceptanceTestsProject, AcceptancePolicyShardPlanner.ProviderEnvironmentTestsProject, AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CliChildProcessRunner.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ChildProgressWatch.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConsoleCapture.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject, AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FailureClusterFixtureData.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FailureClusterTestData.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FixtureProbeLocator.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/FixtureRepositoryWriter.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GitProbeRefFileFastPath.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitFunnel.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitRepositoryStateCauses.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitShowReadForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitMergeRevertForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitRankedRemainderForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitConfigReadForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitEmptyStashForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitHistoryReadForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitRefListingForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitRemoteConfigForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitRevParseOptionForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitSymbolicHeadQuietForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitTreeListingForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessGitWorktreeDoubleForceForms.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InfrastructureTestSupport.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InfrastructureTestSupportGitCommit.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InfrastructureTestSupportGitProbeSeam.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/RetentionReclaimFixture.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestBuildOutputLocator.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/VerifiedRepositoryRoot.cs"] = [AcceptancePolicyShardPlanner.CliTestsProject, AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchTestsSeededRepositoryFactory.cs"] = [AcceptancePolicyShardPlanner.StorageRetentionTestsProject, AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/OwnerConsoleHarness.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/OwnerConsoleTestClock.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/OwnerConsoleControllerFactory.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestHangGuard.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/InProcessProgressWatch.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ManualStewardTimeProvider.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SourceSnapshot/RepositorySourceSnapshotCache.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SourceSnapshot/RepositorySourceSnapshot.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SourceSnapshot/SourceSnapshotLineView.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SourceSnapshot/ISourceSnapshotObserver.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/SourceSnapshot/SourceGuardFileFilter.cs"] = [AcceptancePolicyShardPlanner.OwnerConsoleTestsProject],
-        };
+    internal static IReadOnlyDictionary<string, string[]> Table { get; } = ReadLinks();
 
     internal static IEnumerable<string> Consumers(string path) =>
         Table.TryGetValue(path.Replace('\\', '/'), out var projects) ? projects : [];
+
+    private static IReadOnlyDictionary<string, string[]> ReadLinks()
+    {
+        const string resourcePrefix = "TestProject/";
+        var assembly = typeof(AcceptancePolicyShardPlannerLinkedSources).Assembly;
+        var resources = assembly.GetManifestResourceNames().Where(name => name.StartsWith(resourcePrefix, StringComparison.Ordinal))
+            .ToDictionary(name => "tests/" + name[resourcePrefix.Length..].Replace('\\', '/'), StringComparer.OrdinalIgnoreCase);
+        var root = Path.GetPathRoot(AppContext.BaseDirectory)!;
+        var consumers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var project in DeclaredTestProjectInventory.Registered.Where(project => project.ExtractedInfrastructure))
+        {
+            if (!resources.TryGetValue(project.Path, out var resource))
+                throw new InvalidDataException($"Embedded test project is missing: {project.Path}");
+            using var stream = assembly.GetManifestResourceStream(resource)!;
+            var directory = Path.GetDirectoryName(Path.GetFullPath(project.Path, root))!;
+            foreach (var include in XDocument.Load(stream).Descendants("Compile").Attributes("Include"))
+            {
+                var source = Path.GetFullPath(include.Value.Replace('\\', '/'), directory);
+                var relative = Path.GetRelativePath(directory, source).Replace('\\', '/');
+                if (!relative.StartsWith("../", StringComparison.Ordinal) && !Path.IsPathRooted(relative))
+                    continue;
+                var sourcePath = Path.GetRelativePath(root, source).Replace('\\', '/');
+                if (!consumers.TryGetValue(sourcePath, out var projects))
+                    consumers[sourcePath] = projects = [];
+                projects.Add(project.Path);
+            }
+        }
+
+        return consumers.ToDictionary(entry => entry.Key, entry => entry.Value.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            StringComparer.OrdinalIgnoreCase);
+    }
 }

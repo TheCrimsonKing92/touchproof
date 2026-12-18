@@ -131,12 +131,15 @@ public sealed class WorktreeScanCacheTests
         Assert.Equal(1L, cache.Scans);
         Assert.Equal(0L, cache.CacheHits);
         Assert.Empty(launchedCommands);
+        var scanWallTime = cache.ScanWallTime;
+        Assert.True(scanWallTime > TimeSpan.Zero);
 
         var cached = WorkerBuildRepositoryFacts.ReadChangedPaths(root, baseline);
 
         Assert.Equal<string>(direct, cached);
         Assert.Equal(1L, cache.Scans);
         Assert.Equal(1L, cache.CacheHits);
+        Assert.Equal(scanWallTime, cache.ScanWallTime);
         Assert.Equal(["diff"], launchedCommands);
     }
 

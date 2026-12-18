@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
@@ -10,6 +11,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 /// </summary>
 internal static class DeclaredTestProjectInventory
 {
+    internal static IReadOnlyList<DeclaredTestProjectCatalog.Project> Registered => DeclaredTestProjectCatalog.Default.Projects;
+
     private const string DeclaredProjectRoot = "tests/";
     private const string DeclaredProjectSuffix = ".Tests.csproj";
 
@@ -17,8 +20,7 @@ internal static class DeclaredTestProjectInventory
     internal const string LegacyAliasProjectForms =
         "Core, Core.Tests, Mcg.AgentOrchestrator.Core.Tests, Infrastructure, Infrastructure.Tests, " +
         "Mcg.AgentOrchestrator.Infrastructure.Tests, or a full .csproj path ending in " +
-        "tests/Mcg.AgentOrchestrator.Core.Tests/Mcg.AgentOrchestrator.Core.Tests.csproj or " +
-        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
+        DeclaredTestProjectCatalog.CorePath + " or " + DeclaredTestProjectCatalog.InfrastructurePath;
 
     /// <summary>
     /// The eligibility shape rule for a declared project: repository-relative, rooted under

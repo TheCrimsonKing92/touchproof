@@ -10,8 +10,19 @@ internal static class MergeTrainPostGateProjection
         string trainId,
         IReadOnlyList<GateReadyCandidateProjection> selectedMembers,
         IReadOnlyList<Goal> goals,
-        Func<Goal, GateReadyCandidateProjectionResult> project)
+        Func<Goal, GateReadyCandidateProjectionResult> project,
+        MergeTrainReceipt? passed = null)
     {
+        // The landing executor throws on a receipt whose retained evidence is not content-bound,
+        // which ended the loop on every tick (2026-12-18). Re-gate such a train instead.
+        if (passed is { HasAuthoritativeLandingEvidence: false })
+        {
+            var unverifiable = store.InvalidateLanding(trainId, MergeTrainInvalidationReason.LandingEvidenceUnverifiable,
+                "Passed receipt's retained gate evidence failed the content-bound check.");
+            return (unverifiable, $"receipt {unverifiable.ReceiptId} invalidated (LandingEvidenceUnverifiable): " +
+                "retained gate evidence failed the content-bound check; owner: conductor; next: fresh gate at the next admission");
+        }
+
         var selectedByGoal = selectedMembers.ToDictionary(member => member.GoalId);
         foreach (var goal in goals)
         {

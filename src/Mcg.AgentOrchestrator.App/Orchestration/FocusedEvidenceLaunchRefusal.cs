@@ -8,7 +8,12 @@ internal static class FocusedEvidenceLaunchRefusal
 {
     internal static FailedGoalFindingObservation Observe(Exception exception, string subject) =>
         FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingEvidencePending,
-            Describe(exception, subject)) with { HoldOwner = ConductorHoldOwner.WorkerCapacity };
+            Describe(exception, subject)) with
+        {
+            HoldOwner = exception is PreReviewEvidenceBuildSlotsBusyException
+                ? ConductorHoldOwner.BuildCapacity
+                : ConductorHoldOwner.WorkerCapacity
+        };
 
     internal static string Describe(Exception exception, string subject) => exception switch
     {

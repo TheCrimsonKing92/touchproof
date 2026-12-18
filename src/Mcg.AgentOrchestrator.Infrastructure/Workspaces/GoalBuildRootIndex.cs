@@ -22,7 +22,14 @@ internal sealed record GoalBuildRootIndexRow(
         ProcessId == lease.ProcessId && StartedAt == lease.StartedAt;
 }
 
-internal sealed class GoalBuildRootIndex(string stateDbPath)
+internal readonly record struct GoalBuildRootIndexFingerprint(string Revision, long SchemaVersion);
+
+internal sealed record GoalBuildRootIndexSnapshot(
+    GoalBuildRootIndexFingerprint? Fingerprint,
+    string GoalsFolder,
+    IReadOnlyList<GoalBuildRootIndexRow> Rows);
+
+internal sealed class GoalBuildRootIndex(string stateDbPath, Action? onReadRows = null)
 {
     internal static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -50,6 +57,23 @@ internal sealed class GoalBuildRootIndex(string stateDbPath)
                 last_known_files INTEGER
             );
             CREATE INDEX IF NOT EXISTS goal_build_roots_folder ON goal_build_roots (goals_folder);
+            CREATE TABLE IF NOT EXISTS goal_build_roots_revision (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                revision TEXT NOT NULL
+            );
+            INSERT OR IGNORE INTO goal_build_roots_revision VALUES (1, lower(hex(randomblob(16))));
+            CREATE TRIGGER IF NOT EXISTS goal_build_roots_revision_insert AFTER INSERT ON goal_build_roots
+            BEGIN
+                UPDATE goal_build_roots_revision SET revision = lower(hex(randomblob(16))) WHERE singleton = 1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS goal_build_roots_revision_update AFTER UPDATE ON goal_build_roots
+            BEGIN
+                UPDATE goal_build_roots_revision SET revision = lower(hex(randomblob(16))) WHERE singleton = 1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS goal_build_roots_revision_delete AFTER DELETE ON goal_build_roots
+            BEGIN
+                UPDATE goal_build_roots_revision SET revision = lower(hex(randomblob(16))) WHERE singleton = 1;
+            END;
             """;
         command.ExecuteNonQuery();
     }
@@ -126,8 +150,46 @@ internal sealed class GoalBuildRootIndex(string stateDbPath)
     {
         _ = _initialized.Value;
         using var connection = StateDbConnectionFactory.Open(stateDbPath, StateDbConnectionProfile.QueryOnlyRead);
+        return ReadRows(connection, GoalsFolder(storage));
+    }
+
+    internal GoalBuildRootIndexFingerprint? ReadFingerprint()
+    {
+        _ = _initialized.Value;
+        using var connection = StateDbConnectionFactory.Open(stateDbPath, StateDbConnectionProfile.QueryOnlyRead);
+        return ReadFingerprint(connection);
+    }
+
+    internal GoalBuildRootIndexSnapshot ReadSnapshot(DotnetBuildStorageRoot storage)
+    {
+        _ = _initialized.Value;
+        using var connection = StateDbConnectionFactory.Open(stateDbPath, StateDbConnectionProfile.QueryOnlyRead);
+        using var transaction = connection.BeginTransaction(deferred: true);
+        var fingerprint = ReadFingerprint(connection, transaction);
+        var goalsFolder = GoalsFolder(storage);
+        var rows = ReadRows(connection, goalsFolder, transaction);
+        transaction.Commit();
+        return new(fingerprint, goalsFolder, rows);
+    }
+
+    private static GoalBuildRootIndexFingerprint? ReadFingerprint(
+        SqliteConnection connection, SqliteTransaction? transaction = null)
+    {
+        using var command = Command(connection, """
+            SELECT revision, schema_version FROM goal_build_roots_revision, pragma_schema_version WHERE singleton = 1
+            """);
+        command.Transaction = transaction;
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? new(reader.GetString(0), reader.GetInt64(1)) : null;
+    }
+
+    private IReadOnlyList<GoalBuildRootIndexRow> ReadRows(
+        SqliteConnection connection, string goalsFolder, SqliteTransaction? transaction = null)
+    {
         using var command = Command(connection, $"SELECT {Columns} FROM goal_build_roots WHERE goals_folder=$folder",
-            ("$folder", GoalsFolder(storage)));
+            ("$folder", goalsFolder));
+        command.Transaction = transaction;
+        onReadRows?.Invoke();
         using var reader = command.ExecuteReader();
         var rows = new List<GoalBuildRootIndexRow>();
         while (reader.Read())
@@ -135,42 +197,51 @@ internal sealed class GoalBuildRootIndex(string stateDbPath)
         return rows;
     }
 
-    internal (IReadOnlySet<string> Added, IReadOnlyList<GoalBuildRootIndexRow> Defects) Reconcile(
+    internal (IReadOnlySet<string> Added, IReadOnlyList<GoalBuildRootIndexRow> Defects, GoalBuildRootIndexSnapshot Snapshot) Reconcile(
         DotnetBuildStorageRoot storage, IGoalBuildRootFileSystem files)
     {
-        var known = ReadAll(storage).ToDictionary(row => row.RootPath, PathComparer);
-        var present = files.ListGoalRoots(GoalsFolder(storage)).Select(Normalize)
-            .Where(path => IsGoalRoot(storage, path)).ToHashSet(PathComparer);
-        var discoveries = present.Where(root => !known.TryGetValue(root, out var row) || !row.HasOwner)
-            .Select(root => DiscoveredRow(root, files.ReadLease(root))).ToArray();
-        var absent = known.Values.Where(row => !present.Contains(row.RootPath)).ToArray();
+        var goalsFolder = GoalsFolder(storage);
         var added = new HashSet<string>(PathComparer);
         var defects = new List<GoalBuildRootIndexRow>();
-        if (discoveries.Length == 0 && absent.Length == 0)
-            return (added, defects);
+        IReadOnlyList<GoalBuildRootIndexRow> rows = [];
+        GoalBuildRootIndexFingerprint? fingerprint = null;
         Write(connection =>
         {
-            foreach (var row in discoveries)
+            // Apply startup changes to both the index and its rows before reading the token in the same transaction.
+            var known = ReadRows(connection, goalsFolder).ToDictionary(row => row.RootPath, PathComparer);
+            var present = files.ListGoalRoots(goalsFolder).Select(Normalize)
+                .Where(path => IsGoalRoot(storage, path)).ToHashSet(PathComparer);
+            foreach (var root in present)
             {
-                var current = ReadOne(connection, row.RootPath);
+                var current = known.GetValueOrDefault(root) ?? ReadOne(connection, root);
                 if (current?.HasOwner == true)
                     continue;
+                var row = DiscoveredRow(root, files.ReadLease(root));
                 if (current is null)
                 {
                     Upsert(connection, row);
+                    known.Add(root, row);
                     added.Add(row.RootPath);
                     defects.Add(row);
                 }
                 else if (row.HasOwner)
                 {
+                    row = row with { RootPath = current.RootPath };
                     Upsert(connection, row);
+                    if (known.ContainsKey(current.RootPath))
+                        known[current.RootPath] = row;
                     added.Add(row.RootPath);
                 }
             }
-            foreach (var row in absent)
+            foreach (var row in known.Values.Where(row => !present.Contains(row.RootPath)).ToArray())
+            {
                 Remove(connection, row);
+                known.Remove(row.RootPath);
+            }
+            fingerprint = ReadFingerprint(connection);
+            rows = known.Values.ToArray();
         });
-        return (added, defects);
+        return (added, defects, new(fingerprint, goalsFolder, rows));
     }
 
     internal void RecordSize(GoalBuildRootIndexRow row, TerminalBuildRootRetainedBytes.Measurement size)

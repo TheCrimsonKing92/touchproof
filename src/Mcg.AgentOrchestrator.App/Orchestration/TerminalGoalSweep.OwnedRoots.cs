@@ -105,6 +105,8 @@ internal static partial class TerminalGoalSweep
         internal OwnerExitWatchSet? BuildRootOwnerExits;
         internal readonly object GoalRootGate = new();
         internal GoalBuildRootIndex? Index;
+        internal GoalBuildRootIndexSnapshot? IndexedRows;
+        internal Action? OnBuildRootRowsRead { get; init; }
         internal bool StartupReconciled;
         internal bool TreeOutputStoreSwept;
         internal IReadOnlySet<string> ReconciledPaths = new HashSet<string>(GoalBuildRootIndex.PathComparer);
@@ -266,6 +268,7 @@ internal static partial class TerminalGoalSweep
             if (beginConductorStartup)
             {
                 state.Index = null;
+                state.IndexedRows = null;
                 state.BuildRootOwnerExits?.Dispose();
                 state.BuildRootOwnerExits = new(state.OwnerExitWatcher);
                 state.BuildRootTrigger = new();
@@ -282,7 +285,8 @@ internal static partial class TerminalGoalSweep
                 {
                     if (!File.Exists(stateDbPath) || !StateDbMigrations.IsUpToDate(stateDbPath))
                         return new TerminalGoalSweepOwnedRootResult(0, 0, 0, 0, []);
-                    state.Index = new GoalBuildRootIndex(stateDbPath);
+                    state.Index = new GoalBuildRootIndex(stateDbPath, state.OnBuildRootRowsRead);
+                    state.IndexedRows = null;
                 }
                 return SweepRegisteredRunRoots(stateDbPath, storageRoot, state, timeProvider ?? TimeProvider.System);
             });
@@ -297,14 +301,38 @@ internal static partial class TerminalGoalSweep
             var hasAuthority = !requireSharedRootOwnership ||
                 GoalBuildRootIndex.SamePath(Path.GetFullPath(stateDbPath),
                     Path.GetFullPath(OrchestratorWorkspace.ForDirectory(repo).SqliteStatePath));
+            var cached = state.IndexedRows;
+            if (cached is not null &&
+                !GoalBuildRootIndex.PathComparer.Equals(cached.GoalsFolder, GoalBuildRootIndex.GoalsFolder(storageRoot)))
+                cached = null;
+            GoalBuildRootIndexSnapshot snapshot;
             if (reconcileAtStartup && hasAuthority && !state.StartupReconciled)
             {
-                (state.ReconciledPaths, state.PendingDefects) = index.Reconcile(storageRoot, files);
+                (state.ReconciledPaths, state.PendingDefects, snapshot) = index.Reconcile(storageRoot, files);
                 state.StartupReconciled = true;
             }
-            var indexed = index.ReadAll(storageRoot);
+            else if (cached?.Fingerprint is not { } fingerprint || index.ReadFingerprint() != fingerprint)
+                snapshot = index.ReadSnapshot(storageRoot);
+            else
+                snapshot = cached;
+
+            IReadOnlyList<GoalBuildRootIndexRow> removed = [];
+            if (!ReferenceEquals(cached, snapshot))
+            {
+                if (cached is not null)
+                {
+                    var currentPaths = snapshot.Rows.Select(row => row.RootPath).ToHashSet(GoalBuildRootIndex.PathComparer);
+                    // The sweep's own removals are already absent. Externally removed rows can still select a root.
+                    removed = cached.Rows.Where(row => !currentPaths.Contains(row.RootPath) &&
+                        !state.ReconciledPaths.Contains(row.RootPath) && !IsAbsent(row.RootPath)).ToArray();
+                }
+                state.IndexedRows = snapshot;
+            }
+            var indexed = snapshot.Rows;
             var exits = state.BuildRootOwnerExits ??= new(state.OwnerExitWatcher);
             var selected = state.BuildRootTrigger.Select(indexed, goals ?? [], state.ReconciledPaths, inspect, exits);
+            if (removed.Count > 0)
+                selected = [.. selected, .. removed];
             if (state.ReconciledPaths.Count != 0)
                 state.ReconciledPaths = new HashSet<string>(GoalBuildRootIndex.PathComparer);
             var deferred = new List<GoalBuildRootIndexRow>();

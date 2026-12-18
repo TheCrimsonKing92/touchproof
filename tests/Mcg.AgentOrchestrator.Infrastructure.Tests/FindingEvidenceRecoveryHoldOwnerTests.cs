@@ -37,7 +37,7 @@ public sealed class FindingEvidenceRecoveryHoldOwnerTests
     {
         using var fixture = new EvidenceFixture(buildSlotsBusy: true);
         var held = fixture.Advance();
-        Assert.Equal(ConductorHoldOwner.WorkerCapacity, held.Owner);
+        Assert.Equal(ConductorHoldOwner.BuildCapacity, held.Owner);
         Assert.Contains("Background finding-requested focused evidence did not run", held.Reason, StringComparison.Ordinal);
         Assert.Equal(1, fixture.Runs);
         Assert.Equal(0, fixture.Launches);

@@ -3,6 +3,7 @@ namespace Mcg.AgentOrchestrator.Core;
 public sealed record OrchestratorCommitMessage(string Subject, string Body)
 {
     private const int MaxSubjectLength = 72;
+    private const int MaxFilesLinePaths = 50;
 
     public static OrchestratorCommitMessage ForWorker(
         Goal goal,
@@ -41,7 +42,10 @@ public sealed record OrchestratorCommitMessage(string Subject, string Body)
         var lines = new List<string>();
         AddSafeLine(lines, "Task", task.Description);
         AddSafeLine(lines, "Summary", summary);
-        AddSafeLine(lines, "Files", string.Join(", ", committedPaths));
+        var files = committedPaths.Count <= MaxFilesLinePaths
+            ? string.Join(", ", committedPaths)
+            : $"{string.Join(", ", committedPaths.Take(MaxFilesLinePaths))}, and {committedPaths.Count - MaxFilesLinePaths} more";
+        AddSafeLine(lines, "Files", files);
         var trailers = new List<string>();
         AddSafeLine(trailers, "Goal", goal.Id.Value);
         AddSafeLine(trailers, "Task-Id", task.Id.Value);

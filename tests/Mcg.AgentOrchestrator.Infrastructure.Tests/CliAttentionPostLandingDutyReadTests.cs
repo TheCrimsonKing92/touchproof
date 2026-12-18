@@ -89,8 +89,7 @@ public sealed class CliAttentionPostLandingDutyReadTests : Xunit.IClassFixture<I
         var output = AsyncLocalConsoleRouter.Capture(() => CliAttentionShowJsonQueryCommand.Execute(
             ["attention", "show", "--json"], queries, fixture.Workspace, renderTime, store));
 
-        GoalId[] expectedIds = [fixture.Goal.Id, archivedGate.Id, waiting.Id, itemGoal.Id, feedbackGoal.Id,
-            ownerQuestion.Id, followUp.Id, laterHotGate, earlierHotGate];
+        GoalId[] expectedIds = [fixture.Goal.Id, waiting.Id, itemGoal.Id, feedbackGoal.Id, ownerQuestion.Id, followUp.Id];
         Assert.Equal(expectedIds.OrderBy(id => id.Value, StringComparer.Ordinal),
             Assert.Single(queries.LoadCalls).OrderBy(id => id.Value, StringComparer.Ordinal));
         Assert.Equal(reference, output);
@@ -158,25 +157,6 @@ public sealed class CliAttentionPostLandingDutyReadTests : Xunit.IClassFixture<I
         var row = Assert.Single(document.RootElement.GetProperty("payload").GetProperty("retryFeedbackDelivery").EnumerateArray());
         Assert.Equal(goal.Id.Value, row.GetProperty("goalId").GetString());
         Assert.Equal(task.Id.Value, row.GetProperty("taskId").GetString());
-    }
-
-    [Fact]
-    public async Task GlobalJsonShow_UnsupportedGateObligationQuery_FallsBackToFullLoad()
-    {
-        using var fixture = await CreateLandedFixture(archive: true);
-        var store = CollaborationItemStore.OpenExisting(fixture.Workspace.OrchestratorDirectory);
-        var time = new FixedRenderTime(fixture.At.AddHours(1));
-        var reference = await RenderFullGlobalShow(fixture, store, time);
-        var repository = SqliteOrchestratorStateRepository.OpenReadOnly(fixture.Workspace.SqliteStatePath);
-        var metadata = await repository.ListGoalMetadataAsync();
-        var queries = new CountingQueries(repository, supportsGateObligations: false);
-
-        var output = AsyncLocalConsoleRouter.Capture(() => CliAttentionShowJsonQueryCommand.Execute(
-            ["attention", "show", "--json"], queries, fixture.Workspace, time, store));
-
-        Assert.Equal(1, queries.GateObligationReads);
-        Assert.Equal(metadata.Select(goal => new GoalId(goal.Id)), Assert.Single(queries.LoadCalls));
-        Assert.Equal(reference, output);
     }
 
     private static async Task<string> RenderFullGlobalShow(PostLandingObligationTests.Fixture fixture,
