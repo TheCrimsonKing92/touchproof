@@ -1137,7 +1137,7 @@ public sealed class ConductorBatchLoopTestsWatchProgress : ConductorBatchLoopTes
         var now = DateTimeOffset.Parse("2026-06-22T12:00:00Z");
         StartProcess(kernel, goal, first, now.AddMinutes(-3), "abc123");
         var reporter = FakeWatchReporter(now, 10, 0, TimeSpan.FromSeconds(5), [111, 222], [111, 222], []);
-        var lines = RunWatchTransition(kernel, reporter, ConductorAutonomyPolicy.Conservative, loopKernel =>
+        var lines = RunWatchTransition(kernel, reporter, ConductorAutonomyPolicy.Conservative, now, loopKernel =>
         {
             CompletePlannerTask(loopKernel, goal, first, now);
             StartProcess(loopKernel, goal, second, now.AddMinutes(-1), "def456", processId: 222);
@@ -1145,9 +1145,9 @@ public sealed class ConductorBatchLoopTestsWatchProgress : ConductorBatchLoopTes
 
         var prefix = goal.Id.Value[..8];
         var transition = Assert.Single(lines.Where(l => l.StartsWith("WATCH_TRANSITION ", StringComparison.Ordinal)));
-        Assert.Equal($"WATCH_TRANSITION goal={prefix} Planner=✓ commit=deadbeefcafe files=n/a elapsed=3m0s next=Developer task=2/2", transition);
+        Assert.Equal($"WATCH_TRANSITION goal={prefix} Planner=✓ commit=deadbeefcafe files=n/a elapsed=3m0s next=Developer task=2/2 ts={now:O}", transition);
         var human = Assert.Single(lines.Where(l => l.StartsWith($"[{prefix}] Planner - ", StringComparison.Ordinal)));
-        Assert.Equal($"[{prefix}] Planner - plan recorded in task (3m0s) -> Developer dispatched", human);
+        Assert.Equal($"[{prefix}] Planner - plan recorded in task (3m0s) -> Developer dispatched ts={now:O}", human);
         Assert.Contains(lines, l => l.Contains("role=Developer", StringComparison.Ordinal));
     }
 
@@ -1161,14 +1161,14 @@ public sealed class ConductorBatchLoopTestsWatchProgress : ConductorBatchLoopTes
         var now = DateTimeOffset.Parse("2026-06-22T12:00:00Z");
         StartProcess(kernel, goal, planner, now.AddMinutes(-3), "abc123");
         var reporter = FakeWatchReporter(now, 10, 0, TimeSpan.FromSeconds(5), [111], [111], []);
-        var lines = RunWatchTransition(kernel, reporter, PolicyEscalatingAtVerified(),
+        var lines = RunWatchTransition(kernel, reporter, PolicyEscalatingAtVerified(), now,
             loopKernel => CompletePlannerTask(loopKernel, goal, planner, now));
 
         var prefix = goal.Id.Value[..8];
         var transition = Assert.Single(lines.Where(l => l.StartsWith("WATCH_TRANSITION ", StringComparison.Ordinal)));
-        Assert.Equal($"WATCH_TRANSITION goal={prefix} Planner=✓ commit=deadbeefcafe files=n/a elapsed=3m0s next=none task=1/1", transition);
+        Assert.Equal($"WATCH_TRANSITION goal={prefix} Planner=✓ commit=deadbeefcafe files=n/a elapsed=3m0s next=none task=1/1 ts={now:O}", transition);
         var human = Assert.Single(lines.Where(l => l.StartsWith($"[{prefix}] Planner - ", StringComparison.Ordinal)));
-        Assert.Equal($"[{prefix}] Planner - plan recorded in task (3m0s) -> complete", human);
+        Assert.Equal($"[{prefix}] Planner - plan recorded in task (3m0s) -> complete ts={now:O}", human);
     }
 
     [Xunit.Fact(DisplayName = "WatchProgress_developer_transition_keeps_committed_file_count")]
@@ -1182,7 +1182,7 @@ public sealed class ConductorBatchLoopTestsWatchProgress : ConductorBatchLoopTes
         var now = DateTimeOffset.Parse("2026-06-22T12:00:00Z");
         StartProcess(kernel, goal, developer, now.AddMinutes(-3), "abc123");
         var reporter = FakeWatchReporter(now, 10, 0, TimeSpan.FromSeconds(5), [111, 222], [111, 222], ["src/A.cs", "src/B.cs"]);
-        var lines = RunWatchTransition(kernel, reporter, ConductorAutonomyPolicy.Conservative, loopKernel =>
+        var lines = RunWatchTransition(kernel, reporter, ConductorAutonomyPolicy.Conservative, now, loopKernel =>
         {
             CompleteDispatchedTask(loopKernel, goal, developer, now, "deadbeefcafebabe");
             StartProcess(loopKernel, goal, reviewer, now.AddMinutes(-1), "def456", processId: 222);
@@ -1190,9 +1190,9 @@ public sealed class ConductorBatchLoopTestsWatchProgress : ConductorBatchLoopTes
 
         var prefix = goal.Id.Value[..8];
         var transition = Assert.Single(lines.Where(l => l.StartsWith("WATCH_TRANSITION ", StringComparison.Ordinal)));
-        Assert.Equal($"WATCH_TRANSITION goal={prefix} Developer=✓ commit=deadbeefcafe files=2 elapsed=3m0s next=Reviewer task=2/2", transition);
+        Assert.Equal($"WATCH_TRANSITION goal={prefix} Developer=✓ commit=deadbeefcafe files=2 elapsed=3m0s next=Reviewer task=2/2 ts={now:O}", transition);
         var human = Assert.Single(lines.Where(l => l.StartsWith($"[{prefix}] Developer - ", StringComparison.Ordinal)));
-        Assert.Equal($"[{prefix}] Developer - committed deadbee (2 files changed, 3m0s) -> Reviewer dispatched", human);
+        Assert.Equal($"[{prefix}] Developer - committed deadbee (2 files changed, 3m0s) -> Reviewer dispatched ts={now:O}", human);
     }
 
     private static void CompletePlannerTask(AgentOrchestratorKernel kernel, Goal goal, TaskSpec task, DateTimeOffset now)
@@ -1208,6 +1208,7 @@ public sealed class ConductorBatchLoopTestsWatchProgress : ConductorBatchLoopTes
         AgentOrchestratorKernel kernel,
         ConductorWatchProgressReporter reporter,
         ConductorAutonomyPolicy policy,
+        DateTimeOffset now,
         Action<AgentOrchestratorKernel> onSecondSweep)
     {
         var calls = 0;
@@ -1221,17 +1222,24 @@ public sealed class ConductorBatchLoopTestsWatchProgress : ConductorBatchLoopTes
         };
         var ticks = new List<BatchTickSummary>();
 
-        new ConductorBatchLoop(sweep: sweep, watchProgressReporter: reporter).Run(
-            kernel,
-            MakeDriver(getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true)),
-            policy,
-            NoStopPath(),
-            maxIterations: 2,
-            watchInterval: TimeSpan.FromSeconds(1),
-            sleepFunc: _ => false,
-            onTick: ticks.Add);
+        new ConductorBatchLoop(sweep: sweep, watchProgressReporter: reporter)
+            .WithDiagnosticTimeProvider(new WatchTransitionTimeProvider(now))
+            .Run(
+                kernel,
+                MakeDriver(getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true)),
+                policy,
+                NoStopPath(),
+                maxIterations: 2,
+                watchInterval: TimeSpan.FromSeconds(1),
+                sleepFunc: _ => false,
+                onTick: ticks.Add);
 
         return ticks.SelectMany(t => t.ProgressLines ?? []).ToArray();
+    }
+
+    private sealed class WatchTransitionTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 
     [Xunit.Fact(DisplayName = "BatchLoop_healthy_reviewer_bounce_emits_single_transition_without_escalation")]
