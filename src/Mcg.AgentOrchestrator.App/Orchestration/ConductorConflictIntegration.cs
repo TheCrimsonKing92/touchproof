@@ -298,7 +298,7 @@ internal sealed partial class ConductorConflictIntegration(
         {
             if (ReadRef(worktree, "MERGE_HEAD") is not null)
             {
-                var restored = Restore(worktree, goal, round);
+                var restored = Restore(worktree, goal, round, candidate: null);
                 if (restored.StaleHead is { } head)
                 {
                     Retire(goal, round, head, "dispatch");
@@ -335,14 +335,25 @@ internal sealed partial class ConductorConflictIntegration(
             ConductorConflictIntegrationMarker.Remove(worktree);
             return null;
         }
-        var restored = Restore(worktree, goal, round);
+        var restored = Restore(worktree, goal, round, candidate);
         ConductorConflictIntegrationMarker.Remove(worktree);
         if (restored.StaleHead is { } staleHead) Retire(goal, round, staleHead, "restore");
         else Save(goal, round, GoalOperationStatus.Failed);
+        var restoreDetail = restored switch
+        {
+            { PreservationFailure: { } error } => $"candidate preservation failed ({error}); branch restore skipped for rejected candidate {candidate}; operator recovery required",
+            { StaleHead: { } head } => $"conductor integration round stale; branch preserved at {head} (original {round.OriginalHead})",
+            { Restored: true } => $"branch restored to {round.OriginalHead[..12]}",
+            { RestoreFailure: { } error } => $"branch restore failed ({error}); operator recovery required",
+            _ => "compare-and-swap restore failed; operator recovery required"
+        };
+        var preservationDetail = restored.PreservedRef is { } reference
+            ? $"; rejected candidate {candidate} preserved at {reference}; the candidate tree is available for adoption by merging or cherry-picking {reference}"
+            : "";
+        if (restored is { PreservedRef: not null, StaleHead: not null })
+            restoreDetail += "; branch restore did not complete; operator recovery required";
         return $"pre-landing rebase conflict ({string.Join(", ", round.ConflictPaths)}); conductor integration failed: {failure}; " +
-            (restored.StaleHead is { } head ? $"conductor integration round stale; branch preserved at {head} (original {round.OriginalHead})" :
-                restored.Restored ? $"branch restored to {round.OriginalHead[..12]}" : "compare-and-swap restore failed; operator recovery required") +
-            "; the operator integrates main into the goal branch";
+            restoreDetail + preservationDetail + "; the operator integrates main into the goal branch";
     }
 
     private string? ValidateCandidate(string worktree, string goalId, Round round, string head, out string? buildOutput)
@@ -561,32 +572,69 @@ internal sealed partial class ConductorConflictIntegration(
         }
     }
 
-    private sealed record RestoreResult(bool Restored, string? StaleHead = null);
+    private sealed record RestoreResult(bool Restored, string? StaleHead = null,
+        string? PreservedRef = null, string? PreservationFailure = null, string? RestoreFailure = null);
 
-    private RestoreResult Restore(string worktree, Goal goal, Round round)
+    private RestoreResult Restore(string worktree, Goal goal, Round round, string? candidate)
     {
         var branch = "refs/heads/" + GoalWorktrees.BranchName(goal.Id);
         var attached = GitCli.Run(worktree, "symbolic-ref", "--quiet", "HEAD");
         if (!attached.Succeeded || attached.DrainTimedOut || attached.Output.Trim() != branch) return new(false);
         var observed = ReadRef(worktree, branch);
-        if (!OwnsHead(worktree, round, observed)) return new(false, observed ?? "missing");
-        var reset = RestoreGit("update-ref", "-m", "conductor integration restore", branch, round.OriginalHead, observed!);
+        if (observed is null || !OwnsHead(worktree, round, observed)) return new(false, observed ?? "missing");
+        string? preservedRef = null;
+        if (observed != round.OriginalHead)
+        {
+            if (candidate is not null && observed != candidate) return new(false, observed);
+            var (reference, failure) = Preserve(worktree, goal, round, observed);
+            if (failure is not null) return new(false, PreservationFailure: failure);
+            preservedRef = reference;
+        }
+        try
+        {
+            return RestoreBranch(worktree, branch, round.OriginalHead, observed) with { PreservedRef = preservedRef };
+        }
+        catch (InvalidOperationException exception) when (preservedRef is not null)
+        {
+            return new(false, PreservedRef: preservedRef, RestoreFailure: exception.Message);
+        }
+    }
+
+    private RestoreResult RestoreBranch(string worktree, string branch, string originalHead, string observed)
+    {
+        var reset = RestoreGit(worktree, "update-ref", "-m", "conductor integration restore", branch, originalHead, observed);
         if (!reset.Succeeded || reset.DrainTimedOut) return new(false, ReadRef(worktree, branch) ?? "missing");
         var afterSwap = ReadRef(worktree, branch);
-        if (afterSwap != round.OriginalHead) return new(false, afterSwap ?? "missing");
+        if (afterSwap != originalHead) return new(false, afterSwap ?? "missing");
         // Neither cleanup command writes a branch ref. A reset/abort here could overwrite a
         // commit made after the successful compare-and-swap, even with no reset argument.
-        var checkout = RestoreGit("read-tree", "--reset", "-u", round.OriginalHead);
-        var quit = ReadRef(worktree, "MERGE_HEAD") is null ? (GitCli.GitResult?)null : RestoreGit("merge", "--quit");
+        var checkout = RestoreGit(worktree, "read-tree", "--reset", "-u", originalHead);
+        var quit = ReadRef(worktree, "MERGE_HEAD") is null ? (GitCli.GitResult?)null : RestoreGit(worktree, "merge", "--quit");
         var clean = checkout.Succeeded && !checkout.DrainTimedOut &&
             (quit is null || (quit.Value.Succeeded && !quit.Value.DrainTimedOut)) &&
-            ReadRef(worktree, "HEAD") == round.OriginalHead && !GitCli.IsWorktreeDirty(worktree) && ReadRef(worktree, "MERGE_HEAD") is null;
+            ReadRef(worktree, "HEAD") == originalHead && !GitCli.IsWorktreeDirty(worktree) && ReadRef(worktree, "MERGE_HEAD") is null;
         var current = ReadRef(worktree, branch);
-        if (current != round.OriginalHead) return new(false, current ?? "missing");
+        if (current != originalHead) return new(false, current ?? "missing");
         return new(clean);
-
-        GitCli.GitResult RestoreGit(params string[] args) => restoreGit is null ? GitCli.Run(worktree, args) : restoreGit(worktree, args);
     }
+
+    private (string Ref, string? Failure) Preserve(string worktree, Goal goal, Round round, string candidate)
+    {
+        var reference = $"refs/orchestrator/rejected-integration/{goal.Id.Value}/{round.RoundId ?? "legacy"}/{candidate}";
+        var write = RestoreGit(worktree, "update-ref", "--no-deref", "-m", "conductor integration preserve rejected candidate",
+            reference, candidate, new string('0', candidate.Length));
+        if (write.Succeeded && !write.DrainTimedOut) return (reference, null);
+
+        // Only a direct ref pins the commit independently of the branch being restored.
+        var existing = GitCli.Run(worktree, "for-each-ref", "--count=1", "--format=%(refname) %(symref) %(objectname)", reference);
+        if (existing.Succeeded && !existing.DrainTimedOut && existing.Output.Trim() == $"{reference}  {candidate}")
+            return (reference, null);
+        var error = write.Error.Trim();
+        return (reference, error.Length > 0 ? error : $"git update-ref did not confirm the write (exit {write.ExitCode})");
+    }
+
+    private GitCli.GitResult RestoreGit(string worktree, params string[] args) =>
+        restoreGit is null ? GitCli.Run(worktree, args) : restoreGit(worktree, args);
 
     private static readonly string[] Identity = [.. ConductorGitIdentity.ConductorArguments, "-c", "commit.gpgSign=false"];
     private static bool SamePaths(IEnumerable<string> left, IEnumerable<string> right) =>

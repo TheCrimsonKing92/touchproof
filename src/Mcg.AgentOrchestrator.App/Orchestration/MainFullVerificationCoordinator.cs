@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 using static Mcg.AgentOrchestrator.App.Orchestration.MainFullVerificationAttemptCoordinator;
@@ -58,13 +59,14 @@ internal sealed class MainFullVerificationCoordinator(
         return result.Succeeded && !result.DrainTimedOut ? result.Output.Trim() : null;
     }
 
-    internal MainFullVerificationScheduler.Decision Service(int waitingGoalGates, Func<bool> capacityAdmitted)
+    internal MainFullVerificationScheduler.Decision Service(int waitingGoalGates, Func<bool> capacityAdmitted,
+        bool overduePriority = false)
     {
         lock (_sync)
         {
             using var admission = _attempts.TryAcquireAdmission();
             return admission is null ? MainFullVerificationScheduler.Decision.Deferred :
-                ServiceCore(waitingGoalGates, capacityAdmitted);
+                ServiceCore(waitingGoalGates, capacityAdmitted, overduePriority);
         }
     }
 
@@ -80,6 +82,20 @@ internal sealed class MainFullVerificationCoordinator(
         return overdue ? () => true : suppress;
     }
 
+    internal bool TryYield(Func<bool> goalGateAdmissible)
+    {
+        lock (_sync)
+        {
+            using var admission = _attempts.TryAcquireAdmission();
+            if (admission is null || _active is not { AdmissionMode: MainFullVerificationRecord.Idle } active ||
+                !goalGateAdmissible() || _attempts.Yield(active) is not { } completion)
+                return false;
+
+            Finish(active, completion);
+            return true;
+        }
+    }
+
     internal bool IsOverdue()
     {
         lock (_sync)
@@ -88,11 +104,12 @@ internal sealed class MainFullVerificationCoordinator(
             if (admission is null) return false;
             PollCore();
             if (_active is not null || store.Latest("admitted") is not { } previous ||
-                store.Read(previous, "completed") is null)
+                store.Read(previous, "completed") is not { } completed)
                 return false;
-            var overdue = clock() - previous.AdmittedAt - TimeSpan.FromSeconds(intervalSeconds);
-            if (overdue < OverdueGrace || mainTip() is not { } commit ||
-                commit == previous.Commit || store.Contains(commit, "admitted"))
+            var yielded = completed.Result?.Outcome == MainFullVerificationResult.Yielded;
+            var overdue = clock() - IntervalBaseline(previous, yielded) - TimeSpan.FromSeconds(intervalSeconds);
+            if (overdue < OverdueGrace || (yielded && overdue == OverdueGrace) || mainTip() is not { } commit ||
+                (commit == previous.Commit ? !yielded : store.Contains(commit, "admitted")))
                 return false;
             if (_overdueAnnounced != commit)
             {
@@ -104,7 +121,11 @@ internal sealed class MainFullVerificationCoordinator(
         }
     }
 
-    private MainFullVerificationScheduler.Decision ServiceCore(int waitingGoalGates, Func<bool> capacityAdmitted)
+    private static DateTimeOffset IntervalBaseline(MainFullVerificationRecord previous, bool yielded) =>
+        (yielded ? previous.IntervalBaselineAt : null) ?? previous.AdmittedAt;
+
+    private MainFullVerificationScheduler.Decision ServiceCore(int waitingGoalGates, Func<bool> capacityAdmitted,
+        bool overduePriority)
     {
         PollCore();
         if (_active is not null) return MainFullVerificationScheduler.Decision.NotDue;
@@ -113,15 +134,17 @@ internal sealed class MainFullVerificationCoordinator(
         var previous = store.Latest("admitted");
         var interval = TimeSpan.FromSeconds(intervalSeconds);
         var completed = previous is null ? null : store.Read(previous, "completed");
+        var yielded = completed?.Result?.Outcome == MainFullVerificationResult.Yielded;
+        DateTimeOffset? baseline = previous is null ? null : IntervalBaseline(previous, yielded);
         var retryDue = MainFullVerificationRetryPolicy.IsDue(completed, now);
         var outstanding = previous is not null && completed is null;
-        if (outstanding || (!retryDue && !MainFullVerificationScheduler.IntervalElapsed(previous?.AdmittedAt, now, interval)))
+        if (outstanding || (!retryDue && !MainFullVerificationScheduler.IntervalElapsed(baseline, now, interval)))
             return MainFullVerificationScheduler.Decision.NotDue;
 
         var commit = mainTip();
-        var retriesPrevious = commit is not null && retryDue && commit == previous?.Commit;
+        var retriesPrevious = commit is not null && (retryDue || yielded) && commit == previous?.Commit;
         var alreadyRequested = commit is not null && (commit == previous?.Commit || store.Contains(commit, "admitted"));
-        var decision = MainFullVerificationScheduler.Decide(commit, alreadyRequested, previous?.AdmittedAt, now, interval,
+        var decision = MainFullVerificationScheduler.Decide(commit, alreadyRequested, baseline, now, interval,
             outstanding, waitingGoalGates, capacityAdmitted: true, shortRetryDue: retriesPrevious);
         if (decision != MainFullVerificationScheduler.Decision.Admit) return decision;
         if (!capacityAdmitted())
@@ -138,7 +161,11 @@ internal sealed class MainFullVerificationCoordinator(
             var passedWithUnconfirmed = store.Latest("completed", MainFullVerificationResult.PassedWithUnconfirmed);
             var lastPassed = (passedWithUnconfirmed?.CompletedAt > passed?.CompletedAt
                 ? passedWithUnconfirmed : passed ?? passedWithUnconfirmed)?.Commit;
-            var record = store.ReserveAdmission(commit!, retriesPrevious ? previous!.Attempt : 0, now, intervalSeconds);
+            var mode = overduePriority ? MainFullVerificationRecord.OverduePriority : MainFullVerificationRecord.Idle;
+            var latestDueBaseline = now - interval;
+            var dueBaseline = baseline is { } prior && prior < latestDueBaseline ? prior : latestDueBaseline;
+            var record = store.ReserveAdmission(commit!, retriesPrevious ? previous!.Attempt : 0, now, intervalSeconds,
+                mode, dueBaseline);
             if (record is null) return MainFullVerificationScheduler.Decision.NotDue;
             var started = clock();
             record = record with { StartedAt = started };
@@ -146,10 +173,17 @@ internal sealed class MainFullVerificationCoordinator(
             _active = record;
             var reserved = run;
             run = null;
-            _attempts.Start(record, lastPassed, reserved, plan, shards =>
+            _attempts.Start(record, lastPassed, reserved, plan, (shards, yielding) =>
             {
-                lock (_sync)
+                // Yield holds the coordinator lock while waiting for local verification to finish.
+                while (!_sync.TryEnter(TimeSpan.FromMilliseconds(50)))
+                    yielding.ThrowIfCancellationRequested();
+                try
+                {
+                    yielding.ThrowIfCancellationRequested();
                     if (_active == record) ObserveShards(record, shards);
+                }
+                finally { _sync.Exit(); }
             });
         }
         finally
@@ -178,20 +212,23 @@ internal sealed class MainFullVerificationCoordinator(
         if (_active is { } active)
         {
             var completion = _attempts.Observe(active, out var shards);
-            ObserveShards(active, completion?.Result.Shards ?? shards);
-            if (completion is not null)
-            {
-                Complete(active, completion.Result, completion.CompletedAt);
-                _attempts.ReleaseExecution();
-                _active = null;
-                _observedShards = 0;
-            }
+            if (completion is not null) Finish(active, completion);
+            else ObserveShards(active, shards);
         }
 
         if (store.Latest("completed") is { } latest)
             PublishHold(latest);
         if (store.Latest("completed", "incomplete") is { } incomplete)
             PublishAttention(incomplete, "incomplete-item-raised", "incomplete");
+    }
+
+    private void Finish(MainFullVerificationRecord active, MainFullVerificationAttemptResult completion)
+    {
+        ObserveShards(active, completion.Result.Shards);
+        Complete(active, completion.Result, completion.CompletedAt);
+        _attempts.ReleaseExecution();
+        _active = null;
+        _observedShards = 0;
     }
 
     private void ObserveShards(MainFullVerificationRecord admission, IReadOnlyList<MainFullVerificationResult>? shards)
@@ -226,6 +263,11 @@ internal sealed class MainFullVerificationCoordinator(
         var duration = Math.Max(0, (now - (active.StartedAt ?? active.AdmittedAt)).TotalSeconds);
         var completed = active with { CompletedAt = now, DurationSeconds = duration, Result = result };
         store.Write("completed", completed, now);
+        if (result.Outcome == MainFullVerificationResult.Yielded)
+        {
+            progress(FormattableString.Invariant($"{Event} result={result.Outcome} commit={active.Commit} elapsedSeconds={duration:0.###}"));
+            return;
+        }
         var count = result.Failures?.Count ?? 0;
         var unconfirmed = result.Unconfirmed is { Count: > 0 } names
             ? $" unconfirmedTests={OneLine(string.Join(",", names))}" : "";
@@ -293,5 +335,51 @@ internal sealed class MainFullVerificationCoordinator(
             _attempts.ReleaseExecution();
             _active = null;
         }
+    }
+}
+
+internal static class IdleMainVerificationSoloProbe
+{
+    internal static bool HasAdmissibleGoal(IEnumerable<Goal> waiting, ConductorDriver driver,
+        ConductorAutonomyPolicy policy, int tick, Dictionary<string, ParallelLandingOutcome> results,
+        Action<string> progress, Func<bool> suppressGoalAdmission, Func<Goal, bool> waitsForCapacity,
+        Func<Goal, bool> resolveBeforeAdmission, Func<Goal, bool> canUseFreedSlot)
+    {
+        foreach (var goal in waiting)
+        {
+            if (suppressGoalAdmission()) return false;
+            if (!waitsForCapacity(goal)) continue;
+
+            // Deadline expiry can make a deferred receipt replayable on this very tick.
+            // Resolve it before preparing a new gate or giving up the occupied slot.
+            try
+            {
+                if (resolveBeforeAdmission(goal)) continue;
+            }
+            catch (AcceptanceArtifactWriterLeaseBusyException ex)
+            {
+                var goalPrefix = goal.Id.Value[..8];
+                var decision = VerifyingStagePolicy.Evaluate(new(
+                    GoalLifecycleState.Verified, IsConductorTick: true, goal.Status,
+                    ArtifactWriterBusy: true, ArtifactWriterMessage: ex.Message));
+                var hold = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, decision.Reason)
+                    { Decision = decision.ToRecord() };
+                results[goal.Id.Value] = new(new(goal.Id.Value, goalPrefix, policy.Name, hold), null);
+                progress($"ADMISSION tick={tick} result=deferred reason=acceptance-artifact-writer-busy goal={goalPrefix} detail={ConductorDiagnosticText.SanitizeReason(ex.Message)}");
+                continue;
+            }
+            catch (Exception ex)
+            {
+                var reason = ConductorDiagnosticText.BoundSingleLine($"parallel acceptance fault isolated before goal advance: {ex.GetType().Name}: {ex.Message}");
+                var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                    new(ParallelLandingAcceptanceEscalationCause.PreAdvanceIsolatedFault, null, FaultType: ex.GetType().Name), reason).ToRecord();
+                results[goal.Id.Value] = new(ConductorBatchLoop.EscalateParallelAcceptanceSafely(driver, goal, policy, reason, decision), null);
+                progress($"ADMISSION tick={tick} result=escalated reason=parallel-acceptance-fault goal={goal.Id.Value[..8]} detail={ConductorDiagnosticText.SanitizeReason(reason)}");
+                continue;
+            }
+
+            if (!suppressGoalAdmission() && canUseFreedSlot(goal)) return true;
+        }
+        return false;
     }
 }
