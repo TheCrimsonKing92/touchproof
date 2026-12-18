@@ -1884,9 +1884,9 @@ public sealed partial class AgentOrchestratorKernel
         HumanInputAnswerOrigin origin = HumanInputAnswerOrigin.Operator,
         bool supersedeSiblings = true,
         PlannerBriefAmendmentDisposition? amendmentDisposition = null, OperatorScopeGrantBriefEdit? scopeGrantEdit = null,
-        bool reopen = false, bool routeDeveloper = false)
+        bool reopen = false)
         => SubmitHumanInputCore(requestId, answer, gatedDeliverableIds, origin, supersedeSiblings, isAutoDefaulted: false,
-            amendmentDisposition: amendmentDisposition, scopeGrantEdit: scopeGrantEdit, reopen: reopen, routeDeveloper: routeDeveloper);
+            amendmentDisposition: amendmentDisposition, scopeGrantEdit: scopeGrantEdit, reopen: reopen);
 
     internal HumanInputAnswerOutcome? SubmitHumanInputCore(
         HumanInputRequestId requestId,

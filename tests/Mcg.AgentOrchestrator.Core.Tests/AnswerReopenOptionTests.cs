@@ -145,9 +145,11 @@ public sealed class AnswerReopenOptionTests
         Assert.False(request.IsCompleted);
         Assert.Equal(WorkTaskStatus.Completed, developer.Status);
 
-        kernel.SubmitHumanInput(request.Id, Answer, routeDeveloper: true);
+        kernel.SubmitHumanInputCore(request.Id, Answer, null, HumanInputAnswerOrigin.Operator,
+            supersedeSiblings: true, isAutoDefaulted: false, routeDeveloper: true);
         var duplicate = Assert.Throws<InvalidOperationException>(() =>
-            kernel.SubmitHumanInput(request.Id, "A different answer.", routeDeveloper: true));
+            kernel.SubmitHumanInputCore(request.Id, "A different answer.", null, HumanInputAnswerOrigin.Operator,
+                supersedeSiblings: true, isAutoDefaulted: false, routeDeveloper: true));
 
         Assert.Contains("has already been answered", duplicate.Message);
         Assert.True(request.IsCompleted);
@@ -194,7 +196,8 @@ public sealed class AnswerReopenOptionTests
         });
         kernel.SetEventWriter(recorder);
 
-        kernel.SubmitHumanInput(request.Id, Answer, routeDeveloper: true);
+        kernel.SubmitHumanInputCore(request.Id, Answer, null, HumanInputAnswerOrigin.Operator,
+            supersedeSiblings: true, isAutoDefaulted: false, routeDeveloper: true);
 
         Assert.False(enteredDuringAnswer);
         Assert.NotNull(reader);
@@ -240,7 +243,8 @@ public sealed class AnswerReopenOptionTests
         var prediction = Assert.Throws<InvalidOperationException>(() =>
             kernel.PredictHumanInputAnswerOutcome(request.Id, reopen: reopen, routeDeveloper: true));
         var submission = Assert.Throws<InvalidOperationException>(() =>
-            kernel.SubmitHumanInput(request.Id, Answer, reopen: reopen, routeDeveloper: true));
+            kernel.SubmitHumanInputCore(request.Id, Answer, null, HumanInputAnswerOrigin.Operator,
+                supersedeSiblings: true, isAutoDefaulted: false, reopen: reopen, routeDeveloper: true));
 
         Assert.Contains(reason, submission.Message);
         Assert.Equal(prediction.Message, submission.Message);
