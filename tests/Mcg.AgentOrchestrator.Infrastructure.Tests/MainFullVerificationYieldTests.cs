@@ -152,7 +152,7 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
                 BranchHeadSha: current.BranchHeadSha, MainHeadSha: current.MainHeadSha)));
         Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, seed.Kind);
         seeder.MarkReconciled(seed.Attempt);
-        Assert.True(seeder.HasPassedReconciledReceipt(goal.Id.Value));
+        Assert.True(seeder.HasPassedReconciledReceipt(goal.Id.Value), "The goal needs a reconciled passed receipt to defer.");
 
         var goalLaunches = new List<string>();
         var integratedGoals = new List<GoalId>();
@@ -162,6 +162,7 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
                 integratedGoals.Add(goalToRebase.Id);
                 return DefaultRebaseSuccess();
             },
+            runAcceptanceWithSlot: (_, _) => AcceptanceVerificationSummary.PassedWithNoUnmetCriteria,
             getAcceptanceSlotCount: _ => 1, getLandingFileScopes: _ => [path], resolveAcceptanceHeads: _ => (Second, First),
             executionDirectory: root, utcNow: () => scenario.Now, mergeTrainsEnabled: false,
             parallelAcceptanceAttemptCoordinator: new(attempts, scenario.Workspace.IntegrationBranch,
@@ -170,6 +171,7 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
                     goalLaunches.Add(launch.Attempt.GoalId);
                     return new(ChildPid + 1);
                 }));
+        Assert.True(driver.ParallelAcceptanceEnabled, "The deadline tick must exercise parallel solo admission.");
         using var census = GateLoadContextProbe.PushLiveGateOccupantProbe(() =>
             [new(ChildPid, null, 0, TimeSpan.Zero, RunId: child.RunId)]);
         var loop = new ConductorBatchLoop(utcNow: () => scenario.Now, mainFullVerification: verification);
@@ -190,7 +192,7 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
         var expiry = Array.FindIndex(progress, line => line.Contains("reason=solo-baseline-repair-seniority-expired", StringComparison.Ordinal));
         var hold = Array.FindIndex(progress, line => line.Contains(
             $"result=held reason=operator-prelanding-repeat-gate goal={goal.Id.Value[..8]} gatesLaunched=0", StringComparison.Ordinal));
-        Assert.True(expiry >= 0 && hold > expiry);
+        Assert.True(expiry >= 0 && hold > expiry, string.Join(Environment.NewLine, progress));
         Assert.Equal(seed.Attempt.AttemptId, driver.ParallelAcceptanceAttemptCoordinator.TryReadLatest(goal.Id.Value)?.AttemptId);
         Assert.DoesNotContain(goal.Id, integratedGoals);
         Assert.Empty(goalLaunches);

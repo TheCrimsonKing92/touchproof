@@ -195,7 +195,7 @@ public sealed class MainVerificationShardPlanFeedTests
         var commit = fixture.Commit("namespace Example; public sealed class AGreenTests { [Xunit.Fact] public void Runs() {} }");
         var sources = Path.Combine(VerifiedRepositoryRoot.Find(),
             "src", "Mcg.AgentOrchestrator.App", "Orchestration");
-        Assert.Matches(@"_mainFullVerification\s*=\s*MainVerificationShardPlanFeed\.CreateCoordinator\(" +
+        Assert.Matches(@"_mainFullVerification\s*\?\?=\s*MainVerificationShardPlanFeed\.CreateCoordinator\(" +
             @"_workspace,\s*driver,\s*_utcNow,\s*line\s*=>\s*EmitProgress\(line\)\)",
             File.ReadAllText(Path.Combine(sources, "ConductorBatchLoop.cs")));
         Assert.Matches(@"CreateCoordinator\(workspace,\s*progress,\s*planForCommit\s*=>\s*" +
