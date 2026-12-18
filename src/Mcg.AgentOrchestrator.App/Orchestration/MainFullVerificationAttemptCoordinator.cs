@@ -29,6 +29,7 @@ internal sealed class MainFullVerificationAttemptCoordinator
     private const string VerificationTimeout = "verification-timeout";
     private static readonly TimeSpan AttemptTimeout = TimeSpan.FromHours(3);
     private static readonly TimeSpan ClaimWindow = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan YieldStopTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ChildPollInterval = TimeSpan.FromSeconds(2);
     private readonly string _root;
     private readonly OrchestratorWorkspace? _workspace;
@@ -37,6 +38,8 @@ internal sealed class MainFullVerificationAttemptCoordinator
     private readonly Func<int, ProcessInspectionRecord?> _inspect;
     private readonly Func<int, IReadOnlyList<int>> _descendants;
     private readonly Func<int, bool> _stop;
+    private readonly Func<int, bool> _stopAndWait;
+    private CancellationTokenSource? _localYield;
 
     internal MainFullVerificationAttemptCoordinator(OrchestratorWorkspace workspace, Func<DateTimeOffset> clock,
         Func<string, Guid, int>? launch = null, Func<int, ProcessInspectionRecord?>? inspect = null,
@@ -59,6 +62,7 @@ internal sealed class MainFullVerificationAttemptCoordinator
         _inspect = inspect ?? (pid => ProcessCommandLines.Snapshot([pid]).Records.GetValueOrDefault(pid));
         _descendants = descendants ?? WorkerProcessJobs.ListLiveDescendantProcessIds;
         _stop = stop ?? WorkerProcessJobs.TryKillOrFallback;
+        _stopAndWait = stop ?? (pid => WorkerProcessJobs.TryKillOrFallbackAndWait(pid, YieldStopTimeout));
     }
 
     // The delegate-based coordinator can execute a caller-supplied run through the same result protocol.
@@ -80,7 +84,8 @@ internal sealed class MainFullVerificationAttemptCoordinator
     }
 
     internal void Start(MainFullVerificationRecord record, string? lastPassed, MainFullVerificationRun run,
-        IReadOnlyList<MainVerificationShard>? plan, Action<IReadOnlyList<MainFullVerificationResult>> observeLocalShards)
+        IReadOnlyList<MainVerificationShard>? plan,
+        Action<IReadOnlyList<MainFullVerificationResult>, CancellationToken> observeLocalShards)
     {
         var path = MetadataPath(record);
         var startedAt = record.StartedAt ?? record.AdmittedAt;
@@ -103,11 +108,17 @@ internal sealed class MainFullVerificationAttemptCoordinator
 
         if (_launch is null)
         {
+            _localYield = new CancellationTokenSource();
+            var yielding = _localYield.Token;
+            var timeout = CancellationTokenSource.CreateLinkedTokenSource(yielding);
+            timeout.CancelAfter(AttemptTimeout);
             ActiveExecution = Task.Run(() =>
             {
-                using var timeout = new CancellationTokenSource(AttemptTimeout);
-                var result = Execute(run, lastPassed, timeout.Token, observeLocalShards);
-                Publish(path, attempt, result, _clock());
+                using (timeout)
+                {
+                    var result = Execute(run, lastPassed, timeout.Token, shards => observeLocalShards(shards, yielding));
+                    Publish(path, attempt, result, _clock(), yielding);
+                }
             });
             return;
         }
@@ -148,6 +159,10 @@ internal sealed class MainFullVerificationAttemptCoordinator
         if (attempt.Termination is { } terminal) return terminal;
         if (ReadPublished(attempt) is { } published) return published;
 
+        if (_localYield?.IsCancellationRequested == true)
+            return ActiveExecution is { IsCompleted: true }
+                ? Terminate(path, attempt, new(MainFullVerificationResult.Yielded), now) : null;
+
         if (attempt.ShardPlan is { Count: > 0 } &&
             Read<ShardProgress>(ShardProgressPath(path)) is { } progress && progress.LaunchId == attempt.LaunchId)
             shards = progress.Shards;
@@ -176,7 +191,56 @@ internal sealed class MainFullVerificationAttemptCoordinator
         return Terminate(path, attempt, new("interrupted", MissingResult, Shards: shards), now);
     }
 
-    internal void ReleaseExecution() => ActiveExecution = null;
+    internal MainFullVerificationAttemptResult? Yield(MainFullVerificationRecord record)
+    {
+        var path = MetadataPath(record);
+        using (var writer = StorageRetentionMaintenance.TryAcquireAttemptWriterLease(Path.GetDirectoryName(path)!))
+        {
+            if (writer is null || Read<MainFullVerificationAttempt>(path) is not { } attempt ||
+                attempt.RunId != MainFullVerificationRunner.RunId(record.Commit) ||
+                attempt.Commit != record.Commit || attempt.Attempt != record.Attempt)
+                return null;
+            if ((attempt.Termination ?? ReadPublished(attempt)) is { } terminal)
+                return terminal;
+
+            if (_localYield is not { } yielding)
+            {
+                // An unclaimed child cannot execute after Terminate fences Claim.
+                if (attempt.Owner is { } owner && !StopForYield(path, owner))
+                    return null;
+                return Terminate(path, attempt, new(MainFullVerificationResult.Yielded), _clock());
+            }
+            _ = yielding.CancelAsync();
+        }
+
+        // Local result and shard publication use the writer lease too.
+        if (ActiveExecution is not { } execution || !execution.Wait(YieldStopTimeout))
+        {
+            Console.Error.WriteLine($"Main full verification yield is waiting for local execution to stop: {path}");
+            return null;
+        }
+        return Observe(record, out _);
+    }
+
+    private bool StopForYield(string path, SpawnProcessIdentity owner)
+    {
+        var current = _inspect(owner.ProcessId);
+        if (current is null || current.Status == ProcessInspectionStatus.Exited ||
+            (current.StartedAt is { } startedAt && startedAt != owner.StartedAt))
+            return true;
+        if (MatchesOwner(path, owner) && _stopAndWait(owner.ProcessId))
+            return true;
+
+        Console.Error.WriteLine($"Main full verification yield could not confirm process exit for {path}, pid={owner.ProcessId}");
+        return false;
+    }
+
+    internal void ReleaseExecution()
+    {
+        if (ActiveExecution is { IsCompleted: true }) _localYield?.Dispose();
+        _localYield = null;
+        ActiveExecution = null;
+    }
 
     private bool MatchesOwner(string path, SpawnProcessIdentity owner) =>
         owner.ProcessId > 0 && _inspect(owner.ProcessId) is { } current && current.ProcessId == owner.ProcessId &&
@@ -198,10 +262,11 @@ internal sealed class MainFullVerificationAttemptCoordinator
     }
 
     internal static bool Publish(string path, MainFullVerificationAttempt claimed, MainFullVerificationResult result,
-        DateTimeOffset completedAt)
+        DateTimeOffset completedAt, CancellationToken yielding = default)
     {
         using var writer = StorageRetentionMaintenance.AcquireAttemptWriterLease(Path.GetDirectoryName(path)!);
-        if (Read<MainFullVerificationAttempt>(path) is not { Termination: null } attempt ||
+        if (yielding.IsCancellationRequested ||
+            Read<MainFullVerificationAttempt>(path) is not { Termination: null } attempt ||
             attempt.LaunchId != claimed.LaunchId || attempt.Owner != claimed.Owner ||
             ReadPublished(attempt) is not null)
             return false;
