@@ -5,18 +5,27 @@ public enum HumanInputAnswerEffect
     NoTaskEffect,
     CompletesTask,
     ReturnsTaskForAnotherRound,
-    TaskStatus
+    TaskStatus,
+    RoutesOwningDeveloper
 }
 
-public sealed record HumanInputAnswerOutcome(HumanInputAnswerEffect Effect, WorkTaskStatus? ResultingStatus);
+public sealed record HumanInputAnswerOutcome(HumanInputAnswerEffect Effect, WorkTaskStatus? ResultingStatus)
+{
+    public TaskId? RoutedTaskId { get; init; }
+}
 
 internal static class HumanInputAnswerOutcomePredictor
 {
     internal static HumanInputAnswerOutcome Predict(Goal goal, TaskSpec? task, HumanInputRequest request,
         IEnumerable<HumanInputRequest> requests, DateTimeOffset answeredAt,
         Func<Goal, TaskSpec, HumanInputRequest, string, bool> shouldRequeueTester,
-        Func<TaskSpec, RetryAdmissionReceipt?> getRefusedDispatch, bool reopen)
+        Func<TaskSpec, RetryAdmissionReceipt?> getRefusedDispatch, bool reopen, TaskSpec? routedDeveloper)
     {
+        if (routedDeveloper is not null)
+            return new(HumanInputAnswerEffect.RoutesOwningDeveloper, HumanInputAnswerRouting.GetRetryResetStatus(routedDeveloper))
+            {
+                RoutedTaskId = routedDeveloper.Id
+            };
         if (task is null || !HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind))
             return new(HumanInputAnswerEffect.NoTaskEffect, null);
 
@@ -97,6 +106,46 @@ internal static class HumanInputAnswerRouting
                     batch.Directives.Any(directive => request.Kind == directive.Kind && request.QuestionFingerprint == directive.QuestionFingerprint)));
             return blocked;
         }
+    }
+
+    internal static void ValidateReopen(
+        Goal goal, HumanInputRequest request, TaskSpec? task, Action<Goal> ensureGoalCanResumeWork)
+    {
+        if (task is null || !HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind) ||
+            request.Kind == HumanWaitKind.PlannerBriefAmendment)
+            throw new InvalidOperationException($"Human input request '{request.Id}' does not support reopening a task.");
+
+        ensureGoalCanResumeWork(goal);
+        if (task.Status == WorkTaskStatus.Running || task.LastProcess is { IsRunning: true })
+            throw new InvalidOperationException($"Task '{task.Id}' is already running; refresh or cancel it before reopening.");
+        TaskRetryValidation.EnsureNoRunningDownstreamTasks(goal, task);
+    }
+
+    internal static TaskSpec ValidateDeveloperRoute(Goal goal, HumanInputRequest request, TaskSpec? reviewer,
+        bool reopen, bool supersedeSiblings, IEnumerable<HumanInputRequest> requests, Action<Goal> ensureGoalCanResumeWork)
+    {
+        if (reopen)
+            throw new InvalidOperationException("Cannot combine --reopen and --route-developer.");
+        if (reviewer is null || !HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind) ||
+            request.Kind == HumanWaitKind.PlannerBriefAmendment)
+            throw new InvalidOperationException($"Human input request '{request.Id}' does not support routing to a Developer.");
+        if (reviewer.RequiredRole != AgentRole.Reviewer)
+            throw new InvalidOperationException($"Human input request '{request.Id}' must be from a Reviewer to route to a Developer.");
+
+        var developer = goal.Tasks.TakeWhile(task => task.Id != reviewer.Id)
+            .LastOrDefault(task => task.RequiredRole == AgentRole.Developer)
+            ?? throw new InvalidOperationException($"Reviewer task '{reviewer.Id}' has no earlier Developer task to retry.");
+        ensureGoalCanResumeWork(goal);
+        if (developer.Status == WorkTaskStatus.Running || developer.LastProcess is { IsRunning: true })
+            throw new InvalidOperationException($"Task '{developer.Id}' is already running; refresh or cancel it before retrying.");
+        if (PlannerEvidenceRecorder.HasCurrentBlockingHumanInput(goal, developer, requests))
+            throw new InvalidOperationException($"Task '{developer.Id}' is waiting for human input; answer it before retrying.");
+        if (HasOpenBlockingRequest(goal, reviewer, requests.Where(candidate =>
+            candidate.Id != request.Id &&
+            !(supersedeSiblings && candidate.Kind == request.Kind && candidate.HasSameIdentity(request)))))
+            throw new InvalidOperationException($"Reviewer task '{reviewer.Id}' has another blocking human input request.");
+        TaskRetryValidation.EnsureNoRunningDownstreamTasks(goal, developer);
+        return developer;
     }
 
     internal static bool HasOpenBlockingRequest(Goal goal, TaskSpec task, IEnumerable<HumanInputRequest> requests) =>
