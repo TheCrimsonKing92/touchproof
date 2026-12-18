@@ -8,6 +8,63 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceHoldOwner(ITestOutp
     : ConductorBatchLoopTests(output)
 {
     [Xunit.Fact]
+    public void CohortGather_LoneReadyGoal_AssignsAcceptanceQueue()
+    {
+        var (_, goal) = SimpleGoal();
+
+        var result = ConductorBatchLoop.CohortGatherHeld(goal, ConductorAutonomyPolicy.Conservative);
+
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.Equal(ConductorHoldOwner.AcceptanceQueue, held.Owner);
+        Assert.Equal(GoalLifecycleState.Verified, held.State);
+        Assert.Equal("Gathering a compatible in-review acceptance cohort partner.", held.Reason);
+    }
+
+    [Xunit.Fact]
+    public void ArtifactWriterBusy_AssignsAcceptanceQueueAndPreservesReason()
+    {
+        var (_, goal) = SimpleGoal();
+        var exception = new AcceptanceArtifactWriterLeaseBusyException("artifacts");
+
+        var result = ConductorBatchLoop.ArtifactWriterBusyHeld(goal, ConductorAutonomyPolicy.Conservative, exception);
+
+        var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
+        Assert.Equal(ConductorHoldOwner.AcceptanceQueue, held.Owner);
+        Assert.Equal(GoalLifecycleState.Verified, held.State);
+        Assert.Equal($"acceptance artifact writer busy; retry on next conduct tick. {exception.Message}", held.Reason);
+    }
+
+    [Xunit.Fact]
+    public void WorkspaceProbeBackoff_AssignsAcceptanceQueueAndPreservesReason()
+    {
+        var (_, goal) = SimpleGoal();
+        var candidate = ConductorParallelAcceptanceCandidate.Create(goal, 0, []);
+        const string reason = "workspace-probe-backoff not_before=2026-10-01T12:15:00.0000000+00:00";
+
+        var held = ApplyHold(new(ConductorBatchLoop.SoloAcceptanceAdmissionKind.WorkspaceProbeBackoff,
+            candidate, reason), goal, MakeDriver(), []);
+
+        Assert.Equal(ConductorHoldOwner.AcceptanceQueue, held.Owner);
+        Assert.Equal(GoalLifecycleState.Verified, held.State);
+        Assert.Equal(reason, held.Reason);
+    }
+
+    [Xunit.Fact]
+    public void UnresolvedObligationSelector_KeepsOwnerNone()
+    {
+        var (_, goal) = SimpleGoal();
+        var candidate = ConductorParallelAcceptanceCandidate.Create(goal, 0, []);
+        var reason = $"next: obligation-rebind {candidate.GoalPrefix} Suite.Test test --text-file selector.txt";
+
+        var held = ApplyHold(new(ConductorBatchLoop.SoloAcceptanceAdmissionKind.UnresolvedObligationSelector,
+            candidate, reason), goal, MakeDriver(), []);
+
+        Assert.Equal(ConductorHoldOwner.None, held.Owner);
+        Assert.Equal(GoalLifecycleState.Verified, held.State);
+        Assert.Equal(reason, held.Reason);
+    }
+
+    [Xunit.Fact]
     public void ResourceConflict_FirstOverlappingGate_AssignsAcceptanceQueueAndNamesBlocker()
     {
         var (_, goal) = SimpleGoal();

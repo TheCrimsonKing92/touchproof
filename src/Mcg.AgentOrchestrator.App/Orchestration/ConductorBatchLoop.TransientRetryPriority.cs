@@ -163,8 +163,9 @@ internal sealed partial class ConductorBatchLoop
                         admission.Reason!).ToRecord()),
             SoloAcceptanceAdmissionKind.Capacity =>
                 AdmissionDeniedHeld(goal, policy, admission.CapacityDecision!),
-            SoloAcceptanceAdmissionKind.WorkspaceProbeBackoff or SoloAcceptanceAdmissionKind.UnresolvedObligationSelector =>
+            SoloAcceptanceAdmissionKind.UnresolvedObligationSelector =>
                 ParallelAcceptanceHeld(admission.Candidate!, policy, admission.Reason!),
+            SoloAcceptanceAdmissionKind.WorkspaceProbeBackoff or
             SoloAcceptanceAdmissionKind.Fairness or SoloAcceptanceAdmissionKind.ResourceConflict =>
                 ParallelAcceptanceHeld(admission.Candidate!, policy, admission.Reason!, ConductorHoldOwner.AcceptanceQueue),
             SoloAcceptanceAdmissionKind.Seniority or SoloAcceptanceAdmissionKind.RepairReservation =>
