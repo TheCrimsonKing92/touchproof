@@ -52,7 +52,7 @@ public sealed class JudgePanelDeliveryBarTests : IDisposable
     [InlineData(1, "completed", "claude-cli", 0)]
     [InlineData(-1, "completed", null, 0)]
     [InlineData(-1, "completed", "codex-cli", 0)]
-    [InlineData(-1, "superseded", "claude-cli", 0)]
+    [InlineData(-1, "superseded", "claude-cli", 1)]
     public void ArrivalsRequireACompletedJudgmentInTheWindow(int completionHours, string terminal,
         string? secondProvider, int completed)
     {
@@ -66,6 +66,45 @@ public sealed class JudgePanelDeliveryBarTests : IDisposable
 
         Assert.Equal(completed == 0 ? CapabilityBarState.Breached : CapabilityBarState.Clear, result.State);
         Assert.Contains($"deliveryWindow=12h arrivedCases=1 completedCases={completed}", result.Evidence);
+    }
+
+    [Fact]
+    public void SupersededCasesWithCompleteJudgments_CountAsDeliveredAndClear()
+    {
+        JudgePanelStoreSetup.Setup(StorePath);
+        SeedCase("superseded-a", Now.AddHours(-2), Now.AddHours(-1), "superseded", "claude-cli");
+        SeedCase("superseded-b", Now.AddHours(-2), Now.AddHours(-1), "superseded", "claude-cli");
+
+        var result = Evaluate();
+
+        Assert.Equal(CapabilityBarState.Clear, result.State);
+        Assert.EndsWith("arrivedCases=2 completedCases=2 supersededAfterJudgment=2", result.Evidence);
+    }
+
+    [Fact]
+    public void ArrivalsWithoutACompleteJudgment_BreachEvenWhenSuperseded()
+    {
+        JudgePanelStoreSetup.Setup(StorePath);
+        SeedCase("superseded-partial", Now.AddHours(-2), Now.AddHours(-1), "superseded");
+        SeedCase("pending", Now.AddHours(-1));
+
+        var result = Evaluate();
+
+        Assert.Equal(CapabilityBarState.Breached, result.State);
+        Assert.EndsWith("arrivedCases=2 completedCases=0 supersededAfterJudgment=0", result.Evidence);
+    }
+
+    [Fact]
+    public void SupersededAfterJudgment_IsCountedSeparatelyFromCompletedCases()
+    {
+        JudgePanelStoreSetup.Setup(StorePath);
+        SeedCase("completed", Now.AddHours(-2), Now.AddHours(-1), "completed", "claude-cli");
+        SeedCase("superseded", Now.AddHours(-2), Now.AddHours(-1), "superseded", "claude-cli");
+
+        var result = Evaluate();
+
+        Assert.Equal(CapabilityBarState.Clear, result.State);
+        Assert.EndsWith("arrivedCases=2 completedCases=2 supersededAfterJudgment=1", result.Evidence);
     }
 
     [Fact]
