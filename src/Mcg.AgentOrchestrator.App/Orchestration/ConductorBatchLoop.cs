@@ -1722,7 +1722,7 @@ internal sealed partial class ConductorBatchLoop
             walkPass.GlanceDurationStats = drain.IsDraining || _progressiveReviewGlances is null
                 ? Array.Empty<TaskDurationStatsRecord>()
                 : kernel.BuildTaskDurationStats();
-            var walkOrder = drain.IsDraining ? Array.Empty<Goal>() : GoalWalkOrder.Order(eligible);
+            var walkOrder = drain.IsDraining ? Array.Empty<Goal>() : FinishedEvidenceWalkPromotion.Order(GoalWalkOrder.Order(eligible), driver, policy);
             if (drain.IsDraining)
             {
                 foreach (var goal in drainGoals.Where(goal => goal.Tasks.Any(ConductorDrainSignal.DispatchNeedsReconciliation)))
