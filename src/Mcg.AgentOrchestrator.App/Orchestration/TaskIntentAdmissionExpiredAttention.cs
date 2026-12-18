@@ -7,10 +7,11 @@ internal static class TaskIntentAdmissionExpiredAttention
 {
     internal const string Prefix = "task-intent-admission-expired:";
 
-    internal static CollaborationItem Raise(ICollaborationItemStore store, Goal goal, OperatorIntentRecord intent) =>
+    internal static CollaborationItem Raise(ICollaborationItemStore store, Goal goal, OperatorIntentRecord intent,
+        TaskIntentAdmissionBound bound) =>
         store.RaiseAsync(CollaborationItemType.Decision, goal.Id.Value,
-            $"{intent.Verb}: task-intent-admission-expired",
-            $"Operator intent {intent.Id} ({intent.Verb}) was rejected: task-intent-admission-expired. " +
+            $"{intent.Verb}: task-intent-admission-expired ({bound.Token()})",
+            $"Operator intent {intent.Id} ({intent.Verb}) was rejected: task-intent-admission-expired bound={bound.Token()}. " +
             $"{DescribeTaskTarget(goal, intent.TaskId)} The intent was not applied. Resubmit it if still wanted.",
             Prefix + intent.Id).GetAwaiter().GetResult();
 

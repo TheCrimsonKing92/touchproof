@@ -60,7 +60,7 @@ public sealed class ConductorBatchLoopRelaunchDrainOperatorIntentTests(ITestOutp
         Assert.Equal(OperatorIntentStatus.Rejected, result.StatusDuringDrain);
         Assert.False(result.RebuiltDuringObservation);
         Assert.Equal(WorkTaskStatus.Failed, result.TargetStatus);
-        Assert.Contains("task-intent-admission-expired", result.IntentOutcome!, StringComparison.Ordinal);
+        Assert.Contains("task-intent-admission-expired bound=wall-ceiling", result.IntentOutcome!, StringComparison.Ordinal);
         Assert.Equal(0, result.AppliedMarkers);
     }
 
@@ -213,7 +213,7 @@ public sealed class ConductorBatchLoopRelaunchDrainOperatorIntentTests(ITestOutp
                             }
                             if (drainPolls == (dispatchHandlingChanged ? 5 : 2))
                                 CompleteDispatchedTask(kernel, running, runningTask, now, "def456");
-                            now += TimeSpan.FromMinutes(expireIntent && drainPolls == 1 ? 6 : 1);
+                            now += TimeSpan.FromMinutes(expireIntent && drainPolls == 1 ? 61 : 1);
                         }
                         if (++sleeps >= 20)
                             File.WriteAllText(Path.Combine(root, "stop"), "Running-worker drain did not reach handoff.");
