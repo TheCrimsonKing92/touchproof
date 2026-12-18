@@ -175,18 +175,77 @@ public sealed class MainVerificationRollingAdmissionTests
         Assert.Equal(200d, fixture.ExecuteNext([Green], Passed(Green), expectedAttempt: 2).EstimatedSeconds);
     }
 
-    [Fact]
-    public void MissingPlanDefersInsteadOfLaunchingTheWholeTree()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingPlanDefersInsteadOfLaunchingTheWholeTree(bool empty)
     {
         using var fixture = new Fixture();
-        IReadOnlyList<MainVerificationShard>? plan = null;
-        using var coordinator = fixture.Create(_ => plan);
-        Assert.Equal(Deferred, coordinator.Service(0, () => true));
-        plan = [];
+        using var coordinator = fixture.Create(_ => empty ? [] : null);
         Assert.Equal(Deferred, coordinator.Service(0, () => true));
         Assert.Empty(fixture.Launches);
         Assert.Null(fixture.Store.Latest("admitted"));
         Assert.Contains(fixture.Progress, line => line.Contains("reason=shard-plan-unavailable", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void UnavailableOverduePlanReleasesGoalAdmissionDuringBackoffAndRetry()
+    {
+        using var fixture = new Fixture();
+        var plannedTips = new List<string>();
+        var planAvailable = true;
+        using var coordinator = fixture.Create(commit =>
+        {
+            plannedTips.Add(commit);
+            return planAvailable ? [new([Green], 600)] : null;
+        });
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext([Green], Passed(Green));
+        coordinator.Poll();
+        fixture.Tip = Second;
+        fixture.Now += TimeSpan.FromMinutes(31);
+        planAvailable = false;
+
+        var hold = MainFullVerificationCoordinator.GoalAdmissionHold(coordinator, () => false, out var overdue);
+        Assert.True(overdue);
+        Assert.True(hold());
+        Assert.Equal(Deferred, coordinator.Service(2, () => true, overduePriority: overdue));
+        Assert.False(coordinator.IsOverdue());
+        hold = MainFullVerificationCoordinator.GoalAdmissionHold(coordinator, () => false, out overdue);
+        Assert.False(overdue);
+        Assert.False(hold());
+        Assert.Equal(Deferred, coordinator.Service(0, () => true));
+        Assert.Equal(new[] { First, Second }, plannedTips);
+
+        fixture.Now += MainFullVerificationCoordinator.UnavailablePlanRetryDelay;
+        hold = MainFullVerificationCoordinator.GoalAdmissionHold(coordinator, () => false, out overdue);
+        Assert.False(overdue);
+        Assert.False(hold());
+        planAvailable = true;
+        Assert.Equal(Deferred, coordinator.Service(2, () => true, overduePriority: overdue));
+        Assert.Equal(new[] { First, Second, Second }, plannedTips);
+        Assert.Single(fixture.Launches);
+
+        hold = MainFullVerificationCoordinator.GoalAdmissionHold(coordinator, () => false, out overdue);
+        Assert.True(overdue);
+        Assert.True(hold());
+        Assert.Equal(Deferred, coordinator.Service(2, () => false, overduePriority: overdue));
+        Assert.Single(fixture.Launches);
+        Assert.Equal(Admit, coordinator.Service(2, () => true, overduePriority: overdue));
+        fixture.ExecuteNext([Green], Passed(Green));
+    }
+
+    [Fact]
+    public void NewTipCanPlanWhileThePreviousTipIsInBackoff()
+    {
+        using var fixture = new Fixture();
+        using var coordinator = fixture.Create(commit => commit == First ? null : [new([Green], 600)]);
+        Assert.Equal(Deferred, coordinator.Service(0, () => true));
+
+        fixture.Tip = Second;
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext([Green], Passed(Green));
     }
 
     [Fact]

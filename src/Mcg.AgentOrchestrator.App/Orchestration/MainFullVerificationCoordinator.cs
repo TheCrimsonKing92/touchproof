@@ -81,7 +81,9 @@ internal sealed class MainFullVerificationCoordinator(
 
     // Waiting goal gates defer a due run only within this grace; past it the run takes the next free slot.
     internal static readonly TimeSpan OverdueGrace = TimeSpan.FromMinutes(30);
+    internal static readonly TimeSpan UnavailablePlanRetryDelay = TimeSpan.FromMinutes(1);
     private string? _overdueAnnounced;
+    private (string Commit, DateTimeOffset RetryAt)? _unavailablePlan;
 
     // An overdue run keeps the tick's free slot: goal gate admission is suppressed so the run admits at tick end.
     internal static Func<bool> GoalAdmissionHold(MainFullVerificationCoordinator? coordinator, Func<bool> suppress,
@@ -128,7 +130,8 @@ internal sealed class MainFullVerificationCoordinator(
             if (overdue < OverdueGrace || (yielded && overdue == OverdueGrace) ||
                 mainTip() is not { } commit || string.IsNullOrWhiteSpace(commit) ||
                 (interval is not { IsComplete: false } &&
-                    (commit == previous?.Commit ? !yielded : store.Contains(commit, "admitted"))))
+                    (_unavailablePlan?.Commit == commit ||
+                        (commit == previous?.Commit ? !yielded : store.Contains(commit, "admitted")))))
                 return false;
             if (_overdueAnnounced != commit)
             {
@@ -221,8 +224,15 @@ internal sealed class MainFullVerificationCoordinator(
         var alreadyRequested = newInterval && commit is not null && store.Contains(commit, "admitted");
         var decision = MainVerificationRollingAdmission.Decide(interval, commit, alreadyRequested, baseline, now, cadence,
             waitingGoalGates);
-        if (decision != MainFullVerificationScheduler.Decision.Admit) return decision;
-        if (!capacityAdmitted()) return MainFullVerificationScheduler.Decision.Deferred;
+        if (decision == MainFullVerificationScheduler.Decision.NotDue) return decision;
+
+        var retryAt = newInterval && _unavailablePlan is { } unavailable && unavailable.Commit == commit
+            ? unavailable.RetryAt : (DateTimeOffset?)null;
+        if (retryAt is { } retry && now < retry) return MainFullVerificationScheduler.Decision.Deferred;
+
+        var canAdmit = decision == MainFullVerificationScheduler.Decision.Admit && capacityAdmitted();
+        // A previously unavailable plan can recover while goal gates continue to use the slots.
+        if (!canAdmit && retryAt is null) return MainFullVerificationScheduler.Decision.Deferred;
 
         if (newInterval)
         {
@@ -234,10 +244,14 @@ internal sealed class MainFullVerificationCoordinator(
                 lastWholeTreePass);
             if (interval is null)
             {
+                _unavailablePlan = (commit!, clock() + UnavailablePlanRetryDelay);
                 progress($"{Event} result=deferred reason=shard-plan-unavailable commit={commit}");
                 return MainFullVerificationScheduler.Decision.Deferred;
             }
+            _unavailablePlan = null;
         }
+        if (!canAdmit) return MainFullVerificationScheduler.Decision.Deferred;
+
         var current = interval ?? throw new InvalidOperationException("Main verification interval was not prepared.");
 
         var run = reserve(commit!, _stop.Token);
