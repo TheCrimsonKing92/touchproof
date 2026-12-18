@@ -74,6 +74,9 @@ internal static class FocusedEvidenceTestlessClassSelection
         IReadOnlyList<(FocusedEvidenceDeclarationFacts.DeclaredType Type, bool ContainsDirectives)> Declarations,
         IReadOnlyList<string> TestNames)
     {
+        private readonly ILookup<string, (FocusedEvidenceDeclarationFacts.DeclaredType Type, bool ContainsDirectives)>
+            _declarationsByIdentity = Declarations.ToLookup(declaration => declaration.Type.QualifiedName, StringComparer.Ordinal);
+
         internal bool ProvesTestless(string selector)
         {
             // A substring-only match does not prove the named class is testless. Keep the
@@ -81,15 +84,57 @@ internal static class FocusedEvidenceTestlessClassSelection
             if (!Declarations.Any(declaration =>
                 FocusedEvidenceParsedRootCache.FocusedEvidenceTypeMatches(declaration.Type.Name, selector))) return false;
             if (TestNames.Any(name => name.Contains(selector, StringComparison.OrdinalIgnoreCase))) return false;
-            // Disabled conditional text may hide another partial part or a substring match.
-            var segments = selector.Split('.');
-            if (DirectiveTexts.Any(text => segments.All(segment =>
-                text.Contains(segment, StringComparison.OrdinalIgnoreCase)))) return false;
-            var matches = Declarations.Where(declaration => declaration.Type.QualifiedName
+            if (HasConditionalMatch(selector)) return false;
+            var matches = _declarationsByIdentity.Where(identity => identity.Key
                 .Contains(selector, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (matches.Length == 0) return false;
-            return matches.All(declaration => !declaration.Type.HasBaseList && !declaration.ContainsDirectives &&
-                !declaration.Type.MethodAttributeNames.Any(CouldDeclareTest));
+            var onPath = new HashSet<string>(StringComparer.Ordinal);
+            var proven = new HashSet<string>(StringComparer.Ordinal);
+            return matches.All(identity => IdentityProvesTestless(identity.Key, onPath, proven));
+        }
+
+        private bool IdentityProvesTestless(string identity, HashSet<string> onPath, HashSet<string> proven)
+        {
+            if (proven.Contains(identity)) return true;
+            if (!onPath.Add(identity)) return false;
+
+            var testless = _declarationsByIdentity[identity].All(declaration =>
+                !declaration.ContainsDirectives &&
+                declaration.Type.TestMethodNames.IsEmpty &&
+                !declaration.Type.MethodAttributeNames.Any(CouldDeclareTest) &&
+                (!declaration.Type.HasBaseList ||
+                    declaration.Type.Shape is { } shape && !shape.BaseTypeNames.IsDefaultOrEmpty &&
+                    shape.BaseTypeNames.All(baseName => ResolveBase(baseName) is { } baseIdentity &&
+                        IdentityProvesTestless(baseIdentity, onPath, proven))));
+
+            onPath.Remove(identity);
+            if (testless) proven.Add(identity);
+            return testless;
+        }
+
+        private string? ResolveBase(string baseName)
+        {
+            var name = baseName.Trim();
+            if (HasConditionalMatch(name)) return null;
+            var candidates = name.Contains('.')
+                ? _declarationsByIdentity[name]
+                : Declarations.Where(declaration => declaration.Type.SimpleName.Equals(name, StringComparison.Ordinal));
+            var identities = candidates.Select(declaration => declaration.Type.QualifiedName)
+                .Distinct(StringComparer.Ordinal).Take(2).ToArray();
+            if (identities.Length != 1) return null;
+
+            var identity = identities[0];
+            return _declarationsByIdentity[identity].All(declaration =>
+                declaration.Type.IsClassOrNonStructRecord && declaration.Type.Shape is { HasTypeParameters: false })
+                ? identity : null;
+        }
+
+        private bool HasConditionalMatch(string name)
+        {
+            // Disabled conditional text may hide a partial declaration or another match.
+            var segments = name.Split('.');
+            return DirectiveTexts.Any(text => segments.All(segment =>
+                text.Contains(segment, StringComparison.OrdinalIgnoreCase)));
         }
     }
 
