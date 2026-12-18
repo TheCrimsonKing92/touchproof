@@ -288,7 +288,7 @@ internal sealed partial class ConductorDriver
                 }
                 var goals = members.Select(member => goalsById[member.GoalId]).ToArray();
                 if (MergeTrainPostGateProjection.InvalidateIfChanged(_mergeTrainAcceptanceStore, identity.Value,
-                    selection.Members, goals, goal => ProjectGateReadyCandidate(goal, policy)) is { } invalidated)
+                    selection.Members, goals, goal => ProjectGateReadyCandidate(goal, policy), receipt) is { } invalidated)
                 {
                     var decision = MergeTrainHoldPolicy.Evaluate(new(
                         MergeTrainHoldPolicy.PostGateReceiptInvalidated, identity.Value, invalidated.Detail)).ToRecord();
