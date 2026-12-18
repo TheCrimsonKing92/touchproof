@@ -43,6 +43,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var heldVisitReuseLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorHeldVisitReuseTests).FullName!));
         Assert.StartsWith("DotnetBuildSlots ", heldVisitReuseLane.Name, StringComparison.Ordinal);
+        var heldVisitSkipPathLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ConductorHeldVisitSkipPathServiceTests).FullName!));
+        Assert.StartsWith("DotnetBuildSlots ", heldVisitSkipPathLane.Name, StringComparison.Ordinal);
         var methodSelectorLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(MtpTestRunnerScriptTestsMethodSelectors).FullName!));
         Assert.StartsWith("Balanced ", methodSelectorLane.Name, StringComparison.Ordinal);
@@ -73,6 +76,12 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var repositoryStateCauseLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(InProcessGitFunnelRepositoryStateCauseParityTests).FullName!));
         Assert.StartsWith("Balanced ", repositoryStateCauseLane.Name, StringComparison.Ordinal);
+        var shardPlanFeedLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(MainVerificationShardPlanFeedTests).FullName!));
+        Assert.StartsWith("Balanced ", shardPlanFeedLane.Name, StringComparison.Ordinal);
+        var shardDeadlineBoundLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(MainVerificationShardDeadlineBoundTests).FullName!));
+        Assert.StartsWith("Balanced ", shardDeadlineBoundLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,

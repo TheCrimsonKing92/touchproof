@@ -7,10 +7,50 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
     private const string Candidate = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string Criterion = "Supply the retained corpus provenance and empirical report.";
     private const string WorkerCriterion = "Preserve deterministic source validation.";
+    private const string ReviewerCriterion = WorkerCriterion + " Reviewer owns; Reviewer executes. TEST-VERIFIABLE.";
     private const string Request = """
         PLANNER_EVIDENCE_REQUEST: {"criterion_index":1,"evidence_key":"corpus","availability":"post-implementation","owner":"operator","needed":"Supply retained corpus evidence","reason":"Operator observes the retained store"}
         """;
     private const string Result = "WORKER_RESULT:\nfiles: none\ncommands: inspect\ntests: deferred - PlannerOperatorEvidenceConsistencyTests\ncommit: none\nblockers: none\nmodel_fit: fixture/model - adequate\nskills: none\nconfidence: high\nEND_WORKER_RESULT";
+
+    [Theory]
+    [InlineData("post-implementation", "operator")]
+    [InlineData("post-implementation", "OPERATOR")]
+    [InlineData("post-landing", "operator")]
+    public void RecorderRefusesOperatorRequestWhenCriterionDeclaresReviewer(string availability, string owner)
+    {
+        var f = new Fixture(criterion: ReviewerCriterion);
+        var output = Request.Replace("\"post-implementation\"", $"\"{availability}\"", StringComparison.Ordinal)
+            .Replace("\"operator\"", $"\"{owner}\"", StringComparison.Ordinal);
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(output, AgentRole.Planner);
+        Assert.False(batch.IsMalformed, batch.Diagnostic);
+
+        var diagnostic = f.Kernel.RecordPlannerEvidenceBatch(f.Goal, f.Planner, batch, f.Goal.AuthoritativeBrief.Version, out _);
+
+        Assert.NotNull(diagnostic);
+        Assert.Contains("criterion 1 declares worker owner Reviewer", diagnostic);
+        Assert.Contains("Drop the operator request", diagnostic);
+        Assert.Contains("re-emit the batch", diagnostic);
+        Assert.Empty(f.Kernel.HumanInputRequests);
+        Assert.Null(f.Hold);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecorderAcceptsOperatorRequestWhenCriterionIsUnmarkedOrOperatorMapped(bool operatorMapped)
+    {
+        var f = new Fixture(criterion: operatorMapped ? ReviewerCriterion : Criterion);
+        if (operatorMapped) f.Map();
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(Request, AgentRole.Planner);
+
+        var diagnostic = f.Kernel.RecordPlannerEvidenceBatch(f.Goal, f.Planner, batch, f.Goal.AuthoritativeBrief.Version, out _);
+
+        Assert.Null(diagnostic);
+        var request = Assert.Single(f.Kernel.HumanInputRequests);
+        Assert.Equal("operator", request.EvidenceOwner);
+        Assert.Equal(Assert.Single(batch.Directives).PlannerEvidence, request.PlannerEvidence);
+    }
 
     [Theory]
     [InlineData("operator")]
@@ -293,6 +333,24 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
         Assert.Equal(0, provider.Calls);
         Assert.Null(f.Reviewer.LastExecution);
         Assert.Equal(WorkTaskStatus.Assigned, f.Reviewer.Status);
+    }
+
+    [Fact]
+    public async Task ApiPlannerRoundFailsWithRecorderDiagnosticForReviewerCriterion()
+    {
+        var f = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: false);
+        var provider = new Provider(Request + "\n" + Result);
+        var runner = new AgentTaskRunner(f.Kernel, f.Agents, new InMemoryModelProviderRegistry([provider]));
+
+        await runner.RunAsync(f.Goal.Id, f.Planner.Id, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, provider.Calls);
+        Assert.Equal(WorkTaskStatus.Failed, f.Planner.Status);
+        var failure = Assert.Single(f.Goal.Timeline, item => item.TaskId == f.Planner.Id && item.Kind == ProgressKind.TaskFailed);
+        Assert.Contains("criterion 1 declares worker owner Reviewer", failure.Message);
+        Assert.Contains("re-emit the batch", failure.Message);
+        Assert.Empty(f.Kernel.HumanInputRequests);
+        Assert.Null(f.Hold);
     }
 
     [Fact]

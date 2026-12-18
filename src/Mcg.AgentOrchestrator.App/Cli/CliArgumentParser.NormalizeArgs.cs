@@ -67,12 +67,25 @@ public static IReadOnlyList<string> NormalizeArgs(string[] args)
             return args;
         }
 
-        // Read the switch while the shell's argument boundaries are still available.
-        var answerArgs = args.Skip(1).Where((arg, index) =>
-            !arg.Equals(AnswerReopenFlag, StringComparison.OrdinalIgnoreCase) ||
-            args[index].Equals("--gate-deliverable", StringComparison.OrdinalIgnoreCase)).ToArray();
-        var parts = SplitAnswerCommand(command, string.Join(' ', answerArgs).Trim(), extractReopen: false);
-        return answerArgs.Length == args.Length - 1 ? parts : [.. parts, AnswerReopenFlag];
+        // Recognize switches before joining the shell's arguments into answer text.
+        var answerArgs = new List<string>();
+        var reopen = false;
+        var routeDeveloper = false;
+        for (var index = 1; index < args.Length; index++)
+        {
+            var arg = args[index];
+            var isDeliverableId = args[index - 1].Equals("--gate-deliverable", StringComparison.OrdinalIgnoreCase);
+            if (!isDeliverableId && arg.Equals(AnswerReopenFlag, StringComparison.OrdinalIgnoreCase))
+                reopen = true;
+            else if (!isDeliverableId && arg.Equals(AnswerRouteDeveloperFlag, StringComparison.OrdinalIgnoreCase))
+                routeDeveloper = true;
+            else
+                answerArgs.Add(arg);
+        }
+        var parts = SplitAnswerCommand(command, string.Join(' ', answerArgs).Trim(), extractRetryOptions: false).ToList();
+        if (reopen) parts.Add(AnswerReopenFlag);
+        if (routeDeveloper) parts.Add(AnswerRouteDeveloperFlag);
+        return parts;
     }
 
     if (command.Equals("note", StringComparison.OrdinalIgnoreCase) ||

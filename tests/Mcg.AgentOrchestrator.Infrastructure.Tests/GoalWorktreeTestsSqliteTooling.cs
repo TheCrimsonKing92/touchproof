@@ -644,36 +644,24 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
     {
         using var sandbox = LauncherScriptTests.CreateLauncherRepositorySandbox(FindCurrentSourceRoot());
         var repoRoot = sandbox.RepositoryRoot;
-        var sandboxPath = repoRoot;
-        var hostPath = Path.Combine(sandboxPath, "fake-dotnet.cmd");
-        File.WriteAllText(hostPath, """
-            @echo off
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File %*
-            """);
-
-        var appScriptPath = Path.Combine(sandboxPath, "fake-app.ps1");
-        File.WriteAllText(appScriptPath, """
-            param(
-                [Parameter(ValueFromRemainingArguments = $true)]
-                [string[]]$Arguments
-            )
-
-            Start-Sleep -Milliseconds 250
-            $Arguments | ConvertTo-Json -Compress
-            """);
+        var appDll = LauncherScriptTests.CopyLauncherEchoProbe(repoRoot);
+        string[] commandArguments = ["conduct", "--loop"];
 
         var startInfo = new ProcessStartInfo
         {
             FileName = "powershell.exe",
             WorkingDirectory = repoRoot,
             UseShellExecute = false,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true
         };
         LauncherScriptTests.ConfigureLauncherScenarioEnvironment(startInfo, repoRoot);
-        startInfo.Environment["MCG_ORCHESTRATOR_DOTNET_PATH"] = hostPath;
+        startInfo.Environment["MCG_ORCHESTRATOR_DOTNET_PATH"] = InfrastructureTestSupport.ResolveDotnetHostPath();
+        startInfo.Environment["MCG_ISOLATED_DOTNET_LAUNCHER_ECHO_ROOT"] = repoRoot;
         startInfo.ArgumentList.Add("-NoProfile");
+        startInfo.ArgumentList.Add("-NonInteractive");
         startInfo.ArgumentList.Add("-ExecutionPolicy");
         startInfo.ArgumentList.Add("Bypass");
         startInfo.ArgumentList.Add("-File");
@@ -682,9 +670,9 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         startInfo.ArgumentList.Add("-Name");
         startInfo.ArgumentList.Add("goal-worktree-launch-json-test");
         startInfo.ArgumentList.Add("-AppDll");
-        startInfo.ArgumentList.Add(appScriptPath);
-        startInfo.ArgumentList.Add("conduct");
-        startInfo.ArgumentList.Add("--loop");
+        startInfo.ArgumentList.Add(appDll);
+        foreach (var argument in commandArguments)
+            startInfo.ArgumentList.Add(argument);
 
         var result = RunRedirectedProcess(startInfo, "Start-OrchestratorCommand.ps1");
         var stdout = result.Stdout;
@@ -707,7 +695,7 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         Assert.True(pid > 0);
         Assert.False(string.IsNullOrWhiteSpace(stdoutPath));
         Assert.False(string.IsNullOrWhiteSpace(stderrPath));
-        Assert.Equal(new[] { appScriptPath, "conduct", "--loop" }, args);
+        Assert.Equal(new[] { appDll }.Concat(commandArguments), args);
         Assert.True(DateTimeOffset.TryParse(root.GetProperty("startedAt").GetString(), out _));
 
         try
@@ -722,6 +710,9 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
 
         LauncherScriptTests.AssertLauncherScenarioArtifacts(repoRoot, "goal-worktree-launch-json-test",
             stdoutPath!, stderrPath!, observeArtifacts, journalRequired: true);
+        var childStderr = File.ReadAllText(stderrPath!);
+        Assert.True(string.IsNullOrWhiteSpace(childStderr), childStderr);
+        Assert.Equal(commandArguments, JsonSerializer.Deserialize<string[]>(File.ReadAllText(stdoutPath!)));
     }
 
     [Xunit.Fact(DisplayName = "GoalHealthEvaluator_prioritizes_dirty_worktree_before_next_action")]
@@ -1396,6 +1387,8 @@ public sealed partial class GoalWorktreeTestsSqliteTooling : GoalWorktreeTestBas
         startInfo.Environment["MCG_PHASE_TRACE"] = "1";
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Failed to start {displayName}.");
+        if (startInfo.RedirectStandardInput)
+            process.StandardInput.Close();
         var stdout = new BoundedTextCapture();
         var stderr = new BoundedTextCapture();
         var stdoutDrain = DrainAsync(process.StandardOutput, stdout);
