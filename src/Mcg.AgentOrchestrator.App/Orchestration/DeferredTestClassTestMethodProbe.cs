@@ -5,33 +5,35 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-// Project-wide results belong to one resolution. The worktree can reuse individual source facts.
-// The ancestry resolver checks directly declared methods and resolves source identities,
-// including aliases and partial declarations; it does not count inherited test methods.
+// The candidate walk can reuse declaration discovery across changed files. The worktree
+// can reuse individual source facts across deferred selections.
 internal sealed class DeferredTestClassTestMethodProbe(DeferredTestSourceFacts.Worktree? facts = null)
 {
-    private readonly Dictionary<string, HashSet<string>> _testClasses = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string[] Files, DemandTestClassAncestryResolver Resolver)> _worktreeProjects =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly Dictionary<string, DemandTestClassAncestryResolver> _candidateProjects = new(StringComparer.Ordinal);
 
     internal bool DeclaresTestMethod(string projectDirectory, string className)
     {
-        if (!_testClasses.TryGetValue(projectDirectory, out var classes))
+        if (!_worktreeProjects.TryGetValue(projectDirectory, out var project))
         {
             var files = DeveloperDeferredTestSelections.EnumerateSourceFiles(projectDirectory, null, facts).ToArray();
-            // Reject the common helper case without parsing the whole project. A partial
-            // declaration needs the index because another file may own its test method.
-            var ownDeclarations = files.Where(path => Path.GetFileName(path)
-                    .Equals(className + ".cs", StringComparison.OrdinalIgnoreCase))
-                .SelectMany(path => facts is null
-                    ? CandidateIdentities(Read(path, requireReadableSource: false))
-                    : facts.ReadCandidateNames(path, CandidateIdentities) ?? []).ToArray();
-            if (!ownDeclarations.Any(name => ClassName(name) == className))
-                return false;
-            // The cold AlphaHelper fixture trace was dominated by the whole-project probe:
-            // 33 probe source reads and 33 ancestry extractions, versus one source read for the name lookup.
-            classes = ResolveProject(files, requireReadableSources: false);
-            _testClasses.Add(projectDirectory, classes);
+            var resolver = facts is null
+                ? new DemandTestClassAncestryResolver(files, ReadText, Read)
+                : new DemandTestClassAncestryResolver(files, ReadText, path => facts.ReadAncestry(path, requireReadableSource: false));
+            project = (files, resolver);
+            _worktreeProjects.Add(projectDirectory, project);
         }
-        return classes.Any(name => ClassName(name) == className);
+
+        var startFiles = project.Files.Where(path => Path.GetFileName(path)
+            .Equals(className + ".cs", StringComparison.OrdinalIgnoreCase)).ToArray();
+        // A partial declaration needs discovery because another file may own its test method.
+        var ownDeclarations = startFiles.SelectMany(path => facts is null
+            ? CandidateIdentities(Read(path))
+            : facts.ReadCandidateNames(path, CandidateIdentities) ?? []);
+        if (!ownDeclarations.Any(name => ClassName(name) == className)) return false;
+
+        return project.Resolver.Resolve(startFiles, className).Any(name => ClassName(name) == className);
     }
 
     internal IReadOnlyList<string> TestClassesDeclaredIn(string project, string sourcePath,
@@ -40,25 +42,17 @@ internal sealed class DeferredTestClassTestMethodProbe(DeferredTestSourceFacts.W
         var source = Parse(sourcePath);
         var declarations = CandidateIdentities(source.ContainsDiagnostics ? null : source);
         if (declarations.Length == 0) return [];
-        if (!_testClasses.TryGetValue(project, out var classes))
+        if (!_candidateProjects.TryGetValue(project, out var resolver))
         {
-            classes = AcceptanceTestClassSourceScannerFactAncestry.Resolve(projectSources
-                .Select(path => path == sourcePath ? source : Parse(path))
-                .Where(root => !root.ContainsDiagnostics)
-                .Select(AcceptanceTestClassSourceScannerFactAncestry.Extract));
-            _testClasses.Add(project, classes);
+            resolver = new DemandTestClassAncestryResolver(projectSources.ToArray(), readSource, Parse);
+            _candidateProjects.Add(project, resolver);
         }
+        var classes = resolver.Resolve(sourcePath, source);
         return declarations.Where(classes.Contains).Select(ClassName)
             .Distinct(StringComparer.Ordinal).ToArray();
 
         CompilationUnitSyntax Parse(string path) => CSharpSyntaxTree.ParseText(readSource(path)).GetCompilationUnitRoot();
     }
-
-    private HashSet<string> ResolveProject(IEnumerable<string> files, bool requireReadableSources) =>
-        AcceptanceTestClassSourceScannerFactAncestry.Resolve(facts is null
-            ? files.Select(path => Read(path, requireReadableSources)).OfType<CompilationUnitSyntax>()
-                .Select(AcceptanceTestClassSourceScannerFactAncestry.Extract)
-            : files.Select(path => facts.ReadAncestry(path, requireReadableSources)));
 
     private static string ClassName(string identity) => identity.Split(['.', '+'])[^1];
 
@@ -70,14 +64,26 @@ internal sealed class DeferredTestClassTestMethodProbe(DeferredTestSourceFacts.W
             type.Modifiers.Any(modifier => modifier.IsKind(SyntaxKind.PartialKeyword)) ||
             type.Members.OfType<MethodDeclarationSyntax>().Any(method => method.AttributeLists.Count > 0));
 
-    private static CompilationUnitSyntax? Read(string path, bool requireReadableSource)
+    private string? ReadText(string path)
+    {
+        try
+        {
+            return facts is null ? File.ReadAllText(path) : facts.ReadText(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static CompilationUnitSyntax? Read(string path)
     {
         try
         {
             var root = CSharpSourceFileRootReader.Read(path);
             return root.ContainsDiagnostics ? null : root;
         }
-        catch (Exception exception) when (!requireReadableSource && (exception is IOException or UnauthorizedAccessException))
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return null;
         }
