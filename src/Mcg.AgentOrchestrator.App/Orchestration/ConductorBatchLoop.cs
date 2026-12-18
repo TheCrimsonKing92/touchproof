@@ -107,8 +107,7 @@ internal sealed partial class ConductorBatchLoop
     private readonly PendingSelfRelaunchState? _initialPendingSelfRelaunch;
     public ConductorBatchLoop(
         Action<AgentOrchestratorKernel>? sweep = null,
-        Action<AgentOrchestratorKernel, Goal>? reapGoalRunningDispatches = null,
-        Action<AgentOrchestratorKernel, Goal>? detachGoalRunningDispatches = null,
+        Action<AgentOrchestratorKernel, Goal>? reapGoalRunningDispatches = null, Action<AgentOrchestratorKernel, Goal>? detachGoalRunningDispatches = null,
         Action<AgentOrchestratorKernel>? recoverInterruptedDispatches = null,
         GoalDispatchRefresh? refreshGoalDispatchesBeforeAdvance = null,
         ConductorWatchProgressReporter? watchProgressReporter = null,
@@ -130,8 +129,7 @@ internal sealed partial class ConductorBatchLoop
         Func<AgentOrchestratorKernel, IReadOnlySet<string>, bool, TerminalGoalSweepResult?>? measuredSweepWithCheckpointHolds = null,
         OrchestratorWorkspace? workspace = null,
         Action<string>? janitorialPhaseProbe = null,
-        Func<long>? janitorialTimestamp = null,
-        Func<string?>? readRelaunchDrainCap = null,
+        Func<long>? janitorialTimestamp = null, Func<string?>? readRelaunchDrainCap = null,
         PromptRolloutWatchCoordinator? promptRolloutWatch = null,
         Func<TimeSpan>? processCpuTime = null,
         Action<string>? loadTrxCoherenceVerdicts = null,
@@ -147,7 +145,7 @@ internal sealed partial class ConductorBatchLoop
         TimeProvider? drainClock = null,
         Func<IReadOnlyList<string>>? reconcileDrainedSweepRemedies = null,
         Func<ConductorSelfRelaunchRequest, IReadOnlyList<StateSchemaCompatibilityKind?>?>? readPendingSchemaStepKinds = null,
-        PendingSelfRelaunchState? initialPendingSelfRelaunch = null, string? runningBuildCommit = null, PendingSelfRelaunchState.HeadSuppression? relaunchHeadSuppression = null)
+        PendingSelfRelaunchState? initialPendingSelfRelaunch = null, string? runningBuildCommit = null, PendingSelfRelaunchState.HeadSuppression? relaunchHeadSuppression = null, MainFullVerificationCoordinator? mainFullVerification = null)
     {
         _sweep = measuredSweepWithCheckpointHolds is not null
             ? measuredSweepWithCheckpointHolds
@@ -167,6 +165,7 @@ internal sealed partial class ConductorBatchLoop
         _drainClock = drainClock ?? TimeProvider.System;
         _watchProgressReporter = watchProgressReporter ?? new ConductorWatchProgressReporter();
         _operatorIntents = operatorIntents;
+        _mainFullVerification = mainFullVerification;
         _prepareOperatorIntentTarget = prepareOperatorIntentTarget;
         _progressiveReviewGlances = progressiveReviewGlances;
         _progressiveReviewSteering = progressiveReviewSteering;
@@ -438,7 +437,7 @@ internal sealed partial class ConductorBatchLoop
         {
             _selectedExecutionBackstop ??= SelectedExecutionBackstopCoordinator.Create(_workspace, driver, _utcNow, line => EmitProgress(line));
             if (keepAliveWhenIdle && onlyGoalId is null)
-                _mainFullVerification = MainFullVerificationCoordinator.Create(_workspace, driver, _utcNow, line => EmitProgress(line));
+                _mainFullVerification ??= MainFullVerificationCoordinator.Create(_workspace, driver, _utcNow, line => EmitProgress(line));
             ConfigureAcceptanceOccupantSources(driver, () => policy.AcceptanceWidth);
             driver.GateMissDetector ??= _selectedExecutionBackstop is { } backstop ? new(backstop, line => EmitProgress(line)) : null;
             driver.SuccessfulLandingSink = receipt =>
@@ -2393,11 +2392,8 @@ internal sealed partial class ConductorBatchLoop
         AgentOrchestratorKernel kernel,
         ConductorDriver driver,
         ConductorAutonomyPolicy policy,
-        HashSet<string> completedGoals,
-        HashSet<string> escalatedGoals,
-        int tick,
-        List<string> changedGoalLines,
-        HashSet<GoalId> changedGoalIds,
+        HashSet<string> completedGoals, HashSet<string> escalatedGoals, int tick,
+        List<string> changedGoalLines, HashSet<GoalId> changedGoalIds,
         Func<bool> suppressNewAcceptanceAdmission,
         bool drainAdmissionOnly = false)
     {
@@ -2431,6 +2427,8 @@ internal sealed partial class ConductorBatchLoop
                 return true;
             });
         var suppressGoalAdmission = MainFullVerificationCoordinator.GoalAdmissionHold(drainAdmissionOnly ? null : _mainFullVerification, suppressNewAcceptanceAdmission, out var mainVerificationOverdue);
+        var releasedMainVerification = !drainAdmissionOnly && !suppressGoalAdmission() &&
+            YieldIdleMainVerification(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds, suppressGoalAdmission, grouped: true);
         if (!suppressGoalAdmission())
             ConductorTickStepLedger.Measure("merge-train", () => { if (PairTrainAdmission.CanAdmitTrain(state.GroupedAdmissionOpen, suppressGoalAdmission(), DecideLiveAcceptanceAdmission(state.AcceptanceCensus, configuredAcceptanceWidth).IsAdmitted)) AdmitMergeTrain(state, driver, kernel, policy, tick, changedGoalLines, drainAdmissionOnly); });
         ConductorTickStepLedger.Measure("pair-cohort", () => AdmitPairCohort(state, kernel, driver, policy, tick, changedGoalLines,
@@ -2439,6 +2437,8 @@ internal sealed partial class ConductorBatchLoop
         if (suppressNewAcceptanceAdmission()) return state.Results;
         ConductorTickStepLedger.Measure("hold-lone-ready", () => HoldLoneReadyGoalForInReviewCohortPartner(kernel, scopedGoals, state.OrderedEligible, state.ProductionCandidates,
             state.AcceptanceCensus, driver, policy, state.Results, tick, changedGoalLines));
+        releasedMainVerification |= !releasedMainVerification && !drainAdmissionOnly && !suppressGoalAdmission() &&
+            YieldIdleMainVerification(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds, suppressGoalAdmission, grouped: false);
         if (!suppressGoalAdmission())
             ConductorTickStepLedger.Measure("solo-admission", () => AdmitSoloAcceptance(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds,
                 suppressGoalAdmission, drainAdmissionOnly));
@@ -2451,11 +2451,11 @@ internal sealed partial class ConductorBatchLoop
                     tick, state.ConfiguredAcceptanceWidth, state.DeferredByAdmission), changedGoalLines);
             }
         });
-        if (!drainAdmissionOnly && _mainFullVerification is { } mainVerification && !suppressNewAcceptanceAdmission())
+        if (!releasedMainVerification && !drainAdmissionOnly && _mainFullVerification is { } mainVerification && !suppressNewAcceptanceAdmission())
             RunJanitorialPhase("main-full-verification-admission", tick, () => mainVerification.Service(
                 mainVerificationOverdue ? 0 : Math.Max(state.DeferredByAdmission, state.Results.Values.Count(entry =>
                     entry.Result.Outcome is ConductorAdvanceOutcome.Held { Owner: ConductorHoldOwner.AcceptanceQueue })),
-                () => DecideLiveAcceptanceAdmission(state.AcceptanceCensus, configuredAcceptanceWidth).IsAdmitted));
+                () => DecideLiveAcceptanceAdmission(state.AcceptanceCensus, configuredAcceptanceWidth).IsAdmitted, overduePriority: mainVerificationOverdue));
 
         return state.Results;
     }
@@ -2468,7 +2468,7 @@ internal sealed partial class ConductorBatchLoop
         return active.Failure is null ? active.Attempts.Count : -1;
     }
 
-    private static ConductorAdvanceResult EscalateParallelAcceptanceSafely(
+    internal static ConductorAdvanceResult EscalateParallelAcceptanceSafely(
         ConductorDriver driver,
         Goal goal,
         ConductorAutonomyPolicy policy,

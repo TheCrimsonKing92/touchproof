@@ -44,9 +44,10 @@ internal sealed class MainFullVerificationStore(string path)
     }
 
     internal MainFullVerificationRecord? ReserveAdmission(string commit, int previousAttempt,
-        DateTimeOffset now, int intervalSeconds)
+        DateTimeOffset now, int intervalSeconds, string? admissionMode = null, DateTimeOffset? intervalBaselineAt = null)
     {
-        var record = new MainFullVerificationRecord(commit, now, intervalSeconds, Attempt: previousAttempt + 1);
+        var record = new MainFullVerificationRecord(commit, now, intervalSeconds, Attempt: previousAttempt + 1,
+            AdmissionMode: admissionMode, IntervalBaselineAt: intervalBaselineAt);
         try
         {
             // The unique event id makes two reservations from the same admission snapshot contend for one row.
