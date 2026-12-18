@@ -14,7 +14,7 @@ public sealed class GateHostOwnerSplitReportTests : IDisposable
         var gatePath = Path.Combine(_root, GateHostSampleLedger.FileName);
         var attributionPath = HostAttributionStore.Beside(gatePath);
         var store = new HostAttributionStore(attributionPath);
-        var summaries = new List<string>();
+        var ledgerLines = new List<string>();
         var samples = new List<HostAttributionSample>();
         for (var i = 0; i < 5; i++)
         {
@@ -25,13 +25,13 @@ public sealed class GateHostOwnerSplitReportTests : IDisposable
                 samples.Add(sample);
                 store.Append(sample);
             }
-            summaries.Add(JsonSerializer.Serialize(new
-            {
-                kind = "summary", version = 1, gateAttemptId = $"g{i}", outcome = "passed", sampleCount = 2,
-                observedAt = start.AddSeconds(21), launchesPerSecond = 0, resources = new { }
-            }));
+            var attemptId = $"g{i}";
+            var attemptKey = $"key-{attemptId}";
+            ledgerLines.Add(LedgerSample(attemptKey, start.AddSeconds(15)));
+            ledgerLines.Add(LedgerSample(attemptKey, start.AddSeconds(20)));
+            ledgerLines.Add(LedgerSummary(attemptId, attemptKey, start.AddSeconds(20), sampleCount: 2));
         }
-        File.WriteAllLines(gatePath, summaries);
+        File.WriteAllLines(gatePath, ledgerLines);
 
         Assert.Equal(samples.Select(sample => sample.ObservedAt),
             HostAttributionStore.Read(attributionPath).Select(sample => sample.ObservedAt));
@@ -93,6 +93,65 @@ public sealed class GateHostOwnerSplitReportTests : IDisposable
         Assert.Contains("source=unavailable: no exact host-wide counter", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void SparseGateSamplesThirtySecondsApartAreAllAttributedToTheMeasuredGateWindow()
+    {
+        Directory.CreateDirectory(_root);
+        var gatePath = Path.Combine(_root, GateHostSampleLedger.FileName);
+        var store = new HostAttributionStore(HostAttributionStore.Beside(gatePath));
+        var start = DateTimeOffset.UnixEpoch;
+        var middle = start.AddSeconds(30);
+        var end = start.AddSeconds(60);
+        const string attemptId = "sparse";
+        const string attemptKey = "key-sparse";
+        File.WriteAllLines(gatePath, new[]
+        {
+            LedgerSample(attemptKey, start),
+            LedgerSample(attemptKey, middle),
+            LedgerSample(attemptKey, end),
+            LedgerSummary(attemptId, attemptKey, end, sampleCount: 3)
+        });
+        store.Append(Sample(start, gate: false, variation: 0));
+        store.Append(Sample(middle, gate: false, variation: 0));
+        store.Append(Sample(end, gate: false, variation: 0));
+
+        var report = GateHostHeadroomReport.Read(gatePath, 5, 24);
+        var window = Assert.Single(report.Owners);
+        Assert.Equal("gate", window.Kind);
+        Assert.Equal(attemptId, window.Id);
+        Assert.Equal(start, window.Start);
+        Assert.Equal(end, window.End);
+        Assert.Equal(3, window.Split.SampleCount);
+    }
+
+    [Fact]
+    public void GateWithoutMeasuredWallSecondsReportsUnavailableAndCoversNoSamples()
+    {
+        Directory.CreateDirectory(_root);
+        var gatePath = Path.Combine(_root, GateHostSampleLedger.FileName);
+        var store = new HostAttributionStore(HostAttributionStore.Beside(gatePath));
+        var start = DateTimeOffset.UnixEpoch.AddSeconds(5);
+        var end = start.AddSeconds(5);
+        const string attemptId = "single";
+        const string attemptKey = "key-single";
+        File.WriteAllLines(gatePath, new[]
+        {
+            LedgerSample(attemptKey, end),
+            LedgerSummary(attemptId, attemptKey, end, sampleCount: 2)
+        });
+        store.Append(Sample(start, gate: false, variation: 0));
+        store.Append(Sample(end, gate: false, variation: 0));
+
+        var report = GateHostHeadroomReport.Read(gatePath, 5, 24);
+        var gateWindow = Assert.Single(report.Owners, window => window.Kind == "gate");
+        Assert.Equal(attemptId, gateWindow.Id);
+        Assert.Equal("unavailable", gateWindow.Split.Status);
+        Assert.Null(gateWindow.Start);
+        Assert.Null(gateWindow.End);
+        var noGateWindow = Assert.Single(report.Owners, window => window.Kind == "no-gate");
+        Assert.Equal(2, noGateWindow.Split.SampleCount);
+    }
+
     private static void AssertConservation(HostAttributionSample[] samples, Func<HostAttributionMeters, ulong?> read)
     {
         foreach (var row in samples)
@@ -105,6 +164,16 @@ public sealed class GateHostOwnerSplitReportTests : IDisposable
         var sumOfMeans = samples[0].Owners.Keys.Sum(owner => samples.Average(row => (double)read(row.Owners[owner])!.Value));
         Assert.InRange(Math.Abs(sumOfMeans - meanHost) / meanHost, 0, .05);
     }
+
+    private static string LedgerSample(string attemptKey, DateTimeOffset observedAt) =>
+        JsonSerializer.Serialize(new { kind = "sample", version = 1, attemptKey, observedAt });
+
+    private static string LedgerSummary(string attemptId, string attemptKey, DateTimeOffset observedAt, int sampleCount) =>
+        JsonSerializer.Serialize(new
+        {
+            kind = "summary", version = 1, gateAttemptId = attemptId, attemptKey, outcome = "passed", sampleCount,
+            observedAt, launchesPerSecond = 0, resources = new { }
+        });
 
     private static HostAttributionSample Sample(DateTimeOffset timestamp, bool gate, int variation)
     {
