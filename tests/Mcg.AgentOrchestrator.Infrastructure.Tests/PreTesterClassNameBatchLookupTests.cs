@@ -74,13 +74,17 @@ public sealed class PreTesterClassNameBatchLookupTests
         var referenceProgress = new List<string>();
         var actualProgress = new List<string>();
         var cost = new ReverseDependencyEvidenceCostRule.Decision(true, "stub");
+        var classesByProject = new Dictionary<string, IReadOnlyList<string>>
+        {
+            [DeclaredTestProjectCatalog.InfrastructurePath] = names
+        };
 
         var referenceUnresolved = ReferenceFirstUnresolvedClass(names, inventory);
         var reference = PreTesterReverseDependencySelections.CompleteSelection(
-            names, referenceUnresolved, paths, referenceProgress.Add, _ => cost, out var referenceCost);
+            names, referenceUnresolved, paths, referenceProgress.Add, _ => cost, out var referenceCost, classesByProject);
         var unresolved = PreTesterReverseDependencySelections.FirstUnresolvedClass(names, counted);
         var actual = PreTesterReverseDependencySelections.CompleteSelection(
-            names, unresolved, paths, actualProgress.Add, _ => cost, out var actualCost);
+            names, unresolved, paths, actualProgress.Add, _ => cost, out var actualCost, classesByProject);
 
         Assert.Equal(expectedUnresolved, referenceUnresolved);
         Assert.Equal(reference.Selections.ToArray(), actual.Selections.ToArray());

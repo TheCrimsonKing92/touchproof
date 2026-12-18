@@ -6,7 +6,6 @@ internal static class ReverseDependencyBreadthBound
 {
     internal const int MaximumSelectedClasses = 33;
 
-    private const string CheckName = ReverseDependencyEvidenceCostGate.CheckName;
     private const string DeferredMarker = "reach-deferred-breadth:";
     private static readonly string[] HubFiles =
     [
@@ -20,7 +19,7 @@ internal static class ReverseDependencyBreadthBound
 
     internal static RepositoryTestImpactPlan Apply(RepositoryTestImpactPlan plan, IEnumerable<string> changedPaths)
     {
-        var reverseChecks = plan.Checks.Where(check => check.Name == CheckName).ToArray();
+        var reverseChecks = plan.Checks.Where(RepositoryTestImpactPlanner.IsFocusedReverseDependentCheck).ToArray();
         if (reverseChecks.Length == 0) return plan;
 
         var selectedCount = reverseChecks.SelectMany(check => check.TestClassSelections ?? [])
@@ -37,7 +36,7 @@ internal static class ReverseDependencyBreadthBound
             string.Join("; ", reasons);
         return plan with
         {
-            Checks = plan.Checks.Where(check => check.Name != CheckName).ToArray(),
+            Checks = plan.Checks.Where(check => !RepositoryTestImpactPlanner.IsFocusedReverseDependentCheck(check)).ToArray(),
             Summary = string.IsNullOrEmpty(plan.Summary) ? deferred : $"{plan.Summary} {deferred}"
         };
     }

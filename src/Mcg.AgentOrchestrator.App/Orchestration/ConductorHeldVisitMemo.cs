@@ -25,31 +25,51 @@ internal sealed class ConductorHeldVisitMemo(Func<DateTimeOffset> utcNow)
     internal bool TryReuse(AgentOrchestratorKernel kernel, GoalId id, string? policyName,
         bool mustWalk, OperatorIntentCoordinator? operatorIntents, out ConductorAdvanceOutcome.Held? outcome)
     {
-        if (!mustWalk && _entries.TryGetValue(id, out var entry) && Capture(kernel, id, policyName) is { } current)
+        var events = ConductorHeldVisitEvent.TickBoundary;
+        if (mustWalk) events |= ConductorHeldVisitEvent.ForcedWalk;
+
+        _entries.TryGetValue(id, out var entry);
+        var phase = entry?.Phase ?? ConductorHeldVisitPhase.Observed;
+        if (!mustWalk && entry is { Phase: ConductorHeldVisitPhase.WaitingForChange })
         {
-            var age = current.ObservedAt - entry.ObservedAt;
-            if (age >= TimeSpan.Zero && age < RefreshInterval && current.Inputs == entry.Inputs &&
-                HasNoActionableOperatorIntent(operatorIntents, id))
+            if (Capture(kernel, id, policyName) is not { } current)
             {
-                outcome = entry.Outcome;
-                return true;
+                events |= ConductorHeldVisitEvent.InputsChanged;
+            }
+            else
+            {
+                var age = current.ObservedAt - entry.ObservedAt;
+                if (age < TimeSpan.Zero || age >= RefreshInterval) events |= ConductorHeldVisitEvent.DeadlineReached;
+                if (current.Inputs != entry.Inputs) events |= ConductorHeldVisitEvent.InputsChanged;
+                if (events == ConductorHeldVisitEvent.TickBoundary && !HasNoActionableOperatorIntent(operatorIntents, id))
+                    events |= ConductorHeldVisitEvent.OperatorIntentActionable;
             }
         }
 
-        // Invalidate before the full walk so early exits also discard the previous outcome.
-        Remove(id);
+        if (entry is not null && ConductorHeldVisitTransitions.AuthorizesReuse(phase, events))
+        {
+            outcome = entry.Outcome;
+            return true;
+        }
+
+        // Invalidate before the walk so an interrupted walk cannot make the hold reusable.
+        var next = ConductorHeldVisitTransitions.Next(phase, events);
+        if (entry is not null && next != phase) _entries[id] = entry with { Phase = next };
         outcome = null;
         return false;
     }
 
     internal void Refresh(AgentOrchestratorKernel kernel, GoalId id, string? policyName, ConductorAdvanceOutcome outcome)
     {
-        Remove(id);
+        _entries.Remove(id, out var previous);
+        var phase = ConductorHeldVisitTransitions.Next(previous?.Phase ?? ConductorHeldVisitPhase.Observed,
+            ConductorHeldVisitEvent.FullWalkCompleted);
         if (outcome is ConductorAdvanceOutcome.Held
             { Owner: ConductorHoldOwner.BackgroundAttempt or ConductorHoldOwner.AcceptanceQueue or ConductorHoldOwner.DurableOutbox } held &&
             Capture(kernel, id, policyName) is { } current)
         {
-            _entries[id] = new(current.Inputs, current.ObservedAt, held);
+            phase = ConductorHeldVisitTransitions.Next(phase, ConductorHeldVisitEvent.HeldRecorded);
+            _entries[id] = new(phase, current.Inputs, current.ObservedAt, held);
         }
     }
 
@@ -91,5 +111,6 @@ internal sealed class ConductorHeldVisitMemo(Func<DateTimeOffset> utcNow)
 
     private sealed record Inputs(string Fingerprint, string PolicyName, int AutomaticRetries, int OperatorRegates);
 
-    private sealed record Entry(Inputs Inputs, DateTimeOffset ObservedAt, ConductorAdvanceOutcome.Held Outcome);
+    private sealed record Entry(ConductorHeldVisitPhase Phase, Inputs Inputs, DateTimeOffset ObservedAt,
+        ConductorAdvanceOutcome.Held Outcome);
 }

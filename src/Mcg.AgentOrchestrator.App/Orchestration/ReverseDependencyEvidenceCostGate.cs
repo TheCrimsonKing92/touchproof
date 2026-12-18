@@ -4,12 +4,12 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class ReverseDependencyEvidenceCostGate
 {
-    internal const string CheckName = "focused reverse-dependent infrastructure tests";
+    internal const string CheckName = RepositoryTestImpactPlanner.FocusedReverseDependentInfrastructureCheckName;
 
     internal static RepositoryTestImpactPlan Apply(RepositoryTestImpactPlan plan,
         Func<IReadOnlyList<string>, ReverseDependencyEvidenceCostInputs> readInputs, Action<string>? log = null)
     {
-        var checks = plan.Checks.Where(check => check.Name == CheckName).ToArray();
+        var checks = plan.Checks.Where(RepositoryTestImpactPlanner.IsFocusedReverseDependentCheck).ToArray();
         if (checks.Length == 0) return plan;
         var selections = checks.SelectMany(check => check.TestClassSelections ?? [])
             .Distinct(StringComparer.Ordinal).ToArray();
@@ -26,7 +26,7 @@ internal static class ReverseDependencyEvidenceCostGate
         var skipped = $"reach-skipped-cost: {classes} not run before review; {line}";
         return plan with
         {
-            Checks = plan.Checks.Where(check => check.Name != CheckName).ToArray(),
+            Checks = plan.Checks.Where(check => !RepositoryTestImpactPlanner.IsFocusedReverseDependentCheck(check)).ToArray(),
             Summary = string.IsNullOrEmpty(plan.Summary) ? skipped : $"{plan.Summary} {skipped}"
         };
     }
