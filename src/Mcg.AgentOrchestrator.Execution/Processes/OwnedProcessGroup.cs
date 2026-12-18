@@ -17,6 +17,7 @@ internal sealed class OwnedProcessGroup : IDisposable
     private readonly ProcessOwnerRegistry? _ownerRegistry;
     private readonly long _ownerRegistration;
     private readonly string? _ownerJobName;
+    private readonly GateJobImageAccounting.LaunchScope? _imageAccounting;
     private SafeFileHandle? _jobHandle;
     private int? _processGroupId;
     private bool _disposed;
@@ -34,6 +35,7 @@ internal sealed class OwnedProcessGroup : IDisposable
             if (_ownerRegistry is not null && TryDuplicateAccountingHandle(out var duplicate))
                 _ownerRegistration = _ownerRegistry.Register(scope?.Owner ?? ProcessOwnerKind.Conductor,
                     duplicate, scope?.DispatchPid ?? 0, scope?.HeartbeatPath, _ownerJobName);
+            _imageAccounting = GateJobImageAccounting.AttachIfRequested(_jobHandle);
         }
     }
 
@@ -465,6 +467,7 @@ internal sealed class OwnedProcessGroup : IDisposable
         }
 
         _disposed = true;
+        _imageAccounting?.Complete();
         _jobHandle?.Dispose();
         _jobHandle = null;
         _processGroupId = null;
@@ -483,6 +486,9 @@ internal sealed class OwnedProcessGroup : IDisposable
         totalProcesses = 0;
         return OperatingSystem.IsWindows() && WindowsJob.TryGetTotalProcesses(jobHandle, out totalProcesses);
     }
+
+    internal static bool TryReadBasicAccounting(SafeFileHandle jobHandle, out GateJobImageAccounting.JobTotals totals) =>
+        WindowsJob.TryReadBasicAccounting(jobHandle, out totals);
 
     internal static int ReadProcessExitCode(SafeFileHandle processHandle) =>
         WindowsJob.ReadProcessExitCode(processHandle);
@@ -531,6 +537,7 @@ internal sealed class OwnedProcessGroup : IDisposable
 
         _disposed = true;
         _ownerRegistry?.Complete(_ownerRegistration);
+        _imageAccounting?.Complete();
         _jobHandle?.Dispose();
         _jobHandle = null;
     }
@@ -1595,6 +1602,16 @@ internal sealed class OwnedProcessGroup : IDisposable
                 !TryQuery(job, JobObjectBasicAccountingInformation, out JOBOBJECT_BASIC_ACCOUNTING_INFORMATION basic))
                 return false;
             totalProcesses = basic.TotalProcesses;
+            return true;
+        }
+
+        internal static bool TryReadBasicAccounting(SafeFileHandle job, out GateJobImageAccounting.JobTotals totals)
+        {
+            totals = default;
+            if (job.IsClosed || job.IsInvalid ||
+                !TryQuery(job, JobObjectBasicAccountingInformation, out JOBOBJECT_BASIC_ACCOUNTING_INFORMATION basic))
+                return false;
+            totals = new(basic.TotalUserTime, basic.TotalKernelTime, basic.TotalProcesses);
             return true;
         }
 
