@@ -37,44 +37,50 @@ public sealed class GateJobImageAccountingTests : IDisposable
             },
             Opened: pid => Opened(pid).TrySetResult()));
         using var job = OwnedProcessGroup.CreateContained();
-        using var spinner = Start(PowerShell("""
+        using var spinner = await StartReady(PowerShell("""
             $ErrorActionPreference = 'Stop'
+            [Console]::WriteLine('ready')
             [void][Console]::ReadLine()
             for ($i=0; $i -lt 120000; $i++) { [void][Math]::Sqrt($i) }
-            $info = New-Object System.Diagnostics.ProcessStartInfo
-            $info.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'findstr.exe')
-            $info.Arguments = '/L hit'
-            $info.UseShellExecute = $false
-            $info.CreateNoWindow = $true
-            $info.RedirectStandardInput = $true
-            $child = [Diagnostics.Process]::Start($info)
-            try {
-                [Console]::WriteLine($child.Id)
-                [void][Console]::ReadLine()
-                $child.StandardInput.WriteLine('hit')
-                $child.StandardInput.Close()
-                $child.WaitForExit()
-                exit $child.ExitCode
-            } finally { $child.Dispose() }
+            function Invoke-Member($image, $arguments, $inputLine) {
+                $info = New-Object System.Diagnostics.ProcessStartInfo
+                $info.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, $image)
+                $info.Arguments = $arguments
+                $info.UseShellExecute = $false
+                # Keep the console that was initialized before job assignment.
+                $info.CreateNoWindow = $false
+                $info.RedirectStandardInput = $true
+                $info.RedirectStandardOutput = $true
+                $child = [Diagnostics.Process]::Start($info)
+                try {
+                    $output = $child.StandardOutput.ReadToEndAsync()
+                    [Console]::WriteLine($child.Id)
+                    [void][Console]::ReadLine()
+                    $child.StandardInput.WriteLine($inputLine)
+                    $child.StandardInput.Close()
+                    $child.WaitForExit()
+                    if ($child.ExitCode -ne 0 -or !$output.GetAwaiter().GetResult().Contains($inputLine)) {
+                        throw "$image did not process its input (exit $($child.ExitCode))"
+                    }
+                } finally { $child.Dispose() }
+            }
+            Invoke-Member 'sort.exe' '' 'short-lived'
+            Invoke-Member 'findstr.exe' '/L hit' 'hit'
             """), job);
         var churn = StartInfo("cmd.exe");
-        churn.Arguments = "/d /q /c \"set /p go= & (for /L %i in (1,1,2000) do @echo data) > churn.txt & del churn.txt\"";
-        using var churner = Start(churn, job);
-        using var brieflyAlive = Start(StartInfo("sort.exe"), job);
-        using var aliveAtClose = Start(StartInfo("sort.exe"), job);
+        churn.Arguments = "/d /q /c \"echo ready& set /p go= & (for /L %i in (1,1,2000) do @echo data) > churn.txt & del churn.txt\"";
+        using var churner = await StartReady(churn, job);
+        var wait = StartInfo("cmd.exe");
+        wait.Arguments = "/d /q /c \"echo ready& set /p go=\"";
+        using var aliveAtClose = await StartReady(wait, job);
 
-        await Task.WhenAll(new[] { spinner, churner, brieflyAlive, aliveAtClose }
+        await Task.WhenAll(new[] { spinner, churner, aliveAtClose }
             .Select(child => AwaitOpened((uint)child.Id)));
         await spinner.StandardInput.WriteLineAsync("begin");
         await churner.StandardInput.WriteLineAsync("begin");
-        await brieflyAlive.StandardInput.WriteLineAsync("short-lived");
-        brieflyAlive.StandardInput.Close();
-
-        var grandchildLine = await spinner.StandardOutput.ReadLineAsync().WaitAsync(HangGuard);
-        Assert.True(uint.TryParse(grandchildLine, out var grandchild), $"Expected the grandchild PID, got '{grandchildLine}'.");
-        await AwaitOpened(grandchild);
-        await spinner.StandardInput.WriteLineAsync("release-grandchild");
-        await Task.WhenAll(new[] { spinner, churner, brieflyAlive }.Select(WaitForSuccess));
+        await ReleaseMember("sort.exe");
+        await ReleaseMember("findstr.exe");
+        await Task.WhenAll(new[] { spinner, churner }.Select(WaitForSuccess));
 
         long goneUserTicks = 0, goneKernelTicks = 0;
         if (includeUnopenable)
@@ -82,9 +88,11 @@ public sealed class GateJobImageAccountingTests : IDisposable
             try
             {
                 using var gone = Process.Start(PowerShell("""
+                    [Console]::WriteLine('ready')
                     [void][Console]::ReadLine()
                     for ($i=0; $i -lt 120000; $i++) { [void][Math]::Sqrt($i) }
                     """))!;
+                await AwaitFixtureReady(gone);
                 Volatile.Write(ref gonePid, (uint)gone.Id);
                 job.Add(gone);
                 await attemptingGone.Task.WaitAsync(HangGuard);
@@ -97,19 +105,17 @@ public sealed class GateJobImageAccountingTests : IDisposable
             finally { releasedGone.Set(); }
         }
 
+        Assert.False(aliveAtClose.HasExited, "The waiting member exited before job close.");
         job.Dispose();
         await aliveAtClose.WaitForExitAsync().WaitAsync(HangGuard);
         var result = Assert.IsType<GateJobImageAccounting.Result>(scope.Result);
         Assert.Null(result.UnavailableReason);
         var images = result.ByImage.ToDictionary(row => row.Image, row => row.Totals);
-        Assert.Equal(4, images.Count);
-        Assert.Equal(1, images["powershell.exe"].Processes);
+        Assert.Equal(new[] { ("cmd.exe", 2), ("findstr.exe", 1), ("powershell.exe", 1), ("sort.exe", 1) },
+            result.ByImage.OrderBy(row => row.Image, StringComparer.Ordinal).Select(row => (row.Image, row.Totals.Processes)).ToArray());
         Assert.True(images["powershell.exe"].UserTicks > 0);
-        Assert.Equal(1, images["cmd.exe"].Processes);
         Assert.True(images["cmd.exe"].IoBytes > 0);
-        Assert.Equal(2, images["sort.exe"].Processes);
         Assert.True(images["sort.exe"].IoOps > 0);
-        Assert.Equal(1, images["findstr.exe"].Processes);
         Assert.True(images["findstr.exe"].IoOps > 0);
         Assert.Equal(1, Assert.Single(result.ByParentImage,
             row => row.Image == "findstr.exe" && row.Parent == "powershell.exe").Totals.Processes);
@@ -146,6 +152,14 @@ public sealed class GateJobImageAccountingTests : IDisposable
         TaskCompletionSource Opened(uint pid) => opened.GetOrAdd(pid,
             static _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
 
+        async Task ReleaseMember(string image)
+        {
+            var line = await ReadFixtureLine(spinner, $"the {image} PID");
+            Assert.True(uint.TryParse(line, out var pid), $"Expected the {image} PID, got '{line}'.");
+            await AwaitOpened(pid);
+            await spinner.StandardInput.WriteLineAsync("release");
+        }
+
         async Task AwaitOpened(uint pid)
         {
             try { await Opened(pid).Task.WaitAsync(HangGuard); }
@@ -167,6 +181,39 @@ public sealed class GateJobImageAccountingTests : IDisposable
         Assert.Equal(3, field.GetProperty("unreported_processes").GetInt64());
         Assert.Equal(.4, field.GetProperty("attributed_kernel_fraction").GetDouble());
         Assert.False(field.GetProperty("within_tolerance").GetBoolean());
+    }
+
+    [Fact]
+    public void Receipt_PreservesEveryImageAndParentPairBeyond64Groups()
+    {
+        var byImage = Enumerable.Range(1, 66).ToDictionary(
+            index => $"image-{index}.exe", index => new GateJobImageAccounting.Totals(1, index, index, index, index * 10));
+        var byParent = byImage.ToDictionary(pair => (Parent: $"parent-{pair.Key}", Image: pair.Key), pair => pair.Value);
+        var result = new GateJobImageAccounting.Result(null, null,
+            GateJobImageAccounting.Rows(byImage, static image => (null, image)),
+            GateJobImageAccounting.Rows(byParent, static pair => (pair.Parent, pair.Image)),
+            new Dictionary<string, int>(), null);
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(result.ToReceiptField()));
+        var field = document.RootElement;
+
+        AssertRows("by_image");
+        AssertRows("by_parent_image");
+
+        void AssertRows(string fieldName)
+        {
+            var rows = field.GetProperty(fieldName).EnumerateArray().ToDictionary(row => row.GetProperty("image").GetString()!);
+            Assert.Equal(byImage.Keys.Order().ToArray(), rows.Keys.Order().ToArray());
+            foreach (var (image, totals) in byImage)
+            {
+                var row = rows[image];
+                Assert.Equal(totals.Processes, row.GetProperty("processes").GetInt32());
+                Assert.Equal((double)totals.UserTicks / TimeSpan.TicksPerSecond, row.GetProperty("user_cpu_s").GetDouble());
+                Assert.Equal((double)totals.KernelTicks / TimeSpan.TicksPerSecond, row.GetProperty("kernel_cpu_s").GetDouble());
+                Assert.Equal(totals.IoOps, row.GetProperty("io_ops").GetDecimal());
+                Assert.Equal(totals.IoBytes, row.GetProperty("io_bytes").GetDecimal());
+                if (fieldName == "by_parent_image") Assert.Equal($"parent-{image}", row.GetProperty("parent_image").GetString());
+            }
+        }
     }
 
     [Fact]
@@ -369,15 +416,30 @@ public sealed class GateJobImageAccountingTests : IDisposable
 
     private static string SystemImage(string image) => Path.Combine(Environment.SystemDirectory, image);
 
-    private static Process Start(ProcessStartInfo info, OwnedProcessGroup job)
+    private static async Task<Process> StartReady(ProcessStartInfo info, OwnedProcessGroup job)
     {
         var process = Process.Start(info)!;
-        try { job.Add(process); return process; }
+        try
+        {
+            // Start the private console outside the job. Descendants can share it.
+            await AwaitFixtureReady(process);
+            job.Add(process);
+            return process;
+        }
         catch
         {
             using (process) { if (!process.HasExited) process.Kill(); }
             throw;
         }
+    }
+
+    private static async Task AwaitFixtureReady(Process process) =>
+        Assert.Equal("ready", await ReadFixtureLine(process, "console readiness"));
+
+    private static async Task<string?> ReadFixtureLine(Process process, string expected)
+    {
+        try { return await process.StandardOutput.ReadLineAsync().WaitAsync(HangGuard); }
+        catch (TimeoutException error) { throw new TimeoutException($"{process.StartInfo.FileName} did not report {expected}.", error); }
     }
 
     private static async Task WaitForSuccess(Process child)

@@ -11,7 +11,7 @@ internal sealed class GateJobImageAccounting
     private const uint QueryLimitedInformation = 0x1000;
     private const uint NewProcess = 6, ExitProcess = 7, AbnormalExitProcess = 8;
     private const int ErrorInvalidParameter = 87, WaitTimeout = 258;
-    private const int HandoffCapacity = 256, ImageLimit = 64;
+    private const int HandoffCapacity = 256;
     private const string Unknown = "(unavailable)";
     private static readonly AsyncLocal<LaunchScope?> Current = new();
     private static readonly Dictionary<(int Pid, DateTimeOffset StartedAt), Result> Pending = [];
@@ -408,18 +408,15 @@ internal sealed class GateJobImageAccounting
         };
     }
 
-    private static ImageRow[] Rows<TKey>(Dictionary<TKey, Totals> totals, Func<TKey, (string? Parent, string Image)> names)
+    internal static ImageRow[] Rows<TKey>(Dictionary<TKey, Totals> totals, Func<TKey, (string? Parent, string Image)> names)
         where TKey : notnull
     {
-        var rows = totals.Select(pair =>
+        return totals.Select(pair =>
         {
             var (parent, image) = names(pair.Key);
             return new ImageRow(parent, image, pair.Value);
         }).OrderByDescending(row => row.Totals.KernelTicks).ThenBy(row => row.Image, StringComparer.Ordinal)
             .ThenBy(row => row.Parent, StringComparer.Ordinal).ToArray();
-        if (rows.Length <= ImageLimit) return rows;
-        var other = rows.Skip(ImageLimit).Aggregate(default(Totals), (sum, row) => sum + row.Totals);
-        return [.. rows.Take(ImageLimit), new(rows[0].Parent is null ? null : "(other)", "(other)", other)];
     }
 
     private static double Seconds(long ticks) => (double)ticks / TimeSpan.TicksPerSecond;
