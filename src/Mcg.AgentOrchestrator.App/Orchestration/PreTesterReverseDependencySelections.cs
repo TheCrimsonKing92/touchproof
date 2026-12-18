@@ -102,6 +102,25 @@ internal static class PreTesterReverseDependencySelections
     internal static string? FirstUnresolvedClass(
         IReadOnlyList<string> names, IEnumerable<AcceptanceTestClassDescriptor> inventory)
     {
+        if (names.Count == 0)
+        {
+            // Preserve the reverse-dependency resolver's full inventory traversal for empty requests.
+            foreach (var _ in inventory) { }
+            return null;
+        }
+
+        var uniqueMatches = UniqueClassMatches(names, inventory);
+        for (var i = 0; i < uniqueMatches.Length; i++)
+            if (!uniqueMatches[i])
+                return names[i];
+        return null;
+    }
+
+    internal static bool[] UniqueClassMatches(
+        IReadOnlyList<string> names, IEnumerable<AcceptanceTestClassDescriptor> inventory)
+    {
+        if (names.Count == 0) return [];
+
         var counts = new Dictionary<string, int>(names.Count, StringComparer.Ordinal);
         foreach (var name in names)
             counts.TryAdd(name, 0);
@@ -121,10 +140,10 @@ internal static class PreTesterReverseDependencySelections
             }
         }
 
-        foreach (var name in names)
-            if (counts[name] != 1)
-                return name;
-        return null;
+        var uniqueMatches = new bool[names.Count];
+        for (var i = 0; i < uniqueMatches.Length; i++)
+            uniqueMatches[i] = counts[names[i]] == 1;
+        return uniqueMatches;
     }
 
     internal static (IReadOnlyList<FindingEvidenceSelection> Selections, IReadOnlyList<Provenance> Provenance)
