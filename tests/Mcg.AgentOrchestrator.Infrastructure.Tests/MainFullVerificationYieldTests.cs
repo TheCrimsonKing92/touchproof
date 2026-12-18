@@ -32,8 +32,7 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
         var driver = MakeAcceptanceDriver(scenario, launch =>
         {
             Assert.Equal(1, scenario.PermitReleases);
-            Assert.True(scenario.Permit.Wait(0));
-            scenario.Permit.Release();
+            Assert.Equal(1, scenario.Permit.CurrentCount);
             Assert.Null(verification.ActiveRunId);
             Assert.Equal("yielded", scenario.Store.Read(admission, "completed")?.Result?.Outcome);
             launched.Add(new GoalId(launch.Attempt.GoalId));
@@ -320,7 +319,8 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
             var owner = new SpawnProcessIdentity(ChildPid, Now, Path.Combine(Workspace.ExecutionDirectory, "dotnet.exe"));
             var claimed = Assert.IsType<MainFullVerificationAttempt>(
                 MainFullVerificationAttemptCoordinator.Claim(path, launchId, owner, () => Now));
-            Assert.True(Permit.Wait(0));
+            Assert.Equal(1, Permit.CurrentCount);
+            Permit.Wait();
             _child = new(ChildPid, 1, "dotnet", owner.ImagePath, owner.StartedAt,
                 $"dotnet app.dll __main-full-verification-attempt \"{path}\" {launchId:D}", ProcessInspectionStatus.Available);
             return claimed;
