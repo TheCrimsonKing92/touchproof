@@ -45,7 +45,7 @@ internal static class ConductorGoalHoldTracker
             }
 
             if (held.Owner is ConductorHoldOwner.BackgroundAttempt or ConductorHoldOwner.AcceptanceQueue
-                or ConductorHoldOwner.DurableOutbox or ConductorHoldOwner.WorkerCapacity)
+                or ConductorHoldOwner.DurableOutbox or ConductorHoldOwner.WorkerCapacity or ConductorHoldOwner.BuildCapacity)
             {
                 ClearGoalHold(kernel, goal, changedGoalIds);
                 return;

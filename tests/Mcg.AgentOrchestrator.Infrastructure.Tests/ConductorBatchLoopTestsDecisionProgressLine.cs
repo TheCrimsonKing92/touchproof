@@ -70,16 +70,17 @@ public sealed class ConductorBatchLoopTestsDecisionProgressLine
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData(false, "is_waiting_for_build_capacity")]
-    [Xunit.InlineData(true, "artifact_writer_is_busy")]
-    public void FocusedEvidenceLaunchRefusal_FormatsWorkerCapacityOwner(bool writerBusy, string reasonPrefix)
+    [Xunit.InlineData(false, ConductorHoldOwner.BuildCapacity, "is_waiting_for_build_capacity")]
+    [Xunit.InlineData(true, ConductorHoldOwner.WorkerCapacity, "artifact_writer_is_busy")]
+    public void FocusedEvidenceLaunchRefusal_FormatsOwnerForCause(
+        bool writerBusy, ConductorHoldOwner expectedOwner, string reasonPrefix)
     {
         Exception refusal = writerBusy
             ? new AcceptanceArtifactWriterLeaseBusyException("artifacts")
             : new PreReviewEvidenceBuildSlotsBusyException(new GoalId("abcdef12"), new(0, 1, 1, true));
         var observation = FocusedEvidenceLaunchRefusal.Observe(refusal, "finding-requested focused-evidence");
 
-        var expectedFields = $"owner=WorkerCapacity reason=Background_finding-requested_focused-evidence_{reasonPrefix};_retry_on_next_conduct_tick.";
+        var expectedFields = $"owner={expectedOwner} reason=Background_finding-requested_focused-evidence_{reasonPrefix};_retry_on_next_conduct_tick.";
         AssertRecoveryHold(observation, expectedFields);
 
         var pending = ConductorDriver.FocusedEvidencePendingHeld(GoalLifecycleState.Failed, observation, kind: null);
@@ -88,7 +89,7 @@ public sealed class ConductorBatchLoopTestsDecisionProgressLine
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData(true, "owner=WorkerCapacity reason=Background_finding-requested_focused_evidence_did_not_run_(BlockedBuildSlot);")]
+    [Xunit.InlineData(true, "owner=BuildCapacity reason=Background_finding-requested_focused_evidence_did_not_run_(BlockedBuildSlot);")]
     [Xunit.InlineData(false, "reason=Background_finding-requested_focused_evidence_did_not_run_(Cancelled);")]
     public void FocusedEvidenceDidNotRun_FormatsOwnerOnlyForBlockedBuildSlot(bool blockedBuildSlot, string fields)
     {

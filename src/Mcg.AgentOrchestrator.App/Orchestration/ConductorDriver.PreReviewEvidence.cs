@@ -183,10 +183,10 @@ internal sealed partial class ConductorDriver
                 $"Receipt round={receipt.ReviewerRound}.{insertionFailure}");
             return true;
         }
-
         var (launchDecision, launchHold) = _focusedEvidenceAttemptCoordinator.EvaluatePreReviewLaunch(
             goal, context, policy, fromState, _getFindingEvidenceEngineSettings, _runFocusedEvidence,
-            (condition, reason) => PreReviewEvidenceHold(fromState, goal.Id.Value, condition, "", "", reason, owner: ConductorHoldOwner.WorkerCapacity));
+            (condition, reason) => PreReviewEvidenceHold(fromState, goal.Id.Value, condition, "", "", reason,
+                owner: condition == "build-slots-busy" ? ConductorHoldOwner.BuildCapacity : ConductorHoldOwner.WorkerCapacity));
         if (launchHold is not null)
         {
             result = MakeResult(goal.Id.Value, goalPrefix, policy, launchHold);

@@ -44,6 +44,7 @@ internal static class OwnerConsoleHoldPhrase
             (queuePosition is null ? "" : $" ({Ordinal(queuePosition.Value)} in queue)"),
         ConductorHoldOwner.BackgroundAttempt => "focused tests running",
         ConductorHoldOwner.WorkerCapacity => "waiting for a free worker",
+        ConductorHoldOwner.BuildCapacity => "waiting for build capacity",
         ConductorHoldOwner.DurableOutbox => "waiting for spec refinement",
         _ => Plain(owner.ToString())
     };
