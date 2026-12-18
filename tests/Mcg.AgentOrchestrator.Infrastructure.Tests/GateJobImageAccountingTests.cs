@@ -22,6 +22,22 @@ public sealed class GateJobImageAccountingTests : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return;
 
+        // Keep a Windows accounting tick small relative to the 5% CPU comparison in each mode.
+        const string cpuWork = """
+            $self = [Diagnostics.Process]::GetCurrentProcess()
+            try {
+                $userTarget = $self.UserProcessorTime.TotalSeconds + 2
+                while ($self.UserProcessorTime.TotalSeconds -lt $userTarget) {
+                    for ($i=0; $i -lt 10000; $i++) { [void][Math]::Sqrt($i) }
+                }
+                $kernelTarget = $self.PrivilegedProcessorTime.TotalSeconds + 2
+                $directory = [Environment]::SystemDirectory
+                while ($self.PrivilegedProcessorTime.TotalSeconds -lt $kernelTarget) {
+                    for ($i=0; $i -lt 1000; $i++) { [void][IO.File]::GetAttributes($directory) }
+                }
+            } finally { $self.Dispose() }
+            """;
+
         var opened = new ConcurrentDictionary<uint, TaskCompletionSource>();
         var accessRequests = new ConcurrentQueue<uint>();
         var attemptingGone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -37,11 +53,11 @@ public sealed class GateJobImageAccountingTests : IDisposable
             },
             Opened: pid => Opened(pid).TrySetResult()));
         using var job = OwnedProcessGroup.CreateContained();
-        using var spinner = await StartReady(PowerShell("""
+        using var spinner = await StartReady(PowerShell($$"""
             $ErrorActionPreference = 'Stop'
             [Console]::WriteLine('ready')
             [void][Console]::ReadLine()
-            for ($i=0; $i -lt 120000; $i++) { [void][Math]::Sqrt($i) }
+            {{cpuWork}}
             function Invoke-Member($image, $arguments, $inputLine) {
                 $info = New-Object System.Diagnostics.ProcessStartInfo
                 $info.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, $image)
@@ -87,10 +103,11 @@ public sealed class GateJobImageAccountingTests : IDisposable
         {
             try
             {
-                using var gone = Process.Start(PowerShell("""
+                using var gone = Process.Start(PowerShell($$"""
+                    $ErrorActionPreference = 'Stop'
                     [Console]::WriteLine('ready')
                     [void][Console]::ReadLine()
-                    for ($i=0; $i -lt 120000; $i++) { [void][Math]::Sqrt($i) }
+                    {{cpuWork}}
                     """))!;
                 await AwaitFixtureReady(gone);
                 Volatile.Write(ref gonePid, (uint)gone.Id);
@@ -100,7 +117,8 @@ public sealed class GateJobImageAccountingTests : IDisposable
                 await WaitForSuccess(gone);
                 goneUserTicks = gone.UserProcessorTime.Ticks;
                 goneKernelTicks = gone.PrivilegedProcessorTime.Ticks;
-                Assert.True(goneUserTicks + goneKernelTicks > 0);
+                Assert.True(goneUserTicks > 0);
+                Assert.True(goneKernelTicks > 0);
             }
             finally { releasedGone.Set(); }
         }
@@ -127,7 +145,7 @@ public sealed class GateJobImageAccountingTests : IDisposable
         Assert.Equal(5, reconciliation.Attributed.Processes);
         Assert.Equal((uint)(5 + (includeUnopenable ? 1 : 0)), reconciliation.Job.Processes);
         Assert.True(reconciliation.ProcessCountExact);
-        Assert.True(reconciliation.WithinTolerance);
+        Assert.True(reconciliation.WithinTolerance, JsonSerializer.Serialize(reconciliation.ToReceiptField()));
         Assert.Equal(reconciliation.Job.UserTicks, images.Values.Sum(image => image.UserTicks) + reconciliation.ResidualUserTicks);
         Assert.Equal(reconciliation.Job.KernelTicks, images.Values.Sum(image => image.KernelTicks) + reconciliation.ResidualKernelTicks);
         Assert.Equal(reconciliation.Job.KernelTicks == 0 ? (double?)null :
@@ -138,7 +156,8 @@ public sealed class GateJobImageAccountingTests : IDisposable
             Assert.Equal(1, Assert.Single(result.Unopened).Value);
             Assert.Equal(1, result.Unopened["exited"]);
             Assert.Equal(1, reconciliation.Unopened);
-            Assert.InRange(reconciliation.ResidualUserTicks + reconciliation.ResidualKernelTicks, goneUserTicks + goneKernelTicks, long.MaxValue);
+            Assert.InRange(Math.Abs((double)reconciliation.ResidualUserTicks - goneUserTicks), 0, goneUserTicks * .05);
+            Assert.InRange(Math.Abs((double)reconciliation.ResidualKernelTicks - goneKernelTicks), 0, goneKernelTicks * .05);
         }
         else
         {

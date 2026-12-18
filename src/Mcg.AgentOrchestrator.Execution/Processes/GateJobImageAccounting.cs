@@ -239,6 +239,7 @@ internal sealed class GateJobImageAccounting
         if (_live.ContainsKey(pid) || _unopenedPids.Contains(pid)) return;
         _hooks?.BeforeOpen?.Invoke(pid, QueryLimitedInformation);
         if (_abandon) return;
+        var openingAt = DateTime.UtcNow.ToFileTimeUtc();
         var handle = OpenProcess(QueryLimitedInformation, false, pid);
         try
         {
@@ -262,7 +263,15 @@ internal sealed class GateJobImageAccounting
                 return;
             }
 
-            var member = new Member(handle);
+            var haveTimes = GetProcessTimes(handle, out var created, out var exited, out _, out _);
+            // A retained process object can still be opened after exit, after its image is gone.
+            if (haveTimes && exited > 0 && exited >= created && exited <= openingAt)
+            {
+                CountUnopened(pid, "exited");
+                return;
+            }
+
+            var member = new Member(handle, haveTimes ? created : null);
             if (!_history.TryGetValue(pid, out var generations)) _history.Add(pid, generations = []);
             generations.Add(member);
             _live.Add(pid, (handle, member));
@@ -290,12 +299,12 @@ internal sealed class GateJobImageAccounting
             (p.Exited is null or 0 || created <= p.Exited))?.Image ?? Unknown;
     }
 
-    private sealed class Member(SafeProcessHandle handle)
+    private sealed class Member(SafeProcessHandle handle, long? created)
     {
         internal readonly string Image = ReadImage(handle);
         internal readonly uint? ParentId = NtQueryInformationProcess(handle, 0, out var info,
             Marshal.SizeOf<ProcessBasicInformation>(), out _) >= 0 ? (uint)info.ParentPid : null;
-        internal readonly long? Created = GetProcessTimes(handle, out var created, out _, out _, out _) ? created : null;
+        internal readonly long? Created = created;
         internal long? Exited;
         internal Totals Totals;
 
