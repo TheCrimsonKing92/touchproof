@@ -137,6 +137,7 @@ internal static class GateLaneReceiptLedger
                 }
             }
             catch (Exception error) { row["sched_unavailable_reason"] = "sched-error:" + error.GetType().Name; }
+            row["image_accounting"] = GateLaneReceipt.ImageAccountingField(result);
             var path = ResolveStorePath(worktreePath);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             (appender ?? SharedJsonlFile.AppendLine)(path, JsonSerializer.Serialize(row));
@@ -175,7 +176,8 @@ internal static class GateLaneReceiptLedger
                 ["sched_root_priority"] = null, ["sched_root_throttle_masks"] = null,
                 ["sched_below_normal_processes"] = null, ["sched_eco_processes"] = null,
                 ["sched_opted_out_processes"] = null, ["sched_background_memory_processes"] = null,
-                ["sched_lowest"] = null, ["sched_unavailable_reason"] = "not-sampled"
+                ["sched_lowest"] = null, ["sched_unavailable_reason"] = "not-sampled",
+                ["image_accounting"] = GateLaneReceipt.ImageAccountingField(result, remote: true)
             };
             if (testSettings is not null)
             {

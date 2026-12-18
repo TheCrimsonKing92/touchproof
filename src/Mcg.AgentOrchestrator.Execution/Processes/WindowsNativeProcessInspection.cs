@@ -46,6 +46,11 @@ internal static partial class WindowsNativeProcessInspection
     private const uint StillActive = 259;
 
     public static ProcessInspectionResult Read(IEnumerable<int>? requestedProcessIds = null)
+        => Read(requestedProcessIds, expected: null);
+
+    internal static ProcessInspectionResult Read(
+        IEnumerable<int>? requestedProcessIds,
+        IReadOnlyDictionary<int, KnownProcessIdentity>? expected)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -57,8 +62,7 @@ internal static partial class WindowsNativeProcessInspection
             return BeginOperation().ReadAll();
         }
 
-        var ids = requestedProcessIds.Where(id => id > 0).Distinct().ToArray();
-        return BeginOperation().ReadRequested(ids);
+        return KnownProcessReader.Read(requestedProcessIds, expected);
     }
 
     internal static ProcessLifecycleIdentityReadResult ReadLifecycleIdentity(
@@ -584,10 +588,12 @@ internal static partial class WindowsNativeProcessInspection
         !string.IsNullOrWhiteSpace(current.CommandLine) &&
         expected.CommandLine.Equals(current.CommandLine, StringComparison.Ordinal);
 
-    private static ProcessInspectionRecord ReadOne(ProcessInspectionSeed entry)
+    internal static ProcessInspectionRecord ReadOne(ProcessInspectionSeed entry)
     {
-        return ReadOne(entry, OpenForInspection, ReadOpenedProcess, handle => CloseHandle(handle));
+        return ReadOne(entry, OpenForInspection, ReadOpenedProcess, CloseInspectionHandle);
     }
+
+    internal static void CloseInspectionHandle(IntPtr handle) => CloseHandle(handle);
 
     internal static ProcessInspectionRecord ReadOne(
         ProcessInspectionSeed entry,
@@ -639,13 +645,13 @@ internal static partial class WindowsNativeProcessInspection
         }
     }
 
-    private static ProcessOpenResult OpenForInspection(int processId)
+    internal static ProcessOpenResult OpenForInspection(int processId)
     {
         var handle = OpenProcess(ProcessQueryLimitedInformation | ProcessVmRead, false, processId);
         return new ProcessOpenResult(handle, handle == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0);
     }
 
-    private static OpenedProcessReadResult ReadOpenedProcess(IntPtr handle)
+    internal static OpenedProcessReadResult ReadOpenedProcess(IntPtr handle)
     {
         if (!TryReadExitCode(handle, out var exitStatus))
         {
@@ -867,12 +873,15 @@ internal static partial class WindowsNativeProcessInspection
             : ProcessInspectionStatus.PartialRead;
     }
 
-    private static ProcessEnumerationResult EnumerateProcesses() =>
-        EnumerateProcesses(
+    internal static ProcessEnumerationResult EnumerateProcesses()
+    {
+        KnownProcessReader.RecordSnapshot();
+        return EnumerateProcesses(
             () => CreateToolhelp32Snapshot(SnapshotProcesses, 0),
             ReadProcessSnapshot,
-            handle => _ = CloseHandle(handle),
+            CloseInspectionHandle,
             Marshal.GetLastWin32Error);
+    }
 
     internal static ProcessEnumerationResult EnumerateProcesses(
         Func<IntPtr> createSnapshot,
