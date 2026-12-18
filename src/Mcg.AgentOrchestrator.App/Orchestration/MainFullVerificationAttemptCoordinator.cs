@@ -27,7 +27,7 @@ internal sealed class MainFullVerificationAttemptCoordinator
     private const string AttemptDirectoryName = "main-full-verification-attempts";
     private const string MissingResult = "child-exited-without-result";
     private const string VerificationTimeout = "verification-timeout";
-    private static readonly TimeSpan AttemptTimeout = TimeSpan.FromHours(3);
+    internal static readonly TimeSpan AttemptTimeout = TimeSpan.FromHours(3);
     private static readonly TimeSpan ClaimWindow = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan YieldStopTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ChildPollInterval = TimeSpan.FromSeconds(2);
