@@ -3,14 +3,14 @@ namespace Mcg.AgentOrchestrator.Core;
 public static partial class RepositoryTestImpactPlanner
 {
     internal static IReadOnlyList<string> BuiltInTestProjectPaths =>
-        new[] { CoreTests, InfrastructureTests, AcceptanceTests, ProviderEnvironmentTests, CliTests }
-            .Select(ProjectArgument).OfType<string>()
-            .Concat(RepositoryTestImpactPlannerNestedProjects.Routes.Select(route => route.Project)).ToArray();
+        DeclaredTestProjectCatalog.Default.Projects.Where(project => project.ImpactIdentity is not null)
+            .Select(project => project.Path).ToArray();
 
     internal static RepositoryTestImpactPlan Plan(
         RepositoryChangeSummary summary,
         ITestClassDeclarationReader declarationReader,
-        ICandidateTreeProbe candidateTree)
+        ICandidateTreeProbe candidateTree,
+        DeclaredTestProjectCatalog? catalog = null)
     {
         ArgumentNullException.ThrowIfNull(candidateTree);
         var removedPaths = summary.Files.Select(file => file.Path)
@@ -21,7 +21,8 @@ public static partial class RepositoryTestImpactPlanner
             summary.Files.Select(file => file.Path).Except(removedPaths, StringComparer.OrdinalIgnoreCase));
         // Escalation belongs to the whole change; absence only narrows test selection.
         var escalates = summary.HasBuildSystemChanges || summary.HasSecuritySensitiveChanges;
-        var plan = PlanPresentPaths(escalates ? summary : presentSummary, declarationReader);
+        var plan = PlanPresentPaths(escalates ? summary : presentSummary, declarationReader,
+            catalog ?? DeclaredTestProjectCatalog.Default);
         var absentProjects = plan.Checks.Select(TestProjectPath).OfType<string>()
             .Where(project => !candidateTree.Exists(project))
             .Distinct(StringComparer.OrdinalIgnoreCase)

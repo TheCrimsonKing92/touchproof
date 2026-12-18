@@ -69,6 +69,8 @@ internal sealed record ReverseDependencyTestSelection(
     ReverseDependencyDegradationKind? DegradationKind = null,
     RepositoryTestImpactHeadroom? Headroom = null)
 {
+    internal IReadOnlyDictionary<string, IReadOnlyList<string>>? TestClassesByProject { get; init; }
+
     internal static ReverseDependencyTestSelection Resolved(
         IEnumerable<string> testClassNames,
         ReverseDependencyCacheReceipt? cacheReceipt = null,
@@ -117,15 +119,18 @@ internal sealed class FileSystemTestClassDeclarationReader : ITestClassDeclarati
     private readonly string _repositoryRoot;
     private readonly int _maximumIndexedSourceFiles;
     private readonly SelectionSourceTexts? _sourceTexts;
+    private readonly DeclaredTestProjectCatalog? _catalog;
 
     internal FileSystemTestClassDeclarationReader(
         string repositoryRoot,
         int maximumIndexedSourceFiles = ReverseDependencyTestImpactReader.MaximumIndexedSourceFiles,
-        SelectionSourceTexts? sourceTexts = null)
+        SelectionSourceTexts? sourceTexts = null,
+        DeclaredTestProjectCatalog? catalog = null)
     {
         _repositoryRoot = Path.GetFullPath(repositoryRoot);
         _maximumIndexedSourceFiles = maximumIndexedSourceFiles;
         _sourceTexts = sourceTexts;
+        _catalog = catalog;
     }
 
     internal static ITestClassDeclarationReader CreateForCurrentRepository()
@@ -195,7 +200,7 @@ internal sealed class FileSystemTestClassDeclarationReader : ITestClassDeclarati
         IReadOnlyList<string> changedSourcePaths) =>
         ReverseDependencyTestImpactReader.Read(
             _repositoryRoot, changedSourcePaths, maximumIndexedSourceFiles: _maximumIndexedSourceFiles,
-            sourceTexts: _sourceTexts);
+            sourceTexts: _sourceTexts, catalog: _catalog);
 
     private TestClassDeclarations ReadProjectDeclarations(string[] sourceFiles)
     {

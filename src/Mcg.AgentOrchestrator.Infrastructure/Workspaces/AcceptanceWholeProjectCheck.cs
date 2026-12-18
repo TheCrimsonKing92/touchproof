@@ -6,8 +6,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 // Coverage is restricted to project checks retained by the gate's scheduling predicates.
 internal sealed record AcceptanceWholeProjectCheck(string Name, string Project)
 {
-    internal bool SupportsSelectedExecution => ProjectMatches(Project, CliTestsProject) ||
-        ProjectMatches(Project, OwnerConsoleTestsProject);
+    internal bool SupportsSelectedExecution => DeclaredTestProjectInventory.Registered.Any(project =>
+        project.SupportsSelectedExecution && ProjectMatches(Project, project.Path));
 
     internal static IReadOnlyList<AcceptanceWholeProjectCheck> Scheduled(
         IReadOnlyList<Check> manifestChecks, IReadOnlyList<Check> requiredChecks,

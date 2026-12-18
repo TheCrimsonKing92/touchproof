@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -19,10 +20,11 @@ internal static class AcceptanceStructuralCoverageInputs
         }
 
         return Directory.EnumerateFiles(testsRoot, "*.csproj", SearchOption.AllDirectories)
-            .Where(path =>
-                Path.GetFileNameWithoutExtension(path).EndsWith(".Tests", StringComparison.OrdinalIgnoreCase) ||
-                File.ReadAllText(path).Contains("<IsTestProject>true</IsTestProject>", StringComparison.OrdinalIgnoreCase))
-            .Select(path => NormalizePath(Path.GetRelativePath(worktreePath, path))!)
+            .Select(path => (FullPath: path, RelativePath: NormalizePath(Path.GetRelativePath(worktreePath, path))!))
+            .Where(path => DeclaredTestProjectCatalog.Default.FindProject(path.RelativePath) is not null ||
+                Path.GetFileNameWithoutExtension(path.FullPath).EndsWith(".Tests", StringComparison.OrdinalIgnoreCase) ||
+                File.ReadAllText(path.FullPath).Contains("<IsTestProject>true</IsTestProject>", StringComparison.OrdinalIgnoreCase))
+            .Select(path => path.RelativePath)
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
     }
