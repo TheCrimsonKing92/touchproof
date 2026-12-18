@@ -71,6 +71,7 @@ internal static class AcceptanceCheckProcessInvoker
         int? completedProcessId = null;
         DateTimeOffset? completedProcessStartedAt = null;
         WorkerProcessJobAccounting? accounting = null;
+        GateJobImageAccounting.LaunchScope? imageAccounting = null;
         CommandResult result;
         OperationCanceledException? callerCancellation = null;
         try
@@ -114,6 +115,7 @@ internal static class AcceptanceCheckProcessInvoker
             var requestOwnConsole = forceUtf8ConsoleOutput || AcceptanceSdkConsoleRule.RequiresOwnConsole(arguments);
             try
             {
+                using var scope = imageAccounting = GateJobImageAccounting.BeginScope();
                 process = StartAcceptanceProcess(
                     startInfo, workingDirectory, registrationIdentityReader, requestOwnConsole,
                     directStartInfo,
@@ -151,6 +153,7 @@ internal static class AcceptanceCheckProcessInvoker
                 fallbackStartInfo.Environment.Clear();
                 foreach (var pair in startInfo.Environment) fallbackStartInfo.Environment[pair.Key] = pair.Value;
                 BeginOwnedCapture();
+                using var scope = imageAccounting = GateJobImageAccounting.BeginScope();
                 process = StartAcceptanceProcess(
                     fallbackStartInfo, workingDirectory, registrationIdentityReader, requestOwnConsole,
                     resumeObserver: resumeObserver);
@@ -443,12 +446,8 @@ internal static class AcceptanceCheckProcessInvoker
             }
         }
         if (callerCancellation is not null) throw callerCancellation;
-        return result with
-        {
-            ResourceAccounting = accounting is null ? null : new TaskProcessResourceAccounting(
-                accounting.CpuMilliseconds, accounting.PeakMemoryBytes, accounting.IoBytes,
-                AccountingSource: accounting.AccountingSource, KernelMilliseconds: ReferenceEquals(accounting, WorkerProcessJobAccounting.Empty) ? null : accounting.KernelMilliseconds)
-        };
+        return result with { ResourceAccounting = GateJobImageAccounting.FinishCommand(
+            accounting, imageAccounting, completedProcessId, completedProcessStartedAt) };
     }
 
     private static void ObserveProcessCleanup(
