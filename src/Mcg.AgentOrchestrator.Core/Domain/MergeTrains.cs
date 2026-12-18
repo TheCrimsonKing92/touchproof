@@ -100,7 +100,8 @@ public enum MergeTrainInvalidationReason
     HoldReleased,
     UnusedPassedExpired,
     MemberWaitExpired,
-    PreparedRecoveryExpired
+    PreparedRecoveryExpired,
+    LandingEvidenceUnverifiable
 }
 
 public enum MergeTrainEjectionReason

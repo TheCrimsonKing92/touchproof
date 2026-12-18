@@ -117,11 +117,13 @@ public sealed class WorkerCapacityStallWatchTests(ITestOutputHelper output)
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.Trait("Category", "CrossTick")]
-    public void Run_CapacityHeldTicks_EmitsOneStallAndResetsForNextRun()
+    public void DispatchAdmissionWorkerCapacityHold_PastThreshold_EmitsUnchangedDetail()
     {
         using var fixture = new CapacityFixture();
         fixture.Run(3);
 
+        Assert.Contains(fixture.Lines, line => line.StartsWith("GOAL ", StringComparison.Ordinal) &&
+            line.Contains(" owner=WorkerCapacity reason=At_worker_cap_", StringComparison.Ordinal));
         var item = Assert.Single(fixture.Events());
         Assert.Equal("decision", item.GetProperty("operator").GetString());
         Assert.Equal(fixture.ExpectedDetail(660), item.GetProperty("detail").GetString());
@@ -133,6 +135,48 @@ public sealed class WorkerCapacityStallWatchTests(ITestOutputHelper output)
         fixture.Now = fixture.Now.AddMinutes(11);
         fixture.Run(1);
         Assert.Single(fixture.Events());
+    }
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public void BuildCapacityHold_PastThreshold_EmitsNoWorkerCapacityStall()
+    {
+        using var fixture = new CapacityFixture(runningCount: 0);
+        var goalId = fixture.WaitingGoal.Id.Value;
+        var held = ConductorDriver.FocusedEvidencePendingHeld(
+            GoalLifecycleState.Failed, ObserveBlockedBuildSlot(goalId), kind: null);
+
+        fixture.Tick(0, hold: held);
+        fixture.Tick(10, hold: held);
+        fixture.Tick(11, hold: held);
+        fixture.Tick(20, hold: held);
+
+        Assert.Empty(fixture.Events());
+        Assert.Empty(fixture.Events("goal-stalled"));
+        Assert.Null(fixture.WaitingGoal.CurrentHold);
+    }
+
+    [Xunit.Fact]
+    public void BuildSlotWaits_CarryBuildCapacityOwner_WriterBusyKeepsWorkerCapacity()
+    {
+        var goalId = new GoalId("abcdef12");
+        var buildSlotsBusy = new PreReviewEvidenceBuildSlotsBusyException(goalId, new(0, 1, 1, true));
+        var writerBusy = new AcceptanceArtifactWriterLeaseBusyException("artifacts");
+
+        Assert.Equal(ConductorHoldOwner.BuildCapacity, ObserveBlockedBuildSlot(goalId.Value).HoldOwner);
+        Assert.Equal(ConductorHoldOwner.BuildCapacity,
+            FocusedEvidenceLaunchRefusal.Observe(buildSlotsBusy, "focused evidence").HoldOwner);
+        Assert.Equal(ConductorHoldOwner.WorkerCapacity,
+            FocusedEvidenceLaunchRefusal.Observe(writerBusy, "focused evidence").HoldOwner);
+    }
+
+    private static FailedGoalFindingObservation ObserveBlockedBuildSlot(string goalId)
+    {
+        var attempt = new ConductorParallelAcceptanceAttempt(
+            "a1", goalId, "abcdef12", 0, null, null, Start, Start, 0,
+            ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot,
+            StdoutPath: "", StderrPath: "", ExitCodePath: "", HeartbeatPath: "", ResultPath: "", MetadataPath: "");
+        return FindingEvidencePendingObservation.AttemptDidNotRun("finding-requested", attempt);
     }
 
     private sealed class CapacityFixture : IDisposable
@@ -180,10 +224,10 @@ public sealed class WorkerCapacityStallWatchTests(ITestOutputHelper output)
             _loop = new ConductorBatchLoop(conductEventLogWriter: _conduct, utcNow: () => Now);
         }
 
-        internal void Tick(int minutes, int heldGoals = 1)
+        internal void Tick(int minutes, int heldGoals = 1, ConductorAdvanceOutcome.Held? hold = null)
         {
             Now = Start.AddMinutes(minutes);
-            var held = new ConductorAdvanceOutcome.Held(GoalLifecycleState.WorkspaceReady, "At worker cap (2/2); will advance when a slot opens")
+            var held = hold ?? new ConductorAdvanceOutcome.Held(GoalLifecycleState.WorkspaceReady, "At worker cap (2/2); will advance when a slot opens")
             { Owner = ConductorHoldOwner.WorkerCapacity };
             foreach (var goal in new[] { WaitingGoal, Kernel.GetGoal(_otherWaitingId) }.Take(heldGoals))
                 _loop.TrackGoalOutcomeAndCapacity(Kernel, _driver, goal, held, Now, Threshold, _changed, Lines, _conduct);

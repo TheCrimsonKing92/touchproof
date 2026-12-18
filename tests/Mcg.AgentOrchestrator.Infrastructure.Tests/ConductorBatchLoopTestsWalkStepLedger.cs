@@ -207,7 +207,7 @@ public sealed class ConductorBatchLoopTestsWalkStepLedger(ITestOutputHelper outp
         "walk-dispatch-workspace-integration:0:0:0,walk-dispatch-candidate-holds:0:0:0," +
         "walk-running-hold-reason:0:0:0,walk-changed-files:0:0:0,walk-candidate-context:0:0:0," +
         "walk-finding-sibling-classes:0:0:0,walk-recovery-facts:0:0:0,walk-recovery-observe-finding:0:0:0," +
-        $"walk-recovery-failure-source:0:0:0,walk-recovery-evidence-attempt:0:0:0,walk-candidate-revision:0:0:0,walk-goal-overhead:0:0:{calls},";
+        $"walk-recovery-failure-source:0:0:0,walk-recovery-evidence-attempt:0:0:0,walk-candidate-revision:0:0:0,walk-goal-overhead:0:0:{calls},walk-intent-checkpoint:0:0:{calls},";
 
     private static string Field(string line, string name)
     {

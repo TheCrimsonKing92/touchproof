@@ -52,6 +52,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var leaseFirstPollLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(RemoteLaneLeaseFirstPollMissTests).FullName!));
         Assert.StartsWith("Balanced ", leaseFirstPollLane.Name, StringComparison.Ordinal);
+        var completionBuildDeadlineLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(CompletionBuildDeadlineSizingTests).FullName!));
+        Assert.StartsWith("Balanced ", completionBuildDeadlineLane.Name, StringComparison.Ordinal);
         var heldProviderLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(HeldProviderLaunchGateTests).FullName!));
         Assert.StartsWith("Balanced ", heldProviderLane.Name, StringComparison.Ordinal);

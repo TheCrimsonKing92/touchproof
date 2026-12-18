@@ -2,6 +2,50 @@ using Mcg.AgentOrchestrator.Core;
 
 public sealed class AcceptanceCriterionOwnershipMarkerTests
 {
+    private const string InputA =
+        "`DeclaredTestProjectCatalogImpactRoutingTests` asserts, for every registered project, that a changed test source file under it selects only that project's own impact check. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+    private const string InputB =
+        "`GroupedAdmissionLandingHoldTests` and `StalledEvidenceWaitAttentionTests` (with its two gate-owned-wait assertions updated to the new admission behavior) pass on the candidate. Tester owns; Acceptance executes. TEST-VERIFIABLE.";
+
+    [Xunit.Fact]
+    public void ExtractTrailingRegion_with_own_in_body_returns_only_the_owner_sentence_and_tag()
+    {
+        var trailing = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(InputA);
+
+        Xunit.Assert.Equal("Developer owns; Acceptance executes. TEST-VERIFIABLE.", trailing);
+        Xunit.Assert.DoesNotContain("own impact check", trailing, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void ExtractTrailingRegion_with_gate_owned_wait_in_body_returns_only_the_owner_sentence_and_tag()
+    {
+        var trailing = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(InputB);
+
+        Xunit.Assert.Equal("Tester owns; Acceptance executes. TEST-VERIFIABLE.", trailing);
+        Xunit.Assert.DoesNotContain("gate-owned-wait", trailing, StringComparison.Ordinal);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("Judge owns; Judge executes.", true)]
+    [Xunit.InlineData("Developer-owned.", true)]
+    [Xunit.InlineData("Owned by the operator.", true)]
+    [Xunit.InlineData("executed by the acceptance gate.", true)]
+    [Xunit.InlineData("test-verifiable.", true)]
+    [Xunit.InlineData("REAL-WORLD-DEPENDENT.", true)]
+    [Xunit.InlineData("OPERATOR-OWNED.", true)]
+    [Xunit.InlineData("ACCEPTANCE-GATE-OWNED.", true)]
+    [Xunit.InlineData("The service executes.", false)]
+    [Xunit.InlineData("Owned by the service.", false)]
+    [Xunit.InlineData("Gate-owned-wait.", false)]
+    [Xunit.InlineData("ACCEPTANCE-GATE-OWNEDX.", false)]
+    [Xunit.InlineData("NOT-TEST-VERIFIABLE.", false)]
+    public void ExtractTrailingRegion_recognizes_ownership_declarations(string sentence, bool isOwnership)
+    {
+        var trailing = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion($"The check passes. {sentence}");
+
+        Xunit.Assert.Equal(isOwnership ? sentence : string.Empty, trailing);
+    }
+
     [Xunit.Theory]
     [Xunit.InlineData("The report states the remedy. Developer owns; Reviewer executes.", "reviewer")]
     [Xunit.InlineData("developer owns; REVIEWER executes. TEST-VERIFIABLE.", "reviewer")]

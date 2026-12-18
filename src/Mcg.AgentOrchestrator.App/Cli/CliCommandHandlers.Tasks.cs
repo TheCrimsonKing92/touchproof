@@ -386,7 +386,7 @@ private static bool? TryExecuteTaskCommand(string command, IReadOnlyList<string>
             return false;
 
         case "pending":
-            TaskTextView.PrintPendingHumanInput(context.Kernel);
+            TaskTextView.PrintPendingHumanInput(context.Kernel, HasCliConfirmation(parts, "--reopen"));
             return false;
 
         case "run":
@@ -549,13 +549,13 @@ private static bool? TryExecuteTaskCommand(string command, IReadOnlyList<string>
             return true;
 
         case "answer":
-            const string answerUsage = "answer <request-id> <answer> [--gate-deliverable <id>...] | answer <request-id> --text-file <path> [--gate-deliverable <id>...]";
+            var reopen = HasCliConfirmation(parts, "--reopen");
             var answerGateIds = GetOperatorGateDeliverableIds(parts);
-            var answerParts = RemoveFlagWithValue(parts, "--gate-deliverable");
-            CliArgumentParser.RequirePartCount(answerParts, 3, answerUsage);
+            var answerParts = RemoveStandaloneFlag(RemoveFlagWithValue(parts, "--gate-deliverable"), "--reopen");
+            CliArgumentParser.RequirePartCount(answerParts, 3, AnswerHumanInputCommand.Usage);
             var resolvedRequest = OrchestratorEntityResolver.ResolveHumanInputRequest(context.Kernel, answerParts[1]);
             AnswerHumanInputCommand.SubmitAndPrint(context, resolvedRequest,
-                ResolveTextArgument(answerParts, inlineIndex: 2, answerUsage, "--text-file"), answerGateIds);
+                ResolveTextArgument(answerParts, inlineIndex: 2, AnswerHumanInputCommand.Usage, "--text-file"), answerGateIds, reopen);
             return true;
 
         case "supersede":

@@ -173,7 +173,7 @@ public static void PrintRefreshDispatchResult(
     }
 }
 
-public static void PrintPendingHumanInput(AgentOrchestratorKernel kernel)
+public static void PrintPendingHumanInput(AgentOrchestratorKernel kernel, bool reopen = false)
 {
     var pending = kernel.HumanInputRequests.Where(request => !request.IsCompleted).OrderBy(request => request.RequestedAt).ToList();
     if (pending.Count == 0)
@@ -186,18 +186,31 @@ public static void PrintPendingHumanInput(AgentOrchestratorKernel kernel)
     {
         var task = request.TaskId is null ? "goal" : request.TaskId.Value[..8];
         var counts = kernel.GetHumanInputRequestCounts(request.GoalId, request.TaskId);
-        var outcome = kernel.PredictHumanInputAnswerOutcome(request.Id);
-        var prediction = outcome.Effect switch
+        var answerCommand = reopen ? "answer --reopen" : "answer";
+        var prediction = DescribePendingAnswer(kernel, request, reopen);
+        Console.WriteLine(
+            $"{request.Id.Value[..8]} goal={request.GoalId.Value[..8]} task={task} " +
+            $"requests={counts.Open} open / {counts.Total} total: {OutputTextPreview.CreateSummary(request.Question).Text} " +
+            $"| {answerCommand}: {prediction}");
+    }
+}
+
+private static string DescribePendingAnswer(AgentOrchestratorKernel kernel, HumanInputRequest request, bool reopen)
+{
+    try
+    {
+        var outcome = kernel.PredictHumanInputAnswerOutcome(request.Id, reopen);
+        return outcome.Effect switch
         {
             HumanInputAnswerEffect.CompletesTask => "completes the task",
             HumanInputAnswerEffect.ReturnsTaskForAnotherRound => "returns the task for another round",
             HumanInputAnswerEffect.NoTaskEffect => "no task effect",
             _ => $"task status {outcome.ResultingStatus}"
         };
-        Console.WriteLine(
-            $"{request.Id.Value[..8]} goal={request.GoalId.Value[..8]} task={task} " +
-            $"requests={counts.Open} open / {counts.Total} total: {OutputTextPreview.CreateSummary(request.Question).Text} " +
-            $"| answer: {prediction}");
+    }
+    catch (InvalidOperationException error) when (reopen)
+    {
+        return $"refused - {error.Message}";
     }
 }
 
@@ -223,12 +236,15 @@ public static void PrintPendingHumanInput(AgentOrchestratorKernel kernel)
 
 internal static class AnswerHumanInputCommand
 {
+    internal const string Usage = "answer <request-id> <answer> [--reopen] [--gate-deliverable <id>...] | answer <request-id> --text-file <path> [--reopen] [--gate-deliverable <id>...]. Without --reopen, the answer may complete the asking task.";
+
     internal static void SubmitAndPrint(CliExecutionContext context, HumanInputRequest request,
-        string answer, IReadOnlyList<string>? gateDeliverableIds)
+        string answer, IReadOnlyList<string>? gateDeliverableIds, bool reopen = false)
     {
         var taskId = request.TaskId;
         var beforeStatus = taskId is null ? (WorkTaskStatus?)null : context.Kernel.GetTask(request.GoalId, taskId).Status;
-        context.Kernel.SubmitHumanInput(request.Id, answer, gateDeliverableIds);
+        var reopenOutcome = reopen ? context.Kernel.PredictHumanInputAnswerOutcome(request.Id, reopen) : null;
+        context.Kernel.SubmitHumanInput(request.Id, answer, gateDeliverableIds, reopen: reopen);
         var goal = context.Kernel.GetGoal(request.GoalId);
         context.CurrentGoal = goal;
         if (taskId is not null)
@@ -236,6 +252,8 @@ internal static class AnswerHumanInputCommand
             var resultingStatus = goal.FindTask(taskId).Status;
             Console.WriteLine($"Task {CliIdentifierText.ShortId(taskId.Value)} after answer: {resultingStatus} (was {beforeStatus})");
         }
+        if (reopenOutcome is not null)
+            Console.WriteLine($"Answer outcome: {reopenOutcome.Effect}");
         GoalTextView.PrintGoal(goal);
     }
 }

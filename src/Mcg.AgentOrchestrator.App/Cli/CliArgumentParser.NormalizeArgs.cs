@@ -60,8 +60,22 @@ public static IReadOnlyList<string> NormalizeArgs(string[] args)
         return args;
     }
 
+    if (command.Equals("answer", StringComparison.OrdinalIgnoreCase))
+    {
+        if (args.Any(arg => arg.Equals("--text-file", StringComparison.OrdinalIgnoreCase)))
+        {
+            return args;
+        }
+
+        // Read the switch while the shell's argument boundaries are still available.
+        var answerArgs = args.Skip(1).Where((arg, index) =>
+            !arg.Equals(AnswerReopenFlag, StringComparison.OrdinalIgnoreCase) ||
+            args[index].Equals("--gate-deliverable", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var parts = SplitAnswerCommand(command, string.Join(' ', answerArgs).Trim(), extractReopen: false);
+        return answerArgs.Length == args.Length - 1 ? parts : [.. parts, AnswerReopenFlag];
+    }
+
     if (command.Equals("note", StringComparison.OrdinalIgnoreCase) ||
-        command.Equals("answer", StringComparison.OrdinalIgnoreCase) ||
         command.Equals("gate-satisfied", StringComparison.OrdinalIgnoreCase))
     {
         if (args.Any(arg => arg.Equals("--text-file", StringComparison.OrdinalIgnoreCase)))
@@ -135,9 +149,9 @@ public static IReadOnlyList<string> NormalizeArgs(string[] args)
 
         if (args.Length >= 4 &&
             args[1].Equals("answer", StringComparison.OrdinalIgnoreCase) &&
-            args.Any(arg => arg.Equals("--text-file", StringComparison.OrdinalIgnoreCase)))
+            args.Skip(3).Any(arg => arg.Equals("--text-file", StringComparison.OrdinalIgnoreCase) || arg == "--amendment"))
         {
-            return NormalizeAttentionAnswerWithFileFlag(args);
+            return NormalizeAttentionAnswerWithFlags(args);
         }
 
         if (args.Length >= 5 &&
@@ -300,12 +314,12 @@ public static IReadOnlyList<string> NormalizeArgs(string[] args)
     return [command, string.Join(' ', args.Skip(1))];
 }
 
-private static IReadOnlyList<string> NormalizeAttentionAnswerWithFileFlag(string[] args)
+private static IReadOnlyList<string> NormalizeAttentionAnswerWithFlags(string[] args)
 {
     var textStartIndex = args.Length >= 5 && LooksLikeAttentionClarificationId(args[3])
         ? 4
         : 3;
-    return NormalizeTargetTextCommandWithFileFlags(args, textStartIndex - 1, "--text-file");
+    return NormalizeTargetTextCommandWithFileFlags(args, textStartIndex - 1, "--text-file", "--amendment");
 }
 
 private static IReadOnlyList<string> NormalizeAttentionAnswerJsonArgs(string[] args)
