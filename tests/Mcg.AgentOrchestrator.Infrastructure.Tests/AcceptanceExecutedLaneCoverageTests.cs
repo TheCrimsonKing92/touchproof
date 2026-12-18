@@ -43,6 +43,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var heldVisitReuseLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorHeldVisitReuseTests).FullName!));
         Assert.StartsWith("DotnetBuildSlots ", heldVisitReuseLane.Name, StringComparison.Ordinal);
+        var heldVisitSkipPathLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ConductorHeldVisitSkipPathServiceTests).FullName!));
+        Assert.StartsWith("DotnetBuildSlots ", heldVisitSkipPathLane.Name, StringComparison.Ordinal);
         var methodSelectorLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(MtpTestRunnerScriptTestsMethodSelectors).FullName!));
         Assert.StartsWith("Balanced ", methodSelectorLane.Name, StringComparison.Ordinal);
