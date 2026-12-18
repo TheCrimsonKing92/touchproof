@@ -102,9 +102,27 @@ internal static class PreTesterReverseDependencySelections
     internal static string? FirstUnresolvedClass(
         IReadOnlyList<string> names, IEnumerable<AcceptanceTestClassDescriptor> inventory)
     {
+        var counts = new Dictionary<string, int>(names.Count, StringComparer.Ordinal);
         foreach (var name in names)
-            if (inventory.Count(item => item.FullName == name ||
-                    item.FullName.EndsWith("." + name, StringComparison.Ordinal)) != 1)
+            counts.TryAdd(name, 0);
+
+        var lookup = counts.GetAlternateLookup<ReadOnlySpan<char>>();
+        foreach (var item in inventory)
+        {
+            var suffix = item.FullName.AsSpan();
+            while (true)
+            {
+                if (lookup.TryGetValue(suffix, out var count) && count < 2)
+                    lookup[suffix] = count + 1;
+
+                var dot = suffix.IndexOf('.');
+                if (dot < 0) break;
+                suffix = suffix[(dot + 1)..];
+            }
+        }
+
+        foreach (var name in names)
+            if (counts[name] != 1)
                 return name;
         return null;
     }
