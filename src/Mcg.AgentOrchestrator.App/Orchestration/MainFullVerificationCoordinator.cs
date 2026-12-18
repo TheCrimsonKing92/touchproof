@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 using static Mcg.AgentOrchestrator.App.Orchestration.MainFullVerificationAttemptCoordinator;
@@ -334,5 +335,48 @@ internal sealed class MainFullVerificationCoordinator(
             _attempts.ReleaseExecution();
             _active = null;
         }
+    }
+}
+
+internal static class IdleMainVerificationSoloProbe
+{
+    internal static bool HasAdmissibleGoal(IEnumerable<Goal> waiting, ConductorDriver driver,
+        ConductorAutonomyPolicy policy, int tick, Dictionary<string, ParallelLandingOutcome> results,
+        Action<string> progress, Func<bool> suppressGoalAdmission, Func<Goal, bool> waitsForCapacity,
+        Func<Goal, bool> resolveBeforeAdmission, Func<Goal, bool> canUseFreedSlot)
+    {
+        foreach (var goal in waiting)
+        {
+            if (suppressGoalAdmission()) return false;
+            if (!waitsForCapacity(goal)) continue;
+
+            // Deadline expiry can make a deferred receipt replayable on this very tick.
+            // Resolve it before preparing a new gate or giving up the occupied slot.
+            try
+            {
+                if (resolveBeforeAdmission(goal)) continue;
+            }
+            catch (AcceptanceArtifactWriterLeaseBusyException ex)
+            {
+                var goalPrefix = goal.Id.Value[..8];
+                var hold = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified,
+                    $"acceptance artifact writer busy; retry on next conduct tick. {ex.Message}");
+                results[goal.Id.Value] = new(new(goal.Id.Value, goalPrefix, policy.Name, hold), null);
+                progress($"ADMISSION tick={tick} result=deferred reason=acceptance-artifact-writer-busy goal={goalPrefix} detail={ConductorDiagnosticText.SanitizeReason(ex.Message)}");
+                continue;
+            }
+            catch (Exception ex)
+            {
+                var reason = ConductorDiagnosticText.BoundSingleLine($"parallel acceptance fault isolated before goal advance: {ex.GetType().Name}: {ex.Message}");
+                var decision = ParallelLandingAcceptanceEscalationPolicy.Evaluate(
+                    new(ParallelLandingAcceptanceEscalationCause.PreAdvanceIsolatedFault, null, FaultType: ex.GetType().Name), reason).ToRecord();
+                results[goal.Id.Value] = new(ConductorBatchLoop.EscalateParallelAcceptanceSafely(driver, goal, policy, reason, decision), null);
+                progress($"ADMISSION tick={tick} result=escalated reason=parallel-acceptance-fault goal={goal.Id.Value[..8]} detail={ConductorDiagnosticText.SanitizeReason(reason)}");
+                continue;
+            }
+
+            if (!suppressGoalAdmission() && canUseFreedSlot(goal)) return true;
+        }
+        return false;
     }
 }

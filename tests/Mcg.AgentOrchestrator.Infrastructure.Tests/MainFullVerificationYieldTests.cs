@@ -113,6 +113,90 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
     }
 
     [Fact]
+    public void DeferredSoloReceiptHoldKeepsIdleRunAndPermit()
+    {
+        const string criterion = "The operator confirms the landing result.";
+        const string path = "src/GoalWithReceipt.cs";
+        using var scenario = new Scenario();
+        using var verification = scenario.Create();
+        var child = scenario.StartAndClaim(verification);
+        scenario.Now = Start.AddSeconds(37);
+        var kernel = new AgentOrchestratorKernel();
+        var senior = CreateVerifiedSimpleGoal(kernel, "Update src/Senior.cs");
+        var goal = CreateVerifiedSimpleGoal(kernel, $"Update {path}");
+        var root = scenario.Workspace.ExecutionDirectory;
+        var attempts = Path.Combine(scenario.Workspace.OrchestratorDirectory, "goal-attempts");
+
+        kernel.RecordGoalRefinement(senior.Id, new RefinedSpec(senior.Objective, [criterion],
+            VerificationClass.TestVerifiable, [], []) { AcceptanceGateOwnedAcceptanceCriteria = [criterion] });
+        var obligation = kernel.MapCriterionEvidenceOwner(senior.Id, 0, 1, CriterionEvidenceOwner.Acceptance,
+            "fixture", CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: new string('e', 40));
+        GoalOperationJournal.RecordRefusedCarryHold(root, senior, Second, First, [obligation], "Fixture refused carry.");
+
+        kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective, [criterion],
+            VerificationClass.TestVerifiable, [], []) { OperatorOwnedAcceptanceCriteria = [criterion] });
+        kernel.MapCriterionEvidenceOwner(goal.Id, 0, 1, CriterionEvidenceOwner.Operator, "fixture",
+            "operator observation", expectedCandidateSha: Second);
+        var trx = Path.Combine(scenario.Workspace.OrchestratorDirectory, "solo-pass.trx");
+        File.WriteAllText(trx, """
+            <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+              <Results><UnitTestResult testId="1" testName="Passes" outcome="Passed" /></Results>
+              <ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>
+            </TestRun>
+            """);
+        var seeder = new ConductorParallelAcceptanceAttemptCoordinator(attempts, scenario.Workspace.IntegrationBranch,
+            utcNow: () => scenario.Now, runInline: true, acquireStableSlotLease: (_, _) => null);
+        var candidate = ConductorParallelAcceptanceCandidate.Create(goal, 0, [path], Second, new string('c', 40));
+        var seed = seeder.Evaluate(candidate, Policy, (current, _, _, _, _) =>
+            ConductorParallelAcceptanceRunResult.Accepted(current, new(true, [], TestResultPaths: [trx],
+                BranchHeadSha: current.BranchHeadSha, MainHeadSha: current.MainHeadSha)));
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, seed.Kind);
+        seeder.MarkReconciled(seed.Attempt);
+        Assert.True(seeder.HasPassedReconciledReceipt(goal.Id.Value));
+
+        var goalLaunches = new List<string>();
+        var integratedGoals = new List<GoalId>();
+        var driver = MakeDriver(getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+            rebaseOntoMain: goalToRebase =>
+            {
+                integratedGoals.Add(goalToRebase.Id);
+                return DefaultRebaseSuccess();
+            },
+            getAcceptanceSlotCount: _ => 1, getLandingFileScopes: _ => [path], resolveAcceptanceHeads: _ => (Second, First),
+            executionDirectory: root, utcNow: () => scenario.Now, mergeTrainsEnabled: false,
+            parallelAcceptanceAttemptCoordinator: new(attempts, scenario.Workspace.IntegrationBranch,
+                utcNow: () => scenario.Now, launchOwnedProcess: launch =>
+                {
+                    goalLaunches.Add(launch.Attempt.GoalId);
+                    return new(ChildPid + 1);
+                }));
+        using var census = GateLoadContextProbe.PushLiveGateOccupantProbe(() =>
+            [new(ChildPid, null, 0, TimeSpan.Zero, RunId: child.RunId)]);
+        var loop = new ConductorBatchLoop(utcNow: () => scenario.Now, mainFullVerification: verification);
+        loop.BypassSeniority.RecordRepairPendingOldest(senior.Id);
+        loop.BypassSeniority.RecordAdmission(goal.Id, senior.Id, 0, []);
+        loop.BypassSeniority.BeginTick([senior, goal], ConductorBatchLoop.SoloRepairBypassSeniorityMaxTicks - 1, []);
+        Assert.Equal(senior.Id, loop.BypassSeniority.GoalId);
+
+        BatchTickSummary? summary = null;
+        loop.Run(kernel, driver, Policy, NoStopPath(), maxIterations: 1, onTick: tick => summary = tick);
+
+        var progress = Assert.IsType<BatchTickSummary>(summary).ProgressLines!.ToArray();
+        var expiry = Array.FindIndex(progress, line => line.Contains("reason=solo-baseline-repair-seniority-expired", StringComparison.Ordinal));
+        var hold = Array.FindIndex(progress, line => line.Contains(
+            $"result=held reason=operator-prelanding-repeat-gate goal={goal.Id.Value[..8]} gatesLaunched=0", StringComparison.Ordinal));
+        Assert.True(expiry >= 0 && hold > expiry);
+        Assert.Equal(seed.Attempt.AttemptId, driver.ParallelAcceptanceAttemptCoordinator.TryReadLatest(goal.Id.Value)?.AttemptId);
+        Assert.DoesNotContain(goal.Id, integratedGoals);
+        Assert.Empty(goalLaunches);
+        Assert.Equal(child.RunId, verification.ActiveRunId);
+        Assert.Empty(scenario.Stopped);
+        Assert.Equal(0, scenario.PermitReleases);
+        Assert.Equal(0, scenario.Permit.CurrentCount);
+        Assert.Null(scenario.Store.Latest("completed"));
+    }
+
+    [Fact]
     public void YieldPreservesAlreadyPublishedCompletion()
     {
         using var scenario = new Scenario();

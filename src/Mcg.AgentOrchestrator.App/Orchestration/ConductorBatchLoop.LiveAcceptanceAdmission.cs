@@ -134,7 +134,7 @@ internal sealed partial class ConductorBatchLoop
     }
 
     private bool YieldIdleMainVerification(ParallelAcceptanceBatchState state, AgentOrchestratorKernel kernel,
-        ConductorDriver driver, ConductorAutonomyPolicy policy, int tick, List<string> progress, bool grouped)
+        ConductorDriver driver, ConductorAutonomyPolicy policy, int tick, List<string> progress, HashSet<GoalId> changedGoalIds, Func<bool> suppressGoalAdmission, bool grouped)
     {
         if (_mainFullVerification is not { ActiveRunId: { } runId } verification) return false;
         var withoutMain = state.AcceptanceCensus.WithoutMainVerification();
@@ -151,12 +151,13 @@ internal sealed partial class ConductorBatchLoop
         {
             var reservation = PassedPairReservation.BeginSoloAdmission(driver, kernel, state.ConfiguredAcceptanceWidth, tick, progress);
             var inventory = new GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass(_declaredInventoryStore, progress.Add);
-            return BypassSeniority.Prioritize(reservation.Order(state.OrderedEligible)).Any(goal =>
-                !state.LiveAttemptGoalIds.Contains(goal.Id.Value) && !state.Results.ContainsKey(goal.Id.Value) &&
-                (BypassSeniority.GoalId is not null || reservation.GetCompetitorHoldReason(goal) is null) &&
-                Evaluate(goal, state.AcceptanceCensus, reservation.IsReserved(goal)).Kind == SoloAcceptanceAdmissionKind.Capacity &&
-                Evaluate(goal, withoutMain, reservation.IsReserved(goal), inventory) is { Kind: SoloAcceptanceAdmissionKind.Admissible, Candidate: { } candidate } &&
-                reservation.GetCandidateHoldReason(candidate) is null);
+            return IdleMainVerificationSoloProbe.HasAdmissibleGoal(BypassSeniority.Prioritize(reservation.Order(state.OrderedEligible)),
+                driver, policy, tick, state.Results, line => RecordParallelAcceptanceProgress(line, progress), suppressGoalAdmission,
+                goal => !state.LiveAttemptGoalIds.Contains(goal.Id.Value) && !state.Results.ContainsKey(goal.Id.Value) &&
+                    Evaluate(goal, state.AcceptanceCensus, reservation.IsReserved(goal)).Kind == SoloAcceptanceAdmissionKind.Capacity,
+                goal => ResolveBeforeSoloAdmission(state, reservation, goal, driver, policy, tick, progress, changedGoalIds, drainAdmissionOnly: false),
+                goal => Evaluate(goal, withoutMain, reservation.IsReserved(goal), inventory) is { Kind: SoloAcceptanceAdmissionKind.Admissible, Candidate: { } candidate } &&
+                    reservation.GetCandidateHoldReason(candidate) is null);
         }
 
         SoloAcceptanceAdmission Evaluate(Goal goal, LiveAcceptanceCensus census, bool reserved,

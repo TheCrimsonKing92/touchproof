@@ -2428,7 +2428,7 @@ internal sealed partial class ConductorBatchLoop
             });
         var suppressGoalAdmission = MainFullVerificationCoordinator.GoalAdmissionHold(drainAdmissionOnly ? null : _mainFullVerification, suppressNewAcceptanceAdmission, out var mainVerificationOverdue);
         var releasedMainVerification = !drainAdmissionOnly && !suppressGoalAdmission() &&
-            YieldIdleMainVerification(state, kernel, driver, policy, tick, changedGoalLines, grouped: true);
+            YieldIdleMainVerification(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds, suppressGoalAdmission, grouped: true);
         if (!suppressGoalAdmission())
             ConductorTickStepLedger.Measure("merge-train", () => { if (PairTrainAdmission.CanAdmitTrain(state.GroupedAdmissionOpen, suppressGoalAdmission(), DecideLiveAcceptanceAdmission(state.AcceptanceCensus, configuredAcceptanceWidth).IsAdmitted)) AdmitMergeTrain(state, driver, kernel, policy, tick, changedGoalLines, drainAdmissionOnly); });
         ConductorTickStepLedger.Measure("pair-cohort", () => AdmitPairCohort(state, kernel, driver, policy, tick, changedGoalLines,
@@ -2438,7 +2438,7 @@ internal sealed partial class ConductorBatchLoop
         ConductorTickStepLedger.Measure("hold-lone-ready", () => HoldLoneReadyGoalForInReviewCohortPartner(kernel, scopedGoals, state.OrderedEligible, state.ProductionCandidates,
             state.AcceptanceCensus, driver, policy, state.Results, tick, changedGoalLines));
         releasedMainVerification |= !releasedMainVerification && !drainAdmissionOnly && !suppressGoalAdmission() &&
-            YieldIdleMainVerification(state, kernel, driver, policy, tick, changedGoalLines, grouped: false);
+            YieldIdleMainVerification(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds, suppressGoalAdmission, grouped: false);
         if (!suppressGoalAdmission())
             ConductorTickStepLedger.Measure("solo-admission", () => AdmitSoloAcceptance(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds,
                 suppressGoalAdmission, drainAdmissionOnly));
@@ -2468,7 +2468,7 @@ internal sealed partial class ConductorBatchLoop
         return active.Failure is null ? active.Attempts.Count : -1;
     }
 
-    private static ConductorAdvanceResult EscalateParallelAcceptanceSafely(
+    internal static ConductorAdvanceResult EscalateParallelAcceptanceSafely(
         ConductorDriver driver,
         Goal goal,
         ConductorAutonomyPolicy policy,
