@@ -62,7 +62,7 @@ internal sealed class MainFullVerificationAttemptCoordinator
         _inspect = inspect ?? (pid => ProcessCommandLines.Snapshot([pid]).Records.GetValueOrDefault(pid));
         _descendants = descendants ?? WorkerProcessJobs.ListLiveDescendantProcessIds;
         _stop = stop ?? WorkerProcessJobs.TryKillOrFallback;
-        _stopAndWait = stop ?? (pid => WorkerProcessJobs.TryKillOrFallbackAndWait(pid, YieldStopTimeout));
+        _stopAndWait = stop ?? (pid => WorkerProcessJobs.TryKillRecordedOwnedChildAndWait(pid, YieldStopTimeout));
     }
 
     // The delegate-based coordinator can execute a caller-supplied run through the same result protocol.
