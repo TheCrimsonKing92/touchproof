@@ -5,6 +5,7 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 internal static partial class CliArgumentParser
 {
 private const string AnswerReopenFlag = "--reopen";
+internal const string AnswerRouteDeveloperFlag = "--route-developer";
 
 public static IReadOnlyList<string> SplitCommand(string line)
 {
@@ -103,7 +104,7 @@ public static IReadOnlyList<string> SplitCommand(string line)
 
     if (command.Equals("answer", StringComparison.OrdinalIgnoreCase))
     {
-        return SplitAnswerCommand(command, remainder, extractReopen: true);
+        return SplitAnswerCommand(command, remainder, extractRetryOptions: true);
     }
 
     if (command.Equals("supersede", StringComparison.OrdinalIgnoreCase))
@@ -389,18 +390,50 @@ private static IReadOnlyList<string> SplitGateSatisfiedCommand(string command, s
     return [command, parts[0], parts[1], evidence];
 }
 
-private static IReadOnlyList<string> SplitAnswerCommand(string command, string remainder, bool extractReopen)
+private static IReadOnlyList<string> SplitAnswerCommand(string command, string remainder, bool extractRetryOptions)
 {
     var (answer, gateFlags) = ExtractRepeatedValueFlag(remainder, "--gate-deliverable");
-    var withoutReopen = extractReopen
-        ? System.Text.RegularExpressions.Regex.Replace(answer,
-            "\"(?:\\\\.|[^\"\\\\])*\"|(?<reopen>(?:^|\\s)" + AnswerReopenFlag + "(?=\\s|$))",
-            match => match.Groups["reopen"].Success ? "" : match.Value,
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase)
-        : answer;
-    IReadOnlyList<string> parts =
-        [.. SplitTargetTextCommandWithFileFlags(command, withoutReopen.Trim(), "--text-file"), .. gateFlags];
-    return withoutReopen.Length == answer.Length ? parts : [.. parts, AnswerReopenFlag];
+    var reopen = false;
+    var routeDeveloper = false;
+    if (extractRetryOptions)
+    {
+        answer = System.Text.RegularExpressions.Regex.Replace(answer,
+            "\"(?:\\\\.|[^\"\\\\])*\"|(?:^|\\s)(?<option>" + AnswerReopenFlag + "|" + AnswerRouteDeveloperFlag + ")(?=\\s|$)",
+            match =>
+            {
+                var option = match.Groups["option"];
+                if (!option.Success)
+                    return match.Value;
+                reopen |= option.Value.Equals(AnswerReopenFlag, StringComparison.OrdinalIgnoreCase);
+                routeDeveloper |= option.Value.Equals(AnswerRouteDeveloperFlag, StringComparison.OrdinalIgnoreCase);
+                return string.Empty;
+            }, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+    var parts = SplitTargetTextCommandWithFileFlags(command, answer.Trim(), "--text-file").ToList();
+    parts.AddRange(gateFlags);
+    if (reopen) parts.Add(AnswerReopenFlag);
+    if (routeDeveloper) parts.Add(AnswerRouteDeveloperFlag);
+    return parts;
+}
+
+internal static IReadOnlyList<string> StripAnswerRetryOptions(
+    IReadOnlyList<string> parts, out bool reopen, out bool routeDeveloper)
+{
+    reopen = false;
+    routeDeveloper = false;
+    var answerParts = new List<string>(parts.Count);
+    for (var index = 0; index < parts.Count; index++)
+    {
+        var part = parts[index];
+        if (part.Equals(AnswerReopenFlag, StringComparison.OrdinalIgnoreCase))
+            reopen = true;
+        else if (part.Equals(AnswerRouteDeveloperFlag, StringComparison.OrdinalIgnoreCase) &&
+            (index == 0 || !parts[index - 1].Equals("--text-file", StringComparison.OrdinalIgnoreCase)))
+            routeDeveloper = true;
+        else
+            answerParts.Add(part);
+    }
+    return answerParts;
 }
 
 private static (string Remainder, IReadOnlyList<string> Flags) ExtractRepeatedValueFlag(
