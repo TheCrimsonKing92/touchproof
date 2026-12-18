@@ -309,6 +309,7 @@ $pwsh = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
 if (-not (Test-Path -LiteralPath $pwsh)) { $pwsh = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source }
 $jobScript = Join-Path $RunRoot 'tools\Invoke-ExecutorJob.ps1'
 $running = [System.Collections.Generic.List[object]]::new()
+$receiptFailures = [System.Collections.Generic.List[string]]::new()
 # The host reads $RunRoot\runner-state.json before offering a lane (occupancyProbe) and treats a state older than
 # 120 s as not busy, so it is rewritten every loop pass and emptied on exit. Written atomically: temp then rename.
 $statePath = Join-Path $RunRoot 'runner-state.json'
@@ -326,19 +327,67 @@ function Write-RunnerState([string[]]$RunningNames, [string[]]$QueuedNames, [swi
 # The host may cancel before its first live status poll. The drain owns both the child lifetime
 # and the decision to skip a queued job, and publishes either outcome under that job's unique name.
 function Write-ExecutionReceipt([string]$BaseName, [System.Diagnostics.Process]$Process) {
-    $path = Join-Path $taken ($BaseName + '.execution.json')
+    $receiptPath = Join-Path $taken ($BaseName + '.execution.json')
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($receiptPath)
     $temp = "$path.$PID.tmp"
+    $receipt = [ordered]@{ seconds = $null }
+    $receiptErrors = [System.Collections.Generic.List[string]]::new()
     try {
-        $seconds = $null
         if ($null -ne $Process) {
-            $seconds = [Math]::Max(0, ($Process.ExitTime.ToUniversalTime() - $Process.StartTime.ToUniversalTime()).TotalSeconds)
+            # Explicit getter calls preserve exceptions that PowerShell property access can suppress.
+            $exitTime = $Process.get_ExitTime().ToUniversalTime()
+            $startTime = $Process.get_StartTime().ToUniversalTime()
+            $receipt.seconds = [Math]::Max(0, ($exitTime - $startTime).TotalSeconds)
         }
-        Set-Content -LiteralPath $temp -Value (@{ seconds = $seconds } | ConvertTo-Json -Compress) -Encoding utf8
-        Move-Item -LiteralPath $temp -Destination $path -Force
     } catch {
-        Write-Warning "Could not write execution timing for ${BaseName}: $($_.Exception.Message)"
+        $receiptErrors.Add("timing: $($_.Exception.Message)")
+    }
+
+    $published = $false
+    try {
+        for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if ($attempt -gt 1) { Start-Sleep -Milliseconds 50 }
+            if ($receiptErrors.Count -gt 0) { $receipt.error = $receiptErrors -join '; ' }
+            try {
+                $json = $receipt | ConvertTo-Json -Compress
+                [IO.File]::WriteAllText($temp, $json)
+            } catch {
+                $receiptErrors.Add("temp: $($_.Exception.Message)")
+                break
+            }
+            try {
+                if (Test-Path -LiteralPath $path -PathType Container) {
+                    throw "Receipt destination is a directory: $path"
+                }
+                Move-Item -LiteralPath $temp -Destination $path -Force
+                if ([IO.File]::ReadAllText($path) -cne $json) {
+                    throw "Receipt contents differ from the JSON written to '$path'."
+                }
+                $published = $true
+                return
+            } catch {
+                $receiptErrors.Add("move ${attempt}: $($_.Exception.Message)")
+            }
+        }
     } finally {
-        Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue
+        if (-not $published) {
+            try { [IO.File]::Delete($temp) }
+            catch { $receiptErrors.Add("temp cleanup: $($_.Exception.Message)") }
+        }
+    }
+
+    try {
+        $receipt.error = $receiptErrors -join '; '
+        $json = $receipt | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($path, $json)
+        if ([IO.File]::ReadAllText($path) -cne $json) {
+            throw "Receipt contents differ from the JSON written to '$path'."
+        }
+    } catch {
+        $receiptErrors.Add("direct: $($_.Exception.Message)")
+        $message = $receiptErrors -join '; '
+        $script:receiptFailures.Add("${BaseName}: $message")
+        Write-Warning "Could not write execution timing for ${BaseName}: $message" -WarningAction Continue
     }
 }
 $lastRetentionAttempt = [DateTime]::MinValue
@@ -407,3 +456,7 @@ Get-ChildItem -Path $queue -File | Where-Object Extension -eq '.cancel' |
 try {
     $null = Invoke-ExecutorRetention $RunRoot $RunFolderDays $TakenDays $ResultDays $RunFolderFreeSpaceFloorGB $FreeSpaceReader
 } catch { Write-Host "retention failed post-loop: $($_.Exception.Message)" }
+if ($receiptFailures.Count -gt 0) {
+    foreach ($failure in $receiptFailures) { Write-Host "execution receipt failed $failure" }
+    exit 1
+}
