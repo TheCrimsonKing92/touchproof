@@ -15,7 +15,7 @@ internal static class HumanInputAnswerOutcomePredictor
     internal static HumanInputAnswerOutcome Predict(Goal goal, TaskSpec? task, HumanInputRequest request,
         IEnumerable<HumanInputRequest> requests, DateTimeOffset answeredAt,
         Func<Goal, TaskSpec, HumanInputRequest, string, bool> shouldRequeueTester,
-        Func<TaskSpec, RetryAdmissionReceipt?> getRefusedDispatch)
+        Func<TaskSpec, RetryAdmissionReceipt?> getRefusedDispatch, bool reopen)
     {
         if (task is null || !HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind))
             return new(HumanInputAnswerEffect.NoTaskEffect, null);
@@ -38,7 +38,7 @@ internal static class HumanInputAnswerOutcomePredictor
         if (HumanInputAnswerRouting.RetainsRejectedPlannerFailure(task, request) ||
             HumanInputAnswerRouting.FailsHistoricalPlannerAnswer(goal, task, request))
             return new(HumanInputAnswerEffect.TaskStatus, WorkTaskStatus.Failed);
-        if (shouldRequeueTester(goal, task, request, plainAnswer))
+        if (reopen || shouldRequeueTester(goal, task, request, plainAnswer))
             return new(HumanInputAnswerEffect.ReturnsTaskForAnotherRound, HumanInputAnswerRouting.GetRetryResetStatus(task));
 
         if (PlannerBriefAmendmentRouting.Evaluate(goal, task, projectedRequests) is { } amendment)
@@ -172,4 +172,70 @@ internal static class PassingVerificationCompletion
         TaskSpec task, TaskVerificationRecord verification) =>
         task.RequiredRole == AgentRole.Planner && verification.PlannerEvidenceBatch is { } batch &&
         batch.Directives.Any(item => item.PlannerEvidence is not null) ? batch : null;
+}
+
+internal static class TaskRetryValidation
+{
+    internal static void EnsureNoRunningDownstreamTasks(Goal goal, TaskSpec retriedTask)
+    {
+        var runningDownstream = goal.Tasks.FirstOrDefault(task =>
+            IsDownstreamRole(retriedTask.RequiredRole, task.RequiredRole) &&
+            task.LastProcess is { IsRunning: true });
+        if (runningDownstream is not null)
+        {
+            throw new InvalidOperationException(
+                $"Cannot retry {retriedTask.RequiredRole} task '{retriedTask.Id}' while downstream {runningDownstream.RequiredRole} task '{runningDownstream.Id}' has a running process.");
+        }
+    }
+
+    internal static bool IsDownstreamRole(AgentRole upstream, AgentRole candidate) =>
+        SdlcRoleOrder(candidate) > SdlcRoleOrder(upstream);
+
+    private static int SdlcRoleOrder(AgentRole role) => role switch
+    {
+        AgentRole.Researcher => 0,
+        AgentRole.Planner => 1,
+        AgentRole.Ideation => 2,
+        AgentRole.Developer => 3,
+        AgentRole.Tester => 4,
+        AgentRole.Reviewer => 5,
+        _ => int.MaxValue
+    };
+
+    internal static void ValidateInterruptedWorkCheckpoint(
+        GoalId goalId,
+        TaskSpec task,
+        RetryCause retryCause,
+        string? interruptedDispatchId,
+        InterruptedWorkCheckpoint? checkpoint)
+    {
+        if (checkpoint is null)
+        {
+            return;
+        }
+
+        var violation = retryCause != RetryCause.ProviderInterruption ? "checkpoint-retry-cause-mismatch" :
+            !string.Equals(checkpoint.GoalId, goalId.Value, StringComparison.Ordinal) ? "checkpoint-goal-mismatch" :
+            !string.Equals(checkpoint.TaskId, task.Id.Value, StringComparison.Ordinal) ? "checkpoint-task-mismatch" :
+            checkpoint.Role != task.RequiredRole ? "checkpoint-role-mismatch" :
+            string.IsNullOrWhiteSpace(interruptedDispatchId) ||
+                !string.Equals(checkpoint.DispatchId, interruptedDispatchId, StringComparison.Ordinal) ? "checkpoint-dispatch-mismatch" :
+            task.LastDispatch is null ? "checkpoint-dispatch-missing" :
+            !string.Equals(checkpoint.ParentCommit, task.LastDispatch.BaseCommit, StringComparison.Ordinal) ? "checkpoint-parent-mismatch" :
+            !PathsEqual(checkpoint.WorktreePath, task.LastDispatch.WorkingDirectory) ? "checkpoint-worktree-mismatch" :
+            string.IsNullOrWhiteSpace(checkpoint.CheckpointSha) ? "checkpoint-sha-missing" :
+            checkpoint.Cause != ProviderFailureKind.Connectivity ? "checkpoint-cause-mismatch" :
+            null;
+        if (violation is not null)
+        {
+            throw new InvalidOperationException(
+                $"Interrupted-work checkpoint cannot be applied: {violation}; task={task.Id.Value}; dispatch={interruptedDispatchId ?? "none"}.");
+        }
+    }
+
+    private static bool PathsEqual(string left, string right) =>
+        string.Equals(
+            Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }

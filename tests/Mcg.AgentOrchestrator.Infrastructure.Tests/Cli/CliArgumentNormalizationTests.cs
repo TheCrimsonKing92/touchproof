@@ -98,6 +98,34 @@ public sealed class CliArgumentNormalizationTests
             CliArgumentParser.NormalizeArgs(["note", "1", "operator", "note", "--goal", "38d0e2e9"]));
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData(new[] { "answer", "deadbeef", "Review again", "--reopen" },
+        new[] { "answer", "deadbeef", "Review again", "--reopen" })]
+    [Xunit.InlineData(new[] { "answer", "--REOPEN", "deadbeef", "Review", "again", "--gate-deliverable", "contract" },
+        new[] { "answer", "deadbeef", "Review again", "--gate-deliverable", "contract", "--reopen" })]
+    [Xunit.InlineData(new[] { "answer", "deadbeef", "Document --reopen" },
+        new[] { "answer", "deadbeef", "Document --reopen" })]
+    [Xunit.InlineData(new[] { "answer", "deadbeef", "--text-file", @"C:\operator records\ruling.md", "--reopen" },
+        new[] { "answer", "deadbeef", "--text-file", @"C:\operator records\ruling.md", "--reopen" })]
+    public void NormalizeArgs_Answer_ReopenKeepsItsArgumentBoundary(string[] input, string[] expected)
+    {
+        Xunit.Assert.Equal(expected, CliArgumentParser.NormalizeArgs(input));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("answer deadbeef Review again --reopen",
+        new[] { "answer", "deadbeef", "Review again", "--reopen" })]
+    [Xunit.InlineData("answer deadbeef Review --reopen again --gate-deliverable contract",
+        new[] { "answer", "deadbeef", "Review again", "--gate-deliverable", "contract", "--reopen" })]
+    [Xunit.InlineData("answer deadbeef \"Document --reopen here\"",
+        new[] { "answer", "deadbeef", "\"Document --reopen here\"" })]
+    [Xunit.InlineData("answer deadbeef Document --reopened",
+        new[] { "answer", "deadbeef", "Document --reopened" })]
+    public void SplitCommand_Answer_SeparatesOnlyStandaloneUnquotedReopen(string input, string[] expected)
+    {
+        Xunit.Assert.Equal(expected, CliArgumentParser.SplitCommand(input));
+    }
+
     [Xunit.Fact]
     public void GoalReplace_ExternalArgv_PreservesPredecessorAndFlags()
     {

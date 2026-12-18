@@ -4,6 +4,8 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 
 internal static partial class CliArgumentParser
 {
+private const string AnswerReopenFlag = "--reopen";
+
 public static IReadOnlyList<string> SplitCommand(string line)
 {
     var firstSpace = line.IndexOf(' ');
@@ -94,15 +96,14 @@ public static IReadOnlyList<string> SplitCommand(string line)
         return SplitGateSatisfiedCommand(command, remainder);
     }
 
-    if (command.Equals("ask", StringComparison.OrdinalIgnoreCase) || command.Equals("answer", StringComparison.OrdinalIgnoreCase))
+    if (command.Equals("ask", StringComparison.OrdinalIgnoreCase))
     {
-        if (command.Equals("ask", StringComparison.OrdinalIgnoreCase))
-        {
-            return SplitTaskTargetCommand(command, remainder, 1);
-        }
+        return SplitTaskTargetCommand(command, remainder, 1);
+    }
 
-        var (answerRemainder, gateFlags) = ExtractRepeatedValueFlag(remainder, "--gate-deliverable");
-        return [.. SplitTargetTextCommandWithFileFlags(command, answerRemainder, "--text-file"), .. gateFlags];
+    if (command.Equals("answer", StringComparison.OrdinalIgnoreCase))
+    {
+        return SplitAnswerCommand(command, remainder, extractReopen: true);
     }
 
     if (command.Equals("supersede", StringComparison.OrdinalIgnoreCase))
@@ -386,6 +387,20 @@ private static IReadOnlyList<string> SplitGateSatisfiedCommand(string command, s
     }
 
     return [command, parts[0], parts[1], evidence];
+}
+
+private static IReadOnlyList<string> SplitAnswerCommand(string command, string remainder, bool extractReopen)
+{
+    var (answer, gateFlags) = ExtractRepeatedValueFlag(remainder, "--gate-deliverable");
+    var withoutReopen = extractReopen
+        ? System.Text.RegularExpressions.Regex.Replace(answer,
+            "\"(?:\\\\.|[^\"\\\\])*\"|(?<reopen>(?:^|\\s)" + AnswerReopenFlag + "(?=\\s|$))",
+            match => match.Groups["reopen"].Success ? "" : match.Value,
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+        : answer;
+    IReadOnlyList<string> parts =
+        [.. SplitTargetTextCommandWithFileFlags(command, withoutReopen.Trim(), "--text-file"), .. gateFlags];
+    return withoutReopen.Length == answer.Length ? parts : [.. parts, AnswerReopenFlag];
 }
 
 private static (string Remainder, IReadOnlyList<string> Flags) ExtractRepeatedValueFlag(

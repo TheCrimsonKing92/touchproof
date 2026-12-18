@@ -815,7 +815,7 @@ The **Goal-scoped write path** column refers to the `IsGoalScopedWriteCommand` r
 | `recover` | No (whole-kernel transaction). | No |
 | `ask-goal` | No (dedicated whole-kernel transaction). | No |
 | `ask` | No (whole-kernel transaction). | No |
-| `answer` | No (whole-kernel transaction). | No |
+| `answer` or `answer --reopen` | No (whole-kernel transaction). Without `--reopen`, the answer may complete the asking task. | No |
 | `reassign-agent` | No (whole-kernel transaction). | No |
 | `re-delegate`, alias `redelegate` | No (whole-kernel transaction). | No |
 | `supersede` for a clarification answer | No (whole-kernel transaction). | No |
@@ -846,6 +846,8 @@ The **Goal-scoped write path** column refers to the `IsGoalScopedWriteCommand` r
 | `goal-refinement-run` (internal CLI entry point) | No (goal refinement attachment and outbox transactions). | No |
 | SQLite utility `set-goal-status` | No (offline row update). | No |
 | SQLite utility `requeue-task` | No (offline row update). | No |
+
+Use `pending --reopen` to preview the outcome without resolving any requests. Use `answer <request-id> <answer> --reopen` or `answer <request-id> --text-file <path> --reopen` to resolve an eligible clarification and return its asking task for another round. The answer becomes retry feedback and the submission invalidates dependent work. You can still record deliverables with `--gate-deliverable` on an eligible clarification.
 
 `revise --history`, `verification-plan` without replacement text, the report forms of `next --full` and `supervisor`, and the preview forms of `acceptance-queue`, `drain-goals`, and `goals-prune` are queries. Project state moves and `state-db-maintenance` operate on the database under their own maintenance procedures. Portfolio assignments such as `epic-assign` write portfolio data. The dashboard and demo seeding have separate writers.
 
