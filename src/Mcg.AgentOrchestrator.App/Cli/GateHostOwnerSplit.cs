@@ -22,9 +22,9 @@ internal static class GateHostOwnerSplit
         foreach (var gate in gates)
         {
             var rows = new List<HostAttributionSample>();
-            if (gate.ObservedAt is { } end)
+            if (gate is { ObservedAt: { } end, WallSeconds: { } wallSeconds })
             {
-                var ticks = Math.Max(0, gate.SampleCount) * HostAttributionSampler.SamplePeriod.Ticks;
+                var ticks = (long)Math.Round(wallSeconds * TimeSpan.TicksPerSecond);
                 var start = end.ToUniversalTime().AddTicks(-Math.Min(end.UtcTicks, ticks));
                 for (var i = LowerBound(ordered, start); i < ordered.Length && ordered[i].ObservedAt <= end; i++)
                 {
