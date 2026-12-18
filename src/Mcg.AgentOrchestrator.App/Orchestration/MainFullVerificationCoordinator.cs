@@ -359,8 +359,11 @@ internal static class IdleMainVerificationSoloProbe
             catch (AcceptanceArtifactWriterLeaseBusyException ex)
             {
                 var goalPrefix = goal.Id.Value[..8];
-                var hold = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified,
-                    $"acceptance artifact writer busy; retry on next conduct tick. {ex.Message}");
+                var decision = VerifyingStagePolicy.Evaluate(new(
+                    GoalLifecycleState.Verified, IsConductorTick: true, goal.Status,
+                    ArtifactWriterBusy: true, ArtifactWriterMessage: ex.Message));
+                var hold = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, decision.Reason)
+                    { Decision = decision.ToRecord() };
                 results[goal.Id.Value] = new(new(goal.Id.Value, goalPrefix, policy.Name, hold), null);
                 progress($"ADMISSION tick={tick} result=deferred reason=acceptance-artifact-writer-busy goal={goalPrefix} detail={ConductorDiagnosticText.SanitizeReason(ex.Message)}");
                 continue;

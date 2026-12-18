@@ -118,7 +118,7 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
         const string criterion = "The operator confirms the landing result.";
         const string path = "src/GoalWithReceipt.cs";
         using var scenario = new Scenario();
-        using var verification = scenario.Create();
+        var verification = scenario.Create();
         var child = scenario.StartAndClaim(verification);
         scenario.Now = Start.AddSeconds(37);
         var kernel = new AgentOrchestratorKernel();
@@ -179,7 +179,12 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
         Assert.Equal(senior.Id, loop.BypassSeniority.GoalId);
 
         BatchTickSummary? summary = null;
-        loop.Run(kernel, driver, Policy, NoStopPath(), maxIterations: 1, onTick: tick => summary = tick);
+        string? activeRunAtTickEnd = null;
+        loop.Run(kernel, driver, Policy, NoStopPath(), maxIterations: 1, onTick: tick =>
+        {
+            summary = tick;
+            activeRunAtTickEnd = verification.ActiveRunId;
+        });
 
         var progress = Assert.IsType<BatchTickSummary>(summary).ProgressLines!.ToArray();
         var expiry = Array.FindIndex(progress, line => line.Contains("reason=solo-baseline-repair-seniority-expired", StringComparison.Ordinal));
@@ -189,7 +194,7 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
         Assert.Equal(seed.Attempt.AttemptId, driver.ParallelAcceptanceAttemptCoordinator.TryReadLatest(goal.Id.Value)?.AttemptId);
         Assert.DoesNotContain(goal.Id, integratedGoals);
         Assert.Empty(goalLaunches);
-        Assert.Equal(child.RunId, verification.ActiveRunId);
+        Assert.Equal(child.RunId, activeRunAtTickEnd);
         Assert.Empty(scenario.Stopped);
         Assert.Equal(0, scenario.PermitReleases);
         Assert.Equal(0, scenario.Permit.CurrentCount);
