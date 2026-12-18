@@ -2852,7 +2852,7 @@ public sealed class LauncherScriptTests
             CopyLauncherEchoProbe(repositoryRoot), invocationPath);
     }
 
-    private static string CopyLauncherEchoProbe(string sandboxPath)
+    internal static string CopyLauncherEchoProbe(string sandboxPath)
     {
         const string probeName = "Mcg.AgentOrchestrator.IsolatedDotnetProbe";
         string[] files = [$"{probeName}.dll", $"{probeName}.deps.json", $"{probeName}.runtimeconfig.json"];

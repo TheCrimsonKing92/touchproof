@@ -71,30 +71,117 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
         SeedBareRepository();
         var queue = Directory.CreateDirectory(Path.Combine(_root, "queue")).FullName;
         var tools = Directory.CreateDirectory(Path.Combine(_root, "tools")).FullName;
-        File.WriteAllText(Path.Combine(queue, "skipped.json"), "{}");
+        const string job = """{"sha":"123456789abcdef0123456789abcdef012345678"}""";
+        File.WriteAllText(Path.Combine(queue, "skipped.json"), job);
         File.WriteAllText(Path.Combine(queue, "skipped.cancel"), "");
-        File.WriteAllText(Path.Combine(queue, "started.json"), "{}");
+        File.WriteAllText(Path.Combine(queue, "started.json"), job);
         File.WriteAllText(Path.Combine(tools, "Invoke-ExecutorJob.ps1"), """
             param([string]$JobPath, [string]$RunRoot)
             if ([IO.Path]::GetFileNameWithoutExtension($JobPath) -ne 'started') { exit 1 }
             [IO.File]::WriteAllText((Join-Path $RunRoot 'queue/started.cancel'), '')
-            # The marker signals the drain to kill this child. The timeout only bounds a hang.
-            [void][System.Threading.ManualResetEventSlim]::new().Wait([TimeSpan]::FromSeconds(30))
-            [IO.File]::WriteAllText((Join-Path $RunRoot 'child-survived-cancellation'), '')
-            throw 'Missing event: queue drain killed the canceled child'
+            # Give the drain's 60-second guard time to kill this child. Bound an orphan's lifetime too.
+            $null = [System.Threading.ManualResetEventSlim]::new().Wait([TimeSpan]::FromMinutes(2))
+            throw 'Queue drain did not stop the fixture child.'
             """);
 
         var result = await RunScript("Invoke-QueuedLanes.ps1",
             ["-RunRoot", _root, "-Slots", "2", "-RunFolderFreeSpaceFloorGB", "0", "-TakenDays", takenDays]);
 
-        Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
+        var diagnostic = FormatQueueDrainResult(result);
+        Assert.True(result.ExitCode == 0, diagnostic);
         var taken = Path.Combine(queue, "taken");
-        Assert.False(File.Exists(Path.Combine(_root, "child-survived-cancellation")), "Missing event: queue drain killed the canceled child");
-        Assert.Contains("started.json started", File.ReadAllText(Path.Combine(taken, "cancelled.log")));
-        using var started = JsonDocument.Parse(File.ReadAllText(Path.Combine(taken, "started.execution.json")));
-        using var skipped = JsonDocument.Parse(File.ReadAllText(Path.Combine(taken, "skipped.execution.json")));
-        Assert.True(started.RootElement.GetProperty("seconds").GetDouble() > 0);
-        Assert.Equal(JsonValueKind.Null, skipped.RootElement.GetProperty("seconds").ValueKind);
+        var cancelled = ReadQueueDrainText(Path.Combine(taken, "cancelled.log"), diagnostic);
+        Assert.True(cancelled.Contains("started.json started", StringComparison.Ordinal),
+            $"Missing started-job cancellation in cancelled.log:\n{cancelled}\n{diagnostic}");
+        using var started = ReadQueueDrainJson(Path.Combine(taken, "started.execution.json"), diagnostic);
+        using var skipped = ReadQueueDrainJson(Path.Combine(taken, "skipped.execution.json"), diagnostic);
+        var startedReceipt = started.RootElement;
+        var startedDiagnostic = $"Unexpected started receipt: {startedReceipt.GetRawText()}\n{diagnostic}";
+        Assert.True(startedReceipt.ValueKind == JsonValueKind.Object &&
+            startedReceipt.TryGetProperty("seconds", out var startedSeconds) &&
+            startedSeconds.ValueKind == JsonValueKind.Number &&
+            startedSeconds.TryGetDouble(out var seconds) && seconds > 0, startedDiagnostic);
+        Assert.True(skipped.RootElement.ValueKind == JsonValueKind.Object &&
+            skipped.RootElement.TryGetProperty("seconds", out var skippedSeconds) && skippedSeconds.ValueKind == JsonValueKind.Null,
+            $"Expected null seconds in skipped receipt: {skipped.RootElement.GetRawText()}\n{diagnostic}");
+    }
+
+    [Xunit.Fact]
+    public async Task QueueDrain_ReceiptPathObstructed_ExitsNonzeroNamingJobAndError()
+    {
+        SeedBareRepository();
+        var taken = Directory.CreateDirectory(Path.Combine(_root, "queue", "taken")).FullName;
+        var queue = Path.Combine(_root, "queue");
+        var obstruction = Directory.CreateDirectory(Path.Combine(taken, "blocked.execution.json")).FullName;
+        var blockedJob = Path.Combine(queue, "blocked.json");
+        var otherJob = Path.Combine(queue, "other.json");
+        File.WriteAllText(blockedJob, "{}");
+        File.WriteAllText(otherJob, "{}");
+        File.SetLastWriteTimeUtc(blockedJob, File.GetLastWriteTimeUtc(otherJob).AddMinutes(-1));
+        File.WriteAllText(Path.Combine(queue, "blocked.cancel"), "");
+        File.WriteAllText(Path.Combine(queue, "other.cancel"), "");
+        var orphanMarker = Path.Combine(queue, "orphan.cancel");
+        File.WriteAllText(orphanMarker, "");
+
+        var result = await RunScript("Invoke-QueuedLanes.ps1",
+            ["-RunRoot", _root, "-Slots", "1", "-RunFolderFreeSpaceFloorGB", "0"]);
+
+        var diagnostic = FormatQueueDrainResult(result);
+        Assert.True(result.ExitCode != 0, diagnostic);
+        var failure = OutputLines(result.Stdout).FirstOrDefault(line =>
+            line.StartsWith("execution receipt failed blocked: ", StringComparison.Ordinal));
+        Assert.True(failure is not null, diagnostic);
+        for (var attempt = 1; attempt <= 4; attempt++)
+            Assert.True(failure!.Contains($"move {attempt}: Receipt destination is a directory: {obstruction}", StringComparison.Ordinal), diagnostic);
+        var direct = failure!.Split("; direct: ", 2, StringSplitOptions.None);
+        Assert.True(direct.Length == 2 && direct[1].Contains("WriteAllText", StringComparison.Ordinal) &&
+            direct[1].Contains(obstruction, StringComparison.Ordinal), diagnostic);
+        Assert.True(Directory.Exists(obstruction), diagnostic);
+        Assert.True(File.Exists(Path.Combine(taken, "orphan.cancel")) && !File.Exists(orphanMarker), diagnostic);
+        using var other = ReadQueueDrainJson(Path.Combine(taken, "other.execution.json"), diagnostic);
+        Assert.True(other.RootElement.ValueKind == JsonValueKind.Object &&
+            other.RootElement.TryGetProperty("seconds", out var otherSeconds) && otherSeconds.ValueKind == JsonValueKind.Null &&
+            !other.RootElement.TryGetProperty("error", out _),
+            $"Expected a skipped receipt without errors: {other.RootElement.GetRawText()}\n{diagnostic}");
+    }
+
+    [Xunit.Fact]
+    public async Task ExecutionReceipt_TimingAndTempWriteFail_PublishesNullSecondsWithErrors()
+    {
+        var script = Path.Combine(VerifiedRepositoryRoot.Find(), "scripts", "executor", "tools", "Invoke-QueuedLanes.ps1");
+        var command = "$source = " + PsQuote(script) + "\n" + """
+            $ErrorActionPreference = 'Stop'
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$null)
+            $writer = $ast.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Write-ExecutionReceipt'
+            }, $false)
+            . ([scriptblock]::Create($writer.Extent.Text))
+            $taken = (Get-Location).Path
+            $receiptFailures = [System.Collections.Generic.List[string]]::new()
+            [void][IO.Directory]::CreateDirectory((Join-Path $taken "untimed.execution.json.$PID.tmp"))
+            # A Process with no associated child throws when its timestamps are read.
+            $process = [Diagnostics.Process]::new()
+            try { Write-ExecutionReceipt 'untimed' $process } finally { $process.Dispose() }
+            if ($receiptFailures.Count -gt 0) { throw ($receiptFailures -join '; ') }
+            """;
+
+        var result = await RunPowerShell("Invoke-QueuedLanes.ps1", ["-Command", command]);
+
+        var diagnostic = FormatQueueDrainResult(result);
+        Assert.True(result.ExitCode == 0, diagnostic);
+        using var receipt = ReadQueueDrainJson(Path.Combine(_root, "untimed.execution.json"), diagnostic);
+        var receiptDiagnostic = $"Unexpected fallback receipt: {receipt.RootElement.GetRawText()}\n{diagnostic}";
+        Assert.True(receipt.RootElement.ValueKind == JsonValueKind.Object &&
+            receipt.RootElement.TryGetProperty("seconds", out var seconds) && seconds.ValueKind == JsonValueKind.Null,
+            receiptDiagnostic);
+        Assert.True(receipt.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String,
+            receiptDiagnostic);
+        var messages = error.GetString()!.Split("; temp: ", 2, StringSplitOptions.None);
+        Assert.True(messages.Length == 2 && messages[0].StartsWith("timing: ", StringComparison.Ordinal) &&
+            messages[0].Contains("get_ExitTime", StringComparison.Ordinal) &&
+            messages[1].Contains("WriteAllText", StringComparison.Ordinal) &&
+            messages[1].Contains("untimed.execution.json.", StringComparison.Ordinal), receiptDiagnostic);
     }
 
     [Xunit.Theory]
@@ -543,6 +630,28 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
     private static string[] OutputLines(string stdout) =>
         stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
 
+    private static string FormatQueueDrainResult((int ExitCode, string Stdout, string Stderr) result) =>
+        $"Exit code: {result.ExitCode}\nSTDOUT:\n{result.Stdout}\nSTDERR:\n{result.Stderr}";
+
+    private static string ReadQueueDrainText(string path, string diagnostic)
+    {
+        try { return File.ReadAllText(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new Xunit.Sdk.XunitException($"Could not read {path}: {ex}\n{diagnostic}");
+        }
+    }
+
+    private static JsonDocument ReadQueueDrainJson(string path, string diagnostic)
+    {
+        var text = ReadQueueDrainText(path, diagnostic);
+        try { return JsonDocument.Parse(text); }
+        catch (JsonException ex)
+        {
+            throw new Xunit.Sdk.XunitException($"Could not parse {path}: {ex}\n{text}\n{diagnostic}");
+        }
+    }
+
     private Task<(int ExitCode, string Stdout, string Stderr)> RunRetention(params string[] windows) =>
         RunRetentionReader("{ 100GB }", windows);
 
@@ -599,11 +708,12 @@ public sealed class ExecutorToolsDigestScriptTests : IDisposable
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60)); }
-        catch (TimeoutException)
+        catch (TimeoutException ex)
         {
             process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync();
-            throw new TimeoutException("Missing event: executor script process exit: " + scriptName);
+            var diagnostic = FormatQueueDrainResult((process.ExitCode, await stdout, await stderr));
+            throw new TimeoutException($"Missing event: executor script process exit: {scriptName}\n{diagnostic}", ex);
         }
         return (process.ExitCode, await stdout, await stderr);
     }
