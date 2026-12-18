@@ -21,6 +21,7 @@ internal static partial class PlannerOutputContract
     private const int AppendAttempts = 4;
     private const int MinimumDistinctSectionWords = 8;
     private const int MaxOffendingLineChars = 200;
+    private const string MissingNewFileMarkerReason = "does not exist and is not marked as a new file";
     private static readonly string[] CandidatePathSuffixes = [".cs"];
 
     private static readonly (string Label, Regex Heading)[] RequiredSections =
@@ -984,7 +985,7 @@ internal static partial class PlannerOutputContract
 
                         var evidence = JsonSerializer.Serialize(new ResolvedCitationEvidence(citation, canonicalPath));
                         diagnostic = DescribeCitationFailure(plan, citation, citationStart,
-                            "does not exist and is not marked as a new file",
+                            MissingNewFileMarkerReason,
                             $" Tracked match `{canonicalPath}` is unavailable as an existing target citation in this checkout." +
                             $"{Environment.NewLine}{ResolvedCitationEvidencePrefix}{evidence}");
                         return false;
@@ -1057,7 +1058,7 @@ internal static partial class PlannerOutputContract
                         "could not be resolved because the checkout's tracked file list was unavailable",
                         " Cite the full repository-relative file path.")
                     : DescribeCitationFailure(plan, citation, citationStart,
-                        "does not exist and is not marked as a new file",
+                        MissingNewFileMarkerReason,
                         " No tracked file matches the short citation. Cite the full repository-relative file path." + casingSuggestion);
                 return false;
             }
@@ -1144,7 +1145,7 @@ internal static partial class PlannerOutputContract
                 ? string.Empty
                 : $" Did you mean `{suggestion}`?";
             diagnostic = DescribeCitationFailure(plan, citation, citationStart,
-                "does not exist and is not marked as a new file", suggestionText);
+                MissingNewFileMarkerReason, suggestionText);
             return false;
         }
 
@@ -1184,9 +1185,19 @@ internal static partial class PlannerOutputContract
     }
 
     private static string DescribeCitationFailure(
-        string plan, string citation, int start, string reason, string repair = "") =>
-        $"target citation '{citation}' {reason}; source span [{start}..{start + citation.Length})." +
-        $"{repair}{Environment.NewLine}Offending citation: '{citation}' {DescribeOffendingPlanLine(plan, start)}";
+        string plan, string citation, int start, string reason, string repair = "")
+    {
+        if (reason == MissingNewFileMarkerReason)
+        {
+            // Keep the marker guidance on the first line, before any structured evidence.
+            var firstLineEnd = repair.IndexOf(Environment.NewLine, StringComparison.Ordinal);
+            var insertionIndex = firstLineEnd < 0 ? repair.Length : firstLineEnd;
+            repair = repair.Insert(insertionIndex, " " + NewFileCitationMarkerRule.AcceptedMarkersSentence);
+        }
+
+        return $"target citation '{citation}' {reason}; source span [{start}..{start + citation.Length})." +
+            $"{repair}{Environment.NewLine}Offending citation: '{citation}' {DescribeOffendingPlanLine(plan, start)}";
+    }
 
     private static string[]? ReadTrackedCitationPaths(GitCli.GitResult result) =>
         result.Succeeded && !result.DrainTimedOut &&
