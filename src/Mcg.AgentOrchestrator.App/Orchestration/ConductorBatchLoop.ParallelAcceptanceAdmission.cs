@@ -211,12 +211,7 @@ internal sealed partial class ConductorBatchLoop
             }
             catch (AcceptanceArtifactWriterLeaseBusyException ex)
             {
-                state.Results[goal.Id.Value] = new ParallelLandingOutcome(
-                    ParallelAcceptanceHeld(
-                        goal,
-                        policy,
-                        $"acceptance artifact writer busy; retry on next conduct tick. {ex.Message}"),
-                    null);
+                state.Results[goal.Id.Value] = new(ArtifactWriterBusyHeld(goal, policy, ex), SlotIndex: null);
                 RecordParallelAcceptanceProgress(
                     $"ADMISSION tick={tick} result=deferred reason=acceptance-artifact-writer-busy goal={goal.Id.Value[..8]} detail={SanitizeReason(ex.Message)}",
                     changedGoalLines);
@@ -593,12 +588,7 @@ internal sealed partial class ConductorBatchLoop
             }
             catch (AcceptanceArtifactWriterLeaseBusyException ex)
             {
-                state.Results[goal.Id.Value] = new ParallelLandingOutcome(
-                    ParallelAcceptanceHeld(
-                        goal,
-                        policy,
-                        $"acceptance artifact writer busy; retry on next conduct tick. {ex.Message}"),
-                    null);
+                state.Results[goal.Id.Value] = new(ArtifactWriterBusyHeld(goal, policy, ex), SlotIndex: null);
                 RecordParallelAcceptanceProgress(
                     $"ADMISSION tick={tick} result=deferred reason=acceptance-artifact-writer-busy goal={goal.Id.Value[..8]} detail={SanitizeReason(ex.Message)}",
                     changedGoalLines);
@@ -632,4 +622,9 @@ internal sealed partial class ConductorBatchLoop
         }
         PassedPairReservation.FinishTick(tick, changedGoalLines);
     }
+
+    internal static ConductorAdvanceResult ArtifactWriterBusyHeld(
+        Goal goal, ConductorAutonomyPolicy policy, AcceptanceArtifactWriterLeaseBusyException exception) =>
+        ParallelAcceptanceHeld(goal, policy,
+            $"acceptance artifact writer busy; retry on next conduct tick. {exception.Message}", ConductorHoldOwner.AcceptanceQueue);
 }

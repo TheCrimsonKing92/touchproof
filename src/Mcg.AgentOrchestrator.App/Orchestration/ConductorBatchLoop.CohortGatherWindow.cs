@@ -80,11 +80,15 @@ internal sealed partial class ConductorBatchLoop
             return;
 
         results[ready.Id.Value] = new ParallelLandingOutcome(
-            ParallelAcceptanceHeld(ready, policy, "Gathering a compatible in-review acceptance cohort partner."),
+            CohortGatherHeld(ready, policy),
             SlotIndex: null);
         RecordParallelAcceptanceProgress(
             $"ACCEPTANCE_COHORT tick={tick} outcome=gathering goal={ready.Id.Value[..8]} " +
             $"partners={string.Join(',', partners.Select(id => id[..8]))} remaining_seconds={decision.RemainingSeconds}",
             changedGoalLines);
     }
+
+    internal static ConductorAdvanceResult CohortGatherHeld(Goal goal, ConductorAutonomyPolicy policy) =>
+        ParallelAcceptanceHeld(goal, policy,
+            "Gathering a compatible in-review acceptance cohort partner.", ConductorHoldOwner.AcceptanceQueue);
 }
