@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
@@ -14,6 +15,7 @@ internal sealed class WorktreeScanCache(
     private volatile bool _active;
     private long _scans;
     private long _cacheHits;
+    private long _scanWallTicks;
 
     internal static WorktreeScanCache? Current =>
         ActiveCache.Value is { _active: true } cache ? cache : null;
@@ -21,6 +23,7 @@ internal sealed class WorktreeScanCache(
     internal Func<string, string?> EnvironmentReader { get; } = environment ?? Environment.GetEnvironmentVariable;
     internal long Scans => Interlocked.Read(ref _scans);
     internal long CacheHits => Interlocked.Read(ref _cacheHits);
+    internal TimeSpan ScanWallTime => TimeSpan.FromTicks(Interlocked.Read(ref _scanWallTicks));
     internal string Format() => string.Create(CultureInfo.InvariantCulture, $"worktree-scan:{Scans}:{CacheHits}");
 
     internal IDisposable Activate()
@@ -64,7 +67,16 @@ internal sealed class WorktreeScanCache(
                 return Count(hit: true) ? cached : null;
 
             if (!Count(hit: false)) return null;
-            var scan = WorktreeChangeSetScanner.ReadSharedScan(canonicalRoot, readEnvironment, resolveHeadTree, site);
+            WorktreeChangeSetScanner.SharedScan scan;
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                scan = WorktreeChangeSetScanner.ReadSharedScan(canonicalRoot, readEnvironment, resolveHeadTree, site);
+            }
+            finally
+            {
+                Interlocked.Add(ref _scanWallTicks, Stopwatch.GetElapsedTime(started).Ticks);
+            }
             var after = ReadIndexIdentity(canonicalRoot);
             entry.Reusable = after is not null && after == before;
             entry.Identity = after;

@@ -34,7 +34,6 @@ internal sealed partial class ConductorBatchLoop
         var scope = ActivateDiagnosticTime(_stepLedger.Activate());
         _tickGitWindow = _gitCensus?.OpenWindow("tick");
         _tickGitTimer = _gitCensus is null ? null : StartDiagnosticTimer();
-        _stepLedger.StartWorktreeScanTiming();
         return new ConductorTickGitScope(scope, _tickGitWindow, _stepLedger, tick);
     }
     private string FormatWalkSteps(TimeSpan elapsed, TimeSpan cpu) =>
