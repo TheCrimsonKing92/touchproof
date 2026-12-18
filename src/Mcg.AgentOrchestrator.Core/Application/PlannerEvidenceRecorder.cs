@@ -102,7 +102,8 @@ internal sealed class PlannerEvidenceRecorder(
 
             // Requests are not authority. Validate the entire ownership delta now,
             // but publish it only after the host accepts this Planner round.
-            var ownershipDiagnostic = PlanOwnership(goal, task, batch, dispatchBriefVersion, clock.UtcNow, out _);
+            var ownershipDiagnostic = PlanOwnership(goal, task, batch, dispatchBriefVersion, clock.UtcNow, out _) ??
+                RefuseWorkerDeclaredOperatorEvidence(goal, batch, dispatchBriefVersion);
             if (ownershipDiagnostic is not null) return ownershipDiagnostic;
 
             foreach (var (directive, identity) in items)
@@ -135,6 +136,32 @@ internal sealed class PlannerEvidenceRecorder(
             blocksActiveWork = kernel.GetPendingBlockingHumanInput(goal.Id).Any(item => item.TaskId == task.Id) ||
                 batch.Directives.Any(directive => directive.Kind == HumanWaitKind.PlannerBriefAmendment);
         }
+        return null;
+    }
+
+    private static string? RefuseWorkerDeclaredOperatorEvidence(Goal goal, HumanInputDirectiveParseResult batch,
+        int? briefVersion)
+    {
+        if (briefVersion is null || goal.AuthoritativeRefinedSpecVersion is not { } version) return null;
+
+        foreach (var directive in batch.Directives)
+        {
+            if (directive.Kind == HumanWaitKind.PlannerBriefAmendment || directive.PlannerEvidence is not { } payload ||
+                !string.Equals(payload.Owner, "operator", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var criterionIndex = payload.CriterionIndex - 1;
+            var declared = AcceptanceCriterionOwnershipMarker.ResolveDeclaredEvidenceOwner(version.Spec.AcceptanceCriteria[criterionIndex]);
+            if (declared.Kind != DeclaredEvidenceOwnerKind.Worker) continue;
+
+            if (goal.CriterionEvidenceObligations.Any(item =>
+                    item.CriterionVersion == version.Version && item.CriterionIndex == criterionIndex &&
+                    item.State != CriterionEvidenceState.Repaired && item.Owner == CriterionEvidenceOwner.Operator &&
+                    item.Provenance.StartsWith("operator mapping by ", StringComparison.Ordinal))) continue;
+
+            return $"Planner evidence criterion {payload.CriterionIndex} declares worker owner {declared.Role}. " +
+                "Drop the operator request for this criterion because a worker-owned criterion needs no evidence request, and re-emit the batch.";
+        }
+
         return null;
     }
 
