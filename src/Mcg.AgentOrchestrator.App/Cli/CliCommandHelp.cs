@@ -38,7 +38,7 @@ internal static class CliCommandHelp
     private const string AttentionShowSyntax = AttentionHistorySyntax + " [--limit <n>] " + AttentionShowTargetSyntax;
     private const string AttentionDismissSyntax = "attention dismiss --item <item-id or full human-input request id> | attention dismiss [--goal] <goal-id-prefix> (collaboration items and human-input requests)";
     private const string AttentionInlineAnswerSyntax = "attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> <answer> [--amendment accept|decline]";
-    private const string AttentionFileAnswerSyntax = "attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> --text-file <path> [--operator-actor <id>] [--actor-kind Human|Agent] [--evidence <ref>] [--precedent <ref>] [--amendment accept|decline]";
+    private const string AttentionFileAnswerSyntax = "attention answer [<goal-id-prefix>] <clarification-id|human-wait-request-id> --text-file <path> [--operator-actor <id>] [--actor-kind Human|Agent] [--evidence <ref>] [--precedent <ref>] [--amendment accept|decline] (--amendment may precede or follow --text-file)";
     private const string AttentionVerdictSyntax = " [--verdict passed|failed]";
     private const string AttentionGrantSyntax = " [--grant-file <path> --grant-purpose <text> [--grant-new]]";
     private const string AttentionMapSyntax = " [--map-criterion <number> --map-owner <acceptance|operator>]";
