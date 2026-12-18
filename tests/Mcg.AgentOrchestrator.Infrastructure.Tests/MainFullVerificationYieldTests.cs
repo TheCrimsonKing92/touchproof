@@ -168,6 +168,7 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
     private static ConductorDriver MakeAcceptanceDriver(Scenario scenario,
         Action<ConductorParallelAcceptanceOwnedProcessLaunch> onLaunch, bool goalReady = true) =>
         MakeDriver(getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+            runAcceptanceWithSlot: (_, _) => AcceptanceVerificationSummary.PassedWithNoUnmetCriteria,
             getAcceptanceSlotCount: _ => 1, getLandingFileScopes: _ => ["src/GoalOnly.cs"],
             resolveAcceptanceHeads: _ => (Second, First), mergeTrainsEnabled: false,
             tryAcquireEvidenceMutationLease: (_, operation) =>
