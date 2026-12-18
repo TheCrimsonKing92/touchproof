@@ -37,6 +37,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var forcedStopLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorSupervisorForcedStopSparesGateTests).FullName!));
         Assert.StartsWith("ProcessSpawning ", forcedStopLane.Name, StringComparison.Ordinal);
+        var imageAccountingLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(GateJobImageAccountingTests).FullName!));
+        Assert.StartsWith("ProcessSpawning ", imageAccountingLane.Name, StringComparison.Ordinal);
         var slowVisitLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorBatchLoopTestsSlowGoalVisitRecord).FullName!));
         Assert.StartsWith("DotnetBuildSlots ", slowVisitLane.Name, StringComparison.Ordinal);
