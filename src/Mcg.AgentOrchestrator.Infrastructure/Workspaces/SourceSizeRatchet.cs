@@ -755,7 +755,7 @@ internal static class SourceSizeRatchet
             // Goal f0223769: report acceptance census read failures once per tick across batch and fallback admission.
             // Goal dfe3e2e6: wire the drain admission rule into the loop and share the acceptance batch phases.
             // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
-            new SourceClassCeiling("ConductorBatchLoop", 7488, 49),
+            new SourceClassCeiling("ConductorBatchLoop", 7487, 49),
             // Goal ec8903af moved the goal-prefix parser to CliGoalPrefixArguments.
             // Goal cd1f6380 adds four lines at the owning transaction boundary, forwarding both
             // registrars and invoking actions after commit; list behavior lives in PostCommitActions.
