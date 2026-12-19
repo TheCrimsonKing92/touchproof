@@ -24,7 +24,7 @@ public sealed class TaskIntentDispatchAdmissionTests
         var intent = await seed.Store.EnqueueAsync(seed.Intent(verb));
         var reopened = seed.Reopen();
         Xunit.Assert.Equal(OperatorIntentStatus.Pending, intent.Status);
-        Xunit.Assert.Equal(seed.Now.AddMinutes(5), intent.AdmissionExpiresAt);
+        Xunit.Assert.Equal(seed.Now.AddMinutes(60), intent.AdmissionExpiresAt);
         Xunit.Assert.Contains(seed.Task.Id.Value, reopened.ListHeldTaskIds(seed.Goal.Id.Value));
         var launches = 0;
         var denial = Xunit.Assert.Throws<TaskIntentDispatchSuppressedException>(() =>
@@ -262,11 +262,13 @@ public sealed class TaskIntentDispatchAdmissionTests
         using var seed = new Scenario();
         var intent = await seed.Store.EnqueueAsync(seed.ManualVerification());
         await seed.Store.ClaimNextAsync(seed.Goal.Id.Value, OperatorIntentCoordinator.ClaimOwner);
-        seed.Now = seed.Now.AddMinutes(6);
+        seed.Now = seed.Now.AddMinutes(61);
         var coordinator = new OperatorIntentCoordinator(seed.Reopen(), utcNow: () => seed.Now);
         coordinator.ExecutePending(seed.Kernel, seed.Goal);
         coordinator.ExecutePending(seed.Kernel, seed.Goal);
-        Xunit.Assert.Equal(OperatorIntentStatus.Rejected, (await seed.Store.GetAsync(intent.Id))!.Status);
+        var rejected = (await seed.Store.GetAsync(intent.Id))!;
+        Xunit.Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
+        Xunit.Assert.Equal("Rejected: task-intent-admission-expired bound=wall-ceiling.", rejected.Outcome);
         Xunit.Assert.Empty(seed.Store.ListHeldTaskIds(seed.Goal.Id.Value));
         Xunit.Assert.DoesNotContain(seed.Goal.Timeline, item => item.OperatorIntentApplied?.IntentId == intent.Id);
     }
@@ -278,7 +280,7 @@ public sealed class TaskIntentDispatchAdmissionTests
         var intent = await seed.Store.EnqueueAsync(seed.ManualVerification());
         new OperatorIntentCoordinator(seed.Store, utcNow: () => seed.Now).ExecutePending(seed.Kernel, seed.Goal);
         await seed.Repository.SaveAsync(seed.Kernel); // crash before inbox completion
-        seed.Now = seed.Now.AddMinutes(6);
+        seed.Now = seed.Now.AddMinutes(61);
         var restored = await seed.Repository.LoadAsync();
         new OperatorIntentCoordinator(seed.Reopen(), utcNow: () => seed.Now)
             .ExecutePending(restored, restored.GetGoal(seed.Goal.Id));
@@ -501,11 +503,11 @@ public sealed class TaskIntentDispatchAdmissionTests
         Xunit.Assert.Equal(intent.Id, claimed!.Id);
         if (expireIntent)
         {
-            seed.Now = seed.Now.AddMinutes(6);
+            seed.Now = seed.Now.AddMinutes(61);
             var coordinator = new OperatorIntentCoordinator(seed.Reopen(), utcNow: () => seed.Now);
             coordinator.ExecutePending(seed.Kernel, seed.Goal);
             coordinator.ExecutePending(seed.Kernel, seed.Goal);
-            Xunit.Assert.Equal("Rejected: task-intent-admission-expired.", (await seed.Store.GetAsync(intent.Id))!.Outcome);
+            Xunit.Assert.Equal("Rejected: task-intent-admission-expired bound=wall-ceiling.", (await seed.Store.GetAsync(intent.Id))!.Outcome);
             Xunit.Assert.DoesNotContain(seed.Goal.Timeline, item => item.OperatorIntentApplied?.IntentId == intent.Id);
         }
         else
