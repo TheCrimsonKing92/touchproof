@@ -17,6 +17,7 @@ internal static class FocusedEvidenceTestlessClassSelection
         var result = new List<(string Target, string Project, FocusedEvidenceFilter? Filter)>();
         var omissions = new List<FocusedEvidenceDroppedSelection>(priorDrops);
         var discoveries = new Dictionary<string, Discovery?>(StringComparer.OrdinalIgnoreCase);
+        var traitFiltered = validated as FocusedEvidenceTraitExcludedSelection.TraitFilteredSelections;
         foreach (var item in validated)
         {
             if (item.Filter is not { } filter ||
@@ -54,7 +55,15 @@ internal static class FocusedEvidenceTestlessClassSelection
                     .Select(token => token.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 foreach (var owner in owners)
                 {
-                    if (selected.Add(owner))
+                    if (!selected.Add(owner)) continue;
+                    var reasons = traitFiltered?.ProveExcluded(item.Project, filter, owner);
+                    if (reasons is { Count: > 0 })
+                    {
+                        if (!priorDrops.Any(drop => drop.Target == item.Target && drop.Project == item.Project &&
+                            drop.Selection.Equals(owner, StringComparison.OrdinalIgnoreCase) && drop.Reasons.SequenceEqual(reasons)))
+                            omissions.Add(new(item.Target, item.Project, owner, reasons));
+                    }
+                    else
                         retained.Add(new(owner, $"FullyQualifiedName~{owner}", FocusedEvidenceTokenKind.Class, owner, owner));
                 }
             }

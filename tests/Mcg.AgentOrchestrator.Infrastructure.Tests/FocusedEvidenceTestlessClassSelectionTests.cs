@@ -530,6 +530,45 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
             coverage.DroppedSelections.Select(drop => Assert.Single(drop.Reasons)));
     }
 
+    [Theory]
+    [InlineData("HostIntegration", "")]
+    [InlineData("Local", "&Category!=Local")]
+    public void MappedOwners_HonorTheSameTraitExclusionsAsDirectSelectors(string category, string constraint)
+    {
+        using var fixture = new Fixture();
+        fixture.Write($$"""
+            public static class SupportHelper { public static int Value() => 1; }
+            public class HostTests
+            {
+                [Xunit.Fact, Xunit.Trait("Category", "{{category}}")]
+                public void Uses() => SupportHelper.Value();
+            }
+            """);
+
+        Assert.Empty(fixture.Plan("HostTests" + constraint, out var direct));
+        var traitReason = $"excluded-by-trait:Category={category}";
+        Assert.Equal(traitReason, Assert.Single(Assert.Single(direct.DroppedSelections!).Reasons));
+
+        Assert.Empty(fixture.Plan("SupportHelper" + constraint, out var allExcluded));
+        var helperDrop = Assert.Single(allExcluded.DroppedSelections!, drop => drop.Selection == "SupportHelper");
+        Assert.Equal(Reason, Assert.Single(helperDrop.Reasons));
+        Assert.Equal(["HostTests"], helperDrop.OwningClasses);
+        var ownerDrop = Assert.Single(allExcluded.DroppedSelections!, drop => drop.Selection == "HostTests");
+        Assert.Equal(traitReason, Assert.Single(ownerDrop.Reasons));
+
+        Assert.Empty(fixture.Plan("(SupportHelper|HostTests)" + constraint, out var alsoDirect));
+        Assert.Equal(["HostTests", "SupportHelper"], alsoDirect.DroppedSelections!.Select(drop => drop.Selection));
+
+        fixture.Write("""
+            public class CallerTests { [Xunit.Fact] public void Uses() => SupportHelper.Value(); }
+            """, "Caller.cs");
+        var check = Assert.Single(fixture.Plan("SupportHelper" + constraint, out var mixed));
+        Assert.Equal("CallerTests", Assert.Single(check.FocusedEvidenceTokens,
+            token => token.Kind == FocusedEvidenceTokenKind.Class).Value);
+        Assert.Equal(["CallerTests", "HostTests"],
+            Assert.Single(mixed.DroppedSelections!, drop => drop.Selection == "SupportHelper").OwningClasses);
+    }
+
     [Fact]
     public void MixedMethodArmAndNegativeTokens_RemainUnchanged()
     {
