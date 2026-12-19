@@ -42,6 +42,42 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NestedProjectDeclarations_DoNotContributeOwners(bool includeLocalCaller)
+    {
+        using var fixture = new Fixture();
+        fixture.Write("""
+            public abstract class SupportHelper { public static int Value() => 1; }
+            public partial class ParentTests { [Xunit.Fact] public void Runs() {} }
+            public partial class NestedTests { private int Read() => SupportHelper.Value(); }
+            public partial class Bridge {}
+            public class IndirectTests : Bridge { [Xunit.Fact] public void Runs() {} }
+            """);
+        var nestedDirectory = Path.Combine(fixture.Root, Path.GetDirectoryName(Project)!, "Fixtures", "NestedProject");
+        Directory.CreateDirectory(Path.Combine(nestedDirectory, "Sources"));
+        File.WriteAllText(Path.Combine(nestedDirectory, "NestedProject.csproj"), "<Project />");
+        fixture.Write("""
+            public class NestedCallerTests : SupportHelper { [Xunit.Fact] public void Uses() => SupportHelper.Value(); }
+            public partial class ParentTests { private int Read() => SupportHelper.Value(); }
+            public partial class NestedTests { [Xunit.Fact] public void Runs() {} }
+            public partial class Bridge : SupportHelper {}
+            """, "Fixtures/NestedProject/Sources/Nested.cs");
+        if (includeLocalCaller)
+            fixture.Write("""
+                public class LocalTests { [Xunit.Fact] public void Uses() => SupportHelper.Value(); }
+                """, "Fixtures/Local.cs");
+
+        var checks = fixture.Plan("SupportHelper", out var coverage);
+
+        var helperDrop = Assert.Single(coverage.DroppedSelections!, drop => drop.Selection == "SupportHelper");
+        string[] expectedOwners = includeLocalCaller ? ["LocalTests"] : [];
+        Assert.Equal(expectedOwners, helperDrop.OwningClasses ?? []);
+        AssertDrop(coverage);
+        Assert.Equal(expectedOwners, checks.SelectMany(check => check.FocusedEvidenceTokens).Select(token => token.Value));
+    }
+
+    [Theory]
     [InlineData("HelperBase")]
     [InlineData("HelperBase|FirstTests")]
     public void AbstractBase_MapsToBothSubclassesOnce(string request)

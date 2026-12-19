@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -80,11 +81,13 @@ internal static class FocusedEvidenceTestlessClassSelection
         try
         {
             var store = FocusedEvidenceDeclarationFactStore.Current;
+            var projectDirectory = Path.GetDirectoryName(project)!;
             var files = FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(worktreePath, project)
                 .Select(path =>
                 {
                     var facts = store.Read(path, worktreePath, out var source);
-                    return (Facts: facts, Snapshot: new SourceSnapshot(path, source));
+                    var belongsToProject = RepositoryProjectOwnership.FindNestedProjectFile(worktreePath, projectDirectory, path) is null;
+                    return (Facts: facts, Snapshot: new SourceSnapshot(path, source), BelongsToProject: belongsToProject);
                 }).ToArray();
             if (files.Length == 0 || files.Any(file => file.Facts.ContainsDiagnostics)) return null;
             var hasGlobalUsingAlias = files.Any(file =>
@@ -94,14 +97,16 @@ internal static class FocusedEvidenceTestlessClassSelection
                 var hasUsingAlias = hasGlobalUsingAlias || file.Facts.Usings.Any(item => item.HasAlias);
                 var hasNonGlobalUsingImport = file.Facts.Usings.Any(item => !item.IsGlobal && !item.HasAlias);
                 return file.Facts.Types.Select(type =>
-                    new SourceDeclaration(type, file.Facts.ContainsDirectives, hasUsingAlias, hasNonGlobalUsingImport));
+                    new SourceDeclaration(type, file.Facts.ContainsDirectives, hasUsingAlias, hasNonGlobalUsingImport,
+                        file.BelongsToProject));
             }).ToArray();
             var tests = declarations.SelectMany(declaration => declaration.Type.TestMethodNames
                 .Select(name => declaration.Type.QualifiedName + "." + name)).ToArray();
             // With no recognised tests, this may be another framework or custom-attribute-only project.
             if (tests.Length == 0) return null;
 
-            var ownerIdentities = declarations.GroupBy(declaration => declaration.Type.QualifiedName, StringComparer.Ordinal)
+            var ownerIdentities = declarations.Where(declaration => declaration.BelongsToProject)
+                .GroupBy(declaration => declaration.Type.QualifiedName, StringComparer.Ordinal)
                 .Where(parts => parts.Any(part => !part.Type.TestMethodNames.IsEmpty) &&
                     parts.All(part => part.Type.IsClassOrNonStructRecord &&
                         part.Type.Shape is { IsNested: false, HasTypeParameters: false }))
@@ -109,7 +114,8 @@ internal static class FocusedEvidenceTestlessClassSelection
             return new(
                 files.Where(file => file.Facts.ContainsDirectives).Select(file => file.Snapshot.Text).ToArray(),
                 declarations, tests, ownerIdentities,
-                files.Where(file => file.Facts.Types.Any(type => ownerIdentities.Contains(type.QualifiedName)))
+                files.Where(file => file.BelongsToProject &&
+                    file.Facts.Types.Any(type => ownerIdentities.Contains(type.QualifiedName)))
                     .Select(file => file.Snapshot).ToArray());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -119,7 +125,7 @@ internal static class FocusedEvidenceTestlessClassSelection
     }
 
     private sealed record SourceDeclaration(FocusedEvidenceDeclarationFacts.DeclaredType Type,
-        bool ContainsDirectives, bool HasUsingAlias, bool HasNonGlobalUsingImport);
+        bool ContainsDirectives, bool HasUsingAlias, bool HasNonGlobalUsingImport, bool BelongsToProject);
 
     private sealed record SourceSnapshot(string Path, string Text);
 
@@ -153,10 +159,11 @@ internal static class FocusedEvidenceTestlessClassSelection
 
         internal string[] FindOwners(string selector)
         {
-            var helpers = MatchingIdentities(selector).ToArray();
-            var helperIdentities = helpers.Select(identity => identity.Key).ToHashSet(StringComparer.Ordinal);
-            var helperNames = helpers.SelectMany(identity => identity)
-                .Select(declaration => declaration.Type.SimpleName).ToHashSet(StringComparer.Ordinal);
+            var helpers = MatchingIdentities(selector).SelectMany(identity => identity)
+                .Where(declaration => declaration.BelongsToProject).ToArray();
+            if (helpers.Length == 0) return [];
+            var helperIdentities = helpers.Select(declaration => declaration.Type.QualifiedName).ToHashSet(StringComparer.Ordinal);
+            var helperNames = helpers.Select(declaration => declaration.Type.SimpleName).ToHashSet(StringComparer.Ordinal);
             var owners = OwnerIdentities.Where(owner => DerivesFromAny(owner, helperIdentities))
                 .ToHashSet(StringComparer.Ordinal);
 
@@ -198,7 +205,8 @@ internal static class FocusedEvidenceTestlessClassSelection
                 if (!visited.Add(current)) continue;
                 foreach (var declaration in _declarationsByIdentity[current])
                 {
-                    if (declaration.HasUsingAlias || declaration.Type.Shape.BaseTypeNames.IsDefaultOrEmpty) continue;
+                    if (!declaration.BelongsToProject || declaration.HasUsingAlias ||
+                        declaration.Type.Shape.BaseTypeNames.IsDefaultOrEmpty) continue;
                     foreach (var name in declaration.Type.Shape.BaseTypeNames)
                     {
                         if (ResolveBase(name, declaration) is not { } baseIdentity) continue;
