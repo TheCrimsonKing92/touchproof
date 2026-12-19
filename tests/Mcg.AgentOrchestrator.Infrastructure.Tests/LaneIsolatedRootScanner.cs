@@ -8,26 +8,37 @@ internal static class LaneIsolatedRootScanner
 {
     internal const string RootVariable = "MCG_DOTNET_ISOLATED_ROOT";
 
+    // laneName is either one lane ("DotnetBuildSlots 1") or an isolation constraint name
+    // ("GoalAcceptanceVerifier"), which selects every numbered lane of that constraint.
     internal static Type[] ResolveLaneClasses(string repository, string laneName, Assembly assembly)
     {
         Assert.True(File.Exists(Path.Combine(repository, "config", "acceptance-manifest.json")),
             $"Acceptance manifest missing under '{repository}'.");
         var settings = AcceptanceGateEngineSettings.Load(repository);
-        var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, repository).Lanes;
-        var lane = Assert.Single(lanes,
-            item => item.Name == laneName);
+        var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, repository).Lanes
+            .Where(item => item.Name == laneName || IsNumberedLaneOf(item.Name, laneName))
+            .ToArray();
+        Assert.NotEmpty(lanes);
         var testTypes = assembly.GetTypes()
             .Where(type => !type.IsAbstract && !type.ContainsGenericParameters && (type.IsPublic || type.IsNestedPublic))
             .Where(type => type.GetMethods().Any(method => method.GetCustomAttributes(inherit: true)
                 .Any(attribute => attribute is Xunit.FactAttribute or Xunit.TheoryAttribute)))
             .ToArray();
-        ValidateFilter(lane.Filter, testTypes);
-        var matches = AcceptanceLaneMembership.CreateClassMatcher(lane);
-        var classes = testTypes.Where(type => matches(type.FullName!))
-            .ToArray();
+        var classes = new List<Type>();
+        foreach (var lane in lanes)
+        {
+            ValidateFilter(lane.Filter, testTypes);
+            var matches = AcceptanceLaneMembership.CreateClassMatcher(lane);
+            classes.AddRange(testTypes.Where(type => matches(type.FullName!)));
+        }
+
         Assert.NotEmpty(classes);
-        return classes;
+        return classes.Distinct().ToArray();
     }
+
+    private static bool IsNumberedLaneOf(string lane, string constraint) =>
+        lane.Length > constraint.Length + 1 && lane.StartsWith(constraint + " ", StringComparison.Ordinal) &&
+        lane.AsSpan(constraint.Length + 1).IndexOfAnyExceptInRange('0', '9') < 0;
 
     internal static void VerifyCollections(Type[] classes, Func<Type, bool> isIsolated,
         IReadOnlyDictionary<Type, string> collectionExceptions, string expectedCollection)
