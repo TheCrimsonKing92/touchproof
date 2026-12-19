@@ -39,6 +39,19 @@ public abstract class AcceptanceCohortWorkflowBackgroundSupport : AcceptanceCoho
 
     internal const string LongTrainCandidateRecipeKey = "long-train-candidates";
 
+    internal sealed class VerifierStartHookContext(ConductorDriver driver, AgentOrchestratorKernel kernel)
+    {
+        private readonly TaskCompletionSource<IReadOnlyList<string>> _firstTickProgressLines =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal ConductorDriver Driver { get; } = driver;
+        internal AgentOrchestratorKernel Kernel { get; } = kernel;
+        internal Task<IReadOnlyList<string>> FirstTickProgressLines => _firstTickProgressLines.Task;
+
+        internal void PublishFirstTickProgressLines(IReadOnlyList<string> lines) =>
+            _firstTickProgressLines.TrySetResult(lines);
+    }
+
     internal static CohortCandidateTemplate.PreparedRepository CopyLongTrainCandidates(CohortCandidateTemplate template) =>
         template.Copy(LongTrainCandidateRecipeKey, 2, (preparedRepo, ids) =>
         {
@@ -48,7 +61,10 @@ public abstract class AcceptanceCohortWorkflowBackgroundSupport : AcceptanceCoho
         });
 
     private protected void AssertLongTrainGateLandsBothGoals(
-        int iteration = 1, Action? whileGateHeld = null, CohortCandidateTemplate? template = null)
+        int iteration = 1,
+        Action? whileGateHeld = null,
+        CohortCandidateTemplate? template = null,
+        Func<VerifierStartHookContext, Task>? beforeVerifierStart = null)
     {
         var copy = template is null ? null : CopyLongTrainCandidates(template);
         var repo = copy?.Repo ?? CreateReducedAcceptanceCohortRepository();
@@ -57,6 +73,9 @@ public abstract class AcceptanceCohortWorkflowBackgroundSupport : AcceptanceCoho
         using var gateRelease = new ManualResetEventSlim();
         var cleanupContext = CreateIsolatedCleanupContext(repo);
         ConductorDriver? driver = null;
+        VerifierStartHookContext? hookContext = null;
+        Task? backgroundGate = null;
+        var startCallbackInvoked = false;
         DrainedTeardown teardown;
         try
         {
@@ -99,8 +118,24 @@ public abstract class AcceptanceCohortWorkflowBackgroundSupport : AcceptanceCoho
                 AgentCatalog.Default().Agents,
                 WorkerProfileCatalog.Default(),
                 cleanupHooks: cleanupContext.Hooks);
-            Task? backgroundGate = null;
-            driver.SetCohortGateBackgroundStartForTests(action => backgroundGate = Task.Run(action));
+            hookContext = beforeVerifierStart is null ? null : new VerifierStartHookContext(driver, kernel);
+            driver.SetCohortGateBackgroundStartForTests(action =>
+            {
+                startCallbackInvoked = true;
+                if (beforeVerifierStart is null)
+                {
+                    backgroundGate = Task.Run(action);
+                    return;
+                }
+
+                var hookedGate = new Task<Task>(async () =>
+                {
+                    await beforeVerifierStart(hookContext!);
+                    action();
+                });
+                backgroundGate = hookedGate.Unwrap();
+                hookedGate.Start(TaskScheduler.Default);
+            });
             var trainStore = new MergeTrainAcceptanceStore(
                 Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
             var stopPath = Path.Combine(repo, "stop-does-not-exist");
@@ -130,7 +165,8 @@ public abstract class AcceptanceCohortWorkflowBackgroundSupport : AcceptanceCoho
                         return;
                     }
 
-                    Assert.True(gateStarted.Wait(TimeSpan.FromSeconds(10)), "The controlled train verifier did not start.");
+                    hookContext?.PublishFirstTickProgressLines(tick.ProgressLines?.ToArray() ?? []);
+                    AssertVerifierStarted(gateStarted, tick, startCallbackInvoked, backgroundGate);
                     intentStore.EnqueueAsync(new OperatorIntentRecord(
                         intentId,
                         "cohort-running-progress-key",
@@ -260,13 +296,44 @@ public abstract class AcceptanceCohortWorkflowBackgroundSupport : AcceptanceCoho
         finally
         {
             gateRelease.Set();
+            // Release hooks waiting for the first tick if setup failed before it returned.
+            hookContext?.PublishFirstTickProgressLines([]);
+            // A failed hook can finish without running the action that settles the driver's registration.
             teardown = RemoveAfterObservedDrain(
-                () => driver is null || driver.GetActiveAcceptanceCohortCapacity().ActiveRootCount == 0,
+                () => driver is null ||
+                      (hookContext is not null && backgroundGate is ({ IsFaulted: true } or { IsCanceled: true })) ||
+                      driver.GetActiveAcceptanceCohortCapacity().ActiveRootCount == 0,
                 "long-train background run completed before fixture removal",
                 TimeSpan.FromSeconds(30),
                 () => { if (File.Exists(trx)) File.Delete(trx); },
                 () => DeleteDirectory(repo));
         }
         teardown.AssertDrained();
+    }
+
+    private static void AssertVerifierStarted(
+        ManualResetEventSlim gateStarted, BatchTickSummary tick, bool startCallbackInvoked, Task? backgroundGate)
+    {
+        if (startCallbackInvoked && backgroundGate is not null)
+        {
+            WaitHandle.WaitAny([gateStarted.WaitHandle, ((IAsyncResult)backgroundGate).AsyncWaitHandle]);
+            if (gateStarted.IsSet)
+                return;
+        }
+
+        var taskState = backgroundGate?.Status switch
+        {
+            null => "not-created",
+            TaskStatus.Faulted => $"faulted: {backgroundGate!.Exception}",
+            TaskStatus.Canceled => "canceled",
+            TaskStatus.RanToCompletion => "completed",
+            _ => "running",
+        };
+        var progress = tick.ProgressLines is { Count: > 0 } lines
+            ? string.Join(Environment.NewLine, lines)
+            : "(none)";
+        Assert.Fail(
+            $"The controlled train verifier did not start. start_callback_invoked={startCallbackInvoked.ToString().ToLowerInvariant()} " +
+            $"background_task={taskState}{Environment.NewLine}tick={tick.Tick} progress_lines:{Environment.NewLine}{progress}");
     }
 }

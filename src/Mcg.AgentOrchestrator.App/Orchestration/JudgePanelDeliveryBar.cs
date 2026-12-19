@@ -29,10 +29,10 @@ internal static class JudgePanelDeliveryBar
                 busyTimeoutMilliseconds: 1_000, defaultTimeoutSeconds: 1);
             using var snapshot = connection.BeginTransaction(deferred: true);
             var overdue = ReadOverdueJudges(connection, snapshot, now);
-            var (arrived, completed) = ReadCaseCounts(connection, snapshot, now);
+            var (arrived, completed, supersededAfterJudgment) = ReadCaseCounts(connection, snapshot, now);
             var suspensions = overdue.Count == 0 ? "no overdue judges" : string.Join(", ", overdue);
             var evidence = FormattableString.Invariant(
-                $"suspensionCooldownCap={ConductorJudgePanelBudgets.SuspensionCooldownCap:c} overdueJudges=[{suspensions}] deliveryWindow={DeliveryWindow.TotalHours}h arrivedCases={arrived} completedCases={completed}");
+                $"suspensionCooldownCap={ConductorJudgePanelBudgets.SuspensionCooldownCap:c} overdueJudges=[{suspensions}] deliveryWindow={DeliveryWindow.TotalHours}h arrivedCases={arrived} completedCases={completed} supersededAfterJudgment={supersededAfterJudgment}");
             return overdue.Count > 0 || (arrived > 0 && completed == 0)
                 ? CapabilityBarResult.Breached(evidence)
                 : CapabilityBarResult.Clear(evidence);
@@ -77,23 +77,25 @@ internal static class JudgePanelDeliveryBar
         return overdue;
     }
 
-    private static (long Arrived, long Completed) ReadCaseCounts(SqliteConnection connection,
+    private static (long Arrived, long Completed, long SupersededAfterJudgment) ReadCaseCounts(SqliteConnection connection,
         SqliteTransaction snapshot, DateTimeOffset now)
     {
         long arrived = 0;
-        var completionCandidates = new List<string>();
+        var completionCandidates = new List<(string Id, bool IsSuperseded)>();
         using (var command = connection.CreateCommand())
         {
             command.Transaction = snapshot;
             command.CommandText = """
                 SELECT c.case_id, c.admitted_at, c.completed_at,
-                    CASE WHEN c.status = 'terminal' AND c.terminal = $completed AND c.completed_at IS NOT NULL
+                    CASE WHEN c.status = 'terminal' AND c.terminal IN ($completed, $superseded) AND c.completed_at IS NOT NULL
                     THEN EXISTS (SELECT 1 FROM panel_calls j WHERE j.case_id = c.case_id AND j.result_json IS NOT NULL)
-                    ELSE 0 END
+                    ELSE 0 END,
+                    c.terminal = $superseded
                 FROM panel_cases c
                 WHERE c.admitted_at IS NOT NULL OR c.completed_at IS NOT NULL
                 """;
             command.Parameters.AddWithValue("$completed", PanelV0Contract.Token(PanelCaseTerminal.Completed));
+            command.Parameters.AddWithValue("$superseded", PanelV0Contract.Token(PanelCaseTerminal.Superseded));
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
@@ -101,22 +103,27 @@ internal static class JudgePanelDeliveryBar
                 if (IsInWindow(ReadTimestamp(reader, 1, id), now))
                     arrived++;
                 if (IsInWindow(ReadTimestamp(reader, 2, id), now) && reader.GetBoolean(3))
-                    completionCandidates.Add(id);
+                    completionCandidates.Add((id, reader.GetBoolean(4)));
             }
         }
 
         long completed = 0;
-        foreach (var id in completionCandidates)
+        long supersededAfterJudgment = 0;
+        foreach (var (id, isSuperseded) in completionCandidates)
         {
             var results = ConductorJudgePanelCaseStore.ReadCompletedCalls(connection, snapshot, id)
                 .Select(call => call.Result).ToArray();
             if (results.Any(result => result is null || string.IsNullOrWhiteSpace(result.Judge) || !Enum.IsDefined(result.Outcome)))
                 throw new InvalidDataException($"Case {id} has a malformed judge call receipt.");
             if (PanelJudgmentCompleteness.Evaluate(results).Outcome == PanelJudgmentOutcome.Complete)
+            {
                 completed++;
+                if (isSuperseded)
+                    supersededAfterJudgment++;
+            }
         }
 
-        return (arrived, completed);
+        return (arrived, completed, supersededAfterJudgment);
     }
 
     private static bool IsInWindow(DateTimeOffset? timestamp, DateTimeOffset now) =>
