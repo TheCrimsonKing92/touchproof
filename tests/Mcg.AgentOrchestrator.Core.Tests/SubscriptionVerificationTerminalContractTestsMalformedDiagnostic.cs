@@ -16,6 +16,14 @@ public sealed class SubscriptionVerificationTerminalContractTestsMalformedDiagno
         "Reviewer field verdict must be pass, needs-work, fail or blocked-at-cap; got 'unknown'.";
     private const string InconclusiveDiagnostic =
         "tests: inconclusive requires 'inconclusive - <current-round evidence>'.";
+    private const string FindingsDiagnosticPrefix = "Reviewer field findings is malformed: ";
+    private const string AnchorsDiagnosticPrefix = "Reviewer field touched_anchors is malformed: ";
+    private const string AnchorShape = "an object with file and region (hunk optional)";
+    private const string ValidFindings =
+        """[{"stable_id":"finding-a","state":"open","severity":"blocking","location":{"file":"src/a.cs","region":"line 26"},"description":"Inspect the candidate."}]""";
+    private const string ValidAnchors =
+        """[{"file":"src/a.cs","region":"line 26"},{"File":"src/b.cs","Region":"line 27","hunk":"@@ -27 +27 @@","extra":true}]""";
+    private const string StringAnchors = """["src/a.cs:26-27"]""";
 
     [Theory]
     [InlineData("verdict: pass", "verdict: unknown", VerdictDiagnostic)]
@@ -103,6 +111,143 @@ public sealed class SubscriptionVerificationTerminalContractTestsMalformedDiagno
 
         Assert.Equal(VerificationTerminalContractStatus.Malformed, assessment.Status);
         Assert.Equal("Reviewer field findings is malformed: " + reason, assessment.Diagnostic);
+    }
+
+    [Fact]
+    public void TouchedAnchorStringsAreBlamedOnTouchedAnchors()
+    {
+        var (_, _, task, at) = Dispatch(AgentRole.Reviewer);
+        var validOutput = Contract(AgentRole.Reviewer).Replace("findings: []", $"findings: {ValidFindings}");
+        Assert.True(WorkerResultBlockers.TryFindReviewFindingRound(
+            Evidence(task, at, validOutput), out var validRound, out var validDiagnostic), validDiagnostic);
+        Assert.Equal("finding-a", Assert.Single(validRound.Findings).StableId);
+        var record = Evidence(task, at, validOutput.Replace("touched_anchors: []", $"touched_anchors: {StringAnchors}"));
+
+        var assessment = WorkerResultBlockers.AssessSubscriptionVerification(task, record);
+
+        Assert.Equal(VerificationTerminalContractStatus.Malformed, assessment.Status);
+        Assert.StartsWith(AnchorsDiagnosticPrefix, assessment.Diagnostic);
+        Assert.Contains("element 0", assessment.Diagnostic);
+        Assert.Contains(AnchorShape, assessment.Diagnostic);
+        Assert.Contains("Got a string", assessment.Diagnostic);
+        Assert.DoesNotContain("Reviewer field findings", assessment.Diagnostic);
+    }
+
+    [Theory]
+    [InlineData("null", "findings JSON was null.")]
+    [InlineData("false", "findings JSON must be an array.")]
+    public void MalformedFindingsWithValidAnchorsAreBlamedOnFindings(string findingsJson, string reason)
+    {
+        var output = Contract(AgentRole.Reviewer)
+            .Replace("findings: []", $"findings: {findingsJson}")
+            .Replace("touched_anchors: []", $"touched_anchors: {ValidAnchors}");
+
+        var assessment = WorkerResultBlockers.AssessTerminalVerificationOutput(AgentRole.Reviewer, output);
+
+        Assert.Equal(VerificationTerminalContractStatus.Malformed, assessment.Status);
+        Assert.Equal(FindingsDiagnosticPrefix + reason, assessment.Diagnostic);
+        Assert.DoesNotContain("touched_anchors", assessment.Diagnostic);
+    }
+
+    [Fact]
+    public void RepairRetryForStringAnchorsTellsWorkerToFixTouchedAnchors()
+    {
+        var (kernel, goal, task, at) = Dispatch(AgentRole.Reviewer);
+        var output = Contract(AgentRole.Reviewer)
+            .Replace("findings: []", $"findings: {ValidFindings}")
+            .Replace("touched_anchors: []", $"touched_anchors: {StringAnchors}");
+        var record = Evidence(task, at, output);
+        var assessment = WorkerResultBlockers.AssessSubscriptionVerification(task, record);
+
+        var outcome = DispatchFailureClassifier.Classify(task, record);
+
+        Assert.Equal(VerificationTerminalContractStatus.Malformed, assessment.Status);
+        Assert.Equal(DispatchOutcomeKind.VerificationIncomplete, outcome.Kind);
+        Assert.Equal("terminal_contract=Malformed; " + assessment.Diagnostic, outcome.EvidenceSummary);
+        kernel.RecordDispatchExecutionResult(goal.Id, task.Id, record);
+
+        Assert.Equal(WorkTaskStatus.Assigned, task.Status);
+        var retry = Assert.Single(goal.Timeline.Where(evt => evt.Kind == ProgressKind.TaskRetried));
+        Assert.Contains("same-role retry: " + outcome.EvidenceSummary, retry.Message);
+        var feedback = FeedbackBlock(kernel.BuildTaskBrief(goal.Id, task.Id).Content);
+        Assert.Contains(AnchorsDiagnosticPrefix, feedback);
+        Assert.Contains(AnchorShape, feedback);
+        Assert.DoesNotContain("Reviewer field findings", feedback);
+    }
+
+    [Fact]
+    public void ValidFindingsAndAnchorObjectsParseWithoutDiagnostic()
+    {
+        var (_, _, task, at) = Dispatch(AgentRole.Reviewer);
+        var output = Contract(AgentRole.Reviewer)
+            .Replace("findings: []", $"findings: {ValidFindings}")
+            .Replace("touched_anchors: []", $"touched_anchors: {ValidAnchors}");
+        var preparedAnchor = new ReviewFindingLocation("src/proof.cs", "line 1");
+        var record = Evidence(task, at, output) with { ReviewFindingTouchedAnchors = [preparedAnchor] };
+
+        var assessment = WorkerResultBlockers.AssessSubscriptionVerification(task, record);
+
+        Assert.Equal(VerificationTerminalContractStatus.Valid, assessment.Status);
+        Assert.Empty(assessment.Diagnostic);
+        Assert.True(WorkerResultBlockers.TryFindReviewFindingRound(record, out var round, out var diagnostic), diagnostic);
+        Assert.Empty(diagnostic);
+        Assert.Equal("finding-a", Assert.Single(round.Findings).StableId);
+        Assert.Equal(preparedAnchor, Assert.Single(round.TouchedAnchors));
+    }
+
+    [Theory]
+    [InlineData("{}", "an object")]
+    [InlineData("\"src/a.cs:26\"", "a string")]
+    [InlineData("42", "a number")]
+    [InlineData("null", "null")]
+    [InlineData("true", "a boolean")]
+    public void NonArrayTouchedAnchorsAreRefusedWithFieldSpecificMessage(string anchorsJson, string actualKind)
+    {
+        var output = Contract(AgentRole.Reviewer)
+            .Replace("findings: []", $"findings: {ValidFindings}")
+            .Replace("touched_anchors: []", $"touched_anchors: {anchorsJson}");
+
+        var assessment = WorkerResultBlockers.AssessTerminalVerificationOutput(AgentRole.Reviewer, output);
+
+        Assert.Equal(VerificationTerminalContractStatus.Malformed, assessment.Status);
+        Assert.StartsWith(AnchorsDiagnosticPrefix, assessment.Diagnostic);
+        Assert.Contains("must be a JSON array", assessment.Diagnostic);
+        Assert.Contains(AnchorShape, assessment.Diagnostic);
+        Assert.Contains($"Got {actualKind}.", assessment.Diagnostic);
+        Assert.DoesNotContain("Reviewer field findings", assessment.Diagnostic);
+    }
+
+    [Theory]
+    [InlineData("invalid")]
+    [InlineData("[{\"severity\":\"blocking\"}]")]
+    public void BothFieldsMalformedReportsFindingsFirst(string findingsJson)
+    {
+        var output = Contract(AgentRole.Reviewer).Replace("findings: []", $"findings: {findingsJson}");
+        var findingsOnly = WorkerResultBlockers.AssessTerminalVerificationOutput(AgentRole.Reviewer, output);
+        Assert.Equal(VerificationTerminalContractStatus.Malformed, findingsOnly.Status);
+        Assert.StartsWith(FindingsDiagnosticPrefix, findingsOnly.Diagnostic);
+
+        var assessment = WorkerResultBlockers.AssessTerminalVerificationOutput(AgentRole.Reviewer,
+            output.Replace("touched_anchors: []", $"touched_anchors: {StringAnchors}"));
+
+        Assert.Equal(VerificationTerminalContractStatus.Malformed, assessment.Status);
+        Assert.Equal(findingsOnly.Diagnostic, assessment.Diagnostic);
+    }
+
+    [Fact]
+    public void AnchorObjectMissingRegionIsBlamedOnTouchedAnchors()
+    {
+        var output = Contract(AgentRole.Reviewer).Replace("touched_anchors: []",
+            """touched_anchors: [{"file":"src/a.cs","region":"line 26"},{"file":"src/b.cs"}]""");
+
+        var assessment = WorkerResultBlockers.AssessTerminalVerificationOutput(AgentRole.Reviewer, output);
+
+        Assert.Equal(VerificationTerminalContractStatus.Malformed, assessment.Status);
+        Assert.StartsWith(AnchorsDiagnosticPrefix, assessment.Diagnostic);
+        Assert.Contains("element 1", assessment.Diagnostic);
+        Assert.Contains(AnchorShape, assessment.Diagnostic);
+        Assert.Contains("Got an object", assessment.Diagnostic);
+        Assert.Contains("missing or blank file or region", assessment.Diagnostic);
     }
 
     [Fact]

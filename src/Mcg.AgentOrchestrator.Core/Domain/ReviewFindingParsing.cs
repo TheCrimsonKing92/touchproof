@@ -7,7 +7,10 @@ public sealed record ReviewFindingParseDiagnostic(
     int? ItemIndex,
     string? StableId,
     FindingSeverity? Severity,
-    string Reason);
+    string Reason)
+{
+    public string Field { get; init; } = ReviewFindingConvergence.FindingsField;
+}
 
 // Accepted findings and rejected format diagnostics have separate authority. A rejected
 // fragment must never enter the finding ledger or authorize an evidence mutation.
@@ -20,6 +23,9 @@ public static partial class ReviewFindingConvergence
 {
     public const string FindingFormatViolationCode = "ERR_REVIEW_FINDING_FORMAT";
     public const string NoFileAnchor = "(no file anchor)";
+    internal const string FindingsField = "findings";
+    internal const string TouchedAnchorsField = "touched_anchors";
+    private const string TouchedAnchorShape = "an object with file and region (hunk optional)";
 
     public static ReviewFindingParseResult ParseJson(
         string findingsJson, string touchedAnchorsJson, string? workingDirectory = null,
@@ -29,19 +35,17 @@ public static partial class ReviewFindingConvergence
         var warnings = new List<ReviewFindingParseDiagnostic>();
         ReviewFindingParseDiagnostic? fatal = null;
         var empty = new ReviewFindingRound([], []);
+        var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        options.Converters.Add(new FindingSeverityJsonConverter());
+        options.Converters.Add(new FindingClassJsonConverter());
+        options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower));
         try
         {
-            var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-            options.Converters.Add(new FindingSeverityJsonConverter());
-            options.Converters.Add(new FindingClassJsonConverter());
-            options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower));
             using var document = JsonDocument.Parse(findingsJson);
-            var anchors = JsonSerializer.Deserialize<List<ReviewFindingLocation>>(touchedAnchorsJson, options);
-            if (document.RootElement.ValueKind == JsonValueKind.Null || anchors is null)
-                throw new ArgumentException("findings or touched_anchors JSON was null.");
+            if (document.RootElement.ValueKind == JsonValueKind.Null)
+                throw new ArgumentException("findings JSON was null.");
             if (document.RootElement.ValueKind != JsonValueKind.Array)
                 throw new ArgumentException("findings JSON must be an array.");
-            ValidateAnchors(anchors);
 
             var items = document.RootElement.EnumerateArray().Select((element, index) =>
                 (Element: element, Index: index,
@@ -95,14 +99,78 @@ public static partial class ReviewFindingConvergence
                 else
                     fatal ??= diagnostic;
             }
-
-            return new(new(accepted, anchors), warnings, fatal);
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
         {
             return new(empty, warnings, new(null, null, null, ex.Message));
         }
+
+        var anchorsFatal = ParseTouchedAnchors(touchedAnchorsJson, options, out var anchors);
+        if (anchorsFatal is not null)
+            return new(empty, [], fatal ?? anchorsFatal);
+
+        return new(new(accepted, anchors), warnings, fatal);
     }
+
+    private static ReviewFindingParseDiagnostic? ParseTouchedAnchors(
+        string json, JsonSerializerOptions options, out List<ReviewFindingLocation> anchors)
+    {
+        anchors = [];
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Array)
+                return MalformedTouchedAnchors(
+                    $"touched_anchors must be a JSON array. Each element must be {TouchedAnchorShape}. Got {DescribeJsonKind(root.ValueKind)}.");
+
+            foreach (var element in root.EnumerateArray())
+            {
+                var index = anchors.Count;
+                if (element.ValueKind != JsonValueKind.Object)
+                    return MalformedTouchedAnchorElement(index, DescribeJsonKind(element.ValueKind) + ".");
+
+                ReviewFindingLocation? anchor;
+                try
+                {
+                    anchor = element.Deserialize<ReviewFindingLocation>(options);
+                }
+                catch (JsonException ex)
+                {
+                    return MalformedTouchedAnchorElement(index, $"an object with an invalid member. {ex.Message}");
+                }
+
+                if (anchor is null || string.IsNullOrWhiteSpace(anchor.File) || string.IsNullOrWhiteSpace(anchor.Region))
+                    return MalformedTouchedAnchorElement(index, "an object with a missing or blank file or region.");
+
+                anchors.Add(anchor);
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        {
+            return MalformedTouchedAnchors(
+                $"touched_anchors must be a JSON array. Each element must be {TouchedAnchorShape}. Got invalid JSON: {ex.Message}");
+        }
+    }
+
+    private static ReviewFindingParseDiagnostic MalformedTouchedAnchorElement(int index, string actual) =>
+        MalformedTouchedAnchors($"touched_anchors element {index} must be {TouchedAnchorShape}. Got {actual}", index);
+
+    private static ReviewFindingParseDiagnostic MalformedTouchedAnchors(string reason, int? index = null) =>
+        new(index, null, null, reason) { Field = TouchedAnchorsField };
+
+    private static string DescribeJsonKind(JsonValueKind kind) => kind switch
+    {
+        JsonValueKind.Object => "an object",
+        JsonValueKind.Array => "an array",
+        JsonValueKind.String => "a string",
+        JsonValueKind.Number => "a number",
+        JsonValueKind.True or JsonValueKind.False => "a boolean",
+        JsonValueKind.Null => "null",
+        _ => kind.ToString()
+    };
 
     private static string? GetClassRejection(
         JsonElement element, FindingSeverity severity, AgentRole role, bool requireFindingClass, JsonSerializerOptions options)
