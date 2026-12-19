@@ -22,7 +22,8 @@ internal enum GateHostSampleFlags
 internal readonly record struct GateHostSampleRow(
     string AttemptKey, DateTimeOffset ObservedAt, int Phase, GateHostSampleFlags Flags,
     ulong BusyMillicores, ulong CommittedBytes, ulong CommitLimitBytes,
-    GateHostSampler.JobReading Job, GateHostSampler.LaunchReading Launch, ulong? DiskQueueDepthMilli = null)
+    GateHostSampler.JobReading Job, GateHostSampler.LaunchReading Launch, ulong? DiskQueueDepthMilli = null,
+    TimeSpan? CpuReadWindow = null)
 {
     // Quoted decimals preserve the fixed width while remaining valid JSON.
     internal string Serialize() => new StringBuilder(800)
@@ -32,7 +33,8 @@ internal readonly record struct GateHostSampleRow(
         .Append(CultureInfo.InvariantCulture, $",\"peakProcessBytes\":\"{Job.PeakProcessBytes:D20}\",\"peakJobBytes\":\"{Job.PeakJobBytes:D20}\",\"readBytes\":\"{Job.ReadBytes:D20}\",\"writeBytes\":\"{Job.WriteBytes:D20}\"")
         .Append(CultureInfo.InvariantCulture, $",\"createP50Ticks\":\"{Launch.CreateP50Ticks:D20}\",\"createP95Ticks\":\"{Launch.CreateP95Ticks:D20}\",\"createMaxTicks\":\"{Launch.CreateMaxTicks:D20}\"")
         .Append(CultureInfo.InvariantCulture, $",\"waitP50Ticks\":\"{Launch.WaitP50Ticks:D20}\",\"waitP95Ticks\":\"{Launch.WaitP95Ticks:D20}\",\"waitMaxTicks\":\"{Launch.WaitMaxTicks:D20}\"")
-        .Append(CultureInfo.InvariantCulture, $",\"diskQueueDepthMilli\":\"{DiskQueueDepthMilli.GetValueOrDefault():D20}\"}}")
+        .Append(CultureInfo.InvariantCulture, $",\"diskQueueDepthMilli\":\"{DiskQueueDepthMilli.GetValueOrDefault():D20}\"")
+        .Append(CultureInfo.InvariantCulture, $",\"cpuReadWindowMs\":\"{CpuReadWindow.GetValueOrDefault().Ticks / (decimal)TimeSpan.TicksPerMillisecond:0000000000000000.0000}\"}}")
         .ToString();
 }
 

@@ -68,7 +68,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         cumulative[0] = 0;
         for (var depth = 0; depth <= 20; depth++)
             cumulative[depth + 1] = cumulative[depth] + (ulong)(depth * SampleClock.IntervalTicks);
-        var native = new FakeDiskNative(cumulative);
+        var native = new FakeDiskNative(clock, cumulative);
         var sampler = new GateHostSampler(clock, native);
         var ledger = new GateHostSampleLedger(StorePath, clock);
         var gate = ledger.BeginGate("disk-gate");
@@ -95,7 +95,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     public void DiskQueue_UnavailableReaderFlagsSamplesAndKeepsCpuAndCommit(bool counterDecreases)
     {
         var clock = new SampleClock();
-        var native = new FakeDiskNative(counterDecreases ? [300, 200, 100] : [null, null, null]);
+        var native = new FakeDiskNative(clock, counterDecreases ? [300, 200, 100] : [null, null, null]);
         var sampler = new GateHostSampler(clock, native);
         var ledger = new GateHostSampleLedger(StorePath, clock);
         var gate = ledger.BeginGate("disk-gap");
@@ -126,7 +126,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     public void DiskQueue_ResumesFromFreshBaselineAfterUnavailableRead()
     {
         var clock = new SampleClock();
-        var native = new FakeDiskNative([0, null, 100_000_000, 175_000_000]);
+        var native = new FakeDiskNative(clock, [0, null, 100_000_000, 175_000_000]);
         var sampler = new GateHostSampler(clock, native);
         using var capture = LaunchLockTelemetry.BeginCapture();
         using var observation = sampler.BeginObservation("disk-recovery", capture, clock.GetTimestamp());
@@ -325,6 +325,58 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
             AssertPrediction(cpu, 0, 10, 10, 8, 20, -12);
             Assert.Empty(rejections.EnumerateArray());
             Assert.DoesNotContain(text, line => line.StartsWith("rejectedCpuDemand\t", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData(12_000, true)]
+    [InlineData(10_000, false)]
+    public void Headroom_BusyPeakAboveProcessorCountIsRejectedWithReason(int busyMillicores, bool rejected)
+    {
+        WriteStore([
+            .. MinuteSamples("valid"),
+            Summary("valid", """
+                "busyMillicores":{"peak":4500,"p95":3000},
+                "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+                "kernelTimeTicks":{"peak":600000000,"p95":500000000}
+                """),
+            .. MinuteSamples("high-busy"),
+            Summary("high-busy", FormattableString.Invariant($$"""
+                "busyMillicores":{"peak":{{busyMillicores}},"p95":8000},
+                "userTimeTicks":{"peak":600000000,"p95":600000000},
+                "kernelTimeTicks":{"peak":0,"p95":0},
+                "committedBytes":{"peak":200,"p95":175},
+                "peakJobBytes":{"peak":40,"p95":35},
+                "commitLimitBytes":{"peak":1000,"p95":1000}
+                """))]);
+
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        var report = json.RootElement;
+        var headroom = report.GetProperty("headroom");
+        var cpu = headroom.GetProperty("busyCores");
+        var rejections = report.GetProperty("rejectedBusyPeaks");
+        var text = Lines(Report(10));
+        Assert.Empty(report.GetProperty("rejectedCpuDemands").EnumerateArray());
+        AssertPrediction(headroom.GetProperty("committedBytes"), 160, 40, 1000, 800, 240, 560);
+        if (rejected)
+        {
+            AssertPrediction(cpu, 1.5, 3, 10, 8, 7.5, 0.5);
+            var rejection = Assert.Single(rejections.EnumerateArray());
+            Assert.Equal("high-busy", rejection.GetProperty("attemptId").GetString());
+            Assert.Equal("key-high-busy", rejection.GetProperty("attemptKey").GetString());
+            Assert.Equal(12, rejection.GetProperty("busyCores").GetDouble());
+            var reason = rejection.GetProperty("reason").GetString()!;
+            Assert.Contains("12 cores", reason, StringComparison.Ordinal);
+            Assert.Contains("exceeds processor capacity of 10", reason, StringComparison.Ordinal);
+            Assert.Contains($"rejectedBusyPeak\tattemptId=high-busy\tattemptKey=key-high-busy\tbusyCores=12\tC=10\treason={reason}", text);
+            using var newest = JsonDocument.Parse(Report(10, "--json", "--last", "1"));
+            AssertUnavailable(newest.RootElement.GetProperty("headroom").GetProperty("busyCores"));
+        }
+        else
+        {
+            AssertPrediction(cpu, 9, 1, 10, 8, 11, -3);
+            Assert.Empty(rejections.EnumerateArray());
+            Assert.DoesNotContain(text, line => line.StartsWith("rejectedBusyPeak\t", StringComparison.Ordinal));
         }
     }
 
@@ -705,12 +757,16 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(_timestamp);
     }
 
-    private sealed class FakeDiskNative(ulong?[] cumulative) : GateHostSampler.INativeReader
+    private sealed class FakeDiskNative(SampleClock clock, ulong?[] cumulative) : GateHostSampler.INativeReader
     {
         private int _read;
 
-        public GateHostSampler.HostReading ReadHost() =>
-            new((ulong)(_read * 2 * SampleClock.IntervalTicks), true, 150, 1000, cumulative[_read++]);
+        public GateHostSampler.HostReading ReadHost()
+        {
+            var timestamp = clock.GetTimestamp();
+            return new((ulong)(_read * 2 * SampleClock.IntervalTicks), true, 150, 1000, cumulative[_read++],
+                CpuReadStartedTimestamp: timestamp, CpuReadEndedTimestamp: timestamp);
+        }
 
         public GateHostSampler.IJobReader OpenJob(string? name) => new FakeJob();
 
