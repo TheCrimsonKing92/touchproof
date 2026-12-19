@@ -123,12 +123,143 @@ public sealed class InProcessGitFunnelCensusShapeParityTests
     internal static void Seed(string main)
     {
         Directory.CreateDirectory(main);
+        InProcessGitFunnelSeedTemplate.CopyTo(main);
+    }
+
+    // Each fact owns its repositories and observes only launches in its own execution context.
+    [Fact]
+    public void CopiedSeed_MatchesRealGitSeed_WhenClean()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            var legacy = Path.Combine(root, "legacy");
+            var copied = Path.Combine(root, "copied");
+            BuildSeedPair(legacy, copied);
+
+            Assert.Equal(RunReal(legacy, "rev-parse", "HEAD"), RunReal(copied, "rev-parse", "HEAD"));
+            Assert.Equal(RunReal(legacy, "fsck", "--strict"), RunReal(copied, "fsck", "--strict"));
+            Assert.Equal(RunReal(legacy, "ls-files", "--stage"), RunReal(copied, "ls-files", "--stage"));
+            Assert.Equal(RunReal(legacy, "status", "--porcelain=v2", "--branch"),
+                RunReal(copied, "status", "--porcelain=v2", "--branch"));
+            Assert.Equal(RunReal(legacy, "reflog", "show", "--all"), RunReal(copied, "reflog", "show", "--all"));
+            Assert.Equal(File.ReadAllBytes(Path.Combine(legacy, ".git", "config")),
+                File.ReadAllBytes(Path.Combine(copied, ".git", "config")));
+            Assert.Equal(HookEntries(legacy), HookEntries(copied));
+
+            var files = WorkFilePaths(legacy);
+            Assert.Equal(files, WorkFilePaths(copied));
+            foreach (var file in files)
+            {
+                Assert.Equal(File.ReadAllBytes(Path.Combine(legacy, file)), File.ReadAllBytes(Path.Combine(copied, file)));
+            }
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    [Fact]
+    public void CopiedSeed_MatchesRealGitSeed_WhenDirtied()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            var legacy = Path.Combine(root, "legacy");
+            var copied = Path.Combine(root, "copied");
+            BuildSeedPair(legacy, copied);
+            DirtySeed(legacy);
+            DirtySeed(copied);
+
+            Assert.Equal(RunReal(legacy, "status", "--porcelain=v1", "-z", "--untracked-files=all"),
+                RunReal(copied, "status", "--porcelain=v1", "-z", "--untracked-files=all"));
+            Assert.Equal(RunReal(legacy, "ls-files", "--stage"), RunReal(copied, "ls-files", "--stage"));
+            Assert.Equal(RunReal(legacy, "fsck", "--strict"), RunReal(copied, "fsck", "--strict"));
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    [Fact]
+    public void CopiedSeeds_LaunchNoGitAndStayIndependent()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            Seed(Path.Combine(root, "warmup"));
+            var first = Path.Combine(root, "first");
+            var second = Path.Combine(root, "second");
+            using (var observation = InProcessGitFunnel.Observe(realOnly: true))
+            {
+                Seed(first);
+                Seed(second);
+                Assert.Empty(observation.Launched);
+                Assert.Empty(observation.Served);
+            }
+
+            var head = RunReal(first, "rev-parse", "HEAD");
+            var config = File.ReadAllBytes(Path.Combine(first, ".git", "config"));
+            var index = File.ReadAllBytes(Path.Combine(first, ".git", "index"));
+            File.WriteAllText(Path.Combine(first, "isolation.txt"), "isolation\n");
+            RunReal(first, "add", "isolation.txt");
+            RunReal(first, "commit", "-m", "Isolation");
+            RunReal(first, "config", "user.name", "Isolation Tests");
+            Assert.NotEqual(head, RunReal(first, "rev-parse", "HEAD"));
+            Assert.NotEqual(config, File.ReadAllBytes(Path.Combine(first, ".git", "config")));
+            Assert.NotEqual(index, File.ReadAllBytes(Path.Combine(first, ".git", "index")));
+
+            var third = Path.Combine(root, "third");
+            Seed(third);
+            foreach (var untouched in new[] { second, third })
+            {
+                Assert.Equal(head, RunReal(untouched, "rev-parse", "HEAD"));
+                Assert.Equal(config, File.ReadAllBytes(Path.Combine(untouched, ".git", "config")));
+                Assert.Equal(index, File.ReadAllBytes(Path.Combine(untouched, ".git", "index")));
+            }
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    private static void BuildSeedPair(string legacy, string copied)
+    {
+        SeedWithRealGitSteps(legacy);
+        using var observation = InProcessGitFunnel.Observe(realOnly: true);
+        Seed(copied);
+        Assert.Empty(observation.Launched);
+        Assert.Empty(observation.Served);
+    }
+
+    private static void SeedWithRealGitSteps(string main)
+    {
+        Directory.CreateDirectory(main);
         RunReal(main, "init", "-b", "main");
         RunReal(main, "config", "user.name", "Census Tests");
         RunReal(main, "config", "user.email", "census@example.com");
         File.WriteAllText(Path.Combine(main, "seed.txt"), "seed\n", new UTF8Encoding(false));
         RunReal(main, "add", "seed.txt");
         RunReal(main, "commit", "-m", "Seed");
+    }
+
+    private static string[] HookEntries(string root)
+    {
+        var hooks = Path.Combine(root, ".git", "hooks");
+        return Directory.EnumerateFileSystemEntries(hooks, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(hooks, path))
+            .Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private static string[] WorkFilePaths(string root) =>
+        Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(root, path))
+            .Where(path => !path.StartsWith(".git" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            .Order(StringComparer.Ordinal).ToArray();
+
+    private static void DirtySeed(string root)
+    {
+        File.WriteAllText(Path.Combine(root, "seed.txt"), "modified\n");
+        File.WriteAllText(Path.Combine(root, "staged.txt"), "staged\n");
+        RunReal(root, "add", "staged.txt");
+        File.WriteAllText(Path.Combine(root, "untracked.txt"), "untracked\n");
     }
 
     internal static string RunReal(string root, params string[] arguments)
