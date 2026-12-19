@@ -104,6 +104,9 @@ public sealed class StructuralCoverageVerifierPermitWaitTestsRetryAfterLanes : G
             testOverrides.ResolveMainWorktreePathForTests = _ => _mainRoot;
             testOverrides.ResolveDeletedTestFilesForTests = _ => [];
             testOverrides.StructuralCoveragePermitWaitBound = TimeSpan.FromSeconds(1);
+            var permitClock = new RecordingTimeProvider();
+            testOverrides.StructuralCoveragePermitWaitClockForTests = permitClock;
+            testOverrides.StructuralCoveragePermitWaitSleepForTests = permitClock.Advance;
             testOverrides.OnTrustedMainBaselineBuildStartingForTests = _ =>
             {
                 if (Interlocked.Increment(ref _baselineStarts) == 1 && holdPermit)
