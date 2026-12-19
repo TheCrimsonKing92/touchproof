@@ -9,7 +9,7 @@ internal static class DispatchWorktreeRevision
         {
             if (!Directory.Exists(workingDirectory))
                 return null;
-            var result = GitCli.Run(workingDirectory, "rev-parse", "HEAD");
+            var result = GitMetadataLookup.Run(workingDirectory, ["rev-parse", "HEAD"], GitCli.Run);
             return result.Succeeded ? result.Output.Trim() : null;
         }
         catch
