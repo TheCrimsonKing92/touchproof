@@ -12,7 +12,8 @@ internal sealed class MainFullVerificationCoordinator(
     Func<string?> mainTip, Func<string, CancellationToken, MainFullVerificationRun?> reserve,
     Func<DateTimeOffset> clock, Action<string> progress,
     MainFullVerificationAttemptCoordinator? attemptCoordinator = null,
-    Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit = null) : IDisposable
+    Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit = null,
+    MainVerificationRollingAdmission? rolling = null) : IDisposable
 {
     internal const string HoldEvent = "MAIN_FULL_VERIFICATION_HOLD";
     internal const string Event = "MAIN_FULL_VERIFICATION";
@@ -42,10 +43,18 @@ internal sealed class MainFullVerificationCoordinator(
         var interval = MainFullVerificationSettings.ReadIntervalSeconds(
             Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json"), progress);
         progress($"{Event} result=configured intervalSeconds={interval}");
-        return new(store, CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), interval,
+        return CreateWithPlanSource(store, CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), interval,
             () => ReadMainTip(workspace), (commit, token) => runner.TryReserve(commit, token), clock, progress,
-            new MainFullVerificationAttemptCoordinator(workspace, clock), planForCommit);
+            new MainFullVerificationAttemptCoordinator(workspace, clock), events, planForCommit);
     }
+
+    internal static MainFullVerificationCoordinator CreateWithPlanSource(
+        MainFullVerificationStore store, ICollaborationItemStore items, int intervalSeconds,
+        Func<string?> mainTip, Func<string, CancellationToken, MainFullVerificationRun?> reserve,
+        Func<DateTimeOffset> clock, Action<string> progress, MainFullVerificationAttemptCoordinator attempts,
+        SqliteRunEventStore events, Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit) =>
+        new(store, items, intervalSeconds, mainTip, reserve, clock, progress, attempts, planForCommit,
+            planForCommit is null ? null : new(events));
 
     internal IReadOnlyList<string> CoveredClasses(string commit)
     {
@@ -72,7 +81,9 @@ internal sealed class MainFullVerificationCoordinator(
 
     // Waiting goal gates defer a due run only within this grace; past it the run takes the next free slot.
     internal static readonly TimeSpan OverdueGrace = TimeSpan.FromMinutes(30);
+    internal static readonly TimeSpan UnavailablePlanRetryDelay = TimeSpan.FromMinutes(1);
     private string? _overdueAnnounced;
+    private (string Commit, DateTimeOffset RetryAt)? _unavailablePlan;
 
     // An overdue run keeps the tick's free slot: goal gate admission is suppressed so the run admits at tick end.
     internal static Func<bool> GoalAdmissionHold(MainFullVerificationCoordinator? coordinator, Func<bool> suppress,
@@ -103,13 +114,24 @@ internal sealed class MainFullVerificationCoordinator(
             using var admission = _attempts.TryAcquireAdmission();
             if (admission is null) return false;
             PollCore();
-            if (_active is not null || store.Latest("admitted") is not { } previous ||
-                store.Read(previous, "completed") is not { } completed)
-                return false;
-            var yielded = completed.Result?.Outcome == MainFullVerificationResult.Yielded;
-            var overdue = clock() - IntervalBaseline(previous, yielded) - TimeSpan.FromSeconds(intervalSeconds);
-            if (overdue < OverdueGrace || (yielded && overdue == OverdueGrace) || mainTip() is not { } commit ||
-                (commit == previous.Commit ? !yielded : store.Contains(commit, "admitted")))
+            if (_active is not null) return false;
+            var previous = store.Latest("admitted");
+            var completed = previous is null ? null : store.Read(previous, "completed");
+            if (previous is not null && completed is null) return false;
+
+            var interval = rolling?.ReadInterval();
+            if (interval is { IsComplete: false, HasNextShard: false }) return false;
+            var yielded = completed?.Result?.Outcome == MainFullVerificationResult.Yielded;
+            var baseline = interval is { IsComplete: false } ? interval.DueBaseline :
+                interval?.StartedAt ?? (previous is null ? null : IntervalBaseline(previous, yielded));
+            if (baseline is null) return false;
+
+            var overdue = clock() - baseline.Value - TimeSpan.FromSeconds(intervalSeconds);
+            if (overdue < OverdueGrace || (yielded && overdue == OverdueGrace) ||
+                mainTip() is not { } commit || string.IsNullOrWhiteSpace(commit) ||
+                (interval is not { IsComplete: false } &&
+                    (_unavailablePlan?.Commit == commit ||
+                        (commit == previous?.Commit ? !yielded : store.Contains(commit, "admitted")))))
                 return false;
             if (_overdueAnnounced != commit)
             {
@@ -122,7 +144,8 @@ internal sealed class MainFullVerificationCoordinator(
     }
 
     private static DateTimeOffset IntervalBaseline(MainFullVerificationRecord previous, bool yielded) =>
-        (yielded ? previous.IntervalBaselineAt : null) ?? previous.AdmittedAt;
+        (yielded || previous.AdmissionMode == MainVerificationRollingAdmission.AdmissionMode
+            ? previous.IntervalBaselineAt : null) ?? previous.AdmittedAt;
 
     private MainFullVerificationScheduler.Decision ServiceCore(int waitingGoalGates, Func<bool> capacityAdmitted,
         bool overduePriority)
@@ -136,9 +159,14 @@ internal sealed class MainFullVerificationCoordinator(
         var completed = previous is null ? null : store.Read(previous, "completed");
         var yielded = completed?.Result?.Outcome == MainFullVerificationResult.Yielded;
         DateTimeOffset? baseline = previous is null ? null : IntervalBaseline(previous, yielded);
-        var retryDue = MainFullVerificationRetryPolicy.IsDue(completed, now);
         var outstanding = previous is not null && completed is null;
-        if (outstanding || (!retryDue && !MainFullVerificationScheduler.IntervalElapsed(baseline, now, interval)))
+        if (outstanding) return MainFullVerificationScheduler.Decision.NotDue;
+        if (rolling is not null)
+            return ServiceRolling(rolling, previous, baseline, now, interval,
+                overduePriority ? 0 : waitingGoalGates, capacityAdmitted);
+
+        var retryDue = MainFullVerificationRetryPolicy.IsDue(completed, now);
+        if (!retryDue && !MainFullVerificationScheduler.IntervalElapsed(baseline, now, interval))
             return MainFullVerificationScheduler.Decision.NotDue;
 
         var commit = mainTip();
@@ -157,42 +185,146 @@ internal sealed class MainFullVerificationCoordinator(
 
         try
         {
-            var passed = store.Latest("completed", "passed");
-            var passedWithUnconfirmed = store.Latest("completed", MainFullVerificationResult.PassedWithUnconfirmed);
-            var lastPassed = (passedWithUnconfirmed?.CompletedAt > passed?.CompletedAt
-                ? passedWithUnconfirmed : passed ?? passedWithUnconfirmed)?.Commit;
+            var lastPassed = PreviousPassingCommit();
             var mode = overduePriority ? MainFullVerificationRecord.OverduePriority : MainFullVerificationRecord.Idle;
             var latestDueBaseline = now - interval;
             var dueBaseline = baseline is { } prior && prior < latestDueBaseline ? prior : latestDueBaseline;
             var record = store.ReserveAdmission(commit!, retriesPrevious ? previous!.Attempt : 0, now, intervalSeconds,
                 mode, dueBaseline);
             if (record is null) return MainFullVerificationScheduler.Decision.NotDue;
-            var started = clock();
-            record = record with { StartedAt = started };
-            store.Write("started", record, started);
-            _active = record;
             var reserved = run;
             run = null;
-            _attempts.Start(record, lastPassed, reserved, plan, (shards, yielding) =>
-            {
-                // Yield holds the coordinator lock while waiting for local verification to finish.
-                while (!_sync.TryEnter(TimeSpan.FromMilliseconds(50)))
-                    yielding.ThrowIfCancellationRequested();
-                try
-                {
-                    yielding.ThrowIfCancellationRequested();
-                    if (_active == record) ObserveShards(record, shards);
-                }
-                finally { _sync.Exit(); }
-            });
+            StartExecution(record, reserved, plan, lastPassed);
         }
         finally
         {
             run?.Lease?.Dispose();
         }
 
-        progress($"{Event} result=started commit={commit} intervalSeconds={intervalSeconds}");
         return decision;
+    }
+
+    private MainFullVerificationScheduler.Decision ServiceRolling(MainVerificationRollingAdmission admission,
+        MainFullVerificationRecord? previous, DateTimeOffset? priorBaseline, DateTimeOffset now, TimeSpan cadence,
+        int waitingGoalGates, Func<bool> capacityAdmitted)
+    {
+        var interval = admission.ReadInterval();
+        if (interval is { IsComplete: false, HasNextShard: false })
+        {
+            admission.ReportIncomplete(interval, now, progress);
+            return MainFullVerificationScheduler.Decision.NotDue;
+        }
+
+        var newInterval = interval is null || interval.IsComplete;
+        var baseline = interval?.StartedAt ?? priorBaseline;
+        if (newInterval && !MainFullVerificationScheduler.IntervalElapsed(baseline, now, cadence))
+            return MainFullVerificationScheduler.Decision.NotDue;
+
+        var commit = mainTip();
+        var alreadyRequested = newInterval && commit is not null && store.Contains(commit, "admitted");
+        var decision = MainVerificationRollingAdmission.Decide(interval, commit, alreadyRequested, baseline, now, cadence,
+            waitingGoalGates);
+        if (decision == MainFullVerificationScheduler.Decision.NotDue) return decision;
+
+        var retryAt = newInterval && _unavailablePlan is { } unavailable && unavailable.Commit == commit
+            ? unavailable.RetryAt : (DateTimeOffset?)null;
+        if (retryAt is { } retry && now < retry) return MainFullVerificationScheduler.Decision.Deferred;
+
+        var canAdmit = decision == MainFullVerificationScheduler.Decision.Admit && capacityAdmitted();
+        // A previously unavailable plan can recover while goal gates continue to use the slots.
+        if (!canAdmit && retryAt is null) return MainFullVerificationScheduler.Decision.Deferred;
+
+        if (newInterval)
+        {
+            var latestDueBaseline = now - cadence;
+            var dueBaseline = baseline is { } prior && prior < latestDueBaseline ? prior : latestDueBaseline;
+            // A passing shard cannot establish the last passing whole-tree commit for attribution.
+            var lastWholeTreePass = interval is null ? PreviousPassingCommit() : interval.LastWholeTreePass;
+            interval = MainVerificationRollingAdmission.Interval.Create(planForCommit?.Invoke(commit!), now, dueBaseline,
+                lastWholeTreePass);
+            if (interval is null)
+            {
+                _unavailablePlan = (commit!, clock() + UnavailablePlanRetryDelay);
+                progress($"{Event} result=deferred reason=shard-plan-unavailable commit={commit}");
+                return MainFullVerificationScheduler.Decision.Deferred;
+            }
+            _unavailablePlan = null;
+        }
+        if (!canAdmit) return MainFullVerificationScheduler.Decision.Deferred;
+
+        var current = interval ?? throw new InvalidOperationException("Main verification interval was not prepared.");
+
+        var run = reserve(commit!, _stop.Token);
+        if (run is null) return MainFullVerificationScheduler.Decision.Deferred;
+
+        try
+        {
+            var attempt = NextAttempt(commit!, previous);
+            // A crash before the attempt is written still consumes this position.
+            var shard = admission.Consume(current, commit!, attempt, now);
+            var record = store.ReserveAdmission(commit!, attempt - 1, now, intervalSeconds,
+                MainVerificationRollingAdmission.AdmissionMode, current.StartedAt);
+            if (record is null) return MainFullVerificationScheduler.Decision.NotDue;
+
+            var reserved = run;
+            run = null;
+            StartExecution(record, reserved, [shard], current.LastWholeTreePass);
+            return decision;
+        }
+        finally
+        {
+            run?.Lease?.Dispose();
+        }
+    }
+
+    private int NextAttempt(string commit, MainFullVerificationRecord? previous)
+    {
+        if (previous is null) return 1;
+        if (previous.Commit == commit) return previous.Attempt + 1;
+
+        var attempt = 1;
+        while (store.Read(new(commit, default, intervalSeconds, Attempt: attempt), "admitted") is not null)
+            attempt++;
+        return attempt;
+    }
+
+    private string? PreviousPassingCommit()
+    {
+        var passed = store.Latest("completed", "passed");
+        var passedWithUnconfirmed = store.Latest("completed", MainFullVerificationResult.PassedWithUnconfirmed);
+        return (passedWithUnconfirmed?.CompletedAt > passed?.CompletedAt
+            ? passedWithUnconfirmed : passed ?? passedWithUnconfirmed)?.Commit;
+    }
+
+    private void StartExecution(MainFullVerificationRecord record, MainFullVerificationRun run,
+        IReadOnlyList<MainVerificationShard>? plan, string? lastPassed)
+    {
+        try
+        {
+            var started = clock();
+            record = record with { StartedAt = started };
+            store.Write("started", record, started);
+            _active = record;
+        }
+        catch
+        {
+            run.Lease?.Dispose();
+            throw;
+        }
+
+        _attempts.Start(record, lastPassed, run, plan, (shards, yielding) =>
+        {
+            // Yield holds the coordinator lock while waiting for local verification to finish.
+            while (!_sync.TryEnter(TimeSpan.FromMilliseconds(50)))
+                yielding.ThrowIfCancellationRequested();
+            try
+            {
+                yielding.ThrowIfCancellationRequested();
+                if (_active == record) ObserveShards(record, shards);
+            }
+            finally { _sync.Exit(); }
+        });
+        progress($"{Event} result=started commit={record.Commit} intervalSeconds={intervalSeconds}");
     }
 
     internal void Poll()
@@ -225,6 +357,9 @@ internal sealed class MainFullVerificationCoordinator(
     private void Finish(MainFullVerificationRecord active, MainFullVerificationAttemptResult completion)
     {
         ObserveShards(active, completion.Result.Shards);
+        if (active.AdmissionMode == MainVerificationRollingAdmission.AdmissionMode &&
+            store.Read(active, "completed") is null)
+            rolling?.RecordOutcome(active, completion);
         Complete(active, completion.Result, completion.CompletedAt);
         _attempts.ReleaseExecution();
         _active = null;
@@ -245,7 +380,11 @@ internal sealed class MainFullVerificationCoordinator(
             var record = admission with { Result = result, CompletedAt = clock() };
             var operation = ShardHoldOperation(result);
             if (store.Read(admission, operation) is null)
-                WriteHold(record, failures, operation);
+            {
+                var classes = admission.AdmissionMode == MainVerificationRollingAdmission.AdmissionMode
+                    ? rolling?.AdmittedClasses(admission) : null;
+                WriteHold(record, failures, operation, classes);
+            }
             if (!store.Contains(record.Commit, "hold-published"))
                 store.Write("hold-published", record, clock());
         }
@@ -288,15 +427,16 @@ internal sealed class MainFullVerificationCoordinator(
     }
 
     private void WriteHold(MainFullVerificationRecord record, IReadOnlyList<MainFullVerificationFailure> failures,
-        string operation)
+        string operation, IReadOnlyList<string>? classes = null)
     {
         string? tip;
         try { tip = mainTip(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { tip = null; }
         var reason = tip is not null && !string.Equals(tip, record.Commit, StringComparison.OrdinalIgnoreCase)
             ? "tip-moved" : "confirmed-by-rerun";
+        var shard = classes is null ? "" : $" shardClasses={OneLine(string.Join(",", classes))}";
         foreach (var failure in failures.Take(MaxHoldLines))
-            progress($"{HoldEvent} commit={record.Commit} test={OneLine(failure.Test)} landing={failure.Landing ?? "undetermined"} landingGoal={failure.Goal ?? "none"} revert=withheld reason={reason}");
+            progress($"{HoldEvent} commit={record.Commit} test={OneLine(failure.Test)} landing={failure.Landing ?? "undetermined"} landingGoal={failure.Goal ?? "none"} revert=withheld reason={reason}{shard}");
         store.Write(operation, record, clock());
     }
 
