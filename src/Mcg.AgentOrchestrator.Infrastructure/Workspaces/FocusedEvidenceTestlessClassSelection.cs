@@ -56,8 +56,13 @@ internal static class FocusedEvidenceTestlessClassSelection
                     return (Facts: facts, DirectiveText: facts.ContainsDirectives ? source : null);
                 }).ToArray();
             if (files.Length == 0 || files.Any(file => file.Facts.ContainsDiagnostics)) return null;
-            var declarations = files.SelectMany(file => file.Facts.Types
-                .Select(type => (Type: type, file.Facts.ContainsDirectives))).ToArray();
+            var hasGlobalUsingAlias = files.Any(file =>
+                file.Facts.Usings.Any(item => item.IsGlobal && item.HasAlias));
+            var declarations = files.SelectMany(file =>
+            {
+                var hasUsingAlias = hasGlobalUsingAlias || file.Facts.Usings.Any(item => item.HasAlias);
+                return file.Facts.Types.Select(type => (Type: type, file.Facts.ContainsDirectives, HasUsingAlias: hasUsingAlias));
+            }).ToArray();
             var tests = declarations.SelectMany(declaration => declaration.Type.TestMethodNames
                 .Select(name => declaration.Type.QualifiedName + "." + name)).ToArray();
             // With no recognised tests, this may be another framework or custom-attribute-only project.
@@ -71,10 +76,10 @@ internal static class FocusedEvidenceTestlessClassSelection
     }
 
     private sealed record Discovery(IReadOnlyList<string> DirectiveTexts,
-        IReadOnlyList<(FocusedEvidenceDeclarationFacts.DeclaredType Type, bool ContainsDirectives)> Declarations,
+        IReadOnlyList<(FocusedEvidenceDeclarationFacts.DeclaredType Type, bool ContainsDirectives, bool HasUsingAlias)> Declarations,
         IReadOnlyList<string> TestNames)
     {
-        private readonly ILookup<string, (FocusedEvidenceDeclarationFacts.DeclaredType Type, bool ContainsDirectives)>
+        private readonly ILookup<string, (FocusedEvidenceDeclarationFacts.DeclaredType Type, bool ContainsDirectives, bool HasUsingAlias)>
             _declarationsByIdentity = Declarations.ToLookup(declaration => declaration.Type.QualifiedName, StringComparer.Ordinal);
 
         internal bool ProvesTestless(string selector)
@@ -103,6 +108,8 @@ internal static class FocusedEvidenceTestlessClassSelection
                 declaration.Type.TestMethodNames.IsEmpty &&
                 !declaration.Type.MethodAttributeNames.Any(CouldDeclareTest) &&
                 (!declaration.Type.HasBaseList ||
+                    // The using facts record alias presence without the identifier needed to bind a base.
+                    !declaration.HasUsingAlias &&
                     declaration.Type.Shape is { } shape && !shape.BaseTypeNames.IsDefaultOrEmpty &&
                     shape.BaseTypeNames.All(baseName => ResolveBase(baseName) is { } baseIdentity &&
                         IdentityProvesTestless(baseIdentity, onPath, proven))));

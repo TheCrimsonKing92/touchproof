@@ -62,6 +62,7 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
             }
             """);
         fixture.Write("namespace Sample { public partial class HelperBase : RootHelper { public void Help() {} } }", "Other.cs");
+        fixture.Write("using HelperBase = System.Exception;", "Unrelated.cs");
 
         var checks = fixture.Plan("AlphaTests|PlainHelper|DerivedHelper|QualifiedHelper", out var coverage);
 
@@ -92,6 +93,22 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
         "public partial class HelperBase : System.Exception {}")]
     [InlineData("public partial class HelperBase {} public class DerivedHelper : HelperBase {}",
         "#if HIDDEN\npublic partial class HelperBase { [Xunit.Fact] public void Runs() {} }\n#endif")]
+    [InlineData("""
+        using HelperBase = TestedParent;
+        public class TestedParent { [Xunit.Fact] public void Runs() {} }
+        namespace Other { public class HelperBase {} }
+        public class DerivedHelper : HelperBase {}
+        """, "")]
+    [InlineData("""
+        public class TestedParent { [Xunit.Fact] public void Runs() {} }
+        namespace Other { public class HelperBase {} }
+        public class DerivedHelper : HelperBase {}
+        """, "global using HelperBase = TestedParent;")]
+    [InlineData("""
+        public class DerivedHelper : Client.IntermediateHelper {}
+        namespace Bases { public class HelperBase {} }
+        namespace Tested { public class HelperBase { [Xunit.Fact] public void Runs() {} } }
+        """, "namespace Client { using Bases = Tested; public class IntermediateHelper : Bases.HelperBase {} }")]
     public void UnprovenBaseChain_RemainsSelected(string source, string otherPart)
     {
         using var fixture = new Fixture();
