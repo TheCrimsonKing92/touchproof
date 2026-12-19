@@ -525,10 +525,16 @@ internal sealed partial class OperatorIntentCoordinator
             ProgressKind.TaskDispatchRecorded or ProgressKind.TaskProcessStarted or ProgressKind.TaskRetried or
             ProgressKind.TaskCancelled or ProgressKind.TaskDelegated or ProgressKind.TaskRedelegated or
             ProgressKind.TaskSubscriptionLimitReviewAcknowledged);
-        return lastChange is { Kind: ProgressKind.TaskUpdated } && lastChange.OccurredAt >= answer.AnsweredAt &&
-            (lastChange.Message == $"Human input resolved; restored task status to {current.Status}." ||
-                (current.Status == nameof(WorkTaskStatus.Assigned) && lastChange.Message.StartsWith(
-                    "Human input resolved; returned task to Assigned for redispatch;", StringComparison.Ordinal)));
+        if (lastChange is not { Kind: ProgressKind.TaskUpdated } || lastChange.OccurredAt < answer.AnsweredAt)
+            return false;
+        if (lastChange.Message == $"Human input resolved; restored task status to {current.Status}.")
+            return true;
+
+        // Redispatch restoration names the refused dispatch in the timeline event.
+        return current.Status == nameof(WorkTaskStatus.Assigned) &&
+            goal.FindTask(taskId).RetryAdmissionHistory.Any(receipt =>
+                receipt.Decision == RetryAdmissionDecision.Prevented &&
+                lastChange.Message == $"Human input resolved; returned task to Assigned for redispatch; abandoned unstarted dispatch {receipt.LinkedDispatchAt:O} whose start retry admission refused.");
     }
 
     private static bool ShouldPreserveRecoveryHold(GoalHoldState? hold, OperatorIntentRecord intent) =>
