@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel safe: each focused fixture owns its git repository, transport and ledger.
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneResourceUsage : RemoteFirstFocusedEvidenceFixture
 {

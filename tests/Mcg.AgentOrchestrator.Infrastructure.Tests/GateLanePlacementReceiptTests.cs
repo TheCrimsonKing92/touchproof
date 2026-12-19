@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Owns stable slots and verifier hooks in the existing JobAccounting collection.
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GateLanePlacementReceiptTests : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

@@ -43,10 +43,19 @@ internal sealed class MainFullVerificationCoordinator(
         var interval = MainFullVerificationSettings.ReadIntervalSeconds(
             Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json"), progress);
         progress($"{Event} result=configured intervalSeconds={interval}");
-        return CreateWithPlanSource(store, CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), interval,
-            () => ReadMainTip(workspace), (commit, token) => runner.TryReserve(commit, token), clock, progress,
+        return CreateForOwnedAttempts(store, CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), interval,
+            () => ReadMainTip(workspace), runner, clock, progress,
             new MainFullVerificationAttemptCoordinator(workspace, clock), events, planForCommit);
     }
+
+    internal static MainFullVerificationCoordinator CreateForOwnedAttempts(
+        MainFullVerificationStore store, ICollaborationItemStore items, int intervalSeconds,
+        Func<string?> mainTip, MainFullVerificationRunner runner, Func<DateTimeOffset> clock, Action<string> progress,
+        MainFullVerificationAttemptCoordinator attempts, SqliteRunEventStore events,
+        Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit) =>
+        CreateWithPlanSource(store, items, intervalSeconds, mainTip,
+            (commit, token) => runner.TryReserveOwnedAdmission(commit, token, rollingShard: planForCommit is not null),
+            clock, progress, attempts, events, planForCommit);
 
     internal static MainFullVerificationCoordinator CreateWithPlanSource(
         MainFullVerificationStore store, ICollaborationItemStore items, int intervalSeconds,
@@ -82,6 +91,8 @@ internal sealed class MainFullVerificationCoordinator(
     // Waiting goal gates defer a due run only within this grace; past it the run takes the next free slot.
     internal static readonly TimeSpan OverdueGrace = TimeSpan.FromMinutes(30);
     internal static readonly TimeSpan UnavailablePlanRetryDelay = TimeSpan.FromMinutes(1);
+    // Set when a goal gate occupies acceptance after the last shard admission; overdue shards alternate with goal gates.
+    private bool _goalGateSinceShard;
     private string? _overdueAnnounced;
     private (string Commit, DateTimeOffset RetryAt)? _unavailablePlan;
 
@@ -107,6 +118,12 @@ internal sealed class MainFullVerificationCoordinator(
         }
     }
 
+    internal void ObserveGoalGateOccupancy(bool goalGateLive)
+    {
+        lock (_sync)
+            _goalGateSinceShard |= goalGateLive;
+    }
+
     internal bool IsOverdue()
     {
         lock (_sync)
@@ -125,6 +142,9 @@ internal sealed class MainFullVerificationCoordinator(
             var baseline = interval is { IsComplete: false } ? interval.DueBaseline :
                 interval?.StartedAt ?? (previous is null ? null : IntervalBaseline(previous, yielded));
             if (baseline is null) return false;
+            // Each overdue shard hands the freed slot to goal gates until one of them has occupied acceptance.
+            if (interval is { IsComplete: false, NextPosition: > 0 } && completed is not null && !_goalGateSinceShard)
+                return false;
 
             var overdue = clock() - baseline.Value - TimeSpan.FromSeconds(intervalSeconds);
             if (overdue < OverdueGrace || (yielded && overdue == OverdueGrace) ||
@@ -302,6 +322,7 @@ internal sealed class MainFullVerificationCoordinator(
         try
         {
             var started = clock();
+            _goalGateSinceShard = false;
             record = record with { StartedAt = started };
             store.Write("started", record, started);
             _active = record;

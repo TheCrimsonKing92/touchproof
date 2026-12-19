@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverTests;
 using static ConductorDriverTestsGreenTesterReceiptClosure;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceBaselineWorktrees)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSourceReverted : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

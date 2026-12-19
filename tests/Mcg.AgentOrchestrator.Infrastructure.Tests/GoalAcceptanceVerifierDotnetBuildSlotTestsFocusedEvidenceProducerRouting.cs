@@ -7,7 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverTests;
 
 // Unique repositories, databases and coordinator roots; JobAccounting isolates stable build-slot leases.
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceLaneScheduling)] // Focused execution scheduling and evidence delivery.
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedEvidenceProducerRouting
     : GoalAcceptanceVerifierDotnetBuildSlotTests

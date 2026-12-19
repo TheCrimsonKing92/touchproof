@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
 // Parallel safe: private repositories, executors and overrides; gate runs own stable-slot leases.
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteTypedSlotClaims
 {
@@ -143,7 +143,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteTypedSlotCla
     internal static async Task<T> Signal<T>(Task<T> task, string name)
     { await Signal((Task)task, name); return await task; }
 
-    [Collection(TestCollections.JobAccounting)]
+    [Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)]
     internal sealed class JobAccountingScenario : GoalAcceptanceVerifierDotnetBuildSlotTests, IAsyncDisposable
     {
         internal string Root { get; }
