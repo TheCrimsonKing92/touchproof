@@ -21,6 +21,8 @@ internal static class GateHostHeadroomReport
         public string? AttemptKey { get; init; }
         [JsonIgnore]
         public double? WallSeconds { get; init; }
+        [JsonIgnore]
+        public int? WideCpuReadWindowCount { get; init; }
     }
     internal sealed record Prediction(double B, double D, double C, double Limit, double PredictedUsage, double Headroom);
     internal sealed record RejectedCpuDemand(string AttemptId, string AttemptKey, double Demand);
@@ -282,11 +284,26 @@ internal static class GateHostHeadroomReport
         var observedAt = summary.TryGetProperty("observedAt", out var observed) &&
             observed.ValueKind == JsonValueKind.String && observed.TryGetDateTimeOffset(out var time)
             ? time : (DateTimeOffset?)null;
+        int? wideCpuReadWindowCount = summary.TryGetProperty("wideCpuReadWindowCount", out var wideCount) &&
+            wideCount.ValueKind == JsonValueKind.Number && wideCount.TryGetInt32(out var readCount) && readCount >= 0
+            ? readCount : null;
         return new(attempt.GetString()!, outcome.GetString()!, count, rate, values)
         {
             ObservedAt = observedAt,
-            AttemptKey = ReadAttemptKey(summary)
+            AttemptKey = ReadAttemptKey(summary),
+            WideCpuReadWindowCount = wideCpuReadWindowCount
         };
+    }
+
+    internal static long? TotalWideCpuReadWindowCount(IReadOnlyList<Gate> gates)
+    {
+        long? total = null;
+        foreach (var gate in gates)
+        {
+            if (gate.WideCpuReadWindowCount is { } count)
+                total = (total ?? 0) + count;
+        }
+        return total;
     }
 
     internal static double? KernelCoreSeconds(Gate gate) =>
