@@ -98,8 +98,9 @@ internal sealed class MainFullVerificationCoordinator(
 
     // An overdue run keeps the tick's free slot: goal gate admission is suppressed so the run admits at tick end.
     internal static Func<bool> GoalAdmissionHold(MainFullVerificationCoordinator? coordinator, Func<bool> suppress,
-        out bool overdue)
+        out bool overdue, bool goalGateLive = false)
     {
+        coordinator?.ObserveGoalGateOccupancy(goalGateLive);
         overdue = coordinator is not null && !suppress() && coordinator.IsOverdue();
         return overdue ? () => true : suppress;
     }
