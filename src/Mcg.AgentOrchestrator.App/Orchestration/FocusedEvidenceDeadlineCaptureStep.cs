@@ -5,8 +5,12 @@ using Mcg.AgentOrchestrator.Infrastructure;
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class FocusedEvidenceDeadlineCaptureStep(
-    Func<FocusedEvidenceDeadlineCaptureStep.Request, CancellationToken, FocusedEvidenceDeadlineCaptureStep.Values>? compute = null)
+    Func<FocusedEvidenceDeadlineCaptureStep.Request, CancellationToken, FocusedEvidenceDeadlineCaptureStep.Values>? compute = null,
+    Func<DateTimeOffset>? utcNow = null)
 {
+    // A launch never waits on the background capture longer than this; past it the tick computes inline.
+    internal static readonly TimeSpan PendingBound = TimeSpan.FromSeconds(30);
+
     internal sealed record RequestKey(
         GoalId GoalId,
         string CandidateKey,
@@ -18,7 +22,12 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
         string? Repository,
         string? Worktree,
         string? ExecutionDirectory,
-        string? ProjectHomeDirectory);
+        string? ProjectHomeDirectory)
+    {
+        // Compute reads only these inputs; batch, round, supersession and brief version must not restart a capture.
+        internal (GoalId, string, string?, string?, string?, string?) ComputeInputs =>
+            (GoalId, FocusedRequest, Repository, Worktree, ExecutionDirectory, ProjectHomeDirectory);
+    }
 
     internal sealed record Request(RequestKey Key, AcceptanceGateEngineSettings? Settings);
 
@@ -28,26 +37,39 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
 
     private readonly object _gate = new();
     private readonly Dictionary<GoalId, Pending> _pending = [];
+    private readonly Dictionary<GoalId, DateTimeOffset> _firstPendingAt = [];
 
     internal Values? TryTake(Request request)
     {
         lock (_gate)
         {
-            if (_pending.TryGetValue(request.Key.GoalId, out var pending))
+            var now = (utcNow ?? (() => DateTimeOffset.UtcNow))();
+            var goalId = request.Key.GoalId;
+            if (_pending.TryGetValue(goalId, out var pending))
             {
-                if (pending.Key == request.Key)
+                if (pending.Key.ComputeInputs == request.Key.ComputeInputs)
                 {
-                    if (!pending.Capture.IsCompleted)
+                    if (pending.Capture.IsCompleted)
+                    {
+                        _pending.Remove(goalId);
+                        _firstPendingAt.Remove(goalId);
+                        pending.Cancellation.Dispose();
+                        return pending.Capture.GetAwaiter().GetResult();
+                    }
+                    if (!PastBound(goalId, now))
                         return null;
-
-                    _pending.Remove(request.Key.GoalId);
-                    pending.Cancellation.Dispose();
-                    return pending.Capture.GetAwaiter().GetResult();
                 }
 
-                _pending.Remove(request.Key.GoalId);
+                _pending.Remove(goalId);
                 Cancel(pending);
             }
+
+            if (PastBound(goalId, now))
+            {
+                _firstPendingAt.Remove(goalId);
+                return (compute ?? Compute)(request, CancellationToken.None);
+            }
+            _firstPendingAt.TryAdd(goalId, now);
 
             var cancellation = new CancellationTokenSource();
             var token = cancellation.Token;
@@ -64,12 +86,16 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
     {
         lock (_gate)
         {
+            _firstPendingAt.Remove(goalId);
             if (!_pending.Remove(goalId, out var pending))
                 return;
 
             Cancel(pending);
         }
     }
+
+    private bool PastBound(GoalId goalId, DateTimeOffset now) =>
+        _firstPendingAt.TryGetValue(goalId, out var since) && now - since >= PendingBound;
 
     private static void Cancel(Pending pending)
     {
