@@ -2426,8 +2426,7 @@ internal sealed partial class ConductorBatchLoop
                 _selectedExecutionBackstop?.ServiceAsync().GetAwaiter().GetResult();
                 return true;
             });
-        _mainFullVerification?.ObserveGoalGateOccupancy(state.AcceptanceCensus.Occupants.Any(label => label != "main-full-verification"));
-        var suppressGoalAdmission = MainFullVerificationCoordinator.GoalAdmissionHold(drainAdmissionOnly ? null : _mainFullVerification, suppressNewAcceptanceAdmission, out var mainVerificationOverdue);
+        var suppressGoalAdmission = MainFullVerificationCoordinator.GoalAdmissionHold(drainAdmissionOnly ? null : _mainFullVerification, suppressNewAcceptanceAdmission, out var mainVerificationOverdue, state.AcceptanceCensus.Occupants.Any(label => label != "main-full-verification"));
         var releasedMainVerification = !drainAdmissionOnly && !suppressGoalAdmission() &&
             YieldIdleMainVerification(state, kernel, driver, policy, tick, changedGoalLines, changedGoalIds, suppressGoalAdmission, grouped: true);
         if (!suppressGoalAdmission())
