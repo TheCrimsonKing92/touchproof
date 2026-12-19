@@ -43,7 +43,7 @@
         { "name": "MtpManagedProjectRebuild", "laneCount": 1, "exclusiveResourceKeys": ["xunit:ProcessSpawning"], "requiresBuildSystemChange": true },
         { "name": "DotnetBuildSlots", "laneCount": 1, "exclusiveResourceKeys": ["xunit:DotnetBuildSlots"] },
         { "name": "DotnetBuildSlotsHostOnly", "laneCount": 1, "exclusiveResourceKeys": ["xunit:DotnetBuildSlots", "host:DotnetBuildSlotsHostOnly"] },
-        { "name": "GoalAcceptanceVerifier", "laneCount": 1, "exclusiveResourceKeys": ["xunit:GoalAcceptanceVerifier", "xunit:JobAccounting"] }
+        { "name": "GoalAcceptanceVerifier", "laneCount": 2, "exclusiveResourceKeys": ["xunit:GoalAcceptanceVerifier", "xunit:JobAccounting"] }
       ]
     },
     "infrastructureTestLanes": [],

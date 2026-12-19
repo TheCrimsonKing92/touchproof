@@ -21,6 +21,8 @@ internal static class StructuralCoveragePermitWait
         CancellationToken cancellationToken,
         string? runId = null)
     {
+        clock = overrides.StructuralCoveragePermitWaitClockForTests ?? clock;
+        sleep = overrides.StructuralCoveragePermitWaitSleepForTests ?? sleep;
         var bound = overrides.StructuralCoveragePermitWaitBound ?? DefaultBound;
         var interval = overrides.StructuralCoveragePermitWaitHeartbeatInterval ?? DefaultHeartbeatInterval;
         if (bound <= TimeSpan.Zero || bound > DefaultBound || interval <= TimeSpan.Zero)

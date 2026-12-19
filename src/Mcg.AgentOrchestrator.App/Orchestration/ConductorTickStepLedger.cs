@@ -114,6 +114,17 @@ internal sealed partial class ConductorTickStepLedger
         "projection-key-snapshot", "projection-cache", "projection-owner-approval", "approval-facts-lookup"
     ];
     private static readonly AsyncLocal<ConductorTickStepLedger?> Current = new();
+    internal static object? CurrentTickIdentity
+    {
+        get
+        {
+            var ledger = Current.Value;
+            if (ledger is null) return null;
+            lock (ledger._gate)
+                return ledger._active ? ledger : null;
+        }
+    }
+
     private readonly Func<TimeSpan> _cpu;
     private readonly Action<string>? _probe;
     private readonly Func<string, bool>? _hasRunningDispatch;

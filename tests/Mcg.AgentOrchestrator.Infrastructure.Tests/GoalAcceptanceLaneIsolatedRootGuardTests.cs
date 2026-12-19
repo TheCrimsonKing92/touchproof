@@ -15,7 +15,7 @@ public sealed class GoalAcceptanceLaneIsolatedRootGuardTests : GoalAcceptanceVer
         var collections = LaneIsolatedRootScanner.IsolatedCollections(GetType().Assembly);
         Assert.Contains(TestCollections.GoalAcceptanceVerifier, collections);
         Assert.Contains(TestCollections.JobAccounting, collections);
-        LaneIsolatedRootScanner.VerifyLane(VerifiedRepositoryRoot.Find(), "GoalAcceptanceVerifier 1", GetType().Assembly,
+        LaneIsolatedRootScanner.VerifyLane(VerifiedRepositoryRoot.Find(), "GoalAcceptanceVerifier", GetType().Assembly,
             LaneIsolatedRootScanner.IsIsolatedCollection, CollectionExceptions, ChildClearExceptions,
             "a collection with IsolatedDotnetRootFixture");
     }
