@@ -97,8 +97,8 @@ public sealed class ProtectedProcessIdentityRegistrationTests
         {
             FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
             Arguments = "/d /q /c \"set /p release=\"",
-            CreateNoWindow = true,
             UseShellExecute = false,
+            CreateNoWindow = true,
             RedirectStandardInput = true
         };
         startInfo.Environment.Clear();
