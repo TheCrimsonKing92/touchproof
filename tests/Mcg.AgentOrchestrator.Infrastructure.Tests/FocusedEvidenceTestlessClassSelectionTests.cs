@@ -47,7 +47,7 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
     {
         using var fixture = new Fixture();
         fixture.Write("""
-            using System;
+            global using System;
             namespace Sample
             {
                 public class RootHelper {}
@@ -63,7 +63,7 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
             }
             """);
         fixture.Write("namespace Sample { public partial class HelperBase : RootHelper { public void Help() {} } }", "Other.cs");
-        fixture.Write("using HelperBase = System.Exception;", "Unrelated.cs");
+        fixture.Write("using System; using HelperBase = System.Exception;", "Unrelated.cs");
 
         var checks = fixture.Plan("AlphaTests|PlainHelper|DerivedHelper|QualifiedHelper", out var coverage);
 
@@ -167,6 +167,49 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
         public class Container : ParentRoot
         {
             public class DerivedHelper : Parents.HelperBase {}
+        }
+        """, "")]
+    [InlineData("""
+        namespace Bases { public class HelperBase {} }
+        namespace Tested { public class Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } } }
+        namespace Client
+        {
+            using Tested;
+            public class DerivedHelper : Bases.HelperBase {}
+        }
+        """, "")]
+    [InlineData("""
+        namespace Bases { public class HelperBase {} }
+        public static class Tested { public class Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } } }
+        namespace Client
+        {
+            using static Tested;
+            public class DerivedHelper : Bases.HelperBase {}
+        }
+        """, "")]
+    [InlineData("""
+        namespace Bases { public class HelperBase {} }
+        namespace Tested { public class Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } } }
+        namespace Client
+        {
+            using Tested;
+            namespace Nested { public class DerivedHelper : Bases.HelperBase {} }
+        }
+        """, "")]
+    [InlineData("""
+        namespace Client;
+        using Tested;
+        public class DerivedHelper : Bases.HelperBase {}
+        """, """
+        namespace Bases { public class HelperBase {} }
+        namespace Tested { public class Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } } }
+        """)]
+    [InlineData("""
+        namespace Bases { public class HelperBase {} }
+        namespace Client
+        {
+            using SomeLib;
+            public class DerivedHelper : Bases.HelperBase {}
         }
         """, "")]
     public void UnprovenBaseChain_RemainsSelected(string source, string otherPart)

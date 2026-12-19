@@ -61,7 +61,9 @@ internal static class FocusedEvidenceTestlessClassSelection
             var declarations = files.SelectMany(file =>
             {
                 var hasUsingAlias = hasGlobalUsingAlias || file.Facts.Usings.Any(item => item.HasAlias);
-                return file.Facts.Types.Select(type => (Type: type, file.Facts.ContainsDirectives, HasUsingAlias: hasUsingAlias));
+                var hasNonGlobalUsingImport = file.Facts.Usings.Any(item => !item.IsGlobal && !item.HasAlias);
+                return file.Facts.Types.Select(type =>
+                    new SourceDeclaration(type, file.Facts.ContainsDirectives, hasUsingAlias, hasNonGlobalUsingImport));
             }).ToArray();
             var tests = declarations.SelectMany(declaration => declaration.Type.TestMethodNames
                 .Select(name => declaration.Type.QualifiedName + "." + name)).ToArray();
@@ -75,12 +77,16 @@ internal static class FocusedEvidenceTestlessClassSelection
         }
     }
 
+    private sealed record SourceDeclaration(FocusedEvidenceDeclarationFacts.DeclaredType Type,
+        bool ContainsDirectives, bool HasUsingAlias, bool HasNonGlobalUsingImport);
+
     private sealed record Discovery(IReadOnlyList<string> DirectiveTexts,
-        IReadOnlyList<(FocusedEvidenceDeclarationFacts.DeclaredType Type, bool ContainsDirectives, bool HasUsingAlias)> Declarations,
-        IReadOnlyList<string> TestNames)
+        IReadOnlyList<SourceDeclaration> Declarations, IReadOnlyList<string> TestNames)
     {
-        private readonly ILookup<string, (FocusedEvidenceDeclarationFacts.DeclaredType Type, bool ContainsDirectives, bool HasUsingAlias)>
+        private readonly ILookup<string, SourceDeclaration>
             _declarationsByIdentity = Declarations.ToLookup(declaration => declaration.Type.QualifiedName, StringComparer.Ordinal);
+        private readonly ILookup<string, SourceDeclaration>
+            _declarationsBySimpleName = Declarations.ToLookup(declaration => declaration.Type.SimpleName, StringComparer.Ordinal);
 
         internal bool ProvesTestless(string selector)
         {
@@ -113,7 +119,7 @@ internal static class FocusedEvidenceTestlessClassSelection
                     // The using facts record alias presence without the identifier needed to bind a base.
                     !declaration.HasUsingAlias &&
                     declaration.Type.Shape is { } shape && !shape.BaseTypeNames.IsDefaultOrEmpty &&
-                    shape.BaseTypeNames.All(baseName => ResolveBase(baseName, declaration.Type) is { } baseIdentity &&
+                    shape.BaseTypeNames.All(baseName => ResolveBase(baseName, declaration) is { } baseIdentity &&
                         IdentityProvesTestless(baseIdentity, onPath, proven))));
 
             onPath.Remove(identity);
@@ -121,16 +127,20 @@ internal static class FocusedEvidenceTestlessClassSelection
             return testless;
         }
 
-        private string? ResolveBase(string baseName, FocusedEvidenceDeclarationFacts.DeclaredType declaringType)
+        private string? ResolveBase(string baseName, SourceDeclaration source)
         {
             var name = baseName.Trim();
             if (HasConditionalMatch(name)) return null;
             var isQualified = name.Contains('.');
+            var declaringType = source.Type;
             var declaringIdentity = declaringType.QualifiedName;
-            if (isQualified && MayBindRelativeBase(name, declaringIdentity)) return null;
+            // A namespace-local import can bind the qualifier before lookup reaches global members.
+            // The using facts give neither the import's scope nor the members it exposes.
+            if (isQualified && ((source.HasNonGlobalUsingImport && declaringIdentity.Contains('.')) ||
+                MayBindRelativeBase(name, declaringIdentity))) return null;
             var candidates = isQualified
                 ? _declarationsByIdentity[name]
-                : Declarations.Where(declaration => declaration.Type.SimpleName.Equals(name, StringComparison.Ordinal));
+                : _declarationsBySimpleName[name];
             var identities = candidates.Select(declaration => declaration.Type.QualifiedName)
                 .Distinct(StringComparer.Ordinal).Take(2).ToArray();
             if (identities.Length != 1) return null;
