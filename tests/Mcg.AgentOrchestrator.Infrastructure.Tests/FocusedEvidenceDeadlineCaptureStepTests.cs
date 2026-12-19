@@ -88,11 +88,15 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
     {
         var now = StartedAt;
         var release = new ManualResetEventSlim();
+        var started = new ManualResetEventSlim();
         var computed = 0;
         var step = new FocusedEvidenceDeadlineCaptureStep((_, token) =>
         {
             if (Interlocked.Increment(ref computed) == 1)
+            {
+                started.Set();
                 release.Wait(token);
+            }
             return Deadline;
         }, () => now, _ => Declared);
         var goal = GoalId.New();
@@ -100,7 +104,8 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
         try
         {
             Assert.Null(step.TryTake(request));
-            now += FocusedEvidenceDeadlineCaptureStep.PendingBound - TimeSpan.FromSeconds(1);
+            Assert.True(started.Wait(TestHangGuard.HangSafetyBound), "Background capture did not start.");
+            now +=FocusedEvidenceDeadlineCaptureStep.PendingBound - TimeSpan.FromSeconds(1);
             Assert.Null(step.TryTake(request));
 
             now += TimeSpan.FromSeconds(1);
