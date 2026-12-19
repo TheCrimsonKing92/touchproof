@@ -85,7 +85,7 @@ public sealed class MainVerificationRollingAdmissionTests
         {
             plannedTips.Add(commit);
             return inventory;
-        }, () => inventory.ToDictionary(name => name, _ => 600d), () => recentFailures, () => backstop,
+        }, () => inventory.ToDictionary(name => name, _ => 3000d), () => recentFailures, () => backstop,
             fixture.Progress.Add);
 
         using (var coordinator = fixture.Create(feed.Plan))
@@ -161,7 +161,7 @@ public sealed class MainVerificationRollingAdmissionTests
         using var fixture = new Fixture();
         var feed = new MainVerificationShardPlanFeed(
             _ => [Green, Skipped, Red],
-            () => new Dictionary<string, double> { [Green] = 200, [Skipped] = 250, [Red] = 300 },
+            () => new Dictionary<string, double> { [Green] = 1000, [Skipped] = 1250, [Red] = 1500 },
             () => [Red + ".Runs"],
             () => new(First, Landings: [new(1, "goal", First, true) { SkippedClasses = [Skipped] }],
                 LandingInstants: [new(1, fixture.Now)]),
@@ -170,9 +170,9 @@ public sealed class MainVerificationRollingAdmissionTests
         using var coordinator = fixture.Create(feed.Plan);
         Assert.Equal(Admit, coordinator.Service(0, () => true));
         var shard = fixture.ExecuteNext([Red, Skipped], Passed(Red, Skipped));
-        Assert.Equal(550d, shard.EstimatedSeconds);
+        Assert.Equal(2750d, shard.EstimatedSeconds);
         Assert.Equal(Admit, coordinator.Service(0, () => true));
-        Assert.Equal(200d, fixture.ExecuteNext([Green], Passed(Green), expectedAttempt: 2).EstimatedSeconds);
+        Assert.Equal(1000d, fixture.ExecuteNext([Green], Passed(Green), expectedAttempt: 2).EstimatedSeconds);
     }
 
     [Theory]

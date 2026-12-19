@@ -15,7 +15,7 @@ internal sealed class MainVerificationShardPlanFeed(
     Func<SelectedExecutionBackstopState?> readBackstop,
     Action<string> progress)
 {
-    private const double TargetSeconds = 600;
+    internal const double TargetSeconds = 3000;
     private const string ResultEventType = "conductor.main-full-verification";
     private static readonly TimeSpan DeadlineReserve = TimeSpan.FromMinutes(10);
 
@@ -96,10 +96,11 @@ internal sealed class MainVerificationShardPlanFeed(
                 return Fallback(commit, source, "inventory and plan differ");
 
             source = "deadline";
+            // At TargetSeconds, the fixed cost accounts for 282 / (3000 + 282), or about 8.6%.
             var bound = MainVerificationShardDeadlineBound.Apply(plan, AttemptTimeout, DeadlineReserve,
                 MainVerificationShardDeadlineBound.PerGateFixedSeconds);
             return bound.Plan ?? Fallback(commit, source, FormattableString.Invariant(
-                $"shards={bound.ShardCount} estimateSeconds={bound.EstimatedSeconds} budgetSeconds={bound.BudgetSeconds}"));
+                $"shards={bound.ShardCount} largestShardSeconds={bound.LargestShardSeconds} budgetSeconds={bound.BudgetSeconds}"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
             JsonException or SqliteException or ArgumentException or InvalidOperationException or
