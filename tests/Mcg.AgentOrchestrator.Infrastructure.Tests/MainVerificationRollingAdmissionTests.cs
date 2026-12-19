@@ -43,6 +43,37 @@ public sealed class MainVerificationRollingAdmissionTests
     }
 
     [Fact]
+    public void OverdueIntervalReleasesGoalGatesAfterEachShardBeforeHoldingThemForTheNext()
+    {
+        using var fixture = new Fixture();
+        using var coordinator = fixture.Create(_ => [new([Green], 600), new([Skipped], 600), new([Red], 600)]);
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext([Green], Passed(Green));
+        coordinator.Poll();
+        fixture.Now += MainFullVerificationCoordinator.OverdueGrace + TimeSpan.FromMinutes(5);
+        Assert.True(coordinator.IsOverdue());
+        Assert.Equal(Admit, coordinator.Service(0, () => true, overduePriority: true));
+        fixture.ExecuteNext([Skipped], Passed(Skipped), expectedAttempt: 2);
+        coordinator.Poll();
+
+        // The freed slot goes to waiting goal gates: no hold, and the shard defers to them.
+        Assert.False(coordinator.IsOverdue());
+        var hold = MainFullVerificationCoordinator.GoalAdmissionHold(coordinator, () => false, out var overdue);
+        Assert.False(overdue);
+        Assert.False(hold());
+        Assert.Equal(Deferred, coordinator.Service(1, () => false, overduePriority: overdue));
+        Assert.Equal(2, fixture.Launches.Count);
+
+        // With no gate admitted inside the yield, the next shard regains priority.
+        fixture.Now += MainFullVerificationCoordinator.OverdueShardYield;
+        Assert.True(coordinator.IsOverdue());
+        Assert.Equal(Admit, coordinator.Service(0, () => true, overduePriority: true));
+        fixture.ExecuteNext([Red], Passed(Red), expectedAttempt: 3);
+        Assert.Equal(3, fixture.Launches.Count);
+    }
+
+    [Fact]
     public void ConfirmedRedPublishesItsShardClassesBeforeTheNextAdmission()
     {
         using var fixture = new Fixture();
