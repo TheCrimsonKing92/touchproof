@@ -7,8 +7,10 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
     Action<string, string[]>? append = null)
 {
     private static readonly TimeSpan SamplePeriod = TimeSpan.FromSeconds(5);
-    private static readonly GateHostSampler Shared = new(TimeProvider.System, new WindowsNativeReader());
-    private static readonly GateHostSampler Disabled = new(TimeProvider.System, new WindowsNativeReader());
+    // Limit counter-read timing uncertainty to 50 ms, 1% of the normal five-second sample period.
+    private static readonly TimeSpan MaximumCpuReadWindow = TimeSpan.FromMilliseconds(50);
+    private static readonly GateHostSampler Shared = new(TimeProvider.System, new WindowsNativeReader(TimeProvider.System));
+    private static readonly GateHostSampler Disabled = new(TimeProvider.System, new WindowsNativeReader(TimeProvider.System));
     private static readonly AsyncLocal<GateHostSampler?> Override = new();
     private readonly object _lock = new();
     private readonly List<Registration> _gates = [];
@@ -190,7 +192,7 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
         string? jobName = null)
     {
         var job = native.OpenJob(jobName);
-        try { return new Observation(attemptKey, capture, job, ReadHostSafely(), now); }
+        try { return new Observation(attemptKey, capture, job, clock, ReadHostSafely(), now); }
         catch
         {
             job.Dispose();
@@ -217,18 +219,18 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
         private readonly IJobReader _job;
         private readonly long[] _create = new long[LaunchCapacity];
         private readonly long[] _wait = new long[LaunchCapacity];
-        private ulong? _busyTicks;
+        private (ulong BusyTicks, long Timestamp)? _cpuBaseline;
         private ulong? _diskQueueTicks;
         private long _diskQueueGeneration;
         private long _previousTimestamp;
 
         internal Observation(string attemptKey, LaunchLockTelemetry.Capture capture, IJobReader job,
-            HostReading baseline, long timestamp)
+            TimeProvider clock, HostReading baseline, long timestamp)
         {
             _attemptKey = attemptKey;
             _capture = capture;
             _job = job;
-            _busyTicks = baseline.BusyTicks;
+            _cpuBaseline = ReadCpuBaseline(clock, baseline, out _);
             _diskQueueTicks = baseline.DiskQueueTicks;
             _diskQueueGeneration = baseline.DiskQueueGeneration;
             _previousTimestamp = timestamp;
@@ -245,13 +247,31 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
         {
             var flags = cancelled ? GateHostSampleFlags.Cancelled : GateHostSampleFlags.None;
             ulong busyMillicores = 0;
-            var elapsedTicks = clock.GetElapsedTime(_previousTimestamp, now).Ticks;
-            if (_busyTicks is { } before && host.BusyTicks is { } after && after >= before && elapsedTicks > 0)
-                busyMillicores = (ulong)((after - before) * 1000.0 / elapsedTicks);
-            else
+            var previousCpu = _cpuBaseline;
+            _cpuBaseline = ReadCpuBaseline(clock, host, out var cpuReadWindow);
+            var cpuAvailable = false;
+            if (previousCpu is { } previous && _cpuBaseline is { } current)
+            {
+                var cpuElapsedTicks = clock.GetElapsedTime(previous.Timestamp, current.Timestamp).Ticks;
+                if (cpuElapsedTicks <= 0)
+                {
+                    _cpuBaseline = null;
+                }
+                else if (current.BusyTicks >= previous.BusyTicks)
+                {
+                    var busyDelta = (UInt128)(current.BusyTicks - previous.BusyTicks);
+                    // Compare before truncating to millicores. Allow one core for counter quantization.
+                    var maxBusyCores = (uint)Environment.ProcessorCount + 1u;
+                    cpuAvailable = busyDelta <= (UInt128)maxBusyCores * (ulong)cpuElapsedTicks;
+                    var measuredMillicores = busyDelta * 1000 / (ulong)cpuElapsedTicks;
+                    if (measuredMillicores <= ulong.MaxValue)
+                        busyMillicores = (ulong)measuredMillicores;
+                }
+            }
+            if (!cpuAvailable)
                 flags |= GateHostSampleFlags.CpuUnavailable;
-            _busyTicks = host.BusyTicks;
 
+            var elapsedTicks = clock.GetElapsedTime(_previousTimestamp, now).Ticks;
             ulong? diskQueueDepthMilli = null;
             if (_diskQueueGeneration == host.DiskQueueGeneration && elapsedTicks > 0 &&
                 _diskQueueTicks is { } diskBefore && host.DiskQueueTicks is { } diskAfter && diskAfter >= diskBefore)
@@ -277,7 +297,24 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
             if (launch is null)
                 flags |= GateHostSampleFlags.LaunchTimingUnavailable;
             return new(_attemptKey, observedAt, PhaseCode(phase), flags, busyMillicores, host.CommittedBytes,
-                host.CommitLimitBytes, job, launch.GetValueOrDefault(), diskQueueDepthMilli);
+                host.CommitLimitBytes, job, launch.GetValueOrDefault(), diskQueueDepthMilli, cpuReadWindow);
+        }
+
+        private static (ulong BusyTicks, long Timestamp)? ReadCpuBaseline(TimeProvider clock, HostReading host,
+            out TimeSpan? readWindow)
+        {
+            readWindow = null;
+            if (host.CpuReadStartedTimestamp is not { } start || host.CpuReadEndedTimestamp is not { } end || end < start)
+                return null;
+
+            var window = clock.GetElapsedTime(start, end);
+            if (window < TimeSpan.Zero)
+                return null;
+
+            readWindow = window;
+            return window <= MaximumCpuReadWindow && host.BusyTicks is { } busyTicks
+                ? (busyTicks, start + (end - start) / 2)
+                : null;
         }
 
         private JobReading ReadJobSafely()
@@ -337,7 +374,8 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
     };
 
     internal readonly record struct HostReading(ulong? BusyTicks, bool CommitAvailable,
-        ulong CommittedBytes, ulong CommitLimitBytes, ulong? DiskQueueTicks = null, long DiskQueueGeneration = 0);
+        ulong CommittedBytes, ulong CommitLimitBytes, ulong? DiskQueueTicks = null, long DiskQueueGeneration = 0,
+        long? CpuReadStartedTimestamp = null, long? CpuReadEndedTimestamp = null);
 
     internal readonly record struct JobReading(uint? ProcessesCreated, uint ActiveProcesses,
         ulong UserTimeTicks, ulong KernelTimeTicks, bool MemoryAvailable,
@@ -357,7 +395,7 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
         JobReading Read();
     }
 
-    internal sealed class WindowsNativeReader : INativeReader
+    internal sealed class WindowsNativeReader(TimeProvider? clock = null) : INativeReader
     {
         private const int JobObjectBasicAndIoAccountingInformation = 8;
         private const int JobObjectExtendedLimitInformation = 9;
@@ -366,16 +404,19 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
         private static readonly uint AccountingSize = (uint)Marshal.SizeOf<BasicAndIoAccounting>();
         private static readonly uint ExtendedLimitSize = (uint)Marshal.SizeOf<ExtendedLimitInformation>();
         private static readonly GateHostDiskQueueReader DiskQueue = new();
+        private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
         public HostReading ReadHost()
         {
+            var cpuReadStarted = _clock.GetTimestamp();
             var cpuAvailable = GetSystemTimes(out var idle, out var kernel, out var user);
+            var cpuReadEnded = _clock.GetTimestamp();
             var memory = new PerformanceInformation { Size = PerformanceSize };
             var commitAvailable = GetPerformanceInfo(ref memory, PerformanceSize);
             var (diskQueueTicks, diskQueueGeneration) = DiskQueue.ReadCumulativeQueueTicks();
             return new(cpuAvailable ? kernel.Ticks - idle.Ticks + user.Ticks : null, commitAvailable,
                 (ulong)memory.CommitTotal * memory.PageSize, (ulong)memory.CommitLimit * memory.PageSize,
-                diskQueueTicks, diskQueueGeneration);
+                diskQueueTicks, diskQueueGeneration, cpuReadStarted, cpuReadEnded);
         }
 
         // A holder is already in its acceptance job. A null handle queries its immediate job.
