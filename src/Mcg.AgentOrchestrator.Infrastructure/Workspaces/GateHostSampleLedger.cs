@@ -85,13 +85,17 @@ internal sealed class GateHostSampleLedger(
         gate.CopyPendingTo(lines);
         double? launchesPerSecond = elapsed > TimeSpan.Zero && processesAtStart is { } start &&
             final.Job.ProcessesCreated is { } end && end >= start ? (end - start) / elapsed.TotalSeconds : null;
+        var wideCpuReadWindowCount = gate.Rows.Count(IsWideCpuReadWindow) + (IsWideCpuReadWindow(final) ? 1 : 0);
         var summary = new Summary("summary", 1, gate.AttemptKey, gate.AttemptId, final.ObservedAt, outcome,
-            gate.Rows.Count, launchesPerSecond, Summarize(gate.Rows, final));
+            gate.Rows.Count, launchesPerSecond, Summarize(gate.Rows, final), wideCpuReadWindowCount);
         lines[^1] = JsonSerializer.Serialize(summary, JsonOptions);
         Write(lines);
     }
 
     internal void Remove(GateRows gate) => _gates.Remove(gate);
+
+    private static bool IsWideCpuReadWindow(GateHostSampleRow row) =>
+        row.CpuReadWindow is { } window && window > GateHostSampler.MaximumCpuReadWindow;
 
     private void Write(string[] lines)
     {
@@ -174,7 +178,7 @@ internal sealed class GateHostSampleLedger(
 
     private sealed record Summary(string Kind, int Version, string AttemptKey, string GateAttemptId,
         DateTimeOffset ObservedAt, string Outcome, int SampleCount, double? LaunchesPerSecond,
-        Dictionary<string, ResourceSummary> Resources);
+        Dictionary<string, ResourceSummary> Resources, int WideCpuReadWindowCount);
 
     private readonly record struct ResourceSummary(ulong Peak, ulong P95);
 }
