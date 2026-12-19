@@ -52,6 +52,7 @@ internal static class CliGateStatsHostCommand
                 report.Binding,
                 report.Skipped,
                 report.RejectedCpuDemands,
+                report.RejectedBusyPeaks,
                 report.Owners
             }, JsonOptions));
             return;
@@ -66,6 +67,8 @@ internal static class CliGateStatsHostCommand
         output.WriteLine(FormattableString.Invariant($"skipped={report.Skipped}"));
         foreach (var rejection in report.RejectedCpuDemands)
             output.WriteLine(FormattableString.Invariant($"rejectedCpuDemand\tattemptId={Cell(rejection.AttemptId)}\tattemptKey={Cell(rejection.AttemptKey)}\tdemand={rejection.Demand:R}\tC={processorCount}"));
+        foreach (var rejection in report.RejectedBusyPeaks)
+            output.WriteLine(FormattableString.Invariant($"rejectedBusyPeak\tattemptId={Cell(rejection.AttemptId)}\tattemptKey={Cell(rejection.AttemptKey ?? "-")}\tbusyCores={rejection.BusyCores:R}\tC={processorCount}\treason={Cell(rejection.Reason)}"));
         foreach (var window in report.Owners)
             PrintOwnerWindow(output, window);
     }

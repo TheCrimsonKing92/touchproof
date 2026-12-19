@@ -24,11 +24,13 @@ internal static class GateHostHeadroomReport
     }
     internal sealed record Prediction(double B, double D, double C, double Limit, double PredictedUsage, double Headroom);
     internal sealed record RejectedCpuDemand(string AttemptId, string AttemptKey, double Demand);
+    internal sealed record RejectedBusyPeak(string AttemptId, string? AttemptKey, double BusyCores, string Reason);
     internal sealed record Result(IReadOnlyList<Gate> Gates, Prediction? Cpu, Prediction? Memory,
         GateHostSpawnLatencyPrediction? SpawnLatency, string Binding, int Skipped)
     {
         internal IReadOnlyList<GateHostOwnerWindow> Owners { get; init; } = [];
         internal IReadOnlyList<RejectedCpuDemand> RejectedCpuDemands { get; init; } = [];
+        internal IReadOnlyList<RejectedBusyPeak> RejectedBusyPeaks { get; init; } = [];
     }
 
     internal static Result Read(string storePath, int last, int processorCount)
@@ -115,10 +117,19 @@ internal static class GateHostHeadroomReport
         Prediction? cpu = null;
         Prediction? memory = null;
         var rejectedCpuDemands = new List<RejectedCpuDemand>();
+        var rejectedBusyPeaks = new List<RejectedBusyPeak>();
         foreach (var gate in gates)
         {
-            if (gate is { WallSeconds: { } wallSeconds, AttemptKey: { } attemptKey } &&
-                TryPeak(gate, "busyMillicores", out var busy) &&
+            var hasBusyPeak = TryPeak(gate, "busyMillicores", out var busy);
+            var busyCores = busy / 1000;
+            var busyPeakExceedsCapacity = hasBusyPeak && busyCores > processorCount;
+            if (busyPeakExceedsCapacity)
+            {
+                var reason = FormattableString.Invariant($"Busy peak of {busyCores:R} cores exceeds processor capacity of {processorCount}.");
+                rejectedBusyPeaks.Add(new(gate.AttemptId, gate.AttemptKey, busyCores, reason));
+            }
+
+            if (hasBusyPeak && gate is { WallSeconds: { } wallSeconds, AttemptKey: { } attemptKey } &&
                 TryPeak(gate, "userTimeTicks", out var user) && TryPeak(gate, "kernelTimeTicks", out var kernel))
             {
                 var jobSeconds = (user + kernel) / TimeSpan.TicksPerSecond;
@@ -128,9 +139,9 @@ internal static class GateHostHeadroomReport
                     if (double.IsFinite(demand))
                         rejectedCpuDemands.Add(new(gate.AttemptId, attemptKey, demand));
                 }
-                else
+                else if (!busyPeakExceedsCapacity)
                 {
-                    cpu = SelectWorst(cpu, busy / 1000, demand, processorCount);
+                    cpu = SelectWorst(cpu, busyCores, demand, processorCount);
                 }
             }
 
@@ -147,7 +158,11 @@ internal static class GateHostHeadroomReport
             spawnLatency.HeadroomMs / spawnLatency.LimitMs < capacityBinding.Headroom / capacityBinding.Limit))
             binding = SpawnLatency;
 
-        return new(gates, cpu, memory, spawnLatency, binding, skipped) { RejectedCpuDemands = rejectedCpuDemands };
+        return new(gates, cpu, memory, spawnLatency, binding, skipped)
+        {
+            RejectedCpuDemands = rejectedCpuDemands,
+            RejectedBusyPeaks = rejectedBusyPeaks
+        };
     }
 
     private static bool TryReadLine(string line, out Gate? gate, out (string Key, DateTimeOffset At)? sample)

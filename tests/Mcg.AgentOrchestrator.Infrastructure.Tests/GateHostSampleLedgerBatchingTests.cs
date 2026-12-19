@@ -74,6 +74,31 @@ public sealed class GateHostSampleLedgerBatchingTests
         Assert.Equal(ulong.MaxValue.ToString(), maximum.RootElement.GetProperty("writeBytes").GetString());
     }
 
+    [Fact]
+    public void SamplesAppendFixedWidthCpuReadWindowAndKeepExistingFields()
+    {
+        var row = Row(new string('1', 32), DateTimeOffset.UnixEpoch, 1, 2) with
+        {
+            DiskQueueDepthMilli = 17,
+            CpuReadWindow = TimeSpan.FromMilliseconds(50) + TimeSpan.FromTicks(1)
+        };
+        var json = row.Serialize();
+        const string expected = """
+            {"kind":"sample","version":1,"attemptKey":"11111111111111111111111111111111","observedAt":"1970-01-01T00:00:00.0000000+00:00","phase":"01","flags":"000",
+            "busyMillicores":"00000000000000000001","committedBytes":"00000000000000000002","commitLimitBytes":"00000000000000000003",
+            "processesCreated":"00000000000000000002","activeProcesses":"00000000000000000004","userTimeTicks":"00000000000000000005","kernelTimeTicks":"00000000000000000006",
+            "peakProcessBytes":"00000000000000000007","peakJobBytes":"00000000000000000008","readBytes":"00000000000000000009","writeBytes":"00000000000000000010",
+            "createP50Ticks":"00000000000000000011","createP95Ticks":"00000000000000000012","createMaxTicks":"00000000000000000013",
+            "waitP50Ticks":"00000000000000000014","waitP95Ticks":"00000000000000000015","waitMaxTicks":"00000000000000000016",
+            "diskQueueDepthMilli":"00000000000000000017","cpuReadWindowMs":"0000000000000050.0001"}
+            """;
+        Assert.Equal(expected.ReplaceLineEndings(""), json);
+        Assert.Equal(Encoding.UTF8.GetByteCount(json),
+            Encoding.UTF8.GetByteCount((row with { CpuReadWindow = null }).Serialize()));
+        Assert.Equal(Encoding.UTF8.GetByteCount(json),
+            Encoding.UTF8.GetByteCount((row with { CpuReadWindow = TimeSpan.MaxValue }).Serialize()));
+    }
+
     private static void CheckResource(JsonElement resource, ulong peak, ulong p95)
     {
         Assert.Equal(peak, resource.GetProperty("peak").GetUInt64());
