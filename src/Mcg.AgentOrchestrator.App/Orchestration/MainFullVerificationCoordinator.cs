@@ -82,6 +82,8 @@ internal sealed class MainFullVerificationCoordinator(
     // Waiting goal gates defer a due run only within this grace; past it the run takes the next free slot.
     internal static readonly TimeSpan OverdueGrace = TimeSpan.FromMinutes(30);
     internal static readonly TimeSpan UnavailablePlanRetryDelay = TimeSpan.FromMinutes(1);
+    // After an overdue shard completes, goal gates keep normal admission this long before the next shard holds them.
+    internal static readonly TimeSpan OverdueShardYield = TimeSpan.FromMinutes(10);
     private string? _overdueAnnounced;
     private (string Commit, DateTimeOffset RetryAt)? _unavailablePlan;
 
@@ -125,6 +127,10 @@ internal sealed class MainFullVerificationCoordinator(
             var baseline = interval is { IsComplete: false } ? interval.DueBaseline :
                 interval?.StartedAt ?? (previous is null ? null : IntervalBaseline(previous, yielded));
             if (baseline is null) return false;
+            // Each overdue shard hands the freed slot to waiting goal gates first, so a long pass alternates with landings.
+            if (interval is { IsComplete: false, NextPosition: > 0 } && completed?.CompletedAt is { } shardDone &&
+                clock() - shardDone < OverdueShardYield)
+                return false;
 
             var overdue = clock() - baseline.Value - TimeSpan.FromSeconds(intervalSeconds);
             if (overdue < OverdueGrace || (yielded && overdue == OverdueGrace) ||
