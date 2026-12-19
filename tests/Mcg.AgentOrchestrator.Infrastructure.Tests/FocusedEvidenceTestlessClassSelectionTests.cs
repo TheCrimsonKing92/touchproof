@@ -47,6 +47,7 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
     {
         using var fixture = new Fixture();
         fixture.Write("""
+            using System;
             namespace Sample
             {
                 public class RootHelper {}
@@ -81,6 +82,15 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
     [Theory]
     [InlineData("public class HelperBase { [Xunit.Fact] public void Runs() {} } public class DerivedHelper : HelperBase {}", "")]
     [InlineData("public class DerivedHelper : System.Exception {}", "")]
+    [InlineData("""
+        using System;
+        namespace Unrelated { public class Exception {} }
+        public class DerivedHelper : Exception {}
+        """, "")]
+    [InlineData("""
+        namespace Unrelated { public class Exception {} }
+        public class DerivedHelper : Exception {}
+        """, "global using System;")]
     [InlineData("public class HelperBase { [CustomFact] public void Runs() {} } public class DerivedHelper : HelperBase {}", "")]
     [InlineData("public class DerivedHelper : HelperBase {} public class HelperBase : DerivedHelper {}", "")]
     [InlineData("public class RootHelper { [Xunit.Fact] public void Runs() {} } public class HelperBase : RootHelper {} public class DerivedHelper : HelperBase {}", "")]

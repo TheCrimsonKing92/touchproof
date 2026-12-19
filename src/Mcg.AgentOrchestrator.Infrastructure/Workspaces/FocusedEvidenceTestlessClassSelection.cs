@@ -113,7 +113,7 @@ internal static class FocusedEvidenceTestlessClassSelection
                     // The using facts record alias presence without the identifier needed to bind a base.
                     !declaration.HasUsingAlias &&
                     declaration.Type.Shape is { } shape && !shape.BaseTypeNames.IsDefaultOrEmpty &&
-                    shape.BaseTypeNames.All(baseName => ResolveBase(baseName, identity) is { } baseIdentity &&
+                    shape.BaseTypeNames.All(baseName => ResolveBase(baseName, declaration.Type) is { } baseIdentity &&
                         IdentityProvesTestless(baseIdentity, onPath, proven))));
 
             onPath.Remove(identity);
@@ -121,11 +121,12 @@ internal static class FocusedEvidenceTestlessClassSelection
             return testless;
         }
 
-        private string? ResolveBase(string baseName, string declaringIdentity)
+        private string? ResolveBase(string baseName, FocusedEvidenceDeclarationFacts.DeclaredType declaringType)
         {
             var name = baseName.Trim();
             if (HasConditionalMatch(name)) return null;
             var isQualified = name.Contains('.');
+            var declaringIdentity = declaringType.QualifiedName;
             if (isQualified && HasRelativeBaseMatch(name, declaringIdentity)) return null;
             var candidates = isQualified
                 ? _declarationsByIdentity[name]
@@ -135,8 +136,16 @@ internal static class FocusedEvidenceTestlessClassSelection
             if (identities.Length != 1) return null;
 
             var identity = identities[0];
+            if (!isQualified)
+            {
+                // Import scopes and inherited nested members are outside these source facts.
+                var namespacePrefix = declaringIdentity[..(declaringIdentity.LastIndexOf('.') + 1)];
+                if (declaringType.Shape.IsNested ||
+                    !identity.Equals(namespacePrefix + name, StringComparison.Ordinal)) return null;
+            }
             return _declarationsByIdentity[identity].All(declaration =>
-                declaration.Type.IsClassOrNonStructRecord && declaration.Type.Shape is { HasTypeParameters: false })
+                declaration.Type.IsClassOrNonStructRecord && declaration.Type.Shape is { HasTypeParameters: false } shape &&
+                (isQualified || !shape.IsNested))
                 ? identity : null;
         }
 
