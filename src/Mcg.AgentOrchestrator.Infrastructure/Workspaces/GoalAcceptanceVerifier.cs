@@ -279,6 +279,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         internal string? StandardOutput { get; init; }
         internal string? ResolvedCommandPath { get; init; }
         internal AcceptanceLaneToolResolution? LaneToolResolution { get; init; }
+        internal bool CaptureIncomplete { get; init; }
     }
 
     internal static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
@@ -3820,6 +3821,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
 
     internal readonly record struct TransientBuildLockWaitResult(long WaitedMilliseconds, bool Released);
 
-    internal readonly record struct CaptureLimitResult(string Path, long WrittenBytes, bool LimitReached);
+    internal readonly record struct CaptureLimitResult(string Path, long WrittenBytes, bool LimitReached, bool Incomplete = false);
 
 }
