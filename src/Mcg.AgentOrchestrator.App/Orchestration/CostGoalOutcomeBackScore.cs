@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -188,26 +189,35 @@ internal static class CostGoalOutcomeBackScore
 
     private static bool IsIdentifierCharacter(char character) => char.IsLetterOrDigit(character) || character == '_';
 
+    // A gate recorded before filing has finished writing its summaries, so its class set never changes.
+    // The sweep re-asks for the same gates every tick; reading them once per process is exact.
+    private static readonly ConcurrentDictionary<string, string[]> GateClasses = new(StringComparer.Ordinal);
+
     private static HashSet<string> CandidateClasses(IReadOnlyList<OutcomeGateObservation> gates, DateTimeOffset filedAt)
     {
         var candidates = new HashSet<string>(StringComparer.Ordinal);
         foreach (var gate in gates.Where(gate => gate.RecordedAt < filedAt).DistinctBy(gate => gate.Id, StringComparer.Ordinal))
+            candidates.UnionWith(GateClasses.GetOrAdd(gate.Id, ReadGateClasses));
+        return candidates;
+    }
+
+    private static string[] ReadGateClasses(string gateId)
+    {
+        var classes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in CostGoalLaunchSampleReader.Discover(gateId))
         {
-            foreach (var file in CostGoalLaunchSampleReader.Discover(gate.Id))
+            if (CostGoalLaunchSampleReader.ReadLines(file.Path) is not { } lines) continue;
+            foreach (var line in lines)
             {
-                if (CostGoalLaunchSampleReader.ReadLines(file.Path) is not { } lines) continue;
-                foreach (var line in lines)
-                {
-                    if (line.StartsWith(CostGoalLaunchSampleReader.ClassMarker, StringComparison.Ordinal) &&
-                        CostGoalLaunchSampleReader.TryParseClass(line, out var launch))
-                        candidates.Add(launch.Class);
-                    else if (line.StartsWith(CostGoalCpuSampleReader.ClassMarker, StringComparison.Ordinal) &&
-                        CostGoalCpuSampleReader.TryParse(line, out var cpu))
-                        candidates.Add(cpu.Class);
-                }
+                if (line.StartsWith(CostGoalLaunchSampleReader.ClassMarker, StringComparison.Ordinal) &&
+                    CostGoalLaunchSampleReader.TryParseClass(line, out var launch))
+                    classes.Add(string.Intern(launch.Class));
+                else if (line.StartsWith(CostGoalCpuSampleReader.ClassMarker, StringComparison.Ordinal) &&
+                    CostGoalCpuSampleReader.TryParse(line, out var cpu))
+                    classes.Add(string.Intern(cpu.Class));
             }
         }
-        return candidates;
+        return [.. classes];
     }
 
     internal static CostGoalOutcomeResult DescribeScope(CostGoalOutcomeResult replacement,
