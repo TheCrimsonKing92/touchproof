@@ -8,7 +8,7 @@ internal sealed class GateHostSampler(TimeProvider clock, GateHostSampler.INativ
 {
     private static readonly TimeSpan SamplePeriod = TimeSpan.FromSeconds(5);
     // Limit counter-read timing uncertainty to 50 ms, 1% of the normal five-second sample period.
-    private static readonly TimeSpan MaximumCpuReadWindow = TimeSpan.FromMilliseconds(50);
+    internal static readonly TimeSpan MaximumCpuReadWindow = TimeSpan.FromMilliseconds(50);
     private static readonly GateHostSampler Shared = new(TimeProvider.System, new WindowsNativeReader(TimeProvider.System));
     private static readonly GateHostSampler Disabled = new(TimeProvider.System, new WindowsNativeReader(TimeProvider.System));
     private static readonly AsyncLocal<GateHostSampler?> Override = new();

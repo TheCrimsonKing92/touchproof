@@ -44,6 +44,7 @@ public sealed class GateHostSampleLedgerBatchingTests
         Assert.Equal(gate.AttemptKey, record.GetProperty("attemptKey").GetString());
         Assert.Matches("^[0-9a-f]{32}$", gate.AttemptKey);
         Assert.Equal(37, record.GetProperty("sampleCount").GetInt32());
+        Assert.Equal(0, record.GetProperty("wideCpuReadWindowCount").GetInt32());
         Assert.Equal(2, record.GetProperty("launchesPerSecond").GetDouble());
         var resources = record.GetProperty("resources");
         string[] resourcesByOffset = ["busyMillicores", "committedBytes", "commitLimitBytes", "activeProcesses",
@@ -53,6 +54,44 @@ public sealed class GateHostSampleLedgerBatchingTests
             CheckResource(resources.GetProperty(resourcesByOffset[offset]), (ulong)(1000 + offset), (ulong)(36 + offset));
         CheckResource(resources.GetProperty("processesCreated"), 371, 371);
         Assert.False(ledger.IsEmpty);
+    }
+
+    [Fact]
+    public void CompleteCountsOnlyRowsWiderThanTheSharedCpuReadWindowBound()
+    {
+        var clock = new LedgerClock();
+        var writes = new List<string[]>();
+        var ledger = new GateHostSampleLedger("samples.jsonl", clock, (_, lines) => writes.Add(lines));
+        var gate = ledger.BeginGate("attempt");
+        var bound = GateHostSampler.MaximumCpuReadWindow;
+        var tick = TimeSpan.FromTicks(1);
+        var row = Row(gate.AttemptKey, clock.GetUtcNow(), 1000, 1);
+        gate.Rows.Add(row with { CpuReadWindow = bound + tick, Flags = GateHostSampleFlags.CpuUnavailable });
+        gate.Rows.Add(row with { CpuReadWindow = bound });
+        gate.Rows.Add(row);
+        gate.Rows.Add(row with
+        {
+            CpuReadWindow = bound - tick,
+            BusyMillicores = (ulong)Environment.ProcessorCount * 1000 + 1001,
+            Flags = GateHostSampleFlags.CpuUnavailable
+        });
+        clock.Second = 30;
+        ledger.FlushDue(clock.GetTimestamp());
+
+        var final = row with
+        {
+            ObservedAt = clock.GetUtcNow(),
+            CpuReadWindow = bound + tick,
+            Flags = GateHostSampleFlags.CpuUnavailable
+        };
+        ledger.Complete(gate, final, "completed", processesAtStart: 1, TimeSpan.FromSeconds(clock.Second));
+
+        Assert.Equal(2, writes.Count);
+        Assert.Equal(4, writes[0].Length);
+        using var summary = JsonDocument.Parse(Assert.Single(writes[1]));
+        Assert.Equal("summary", summary.RootElement.GetProperty("kind").GetString());
+        Assert.Equal(4, summary.RootElement.GetProperty("sampleCount").GetInt32());
+        Assert.Equal(2, summary.RootElement.GetProperty("wideCpuReadWindowCount").GetInt32());
     }
 
     [Fact]
