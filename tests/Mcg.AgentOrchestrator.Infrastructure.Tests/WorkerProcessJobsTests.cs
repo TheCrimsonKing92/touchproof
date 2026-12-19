@@ -2954,8 +2954,6 @@ public sealed class WorkerProcessJobsTests : IDisposable
         using var child = StartLongRunningShell();
         try
         {
-            // The default lookup reads the live Toolhelp32 parent plus Process.StartTime, so this
-            // process — a genuinely live ancestor of the child it just spawned — still classifies as one.
             Assert.True(WorkerProcessJobs.IsProtectedProcessOrAncestor(
                 Environment.ProcessId,
                 child.Id,
@@ -2964,6 +2962,32 @@ public sealed class WorkerProcessJobsTests : IDisposable
         finally
         {
             try { child.Kill(entireProcessTree: true); } catch { }
+        }
+    }
+
+    [Xunit.Fact]
+    public void IsDescendantOf_WalksLiveAncestryWithoutSnapshots()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var child = StartLongRunningShell();
+        try
+        {
+            using var count = KnownProcessReader.BeginSnapshotCount();
+
+            Assert.True(WorkerProcessJobs.IsDescendantOf(
+                child.Id, Environment.ProcessId, WorkerProcessJobs.ReadProcessAncestryFactsForTests));
+            Assert.Equal(0, count.Count);
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                child.Kill(entireProcessTree: true);
+            }
         }
     }
 
