@@ -127,7 +127,7 @@ internal static class FocusedEvidenceTestlessClassSelection
             if (HasConditionalMatch(name)) return null;
             var isQualified = name.Contains('.');
             var declaringIdentity = declaringType.QualifiedName;
-            if (isQualified && HasRelativeBaseMatch(name, declaringIdentity)) return null;
+            if (isQualified && MayBindRelativeBase(name, declaringIdentity)) return null;
             var candidates = isQualified
                 ? _declarationsByIdentity[name]
                 : Declarations.Where(declaration => declaration.Type.SimpleName.Equals(name, StringComparison.Ordinal));
@@ -149,13 +149,22 @@ internal static class FocusedEvidenceTestlessClassSelection
                 ? identity : null;
         }
 
-        private bool HasRelativeBaseMatch(string name, string declaringIdentity)
+        private bool MayBindRelativeBase(string name, string declaringIdentity)
         {
-            // A qualified spelling can also name a class under an enclosing namespace or type.
             for (var end = declaringIdentity.LastIndexOf('.'); end > 0;
                 end = declaringIdentity.LastIndexOf('.', end - 1))
             {
-                if (_declarationsByIdentity.Contains(declaringIdentity[..(end + 1)] + name)) return true;
+                // An enclosing type can expose inherited nested types in this scope.
+                if (_declarationsByIdentity[declaringIdentity[..end]].Any(declaration => declaration.Type.HasBaseList))
+                    return true;
+
+                // A relative qualifier can be a type whose remaining members are inherited.
+                var relativeIdentity = declaringIdentity[..(end + 1)] + name;
+                for (var length = relativeIdentity.Length; length > end;
+                    length = relativeIdentity.LastIndexOf('.', length - 1))
+                {
+                    if (_declarationsByIdentity.Contains(relativeIdentity[..length])) return true;
+                }
             }
             return false;
         }
