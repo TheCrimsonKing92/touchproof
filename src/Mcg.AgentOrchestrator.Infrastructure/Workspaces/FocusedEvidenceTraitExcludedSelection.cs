@@ -1,10 +1,22 @@
+using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Core;
 using static Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed record FocusedEvidenceDroppedSelection(
-    string Target, string Project, string Selection, IReadOnlyList<string> Reasons);
+    string Target, string Project, string Selection, IReadOnlyList<string> Reasons,
+    IReadOnlyList<string>? OwningClasses = null)
+{
+    private readonly IReadOnlyList<string>? _owningClasses = OwningClasses;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? OwningClasses
+    {
+        get => _owningClasses is { Count: > 0 } ? _owningClasses : null;
+        init => _owningClasses = value;
+    }
+}
 
 // A drop is a planning decision backed by positive discovery, never an inference from empty TRX.
 internal static class FocusedEvidenceTraitExcludedSelection
@@ -92,5 +104,6 @@ internal static class FocusedEvidenceTraitExcludedSelection
     internal static string FormatDropped(FocusedEvidenceCoverage coverage) =>
         coverage.DroppedSelections is not { Count: > 0 } dropped ? string.Empty :
             "; dropped: " + string.Join("; ", dropped.Select(item =>
-                $"{item.Project}:{item.Selection} ({string.Join(',', item.Reasons)})"));
+                $"{item.Project}:{item.Selection} ({string.Join(',', item.Reasons)})" +
+                (item.OwningClasses is { } owners ? $" mapped to: {string.Join(", ", owners)}" : string.Empty)));
 }
