@@ -6,9 +6,11 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class FocusedEvidenceDeadlineCaptureStep(
     Func<FocusedEvidenceDeadlineCaptureStep.Request, CancellationToken, FocusedEvidenceDeadlineCaptureStep.Values>? compute = null,
-    Func<DateTimeOffset>? utcNow = null)
+    Func<DateTimeOffset>? utcNow = null,
+    Func<FocusedEvidenceDeadlineCaptureStep.Request, FocusedEvidenceDeadlineCaptureStep.Values>? declaredOnly = null)
 {
-    // A launch never waits on the background capture longer than this; past it the tick computes inline.
+    // A launch never waits on the background capture longer than this; past it the tick uses the
+    // declared-check maximum, which never undercuts the selected checks' and costs no check planning.
     internal static readonly TimeSpan PendingBound = TimeSpan.FromSeconds(30);
 
     internal sealed record RequestKey(
@@ -67,7 +69,7 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             if (PastBound(goalId, now))
             {
                 _firstPendingAt.Remove(goalId);
-                return (compute ?? Compute)(request, CancellationToken.None);
+                return (declaredOnly ?? ComputeDeclaredOnly)(request);
             }
             _firstPendingAt.TryAdd(goalId, now);
 
@@ -110,7 +112,12 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             return _pending[goalId].Capture;
     }
 
-    internal static Values Compute(Request capture, CancellationToken cancellationToken)
+    internal static Values ComputeDeclaredOnly(Request capture) => Compute(capture, CancellationToken.None, selectChecks: false);
+
+    internal static Values Compute(Request capture, CancellationToken cancellationToken) =>
+        Compute(capture, cancellationToken, selectChecks: true);
+
+    private static Values Compute(Request capture, CancellationToken cancellationToken, bool selectChecks)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var key = capture.Key;
@@ -128,7 +135,7 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             {
                 settings ??= AcceptanceGateEngineSettings.Load(worktree, key.ProjectHomeDirectory);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(
+                if (selectChecks && GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(
                         key.FocusedRequest, settings, worktree, out var checks, out _, out _) && checks.Count > 0)
                     selectedTimeout = checks.Max(check => settings.ResolveCheckTimeout(check.TimeoutMinutes));
             }
