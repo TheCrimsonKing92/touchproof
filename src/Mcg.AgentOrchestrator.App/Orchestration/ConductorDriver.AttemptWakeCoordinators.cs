@@ -63,7 +63,7 @@ internal sealed partial class ConductorDriver
         catch (FocusedEvidenceDeadlineCapturePendingException ex)
         {
             decision = FailedGoalFindingObservation.Observed(
-                FailedGoalFindingObservationKind.FindingEvidencePending, $"{source}: {ex.Message}");
+                FailedGoalFindingObservationKind.FindingEvidencePending, $"{source}: {ex.Message}") with { WakeCondition = ex.WakeCondition };
             return false;
         }
         catch (Exception ex) when (ex is AcceptanceArtifactWriterLeaseBusyException or PreReviewEvidenceBuildSlotsBusyException)

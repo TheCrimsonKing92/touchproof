@@ -34,6 +34,7 @@ public abstract record ConductorAdvanceOutcome
         public PlannerBriefAmendmentRevisionPendingHold? AmendmentRevisionPending { get; init; }
         public PlannerOperatorEvidenceConsistencyHold? OperatorEvidenceConsistency { get; init; }
         public ConductorHoldOwner Owner { get; init; } = ConductorHoldOwner.None;
+        public ConductorHoldWakeCondition? WakeCondition { get; init; }
         public PolicyDecisionRecord? Decision { get; init; }
     }
     public sealed record Escalated(GoalLifecycleState State, string Reason, ConductorEscalationKind? Kind = null) : ConductorAdvanceOutcome

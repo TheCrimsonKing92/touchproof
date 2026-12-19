@@ -477,16 +477,17 @@ internal sealed partial class ConductorBatchLoop
             using var visit = _slowGoalVisits.BeginVisit(goal, label, policy, pass.ParallelLandingResults.GetValueOrDefault(goal.Id.Value),
                 _stepLedger, pass.Tick, pass.Lines, pass.Timings);
             using var goalWalkScope = ConductorTickStepLedger.OpenScope("walk-goal-overhead");
-
+            var runningRefresh = new Lazy<ProcessBatchExecutionResult?>(() => _refreshGoalDispatchesBeforeAdvance(kernel, goal));
             if (TrySkipGoalLeftWorkingSet(kernel, goal, pass.Tick, "walk-start", pass.Lines, visit.FinishGoalWalk))
             {
                 _heldVisitMemo.Remove(goal.Id);
                 return;
             }
-
             var mustWalk = pass.IsRelaunchDrain || pass.ParallelLandingResults.ContainsKey(goal.Id.Value) || pass.IntentChangedGoalIds.Contains(goal.Id) ||
                 pass.ActionableIntentGoalIds.Contains(goal.Id.Value);
-            if (_heldVisitMemo.TryReuse(kernel, goal.Id, policy.Name, mustWalk, _operatorIntents, out _))
+            var wakeProbe = pass.CreateHeldVisitWakeProbe(kernel, goal, driver.FocusedEvidenceAttemptCoordinator.DeadlineCapture,
+                () => runningRefresh.Value, watchInterval, _progressiveReviewGlances, _progressiveReviewSteering);
+            if (_heldVisitMemo.TryReuse(kernel, goal.Id, policy.Name, mustWalk, _operatorIntents, out _, wakeProbe))
             {
                 pass.Held++;
                 visit.FinishGoalWalk("held-reused");
@@ -585,7 +586,6 @@ internal sealed partial class ConductorBatchLoop
                 visit.FinishGoalWalk("verified-escalation");
                 return;
             }
-
             var beforeAdvance = GoalKernelChange.Capture(goal);
             ConductorAdvanceResult result;
             ParallelLandingOutcome? parallelLandingOutcome = null;
@@ -599,9 +599,9 @@ internal sealed partial class ConductorBatchLoop
                     () => ConductorTickStepLedger.Measure<ConductorAdvanceResult?>("walk-held-goal", () =>
                     {
                         var beforeRefresh = GoalProjectionCache.BuildFingerprint(goal);
-                        var runningHoldReason = ConductorTickStepLedger.Measure("walk-running-refresh", () => DetachedDispatchHoldReasonBuilder.Build(goal, _refreshGoalDispatchesBeforeAdvance(kernel, goal)));
+                        var runningHoldReason = ConductorTickStepLedger.Measure("walk-running-refresh", () => DetachedDispatchHoldReasonBuilder.Build(goal, runningRefresh.Value));
                         if (pass.TryApplyProgressiveReview(goal, kernel, driver, policy, watchInterval,
-                            _progressiveReviewGlances, _progressiveReviewSteering, goalProjectionCache, visit.FinishGoalWalk, out var reviewResult))
+                            wakeProbe, _progressiveReviewSteering, goalProjectionCache, visit.FinishGoalWalk, out var reviewResult))
                             return reviewResult;
 
                         ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
