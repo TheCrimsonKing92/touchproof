@@ -26,6 +26,17 @@ internal sealed class AdmissionFactsDerivation(
     internal AdmissionFacts? Read(AdmissionFactsInputs inputs) =>
         _finished.TryGetValue(inputs.GoalId, out var facts) && facts.Inputs == inputs ? facts : null;
 
+    internal (DateTimeOffset? RetryAt, AdmissionFactsInputs? StoredInputs) ReadDiagnosticSnapshot(
+        AdmissionFactsInputs inputs)
+    {
+        lock (_gate)
+        {
+            var pending = _pending.GetValueOrDefault(inputs.GoalId);
+            return (pending is not null && pending.Inputs == inputs ? pending.RetryAt : null,
+                _finished.GetValueOrDefault(inputs.GoalId)?.Inputs);
+        }
+    }
+
     internal TimeSpan Request(AdmissionFactsInputs inputs)
     {
         lock (_gate)
