@@ -40,8 +40,8 @@ public sealed class MainVerificationShardPlanFeedTests
             testClass => testClass.FullName == HostOnly);
         File.WriteAllText(fixture.TestSource, "public sealed class DirtyTreeTests { [Xunit.Fact] public void Runs() {} }");
 
-        fixture.RecordCosts("sample-1", (Red, 200), (Skipped, 300));
-        fixture.RecordCosts("sample-2", (Red, 400), (Skipped, 300));
+        fixture.RecordCosts("sample-1", (Red, 1000), (Skipped, 1500));
+        fixture.RecordCosts("sample-2", (Red, 2000), (Skipped, 1500));
         fixture.Store.Write("completed", new(new string('a', 40), Now.AddHours(-2), 1,
             Result: new("incomplete", Shards: [new("failed", Failures: [new(Red + ".Runs")], Unconfirmed: [])])),
             Now.AddHours(-2));
@@ -58,12 +58,12 @@ public sealed class MainVerificationShardPlanFeedTests
             first =>
             {
                 Assert.Equal(new[] { Red, Skipped }, first.Classes);
-                Assert.Equal(600d, first.EstimatedSeconds);
+                Assert.Equal(3000d, first.EstimatedSeconds);
             },
             second =>
             {
                 Assert.Equal(Green, Assert.Single(second.Classes));
-                Assert.Equal(300d, second.EstimatedSeconds);
+                Assert.Equal(1500d, second.EstimatedSeconds);
             });
         Assert.DoesNotContain(plan.SelectMany(shard => shard.Classes), name => name == HostOnly);
         foreach (var shard in plan)
@@ -81,7 +81,7 @@ public sealed class MainVerificationShardPlanFeedTests
     public void MissingMediansUseTheInventoryMeanAndPackIntoSevenShards()
     {
         var inventory = Inventory(4000);
-        var medians = inventory.Take(3800).ToDictionary(name => name, _ => 1d);
+        var medians = inventory.Take(3800).ToDictionary(name => name, _ => 5d);
         var progress = new List<string>();
         var feed = FromInventory(inventory, medians, progress);
 
@@ -90,7 +90,7 @@ public sealed class MainVerificationShardPlanFeedTests
         Assert.NotNull(plan);
         Assert.Equal(7, plan.Count);
         Assert.Equal(inventory, plan.SelectMany(shard => shard.Classes).ToArray());
-        Assert.All(plan, shard => Assert.Equal((double)shard.Classes.Count, shard.EstimatedSeconds));
+        Assert.All(plan, shard => Assert.Equal(5d * shard.Classes.Count, shard.EstimatedSeconds));
         Assert.Empty(progress);
     }
 
@@ -136,19 +136,51 @@ public sealed class MainVerificationShardPlanFeedTests
     }
 
     [Fact]
-    public void RecordedSuiteDurationFallsBackWhenSequentialGatesExceedDeadline()
+    public void RealSizeInventoryFitsWithLowFixedCostAndExactCoverage()
     {
-        var inventory = Inventory(4127);
-        var medians = inventory.Select((name, index) => (Name: name, Seconds: index < 603 ? 12d : 11d))
+        var inventory = Inventory(400);
+        var medians = inventory.Select((name, index) => (Name: name, Seconds: index < 200 ? 150d : 117d))
             .ToDictionary(cost => cost.Name, cost => cost.Seconds);
         var progress = new List<string>();
 
-        Assert.Equal(46000d, medians.Values.Sum());
+        var plan = FromInventory(inventory, medians, progress).Plan("candidate");
+
+        Assert.True(plan is not null, string.Join(Environment.NewLine, progress));
+        Assert.Equal(inventory, plan.SelectMany(shard => shard.Classes).Order(StringComparer.Ordinal).ToArray());
+        Assert.InRange(plan.Count, 1, 25);
+        var classSeconds = medians.Values.Sum();
+        Assert.Equal(53400d, classSeconds);
+        Assert.Equal(classSeconds, plan.Sum(shard => shard.EstimatedSeconds));
+        var fixedSeconds = MainVerificationShardDeadlineBound.PerGateFixedSeconds * plan.Count;
+        Assert.InRange(fixedSeconds / (classSeconds + fixedSeconds), 0d, 0.10);
+        Assert.Empty(progress);
+    }
+
+    [Fact]
+    public void SingleClassExceedingShardDeadlineFallsBack()
+    {
+        var inventory = Inventory(1);
+        var medians = new Dictionary<string, double> { [inventory[0]] = 10000d };
+        var progress = new List<string>();
+
         Assert.Null(FromInventory(inventory, medians, progress).Plan("candidate"));
 
         var fallback = Assert.Single(progress);
-        Assert.Contains("reason=deadline:", fallback, StringComparison.Ordinal);
-        Assert.Contains("shards=78 estimateSeconds=67996 budgetSeconds=10200", fallback, StringComparison.Ordinal);
+        Assert.Contains("reason=deadline:shards=1 largestShardSeconds=10282 budgetSeconds=10200", fallback,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnsupportedClassSelectorFallsBackWithPlanCoverageDiagnostic()
+    {
+        const string selector = "Example.ATests|FullyQualifiedName=Example.BTests";
+        var medians = new Dictionary<string, double> { [selector] = 1d };
+        var progress = new List<string>();
+
+        Assert.Null(FromInventory([selector], medians, progress).Plan("candidate"));
+
+        Assert.Contains("reason=plan-coverage:inventory contains an unsupported class selector",
+            Assert.Single(progress), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -335,7 +367,7 @@ public sealed class MainVerificationShardPlanFeedTests
             """);
         fixture.Store.Write("hold-published", new(new string('a', 40), Now.AddHours(-1), 1,
             Result: new("failed", Failures: [new(Red + ".Runs")], Unconfirmed: [])), Now.AddHours(-1));
-        fixture.RecordCosts("sample", (Red, 600), (Green, 600));
+        fixture.RecordCosts("sample", (Red, 3000), (Green, 3000));
         var progress = new List<string>();
         using var coordinator = fixture.CreateOwnedCoordinator(commit, progress);
 
