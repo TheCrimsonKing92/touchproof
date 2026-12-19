@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static GoalAcceptanceVerifierDotnetBuildSlotTestsLaneEarlyStop;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class RemoteShardInvalidationStopTests
     : GoalAcceptanceVerifierDotnetBuildSlotTests

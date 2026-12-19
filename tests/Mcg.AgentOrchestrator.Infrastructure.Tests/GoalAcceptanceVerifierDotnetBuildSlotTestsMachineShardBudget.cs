@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using System.Collections.Concurrent;
 using System.Globalization;
 
-[Collection(TestCollections.JobAccounting)]
+[Collection(TestCollections.GoalAcceptanceLaneScheduling)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsMachineShardBudget : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

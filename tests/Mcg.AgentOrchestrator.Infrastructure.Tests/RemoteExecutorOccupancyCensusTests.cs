@@ -34,7 +34,7 @@ public sealed class RemoteExecutorOccupancyCensusTests : IDisposable
         File.WriteAllText(Path.Combine(Folder("one"), "recycled.json"), JsonSerializer.Serialize(new { OwnerPid = Environment.ProcessId, OwnerStartUtc = start.AddSeconds(1) }));
         var rows = RemoteExecutorOccupancyCensus.Take(_root, [("two", "retired"), ("one", "full")]);
         Assert.Equal(new RemoteExecutorOccupancyEntry("two", 0, 0, 0, 0, 0, "retired"), rows[0]);
-        Assert.Equal(new RemoteExecutorOccupancyEntry("one", 1, 1, 1, 2, 1, "full"), rows[1]);
+        Assert.Equal(new RemoteExecutorOccupancyEntry("one", 1, 1, 1, 2, 1, "full") { MainVerification = 1 }, rows[1]);
         using var legacy = JsonDocument.Parse(File.ReadAllText(Path.Combine(Folder("one"), "abc.json")));
         Assert.Equal(new[] { "OwnerPid", "OwnerStartUtc" }, legacy.RootElement.EnumerateObject().Select(field => field.Name));
     }

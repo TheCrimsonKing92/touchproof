@@ -243,7 +243,7 @@ public sealed class LocalAdmissionOrderTests : IDisposable
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
     }
 
-    [Xunit.Collection(TestCollections.JobAccounting)]
+    [Xunit.Collection(TestCollections.GoalAcceptanceLaneScheduling)]
     [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
     public sealed class GoalAcceptanceVerifierLocalAdmissionOrderGateTests
     {
@@ -274,7 +274,7 @@ public sealed class LocalAdmissionOrderTests : IDisposable
             Assert.Equal(off.RequiredCrosswalkChecks, on.RequiredCrosswalkChecks);
         }
 
-        [Xunit.Collection(TestCollections.JobAccounting)]
+        [Xunit.Collection(TestCollections.GoalAcceptanceLaneScheduling)]
         private sealed class PassingGateScenario : GoalAcceptanceVerifierDotnetBuildSlotTests
         {
             private const string Project = "Mcg.AgentOrchestrator.Infrastructure.Tests";

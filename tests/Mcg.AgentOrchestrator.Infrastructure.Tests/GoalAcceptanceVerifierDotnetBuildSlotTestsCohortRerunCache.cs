@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // JobAccounting supplies isolated stable build slots; the command runner never launches a process.
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceBaselineWorktrees)] // Candidate worktree verdict cache and its narrowed lane rerun.
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsCohortRerunCache : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceLaneScheduling)] // Scheduling of baseline preparation alongside active lanes.
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsStructuralCoverageOverlap : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

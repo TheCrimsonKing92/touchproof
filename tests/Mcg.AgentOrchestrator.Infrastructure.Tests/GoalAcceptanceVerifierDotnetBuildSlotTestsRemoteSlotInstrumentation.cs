@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel safe: private roots and overrides; each execution acquires its own stable-slot lease.
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrumentation
 {
@@ -85,7 +85,7 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteSlotInstrume
         Assert.Single(scenario.Progress, line => line.StartsWith("REMOTE_LANE_POLICY "));
     }
 
-    [Xunit.Collection(TestCollections.JobAccounting)]
+    [Xunit.Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)]
     internal sealed class Scenario : GoalAcceptanceVerifierDotnetBuildSlotTests, IDisposable
     {
         private readonly int _lanes;

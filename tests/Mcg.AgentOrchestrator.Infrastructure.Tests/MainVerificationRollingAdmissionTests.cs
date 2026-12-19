@@ -30,6 +30,8 @@ public sealed class MainVerificationRollingAdmissionTests
         Assert.Single(fixture.Launches);
         Assert.False(coordinator.IsOverdue());
         fixture.Now += MainFullVerificationCoordinator.OverdueGrace;
+        Assert.False(coordinator.IsOverdue());
+        coordinator.ObserveGoalGateOccupancy(true);
         Assert.True(coordinator.IsOverdue());
         Assert.Equal(Deferred, coordinator.Service(2, () => false));
         Assert.Single(fixture.Launches);
@@ -52,6 +54,7 @@ public sealed class MainVerificationRollingAdmissionTests
         fixture.ExecuteNext([Green], Passed(Green));
         coordinator.Poll();
         fixture.Now += MainFullVerificationCoordinator.OverdueGrace + TimeSpan.FromMinutes(5);
+        coordinator.ObserveGoalGateOccupancy(true);
         Assert.True(coordinator.IsOverdue());
         Assert.Equal(Admit, coordinator.Service(0, () => true, overduePriority: true));
         fixture.ExecuteNext([Skipped], Passed(Skipped), expectedAttempt: 2);
@@ -65,12 +68,35 @@ public sealed class MainVerificationRollingAdmissionTests
         Assert.Equal(Deferred, coordinator.Service(1, () => false, overduePriority: overdue));
         Assert.Equal(2, fixture.Launches.Count);
 
-        // With no gate admitted inside the yield, the next shard regains priority.
-        fixture.Now += MainFullVerificationCoordinator.OverdueShardYield;
+        // The turn is owed however long the slot stays free; only a goal gate's occupancy repays it.
+        fixture.Now += TimeSpan.FromHours(2);
+        coordinator.ObserveGoalGateOccupancy(false);
+        Assert.False(coordinator.IsOverdue());
+        coordinator.ObserveGoalGateOccupancy(true);
         Assert.True(coordinator.IsOverdue());
         Assert.Equal(Admit, coordinator.Service(0, () => true, overduePriority: true));
         fixture.ExecuteNext([Red], Passed(Red), expectedAttempt: 3);
         Assert.Equal(3, fixture.Launches.Count);
+    }
+
+    [Fact]
+    public void AdmittingAShardResetsTheGoalTurnSoTheNextShardYieldsAgain()
+    {
+        using var fixture = new Fixture();
+        using var coordinator = fixture.Create(_ => [new([Green], 600), new([Skipped], 600), new([Red], 600)]);
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext([Green], Passed(Green));
+        coordinator.Poll();
+        fixture.Now += MainFullVerificationCoordinator.OverdueGrace + TimeSpan.FromMinutes(5);
+        coordinator.ObserveGoalGateOccupancy(true);
+        Assert.True(coordinator.IsOverdue());
+        Assert.Equal(Admit, coordinator.Service(0, () => true, overduePriority: true));
+        fixture.ExecuteNext([Skipped], Passed(Skipped), expectedAttempt: 2);
+        coordinator.Poll();
+
+        // The occupancy seen before the second shard does not carry over to the third.
+        Assert.False(coordinator.IsOverdue());
     }
 
     [Fact]

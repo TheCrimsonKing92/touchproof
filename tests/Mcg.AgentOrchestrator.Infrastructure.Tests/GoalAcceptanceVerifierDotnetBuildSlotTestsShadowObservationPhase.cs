@@ -4,7 +4,7 @@ using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection(TestCollections.JobAccounting)]
+[Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)] // Remote offer and outcome accounting during shadow execution.
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsShadowObservationPhase : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

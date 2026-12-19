@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Scenario = GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteLaneExecution.Scenario;
 
 // Serializes the slot-pinned acceptance fixture with the other JobAccounting tests.
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class RemoteLaneFailureRerunTests
 {

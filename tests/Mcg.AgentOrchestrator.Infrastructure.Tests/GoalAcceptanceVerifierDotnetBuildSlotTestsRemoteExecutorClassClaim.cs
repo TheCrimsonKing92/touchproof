@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Fixture = RemoteExecutorSlotArbiterTests.Fixture;
 
 // Parallel safe: private occupancy roots and fake executors, no process-wide state.
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsRemoteExecutorClassClaim
 {
