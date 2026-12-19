@@ -207,15 +207,28 @@ public static partial class WorkerResultBlockers
         out string diagnostic,
         out IReadOnlyList<ReviewFindingParseDiagnostic> advisoryRejections,
         out ReviewFindingContractViolation? formatViolation,
+        AgentRole role = AgentRole.Reviewer) =>
+        TryFindAttributedReviewFindingRound(verification, out round, out diagnostic, out _,
+            out advisoryRejections, out formatViolation, role);
+
+    internal static bool TryFindAttributedReviewFindingRound(
+        TaskVerificationRecord? verification,
+        out ReviewFindingRound round,
+        out string diagnostic,
+        out string failedField,
+        out IReadOnlyList<ReviewFindingParseDiagnostic> advisoryRejections,
+        out ReviewFindingContractViolation? formatViolation,
         AgentRole role = AgentRole.Reviewer)
     {
         round = new ReviewFindingRound([], []);
         diagnostic = string.Empty;
+        failedField = string.Empty;
         advisoryRejections = [];
         formatViolation = null;
         if (verification is null)
         {
             diagnostic = "reviewer verification is missing.";
+            failedField = ReviewFindingConvergence.FindingsField;
             return false;
         }
 
@@ -224,6 +237,9 @@ public static partial class WorkerResultBlockers
         if (string.IsNullOrWhiteSpace(findingsJson) || string.IsNullOrWhiteSpace(touchedAnchorsJson))
         {
             diagnostic = "reviewer WORKER_RESULT must contain one-line findings and touched_anchors JSON arrays.";
+            failedField = string.IsNullOrWhiteSpace(findingsJson)
+                ? ReviewFindingConvergence.FindingsField
+                : ReviewFindingConvergence.TouchedAnchorsField;
             if (findingsJson is not null || touchedAnchorsJson is not null)
                 formatViolation = new(ReviewFindingConvergence.FindingFormatViolationCode, diagnostic);
             return false;
@@ -236,6 +252,7 @@ public static partial class WorkerResultBlockers
         if (parsed.FatalDiagnostic is { } fatal)
         {
             diagnostic = fatal.Reason;
+            failedField = fatal.Field;
             formatViolation = new(ReviewFindingConvergence.FindingFormatViolationCode, diagnostic,
                 SubmittedStableId: fatal.StableId);
             return false;
