@@ -107,11 +107,13 @@ internal static class FocusedEvidenceTestlessClassSelection
                 !declaration.ContainsDirectives &&
                 declaration.Type.TestMethodNames.IsEmpty &&
                 !declaration.Type.MethodAttributeNames.Any(CouldDeclareTest) &&
+                // An alias can hide a test attribute even on a declaration without a base list.
+                (!declaration.HasUsingAlias || declaration.Type.MethodAttributeNames.IsEmpty) &&
                 (!declaration.Type.HasBaseList ||
                     // The using facts record alias presence without the identifier needed to bind a base.
                     !declaration.HasUsingAlias &&
                     declaration.Type.Shape is { } shape && !shape.BaseTypeNames.IsDefaultOrEmpty &&
-                    shape.BaseTypeNames.All(baseName => ResolveBase(baseName) is { } baseIdentity &&
+                    shape.BaseTypeNames.All(baseName => ResolveBase(baseName, identity) is { } baseIdentity &&
                         IdentityProvesTestless(baseIdentity, onPath, proven))));
 
             onPath.Remove(identity);
@@ -119,11 +121,13 @@ internal static class FocusedEvidenceTestlessClassSelection
             return testless;
         }
 
-        private string? ResolveBase(string baseName)
+        private string? ResolveBase(string baseName, string declaringIdentity)
         {
             var name = baseName.Trim();
             if (HasConditionalMatch(name)) return null;
-            var candidates = name.Contains('.')
+            var isQualified = name.Contains('.');
+            if (isQualified && HasRelativeBaseMatch(name, declaringIdentity)) return null;
+            var candidates = isQualified
                 ? _declarationsByIdentity[name]
                 : Declarations.Where(declaration => declaration.Type.SimpleName.Equals(name, StringComparison.Ordinal));
             var identities = candidates.Select(declaration => declaration.Type.QualifiedName)
@@ -134,6 +138,17 @@ internal static class FocusedEvidenceTestlessClassSelection
             return _declarationsByIdentity[identity].All(declaration =>
                 declaration.Type.IsClassOrNonStructRecord && declaration.Type.Shape is { HasTypeParameters: false })
                 ? identity : null;
+        }
+
+        private bool HasRelativeBaseMatch(string name, string declaringIdentity)
+        {
+            // A qualified spelling can also name a class under an enclosing namespace or type.
+            for (var end = declaringIdentity.LastIndexOf('.'); end > 0;
+                end = declaringIdentity.LastIndexOf('.', end - 1))
+            {
+                if (_declarationsByIdentity.Contains(declaringIdentity[..(end + 1)] + name)) return true;
+            }
+            return false;
         }
 
         private bool HasConditionalMatch(string name)

@@ -109,6 +109,27 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
         namespace Bases { public class HelperBase {} }
         namespace Tested { public class HelperBase { [Xunit.Fact] public void Runs() {} } }
         """, "namespace Client { using Bases = Tested; public class IntermediateHelper : Bases.HelperBase {} }")]
+    [InlineData("public class DerivedHelper : HelperBase {}", """
+        using Check = Xunit.FactAttribute;
+        public class HelperBase { [Check] public void Runs() {} }
+        """)]
+    [InlineData("""
+        namespace Bases { public class HelperBase {} }
+        namespace Outer
+        {
+            public class DerivedHelper : Bases.HelperBase {}
+            namespace Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } }
+        }
+        """, "")]
+    [InlineData("""
+        public class DerivedHelper : Outer.Inner.IntermediateHelper {}
+        namespace Bases { public class HelperBase {} }
+        namespace Outer
+        {
+            namespace Inner { public class IntermediateHelper : Bases.HelperBase {} }
+            namespace Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } }
+        }
+        """, "")]
     public void UnprovenBaseChain_RemainsSelected(string source, string otherPart)
     {
         using var fixture = new Fixture();
