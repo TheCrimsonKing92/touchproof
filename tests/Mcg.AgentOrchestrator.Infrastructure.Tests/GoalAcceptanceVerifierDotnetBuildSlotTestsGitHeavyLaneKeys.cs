@@ -4,7 +4,7 @@ using System.Text.Json;
 using Xunit;
 
 // Uses shared build-slot accounting and test overrides; serialized by JobAccounting.
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceLaneScheduling)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsGitHeavyLaneKeys : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

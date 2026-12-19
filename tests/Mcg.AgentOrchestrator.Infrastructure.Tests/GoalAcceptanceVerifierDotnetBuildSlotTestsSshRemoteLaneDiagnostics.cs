@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSshRemoteLaneDiagnostics : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

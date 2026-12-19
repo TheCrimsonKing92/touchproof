@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceLaneScheduling)] // Stable-slot heartbeat mirrors and execution ownership.
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdentity : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

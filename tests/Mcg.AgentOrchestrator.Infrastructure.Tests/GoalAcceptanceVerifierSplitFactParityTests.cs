@@ -66,17 +66,17 @@ public sealed class GoalAcceptanceVerifierSplitFactParityTests
         Assert.Subset(
             buildSlotFragments.Select(type => type.Name).ToHashSet(StringComparer.Ordinal),
             OriginalSplitFragments);
-        Assert.All(
-            buildSlotFragments,
-            // Both root-isolation guards reuse the scenario builder without job-accounting scenarios.
-            // Each keeps its own isolated-root fixture; all other subclasses keep JobAccounting.
-            fragment => Assert.Equal(
-                fragment == typeof(GoalWorktreeAcceptanceContentionTestsScenarioHostRootIsolation)
-                    ? TestCollections.DotnetBuildSlots
-                    : fragment == typeof(GoalAcceptanceLaneIsolatedRootGuardTests)
-                        ? "IsolatedProcessSpawning"
-                    : TestCollections.JobAccounting,
-                CollectionName(fragment)));
+        // Both root-isolation guards reuse the scenario builder with their own isolated-root fixtures.
+        foreach (var fragment in buildSlotFragments)
+        {
+            var collection = CollectionName(fragment);
+            if (fragment == typeof(GoalWorktreeAcceptanceContentionTestsScenarioHostRootIsolation))
+                Assert.Equal(TestCollections.DotnetBuildSlots, collection);
+            else if (fragment == typeof(GoalAcceptanceLaneIsolatedRootGuardTests))
+                Assert.Equal("IsolatedProcessSpawning", collection);
+            else
+                Assert.Contains(collection ?? "", JobAccountingCollectionFamily.Members);
+        }
         Assert.Equal(TestCollections.JobAccounting, CollectionName(typeof(RealProcessShardAlphaSmokeTests)));
         Assert.Equal(TestCollections.JobAccounting, CollectionName(typeof(RealProcessShardBetaSmokeTests)));
         Assert.Equal(

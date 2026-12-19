@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
 // Scenario-owned roots, injected clocks/executors, and leased build slots.
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceRemoteExecutorSlots)] // Remote executor deadlines and health ledger under a stable build-slot lease.
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class RemoteLaneDeadlineTests
 {
