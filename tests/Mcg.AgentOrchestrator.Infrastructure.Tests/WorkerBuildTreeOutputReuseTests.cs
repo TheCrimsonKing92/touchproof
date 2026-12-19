@@ -77,7 +77,8 @@ public sealed class WorkerBuildTreeOutputReuseTests
         await BuildWithWorkerAsync(fixture, requestKey);
 
         var invocation = Assert.Single(fixture.ReadJournaledInvocations(), item => item.RequestKey == requestKey);
-        Assert.Equal(3, invocation.Observations.Count(item => item.Phase == WorkerBuildPhase.CompilerStarted));
+        // The journal covers the two requested projects. BuildWithWorkerAsync also checks the solution publication launch.
+        Assert.Equal(2, invocation.Observations.Count(item => item.Phase == WorkerBuildPhase.CompilerStarted));
         Assert.NotEmpty(invocation.Children ?? []);
         fixture.AssertCompilerImages(invocation);
 
