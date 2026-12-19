@@ -27,6 +27,7 @@ internal sealed class MainFullVerificationAttemptCoordinator
     private const string AttemptDirectoryName = "main-full-verification-attempts";
     private const string MissingResult = "child-exited-without-result";
     private const string VerificationTimeout = "verification-timeout";
+    internal const string SlotUnavailable = "slot-unavailable";
     internal static readonly TimeSpan AttemptTimeout = TimeSpan.FromHours(3);
     private static readonly TimeSpan ClaimWindow = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan YieldStopTimeout = TimeSpan.FromSeconds(5);
@@ -388,7 +389,7 @@ internal sealed class MainFullVerificationAttemptCoordinator
                 if (runner.TryReserve(attempt.Commit, token, attempt.ShardPlan) is { } run)
                     return ExecuteOwnedRun(path, attempt, run, verificationStore, token,
                         () => token.WaitHandle.WaitOne(ChildPollInterval));
-                token.WaitHandle.WaitOne(ChildPollInterval);
+                WaitForLocalSlotRetry(token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -396,8 +397,10 @@ internal sealed class MainFullVerificationAttemptCoordinator
         {
             return new("incomplete", $"{ex.GetType().Name}: {ex.Message}", FromRunException: true);
         }
-        return new("incomplete", "slot-unavailable", FromRunException: true);
+        return new("incomplete", SlotUnavailable, FromRunException: true);
     }
+
+    internal static void WaitForLocalSlotRetry(CancellationToken token) => token.WaitHandle.WaitOne(ChildPollInterval);
 
     internal static MainFullVerificationResult ExecuteOwnedRun(string path, MainFullVerificationAttempt attempt,
         MainFullVerificationRun run, MainFullVerificationStore store, CancellationToken token, Action waitForHoldPoll)
@@ -452,7 +455,9 @@ internal sealed class MainFullVerificationAttemptCoordinator
         {
             token.ThrowIfCancellationRequested();
             var result = execute[index](lastPassed, token) with { ShardOrdinal = index + 1, ShardCount = execute.Count };
-            token.ThrowIfCancellationRequested();
+            // A slot wait can consume the attempt budget. Keep its specific incomplete result.
+            if (result is not { Outcome: "incomplete", Detail: SlotUnavailable })
+                token.ThrowIfCancellationRequested();
             shards.Add(result);
             reportShards(shards);
 

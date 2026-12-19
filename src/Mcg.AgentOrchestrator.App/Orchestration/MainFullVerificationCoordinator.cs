@@ -43,10 +43,19 @@ internal sealed class MainFullVerificationCoordinator(
         var interval = MainFullVerificationSettings.ReadIntervalSeconds(
             Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json"), progress);
         progress($"{Event} result=configured intervalSeconds={interval}");
-        return CreateWithPlanSource(store, CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), interval,
-            () => ReadMainTip(workspace), (commit, token) => runner.TryReserve(commit, token), clock, progress,
+        return CreateForOwnedAttempts(store, CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), interval,
+            () => ReadMainTip(workspace), runner, clock, progress,
             new MainFullVerificationAttemptCoordinator(workspace, clock), events, planForCommit);
     }
+
+    internal static MainFullVerificationCoordinator CreateForOwnedAttempts(
+        MainFullVerificationStore store, ICollaborationItemStore items, int intervalSeconds,
+        Func<string?> mainTip, MainFullVerificationRunner runner, Func<DateTimeOffset> clock, Action<string> progress,
+        MainFullVerificationAttemptCoordinator attempts, SqliteRunEventStore events,
+        Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit) =>
+        CreateWithPlanSource(store, items, intervalSeconds, mainTip,
+            (commit, token) => runner.TryReserveOwnedAdmission(commit, token, rollingShard: planForCommit is not null),
+            clock, progress, attempts, events, planForCommit);
 
     internal static MainFullVerificationCoordinator CreateWithPlanSource(
         MainFullVerificationStore store, ICollaborationItemStore items, int intervalSeconds,
