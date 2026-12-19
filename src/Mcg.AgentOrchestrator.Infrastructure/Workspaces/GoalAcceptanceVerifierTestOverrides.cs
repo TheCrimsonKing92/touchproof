@@ -31,6 +31,8 @@ internal sealed record GoalAcceptanceVerifierTestOverrides
     internal TimeSpan? StructuralCoveragePermitWaitBound { get; set; }
     internal TimeSpan? StructuralCoveragePermitWaitHeartbeatInterval { get; set; }
     internal Action<AcceptanceGateProgress>? OnStructuralCoveragePermitWaitForTests { get; set; }
+    internal TimeProvider? StructuralCoveragePermitWaitClockForTests { get; set; }
+    internal Action<TimeSpan>? StructuralCoveragePermitWaitSleepForTests { get; set; }
     internal Action? OnBuildArtifactIoRetryLeaseReleasedForTests { get; set; }
     internal Action<string>? OnGateWorktreeCleanupLineForTests { get; set; }
     internal bool PartitionVerdictWithinAttemptRerunEnabled { get; set; } = true;
@@ -90,6 +92,8 @@ internal sealed record GoalAcceptanceVerifierTestOverrides
         StructuralCoveragePermitWaitBound = StructuralCoveragePermitWaitBound,
         StructuralCoveragePermitWaitHeartbeatInterval = StructuralCoveragePermitWaitHeartbeatInterval,
         OnStructuralCoveragePermitWaitForTests = OnStructuralCoveragePermitWaitForTests,
+        StructuralCoveragePermitWaitClockForTests = StructuralCoveragePermitWaitClockForTests,
+        StructuralCoveragePermitWaitSleepForTests = StructuralCoveragePermitWaitSleepForTests,
         OnBuildArtifactIoRetryLeaseReleasedForTests = OnBuildArtifactIoRetryLeaseReleasedForTests,
         OnGateWorktreeCleanupLineForTests = OnGateWorktreeCleanupLineForTests,
         PartitionVerdictWithinAttemptRerunEnabled = PartitionVerdictWithinAttemptRerunEnabled,

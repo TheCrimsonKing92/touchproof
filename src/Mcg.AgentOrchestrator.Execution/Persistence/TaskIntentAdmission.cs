@@ -6,6 +6,31 @@ using Microsoft.Data.Sqlite;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
+internal enum TaskIntentAdmissionBound
+{
+    TicksExamined,
+    TaskChanged,
+    WallCeiling
+}
+
+internal static class TaskIntentAdmissionLimits
+{
+    // Keep the wall-clock backstop large relative to observed conductor ticks of 287-619 seconds.
+    internal static readonly TimeSpan WallCeiling = TimeSpan.FromMinutes(60);
+    internal const int DefaultTicksExaminedLimit = 3;
+
+    internal static string Token(this TaskIntentAdmissionBound bound) => bound switch
+    {
+        TaskIntentAdmissionBound.TicksExamined => "ticks-examined",
+        TaskIntentAdmissionBound.TaskChanged => "task-changed",
+        TaskIntentAdmissionBound.WallCeiling => "wall-ceiling",
+        _ => throw new ArgumentOutOfRangeException(nameof(bound), bound, null)
+    };
+
+    internal static string? AttemptKey(DateTimeOffset? dispatchedAt) =>
+        dispatchedAt?.ToUniversalTime().ToString("O");
+}
+
 // Version means a task's dispatch-admission revision, not the goal snapshot version.
 public sealed record TaskIntentAdmissionReference(string StorePath, string GoalId, string TaskId, long Version,
     DateTimeOffset? DispatchedAt = null, string? GraphIdentity = null, string? StatePath = null);
@@ -159,9 +184,6 @@ public sealed partial class SqliteOperatorIntentStore
                 FROM operator_intents a
                 WHERE a.task_id IS NOT NULL AND a.task_id <> '' AND a.goal_id <> '@workspace'
                 GROUP BY a.goal_id, a.task_id;
-            UPDATE operator_intents SET admission_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 minutes')
-                WHERE admission_expires_at IS NULL AND task_id IS NOT NULL AND task_id <> ''
-                  AND goal_id <> '@workspace' AND status IN ('Pending', 'Claimed');
             """);
     }
 

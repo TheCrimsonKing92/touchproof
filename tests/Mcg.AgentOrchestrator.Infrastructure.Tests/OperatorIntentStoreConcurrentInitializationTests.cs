@@ -165,8 +165,9 @@ public sealed class OperatorIntentStoreConcurrentInitializationTests
             var writer = new SqliteOperatorIntentStore(databasePath, Path.Combine(root, "writer-wakes"), utcNow: () => now);
             var intent = await writer.EnqueueAsync(new OperatorIntentRecord(
                 "intent", "key", "retry", "goal", "task", "{}", ["payload.txt"],
-                "operator", "cli", "test-assurance", DateTimeOffset.Parse("2026-09-25T00:00:00Z")));
-            Xunit.Assert.Equal(now.AddMinutes(5), intent.AdmissionExpiresAt);
+                "operator", "cli", "test-assurance", DateTimeOffset.Parse("2026-09-25T00:00:00Z"),
+                SubmittedTaskStatus: "Running", SubmittedTaskAttempt: now.ToString("O")));
+            Xunit.Assert.Equal(now.AddMinutes(60), intent.AdmissionExpiresAt);
             using (var connection = Open(databasePath))
                 Execute(connection, "PRAGMA journal_mode=WAL");
             Xunit.Assert.Equal((byte)2, File.ReadAllBytes(databasePath)[18]);
@@ -191,7 +192,7 @@ public sealed class OperatorIntentStoreConcurrentInitializationTests
             var nextIntent = intent with { Id = "next-intent", IdempotencyKey = "next-key" };
             var persistedNextIntent = await writer.EnqueueAsync(nextIntent);
             Xunit.Assert.Equal(nextIntent.Id, persistedNextIntent.Id);
-            Xunit.Assert.Equal(now.AddMinutes(5), persistedNextIntent.AdmissionExpiresAt);
+            Xunit.Assert.Equal(now.AddMinutes(60), persistedNextIntent.AdmissionExpiresAt);
             Xunit.Assert.Equal(intent.AdmissionExpiresAt, nextIntent.AdmissionExpiresAt);
             Xunit.Assert.NotEqual(nextIntent.AdmissionExpiresAt, persistedNextIntent.AdmissionExpiresAt);
             Xunit.Assert.Equal(System.Text.Json.JsonSerializer.Serialize(persistedNextIntent),
