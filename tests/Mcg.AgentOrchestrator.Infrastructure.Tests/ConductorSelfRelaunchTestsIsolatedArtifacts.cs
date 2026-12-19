@@ -1,5 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
+using BuildFixture = IsolatedArtifactsSuccessfulBuildFixture.BuildFixture;
 
 [Xunit.Collection("ProcessSpawningHostBound")]
 [Xunit.Trait("Isolation", "ProcessSpawningHostBound")]
@@ -15,11 +16,11 @@ public sealed class ConductorSelfRelaunchTestsIsolatedArtifacts
     [InlineData(true)]
     public void Build_command_reuses_source_cache_outside_successor_output(bool trailingSeparator)
     {
-        using var fixture = new BuildFixture();
+        using var fixture = BuildFixture.Create();
         var output = fixture.OutputDirectory + (trailingSeparator ? Path.DirectorySeparatorChar.ToString() : "");
         var first = ConductorSelfRelaunch.CreateAppBuildCommand(fixture.ProjectPath, output);
         var second = ConductorSelfRelaunch.CreateAppBuildCommand(fixture.ProjectPath, output + "-next");
-        using var otherTree = new BuildFixture();
+        using var otherTree = BuildFixture.Create();
         var other = ConductorSelfRelaunch.CreateAppBuildCommand(otherTree.ProjectPath, output);
 
         Assert.Equal(first.IsolatedArtifactsRoot, second.IsolatedArtifactsRoot);
@@ -63,7 +64,7 @@ public sealed class ConductorSelfRelaunchTestsIsolatedArtifacts
     [Fact(Skip = "CS2012 negative control requires Windows mandatory exclusive file sharing.", SkipUnless = nameof(IsWindows))]
     public async Task Locked_in_tree_assembly_builds_only_with_isolated_artifacts()
     {
-        using var fixture = new BuildFixture();
+        using var fixture = BuildFixture.Create();
         var inTreeAssembly = Path.Combine(fixture.ProjectDirectory, "obj", "Debug", "net10.0", BuildFixture.ProjectName + ".dll");
         Directory.CreateDirectory(Path.GetDirectoryName(inTreeAssembly)!);
         File.WriteAllBytes(inTreeAssembly, []);
@@ -96,24 +97,33 @@ public sealed class ConductorSelfRelaunchTestsIsolatedArtifacts
         }
     }
 
+    [Fact]
+    public void Successful_build_fixture_builds_once_and_returns_the_same_output()
+    {
+        var first = IsolatedArtifactsSuccessfulBuildFixture.Baseline.OutputDirectory;
+        var second = IsolatedArtifactsSuccessfulBuildFixture.Baseline.OutputDirectory;
+        Assert.Equal(first, second);
+        Assert.Equal(1, IsolatedArtifactsSuccessfulBuildFixture.BuildCount);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Store_build_retains_only_cache_intermediates_on_success_and_failure(bool compileError)
     {
-        using var fixture = new BuildFixture(compileError);
-        var result = ConductorSelfRelaunch.RunAppBuildProcess("dotnet",
-            new LandingAppBuildRequest(fixture.Root, fixture.OutputDirectory, BuildTimeout), CancellationToken.None);
-
-        Assert.False(result.TimedOut, "Store dotnet build did not exit: " + result.Stdout + result.Stderr);
+        using var fixture = compileError
+            ? BuildFixture.Create(compileError: true)
+            : IsolatedArtifactsSuccessfulBuildFixture.Lease();
         if (compileError)
         {
+            var result = ConductorSelfRelaunch.RunAppBuildProcess("dotnet",
+                new LandingAppBuildRequest(fixture.Root, fixture.OutputDirectory, BuildTimeout), CancellationToken.None);
+            Assert.False(result.TimedOut, "Store dotnet build did not exit: " + result.Stdout + result.Stderr);
             Assert.NotEqual(0, result.ExitCode);
             Assert.Contains("CS0246", result.Stdout + result.Stderr);
         }
         else
         {
-            Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
             Assert.True(File.Exists(Path.Combine(fixture.OutputDirectory, BuildFixture.ProjectName + ".dll")));
         }
         var command = ConductorSelfRelaunch.CreateAppBuildCommand(fixture.ProjectPath, fixture.OutputDirectory);
@@ -127,11 +137,7 @@ public sealed class ConductorSelfRelaunchTestsIsolatedArtifacts
     [Fact]
     public void Store_build_reuses_compilation_for_a_new_successor_output()
     {
-        using var fixture = new BuildFixture();
-        var first = ConductorSelfRelaunch.RunAppBuildProcess("dotnet",
-            new(fixture.Root, fixture.OutputDirectory, BuildTimeout), CancellationToken.None);
-        Assert.False(first.TimedOut, first.Stdout + first.Stderr);
-        Assert.True(first.ExitCode == 0, first.Stdout + first.Stderr);
+        using var fixture = IsolatedArtifactsSuccessfulBuildFixture.Lease();
         var command = ConductorSelfRelaunch.CreateAppBuildCommand(fixture.ProjectPath, fixture.OutputDirectory);
         var intermediate = Assert.Single(Directory.GetFiles(Path.Combine(command.IsolatedArtifactsRoot, "obj"),
             BuildFixture.ProjectName + ".dll", SearchOption.AllDirectories)
@@ -153,7 +159,7 @@ public sealed class ConductorSelfRelaunchTestsIsolatedArtifacts
     [Fact]
     public void Store_build_lock_wait_preserves_timeout_and_cancellation()
     {
-        using var fixture = new BuildFixture();
+        using var fixture = BuildFixture.Create();
         var command = ConductorSelfRelaunch.CreateAppBuildCommand(fixture.ProjectPath, fixture.OutputDirectory);
         Directory.CreateDirectory(command.IsolatedArtifactsRoot);
         using var heldLock = File.Open(Path.Combine(command.IsolatedArtifactsRoot, "build.lock"),
@@ -173,10 +179,7 @@ public sealed class ConductorSelfRelaunchTestsIsolatedArtifacts
     [Fact]
     public void Store_build_failure_does_not_copy_stale_cached_output_and_can_recover()
     {
-        using var fixture = new BuildFixture();
-        var first = ConductorSelfRelaunch.RunAppBuildProcess("dotnet",
-            new(fixture.Root, fixture.OutputDirectory, BuildTimeout), CancellationToken.None);
-        Assert.True(first.ExitCode == 0, first.Stdout + first.Stderr);
+        using var fixture = IsolatedArtifactsSuccessfulBuildFixture.Lease();
         var source = Path.Combine(fixture.ProjectDirectory, "Class.cs");
         File.WriteAllText(source, "public class Sample : MissingType { }");
         var nextOutput = Path.Combine(fixture.BuildParent, "next-output");
@@ -205,42 +208,5 @@ public sealed class ConductorSelfRelaunchTestsIsolatedArtifacts
             file => Path.GetFileName(file) == "project.assets.json" ||
                 file.EndsWith(".cache", StringComparison.OrdinalIgnoreCase) ||
                 file.EndsWith(".AssemblyInfo.cs", StringComparison.OrdinalIgnoreCase));
-    }
-
-    private sealed class BuildFixture : IDisposable
-    {
-        internal const string ProjectName = "Mcg.AgentOrchestrator.App";
-        internal string Root { get; } = Directory.CreateTempSubdirectory("r-").FullName;
-        internal string ProjectDirectory => Path.Combine(Root, "src", ProjectName);
-        internal string ProjectPath => Path.Combine(ProjectDirectory, ProjectName + ".csproj");
-        internal string BuildParent => Path.Combine(Root, "builds");
-        internal string OutputDirectory => Path.Combine(BuildParent, "output");
-
-        internal BuildFixture(bool compileError = false)
-        {
-            Directory.CreateDirectory(ProjectDirectory);
-            Directory.CreateDirectory(OutputDirectory);
-            var repository = InfrastructureTestSupport.FindRepositoryRoot();
-            File.Copy(Path.Combine(repository, "Directory.Build.props"), Path.Combine(Root, "Directory.Build.props"));
-            File.Copy(Path.Combine(repository, "Directory.Build.rsp"), Path.Combine(Root, "Directory.Build.rsp"));
-            File.WriteAllText(ProjectPath, """
-                <Project Sdk="Microsoft.NET.Sdk">
-                  <PropertyGroup>
-                    <TargetFramework>net10.0</TargetFramework>
-                    <NuGetAudit>false</NuGetAudit>
-                  </PropertyGroup>
-                </Project>
-                """);
-            File.WriteAllText(Path.Combine(ProjectDirectory, "Class.cs"), compileError
-                ? "public class Sample : MissingType { }"
-                : "public class Sample { }");
-        }
-
-        public void Dispose()
-        {
-            var cacheRoot = ConductorSelfRelaunch.CreateAppBuildCommand(ProjectPath, OutputDirectory).IsolatedArtifactsRoot;
-            if (Directory.Exists(cacheRoot)) Directory.Delete(cacheRoot, recursive: true);
-            Directory.Delete(Root, recursive: true);
-        }
     }
 }
