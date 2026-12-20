@@ -21,10 +21,12 @@ internal static class AcceptanceBalancedLaneExpander
                 HistoryWindow = settings.HistoryWindow,
                 DefaultClassSecondsWhenNoHistory = settings.DefaultClassSecondsWhenNoHistory
             }, modelInputs).Lanes.Select(lane => CreateMemberLane(lane.Name, lane.Members, settings,
-                constraint.ExclusiveResourceKeys, lane.PredictedSeconds, constraint.RequiresBuildSystemChange)));
+                constraint.ExclusiveResourceKeys, lane.PredictedSeconds, constraint.RequiresBuildSystemChange) with
+                { PackerWallSeconds = lane.PredictedWallSeconds }));
         var layout = AcceptanceBalancedLanePacker.Pack(pool, medians, settings, modelInputs);
         var balanced = layout.Lanes.Select(lane => CreateMemberLane(lane.Name, lane.Members, settings,
-            settings.ExclusiveResourceKeys, lane.PredictedSeconds));
+            settings.ExclusiveResourceKeys, lane.PredictedSeconds) with
+            { PackerWallSeconds = lane.PredictedWallSeconds });
         return new([.. handLanes, .. isolated, .. balanced, CreateResidualLane(classes, settings)], layout);
     }
 
