@@ -63,6 +63,11 @@ public sealed class MergeTrainPrefixRunnerProvenanceTests : AcceptanceCohortWork
                     return lease;
                 });
 
+            var unselectable = runner([], main, ["data case(x: 1)"], CancellationToken.None);
+            Assert.Equal("selection-unrepresentable", unselectable!.Unavailable!.Reason);
+            Assert.Equal("data case(x: 1)", unselectable.Unavailable.Evidence["selections"]);
+            Assert.Empty(process.Builds);
+            Assert.Empty(leases);
             var roots = new List<string>();
             for (var count = 0; count < 3; count++)
             {
@@ -72,10 +77,19 @@ public sealed class MergeTrainPrefixRunnerProvenanceTests : AcceptanceCohortWork
                 var build = process.Builds[^1];
                 Assert.Equal(Enumerable.Range(1, count), process.ComposedMembers[^1]);
                 if (foreignAssembly)
-                    Assert.Null(result);
+                {
+                    Assert.NotNull(result);
+                    Assert.Null(result.Execution);
+                    Assert.Equal("invalid-provenance", result.Unavailable!.Reason);
+                    Assert.Equal("assembly-outside-root", result.Unavailable.Evidence["invalidReason"]);
+                    Assert.Contains(process.Assemblies[^1], result.Unavailable.Evidence["provenance"].Replace("\\\\", "\\"));
+                    Assert.NotEmpty(result.TrxPaths);
+                }
                 else
                 {
                     Assert.NotNull(result);
+                    Assert.Null(result.Unavailable);
+                    Assert.NotNull(result.Execution);
                     var evidence = Assert.IsType<MergeTrainReproductionProvenance>(result.Execution.Provenance);
                     Assert.Equal(main, evidence.MainRevision);
                     Assert.Equal(count == 0 ? main : members[count - 1].CandidateRevision, evidence.MemberRevision);
@@ -97,6 +111,64 @@ public sealed class MergeTrainPrefixRunnerProvenanceTests : AcceptanceCohortWork
             Assert.All(leases, lease => Assert.False(lease.IsExecutionLockHeld));
         }
         finally { DeleteDirectory(repo); }
+    }
+
+    [Theory]
+    [InlineData(true, "partition-tree-mismatch-before-run")]
+    [InlineData(false, "partition-tree-changed-during-run")]
+    public void TreeRefusalsCarryBothTrees(bool beforeRun, string reason)
+    {
+        var refusal = MergeTrainPrefixRunner.CheckTree("expected-tree", "observed-tree", beforeRun);
+        Assert.NotNull(refusal);
+        Assert.Equal(reason, refusal.Reason);
+        Assert.Equal("expected-tree", refusal.Evidence["expectedTree"]);
+        Assert.Equal("observed-tree", refusal.Evidence["observedTree"]);
+        Assert.Null(MergeTrainPrefixRunner.CheckTree("expected-tree", "expected-tree", beforeRun));
+    }
+
+    [Theory]
+    [InlineData("not-executed", "focused-run-not-executed", "interpretation", "SelectionRejected")]
+    [InlineData("inconclusive", "focused-run-inconclusive", "outcomeReason", "CandidateInconclusive")]
+    [InlineData("apparatus", "focused-run-apparatus-failure", "outcomeReason", "ApparatusFailure")]
+    [InlineData("not-run", "focused-run-not-run-selections", "notRunSelections", "Ns.MissingSelection")]
+    public void FocusedRunRefusalsCarryTheDiscriminatingEvidence(string mode, string reason, string key, string evidence)
+    {
+        var outcome = mode switch
+        {
+            "inconclusive" or "not-run" => FindingEvidenceOutcomeReason.CandidateInconclusive,
+            "apparatus" => FindingEvidenceOutcomeReason.ApparatusFailure,
+            _ => (FindingEvidenceOutcomeReason?)null
+        };
+        var result = new FocusedEvidenceRunResult("request", mode != "not-executed", false, "summary", [],
+            OutcomeReason: outcome, Arms: mode == "not-run" ?
+                [new(FindingEvidenceArm.Candidate, "candidate-sha", FindingEvidenceArmDisposition.Inconclusive,
+                    true, false, "selection not executed", [],
+                    NotRunSelections: [new(Project, "Ns.MissingSelection")])] : []);
+        var interpreted = new ConductorCohortFocusedPassResult(
+            mode == "not-run" ? ConductorCohortFocusedPassKind.Executed : ConductorCohortFocusedPassKind.SelectionRejected,
+            [], [], 0, false, []);
+        var refusal = MergeTrainPrefixRunner.CheckExecution(result, interpreted);
+        Assert.NotNull(refusal);
+        Assert.Equal(reason, refusal.Reason);
+        Assert.Contains(evidence, refusal.Evidence[key]);
+    }
+
+    [Fact]
+    public void UnreadableExecutionCarriesTheMissingTrxAndValidProvenance()
+    {
+        var member = MergeTrainPrefixBisectionTests.Members(1)[0];
+        var main = MergeTrainMemberRecheckFixture.Main;
+        var tree = MergeTrainMemberRecheckFixture.Tree;
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(root, "missing.trx");
+        var provenance = new MergeTrainReproductionProvenance(main, member.CandidateRevision, tree, tree,
+            root, [root], [Path.Combine(root, "test.dll")]);
+        var result = MergeTrainPrefixRunner.ReadExecution([path], "run-with-missing-trx", provenance, member, main);
+        Assert.Null(result.Execution);
+        Assert.Equal("unreadable-execution", result.Unavailable!.Reason);
+        Assert.Equal(path, Assert.Single(result.TrxPaths));
+        Assert.Equal(path, result.Unavailable.Evidence["trx"]);
+        Assert.Contains(tree, result.Unavailable.Evidence["provenance"]);
     }
 
     private sealed class RecordingProcess(bool foreignAssembly, string foreignRoot)

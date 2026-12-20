@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
+using M8 = Mcg.AgentOrchestrator.App.Orchestration.MergeTrainAttributionTransitions;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -17,13 +19,16 @@ internal static class MergeTrainPrefixRunner
         (prefix, main, tests, token) =>
         {
             var selection = ConductorAcceptanceCohortFocusedAttribution.TrySelect(tests.ToArray(), []);
-            if (selection is null) return null;
+            if (selection is null)
+                return new(null, [], "no-result", new("selection-unrepresentable",
+                    new Dictionary<string, string> { ["selections"] = string.Join(",", tests) }));
             using var partition = Compose(workspace, main, prefix, cleanupHooks);
             var runId = "train-bisection-" + Guid.NewGuid().ToString("N");
             using var lease = acquireLease(runId, partition.TreeRevision, token);
             using var build = new MergeTrainReproductionBuildScope(lease.Environment);
             var tree = MergeTrainReproductionTree.Read(partition.Path);
-            if (tree != partition.TreeRevision) return null;
+            if (CheckTree(partition.TreeRevision, tree, beforeRun: true) is { } wrongTree)
+                return new(null, [], runId, wrongTree);
             var result = AcceptanceExecutionRunner.RunFocusedVerification(verifier, partition.Path, diagnosticGoal,
                 selection.Request, lease.Environment.BuildPermitIndex, lease, runBaselineArm: false, token,
                 workspace.IntegrationBranch, workspace.OrchestratorDirectory,
@@ -34,10 +39,10 @@ internal static class MergeTrainPrefixRunner
                 });
             partition.AssertGoalBranchesUnchanged();
             var interpreted = ConductorAcceptanceCohortFocusedAttribution.Interpret(result, selection);
-            if (interpreted.Kind != ConductorCohortFocusedPassKind.Executed ||
-                result.OutcomeReason is FindingEvidenceOutcomeReason.CandidateInconclusive or FindingEvidenceOutcomeReason.ApparatusFailure ||
-                result.Arms?.Any(arm => arm.NotRunSelections?.Count > 0) == true ||
-                MergeTrainReproductionTree.Read(partition.Path) != tree) return null;
+            if (CheckExecution(result, interpreted) is { } refused)
+                return new(null, result.Checks.SelectMany(check => check.TestResultPaths ?? []).ToArray(), runId, refused);
+            if (CheckTree(tree, MergeTrainReproductionTree.Read(partition.Path), beforeRun: false) is { } changedTree)
+                return new(null, interpreted.TestResultPaths, runId, changedTree);
             // A fresh build scope and TRX codebase bind even a main-only run to its own tree/output.
             var candidate = prefix.LastOrDefault()?.CandidateRevision ?? main;
             var representative = new MergeTrainMemberBinding(diagnosticGoal, candidate, candidate, [], [],
@@ -46,9 +51,8 @@ internal static class MergeTrainPrefixRunner
             var provenance = new MergeTrainReproductionProvenance(main, candidate, partition.TreeRevision, tree,
                 build.Environment.ArtifactsPath, result.Checks.Select(check => check.ArtifactsPath ?? "").ToArray(),
                 AcceptanceTrxCodeBaseReader.Read(interpreted.TestResultPaths));
-            if (MergeTrainReproductionEvidenceCheck.InvalidReason(provenance, representative, main) is not null) return null;
-            var execution = MergeTrainFocusedRecheckRunner.ReadExecution(interpreted.TestResultPaths);
-            if (execution is null) return null;
+            var read = ReadExecution(interpreted.TestResultPaths, runId, provenance, representative, main);
+            if (read.Unavailable is not null) return read;
             // Build output is disposable; routed evidence must remain readable after cleanup.
             var evidenceRoot = Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts", runId);
             Directory.CreateDirectory(evidenceRoot);
@@ -58,8 +62,53 @@ internal static class MergeTrainPrefixRunner
                 File.Copy(source, destination, overwrite: false);
                 return destination;
             }).ToArray();
-            return new(execution with { Provenance = provenance }, paths, runId);
+            return read with { TrxPaths = paths };
         };
+
+    internal static M8.Unavailability? CheckTree(string expected, string? observed, bool beforeRun) =>
+        expected == observed ? null : new(beforeRun ? "partition-tree-mismatch-before-run" : "partition-tree-changed-during-run",
+            new Dictionary<string, string> { ["expectedTree"] = expected, ["observedTree"] = observed ?? "" });
+
+    internal static M8.Unavailability? CheckExecution(FocusedEvidenceRunResult result,
+        ConductorCohortFocusedPassResult interpreted)
+    {
+        var notRun = result.Arms?.SelectMany(arm => arm.NotRunSelections ?? []).ToArray() ?? [];
+        var reason = result.OutcomeReason switch
+        {
+            FindingEvidenceOutcomeReason.ApparatusFailure => "focused-run-apparatus-failure",
+            _ when notRun.Length > 0 => "focused-run-not-run-selections",
+            FindingEvidenceOutcomeReason.CandidateInconclusive => "focused-run-inconclusive",
+            _ when interpreted.Kind != ConductorCohortFocusedPassKind.Executed => "focused-run-not-executed",
+            _ => null
+        };
+        return reason is null ? null : new(reason, new Dictionary<string, string>
+        {
+            ["outcomeReason"] = result.OutcomeReason?.ToString() ?? "",
+            ["interpretation"] = interpreted.Kind.ToString(),
+            ["notRunSelections"] = JsonSerializer.Serialize(notRun),
+            ["checks"] = JsonSerializer.Serialize(result.Checks.Select(check => new
+            {
+                check.Name, check.ExitCode, check.ExecutedTestCount, check.FailureClassification,
+                Predicate = check.CompletionDecision?.FailedPredicate
+            })),
+            ["summary"] = result.Summary
+        });
+    }
+
+    internal static MergeTrainPrefixBisection.RunResult ReadExecution(IReadOnlyList<string> paths, string runId,
+        MergeTrainReproductionProvenance provenance, MergeTrainMemberBinding representative, string main)
+    {
+        if (MergeTrainReproductionEvidenceCheck.InvalidReason(provenance, representative, main) is { } invalid)
+            return new(null, paths, runId, new("invalid-provenance", new Dictionary<string, string>
+            {
+                ["invalidReason"] = invalid, ["provenance"] = JsonSerializer.Serialize(provenance), ["trx"] = string.Join(",", paths)
+            }));
+        var execution = MergeTrainFocusedRecheckRunner.ReadExecution(paths);
+        return execution is not null ? new(execution with { Provenance = provenance }, paths, runId) :
+            new(null, paths, runId, new("unreadable-execution",
+                new Dictionary<string, string> { ["trx"] = string.Join(",", paths),
+                    ["provenance"] = JsonSerializer.Serialize(provenance) }));
+    }
 
     private static AcceptanceCohortWorkspace Compose(OrchestratorWorkspace workspace, string main,
         IReadOnlyList<MergeTrainMemberBinding> prefix, GoalWorktreeCleanupHooks cleanupHooks)
