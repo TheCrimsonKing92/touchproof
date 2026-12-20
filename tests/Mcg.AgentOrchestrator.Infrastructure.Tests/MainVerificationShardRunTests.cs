@@ -141,6 +141,55 @@ public sealed class MainVerificationShardRunTests
         Assert.Equal(executed, Assert.Single(result.ExecutedClasses!));
     }
 
+    [Theory]
+    [InlineData(false, "shard-execution-unproven")]
+    [InlineData(true, "verification-skipped")]
+    public void IncompleteShardNamesTheOneMissingPlannedClass(bool skipped, string detail)
+    {
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var verification = Verification(fixture.Workspace.ExecutionDirectory, true, Red, Other) with { Skipped = skipped };
+        var result = MainFullVerificationRunner.ExecuteShard(new([Red, Green, Other], 1), _ => verification,
+            _ => throw new InvalidOperationException("The shard is missing a planned class."));
+
+        Assert.Equal("incomplete", result.Outcome);
+        Assert.Equal(detail, result.Detail);
+        Assert.Equal(Green, Assert.Single(result.MissingClasses!));
+        Assert.Equal(1, result.MissingClassCount);
+        Assert.Null(result.UnexpectedClasses);
+        Assert.Equal(0, result.UnexpectedClassCount);
+        Assert.Equal(new[] { Other, Red }, result.FullyPassingClasses!);
+
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(result));
+        Assert.False(json.RootElement.TryGetProperty(nameof(result.UnexpectedClasses), out _));
+        Assert.Equal(0, json.RootElement.GetProperty(nameof(result.UnexpectedClassCount)).GetInt32());
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(105)]
+    public void IncompleteShardNamesOutsidePlanClassesAndCapsMissingClasses(int outsideCount)
+    {
+        static string[] ClassNames(string prefix, int count) => Enumerable.Range(0, count)
+            .Select(index => FormattableString.Invariant($"Example.{prefix}{index:D3}")).ToArray();
+
+        using var fixture = new ConductorVerbStartTests.Fixture();
+        var missing = ClassNames("Missing", 105);
+        var outside = ClassNames("Outside", outsideCount);
+        var passing = ClassNames("Passing", 105);
+        var result = MainFullVerificationRunner.ExecuteShard(new([.. Enumerable.Reverse(missing), .. Enumerable.Reverse(passing)], 1),
+            _ => Verification(fixture.Workspace.ExecutionDirectory, true,
+                [.. Enumerable.Reverse(outside), .. Enumerable.Reverse(passing)]),
+            _ => throw new InvalidOperationException("The shard ran classes outside the plan."));
+
+        Assert.Equal("incomplete", result.Outcome);
+        Assert.Equal("shard-scope-exceeded", result.Detail);
+        Assert.Equal(missing.Take(100), result.MissingClasses!);
+        Assert.Equal(missing.Length, result.MissingClassCount);
+        Assert.Equal(outside.Take(100), result.UnexpectedClasses!);
+        Assert.Equal(outsideCount, result.UnexpectedClassCount);
+        Assert.Equal(passing, result.FullyPassingClasses!);
+    }
+
     [Fact]
     public async Task GreenShardRecordsCoverageRedShardRecordsNone()
     {
@@ -303,19 +352,25 @@ public sealed class MainVerificationShardRunTests
         File.WriteAllText(lanePlanPath,
             new AcceptanceGateLanePlan(AcceptanceGateLanePlan.CurrentSchemaVersion, id, [CheckName], []).ToJson());
         var trx = prefix + ".trx";
-        new XDocument(new XElement("TestRun",
-            new XElement("TestDefinitions", classes.Select((name, index) => new XElement("UnitTest",
-                new XAttribute("id", index), new XElement("TestMethod", new XAttribute("className", name),
-                    new XAttribute("name", "Runs"))))),
-            new XElement("Results", classes.Select((_, index) => new XElement("UnitTestResult",
-                new XAttribute("testId", index), new XAttribute("outcome", passed ? "Passed" : "Failed")))),
-            new XElement("ResultSummary", new XElement("Counters", new XAttribute("total", classes.Length))))).Save(trx);
+        WriteClassOutcomesTrx(trx, classes.Select(name => (name, passed ? "Passed" : "Failed")));
         var exitCode = passed ? 0 : 1;
         return new(passed, false, exitCode, null,
             Checks: [new(CheckName, passed, exitCode, null, TestResultPaths: [trx])], TestResultPaths: [trx])
         {
             AttemptId = id, GateLanePlanPath = lanePlanPath, RequiredTestCheckNames = [CheckName]
         };
+    }
+
+    internal static void WriteClassOutcomesTrx(string path, IEnumerable<(string ClassName, string Outcome)> rows)
+    {
+        var tests = rows.ToArray();
+        new XDocument(new XElement("TestRun",
+            new XElement("TestDefinitions", tests.Select((test, index) => new XElement("UnitTest",
+                new XAttribute("id", index), new XElement("TestMethod", new XAttribute("className", test.ClassName),
+                    new XAttribute("name", "Runs"))))),
+            new XElement("Results", tests.Select((test, index) => new XElement("UnitTestResult",
+                new XAttribute("testId", index), new XAttribute("outcome", test.Outcome)))),
+            new XElement("ResultSummary", new XElement("Counters", new XAttribute("total", tests.Length))))).Save(path);
     }
 
     private static string Commit(string root, string message)

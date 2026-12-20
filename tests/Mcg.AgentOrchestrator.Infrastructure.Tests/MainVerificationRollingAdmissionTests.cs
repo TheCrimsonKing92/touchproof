@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -225,6 +226,64 @@ public sealed class MainVerificationRollingAdmissionTests
         Assert.Equal(4, fixture.Launches.Count);
     }
 
+    [Theory]
+    [InlineData("Failed")]
+    [InlineData("Inconclusive")]
+    [InlineData("NotExecuted")]
+    public void IncompleteShardCreditsFullyPassingClassesAndRetriesOnlyTheRest(string nonPassingOutcome)
+    {
+        const string missing = "Example.MissingTests";
+        string[] planned = [Green, Skipped, Red, missing];
+        using var fixture = new Fixture();
+        using var coordinator = fixture.Create(_ => [new(planned, 600)]);
+        var passedTrx = Path.Combine(fixture.ExecutionDirectory, "passing.trx");
+        var otherTrx = Path.Combine(fixture.ExecutionDirectory, "non-passing.trx");
+        MainVerificationShardRunTests.WriteClassOutcomesTrx(passedTrx,
+            [(Green, "Passed"), (Skipped, "Passed"), (Red, "Passed")]);
+        MainVerificationShardRunTests.WriteClassOutcomesTrx(otherTrx, [(Red, nonPassingOutcome)]);
+        var result = MainFullVerificationRunner.ExecuteShard(new(planned, 600),
+            _ => new(false, false, 1, null, TestResultPaths: [passedTrx, otherTrx]),
+            _ => throw new InvalidOperationException("The shard is missing a planned class."));
+
+        Assert.Equal("incomplete", result.Outcome);
+        Assert.Equal(missing, Assert.Single(result.MissingClasses!));
+        Assert.Equal(new[] { Green, Skipped, Red }, result.ExecutedClasses!);
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext(planned, result);
+        coordinator.Poll();
+        Assert.Equal(new[] { Green, Skipped }, fixture.Interval.CoveredClasses);
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        Assert.Equal(1, fixture.Interval.RetryRounds);
+        var retry = fixture.ExecuteNext([Red, missing], Passed(Red, missing), expectedAttempt: 2);
+        Assert.True(retry.Classes.ToHashSet(StringComparer.Ordinal).SetEquals([Red, missing]));
+    }
+
+    [Fact]
+    public void PassedShardCreditsExecutedClassesAndRecordsNoMissingList()
+    {
+        string[] planned = [Red, Green];
+        using var fixture = new Fixture();
+        using var coordinator = fixture.Create(_ => [new(planned, 600)]);
+        var trx = Path.Combine(fixture.ExecutionDirectory, "passed.trx");
+        MainVerificationShardRunTests.WriteClassOutcomesTrx(trx, [(Red, "Passed"), (Green, "Passed")]);
+        var result = MainFullVerificationRunner.ExecuteShard(new(planned, 600),
+            _ => new(true, false, 0, null, TestResultPaths: [trx]), _ => new("passed"));
+
+        Assert.Equal("passed", result.Outcome);
+        Assert.Equal(new[] { Green, Red }, result.ExecutedClasses!);
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext(planned, result);
+        coordinator.Poll();
+        Assert.Equal(new[] { Green, Red }, fixture.Interval.CoveredClasses);
+
+        var shard = Assert.Single(fixture.Store.Latest("completed")!.Result!.Shards!);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(shard));
+        Assert.All(new[] { nameof(shard.MissingClasses), nameof(shard.MissingClassCount), nameof(shard.UnexpectedClasses),
+            nameof(shard.UnexpectedClassCount), nameof(shard.FullyPassingClasses) },
+            property => Assert.False(json.RootElement.TryGetProperty(property, out _)));
+    }
+
     [Fact]
     public void RetryRoundThatCoversTheRemainingClassesCompletesTheInterval()
     {
@@ -411,6 +470,7 @@ public sealed class MainVerificationRollingAdmissionTests
         }
 
         internal MainFullVerificationStore Store { get; }
+        internal string ExecutionDirectory => _root.Workspace.ExecutionDirectory;
         internal List<(string Path, Guid Id)> Launches { get; } = [];
         internal List<string> Executed { get; } = [];
         internal List<string> Progress { get; } = [];
