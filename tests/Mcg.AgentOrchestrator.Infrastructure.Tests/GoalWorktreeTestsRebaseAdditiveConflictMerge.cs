@@ -71,11 +71,17 @@ public sealed class GoalWorktreeTestsRebaseAdditiveConflictMerge
             Git(repository, "config", "commit.gpgSign", "false");
             CommitConflictFile(repository, "Base");
             var goalId = GoalId.New();
+            var goalBranch = GoalWorktrees.BranchName(goalId);
+            Git(repository, "checkout", "-b", goalBranch);
+            CommitConflictFile(repository, "Goal");
+            Git(repository, "checkout", "main");
+            CommitConflictFile(repository, "Main");
+
+            // A populated goal worktree hits Git for Windows' GIT_DIR limit during setup.
+            // The probe only reads its HEAD before creating its own detached checkout.
             var goalWorktree = GoalWorktrees.WorktreePath(repository, goalId);
             Directory.CreateDirectory(Path.GetDirectoryName(goalWorktree)!);
-            Git(repository, "worktree", "add", "-b", GoalWorktrees.BranchName(goalId), goalWorktree);
-            CommitConflictFile(goalWorktree, "Goal");
-            CommitConflictFile(repository, "Main");
+            Git(repository, "worktree", "add", "--no-checkout", goalWorktree, goalBranch);
             var beforeWorktrees = Git(repository, "worktree", "list", "--porcelain");
 
             var probe = GoalWorktrees.ProbeAdditiveConflictMerge(repository, goalId, []);
