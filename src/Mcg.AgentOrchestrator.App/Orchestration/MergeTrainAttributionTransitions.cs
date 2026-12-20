@@ -103,7 +103,7 @@ internal static class MergeTrainAttributionTransitions
             case StartPrefixes start when state.Stage == Stage.InputSelected:
                 next = start.RunnerAvailable ? state with { Stage = Stage.PrefixRunning }
                     : Finish(state, Stage.Unavailable, "prefix-bisection unavailable", "runner-absent",
-                        new Dictionary<string, string> { ["main"] = state.Binding.Main });
+                        new Dictionary<string, string> { ["mainRevision"] = state.Binding.Main });
                 break;
             case PrefixEvaluated evaluated when state.Stage == Stage.PrefixRunning:
                 if (!MatchesPrefix(state, evaluated)) return Reject();

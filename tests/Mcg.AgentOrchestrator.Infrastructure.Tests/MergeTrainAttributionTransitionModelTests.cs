@@ -136,10 +136,15 @@ public sealed class MergeTrainAttributionTransitionModelTests
     public void ProducerWrites_PassThroughApply()
     {
         var directory = Path.Combine(VerifiedRepositoryRoot.Find(), "src", "Mcg.AgentOrchestrator.App", "Orchestration");
-        foreach (var producer in new[] { "MergeTrainBisectionAttempts", "MergeTrainPrefixBisection", "MergeTrainMemberRecheck" })
+        foreach (var (producer, transitionCall) in new[]
+        {
+            ("MergeTrainBisectionAttempts", "MergeTrainPrefixBisection.Search"),
+            ("MergeTrainPrefixBisection", "M8.Apply"),
+            ("MergeTrainMemberRecheck", "M8.Apply")
+        })
         {
             var calls = Invocations(producer);
-            Assert.Contains("M8.Apply", calls);
+            Assert.Contains(transitionCall, calls);
             Assert.DoesNotContain(calls, name => name.EndsWith(".SaveBisectionOutcome", StringComparison.Ordinal) ||
                 name.EndsWith(".TrySave", StringComparison.Ordinal));
         }

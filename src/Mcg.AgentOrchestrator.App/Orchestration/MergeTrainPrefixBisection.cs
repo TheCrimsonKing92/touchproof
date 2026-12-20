@@ -91,7 +91,7 @@ internal static class MergeTrainPrefixBisection
                 var run = new Run(state.Prefix, state.Repetition, PrefixMembers(state), state.Input!.Tests,
                     "unavailable", [], "no-result");
                 state = M8.Apply(state, new M8.PrefixEvaluated(binding, run, [],
-                    new("runner-absent", new Dictionary<string, string> { ["main"] = binding.Main })),
+                    new("runner-absent", new Dictionary<string, string> { ["mainRevision"] = binding.Main })),
                     persistence).RequireAccepted();
                 continue;
             }
@@ -130,15 +130,17 @@ internal static class MergeTrainPrefixBisection
             failed.Length == 0 ? "passing" : failed.Length == tests.Count ? "failing" : "inconclusive-split",
             result?.TrxPaths ?? [], result?.RunId ?? "no-result");
         if (unavailable is not null)
-            unavailable = unavailable with
+        {
+            var evidence = new Dictionary<string, string>
             {
-                Evidence = new Dictionary<string, string>(unavailable.Evidence)
-                {
-                    ["prefix"] = run.PrefixLength.ToString(), ["repetition"] = run.Repetition.ToString(),
-                    ["selections"] = string.Join(",", tests), ["trx"] = string.Join(",", run.TrxPaths),
-                    ["runId"] = run.RunId, ["main"] = state.Binding.Main
-                }
+                ["prefix"] = run.PrefixLength.ToString(), ["repetition"] = run.Repetition.ToString(),
+                ["selections"] = string.Join(",", tests), ["trx"] = string.Join(",", run.TrxPaths),
+                ["runId"] = run.RunId, ["mainRevision"] = state.Binding.Main
             };
+            foreach (var (key, value) in unavailable.Evidence)
+                evidence[key] = value;
+            unavailable = unavailable with { Evidence = evidence };
+        }
         observe(run);
         return new(state.Binding, run, failed, unavailable);
     }

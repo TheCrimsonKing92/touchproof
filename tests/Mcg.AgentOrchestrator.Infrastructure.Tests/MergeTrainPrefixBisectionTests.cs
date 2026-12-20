@@ -79,7 +79,7 @@ public sealed class MergeTrainPrefixBisectionTests
         Assert.Equal("prefix-bisection unavailable", result.Outcome);
         Assert.Equal(reason, result.Reason);
         Assert.Null(result.Member);
-        Assert.NotEmpty(result.Evidence!);
+        Assert.Equal(Main, result.Evidence!["mainRevision"]);
         Assert.Equal(mode == "absent" ? 0 : 1, events.Count);
     }
 
@@ -194,6 +194,7 @@ public sealed class MergeTrainPrefixBisectionTests
             Assert.Equal("prefix-artifact.trx", saved.Evidence["trx"]);
             Assert.Equal("0", saved.Evidence["prefix"]);
             Assert.Equal(receipt.ReceiptId, saved.Evidence["receipt"]);
+            Assert.Equal(receipt.Identity.ObservedMainRevision, saved.Evidence["mainRevision"]);
         });
     }
 
