@@ -33,4 +33,41 @@ public sealed class AcceptanceBalancedLanePackerLayoutTests
         Assert.Equal(["Tests.A", "Tests.Z"], layout.Lanes[1].Members);
         Assert.All(layout.Lanes, lane => Assert.Equal(20, lane.PredictedSeconds));
     }
+
+    [Fact]
+    public void Expand_PackedLaneChecks_CarryPackerWallNotSerialTotal()
+    {
+        var classes = "ABCDEF".Select(name => new AcceptanceTestClassDescriptor("Tests." + name, null)).ToArray();
+        var medians = classes.ToDictionary(item => item.FullName, _ => 100d);
+        var modelInputs = classes.ToDictionary(item => item.FullName,
+            _ => new AcceptanceLaneWallModel.Input(100, SlotHeldSeconds: 60, SlotCount: 4));
+        var settings = new AcceptanceBalancedLanePoolSettings { LaneCount = 2 };
+        var handWritten = new AcceptanceTestLane("Hand-written", "FullyQualifiedName=Tests.HandWritten", 42)
+        {
+            ExclusiveResourceKeys = ["host:fixture"]
+        };
+        var expansion = AcceptanceBalancedLaneExpander.Expand([handWritten],
+            [.. classes, new("Tests.HandWritten", null)], medians, settings, modelInputs);
+        var broadCheck = new GoalAcceptanceVerifier.AcceptanceManifestCheck { Name = "infrastructure tests" };
+        var layout = Assert.IsType<AcceptanceBalancedLaneLayout>(expansion.Layout);
+        Assert.Equal(settings.LaneCount, layout.Lanes.Count);
+
+        Assert.All(layout.Lanes, prediction =>
+        {
+            var lane = expansion.Lanes.Single(lane => lane.Name == prediction.Name);
+            var check = GoalAcceptanceVerifier.BuildInfrastructureShardCheck(broadCheck, lane);
+            Assert.Equal(prediction.PredictedWallSeconds, lane.PackerWallSeconds);
+            Assert.Equal(prediction.PredictedWallSeconds, check.PackerWallSeconds);
+            Assert.Equal(prediction.PredictedSeconds, check.EstimatedSerialSeconds);
+            Assert.True(prediction.PredictedWallSeconds < check.EstimatedSerialSeconds);
+        });
+
+        var residual = expansion.Lanes.Single(lane => lane.Name == settings.ResidualLaneName);
+        Assert.All(new[] { expansion.Lanes.Single(lane => lane.Name == handWritten.Name), residual }, lane =>
+        {
+            var check = GoalAcceptanceVerifier.BuildInfrastructureShardCheck(broadCheck, lane);
+            Assert.Null(check.PackerWallSeconds);
+            Assert.Equal(lane.EstimatedSerialSeconds, AcceptanceLaneDurationStore.ResolveSortSeconds(check));
+        });
+    }
 }
