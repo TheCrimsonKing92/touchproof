@@ -6,6 +6,38 @@ namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 public sealed class MainVerificationShardDeadlineBoundTests
 {
     [Fact]
+    public void PredictedWallFitsWhenSerialSumExceedsBudget()
+    {
+        var inventory = Enumerable.Range(1, 24)
+            .Select(index => new MainVerificationShardClass($"Example.Class{index:D2}Tests", 2000)).ToArray();
+        var plan = new MainVerificationShardPlanner().Plan(inventory, [], [], laneCount: 24, targetSeconds: 48000);
+        const double fixedSeconds = MainVerificationShardDeadlineBound.PerGateFixedSeconds;
+
+        var result = MainVerificationShardDeadlineBound.Apply(plan, TimeSpan.FromHours(3), TimeSpan.FromMinutes(10),
+            fixedSeconds);
+
+        Assert.Equal(24, Assert.Single(plan).Classes.Count);
+        Assert.True(inventory.Sum(entry => entry.EstimatedSeconds) + fixedSeconds > result.BudgetSeconds);
+        Assert.Equal(2282d, result.LargestShardSeconds);
+        Assert.Same(plan, result.Plan);
+    }
+
+    [Fact]
+    public void PredictedWallAboveBudgetIsRejected()
+    {
+        MainVerificationShardClass[] inventory = [new("Example.LongTests", 9918.25), new("Example.ShortTests", 5)];
+        var plan = new MainVerificationShardPlanner().Plan(inventory, [], [], laneCount: 2, targetSeconds: 10000);
+
+        var result = MainVerificationShardDeadlineBound.Apply(plan, TimeSpan.FromHours(3), TimeSpan.FromMinutes(10),
+            MainVerificationShardDeadlineBound.PerGateFixedSeconds);
+
+        Assert.Equal(2, Assert.Single(plan).Classes.Count);
+        Assert.Equal(10200d, result.BudgetSeconds);
+        Assert.Equal(10200.25, result.LargestShardSeconds);
+        Assert.Null(result.Plan);
+    }
+
+    [Fact]
     public void Apply_CombinedCostExceedsBudgetButEveryShardFits()
     {
         var plan = Enumerable.Range(1, 95)

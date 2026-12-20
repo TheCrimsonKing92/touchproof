@@ -9,13 +9,13 @@ using static Mcg.AgentOrchestrator.App.Orchestration.MainFullVerificationAttempt
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class MainVerificationShardPlanFeed(
-    Func<string, IReadOnlyList<string>> readInventory,
+    Func<string, (IReadOnlyList<string> Classes, int LaneCount)> readInventory,
     Func<IReadOnlyDictionary<string, double>> readMedians,
     Func<IReadOnlyCollection<string>> readConfirmedFailures,
     Func<SelectedExecutionBackstopState?> readBackstop,
     Action<string> progress)
 {
-    internal const double TargetSeconds = 3000;
+    internal const double TargetSeconds = 2400;
     private const string ResultEventType = "conductor.main-full-verification";
     private static readonly TimeSpan DeadlineReserve = TimeSpan.FromMinutes(10);
 
@@ -56,7 +56,7 @@ internal sealed class MainVerificationShardPlanFeed(
             source = "backstop";
             var state = readBackstop();
             source = "inventory";
-            var inventory = readInventory(commit);
+            var (inventory, laneCount) = readInventory(commit);
             if (inventory.Count == 0)
                 return Fallback(commit, source, "empty unattended class inventory");
 
@@ -90,13 +90,13 @@ internal sealed class MainVerificationShardPlanFeed(
             var classes = costs.Select(cost => new MainVerificationShardClass(cost.Name, cost.Seconds ?? meanSeconds)).ToArray();
             source = "plan-coverage";
             var failingClasses = failures.Select(test => ClassForFailure(test, names)).OfType<string>().ToArray();
-            var plan = new MainVerificationShardPlanner().Plan(classes, failingClasses, landings, TargetSeconds);
+            var plan = new MainVerificationShardPlanner().Plan(classes, failingClasses, landings, laneCount, TargetSeconds);
             var planned = plan.SelectMany(shard => shard.Classes).ToArray();
             if (planned.Length != inventory.Count || !names.SetEquals(planned))
                 return Fallback(commit, source, "inventory and plan differ");
 
             source = "deadline";
-            // At TargetSeconds, the fixed cost accounts for 282 / (3000 + 282), or about 8.6%.
+            // At the 2400-second predicted wall target, the 282-second fixed cost is about 10.5% of the combined budget.
             var bound = MainVerificationShardDeadlineBound.Apply(plan, AttemptTimeout, DeadlineReserve,
                 MainVerificationShardDeadlineBound.PerGateFixedSeconds);
             return bound.Plan ?? Fallback(commit, source, FormattableString.Invariant(
@@ -200,7 +200,8 @@ internal sealed class MainVerificationShardPlanFeed(
         }).ToArray();
     }
 
-    private static IReadOnlyList<string> ReadInventoryAtCommit(OrchestratorWorkspace workspace, string commit)
+    private static (IReadOnlyList<string> Classes, int LaneCount) ReadInventoryAtCommit(
+        OrchestratorWorkspace workspace, string commit)
     {
         if (!ConductorGitRevisionReader.IsValid(commit))
             throw new InvalidDataException("Invalid main commit.");
@@ -230,7 +231,7 @@ internal sealed class MainVerificationShardPlanFeed(
         }
     }
 
-    private static IReadOnlyList<string> ReadUnattendedInventory(string checkout, string? projectHome)
+    private static (IReadOnlyList<string> Classes, int LaneCount) ReadUnattendedInventory(string checkout, string? projectHome)
     {
         var settings = AcceptanceGateEngineSettings.Load(checkout, projectHome);
         var checks = settings.DeclaredDotnetTestChecks.GroupBy(check => check.Project!, StringComparer.OrdinalIgnoreCase);
@@ -252,7 +253,19 @@ internal sealed class MainVerificationShardPlanFeed(
             names.UnionWith(ReadUnattendedProjectInventory(checkout, project.Key, exclusions));
         }
 
-        return names.ToArray();
+        return (names.ToArray(), ResolveShardLaneCount(settings));
+    }
+
+    private static int ResolveShardLaneCount(AcceptanceGateEngineSettings settings)
+    {
+        if (settings.BalancedLanePool is not { } pool)
+            return Math.Max(1, settings.InfrastructureTestLanes.Count);
+
+        var handLanes = settings.InfrastructureTestLanes.Count(lane => AcceptanceBalancedLaneExpander.IsConstrained(lane) &&
+            !pool.PoolEligibleLaneNames.Contains(lane.Name, StringComparer.OrdinalIgnoreCase));
+        var isolatedLanes = (pool.IsolationConstraints ?? []).Sum(constraint => constraint.LaneCount);
+        // The residual lane covers scanner misses outside the planned inventory.
+        return handLanes + pool.LaneCount + isolatedLanes;
     }
 
     private static IEnumerable<string> ReadUnattendedProjectInventory(string checkout, string project,
