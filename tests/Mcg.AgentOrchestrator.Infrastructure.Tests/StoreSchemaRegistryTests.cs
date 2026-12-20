@@ -88,7 +88,7 @@ public sealed class StoreSchemaRegistryTests
         Assert.Equal("merge-train-acceptance.db", StoreSchemaRegistry.MergeTrainAcceptance.Database);
         Assert.Equal(1, StoreSchemaRegistry.DogfoodLog.CurrentVersion);
         Assert.Equal("dogfood-log.db", StoreSchemaRegistry.DogfoodLog.Database);
-        Assert.Equal(6, StoreSchemaRegistry.OperatorIntents.CurrentVersion);
+        Assert.Equal(7, StoreSchemaRegistry.OperatorIntents.CurrentVersion);
         Assert.Equal(SqliteOperatorIntentStore.DatabaseFileName, StoreSchemaRegistry.OperatorIntents.Database);
         var replay = Assert.Single(entries.Where(entry => entry.StoreName == "impact-replay-checkpoint"));
         Assert.Equal("src/Mcg.AgentOrchestrator.App/Orchestration/ImpactReplayCheckpointStore.cs", replay.SourceFile);
@@ -136,7 +136,11 @@ public sealed class StoreSchemaRegistryTests
             var tables = new List<string>();
             using (var reader = cmd.ExecuteReader())
                 while (reader.Read()) tables.Add(reader.GetString(0));
-            Assert.Equal(new[] { "task_intent_admission", "task_intent_launches", "task_intent_preparations", "task_intent_suppressions" }, tables);
+            Assert.Equal(new[]
+            {
+                "task_intent_admission", "task_intent_launches", "task_intent_preparations",
+                "task_intent_suppression_withdrawals", "task_intent_suppressions"
+            }, tables);
             cmd.CommandText = "SELECT store_name FROM store_schema_versions";
             using var versions = cmd.ExecuteReader();
             Assert.True(versions.Read());

@@ -24,7 +24,7 @@ internal static partial class CliCommandHandlers
         var shapeIndex = taskIndex + 1;
         RequireRemainingArgument(parts, shapeIndex, CliCommandHelp.AdjudicateUsage);
         var rulingTextFile = GetFlagValue(parts, "--ruling-text-file");
-        if (rulingTextFile is not null && !parts[shapeIndex].Trim().Equals("route", StringComparison.OrdinalIgnoreCase))
+        if (rulingTextFile is not null && !AdjudicationRouteCause.IsRoute(parts[shapeIndex]))
             throw new ArgumentException("ruling-requires-route: --ruling-text-file is accepted only with route. " + CliCommandHelp.AdjudicateUsage);
         if (rulingTextFile is not null && !File.Exists(rulingTextFile))
             throw new FileNotFoundException($"Adjudication ruling text file not found: {rulingTextFile}", rulingTextFile);
@@ -38,7 +38,7 @@ internal static partial class CliCommandHandlers
             File.ReadAllText(textFile, System.Text.Encoding.UTF8),
             GetAdjudicationEvidence(parts),
             workspace.RootDirectory,
-            GetFlagValue(parts, "--cause"),
+            AdjudicationRouteCause.Validate(parts[shapeIndex], GetFlagValue(parts, "--cause")),
             GetFlagValue(parts, "--reversibility"),
             GetFlagValue(parts, "--precedent"),
             rulingTextFile is null ? null : File.ReadAllText(rulingTextFile, System.Text.Encoding.UTF8));
