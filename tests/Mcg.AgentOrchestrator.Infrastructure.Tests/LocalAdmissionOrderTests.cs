@@ -37,6 +37,35 @@ public sealed class LocalAdmissionOrderTests : IDisposable
     }
 
     [Fact]
+    public void FullGateLanes_OrderByPackerWallOverNameSamples()
+    {
+        AcceptanceTestClassDescriptor[] classes = [new("Tests.Big", null), new("Tests.Small", null)];
+        var medians = new Dictionary<string, double> { ["Tests.Big"] = 1000, ["Tests.Small"] = 100 };
+        var modelInputs = medians.ToDictionary(item => item.Key,
+            item => new AcceptanceLaneWallModel.Input(item.Value, SlotHeldSeconds: item.Value / 2, SlotCount: 4));
+        var settings = new AcceptanceBalancedLanePoolSettings { LaneCount = 2 };
+        var expansion = AcceptanceBalancedLaneExpander.Expand([], classes, medians, settings, modelInputs);
+        var broadCheck = new Check
+        {
+            Name = "infrastructure tests",
+            Type = "dotnet-test",
+            Project = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj"
+        };
+        var checks = expansion.Lanes.Where(lane => lane.Name != settings.ResidualLaneName).Reverse()
+            .Select(lane => GoalAcceptanceVerifier.BuildInfrastructureShardCheck(broadCheck, lane)).ToArray();
+        Assert.Equal([100d, 1000d], checks.Select(check => check.EstimatedSerialSeconds));
+        Assert.All(checks, check => Assert.Null(check.SelectedCosts));
+        Seed(Lane("Balanced 1", 0), 5, 6, 7);
+        Seed(Lane("Balanced 2", 0), 500, 600, 700);
+
+        using var scope = AcceptanceLaneDurationStore.PushRecordingScope(_root);
+        Assert.Equal((600d, 3), AcceptanceLaneDurationStore.ResolveLocalEstimate(checks[0]));
+        Assert.Equal((6d, 3), AcceptanceLaneDurationStore.ResolveLocalEstimate(checks[1]));
+        Assert.Equal([1, 0], LocalAdmissionOrder.Order(checks, null).Select(shard => shard.Index));
+        Assert.Equal([1, 0], RemoteLaneEarlyOffer.Order(checks).Select(shard => shard.Index));
+    }
+
+    [Fact]
     public void LocalBoundGroup_UsesObservedMedianThenSeedAndIndex()
     {
         Check[] checks = [Lane("Observed", 2000, ["host:a"]), Lane("Seed", 700, ["host:b"]),

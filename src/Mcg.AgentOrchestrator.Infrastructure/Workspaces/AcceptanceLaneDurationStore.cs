@@ -39,7 +39,8 @@ internal static class AcceptanceLaneDurationStore
             FileName);
 
     internal static double ResolveSortSeconds(AcceptanceManifestCheck check) =>
-        check.SelectedCosts?.Seconds ?? CurrentScope.Value?.ResolveSortSeconds(check) ?? check.EstimatedSerialSeconds;
+        check.SelectedCosts?.Seconds ?? CurrentScope.Value?.ResolveSortSeconds(check) ??
+        AcceptanceLaneSortEstimate.Resolve(null, [], check.EstimatedSerialSeconds, check.PackerWallSeconds);
 
     internal static BatchReport CreateBatchReport(IReadOnlyList<AcceptanceManifestCheck> dispatchedChecks,
         IReadOnlyList<AcceptanceManifestCheck> deferredChecks, Func<string, ExecutionTiming?> remoteTiming,
@@ -321,7 +322,8 @@ internal static class AcceptanceLaneDurationStore
                 ? AcceptanceLaneSortEstimate.Resolve(
                     snapshot.TryResolve(key, out var observedSeconds) ? observedSeconds : null,
                     snapshot.NameSamples(key.LaneName),
-                    check.EstimatedSerialSeconds)
+                    check.EstimatedSerialSeconds,
+                    check.PackerWallSeconds)
                 : check.EstimatedSerialSeconds;
 
         internal void Record(
