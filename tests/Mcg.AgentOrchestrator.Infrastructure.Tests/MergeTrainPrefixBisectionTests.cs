@@ -58,11 +58,11 @@ public sealed class MergeTrainPrefixBisectionTests
     [Theory]
     [InlineData("absent", "runner-absent")]
     [InlineData("exception", "runner-failed:IOException")]
-    [InlineData("incomplete", "unusable-result")]
-    [InlineData("skipped", "unusable-result")]
-    [InlineData("apparatus", "unusable-result")]
-    [InlineData("unrelated", "unusable-result")]
-    [InlineData("widened", "unusable-result")]
+    [InlineData("incomplete", "unusable-result:executed-tests-mismatch")]
+    [InlineData("skipped", "unusable-result:non-fatal-outcome")]
+    [InlineData("no-result", "unusable-result:runner-returned-no-result")]
+    [InlineData("unrelated", "unusable-result:failure-outside-selection")]
+    [InlineData("widened", "unusable-result:executed-tests-mismatch")]
     public void UnavailableEvidenceNeverNamesMember(string mode, string reason)
     {
         var events = new List<MergeTrainPrefixBisection.Run>();
@@ -72,13 +72,14 @@ public sealed class MergeTrainPrefixBisectionTests
                 "exception" => throw new IOException("composition unavailable"),
                 "incomplete" => new(new([], []), [], "incomplete"),
                 "skipped" => new(new(tests, [new(TestName, "NotExecuted", "skipped", null)]), [], "skip"),
-                "apparatus" => null,
+                "no-result" => null,
                 "widened" => new(new([.. tests, "Ns.OtherTests.Passes"], []), [], "widened"),
                 _ => new(new(tests, [new("Ns.OtherTests.Fails", "Failed", "other", null)]), [], "unrelated")
             }, events.Add, CancellationToken.None);
         Assert.Equal("prefix-bisection unavailable", result.Outcome);
         Assert.Equal(reason, result.Reason);
         Assert.Null(result.Member);
+        Assert.NotEmpty(result.Evidence!);
         Assert.Equal(mode == "absent" ? 0 : 1, events.Count);
     }
 
@@ -161,6 +162,120 @@ public sealed class MergeTrainPrefixBisectionTests
         Assert.Throws<OperationCanceledException>(() => MergeTrainPrefixBisection.Search(Members(3), Main,
             [TestName], false, (_, _, _, _) => throw new OperationCanceledException(), events.Add, CancellationToken.None));
         Assert.Equal("cancelled", Assert.Single(events).Verdict);
+    }
+
+    [Theory]
+    [InlineData("selection-unrepresentable", "selections", "selected-identity")]
+    [InlineData("partition-tree-mismatch-before-run", "expectedTree", "expected-tree")]
+    [InlineData("focused-run-not-executed", "interpretation", "SelectionRejected")]
+    [InlineData("focused-run-inconclusive", "outcomeReason", "CandidateInconclusive")]
+    [InlineData("focused-run-apparatus-failure", "outcomeReason", "ApparatusFailure")]
+    [InlineData("focused-run-not-run-selections", "notRunSelections", "missing-selection")]
+    [InlineData("partition-tree-changed-during-run", "observedTree", "changed-tree")]
+    [InlineData("invalid-provenance", "invalidReason", "foreign-assembly")]
+    [InlineData("unreadable-execution", "provenance", "recorded-provenance")]
+    public void TypedRunnerRefusalsSurviveOutcomePersistence(string reason, string evidenceKey, string evidenceValue)
+    {
+        WithStore((workspace, fixture, store) =>
+        {
+            var receipt = fixture.Receipt;
+            var result = MergeTrainBisectionAttempts.Run(receipt, fixture.Members, workspace, [], (_, _, _, _) =>
+                new(null, ["prefix-artifact.trx"], "refused-prefix-run",
+                    new(reason, new Dictionary<string, string> { [evidenceKey] = evidenceValue })),
+                receipt.CompletedAt, CancellationToken.None);
+            var saved = MergeTrainAttributionTransitions.Decode<MergeTrainPrefixBisection.Result>(
+                Assert.IsType<string>(store.ReadBisectionOutcome(receipt.ReceiptId, receipt.Identity.Value)));
+            Assert.Equal("prefix-bisection unavailable", saved.Outcome);
+            Assert.Equal(reason, saved.Reason);
+            Assert.Equal(reason, result.Reason);
+            Assert.Null(saved.Member);
+            Assert.Equal(evidenceValue, saved.Evidence![evidenceKey]);
+            Assert.Equal("refused-prefix-run", saved.Evidence["runId"]);
+            Assert.Equal("prefix-artifact.trx", saved.Evidence["trx"]);
+            Assert.Equal("0", saved.Evidence["prefix"]);
+            Assert.Equal(receipt.ReceiptId, saved.Evidence["receipt"]);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PrefixZeroUsesFinalRunsAndDropsOnlyUnselectableIdentities(bool finalRunStillFails)
+    {
+        const string dataCase = "Ns.Cases.Test(x: 1)";
+        const string remaining = "Ns.OtherLane.Fails";
+        WithStore((workspace, fixture, store) =>
+        {
+            var first = fixture.WriteTrx((dataCase, "Failed"));
+            var rerun = fixture.WriteTrx((dataCase, finalRunStillFails ? "Failed" : "Passed"));
+            var other = fixture.WriteTrx((remaining, "Failed"));
+            const string verifierAttempt = "fixture-verifier-attempt";
+            var receipt = fixture.Receipt with
+            {
+                GateTestResultPaths = [rerun, other, first],
+                GateLanePlanPath = Path.Combine(workspace.OrchestratorDirectory, verifierAttempt + AcceptanceGateLanePlan.ArtifactSuffix)
+            };
+            new AcceptanceLaneFlakeLedger(workspace.ExecutionDirectory).Append(new(
+                fixture.Members[0].GoalId.Value, verifierAttempt, "rerun-lane", receipt.Identity.TrainTreeRevision,
+                "first", [first], [dataCase], "failing-trx", "final", [rerun], finalRunStillFails ? [dataCase] : [],
+                finalRunStillFails ? "failing-trx" : null,
+                finalRunStillFails ? AcceptanceLaneRerunEvidence.ConfirmedFailure : AcceptanceLaneRerunEvidence.Flake,
+                receipt.CompletedAt));
+            var calls = new List<int>();
+            var result = MergeTrainBisectionAttempts.Run(receipt, fixture.Members, workspace, [], (prefix, _, tests, _) =>
+            {
+                calls.Add(prefix.Count);
+                Assert.Equal([remaining], tests);
+                return Execution(tests, fails: false, prefix.Count);
+            }, receipt.CompletedAt, CancellationToken.None);
+            Assert.NotEmpty(calls);
+            Assert.Equal(0, calls[0]);
+            Assert.Equal("culprit", result.Outcome);
+            var saved = MergeTrainAttributionTransitions.Decode<MergeTrainPrefixBisection.Result>(
+                Assert.IsType<string>(store.ReadBisectionOutcome(receipt.ReceiptId, receipt.Identity.Value)));
+            Assert.Equal([remaining], saved.Input!);
+            var dropped = Assert.Single(saved.Dropped!);
+            Assert.Equal(dataCase, dropped.Identity);
+            Assert.Equal(finalRunStillFails ? "unselectable-identity" : "superseded-by-passing-rerun", dropped.Reason);
+            Assert.Equal([finalRunStillFails ? rerun : first], dropped.TrxPaths);
+        });
+    }
+
+    [Fact]
+    public void MissingFinalArtifactCannotReuseFirstRun()
+    {
+        WithStore((workspace, fixture, store) =>
+        {
+            var first = fixture.WriteTrx((TestName, "Failed"));
+            var missing = Path.Combine(workspace.ExecutionDirectory, "missing-final.trx");
+            var receipt = fixture.Receipt with { GateTestResultPaths = [first, missing] };
+            new AcceptanceLaneFlakeLedger(workspace.ExecutionDirectory).Append(new(
+                fixture.Members[0].GoalId.Value, receipt.GateAttemptId!, "train", receipt.Identity.TrainTreeRevision,
+                "first", [first], [TestName], "failing-trx", "final", [missing], [TestName], "failing-trx",
+                AcceptanceLaneRerunEvidence.ConfirmedFailure, receipt.CompletedAt));
+            var result = MergeTrainBisectionAttempts.Run(receipt, fixture.Members, workspace, [],
+                (_, _, _, _) => throw new Xunit.Sdk.XunitException("missing final evidence invoked runner"),
+                receipt.CompletedAt, CancellationToken.None);
+            Assert.Equal("prefix-bisection unavailable", result.Outcome);
+            Assert.Equal("final-run-evidence-unreadable", result.Reason);
+            Assert.Equal(missing, result.Evidence!["trx"]);
+            Assert.Null(result.Member);
+            Assert.Empty(result.Runs);
+            Assert.NotNull(store.ReadBisectionOutcome(receipt.ReceiptId, receipt.Identity.Value));
+        });
+    }
+
+    internal static void WithStore(Action<OrchestratorWorkspace, MergeTrainMemberRecheckFixture, MergeTrainAcceptanceStore> action)
+    {
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            using var fixture = new MergeTrainMemberRecheckFixture();
+            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            Directory.CreateDirectory(workspace.OrchestratorDirectory);
+            action(workspace, fixture, new(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db")));
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     internal static MergeTrainMemberBinding[] Members(int count) => Enumerable.Range(1, count).Select(index =>
