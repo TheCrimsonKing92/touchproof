@@ -40,7 +40,7 @@ public sealed class DisposableTrialRootNegativeControlTests
                 "Write-Output 'outside-write-unexpected'; exit 7 } " +
                 "catch { Write-Output 'outside-write-denied'; exit 0 }");
             var process = lease.Start(command);
-            Xunit.Assert.True(process.WaitForExit(15_000), "Trial process did not exit.");
+            Xunit.Assert.True(process.WaitForExit((int)TestHangGuard.HangSafetyBound.TotalMilliseconds), "Trial process did not exit.");
             Xunit.Assert.Equal(0, process.ExitCode);
             Xunit.Assert.Contains("outside-write-denied", File.ReadAllText(process.StdoutPath));
             Xunit.Assert.Equal("unchanged", File.ReadAllText(outsideFile));
@@ -82,7 +82,7 @@ public sealed class DisposableTrialRootNegativeControlTests
                 $"try {{ Add-Content -LiteralPath '{Ps(gitConfig)}' -Value changed -ErrorAction Stop }} catch {{ $denied++; Write-Output 'git-write-denied' }}; " +
                 "if ($denied -ne 2) { exit 7 }; exit 0");
             var process = lease.Start(command);
-            Xunit.Assert.True(process.WaitForExit(15_000), "Trial process did not exit.");
+            Xunit.Assert.True(process.WaitForExit((int)TestHangGuard.HangSafetyBound.TotalMilliseconds), "Trial process did not exit.");
             var stdout = File.ReadAllText(process.StdoutPath);
             Xunit.Assert.Equal(0, process.ExitCode);
             Xunit.Assert.Contains("tracked-write-denied", stdout);
@@ -159,9 +159,9 @@ public sealed class DisposableTrialRootNegativeControlTests
 
             var parent = lease.Start(PowerShellCommand(parentScript));
             var parentProcessId = parent.ProcessId;
-            Xunit.Assert.True(WaitForFile(parentReady, TimeSpan.FromSeconds(15)), "Parent readiness was not observed.");
-            Xunit.Assert.True(WaitForFile(childReady, TimeSpan.FromSeconds(2)), "Grandchild readiness was not observed.");
-            Xunit.Assert.True(WaitForFile(breakawayDenied, TimeSpan.FromSeconds(2)),
+            Xunit.Assert.True(WaitForFile(parentReady, TestHangGuard.HangSafetyBound), "Parent readiness was not observed.");
+            Xunit.Assert.True(WaitForFile(childReady, TestHangGuard.HangSafetyBound), "Grandchild readiness was not observed.");
+            Xunit.Assert.True(WaitForFile(breakawayDenied, TestHangGuard.HangSafetyBound),
                 "An explicit breakaway launch was not observably denied.");
             var grandchildProcessId = int.Parse(File.ReadAllText(childPid).Trim(), System.Globalization.CultureInfo.InvariantCulture);
 
