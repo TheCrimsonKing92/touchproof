@@ -34,6 +34,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(SoloCheckoutContextObjectReaderTests), "Checks zero Git launches for solo checkout context reads and the two-read fallback on decline."),
         new(typeof(SoloRepairInProcessRevisionReaderTests), "Checks zero Git launches for individual solo repair revision-pair reads when refs resolve or the lookup declines."),
         new(typeof(DispatchWorktreeCommitterInProcessHeadTests), "Pins rev-parse launches for an individual worktree HEAD lookup and its fallback."),
+        new(typeof(DispatchWorktreeRevisionParityTests), "Checks dispatch worktree HEAD parity and pins Git launches for in-process reads and fallback."),
         new(typeof(DogfoodFixtureTemplateTests), "Measures the Git probe savings of the dogfood fixture template."),
         new(typeof(FailedRoundCheckpointRepositoryTemplateTests), "Pins the probe savings from copying the failed-round checkpoint fixture repository."),
         new(typeof(FastForwardEqualCommitSkipTests), "Checks that base-equal worktrees skip status and merge and that a behind-base worktree still fast-forwards."),
