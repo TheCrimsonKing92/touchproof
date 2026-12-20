@@ -214,8 +214,12 @@ internal sealed partial class OperatorIntentCoordinator
         _pendingCompletions.Count > 0 || ListActionableGoalIds().Count > 0 ||
         _store.ListActionableSummariesAsync([OperatorIntentScopes.Workspace]).GetAwaiter().GetResult().Count > 0;
 
-    public IReadOnlyList<OperatorIntentRecord> CaptureGoalBatch() =>
-        _store.CaptureGoalBatchAsync(ClaimOwner).GetAwaiter().GetResult();
+    public IReadOnlyList<OperatorIntentRecord> CaptureGoalBatch()
+    {
+        if (_store is SqliteOperatorIntentStore sqlite)
+            sqlite.ReplaySuppressionWithdrawals();
+        return _store.CaptureGoalBatchAsync(ClaimOwner).GetAwaiter().GetResult();
+    }
 
     internal bool HasPendingCompletion(string goalId) =>
         _pendingCompletions.TryGetValue(goalId, out var pending) && pending.Count > 0;

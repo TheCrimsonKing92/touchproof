@@ -62,6 +62,49 @@ public sealed class OperatorIntentAdjudicationTests : ConductorBatchLoopTests
         });
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData("NewTestFinding")]
+    [Xunit.InlineData("newtestfinding")]
+    public async Task Route_with_valid_cause_reaches_inbox_and_applies_unchanged(string cause)
+    {
+        await WithHarness(async harness =>
+        {
+            var (kernel, goal) = SimpleGoal("Apply a CLI route cause");
+            var task = goal.Tasks.Single();
+            kernel.ReportTaskProgress(goal.Id, task.Id, WorkTaskStatus.Failed, "failed");
+            var workspace = OrchestratorWorkspace.ForDirectory(harness.Root);
+            var repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
+            await repository.SaveAsync(kernel);
+            const string routeText = "Address the test finding.";
+            var textFile = Path.Combine(harness.Root, "route.txt");
+            File.WriteAllText(textFile, routeText);
+            var target = new CliArgumentParser.GoalScopedTaskTargetArgs(
+                ["adjudicate", "1", "route", "--text-file", textFile, "--evidence", "receipt-1", "--cause", cause],
+                ExplicitGoalSelector: null);
+            var command = CliCommandHandlers.PrepareGoalScopedTaskMutationCommand(target, false, workspace);
+            var payload = CliCommandHandlers.BuildAdjudicationPayload(command, workspace, goal, task);
+            var intent = await harness.Enqueue(goal, task, payload);
+            var queued = Assert.Single(await harness.Store.ListForGoalAsync(goal.Id.Value));
+            Assert.Equal(OperatorIntentStatus.Pending, queued.Status);
+            Assert.Equal(cause, JsonSerializer.Deserialize<AdjudicateOperatorIntentPayload>(queued.PayloadJson, JsonOptions)!.Cause);
+            var coordinator = new OperatorIntentCoordinator(harness.Store, decisions: harness.Decisions,
+                goalStateVersionResolver: _ => SqliteOrchestratorStateRepository
+                    .TryLoadGoalStateVersionAsync(workspace.SqliteStatePath, goal.Id.Value).GetAwaiter().GetResult(),
+                evidenceResolver: harness.Resolver);
+
+            Assert.True(coordinator.ExecutePending(kernel, goal).MutatedGoalState);
+            coordinator.CompletePersisted([goal.Id]);
+
+            var applied = await harness.Store.GetAsync(intent.Id);
+            Assert.NotNull(applied);
+            Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
+            Assert.Equal(cause, JsonSerializer.Deserialize<AdjudicateOperatorIntentPayload>(applied.PayloadJson, JsonOptions)!.Cause);
+            Assert.Equal(WorkTaskStatus.Assigned, task.Status);
+            Assert.Equal(RetryCause.NewTestFinding, task.PendingRetryCause);
+            Assert.Equal(routeText, task.AcceptedRetryFeedback?.Message);
+        });
+    }
+
     [Xunit.Fact]
     public async Task Route_retries_named_task_with_cause_and_feedback()
     {
