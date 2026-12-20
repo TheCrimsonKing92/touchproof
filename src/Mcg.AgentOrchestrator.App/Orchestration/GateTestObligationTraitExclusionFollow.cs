@@ -62,12 +62,13 @@ internal static class GateTestObligationTraitExclusionFollow
                 using var objects = new GitObjectBatchSession(repository!);
                 var (commitId, treeId) = objects.ReadCommit(revision);
                 if (!string.Equals(commitId, revision, StringComparison.OrdinalIgnoreCase)) continue;
-                var checks = sourceChecks ?? ReadCandidateChecks(objects, treeId);
+                AcceptanceGateEngineSettings? settings = null;
+                var checks = sourceChecks ?? ReadCandidateChecks(objects, treeId, out settings);
                 if (checks is null) return [];
                 var selectors = candidates.Where(selector => GateCheckSelectorMatcher.Grade(selector, checks) ==
                     GateCheckSelectorMatcher.Outcome.NotApplicable).ToArray();
                 if (selectors.Length == 0) return [];
-                var projects = ReadProjectExclusions(checks);
+                var projects = ReadProjectExclusions(checks, settings);
                 return projects is null ? [] : ProveCandidateExclusions(objects, treeId, projects, selectors);
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
@@ -79,8 +80,10 @@ internal static class GateTestObligationTraitExclusionFollow
         return [];
     }
 
-    private static GateCheckOutcomes? ReadCandidateChecks(GitObjectBatchSession objects, string treeId)
+    private static GateCheckOutcomes? ReadCandidateChecks(GitObjectBatchSession objects, string treeId,
+        out AcceptanceGateEngineSettings? settings)
     {
+        settings = null;
         var config = FindTree(objects, treeId, ["config"]);
         if (config is null || !objects.ReadTree(config).TryGetValue("acceptance-manifest.json", out var manifest) ||
             manifest.IsTree) return null;
@@ -88,12 +91,20 @@ internal static class GateTestObligationTraitExclusionFollow
         if (document.RootElement.ValueKind != JsonValueKind.Object ||
             !document.RootElement.TryGetProperty("checks", out var checks)) return null;
         var declared = checks.Deserialize<GoalAcceptanceVerifier.AcceptanceManifestCheck[]>(CheckJsonOptions);
-        return declared is null || declared.Any(check => check is null || check.Arguments is null ||
-            check.Arguments.Any(argument => argument is null))
-            ? null : new(declared, new Dictionary<string, bool>(StringComparer.Ordinal), false);
+        if (declared is null || declared.Any(check => check is null || check.Arguments is null ||
+            check.Arguments.Any(argument => argument is null))) return null;
+        if (document.RootElement.TryGetProperty("engine", out var engine))
+        {
+            settings = engine.Deserialize<AcceptanceGateEngineSettings>(CheckJsonOptions);
+            if (settings?.MtpInvocations is not { } invocations || invocations.Any(invocation =>
+                invocation is null || string.IsNullOrWhiteSpace(invocation.Project) || invocation.Arguments is null ||
+                invocation.Arguments.Any(argument => argument is null))) return null;
+        }
+        return new(declared, new Dictionary<string, bool>(StringComparer.Ordinal), false);
     }
 
-    private static Dictionary<string, (string Key, string Value)[]>? ReadProjectExclusions(GateCheckOutcomes checks)
+    private static Dictionary<string, (string Key, string Value)[]>? ReadProjectExclusions(GateCheckOutcomes checks,
+        AcceptanceGateEngineSettings? settings)
     {
         var projects = new Dictionary<string, (string Key, string Value)[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var check in checks.Declared.Where(check =>
@@ -102,7 +113,7 @@ internal static class GateTestObligationTraitExclusionFollow
             // A solution or implicit project does not identify a bounded source scope.
             if (string.IsNullOrWhiteSpace(check.Project) ||
                 !check.Project.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) return null;
-            var exclusions = ReadCheckExclusions(check);
+            var exclusions = ReadCheckExclusions(check, settings);
             if (exclusions is null) return null;
             var project = check.Project.Replace('\\', '/');
             // A second invocation of the same project can run anything it did not exclude.
@@ -112,11 +123,14 @@ internal static class GateTestObligationTraitExclusionFollow
         return projects.Values.Any(exclusions => exclusions.Length > 0) ? projects : null;
     }
 
-    private static (string Key, string Value)[]? ReadCheckExclusions(AcceptanceManifestCheck check)
+    private static (string Key, string Value)[]? ReadCheckExclusions(AcceptanceManifestCheck check,
+        AcceptanceGateEngineSettings? settings)
     {
         if (AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check))
         {
             var arguments = new List<string>();
+            if (settings?.HasMtpInvocation(check.Project!) == true)
+                arguments.AddRange(settings.ResolveMtpInvocation(check.Project!).Arguments.Skip(1));
             var filter = AcceptanceCheckCommandBuilder.ExtractMtpCompatibleArguments(check.Arguments, arguments);
             if (check.FocusedEvidenceTokens.Count > 0 ||
                 arguments.Any(argument => argument.StartsWith("--filter-query", StringComparison.OrdinalIgnoreCase))) return null;

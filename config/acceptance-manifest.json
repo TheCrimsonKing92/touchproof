@@ -109,6 +109,8 @@
         "firewallExecutablePathTemplate": "bin/{projectName}/{configuration}/{projectName}.exe",
         "arguments": [
           "{executable}",
+          "--filter-not-trait",
+          "Category=AcceptanceOptIn",
           "--no-ansi",
           "--progress",
           "off",

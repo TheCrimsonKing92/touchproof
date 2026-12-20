@@ -258,10 +258,38 @@ public sealed class GateTestObligationTraitExcludedTests
     public void TrainReceipt_AcceptanceOptInClass_GradesTraitExcluded()
     {
         using var fixture = new Fixture(["OptInTests"], OptInSource);
-        var candidate = fixture.CommitCandidateManifest();
+        var candidate = fixture.CommitProductionManifest();
         var receipt = fixture.WriteTrainReceipt(candidate);
 
         AssertRevisionExclusion(fixture, candidate, receipt, "OptInTests", OptInReason);
+    }
+
+    [Fact]
+    public void MtpExactMethodQuery_PreservesProductionInvocationExclusion()
+    {
+        const string method = "Demo.CheckTests.Check";
+        const string filter = "FullyQualifiedName~" + method;
+        var settings = AcceptanceGateEngineSettings.Load(VerifiedRepositoryRoot.Find());
+        var check = new GoalAcceptanceVerifier.AcceptanceManifestCheck
+        {
+            Type = "dotnet-test",
+            Runner = "mtp",
+            Project = AcceptancePolicyShardPlanner.InfrastructureTestsProject,
+            Arguments = ["--filter", filter],
+            FocusedEvidenceTokens = [new(filter, filter, GoalAcceptanceVerifier.FocusedEvidenceTokenKind.Method,
+                method, "Demo.CheckTests", ResolvedMethodOwner: "Demo.CheckTests")]
+        };
+        var root = Path.GetTempPath();
+        var environment = new DotnetBuildEnvironment("", root, root, "", [], "");
+        var telemetry = new GoalAcceptanceVerifier.DotnetTestTelemetry([Path.Combine(root, "probe.trx")], []);
+
+        var arguments = AcceptanceCheckCommandBuilder.BuildMtpTestArguments(check, settings, environment,
+            telemetry, excludeHostIntegration: true, (_, expression) => AcceptanceCheckCommandBuilder.TranslateMtpFilter(expression));
+
+        Assert.DoesNotContain("--filter-not-trait", arguments);
+        Assert.Contains("--filter-query", arguments);
+        Assert.Equal("/*/Demo/CheckTests/*Check*/[(Category!=AcceptanceOptIn)&(Category!=HostIntegration)]",
+            arguments[Array.IndexOf(arguments, "--filter-query") + 1]);
     }
 
     [Fact]
@@ -451,6 +479,21 @@ public sealed class GateTestObligationTraitExcludedTests
             WriteManifest(arguments: ["--filter", "Category!=AcceptanceOptIn"],
                 path: Path.Combine(WorktreeRoot, "config", "acceptance-manifest.json"));
             TestClassRenameEvidenceTests.Commit(WorktreeRoot, "Candidate acceptance manifest", "config");
+            return TestClassRenameEvidenceTests.Git(WorktreeRoot, "rev-parse", "HEAD");
+        }
+
+        internal string CommitProductionManifest()
+        {
+            var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(VerifiedRepositoryRoot.Find(),
+                "config", "acceptance-manifest.json")))!.AsObject();
+            // The fixture contains only this project. Preserve its production check and invocation.
+            var check = Assert.Single(manifest["checks"]!.AsArray(), item =>
+                item?["project"]?.GetValue<string>() == Project);
+            manifest["checks"] = new JsonArray(check!.DeepClone());
+            var path = Path.Combine(WorktreeRoot, "config", "acceptance-manifest.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, manifest.ToJsonString());
+            TestClassRenameEvidenceTests.Commit(WorktreeRoot, "Production acceptance manifest", "config");
             return TestClassRenameEvidenceTests.Git(WorktreeRoot, "rev-parse", "HEAD");
         }
 

@@ -293,9 +293,10 @@ internal static class AcceptanceCheckCommandBuilder
         {
             if (check.FocusedEvidenceTokens.Count > 0)
                 FocusedEvidenceRequestResolver.ValidateFocusedLaunch(filter, check.FocusedEvidenceTokens);
-            args.AddRange(check.FocusedEvidenceTokens.Count > 0
-                ? TranslateFocusedEvidenceTokens(check.FocusedEvidenceTokens, excludeHostIntegration)
-                : translateCheckFilter(check, filter));
+            var translated = check.FocusedEvidenceTokens.Count > 0
+                ? TranslateFocusedEvidenceTokens(check.FocusedEvidenceTokens, excludeHostIntegration, args)
+                : translateCheckFilter(check, filter);
+            args.AddRange(translated.ToArray());
         }
 
         // MTP execution does not go through BuildDotnetTestArguments. Unattended acceptance /
@@ -379,7 +380,7 @@ internal static class AcceptanceCheckCommandBuilder
     }
 
     private static IEnumerable<string> TranslateFocusedEvidenceTokens(
-        IReadOnlyList<FocusedEvidenceFilterToken> tokens, bool excludeHostIntegration)
+        IReadOnlyList<FocusedEvidenceFilterToken> tokens, bool excludeHostIntegration, List<string> arguments)
     {
         var exactMethodOwner = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.Method)
             .Select(token => token.ResolvedMethodOwner).Distinct(StringComparer.Ordinal).SingleOrDefault();
@@ -391,8 +392,10 @@ internal static class AcceptanceCheckCommandBuilder
                     exactMethodOwner.Contains(GetFocusedMethodName(token), StringComparison.OrdinalIgnoreCase)) &&
                 FocusedEvidenceRequestResolver.ClassConstraintsAllowOwner(tokens, exactMethodOwner))
             {
+                var query = BuildFocusedMethodQuery(tokens, exactMethodOwner, excludeHostIntegration,
+                    MoveMtpCategoryExclusionsIntoQuery(arguments));
                 yield return "--filter-query";
-                yield return BuildFocusedMethodQuery(tokens, exactMethodOwner, excludeHostIntegration);
+                yield return query;
                 yield break;
             }
 
@@ -431,8 +434,25 @@ internal static class AcceptanceCheckCommandBuilder
         }
     }
 
+    private static List<string> MoveMtpCategoryExclusionsIntoQuery(List<string> arguments)
+    {
+        // xUnit cannot combine the simple trait flags and a filter query.
+        var categories = new List<string>();
+        for (var index = 0; index < arguments.Count - 1; index++)
+        {
+            if (!arguments[index].Equals("--filter-not-trait", StringComparison.OrdinalIgnoreCase)) continue;
+            var match = Regex.Match(arguments[index + 1], @"^Category=(?<value>[A-Za-z_][A-Za-z0-9_.-]*)$",
+                RegexOptions.IgnoreCase);
+            if (!match.Success) continue;
+            categories.Add(match.Groups["value"].Value);
+            arguments.RemoveRange(index, 2);
+            index--;
+        }
+        return categories;
+    }
+
     private static string BuildFocusedMethodQuery(IReadOnlyList<FocusedEvidenceFilterToken> tokens,
-        string owner, bool excludeHostIntegration)
+        string owner, bool excludeHostIntegration, List<string> categories)
     {
         var namespaceEnd = owner.LastIndexOf('.');
         var otherNamespaces = tokens.Select(token => token.OtherMethodOwnerNamespaces)
@@ -447,8 +467,8 @@ internal static class AcceptanceCheckCommandBuilder
             .Select(token => $"*{GetFocusedMethodName(token)}*").ToArray();
         var methodSegment = methods.Length == 1 ? methods[0] : $"({string.Join(")|(", methods)})";
         var query = $"/*/{namespaceSegment}/{owner[(namespaceEnd + 1)..]}/{methodSegment}";
-        var categories = tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.ExcludedTrait)
-            .Select(token => token.Value).ToList();
+        categories.AddRange(tokens.Where(token => token.Kind == FocusedEvidenceTokenKind.ExcludedTrait)
+            .Select(token => token.Value));
         if (excludeHostIntegration)
             categories.Add("HostIntegration");
         var exclusions = categories.Distinct(StringComparer.OrdinalIgnoreCase)
