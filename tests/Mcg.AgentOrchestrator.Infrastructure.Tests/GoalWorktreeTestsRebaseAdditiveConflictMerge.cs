@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static AdditiveConflictGitFixture;
 
@@ -31,6 +32,66 @@ public sealed class GoalWorktreeTestsRebaseAdditiveConflictMerge
         Assert.Equal(fixture.MainHead, Git(fixture.Repository, "rev-parse", "HEAD").Trim());
         Assert.Equal(mainStatus, Git(fixture.Repository, "status", "--porcelain=v1", "--untracked-files=all"));
         Assert.Equal(before, Git(fixture.Repository, "worktree", "list", "--porcelain"));
+    }
+
+    [Fact]
+    public void AdditiveProbe_UnrelatedHistories_ReportsMergeExitAndFirstErrorLine()
+    {
+        using var fixture = new AdditiveConflictGitFixture();
+        Git(fixture.Repository, "checkout", "--orphan", "unrelated-trunk");
+        Git(fixture.Repository, "commit", "--allow-empty", "-m", "Unrelated history");
+        var unrelatedHead = Git(fixture.Repository, "rev-parse", "HEAD").Trim();
+        var beforeWorktrees = Git(fixture.Repository, "worktree", "list", "--porcelain");
+
+        var probe = GoalWorktrees.ProbeAdditiveConflictMerge(fixture.Repository, fixture.GoalId, []);
+
+        Assert.Equal(AdditiveConflictProbeOutcome.Indeterminate, probe.Outcome);
+        Assert.Equal(fixture.OriginalHead, probe.BranchRevision);
+        Assert.Equal(unrelatedHead, probe.MainRevision);
+        Assert.Equal("merge-failed exit=128 error=fatal: refusing to merge unrelated histories", probe.Reason);
+        Assert.Equal(beforeWorktrees, Git(fixture.Repository, "worktree", "list", "--porcelain"));
+    }
+
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
+    [Fact(Skip = "Requires Git for Windows path handling.", SkipUnless = nameof(IsWindows))]
+    public void AdditiveProbe_DeepVerificationRepository_ReportsContentConflict()
+    {
+        var root = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory(MainVerificationCheckoutHostMarker.PurposeDirectoryName),
+            Guid.NewGuid().ToString("N"));
+        // The detached probe adds .git/worktrees/<32 characters> to this path. Git for Windows
+        // passes that absolute Git directory to the merge's stash child, which rejects it above 220 bytes.
+        var repository = Path.Combine(root, "repo".PadRight(Math.Max(4, 186 - root.Length - 1), 'x'));
+        try
+        {
+            Directory.CreateDirectory(repository);
+            Git(repository, "init", "--initial-branch=main");
+            Git(repository, "config", "user.name", "Worktree Tests");
+            Git(repository, "config", "user.email", "tests@example.com");
+            Git(repository, "config", "commit.gpgSign", "false");
+            CommitConflictFile(repository, "Base");
+            var goalId = GoalId.New();
+            var goalWorktree = GoalWorktrees.WorktreePath(repository, goalId);
+            Directory.CreateDirectory(Path.GetDirectoryName(goalWorktree)!);
+            Git(repository, "worktree", "add", "-b", GoalWorktrees.BranchName(goalId), goalWorktree);
+            CommitConflictFile(goalWorktree, "Goal");
+            CommitConflictFile(repository, "Main");
+            var beforeWorktrees = Git(repository, "worktree", "list", "--porcelain");
+
+            var probe = GoalWorktrees.ProbeAdditiveConflictMerge(repository, goalId, []);
+
+            Assert.Equal(AdditiveConflictProbeOutcome.Unresolvable, probe.Outcome);
+            Assert.Equal(beforeWorktrees, Git(repository, "worktree", "list", "--porcelain"));
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+
+        static void CommitConflictFile(string checkout, string typeName)
+        {
+            Directory.CreateDirectory(Path.Combine(checkout, "src"));
+            File.WriteAllText(Path.Combine(checkout, WidgetPath), $"class {typeName} {{}}\n");
+            Git(checkout, "add", "--", WidgetPath);
+            Git(checkout, "commit", "-m", typeName);
+        }
     }
 
     [Theory]
