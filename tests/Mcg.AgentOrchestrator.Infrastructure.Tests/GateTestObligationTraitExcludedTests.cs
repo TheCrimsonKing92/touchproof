@@ -242,6 +242,19 @@ public sealed class GateTestObligationTraitExcludedTests
     }
 
     [Fact]
+    public void UnfilteredVstest_OptInClassPreservesSelectorNotFound()
+    {
+        using var fixture = new Fixture(["OptInTests"], OptInSource);
+        fixture.WriteAttempt();
+        fixture.WriteManifest("vstest");
+        fixture.BindExecution();
+
+        var result = fixture.Evaluate();
+        AssertUnexcludedHold(result, "OptInTests");
+        fixture.AssertLanding(result, ["OptInTests"]);
+    }
+
+    [Fact]
     public void TrainReceipt_AcceptanceOptInClass_GradesTraitExcluded()
     {
         using var fixture = new Fixture(["OptInTests"], OptInSource);
@@ -386,14 +399,16 @@ public sealed class GateTestObligationTraitExcludedTests
             WriteManifest();
         }
 
-        internal void WriteManifest(string runner = "mtp", string[]? arguments = null, bool includePendingCheck = false)
+        internal void WriteManifest(string runner = "mtp", string[]? arguments = null, bool includePendingCheck = false,
+            string? path = null)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ManifestPath)!);
+            path ??= ManifestPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var checks = _projects.Select(project => (object)new { name = project, type = "dotnet-test",
                 project, runner, arguments = arguments ?? Array.Empty<string>() }).ToList();
             if (includePendingCheck) checks.Add(new { name = "policy check", type = "command",
                 command = "check-policy", arguments = Array.Empty<string>() });
-            File.WriteAllText(ManifestPath, JsonSerializer.Serialize(new { checks }));
+            File.WriteAllText(path, JsonSerializer.Serialize(new { checks }));
         }
 
         internal void WriteAttempt((string Name, string Outcome)[]? rows = null)
@@ -433,8 +448,8 @@ public sealed class GateTestObligationTraitExcludedTests
 
         internal string CommitCandidateManifest()
         {
-            var config = Directory.CreateDirectory(Path.Combine(WorktreeRoot, "config"));
-            File.Copy(ManifestPath, Path.Combine(config.FullName, "acceptance-manifest.json"));
+            WriteManifest(arguments: ["--filter", "Category!=AcceptanceOptIn"],
+                path: Path.Combine(WorktreeRoot, "config", "acceptance-manifest.json"));
             TestClassRenameEvidenceTests.Commit(WorktreeRoot, "Candidate acceptance manifest", "config");
             return TestClassRenameEvidenceTests.Git(WorktreeRoot, "rev-parse", "HEAD");
         }
@@ -449,8 +464,13 @@ public sealed class GateTestObligationTraitExcludedTests
 
         internal string WriteTrainReceipt(string candidate)
         {
-            var attempt = _evidence.WriteAttempt([("UnrelatedTests.Check", "Passed")], candidateSha: candidate);
-            File.Delete(attempt.MetadataPath);
+            var trxPath = Path.Combine(_evidence.Root, $"train-{Guid.NewGuid():N}.trx");
+            File.WriteAllText(trxPath, """
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <Results><UnitTestResult testName="UnrelatedTests.Check" outcome="Passed" /></Results>
+                  <ResultSummary><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>
+                </TestRun>
+                """);
             Assert.Empty(ProspectiveEvidenceGateResolver.ReadAttempts(_evidence.OrchestratorDirectory, Goal.Id, candidate));
             var head = TestClassRenameEvidenceTests.Git(WorktreeRoot, "rev-parse", "HEAD");
             var tree = TestClassRenameEvidenceTests.Git(WorktreeRoot, "rev-parse", $"{head}^{{tree}}");
@@ -461,7 +481,7 @@ public sealed class GateTestObligationTraitExcludedTests
             var identity = MergeTrainIdentity.Create([member, peer], Candidate, tree, "fixture-manifest");
             var store = new MergeTrainAcceptanceStore(Path.Combine(_evidence.OrchestratorDirectory, "merge-train-acceptance.db"));
             var receipt = store.SaveGateReceipt(new MergeTrainReceipt(Guid.NewGuid().ToString("N"), identity,
-                MergeTrainGateOutcome.Passed, DateTimeOffset.UnixEpoch, 1, [], 0, [attempt.TrxPath], ValidForLanding: true));
+                MergeTrainGateOutcome.Passed, DateTimeOffset.UnixEpoch, 1, [], 0, [trxPath], ValidForLanding: true));
             Assert.True(receipt.HasAuthoritativeLandingEvidence);
             Assert.Equal(receipt.ReceiptId, Assert.Single(GroupedGateReceiptTrxEvidence.ReadPassedReceipts(
                 _evidence.OrchestratorDirectory, Goal.Id, candidate)).ReceiptId);

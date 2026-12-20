@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 using static Mcg.AgentOrchestrator.App.Orchestration.GateTestObligationEvaluator;
 using static Mcg.AgentOrchestrator.App.Orchestration.ProspectiveEvidenceGateResolver;
 
@@ -12,6 +13,8 @@ internal static class GateTestObligationTraitExclusionFollow
     internal sealed record TraitExclusion(string Selector, IReadOnlyList<string> Reasons);
 
     private static readonly JsonSerializerOptions CheckJsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly (string Key, string Value)[] KnownExclusions =
+        [("Category", "HostIntegration"), ("Category", "AcceptanceOptIn")];
 
     internal static Result Follow(Result result, IReadOnlyList<Source> sources,
         string orchestratorDirectory, string candidateSha, GoalId goalId, string? repositoryDirectory)
@@ -90,42 +93,69 @@ internal static class GateTestObligationTraitExclusionFollow
             ? null : new(declared, new Dictionary<string, bool>(StringComparer.Ordinal), false);
     }
 
-    private static Dictionary<string, bool>? ReadProjectExclusions(GateCheckOutcomes checks)
+    private static Dictionary<string, (string Key, string Value)[]>? ReadProjectExclusions(GateCheckOutcomes checks)
     {
-        var projects = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var projects = new Dictionary<string, (string Key, string Value)[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var check in checks.Declared.Where(check =>
             string.Equals(check.Type, "dotnet-test", StringComparison.OrdinalIgnoreCase)))
         {
             // A solution or implicit project does not identify a bounded source scope.
             if (string.IsNullOrWhiteSpace(check.Project) ||
                 !check.Project.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) return null;
-            if (!AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check) &&
-                !AcceptanceCheckCommandBuilder.UsesVstestRunner(check)) return null;
-            var filter = AcceptanceCheckCommandBuilder.ExtractFilterArguments(check.Arguments, []);
-            var excludes = AcceptanceCheckCommandBuilder.NeedsUnattendedHostIntegrationExclusion(check) &&
-                (AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check) ||
-                    string.IsNullOrWhiteSpace(filter));
-            if (!excludes && (!string.IsNullOrWhiteSpace(filter) || check.Arguments.Any(argument =>
-                argument.StartsWith("--filter", StringComparison.OrdinalIgnoreCase)))) return null;
+            var exclusions = ReadCheckExclusions(check);
+            if (exclusions is null) return null;
             var project = check.Project.Replace('\\', '/');
-            projects[project] = excludes && (!projects.TryGetValue(project, out var previous) || previous);
+            // A second invocation of the same project can run anything it did not exclude.
+            projects[project] = projects.TryGetValue(project, out var previous)
+                ? previous.Intersect(exclusions).ToArray() : exclusions;
         }
-        return projects.Values.Any(excludes => excludes) ? projects : null;
+        return projects.Values.Any(exclusions => exclusions.Length > 0) ? projects : null;
+    }
+
+    private static (string Key, string Value)[]? ReadCheckExclusions(AcceptanceManifestCheck check)
+    {
+        if (AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check))
+        {
+            var arguments = new List<string>();
+            var filter = AcceptanceCheckCommandBuilder.ExtractMtpCompatibleArguments(check.Arguments, arguments);
+            if (check.FocusedEvidenceTokens.Count > 0 ||
+                arguments.Any(argument => argument.StartsWith("--filter-query", StringComparison.OrdinalIgnoreCase))) return null;
+            if (!string.IsNullOrWhiteSpace(filter))
+                arguments.AddRange(AcceptanceCheckCommandBuilder.TranslateMtpFilter(filter));
+
+            return KnownExclusions.Where(exclusion =>
+                AcceptanceCheckCommandBuilder.HasMtpTraitExclusion(arguments, $"{exclusion.Key}={exclusion.Value}") ||
+                (exclusion.Value == "HostIntegration" &&
+                    AcceptanceCheckCommandBuilder.NeedsUnattendedHostIntegrationExclusion(check))).ToArray();
+        }
+
+        if (!AcceptanceCheckCommandBuilder.UsesVstestRunner(check) ||
+            check.Arguments.Any(argument => argument.StartsWith("--filter=", StringComparison.OrdinalIgnoreCase))) return null;
+        var vstestArguments = AcceptanceCheckCommandBuilder.BuildDotnetTestArguments(check);
+        var vstestFilter = AcceptanceCheckCommandBuilder.ExtractFilterArguments(vstestArguments, []);
+        if (string.IsNullOrWhiteSpace(vstestFilter)) return [];
+        // An exclusion in one arm of a disjunction does not establish exclusion by the check.
+        if (vstestFilter.Contains('|')) return null;
+        var clauses = vstestFilter.Split('&', StringSplitOptions.TrimEntries);
+        var exclusions = KnownExclusions.Where(exclusion =>
+            clauses.Contains($"{exclusion.Key}!={exclusion.Value}", StringComparer.OrdinalIgnoreCase)).ToArray();
+        return exclusions.Length > 0 ? exclusions : null;
     }
 
     private static IReadOnlyList<TraitExclusion> ProveCandidateExclusions(GitObjectBatchSession objects, string treeId,
-        Dictionary<string, bool> projects, string[] selectors)
+        Dictionary<string, (string Key, string Value)[]> projects, string[] selectors)
     {
-        var snapshot = Directory.CreateTempSubdirectory("mcg-gate-traits-");
+        var snapshot = Directory.CreateDirectory(Path.Combine(
+            OrchestratorTempRoot.GetPurposeDirectory("gate-traits"), Guid.NewGuid().ToString("N")));
         try
         {
-            var discoveries = new List<(bool Excludes, FocusedEvidenceTraitExclusionDiscovery Discovery)>();
-            foreach (var (project, excludes) in projects)
+            var discoveries = new List<((string Key, string Value)[] Exclusions, FocusedEvidenceTraitExclusionDiscovery Discovery)>();
+            foreach (var (project, exclusions) in projects)
             {
                 var projectSnapshot = snapshot.CreateSubdirectory(FormattableString.Invariant($"{discoveries.Count}"));
                 var discovery = ReadProjectSnapshot(objects, treeId, project, projectSnapshot.FullName);
                 if (discovery is null) return [];
-                discoveries.Add((excludes, discovery));
+                discoveries.Add((exclusions, discovery));
             }
             return ProveSelectors(discoveries, selectors);
         }
@@ -136,20 +166,20 @@ internal static class GateTestObligationTraitExclusionFollow
     }
 
     private static IReadOnlyList<TraitExclusion> ProveSelectors(
-        List<(bool Excludes, FocusedEvidenceTraitExclusionDiscovery Discovery)> discoveries, string[] selectors)
+        List<((string Key, string Value)[] Exclusions, FocusedEvidenceTraitExclusionDiscovery Discovery)> discoveries,
+        string[] selectors)
     {
         var proven = new List<TraitExclusion>();
         foreach (var selector in selectors)
         {
             var reasons = new SortedSet<string>(StringComparer.Ordinal);
             var covered = true;
-            foreach (var (excludes, discovery) in discoveries)
+            foreach (var (exclusions, discovery) in discoveries)
             {
                 // Absence is distinct from a matching declaration whose exclusion cannot be proved.
                 // Use discovery's own matching rule; every matching project must supply a proof.
                 if (!discovery.HasMatchingDeclaration(selector)) continue;
-                var proof = excludes ? discovery.ProveExcluded(selector, [],
-                    [("Category", "HostIntegration"), ("Category", "AcceptanceOptIn")]) : null;
+                var proof = discovery.ProveExcluded(selector, [], exclusions);
                 if (proof is not { Count: > 0 })
                 {
                     covered = false;
