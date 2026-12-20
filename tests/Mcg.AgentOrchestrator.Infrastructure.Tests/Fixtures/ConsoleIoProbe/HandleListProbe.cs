@@ -42,8 +42,35 @@ internal static class HandleListProbe
                 using (var release = EventWaitHandle.OpenExisting(args[1]))
                     if (!release.WaitOne(TimeSpan.FromMinutes(10))) throw new TimeoutException("Tree child release was not signaled.");
                 return 0;
+            case "hold-stream":
+                return HoldStream(args[1], args[2], args[3]);
+            case "spawn-stream-holder":
+                return SpawnStreamHolder(args[1..]);
             default: throw new ArgumentException("Unknown handle-list probe mode.");
         }
+    }
+
+    private static int HoldStream(string streamPath, string readyName, string releaseName)
+    {
+        using var ready = EventWaitHandle.OpenExisting(readyName);
+        using var release = EventWaitHandle.OpenExisting(releaseName);
+        using var stream = File.Open(streamPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        ready.Set();
+        if (!release.WaitOne(TimeSpan.FromMinutes(10)))
+            throw new TimeoutException("Stream holder release was not signaled.");
+        return 0;
+    }
+
+    private static int SpawnStreamHolder(string[] args)
+    {
+        var startInfo = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+        startInfo.ArgumentList.Add(typeof(HandleListProbe).Assembly.Location);
+        startInfo.ArgumentList.Add("--handle-list-probe");
+        startInfo.ArgumentList.Add("hold-stream");
+        foreach (var argument in args)
+            startInfo.ArgumentList.Add(argument);
+        using var child = Process.Start(startInfo) ?? throw new InvalidOperationException("Stream holder did not start.");
+        return 0;
     }
 
     private static long[] Handles()

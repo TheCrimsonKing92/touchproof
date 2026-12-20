@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -83,7 +82,7 @@ public sealed class AcceptanceLaneResultsDirectoryTests
             using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName);
             using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
             using var holder = StartStreamHolder(heldPath, readyName, releaseName);
-            Assert.True(ready.WaitOne(TimeSpan.FromSeconds(30)), "The foreign holder did not open its stream.");
+            await WaitForStreamHolderAsync(holder, ready, "foreign holder");
             using var holderProcess = Process.GetProcessById(holder.Id);
             var holderIdentity = $"{holder.Id}:{holderProcess.ProcessName}";
             var now = new FixedTimeProvider();
@@ -165,7 +164,7 @@ public sealed class AcceptanceLaneResultsDirectoryTests
             using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName);
             using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
             using var lane = StartStreamHolder(heldPath, readyName, releaseName, asDescendant: true);
-            Assert.True(ready.WaitOne(TimeSpan.FromSeconds(30)), "The owned descendant did not open its stream.");
+            await WaitForStreamHolderAsync(lane, ready, "owned descendant");
             await TestHangGuard.WaitAsync(lane.WaitForExitAsync(CancellationToken.None), "lane root exit");
             Assert.Equal(0, lane.ExitCode);
             Assert.False(lane.WaitForOwnedTreeExit(TimeSpan.Zero));
@@ -289,6 +288,60 @@ public sealed class AcceptanceLaneResultsDirectoryTests
         });
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Sweep_resolves_a_stream_after_both_build_root_writes_fail(bool releaseBeforeDeadline)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file deletion sharing rules.");
+        InTempDirectory(directory =>
+        {
+            var (invocationTrx, canonicalTrx) = PrepareInvocation(directory);
+            var heldPath = Path.Combine(Path.GetDirectoryName(invocationTrx)!, "trx-stream-held.bin");
+            File.WriteAllBytes(heldPath, [1]);
+            using var heldStream = File.Open(heldPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            var buildRoot = Path.Combine(directory, "build");
+            File.WriteAllText(buildRoot, "blocks creation of both build-root stores");
+            var recoveryPath = Path.Combine(directory, "recovery", "acceptance-stream-cleanup.db");
+            AcceptanceStreamCleanupLedger OpenLedger() =>
+                new(Path.Combine(buildRoot, "acceptance-stream-cleanup.db"), recoveryDatabasePath: recoveryPath);
+            var now = new FixedTimeProvider();
+
+            AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx, OpenLedger(), now, _ => true);
+
+            Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
+            Assert.True(File.Exists(heldPath));
+            var pending = ReadLedgerRow(recoveryPath);
+            Assert.Equal(heldPath, pending.Path);
+            Assert.Equal("Pending", pending.State);
+            Assert.False(string.IsNullOrWhiteSpace(pending.Reason));
+            Assert.Contains($"{Environment.ProcessId}:", pending.Holders);
+
+            File.Delete(buildRoot);
+            Directory.CreateDirectory(buildRoot);
+            var sweep = OpenLedger();
+            var deadline = now.GetUtcNow() + AcceptanceStreamCleanupLedger.RetryWindow;
+            sweep.Sweep(deadline.AddTicks(-1));
+            Assert.Equal("Pending", ReadLedgerRow(recoveryPath).State);
+
+            if (releaseBeforeDeadline)
+            {
+                heldStream.Dispose();
+                sweep.Sweep(deadline.AddTicks(-1));
+                Assert.False(File.Exists(heldPath));
+                Assert.Equal("Deleted", ReadLedgerRow(recoveryPath).State);
+            }
+            else
+            {
+                sweep.Sweep(deadline);
+                Assert.True(File.Exists(heldPath));
+                var escalated = ReadLedgerRow(recoveryPath);
+                Assert.Equal("Escalated", escalated.State);
+                Assert.Contains($"{Environment.ProcessId}:", escalated.Holders);
+            }
+        });
+    }
+
     [Fact]
     public void Sweep_preserves_a_legacy_pending_stream_without_exit_evidence()
     {
@@ -330,32 +383,40 @@ public sealed class AcceptanceLaneResultsDirectoryTests
     private static RegisteredOwnedProcess StartStreamHolder(
         string streamPath, string readyName, string releaseName, bool asDescendant = false)
     {
-        var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
-            "WindowsPowerShell", "v1.0", "powershell.exe");
-        var holderScript = $$"""
-            $ErrorActionPreference = 'Stop'
-            $file = [IO.File]::Open('{{streamPath.Replace("'", "''")}}', 'Open', 'Read', 'ReadWrite')
-            $ready = [Threading.EventWaitHandle]::OpenExisting('{{readyName}}')
-            $release = [Threading.EventWaitHandle]::OpenExisting('{{releaseName}}')
-            try { [void]$ready.Set(); [void]$release.WaitOne() } finally { $file.Dispose() }
-            """;
-        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(holderScript));
-        if (asDescendant)
+        const string project = "Mcg.AgentOrchestrator.ConsoleIoProbe";
+        var directory = FixtureProbeLocator.FindDirectory(typeof(AcceptanceLaneResultsDirectoryTests), project,
+            project + ".runtimeconfig.json", project + ".dll");
+        Assert.NotNull(directory);
+        var startInfo = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[]
         {
-            var wrapper = $$"""
-                $ErrorActionPreference = 'Stop'
-                $start = [Diagnostics.ProcessStartInfo]::new('{{powershell.Replace("'", "''")}}',
-                    '-NoLogo -NoProfile -NonInteractive -EncodedCommand {{encoded}}')
-                $start.UseShellExecute = $false
-                $start.CreateNoWindow = $true
-                [void][Diagnostics.Process]::Start($start)
-                """;
-            encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(wrapper));
-        }
-        var startInfo = new ProcessStartInfo(powershell) { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded })
+            Path.Combine(directory, project + ".dll"), "--handle-list-probe",
+            asDescendant ? "spawn-stream-holder" : "hold-stream", streamPath, readyName, releaseName
+        })
             startInfo.ArgumentList.Add(argument);
-        return WorkerProcessJobs.StartRegisteredOwnedOrThrow(startInfo, "acceptance-stream-cleanup-test");
+        return WorkerProcessJobs.StartRegisteredOwnedOrThrow(startInfo, "acceptance-stream-cleanup-test",
+            containDescendants: true);
+    }
+
+    private static async Task WaitForStreamHolderAsync(RegisteredOwnedProcess process, EventWaitHandle ready, string role)
+    {
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            var readyTask = AssemblyTempRedirectTests.WaitForSignalAsync(ready, cancellation.Token);
+            var exitTask = process.WaitForExitAsync(cancellation.Token);
+            var first = await TestHangGuard.WaitAsync(Task.WhenAny(readyTask, exitTask), $"{role} readiness or root exit");
+            if (first == exitTask)
+            {
+                await exitTask;
+                Assert.Equal(0, process.ExitCode);
+            }
+            await TestHangGuard.WaitAsync(readyTask, $"{role} stream readiness");
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+        }
     }
 
     private static (string Path, string State, string Reason, string Holders) ReadLedgerRow(string path)

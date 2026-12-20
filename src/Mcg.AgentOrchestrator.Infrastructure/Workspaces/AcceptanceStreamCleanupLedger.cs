@@ -1,40 +1,76 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.Sqlite;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal sealed class AcceptanceStreamCleanupLedger(string databasePath, string? fallbackDatabasePath = null)
+internal sealed class AcceptanceStreamCleanupLedger(
+    string databasePath, string? fallbackDatabasePath = null, string? recoveryDatabasePath = null)
 {
+    private const string DatabaseName = "acceptance-stream-cleanup.db";
     internal static readonly TimeSpan RetryWindow = TimeSpan.FromMinutes(5);
     internal const string UnconfirmedExitReason = "Owned lane process exit was not confirmed before stream cleanup.";
 
     private readonly string _fallbackDatabasePath = fallbackDatabasePath ??
         Path.Combine(Path.GetDirectoryName(databasePath)!, "acceptance-stream-cleanup-fallback", Path.GetFileName(databasePath));
 
-    internal static AcceptanceStreamCleanupLedger ForStorage(DotnetBuildStorageRoot storage) =>
-        new(Path.Combine(storage.RootPath, "acceptance-stream-cleanup.db"));
+    internal static AcceptanceStreamCleanupLedger ForStorage(DotnetBuildStorageRoot storage)
+    {
+        // The primary and fallback share a build root. Keep recovery records outside that root.
+        var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var stateRoot = string.IsNullOrWhiteSpace(localData)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".mcg-agent-orchestrator")
+            : Path.Combine(localData, "Mcg.AgentOrchestrator");
+        var buildRoot = OperatingSystem.IsWindows() ? storage.RootPath.ToUpperInvariant() : storage.RootPath;
+        var storageId = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(buildRoot)));
+        return new(Path.Combine(storage.RootPath, DatabaseName), recoveryDatabasePath:
+            Path.Combine(stateRoot, "acceptance-stream-cleanup-recovery", storageId, DatabaseName));
+    }
 
     internal void Record(string path, string reason, DateTimeOffset now, bool ownedExitConfirmed)
     {
         var holders = FileHandleHolders.Read(path).Format();
         var deadline = now.Add(RetryWindow).UtcTicks;
+        var primaryFailure = TryPublish(databasePath, path, reason, holders, deadline, ownedExitConfirmed);
+        if (primaryFailure is null)
+            return;
+
+        var fallbackFailure = TryPublish(_fallbackDatabasePath, path, reason, holders, deadline, ownedExitConfirmed);
+        if (fallbackFailure is null)
+        {
+            Trace.TraceWarning($"Acceptance stream retained at {path}: {reason} " +
+                $"Recorded in fallback cleanup ledger after the primary write failed: {primaryFailure.Message}");
+            return;
+        }
+
+        var failures = $"Primary: {primaryFailure.Message} Fallback: {fallbackFailure.Message}";
+        if (recoveryDatabasePath is not null)
+        {
+            var recoveryFailure = TryPublish(recoveryDatabasePath, path, reason, holders, deadline, ownedExitConfirmed);
+            if (recoveryFailure is null)
+            {
+                Trace.TraceWarning($"Acceptance stream retained at {path}: {reason} " +
+                    $"Recorded in recovery cleanup ledger after the build-root writes failed. {failures}");
+                return;
+            }
+            failures += $" Recovery: {recoveryFailure.Message}";
+        }
+        Trace.TraceError($"Acceptance stream retained at {path}: {reason} Holders: {holders}. " +
+            $"No cleanup ledger accepted the record. {failures}");
+    }
+
+    private static Exception? TryPublish(
+        string storePath, string path, string reason, string holders, long deadline, bool ownedExitConfirmed)
+    {
         try
         {
-            Publish(databasePath, path, reason, holders, deadline, ownedExitConfirmed);
+            Publish(storePath, path, reason, holders, deadline, ownedExitConfirmed);
+            return null;
         }
-        catch (Exception primaryFailure) when (IsStoreUnavailable(primaryFailure))
+        catch (Exception exception) when (IsStoreUnavailable(exception))
         {
-            try
-            {
-                Publish(_fallbackDatabasePath, path, reason, holders, deadline, ownedExitConfirmed);
-                Trace.TraceWarning($"Acceptance stream retained at {path}: {reason} " +
-                    $"Recorded in fallback cleanup ledger after the primary write failed: {primaryFailure.Message}");
-            }
-            catch (Exception fallbackFailure) when (IsStoreUnavailable(fallbackFailure))
-            {
-                Trace.TraceError($"Acceptance stream retained at {path}: {reason} Holders: {holders}. " +
-                    $"Both cleanup ledger writes failed. Primary: {primaryFailure.Message} Fallback: {fallbackFailure.Message}");
-            }
+            return exception;
         }
     }
 
@@ -59,6 +95,8 @@ internal sealed class AcceptanceStreamCleanupLedger(string databasePath, string?
 
     internal void Sweep(DateTimeOffset now)
     {
+        if (recoveryDatabasePath is not null)
+            SweepStore(recoveryDatabasePath, now);
         SweepStore(_fallbackDatabasePath, now);
         SweepStore(databasePath, now);
     }
