@@ -676,7 +676,7 @@ internal static class SourceSizeRatchet
             // Goal dc0983d8 adds seven lines in the existing planning and lane publication partial.
             // Goal 5e100122 projects exact-tree passing evidence into the existing structural partitions.
             // Goal 544a6e1b adds the command-result flag to the verifier while the drain recovery lives in its own type.
-            new SourceClassCeiling("GoalAcceptanceVerifier", 6589, 17),
+            new SourceClassCeiling("GoalAcceptanceVerifier", 6574, 17),
             // Goal d647b5f3 extracts premise-invalid clarification construction to PremiseInvalidClarification.
             // Goal 439c80ae extracts Reviewer evidence brief projection to ReviewerEvidenceBriefSection;
             // measured 9319 total lines across the existing 27 partial files, with no extra headroom.

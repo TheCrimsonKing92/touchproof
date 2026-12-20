@@ -317,6 +317,50 @@ public sealed class AcceptanceLaneDurationStoreTests : IDisposable
         Assert.Equal(original, samples);
     }
 
+    [Fact]
+    public void Resolve_PackedLaneWall_OutranksSmallNameSamples()
+    {
+        var check = PackedCheck();
+        var oldFilter = Check("Balanced 1", "FullyQualifiedName=Tests.Old", seed: 0);
+        AppendSample(oldFilter, 8);
+        AppendSample(oldFilter, 9);
+        AppendSample(oldFilter, 10);
+
+        Assert.Equal(1200d, Resolve(check));
+    }
+
+    [Fact]
+    public void Resolve_PackedLaneWall_YieldsToThreeSampleHashMedian()
+    {
+        var check = PackedCheck();
+        AppendSample(check, 8);
+        AppendSample(check, 9);
+        AppendSample(check, 10);
+
+        Assert.Equal(9d, Resolve(check));
+    }
+
+    [Fact]
+    public void Resolve_PackedLaneWall_SelectedCostsStillFirst()
+    {
+        var check = PackedCheck(new AcceptanceSelectedLaneCosts(new Dictionary<string, double>
+        {
+            ["Tests.A"] = 40,
+            ["Tests.B"] = 20
+        }));
+        AppendSample(check, 8);
+        AppendSample(check, 9);
+        AppendSample(check, 10);
+
+        Assert.Equal(60d, Resolve(check));
+    }
+
+    [Fact]
+    public void Resolve_PackedLaneWall_NoRecordingScope_ReturnsWall()
+    {
+        Assert.Equal(1200d, AcceptanceLaneDurationStore.ResolveSortSeconds(PackedCheck()));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
@@ -338,6 +382,22 @@ public sealed class AcceptanceLaneDurationStoreTests : IDisposable
     {
         using var scope = AcceptanceLaneDurationStore.PushRecordingScope(_root);
         return AcceptanceLaneDurationStore.ResolveSortSeconds(check);
+    }
+
+    private static GoalAcceptanceVerifier.AcceptanceManifestCheck PackedCheck(AcceptanceSelectedLaneCosts? costs = null)
+    {
+        AcceptanceTestClassDescriptor[] classes = [new("Tests.A", null), new("Tests.B", null)];
+        var medians = classes.ToDictionary(item => item.FullName, _ => 1200d);
+        var modelInputs = classes.ToDictionary(item => item.FullName,
+            _ => new AcceptanceLaneWallModel.Input(1200, SlotHeldSeconds: 600, SlotCount: 4));
+        var expansion = AcceptanceBalancedLaneExpander.Expand([], classes, medians, new() { LaneCount = 1 }, modelInputs);
+        var lane = expansion.Lanes.Single(lane => lane.Name == "Balanced 1");
+        return GoalAcceptanceVerifier.BuildInfrastructureShardCheck(new()
+        {
+            Name = "infrastructure tests",
+            Type = "dotnet-test",
+            Project = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj"
+        }, lane with { SelectedCosts = costs });
     }
 
     private static GoalAcceptanceVerifier.AcceptanceManifestCheck Check(
