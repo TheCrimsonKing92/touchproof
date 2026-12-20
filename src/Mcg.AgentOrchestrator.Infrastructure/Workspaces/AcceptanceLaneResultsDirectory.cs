@@ -34,13 +34,13 @@ internal static class AcceptanceLaneResultsDirectory
 
     internal static void CompleteInvocation(
         string invocationTrxPath, string canonicalTrxPath,
-        AcceptanceStreamCleanupLedger cleanup, TimeProvider timeProvider, Func<TimeSpan, bool>? waitForOwnedExit = null)
+        AcceptanceStreamCleanupLedger cleanup, TimeProvider timeProvider, Func<TimeSpan, bool> waitForOwnedExit)
     {
         var directory = Path.GetDirectoryName(invocationTrxPath)!;
         if (!Directory.Exists(directory))
             return;
 
-        var ownedTreeExited = waitForOwnedExit?.Invoke(OwnedExitTimeout) ?? true;
+        var ownedTreeExited = waitForOwnedExit(OwnedExitTimeout);
         var invocationTiming = LaneSlotTimingReader.PathFor(invocationTrxPath);
         if (File.Exists(invocationTiming))
             File.Move(invocationTiming, LaneSlotTimingReader.PathFor(canonicalTrxPath), overwrite: true);
@@ -51,9 +51,9 @@ internal static class AcceptanceLaneResultsDirectory
         {
             var reason = ownedTreeExited
                 ? AcceptanceStreamCleanupLedger.TryDelete(stream)
-                : "Owned lane process exit was not confirmed before stream cleanup.";
+                : AcceptanceStreamCleanupLedger.UnconfirmedExitReason;
             if (reason is not null)
-                cleanup.Record(stream, reason, timeProvider.GetUtcNow());
+                cleanup.Record(stream, reason, timeProvider.GetUtcNow(), ownedTreeExited);
         }
     }
 

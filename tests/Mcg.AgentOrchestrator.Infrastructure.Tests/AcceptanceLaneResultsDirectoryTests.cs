@@ -197,7 +197,7 @@ public sealed class AcceptanceLaneResultsDirectoryTests
     }
 
     [Fact]
-    public void Unconfirmed_owned_exit_queues_even_an_unheld_stream()
+    public void Unconfirmed_owned_exit_preserves_the_stream_through_escalation()
     {
         InTempDirectory(directory =>
         {
@@ -213,9 +213,83 @@ public sealed class AcceptanceLaneResultsDirectoryTests
             Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
             Assert.True(File.Exists(path));
             Assert.Equal("Pending", ReadLedgerRow(databasePath).State);
-            cleanup.Sweep(now.GetUtcNow());
-            Assert.False(File.Exists(path));
-            Assert.Equal("Deleted", ReadLedgerRow(databasePath).State);
+            var sweep = new AcceptanceStreamCleanupLedger(databasePath);
+            var deadline = now.GetUtcNow() + AcceptanceStreamCleanupLedger.RetryWindow;
+            sweep.Sweep(deadline.AddTicks(-1));
+            Assert.True(File.Exists(path));
+            Assert.Equal("Pending", ReadLedgerRow(databasePath).State);
+
+            sweep.Sweep(deadline);
+            Assert.True(File.Exists(path));
+            var escalated = ReadLedgerRow(databasePath);
+            Assert.Equal("Escalated", escalated.State);
+            Assert.Equal(AcceptanceStreamCleanupLedger.UnconfirmedExitReason, escalated.Reason);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CompleteInvocation_survives_failure_to_publish_a_held_stream(bool failCreatingDirectory)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file deletion sharing rules.");
+        InTempDirectory(directory =>
+        {
+            var (invocationTrx, canonicalTrx) = PrepareInvocation(directory);
+            var invocationDirectory = Path.GetDirectoryName(invocationTrx)!;
+            var heldPath = Path.Combine(invocationDirectory, "trx-stream-held.bin");
+            var unheldPath = Path.Combine(invocationDirectory, "trx-stream-unheld.bin");
+            File.WriteAllBytes(heldPath, [1]);
+            File.WriteAllBytes(unheldPath, [2]);
+            using var heldStream = File.Open(heldPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            var invalidStore = Path.Combine(directory, "invalid-store");
+            File.WriteAllText(invalidStore, new string('x', 1024));
+            var databasePath = failCreatingDirectory ? Path.Combine(invalidStore, "cleanup.db") : invalidStore;
+
+            AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx,
+                new AcceptanceStreamCleanupLedger(databasePath), TimeProvider.System, _ => true);
+
+            Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
+            Assert.True(File.Exists(heldPath));
+            Assert.False(File.Exists(unheldPath));
+        });
+    }
+
+    [Fact]
+    public void Sweep_preserves_a_legacy_pending_stream_without_exit_evidence()
+    {
+        InTempDirectory(directory =>
+        {
+            var path = Path.Combine(directory, "trx-stream-legacy.bin");
+            File.WriteAllBytes(path, [1]);
+            var databasePath = Path.Combine(directory, "cleanup.db");
+            var now = new FixedTimeProvider().GetUtcNow();
+            using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath, Pooling = false
+            }.ToString()))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = """
+                    CREATE TABLE stream_cleanup (
+                        path TEXT PRIMARY KEY NOT NULL,
+                        state TEXT NOT NULL,
+                        deadline_utc_ticks INTEGER NOT NULL,
+                        reason TEXT NOT NULL,
+                        holders TEXT NOT NULL
+                    );
+                    INSERT INTO stream_cleanup VALUES ($path, 'Pending', $deadline, 'Sharing violation', 'none');
+                    """;
+                command.Parameters.AddWithValue("$path", path);
+                command.Parameters.AddWithValue("$deadline", now.UtcTicks);
+                command.ExecuteNonQuery();
+            }
+
+            new AcceptanceStreamCleanupLedger(databasePath).Sweep(now);
+
+            Assert.True(File.Exists(path));
+            Assert.Equal("Escalated", ReadLedgerRow(databasePath).State);
         });
     }
 

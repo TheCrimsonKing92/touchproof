@@ -158,7 +158,7 @@ public sealed class GateAttemptFileKindCensusTests
 
             Assert.NotNull(new TrxStreamProgressProbe(invocationDirectory).Sample());
             AcceptanceLaneResultsDirectory.CompleteInvocation(invocation, trx,
-                new AcceptanceStreamCleanupLedger(Path.Combine(root, "stream-cleanup.db")), TimeProvider.System);
+                new AcceptanceStreamCleanupLedger(Path.Combine(root, "stream-cleanup.db")), TimeProvider.System, _ => true);
             var retained = NormalizedGateResultStep.Apply(receipt, trx, NormalizedGateResultStep.TrxSourceLabel);
             Assert.Null(retained.NormalizedTestResultPaths);
             Assert.Null(retained.NormalizedTestResultWriteFailure);
