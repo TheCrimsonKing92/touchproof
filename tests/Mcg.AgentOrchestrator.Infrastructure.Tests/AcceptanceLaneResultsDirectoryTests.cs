@@ -383,14 +383,11 @@ public sealed class AcceptanceLaneResultsDirectoryTests
     private static RegisteredOwnedProcess StartStreamHolder(
         string streamPath, string readyName, string releaseName, bool asDescendant = false)
     {
-        const string project = "Mcg.AgentOrchestrator.ConsoleIoProbe";
-        var directory = FixtureProbeLocator.FindDirectory(typeof(AcceptanceLaneResultsDirectoryTests), project,
-            project + ".runtimeconfig.json", project + ".dll");
-        Assert.NotNull(directory);
+        var probeAssembly = typeof(HandleListProbe).Assembly.Location;
         var startInfo = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true };
         foreach (var argument in new[]
         {
-            Path.Combine(directory, project + ".dll"), "--handle-list-probe",
+            probeAssembly, "--handle-list-probe",
             asDescendant ? "spawn-stream-holder" : "hold-stream", streamPath, readyName, releaseName
         })
             startInfo.ArgumentList.Add(argument);
