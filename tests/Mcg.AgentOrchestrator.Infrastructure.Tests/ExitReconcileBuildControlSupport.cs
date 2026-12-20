@@ -9,6 +9,12 @@ internal static class ExitReconcileBuildControlSupport
     {
         using var fixture = new ExitReconcileBuildFixture();
         var invocation = await fixture.CompleteNativeDispatch();
+        ApplyAndSweepControl(fixture, invocation, control, diagnostic);
+    }
+
+    internal static void ApplyAndSweepControl(
+        ExitReconcileBuildFixture fixture, WorkerBuildInvocation invocation, string control, string diagnostic)
+    {
         Assert.Equal(WorkerBuildOutcome.Success, invocation.Outcome);
         if (control == "tree")
             File.AppendAllText(Path.Combine(fixture.Build.RepositoryRoot, WorkerBuildRequestFixture.Source),
@@ -119,6 +125,29 @@ internal static class ExitReconcileBuildControlSupport
             Assert.Equal(invocation.Version, after.Version);
         }
     }
+
+    internal static RejectionOutcome CaptureRejection(ExitReconcileBuildFixture fixture)
+    {
+        var verification = Assert.IsType<TaskVerificationRecord>(fixture.Task.LastVerification);
+        var after = fixture.StoredInvocation();
+        var diagnostic = Assert.Single(verification.StandardError.Split('\n'),
+            line => line.StartsWith("worker_build_host=", StringComparison.Ordinal)).TrimEnd('\r');
+        return new(verification.Succeeded, verification.CompletionVerdictVerifiedSuccess,
+            verification.OrchestratorFailureReason, fixture.Task.Status, diagnostic,
+            after.Version, after.Consumed,
+            fixture.Task.CompletionBuildEvidence is not null, fixture.CompletionLaunches);
+    }
+
+    internal sealed record RejectionOutcome(
+        bool Succeeded,
+        bool VerifiedSuccess,
+        string? FailureReason,
+        WorkTaskStatus Status,
+        string Diagnostic,
+        int StoredInvocationVersion,
+        bool Consumed,
+        bool HasCompletionEvidence,
+        int CompletionLaunches);
 
     internal static void AssertRejected(ExitReconcileBuildFixture fixture, string diagnostic)
     {
