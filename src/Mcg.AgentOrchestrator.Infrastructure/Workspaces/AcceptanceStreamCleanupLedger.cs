@@ -3,47 +3,84 @@ using Microsoft.Data.Sqlite;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal sealed class AcceptanceStreamCleanupLedger(string databasePath)
+internal sealed class AcceptanceStreamCleanupLedger(string databasePath, string? fallbackDatabasePath = null)
 {
     internal static readonly TimeSpan RetryWindow = TimeSpan.FromMinutes(5);
     internal const string UnconfirmedExitReason = "Owned lane process exit was not confirmed before stream cleanup.";
+
+    private readonly string _fallbackDatabasePath = fallbackDatabasePath ??
+        Path.Combine(Path.GetDirectoryName(databasePath)!, "acceptance-stream-cleanup-fallback", Path.GetFileName(databasePath));
 
     internal static AcceptanceStreamCleanupLedger ForStorage(DotnetBuildStorageRoot storage) =>
         new(Path.Combine(storage.RootPath, "acceptance-stream-cleanup.db"));
 
     internal void Record(string path, string reason, DateTimeOffset now, bool ownedExitConfirmed)
     {
+        var holders = FileHandleHolders.Read(path).Format();
+        var deadline = now.Add(RetryWindow).UtcTicks;
         try
         {
-            var holders = FileHandleHolders.Read(path).Format();
-            Directory.CreateDirectory(Path.GetDirectoryName(databasePath)!);
-            using var connection = Open(defaultTimeoutSeconds: 1);
-            using var command = connection.CreateCommand();
-            command.CommandText = """
-                INSERT INTO stream_cleanup (path, state, deadline_utc_ticks, reason, holders, owned_exit_confirmed)
-                VALUES ($path, 'Pending', $deadline, $reason, $holders, $ownedExitConfirmed)
-                ON CONFLICT (path) DO NOTHING
-                """;
-            command.Parameters.AddWithValue("$path", path);
-            command.Parameters.AddWithValue("$deadline", now.Add(RetryWindow).UtcTicks);
-            command.Parameters.AddWithValue("$reason", reason);
-            command.Parameters.AddWithValue("$holders", holders);
-            command.Parameters.AddWithValue("$ownedExitConfirmed", ownedExitConfirmed);
-            command.ExecuteNonQuery();
+            Publish(databasePath, path, reason, holders, deadline, ownedExitConfirmed);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
-                                          System.Security.SecurityException or SqliteException)
+        catch (Exception primaryFailure) when (IsStoreUnavailable(primaryFailure))
         {
-            Trace.TraceWarning($"Acceptance stream retained at {path}: {reason} Cleanup ledger unavailable: {exception.Message}");
+            try
+            {
+                Publish(_fallbackDatabasePath, path, reason, holders, deadline, ownedExitConfirmed);
+                Trace.TraceWarning($"Acceptance stream retained at {path}: {reason} " +
+                    $"Recorded in fallback cleanup ledger after the primary write failed: {primaryFailure.Message}");
+            }
+            catch (Exception fallbackFailure) when (IsStoreUnavailable(fallbackFailure))
+            {
+                Trace.TraceError($"Acceptance stream retained at {path}: {reason} Holders: {holders}. " +
+                    $"Both cleanup ledger writes failed. Primary: {primaryFailure.Message} Fallback: {fallbackFailure.Message}");
+            }
         }
+    }
+
+    private static void Publish(
+        string storePath, string path, string reason, string holders, long deadline, bool ownedExitConfirmed)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(storePath)!);
+        using var connection = Open(storePath, defaultTimeoutSeconds: 1);
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO stream_cleanup (path, state, deadline_utc_ticks, reason, holders, owned_exit_confirmed)
+            VALUES ($path, 'Pending', $deadline, $reason, $holders, $ownedExitConfirmed)
+            ON CONFLICT (path) DO NOTHING
+            """;
+        command.Parameters.AddWithValue("$path", path);
+        command.Parameters.AddWithValue("$deadline", deadline);
+        command.Parameters.AddWithValue("$reason", reason);
+        command.Parameters.AddWithValue("$holders", holders);
+        command.Parameters.AddWithValue("$ownedExitConfirmed", ownedExitConfirmed);
+        command.ExecuteNonQuery();
     }
 
     internal void Sweep(DateTimeOffset now)
     {
-        if (!File.Exists(databasePath))
+        SweepStore(_fallbackDatabasePath, now);
+        SweepStore(databasePath, now);
+    }
+
+    private static void SweepStore(string storePath, DateTimeOffset now)
+    {
+        try
+        {
+            SweepPending(storePath, now);
+        }
+        catch (Exception exception) when (IsStoreUnavailable(exception))
+        {
+            Trace.TraceWarning($"Acceptance stream cleanup sweep could not process {storePath}: {exception.Message}");
+        }
+    }
+
+    private static void SweepPending(string storePath, DateTimeOffset now)
+    {
+        if (!File.Exists(storePath))
             return;
 
-        using var connection = Open();
+        using var connection = Open(storePath);
         using var transaction = connection.BeginTransaction(deferred: false);
         var pending = new List<(string Path, long Deadline, string Holders, bool OwnedExitConfirmed)>();
         using (var query = connection.CreateCommand())
@@ -105,9 +142,12 @@ internal sealed class AcceptanceStreamCleanupLedger(string databasePath)
         return current.Holders.Count > 0 ? current.Format() : $"current={current.Format()}; initial={previousHolders}";
     }
 
-    private SqliteConnection Open(int? defaultTimeoutSeconds = null)
+    private static bool IsStoreUnavailable(Exception exception) =>
+        exception is IOException or UnauthorizedAccessException or System.Security.SecurityException or SqliteException;
+
+    private static SqliteConnection Open(string storePath, int? defaultTimeoutSeconds = null)
     {
-        var connection = SqliteStoreConnectionPolicy.Open(databasePath, readOnly: false,
+        var connection = SqliteStoreConnectionPolicy.Open(storePath, readOnly: false,
             SqliteStoreDurability.Strict, foreignKeys: false, operationTag: "acceptance-stream-cleanup",
             busyTimeoutMilliseconds: defaultTimeoutSeconds * 1000 ?? SqliteStoreConnectionPolicy.DefaultBusyTimeoutMilliseconds,
             defaultTimeoutSeconds: defaultTimeoutSeconds);

@@ -228,9 +228,12 @@ public sealed class AcceptanceLaneResultsDirectoryTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void CompleteInvocation_survives_failure_to_publish_a_held_stream(bool failCreatingDirectory)
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void CompleteInvocation_survives_failure_to_publish_a_held_stream(
+        bool failCreatingDirectory, bool releaseBeforeDeadline)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file deletion sharing rules.");
         InTempDirectory(directory =>
@@ -242,16 +245,47 @@ public sealed class AcceptanceLaneResultsDirectoryTests
             File.WriteAllBytes(heldPath, [1]);
             File.WriteAllBytes(unheldPath, [2]);
             using var heldStream = File.Open(heldPath, FileMode.Open, FileAccess.Read, FileShare.None);
-            var invalidStore = Path.Combine(directory, "invalid-store");
+            const string databaseName = "acceptance-stream-cleanup.db";
+            var invalidStore = Path.Combine(directory, failCreatingDirectory ? "invalid-store" : databaseName);
             File.WriteAllText(invalidStore, new string('x', 1024));
-            var databasePath = failCreatingDirectory ? Path.Combine(invalidStore, "cleanup.db") : invalidStore;
+            var fallbackPath = Path.Combine(directory, "acceptance-stream-cleanup-fallback", databaseName);
+            var storage = new DotnetBuildStorageRoot(directory);
+            AcceptanceStreamCleanupLedger OpenLedger() => failCreatingDirectory
+                ? new(Path.Combine(invalidStore, databaseName), fallbackPath)
+                : AcceptanceStreamCleanupLedger.ForStorage(storage);
+            var now = new FixedTimeProvider();
 
-            AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx,
-                new AcceptanceStreamCleanupLedger(databasePath), TimeProvider.System, _ => true);
+            AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx, OpenLedger(), now, _ => true);
 
             Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
             Assert.True(File.Exists(heldPath));
             Assert.False(File.Exists(unheldPath));
+            var pending = ReadLedgerRow(fallbackPath);
+            Assert.Equal(heldPath, pending.Path);
+            Assert.Equal("Pending", pending.State);
+            Assert.False(string.IsNullOrWhiteSpace(pending.Reason));
+            Assert.Contains($"{Environment.ProcessId}:", pending.Holders);
+
+            // Only the fallback is usable. Reopen the ledger as the conductor does.
+            var sweep = OpenLedger();
+            var deadline = now.GetUtcNow() + AcceptanceStreamCleanupLedger.RetryWindow;
+            sweep.Sweep(deadline.AddTicks(-1));
+            Assert.Equal("Pending", ReadLedgerRow(fallbackPath).State);
+            if (releaseBeforeDeadline)
+            {
+                heldStream.Dispose();
+                sweep.Sweep(deadline.AddTicks(-1));
+                Assert.False(File.Exists(heldPath));
+                Assert.Equal("Deleted", ReadLedgerRow(fallbackPath).State);
+            }
+            else
+            {
+                sweep.Sweep(deadline);
+                Assert.True(File.Exists(heldPath));
+                var escalated = ReadLedgerRow(fallbackPath);
+                Assert.Equal("Escalated", escalated.State);
+                Assert.Contains($"{Environment.ProcessId}:", escalated.Holders);
+            }
         });
     }
 
