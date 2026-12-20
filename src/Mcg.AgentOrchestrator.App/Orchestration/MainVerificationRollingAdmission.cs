@@ -87,14 +87,21 @@ internal sealed class MainVerificationRollingAdmission(SqliteRunEventStore event
 
     internal void RecordOutcome(MainFullVerificationRecord admission, MainFullVerificationAttemptResult completion)
     {
-        if (completion.Result is not { Outcome: "passed", Shards: [{ Outcome: "passed", ExecutedClasses: { } executed }] })
+        var credit = completion.Result switch
+        {
+            { Outcome: "passed", Shards: [{ Outcome: "passed", ExecutedClasses: { } executed }] } => executed,
+            { Outcome: "incomplete", Shards: [{ Outcome: "incomplete", FullyPassingClasses: { Count: > 0 } passing }] }
+                => passing,
+            _ => null
+        };
+        if (credit is null)
             return;
 
         var interval = ReadInterval();
         if (interval is null || interval.Commit != admission.Commit || interval.Attempt != admission.Attempt)
             throw new InvalidOperationException("Main verification outcome does not match the consumed shard.");
 
-        var covered = interval.IncludeExecutedClasses(executed);
+        var covered = interval.IncludeExecutedClasses(credit);
         if (covered.Count > interval.CoveredClasses.Count)
             Save(interval with { CoveredClasses = covered }, "covered", completion.CompletedAt);
     }
