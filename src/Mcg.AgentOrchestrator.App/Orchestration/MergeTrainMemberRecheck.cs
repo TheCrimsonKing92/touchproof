@@ -1,6 +1,7 @@
 using System.Globalization;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using M8 = Mcg.AgentOrchestrator.App.Orchestration.MergeTrainAttributionTransitions;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -72,11 +73,15 @@ internal static class MergeTrainMemberRecheck
                 if (recordSkips) MergeTrainMemberRecheckSkip.Record(receipt, "not-genuine-train-red", attempt, cache, log);
                 return null;
             }
-            outcome = Decide(receipt, runner, token);
+            var binding = M8.Bind(receipt, M8.Source.MemberRecheck);
+            var state = M8.Apply(new(binding, receipt.Identity.Members), new M8.RecheckAdmitted(binding)).RequireAccepted();
+            var evidence = Decide(receipt, runner, token);
             token.ThrowIfCancellationRequested();
             // Persist before implication/ejection so replay cannot change the experiment.
-            saved = cache.TrySave(receipt, outcome);
-            if (!saved) outcome = cache.Read(receipt) ?? throw new InvalidDataException("Member recheck outcome was not saved.");
+            state = M8.Apply(state, new M8.RecheckCompleted(binding, evidence), receipt: receipt).RequireAccepted();
+            var decision = M8.Apply(state, new M8.ResolveRecheck(binding), receipt: receipt, recheckCache: cache);
+            outcome = decision.RequireAccepted().RecheckOutcome!;
+            saved = decision.Saved;
         }
         Validate(receipt, outcome);
         foreach (var member in outcome.Implicated(receipt)) implicate(member, AttributionSource);
