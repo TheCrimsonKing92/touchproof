@@ -75,24 +75,51 @@ internal static class MergeTrainBisectionAttempts
             return Unavailable("final-run-evidence-missing", "receipt-has-no-trx", []);
         var lanes = reruns.Where(row => attemptId is not null && row.AttemptId == attemptId &&
             row.CandidateTreeSha == receipt.Identity.TrainTreeRevision &&
-            row.GoalId == receipt.Identity.Members[0].GoalId.Value).GroupBy(row => row.LaneName, StringComparer.Ordinal);
+            row.GoalId == receipt.Identity.Members[0].GoalId.Value).ToLookup(row => row.LaneName, StringComparer.Ordinal);
+
+        // The receipt store prefixes the invocation's TRX filename when retaining it.
+        // Bind the ledger's invocation paths to those copies before applying run order.
+        var retainedByName = receipt.GateEvidenceArtifacts.Where(artifact => artifact.Kind == "trx" && paths.Contains(artifact.Path))
+            .ToLookup(artifact => OriginalTrxFileName(artifact.Path), artifact => artifact.Path, StringComparer.OrdinalIgnoreCase);
+        var boundPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var ledgerPaths = lanes.SelectMany(lane => lane).SelectMany(run => run.FirstTestResultPaths.Concat(run.RerunTestResultPaths))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in ledgerPaths)
+        {
+            if (paths.Contains(path))
+            {
+                boundPaths.Add(path, path);
+                continue;
+            }
+
+            var retained = retainedByName[Path.GetFileName(path)].ToArray();
+            if (retained.Length > 1)
+                return Unavailable("final-run-evidence-inconsistent", "ambiguous-retained-trx", [path, .. retained]);
+            if (retained.Length == 1)
+                boundPaths.Add(path, retained[0]);
+        }
+        if (boundPaths.GroupBy(binding => binding.Value, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(group => group.Count() > 1) is { } sharedArtifact)
+            return Unavailable("final-run-evidence-inconsistent", "ambiguous-retained-trx",
+                [sharedArtifact.Key, .. sharedArtifact.Select(binding => binding.Key)]);
+
         foreach (var lane in lanes)
         {
             var observations = lane.ToArray();
             var run = observations[0];
+            var first = run.FirstTestResultPaths.Select(path => boundPaths.GetValueOrDefault(path, path)).ToArray();
+            var rerun = run.RerunTestResultPaths.Select(path => boundPaths.GetValueOrDefault(path, path)).ToArray();
             if (run.Outcome == AcceptanceLaneRerunEvidence.Flake &&
-                !run.FirstTestResultPaths.Concat(run.RerunTestResultPaths).Any(paths.Contains))
+                !first.Concat(rerun).Any(paths.Contains))
                 continue;
-            if (observations.Length != 1 || run.RerunTestResultPaths.Count == 0 ||
-                !run.RerunTestResultPaths.All(paths.Contains))
-                return Unavailable("final-run-evidence-inconsistent", lane.Key,
-                    run.FirstTestResultPaths.Concat(run.RerunTestResultPaths));
-            firstRuns.UnionWith(run.FirstTestResultPaths);
-            finalRuns.UnionWith(run.RerunTestResultPaths);
-            if (run.Outcome == AcceptanceLaneRerunEvidence.Flake) passedReruns.UnionWith(run.RerunTestResultPaths);
+            if (observations.Length != 1 || rerun.Length == 0 || !rerun.All(paths.Contains))
+                return Unavailable("final-run-evidence-inconsistent", lane.Key, first.Concat(rerun));
+            firstRuns.UnionWith(first);
+            finalRuns.UnionWith(rerun);
+            if (run.Outcome == AcceptanceLaneRerunEvidence.Flake) passedReruns.UnionWith(rerun);
             foreach (var identity in run.FirstFailingTestIdentities.Except(run.RerunFailingTestIdentities, StringComparer.Ordinal))
                 dropped.Add(new(identity, run.Outcome == AcceptanceLaneRerunEvidence.Flake
-                    ? "superseded-by-passing-rerun" : "superseded-by-final-run", run.FirstTestResultPaths));
+                    ? "superseded-by-passing-rerun" : "superseded-by-final-run", first));
         }
         if (firstRuns.Overlaps(finalRuns))
             return Unavailable("final-run-evidence-inconsistent", "overlapping-run-artifacts", firstRuns.Intersect(finalRuns));
@@ -152,6 +179,14 @@ internal static class MergeTrainBisectionAttempts
                 ["detail"] = detail, ["trx"] = string.Join(",", references), ["attemptId"] = attemptId ?? "",
                 ["lanePlan"] = receipt.GateLanePlanPath ?? "", ["tree"] = receipt.Identity.TrainTreeRevision
             }));
+    }
+
+    private static string? OriginalTrxFileName(string retainedPath)
+    {
+        var fileName = Path.GetFileName(retainedPath);
+        var separator = fileName.IndexOf('-');
+        return separator >= 2 && fileName.AsSpan(0, separator).IndexOfAnyExceptInRange('0', '9') < 0
+            ? fileName[(separator + 1)..] : null;
     }
 
     private static string? VerifierAttemptId(MergeTrainReceipt receipt) =>

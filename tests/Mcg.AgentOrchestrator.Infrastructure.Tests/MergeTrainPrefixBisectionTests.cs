@@ -201,7 +201,7 @@ public sealed class MergeTrainPrefixBisectionTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void PrefixZeroUsesFinalRunsAndDropsOnlyUnselectableIdentities(bool finalRunStillFails)
+    public void PrefixZeroUsesRetainedFinalRunsAndDropsOnlyUnselectableIdentities(bool finalRunStillFails)
     {
         const string dataCase = "Ns.Cases.Test(x: 1)";
         const string remaining = "Ns.OtherLane.Fails";
@@ -210,12 +210,23 @@ public sealed class MergeTrainPrefixBisectionTests
             var first = fixture.WriteTrx((dataCase, "Failed"));
             var rerun = fixture.WriteTrx((dataCase, finalRunStillFails ? "Failed" : "Passed"));
             var other = fixture.WriteTrx((remaining, "Failed"));
-            const string verifierAttempt = "fixture-verifier-attempt";
-            var receipt = fixture.Receipt with
+            var verifierAttempt = $"fixture-verifier-{Guid.NewGuid():N}";
+            var rerunCoverage = new MergeTrainFailedCheckEvidence("rerun-lane", true,
+                [AcceptanceTrxTestIdentityResolver.NormalizeSelector(dataCase)]);
+            var otherCoverage = new MergeTrainFailedCheckEvidence("other-lane", true, [remaining]);
+            var receipt = store.SaveGateReceipt(fixture.Receipt with
             {
                 GateTestResultPaths = [rerun, other, first],
+                FailedChecks = finalRunStillFails ? ["rerun-lane", "other-lane"] : ["other-lane"],
+                FailedCheckEvidence = finalRunStillFails ? [rerunCoverage, otherCoverage] : [otherCoverage],
                 GateLanePlanPath = Path.Combine(workspace.OrchestratorDirectory, verifierAttempt + AcceptanceGateLanePlan.ArtifactSuffix)
-            };
+            });
+            Assert.DoesNotContain(first, receipt.GateTestResultPaths);
+            Assert.DoesNotContain(rerun, receipt.GateTestResultPaths);
+            var droppedSource = finalRunStillFails ? rerun : first;
+            var retainedDroppedPath = Assert.Single(receipt.GateTestResultPaths,
+                path => Path.GetFileName(path).EndsWith("-" + Path.GetFileName(droppedSource), StringComparison.Ordinal));
+            Assert.NotNull(MergeTrainRedAttribution.ReadConfirmedIdentities(receipt));
             new AcceptanceLaneFlakeLedger(workspace.ExecutionDirectory).Append(new(
                 fixture.Members[0].GoalId.Value, verifierAttempt, "rerun-lane", receipt.Identity.TrainTreeRevision,
                 "first", [first], [dataCase], "failing-trx", "final", [rerun], finalRunStillFails ? [dataCase] : [],
@@ -238,7 +249,35 @@ public sealed class MergeTrainPrefixBisectionTests
             var dropped = Assert.Single(saved.Dropped!);
             Assert.Equal(dataCase, dropped.Identity);
             Assert.Equal(finalRunStillFails ? "unselectable-identity" : "superseded-by-passing-rerun", dropped.Reason);
-            Assert.Equal([finalRunStillFails ? rerun : first], dropped.TrxPaths);
+            Assert.Equal([retainedDroppedPath], dropped.TrxPaths);
+        });
+    }
+
+    [Fact]
+    public void AmbiguousRetainedRerunArtifactsAreUnavailable()
+    {
+        WithStore((workspace, fixture, store) =>
+        {
+            var first = fixture.WriteTrx((TestName, "Failed"));
+            var rerunPath = WriteDuplicate("rerun");
+            var sameName = WriteDuplicate("other-lane");
+            var receipt = store.SaveGateReceipt(fixture.Receipt with { GateTestResultPaths = [first, rerunPath, sameName] });
+            var row = new AcceptanceLaneFlakeRow(fixture.Members[0].GoalId.Value, receipt.GateAttemptId!, "train",
+                receipt.Identity.TrainTreeRevision, "first", [first], [TestName], "failing-trx", "final", [rerunPath],
+                [TestName], "failing-trx", AcceptanceLaneRerunEvidence.ConfirmedFailure, receipt.CompletedAt);
+
+            var input = MergeTrainBisectionAttempts.SelectFinalInput(receipt, [row]);
+
+            Assert.Empty(input.Tests);
+            Assert.NotNull(input.Unavailable);
+            Assert.Equal("final-run-evidence-inconsistent", input.Unavailable.Reason);
+            Assert.Equal("ambiguous-retained-trx", input.Unavailable.Evidence["detail"]);
+            foreach (var retained in receipt.GateTestResultPaths.Where(path => path.EndsWith("-shared.trx", StringComparison.Ordinal)))
+                Assert.Contains(retained, input.Unavailable.Evidence["trx"]);
+
+            string WriteDuplicate(string directoryName) => MergeTrainFocusedRecheckTests.WriteTrx(
+                Directory.CreateDirectory(Path.Combine(workspace.ExecutionDirectory, directoryName)).FullName,
+                "shared.trx", [(TestName, "Failed")]);
         });
     }
 
