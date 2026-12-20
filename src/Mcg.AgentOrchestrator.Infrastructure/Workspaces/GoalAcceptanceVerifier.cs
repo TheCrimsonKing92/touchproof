@@ -2454,9 +2454,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             CreateGateHeartbeatContext(check, arguments, worktreePath, goalId, stableSlotIndex, environment, true, telemetry.Paths),
             cancellationToken, isMtpLane: true).ConfigureAwait(false);
         elapsed.Stop();
-        AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrxPath, telemetry.Paths[0]);
-        var processPassed = !IsInterrupted(result) && result.ExitCode == 0;
-        GoalAcceptanceVerifierTestTelemetry.EmitMissingTrxReceiptIfNeeded(processPassed, telemetry);
+        AcceptanceLaneResultsDirectory.CompleteInvocationAndReport(invocationTrxPath, telemetry.Paths[0],
+            goalId?.Value, check.Name, stableSlotIndex, result.ChildProcessId, elapsed.Elapsed, _timeProvider, _executionContext);
+        GoalAcceptanceVerifierTestTelemetry.EmitMissingTrxReceiptIfNeeded(!IsInterrupted(result) && result.ExitCode == 0, telemetry);
         var trxEvidence = GoalAcceptanceVerifierTestTelemetry.InspectTrxCompletionEvidence(telemetry.Paths);
         var executedTestCount = trxEvidence.ExecutedTestCount;
         var selectionCoverage = check.IsFocusedEvidenceSelection && executedTestCount != 0

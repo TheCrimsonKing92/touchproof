@@ -59,6 +59,90 @@ public sealed class AcceptanceLaneResultsDirectoryTests
         });
     }
 
+    [Fact]
+    public void CompleteInvocation_retains_a_held_stream_and_publishes_the_trx()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file deletion sharing rules.");
+        InTempDirectory(directory =>
+        {
+            var canonicalTrx = Path.Combine(directory, "lane.trx");
+            var invocationTrx = AcceptanceLaneResultsDirectory.InvocationTrxPath(canonicalTrx);
+            var invocationDirectory = Directory.CreateDirectory(Path.GetDirectoryName(invocationTrx)!).FullName;
+            File.WriteAllText(invocationTrx, "invocation TRX");
+            var heldPath = Path.Combine(invocationDirectory, "trx-stream-held.bin");
+            File.WriteAllBytes(heldPath, [1]);
+            using var held = File.Open(heldPath, FileMode.Open, FileAccess.Read, FileShare.None);
+
+            var retained = AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx);
+
+            Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
+            Assert.True(File.Exists(heldPath));
+            var file = Assert.Single(retained);
+            Assert.Equal(heldPath, file.Path);
+            Assert.False(string.IsNullOrWhiteSpace(file.Reason));
+        });
+    }
+
+    [Fact]
+    public void CompleteInvocation_removes_all_unheld_streams_and_publishes_the_trx()
+    {
+        InTempDirectory(directory =>
+        {
+            var canonicalTrx = Path.Combine(directory, "lane.trx");
+            var invocationTrx = AcceptanceLaneResultsDirectory.InvocationTrxPath(canonicalTrx);
+            var invocationDirectory = Directory.CreateDirectory(Path.GetDirectoryName(invocationTrx)!).FullName;
+            File.WriteAllText(invocationTrx, "invocation TRX");
+            File.WriteAllBytes(Path.Combine(invocationDirectory, "trx-stream-1.bin"), [1]);
+            File.WriteAllBytes(Path.Combine(invocationDirectory, "trx-stream-2.bin"), [2]);
+            File.WriteAllBytes(Path.Combine(invocationDirectory, "trx-stream-3.bin"), [3]);
+
+            var retained = AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx);
+
+            Assert.Empty(retained);
+            Assert.Empty(Directory.EnumerateFiles(invocationDirectory, "trx-stream-*.bin"));
+            Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
+        });
+    }
+
+    [Fact]
+    public void CompleteInvocation_removes_a_stream_released_between_retries()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file deletion sharing rules.");
+        InTempDirectory(directory =>
+        {
+            var canonicalTrx = Path.Combine(directory, "lane.trx");
+            var invocationTrx = AcceptanceLaneResultsDirectory.InvocationTrxPath(canonicalTrx);
+            var invocationDirectory = Directory.CreateDirectory(Path.GetDirectoryName(invocationTrx)!).FullName;
+            File.WriteAllText(invocationTrx, "invocation TRX");
+            var releasedPath = Path.Combine(invocationDirectory, "trx-stream-released.bin");
+            var heldPath = Path.Combine(invocationDirectory, "trx-stream-held.bin");
+            File.WriteAllBytes(releasedPath, [1]);
+            File.WriteAllBytes(heldPath, [2]);
+            using var released = File.Open(releasedPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            using var held = File.Open(heldPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            var heldRetryAttempts = new List<int>();
+
+            var retained = AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx, (path, attempt) =>
+            {
+                if (path == releasedPath)
+                {
+                    Assert.Equal(1, attempt);
+                    released.Dispose();
+                }
+                else
+                {
+                    Assert.Equal(heldPath, path);
+                    heldRetryAttempts.Add(attempt);
+                }
+            });
+
+            Assert.False(File.Exists(releasedPath));
+            Assert.True(File.Exists(heldPath));
+            Assert.Equal(new[] { 1, 2, 3 }, heldRetryAttempts);
+            Assert.Equal(heldPath, Assert.Single(retained).Path);
+        });
+    }
+
     private static void InTempDirectory(Action<string> test)
     {
         var directory = Path.Combine(Path.GetTempPath(), $"lane-results-{Guid.NewGuid():N}");
