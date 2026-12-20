@@ -62,9 +62,8 @@ internal static class GateTestObligationTraitExclusionFollow
                 using var objects = new GitObjectBatchSession(repository!);
                 var (commitId, treeId) = objects.ReadCommit(revision);
                 if (!string.Equals(commitId, revision, StringComparison.OrdinalIgnoreCase)) continue;
-                AcceptanceGateEngineSettings? settings = null;
-                var checks = sourceChecks ?? ReadCandidateChecks(objects, treeId, out settings);
-                if (checks is null) return [];
+                var checks = sourceChecks ?? ReadCandidateChecks(objects, treeId);
+                if (checks?.EngineSettings is not { } settings) return [];
                 var selectors = candidates.Where(selector => GateCheckSelectorMatcher.Grade(selector, checks) ==
                     GateCheckSelectorMatcher.Outcome.NotApplicable).ToArray();
                 if (selectors.Length == 0) return [];
@@ -80,10 +79,8 @@ internal static class GateTestObligationTraitExclusionFollow
         return [];
     }
 
-    private static GateCheckOutcomes? ReadCandidateChecks(GitObjectBatchSession objects, string treeId,
-        out AcceptanceGateEngineSettings? settings)
+    private static GateCheckOutcomes? ReadCandidateChecks(GitObjectBatchSession objects, string treeId)
     {
-        settings = null;
         var config = FindTree(objects, treeId, ["config"]);
         if (config is null || !objects.ReadTree(config).TryGetValue("acceptance-manifest.json", out var manifest) ||
             manifest.IsTree) return null;
@@ -93,18 +90,12 @@ internal static class GateTestObligationTraitExclusionFollow
         var declared = checks.Deserialize<GoalAcceptanceVerifier.AcceptanceManifestCheck[]>(CheckJsonOptions);
         if (declared is null || declared.Any(check => check is null || check.Arguments is null ||
             check.Arguments.Any(argument => argument is null))) return null;
-        if (document.RootElement.TryGetProperty("engine", out var engine))
-        {
-            settings = engine.Deserialize<AcceptanceGateEngineSettings>(CheckJsonOptions);
-            if (settings?.MtpInvocations is not { } invocations || invocations.Any(invocation =>
-                invocation is null || string.IsNullOrWhiteSpace(invocation.Project) || invocation.Arguments is null ||
-                invocation.Arguments.Any(argument => argument is null))) return null;
-        }
-        return new(declared, new Dictionary<string, bool>(StringComparer.Ordinal), false);
+        return new(declared, new Dictionary<string, bool>(StringComparer.Ordinal), false,
+            ReadManifestEngineSettings(document.RootElement));
     }
 
     private static Dictionary<string, (string Key, string Value)[]>? ReadProjectExclusions(GateCheckOutcomes checks,
-        AcceptanceGateEngineSettings? settings)
+        AcceptanceGateEngineSettings settings)
     {
         var projects = new Dictionary<string, (string Key, string Value)[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var check in checks.Declared.Where(check =>
@@ -124,12 +115,12 @@ internal static class GateTestObligationTraitExclusionFollow
     }
 
     private static (string Key, string Value)[]? ReadCheckExclusions(AcceptanceManifestCheck check,
-        AcceptanceGateEngineSettings? settings)
+        AcceptanceGateEngineSettings settings)
     {
         if (AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check))
         {
             var arguments = new List<string>();
-            if (settings?.HasMtpInvocation(check.Project!) == true)
+            if (settings.HasMtpInvocation(check.Project!))
                 arguments.AddRange(settings.ResolveMtpInvocation(check.Project!).Arguments.Skip(1));
             var filter = AcceptanceCheckCommandBuilder.ExtractMtpCompatibleArguments(check.Arguments, arguments);
             if (check.FocusedEvidenceTokens.Count > 0 ||

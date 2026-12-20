@@ -123,7 +123,8 @@ public sealed class GateTestObligationTraitExcludedTests
         {
             Directory.Move(Path.Combine(fixture.WorktreeRoot, ".git"), Path.Combine(fixture.WorktreeRoot, ".git-unreachable"));
             TestClassRenameEvidenceTests.Git(fixture.WorktreeRoot, "init", "-b", "main");
-            Assert.False(GitCli.Run(fixture.WorktreeRoot, "cat-file", "-e", $"{fixture.Candidate}^{{commit}}").Succeeded);
+            Assert.False(InfrastructureTestSupport.RunGitProbe(fixture.WorktreeRoot,
+                ["cat-file", "-e", $"{fixture.Candidate}^{{commit}}"]).Succeeded);
         }
 
         AssertUnexcludedHold(fixture.Evaluate(), "HostTests");
@@ -262,6 +263,30 @@ public sealed class GateTestObligationTraitExcludedTests
         var receipt = fixture.WriteTrainReceipt(candidate);
 
         AssertRevisionExclusion(fixture, candidate, receipt, "OptInTests", OptInReason);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LiveAttempt_UsesAcceptanceOptInExclusionFromExecutionManifest(bool excluded)
+    {
+        using var fixture = new Fixture(["OptInTests"], OptInSource);
+        var candidate = fixture.CommitProductionManifest();
+        if (excluded)
+            File.Copy(Path.Combine(fixture.WorktreeRoot, "config", "acceptance-manifest.json"), fixture.ManifestPath, overwrite: true);
+        var attempt = fixture.WriteBoundAttempt(candidate);
+
+        if (excluded)
+        {
+            AssertRevisionExclusion(fixture, candidate, attempt, "OptInTests", OptInReason);
+        }
+        else
+        {
+            var result = fixture.EvaluateRevision(candidate);
+            AssertUnexcludedHold(result, "OptInTests");
+            Assert.Equal(attempt, result.SourceId);
+            fixture.AssertRevisionLanding(candidate, attempt, "OptInTests");
+        }
     }
 
     [Fact]
