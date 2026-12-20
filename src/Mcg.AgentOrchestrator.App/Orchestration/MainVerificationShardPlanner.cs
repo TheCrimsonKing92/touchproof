@@ -12,11 +12,13 @@ internal sealed class MainVerificationShardPlanner
         IReadOnlyCollection<MainVerificationShardClass> inventory,
         IReadOnlyCollection<string> recentFailures,
         IReadOnlyCollection<MainVerificationShardLanding> landings,
+        int laneCount,
         double targetSeconds)
     {
         ArgumentNullException.ThrowIfNull(inventory);
         ArgumentNullException.ThrowIfNull(recentFailures);
         ArgumentNullException.ThrowIfNull(landings);
+        ArgumentOutOfRangeException.ThrowIfLessThan(laneCount, 1);
         if (!double.IsFinite(targetSeconds) || targetSeconds <= 0)
             throw new ArgumentException("The target cost must be finite and positive.", nameof(targetSeconds));
 
@@ -64,7 +66,7 @@ internal sealed class MainVerificationShardPlanner
             .ThenBy(item => item.Entry.FullName, StringComparer.Ordinal)
             .Select(item => item.Entry);
 
-        return Pack(ordered, targetSeconds);
+        return Pack(ordered, laneCount, targetSeconds);
     }
 
     private static void ValidateClassName(string name, string parameterName)
@@ -74,11 +76,12 @@ internal sealed class MainVerificationShardPlanner
     }
 
     private static IReadOnlyList<MainVerificationShard> Pack(
-        IEnumerable<MainVerificationShardClass> ordered, double targetSeconds)
+        IEnumerable<MainVerificationShardClass> ordered, int laneCount, double targetSeconds)
     {
         var shards = new List<MainVerificationShard>();
-        var classes = new List<string>();
+        var classes = new List<MainVerificationShardClass>();
         double total = 0;
+        double longestClass = 0;
 
         foreach (var entry in ordered)
         {
@@ -89,11 +92,18 @@ internal sealed class MainVerificationShardPlanner
                 continue;
             }
 
-            if (total + entry.EstimatedSeconds > targetSeconds)
+            classes.Add(entry);
+            // The last class assigned to any lane starts at or below the average load.
+            var upperBound = (total + entry.EstimatedSeconds) / laneCount +
+                Math.Max(longestClass, entry.EstimatedSeconds);
+            if (upperBound > targetSeconds && PredictWall(classes, laneCount) > targetSeconds)
+            {
+                classes.RemoveAt(classes.Count - 1);
                 Flush();
-
-            classes.Add(entry.FullName);
+                classes.Add(entry);
+            }
             total += entry.EstimatedSeconds;
+            longestClass = Math.Max(longestClass, entry.EstimatedSeconds);
         }
 
         Flush();
@@ -104,9 +114,32 @@ internal sealed class MainVerificationShardPlanner
             if (classes.Count == 0)
                 return;
 
-            shards.Add(new(Array.AsReadOnly(classes.ToArray()), total));
+            shards.Add(new(Array.AsReadOnly(classes.Select(entry => entry.FullName).ToArray()),
+                PredictWall(classes, laneCount)));
             classes.Clear();
             total = 0;
+            longestClass = 0;
         }
+    }
+
+    private static double PredictWall(IReadOnlyCollection<MainVerificationShardClass> classes, int laneCount)
+    {
+        var loads = new double[Math.Min(laneCount, classes.Count)];
+        double largestLoad = 0;
+        foreach (var entry in classes.OrderByDescending(entry => entry.EstimatedSeconds)
+                     .ThenBy(entry => entry.FullName, StringComparer.Ordinal))
+        {
+            var leastLoaded = 0;
+            for (var lane = 1; lane < loads.Length; lane++)
+            {
+                if (loads[lane] < loads[leastLoaded])
+                    leastLoaded = lane;
+            }
+
+            loads[leastLoaded] += entry.EstimatedSeconds;
+            largestLoad = Math.Max(largestLoad, loads[leastLoaded]);
+        }
+
+        return largestLoad;
     }
 }
