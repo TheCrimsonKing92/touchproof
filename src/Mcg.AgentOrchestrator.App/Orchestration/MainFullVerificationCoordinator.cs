@@ -138,19 +138,21 @@ internal sealed class MainFullVerificationCoordinator(
             if (previous is not null && completed is null) return false;
 
             var interval = rolling?.ReadInterval();
-            if (interval is { IsComplete: false, HasNextShard: false }) return false;
+            // The service pass turns a retryable exhausted interval into a continuing one before it can be overdue.
+            if (interval is { CanRetryUncovered: true }) return false;
+            var continuing = interval is { IsComplete: false, HasNextShard: true };
             var yielded = completed?.Result?.Outcome == MainFullVerificationResult.Yielded;
-            var baseline = interval is { IsComplete: false } ? interval.DueBaseline :
+            var baseline = continuing ? interval!.DueBaseline :
                 interval?.StartedAt ?? (previous is null ? null : IntervalBaseline(previous, yielded));
             if (baseline is null) return false;
             // Each overdue shard hands the freed slot to goal gates until one of them has occupied acceptance.
-            if (interval is { IsComplete: false, NextPosition: > 0 } && completed is not null && !_goalGateSinceShard)
+            if (continuing && interval!.NextPosition > 0 && completed is not null && !_goalGateSinceShard)
                 return false;
 
             var overdue = clock() - baseline.Value - TimeSpan.FromSeconds(intervalSeconds);
             if (overdue < OverdueGrace || (yielded && overdue == OverdueGrace) ||
                 mainTip() is not { } commit || string.IsNullOrWhiteSpace(commit) ||
-                (interval is not { IsComplete: false } &&
+                (!continuing &&
                     (_unavailablePlan?.Commit == commit ||
                         (commit == previous?.Commit ? !yielded : store.Contains(commit, "admitted")))))
                 return false;
@@ -230,21 +232,25 @@ internal sealed class MainFullVerificationCoordinator(
         int waitingGoalGates, Func<bool> capacityAdmitted)
     {
         var interval = admission.ReadInterval();
-        if (interval is { IsComplete: false, HasNextShard: false })
+        // Exhausted without full passing coverage: rerun the uncovered classes, then leave only through a new interval.
+        if (interval is { CanRetryUncovered: true })
+            interval = admission.RetryUncovered(interval, now, progress);
+        if (interval is { IsExhausted: true } &&
+            !MainFullVerificationScheduler.IntervalElapsed(interval.StartedAt, now, cadence))
         {
             admission.ReportIncomplete(interval, now, progress);
             return MainFullVerificationScheduler.Decision.NotDue;
         }
 
-        var newInterval = interval is null || interval.IsComplete;
+        var newInterval = interval is null || interval.IsComplete || interval.IsExhausted;
         var baseline = interval?.StartedAt ?? priorBaseline;
         if (newInterval && !MainFullVerificationScheduler.IntervalElapsed(baseline, now, cadence))
             return MainFullVerificationScheduler.Decision.NotDue;
 
         var commit = mainTip();
         var alreadyRequested = newInterval && commit is not null && store.Contains(commit, "admitted");
-        var decision = MainVerificationRollingAdmission.Decide(interval, commit, alreadyRequested, baseline, now, cadence,
-            waitingGoalGates);
+        var decision = MainVerificationRollingAdmission.Decide(newInterval ? null : interval, commit, alreadyRequested,
+            baseline, now, cadence, waitingGoalGates);
         if (decision == MainFullVerificationScheduler.Decision.NotDue) return decision;
 
         var retryAt = newInterval && _unavailablePlan is { } unavailable && unavailable.Commit == commit

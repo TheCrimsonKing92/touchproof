@@ -186,7 +186,7 @@ public sealed class MainVerificationRollingAdmissionTests
     [InlineData("passed")]
     [InlineData("incomplete")]
     [InlineData("passed-with-unconfirmed")]
-    public void ExhaustedPlanWithMissingPassingCoverageDoesNotReplan(string outcome)
+    public void ExhaustedPlanRetriesOnlyUncoveredClassesOnceThenReplansAfterTheCadence(string outcome)
     {
         using var fixture = new Fixture();
         var plans = 0;
@@ -200,16 +200,83 @@ public sealed class MainVerificationRollingAdmissionTests
         fixture.ExecuteNext([Green], Passed(Green, "Example.OutsideInventory"));
         Assert.Equal(Admit, coordinator.Service(0, () => true));
         fixture.ExecuteNext([Skipped, Red], new(outcome, ExecutedClasses: [Skipped]), expectedAttempt: 2);
+
+        // The retry round reruns only the shard's uncovered classes, in their original grouping, without replanning.
+        string[] uncovered = outcome == "passed" ? [Red] : [Skipped, Red];
+        Assert.True(fixture.Interval.CanRetryUncovered);
+        Assert.False(coordinator.IsOverdue());
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        Assert.Equal(1, fixture.Interval.RetryRounds);
+        Assert.Equal(1, plans);
+        Assert.Single(fixture.Progress, line => line.Contains("result=interval-retry", StringComparison.Ordinal) &&
+            line.Contains($"retryShards=1 uncoveredClasses={uncovered.Length}", StringComparison.Ordinal));
+        fixture.ExecuteNext(uncovered, new(outcome, ExecutedClasses: ["Example.OutsideInventory"]), expectedAttempt: 3);
+
+        // Still uncovered after the retry round: no second retry; a new interval is the only exit, once the cadence elapses.
+        Assert.True(fixture.Interval.IsExhausted);
+        Assert.False(fixture.Interval.CanRetryUncovered);
         fixture.Tip = Second;
         fixture.Now += TimeSpan.FromHours(1);
-        Assert.Equal(NotDue, coordinator.Service(0, () => true));
-        Assert.Equal(NotDue, coordinator.Service(0, () => true));
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        Assert.Equal(2, plans);
+        Assert.Equal(0, fixture.Interval.RetryRounds);
+        Assert.Equal(1, fixture.Interval.NextPosition);
+        fixture.ExecuteNext([Green], Passed(Green));
+        Assert.Equal(4, fixture.Launches.Count);
+    }
 
-        string[] expected = outcome == "passed" ? [Green, Skipped] : [Green];
-        Assert.Equal(expected, fixture.Interval.CoveredClasses);
+    [Fact]
+    public void RetryRoundThatCoversTheRemainingClassesCompletesTheInterval()
+    {
+        using var fixture = new Fixture();
+        var plans = 0;
+        using var coordinator = fixture.Create(_ =>
+        {
+            plans++;
+            return [new([Green], 600), new([Skipped, Red], 600)];
+        });
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext([Green], Passed(Green));
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext([Skipped, Red], new("incomplete", ExecutedClasses: [Skipped, Red]), expectedAttempt: 2);
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext([Skipped, Red], Passed(Skipped, Red), expectedAttempt: 3);
+        coordinator.Poll();
+
+        Assert.True(fixture.Interval.IsComplete);
+        Assert.False(fixture.Interval.IsExhausted);
+        Assert.Equal(NotDue, coordinator.Service(0, () => true));
+        Assert.Equal(1, plans);
+        Assert.Equal(3, fixture.Launches.Count);
+    }
+
+    [Fact]
+    public void ExhaustedRetriedIntervalWaitsForTheCadenceBeforeReplanning()
+    {
+        using var fixture = new Fixture();
+        var plans = 0;
+        using var coordinator = fixture.Create(_ =>
+        {
+            plans++;
+            return [new([Green, Red], 600)];
+        });
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext([Green, Red], new("incomplete", ExecutedClasses: []));
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext([Green, Red], new("incomplete", ExecutedClasses: []), expectedAttempt: 2);
+
+        // The fixture cadence is 60 s and the interval started at the fixture clock; no time has passed.
+        Assert.Equal(NotDue, coordinator.Service(0, () => true));
+        Assert.Equal(NotDue, coordinator.Service(0, () => true));
         Assert.Single(fixture.Progress, line => line.Contains("result=interval-incomplete", StringComparison.Ordinal));
         Assert.Equal(1, plans);
-        Assert.Equal(2, fixture.Launches.Count);
+
+        fixture.Tip = Second;
+        fixture.Now += TimeSpan.FromSeconds(60);
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        Assert.Equal(2, plans);
     }
 
     [Fact]
