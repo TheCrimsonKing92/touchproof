@@ -69,7 +69,8 @@ public static partial class GoalWorktrees
                 catch (Exception ex)
                 {
                     outcome = AdditiveConflictProbeOutcome.Indeterminate;
-                    reason = checkoutAdded ? $"probe-cleanup-failed: {ex.Message}" : $"{reason} cleanup=failed";
+                    reason = checkoutAdded ? $"probe-cleanup-failed: {ex.Message}"
+                        : $"{reason} cleanup=failed cleanup-error={FirstProbeErrorLine(ex.Message)}";
                 }
             }
         }
@@ -198,13 +199,18 @@ public static partial class GoalWorktrees
     private static string FormatProbeGitFailure(string reason, GitCli.GitResult result)
     {
         var exit = result.ProcessStarted ? result.ExitCode.ToString(CultureInfo.InvariantCulture) : "not-started";
-        var error = result.Error.AsSpan();
+        var drain = result.DrainTimedOut ? " drain=timed-out" : string.Empty;
+        return $"{reason} exit={exit} error={FirstProbeErrorLine(result.Error)}{drain}";
+    }
+
+    private static string FirstProbeErrorLine(string message)
+    {
+        var error = message.AsSpan();
         var lineEnd = error.IndexOfAny('\r', '\n');
         if (lineEnd >= 0)
             error = error[..lineEnd];
         error = error.Trim();
-        var drain = result.DrainTimedOut ? " drain=timed-out" : string.Empty;
-        return $"{reason} exit={exit} error={(error.IsEmpty ? "none" : error.ToString())}{drain}";
+        return error.IsEmpty ? "none" : error.ToString();
     }
 
     internal static bool IsAdditiveCheckoutClean(string path, string branch, string head) =>

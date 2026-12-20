@@ -1,3 +1,4 @@
+using System.Text;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static AdditiveConflictGitFixture;
@@ -57,11 +58,16 @@ public sealed class GoalWorktreeTestsRebaseAdditiveConflictMerge
     [Fact(Skip = "Requires Git for Windows path handling.", SkipUnless = nameof(IsWindows))]
     public void AdditiveProbe_DeepVerificationRepository_ReportsContentConflict()
     {
-        var root = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory(MainVerificationCheckoutHostMarker.PurposeDirectoryName),
+        var checkoutPath = Path.Combine(
+            OrchestratorTempRoot.GetPurposeDirectory(MainVerificationCheckoutHostMarker.PurposeDirectoryName),
             Guid.NewGuid().ToString("N"));
-        // The detached probe adds .git/worktrees/<32 characters> to this path. Git for Windows
-        // passes that absolute Git directory to the merge's stash child, which rejects it above 220 bytes.
-        var repository = Path.Combine(root, "repo".PadRight(Math.Max(4, 186 - root.Length - 1), 'x'));
+        // Use main verification's temp-root placement and force the path-length condition.
+        // Git passes the probe's absolute .git/worktrees/<id> as GIT_DIR to merge's stash child.
+        // Git for Windows rejects it only when the path exceeds 220 UTF-8 bytes.
+        const int gitDirectoryLimit = 220;
+        var probeSuffixBytes = Encoding.UTF8.GetByteCount($"/.git/worktrees/{Guid.Empty:N}");
+        var padding = Math.Max(0, gitDirectoryLimit + 1 - probeSuffixBytes - Encoding.UTF8.GetByteCount(checkoutPath));
+        var repository = checkoutPath + new string('x', padding);
         try
         {
             Directory.CreateDirectory(repository);
@@ -89,7 +95,7 @@ public sealed class GoalWorktreeTestsRebaseAdditiveConflictMerge
             Assert.Equal(AdditiveConflictProbeOutcome.Unresolvable, probe.Outcome);
             Assert.Equal(beforeWorktrees, Git(repository, "worktree", "list", "--porcelain"));
         }
-        finally { SharedTestSupport.RemoveTempDirectory(root); }
+        finally { SharedTestSupport.RemoveTempDirectory(repository); }
 
         static void CommitConflictFile(string checkout, string typeName)
         {
