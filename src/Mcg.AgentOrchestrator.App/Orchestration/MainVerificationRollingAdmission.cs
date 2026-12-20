@@ -7,6 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed class MainVerificationRollingAdmission(SqliteRunEventStore events)
 {
     internal const string AdmissionMode = "rolling-shard";
+    // An exhausted interval reruns its uncovered classes this many times before only a new interval can cover them.
+    internal const int MaxCoverageRetryRounds = 1;
     private const string EventType = "conductor.main-verification-interval";
     private long _sequence;
     private Interval? _current;
@@ -14,11 +16,13 @@ internal sealed class MainVerificationRollingAdmission(SqliteRunEventStore event
     internal sealed record Interval(
         Guid Id, DateTimeOffset StartedAt, DateTimeOffset DueBaseline, IReadOnlyList<MainVerificationShard> Plan,
         int NextPosition, IReadOnlyList<string> CoveredClasses, string? Commit = null, int Attempt = 0,
-        bool IncompleteReported = false, string? LastWholeTreePass = null)
+        bool IncompleteReported = false, string? LastWholeTreePass = null, int RetryRounds = 0)
     {
         private IEnumerable<string> Inventory => Plan.SelectMany(shard => shard.Classes);
         internal bool IsComplete => Inventory.All(CoveredClasses.ToHashSet(StringComparer.Ordinal).Contains);
         internal bool HasNextShard => NextPosition < Plan.Count;
+        internal bool IsExhausted => !IsComplete && !HasNextShard;
+        internal bool CanRetryUncovered => IsExhausted && RetryRounds < MaxCoverageRetryRounds;
 
         internal static Interval? Create(IReadOnlyList<MainVerificationShard>? plan, DateTimeOffset now,
             DateTimeOffset dueBaseline, string? lastWholeTreePass)
@@ -93,6 +97,32 @@ internal sealed class MainVerificationRollingAdmission(SqliteRunEventStore event
         var covered = interval.IncludeExecutedClasses(executed);
         if (covered.Count > interval.CoveredClasses.Count)
             Save(interval with { CoveredClasses = covered }, "covered", completion.CompletedAt);
+    }
+
+    // Appends one shard per original shard that still has uncovered classes, keeping each shard's grouping.
+    internal Interval RetryUncovered(Interval interval, DateTimeOffset now, Action<string> progress)
+    {
+        if (!interval.CanRetryUncovered)
+            throw new InvalidOperationException("Main verification interval has no uncovered classes to retry.");
+
+        var covered = interval.CoveredClasses.ToHashSet(StringComparer.Ordinal);
+        var queued = new HashSet<string>(StringComparer.Ordinal);
+        var retry = interval.Plan
+            .Select(shard => (Shard: shard, Classes: shard.Classes.Where(name => !covered.Contains(name) && queued.Add(name)).ToArray()))
+            .Where(candidate => candidate.Classes.Length > 0)
+            .Select(candidate => new MainVerificationShard(candidate.Classes,
+                candidate.Shard.EstimatedSeconds * candidate.Classes.Length / candidate.Shard.Classes.Count))
+            .ToArray();
+        var next = interval with
+        {
+            Plan = interval.Plan.Concat(retry).ToArray(),
+            RetryRounds = interval.RetryRounds + 1,
+            IncompleteReported = false,
+        };
+        progress($"{MainFullVerificationCoordinator.Event} result=interval-retry interval={interval.Id:N} " +
+            $"round={next.RetryRounds} retryShards={retry.Length} uncoveredClasses={queued.Count}");
+        Save(next, "retry-" + next.RetryRounds.ToString(System.Globalization.CultureInfo.InvariantCulture), now);
+        return next;
     }
 
     internal void ReportIncomplete(Interval interval, DateTimeOffset now, Action<string> progress)
