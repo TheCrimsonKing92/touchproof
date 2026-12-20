@@ -465,6 +465,8 @@ internal sealed class MainFullVerificationRunner(
         };
     }
 
+    private const int DiagnosticClassCap = 100;
+
     internal static MainFullVerificationResult ExecuteShard(MainVerificationShard shard,
         Func<IReadOnlySet<string>, AcceptanceVerificationResult> execute,
         Func<AcceptanceVerificationResult, MainFullVerificationResult> conclude)
@@ -484,10 +486,26 @@ internal sealed class MainFullVerificationRunner(
             result = new("incomplete", "verification-skipped");
         else
             result = new("incomplete", executed?.IsSubsetOf(planned) == false ? "shard-scope-exceeded" : "shard-execution-unproven");
-        return result with
+        result = result with
         {
             ExecutedClassCount = executed?.Count,
             ExecutedClasses = executed?.Order(StringComparer.Ordinal).ToArray()
+        };
+
+        if (result.Outcome != "incomplete" || executed is null)
+            return result;
+
+        var missing = planned.Except(executed, StringComparer.Ordinal).ToArray();
+        var unexpected = executed.Except(planned, StringComparer.Ordinal).ToArray();
+        return result with
+        {
+            MissingClasses = missing.Length == 0 ? null :
+                missing.Order(StringComparer.Ordinal).Take(DiagnosticClassCap).ToArray(),
+            MissingClassCount = missing.Length,
+            UnexpectedClasses = unexpected.Length == 0 ? null :
+                unexpected.Order(StringComparer.Ordinal).Take(DiagnosticClassCap).ToArray(),
+            UnexpectedClassCount = unexpected.Length,
+            FullyPassingClasses = ReadFullyPassingClasses(verification, planned, executed)
         };
     }
 
@@ -505,6 +523,31 @@ internal sealed class MainFullVerificationRunner(
                  string.Equals(row.Outcome, "Inconclusive", StringComparison.OrdinalIgnoreCase))).Select(row => row.ClassName));
         }
         return paths.Count > 0 || verification.Passed && !verification.Skipped ? classes : null;
+    }
+
+    private static string[]? ReadFullyPassingClasses(AcceptanceVerificationResult verification,
+        HashSet<string> planned, HashSet<string> executed)
+    {
+        var passing = new HashSet<string>(StringComparer.Ordinal);
+        var nonPassing = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in verification.TestResultPaths ?? [])
+        {
+            var read = AcceptanceTrxFailureReader.ReadClassOutcomes(path);
+            if (read.Status != AcceptanceTrxReadStatus.Readable) return null;
+
+            foreach (var row in read.Rows)
+            {
+                if (string.Equals(row.Outcome, "Passed", StringComparison.OrdinalIgnoreCase))
+                    passing.Add(row.ClassName);
+                else
+                    nonPassing.Add(row.ClassName);
+            }
+        }
+
+        passing.IntersectWith(planned);
+        passing.IntersectWith(executed);
+        passing.ExceptWith(nonPassing);
+        return passing.Count == 0 ? null : passing.Order(StringComparer.Ordinal).ToArray();
     }
 
     internal static MainFullVerificationResult ConcludeAndRecord(AcceptanceVerificationResult verification,
