@@ -29,8 +29,11 @@ internal sealed partial class ConductorDriver
         return MergeTrainOwnChangeIdentityResolver.Attach(GateReadyCandidateProjector.ApplyBaselineRepairHold(result, goal, _soloBaselineRepair), _cohortWorkspace);
     }
 
+    internal GateReadyPartnerMergeBatch? InReviewCohortPartnerMergeBatch => _gateReadyCandidateProjector?.PartnerMergeBatch;
+
     // This projection judges pair compatibility only. It never makes the in-review goal gate-ready.
-    internal GateReadyCandidateProjectionResult ProjectInReviewCohortPartner(Goal goal, ConductorAutonomyPolicy policy)
+    internal GateReadyCandidateProjectionResult ProjectInReviewCohortPartner(
+        Goal goal, ConductorAutonomyPolicy policy, GateReadyPartnerMergeRead? precomputed = null)
     {
         if (MultiRepositoryGoal.Exclusion(goal) is { } repositoryHold) return repositoryHold;
         if (HasActiveOwnerReviewHold(goal, out _, out _))
@@ -45,12 +48,9 @@ internal sealed partial class ConductorDriver
             if (risk is null)
                 return ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.RiskUnknown);
 
-            return MergeTrainOwnChangeIdentityResolver.Attach(_gateReadyCandidateProjector?.Project(new GateReadyCandidateInput(
-                goal.Id,
-                GoalLifecycleState.Verified,
-                true,
-                risk,
-                policy.GetTransitionDecision(GoalLifecycleState.Merged, risk.Value)))
+            var input = new GateReadyCandidateInput(goal.Id, GoalLifecycleState.Verified, true, risk,
+                policy.GetTransitionDecision(GoalLifecycleState.Merged, risk.Value));
+            return MergeTrainOwnChangeIdentityResolver.Attach(_gateReadyCandidateProjector?.Project(input, precomputed)
                 ?? ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.RevisionUnknown), _cohortWorkspace);
         }
         catch { return ExcludedGateReadyCandidate(GateReadyCandidateExclusionReason.RevisionUnknown); }
