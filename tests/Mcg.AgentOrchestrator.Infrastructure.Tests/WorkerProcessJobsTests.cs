@@ -2109,44 +2109,45 @@ public sealed class WorkerProcessJobsTests : IDisposable
     }
 
     [Xunit.Fact(DisplayName = "WorkerProcessJobs_release_waits_for_gate_owned_child_process_tree")]
-    public void WorkerProcessJobsReleaseWaitsForGateOwnedChildProcessTree()
+    public async Task WorkerProcessJobsReleaseWaitsForGateOwnedChildProcessTree()
     {
         if (!OperatingSystem.IsWindows())
         {
             return;
         }
 
-        var directory = Path.Combine(Path.GetTempPath(), "mcg-worker-job-tests");
-        var marker = Path.Combine(directory, Guid.NewGuid().ToString("n") + ".pid");
-        var startSignal = Path.Combine(directory, Guid.NewGuid().ToString("n") + ".go");
-        Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+        var directory = Path.Combine(Path.GetTempPath(), "mcg-worker-job-tests", Guid.NewGuid().ToString("n"));
+        var marker = Path.Combine(directory, "child-ready.pid");
+        Directory.CreateDirectory(directory);
         Process? wrapper = null;
         try
         {
-            wrapper = Process.Start(new ProcessStartInfo
-            {
-                FileName = WorkerShell.Executable,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            }.WithArguments(
-                WorkerShell.BaseArguments().Concat([
-                    $"while (-not (Test-Path -LiteralPath '{startSignal}')) {{ Start-Sleep -Milliseconds 25 }}; " +
-                    "$p = Start-Process ping.exe -ArgumentList '-n 9999 127.0.0.1' -PassThru -WindowStyle Hidden; " +
-                    $"Set-Content -LiteralPath '{marker}' -Value $p.Id; " +
-                    "Start-Sleep -Seconds 9999"
-                ])))
-                ?? throw new InvalidOperationException("Failed to start wrapper process.");
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var watcher = new FileSystemWatcher(directory, Path.GetFileName(marker));
+            watcher.Created += (_, _) => ready.TrySetResult();
+            watcher.Renamed += (_, _) => ready.TrySetResult();
+            watcher.Error += (_, error) => ready.TrySetException(error.GetException());
+            watcher.EnableRaisingEvents = true;
 
-            Assert.True(WorkerProcessJobs.TryRegister(wrapper, "acceptance:test-slot"));
-            File.WriteAllText(startSignal, "go");
-            var childPid = WaitForPidFile(marker);
+            wrapper = WorkerProcessJobs.StartRegisteredOrThrow(
+                CreateIsolatedDotnetProbeStartInfo(marker), "acceptance:test-slot");
+            var wrapperExit = wrapper.WaitForExitAsync();
+            if (File.Exists(marker)) ready.TrySetResult();
+            var first = await TestHangGuard.WaitAsync(Task.WhenAny(ready.Task, wrapperExit), "gate-owned child readiness");
+            if (first == wrapperExit)
+                Assert.Fail($"The probe exited before publishing its child PID. Exit code: {wrapper.ExitCode}.");
+            await ready.Task;
+
+            var childPid = int.Parse(File.ReadAllText(marker), System.Globalization.CultureInfo.InvariantCulture);
+            using var child = Process.GetProcessById(childPid);
+            _ = child.SafeHandle;
+            Assert.True(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
+            Assert.False(wrapper.HasExited);
+            Assert.False(child.HasExited);
             WorkerProcessJobs.Release(wrapper.Id);
 
             Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
-            Assert.True(WaitUntilNotRunning(wrapper.Id, TimeSpan.FromSeconds(2)));
-            Assert.True(WaitUntilNotRunning(childPid, TimeSpan.FromSeconds(2)));
+            await TestHangGuard.WaitAsync(Task.WhenAll(wrapperExit, child.WaitForExitAsync()), "gate-owned process tree exit");
         }
         finally
         {
@@ -2156,8 +2157,7 @@ public sealed class WorkerProcessJobsTests : IDisposable
                 wrapper.Dispose();
             }
 
-            try { File.Delete(marker); } catch { }
-            try { File.Delete(startSignal); } catch { }
+            try { Directory.Delete(directory, recursive: true); } catch { }
         }
     }
 
@@ -3060,33 +3060,6 @@ public sealed class WorkerProcessJobsTests : IDisposable
         startInfo.ArgumentList.Add("spawn-descendant");
         startInfo.ArgumentList.Add(readyPath);
         return startInfo;
-    }
-
-    private static int WaitForPidFile(string path)
-    {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            try
-            {
-                if (File.Exists(path) &&
-                    int.TryParse(File.ReadAllText(path).Trim(), out var pid) &&
-                    pid > 0)
-                {
-                    return pid;
-                }
-            }
-            catch (IOException)
-            {
-                // The writer can still hold the pid file open when it first appears; a sharing
-                // violation here means "not ready yet", not failure — keep polling until the
-                // deadline. (Killed a full acceptance-gate attempt as a flake on 2026-07-25.)
-            }
-
-            Thread.Sleep(50);
-        }
-
-        throw new TimeoutException("Timed out waiting for grandchild pid file.");
     }
 
     private static bool WaitUntilNotRunning(int processId, TimeSpan timeout)

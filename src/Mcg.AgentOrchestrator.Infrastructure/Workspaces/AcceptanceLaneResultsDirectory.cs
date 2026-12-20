@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 using DotnetTestTelemetry = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.DotnetTestTelemetry;
 
@@ -70,7 +71,8 @@ internal static class AcceptanceLaneResultsDirectory
         {
             var now = timeProvider.GetUtcNow();
             var path = AcceptanceGateProgressReporter.QuoteProgressToken(retained.Path);
-            var reason = AcceptanceGateProgressReporter.QuoteProgressToken(retained.Reason.Replace('\r', ' ').Replace('\n', ' '));
+            var reason = AcceptanceGateProgressReporter.QuoteProgressToken(
+                OneLineText.Flatten(retained.Reason, new(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false)));
             AcceptanceGateProgressReporter.Emit(new AcceptanceGateProgress(goalId, "trx-stream-retained", laneName,
                 slotIndex, Environment.ProcessId, childProcessId, now, now, now, elapsed, 0, string.Empty),
                 $"path={path} reason={reason}", executionContext);
