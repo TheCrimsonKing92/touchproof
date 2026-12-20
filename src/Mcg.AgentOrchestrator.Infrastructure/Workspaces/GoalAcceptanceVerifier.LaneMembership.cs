@@ -15,30 +15,15 @@ public sealed partial class GoalAcceptanceVerifier
 
         [System.Text.Json.Serialization.JsonIgnore]
         internal AcceptanceSelectedLaneCosts? SelectedCosts { get; init; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal double? PackerWallSeconds { get; init; }
     }
 
     internal static AcceptanceManifestCheck BuildInfrastructureShardCheck(
         AcceptanceManifestCheck check,
         AcceptanceTestLane lane) =>
-        new()
-        {
-            Name = $"{check.Name}: {lane.Name}",
-            Type = check.Type,
-            Command = check.Command,
-            Project = check.Project,
-            Arguments = [.. check.Arguments, "--filter", lane.Filter],
-            Pattern = check.Pattern,
-            FilePath = check.FilePath,
-            TimeoutMinutes = check.TimeoutMinutes,
-            Advisory = check.Advisory,
-            Runner = check.Runner,
-            EstimatedSerialSeconds = lane.EstimatedSerialSeconds,
-            ExclusiveResourceKeys = lane.ExclusiveResourceKeys,
-            RequiresBuildSystemChange = lane.RequiresBuildSystemChange,
-            IsResolvedInfrastructureLane = true,
-            AllowsEmptySelection = lane.AllowsEmptySelection,
-            SelectedCosts = lane.SelectedCosts
-        };
+        AcceptanceLaneMembership.BuildInfrastructureShardCheck(check, lane);
 
     private static IEnumerable<string> TranslateCheckMtpFilter(
         AcceptanceManifestCheck check, string filter) =>
