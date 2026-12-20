@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using System.Text;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 // Parallel-safe: each test owns a unique temp directory.
@@ -59,27 +62,69 @@ public sealed class AcceptanceLaneResultsDirectoryTests
         });
     }
 
-    [Fact]
-    public void CompleteInvocation_retains_a_held_stream_and_publishes_the_trx()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Foreign_holder_is_recorded_and_sweep_deletes_or_escalates(bool releaseBeforeSweep)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file deletion sharing rules.");
-        InTempDirectory(directory =>
+        await InTempDirectoryAsync(async directory =>
         {
-            var canonicalTrx = Path.Combine(directory, "lane.trx");
-            var invocationTrx = AcceptanceLaneResultsDirectory.InvocationTrxPath(canonicalTrx);
-            var invocationDirectory = Directory.CreateDirectory(Path.GetDirectoryName(invocationTrx)!).FullName;
-            File.WriteAllText(invocationTrx, "invocation TRX");
-            var heldPath = Path.Combine(invocationDirectory, "trx-stream-held.bin");
+            var (invocationTrx, canonicalTrx) = PrepareInvocation(directory);
+            var heldPath = Path.Combine(Path.GetDirectoryName(invocationTrx)!, "trx-stream-held.bin");
             File.WriteAllBytes(heldPath, [1]);
-            using var held = File.Open(heldPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            var unheldPath = Path.Combine(Path.GetDirectoryName(invocationTrx)!, "trx-stream-unheld.bin");
+            File.WriteAllBytes(unheldPath, [2]);
+            var databasePath = Path.Combine(directory, "cleanup.db");
+            var ledger = new AcceptanceStreamCleanupLedger(databasePath);
+            var token = Guid.NewGuid().ToString("N");
+            var readyName = $"Local\\stream-ready-{token}";
+            var releaseName = $"Local\\stream-release-{token}";
+            using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName);
+            using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
+            using var holder = StartStreamHolder(heldPath, readyName, releaseName);
+            Assert.True(ready.WaitOne(TimeSpan.FromSeconds(30)), "The foreign holder did not open its stream.");
+            using var holderProcess = Process.GetProcessById(holder.Id);
+            var holderIdentity = $"{holder.Id}:{holderProcess.ProcessName}";
+            var now = new FixedTimeProvider();
 
-            var retained = AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx);
+            AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx, ledger, now, _ => true);
 
             Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
             Assert.True(File.Exists(heldPath));
-            var file = Assert.Single(retained);
-            Assert.Equal(heldPath, file.Path);
-            Assert.False(string.IsNullOrWhiteSpace(file.Reason));
+            Assert.False(File.Exists(unheldPath));
+            var pending = ReadLedgerRow(databasePath);
+            Assert.Equal(heldPath, pending.Path);
+            Assert.Equal("Pending", pending.State);
+            Assert.Contains(holderIdentity, pending.Holders.Split(','));
+            Assert.False(string.IsNullOrWhiteSpace(pending.Reason));
+
+            // Reopen from disk as the conductor does, then exercise both sides of the deadline.
+            var sweep = new AcceptanceStreamCleanupLedger(databasePath);
+            var deadline = now.GetUtcNow() + AcceptanceStreamCleanupLedger.RetryWindow;
+            sweep.Sweep(deadline.AddTicks(-1));
+            Assert.Equal("Pending", ReadLedgerRow(databasePath).State);
+            if (releaseBeforeSweep)
+            {
+                release.Set();
+                await TestHangGuard.WaitAsync(holder.WaitForExitAsync(CancellationToken.None), "foreign holder exit");
+                sweep.Sweep(deadline.AddTicks(-1));
+                Assert.False(File.Exists(heldPath));
+                Assert.Equal("Deleted", ReadLedgerRow(databasePath).State);
+            }
+            else
+            {
+                sweep.Sweep(deadline);
+                Assert.True(File.Exists(heldPath));
+                var escalated = ReadLedgerRow(databasePath);
+                Assert.Equal("Escalated", escalated.State);
+                Assert.Contains(holderIdentity, escalated.Holders.Split(','));
+
+                release.Set();
+                await TestHangGuard.WaitAsync(holder.WaitForExitAsync(CancellationToken.None), "escalated holder exit");
+                sweep.Sweep(deadline.AddDays(1));
+                Assert.Equal("Escalated", ReadLedgerRow(databasePath).State);
+            }
         });
     }
 
@@ -88,59 +133,159 @@ public sealed class AcceptanceLaneResultsDirectoryTests
     {
         InTempDirectory(directory =>
         {
-            var canonicalTrx = Path.Combine(directory, "lane.trx");
-            var invocationTrx = AcceptanceLaneResultsDirectory.InvocationTrxPath(canonicalTrx);
-            var invocationDirectory = Directory.CreateDirectory(Path.GetDirectoryName(invocationTrx)!).FullName;
-            File.WriteAllText(invocationTrx, "invocation TRX");
+            var (invocationTrx, canonicalTrx) = PrepareInvocation(directory);
+            var invocationDirectory = Path.GetDirectoryName(invocationTrx)!;
             File.WriteAllBytes(Path.Combine(invocationDirectory, "trx-stream-1.bin"), [1]);
             File.WriteAllBytes(Path.Combine(invocationDirectory, "trx-stream-2.bin"), [2]);
             File.WriteAllBytes(Path.Combine(invocationDirectory, "trx-stream-3.bin"), [3]);
 
-            var retained = AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx);
+            var databasePath = Path.Combine(directory, "cleanup.db");
+            AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx,
+                new AcceptanceStreamCleanupLedger(databasePath), TimeProvider.System, _ => true);
 
-            Assert.Empty(retained);
+            Assert.False(File.Exists(databasePath));
             Assert.Empty(Directory.EnumerateFiles(invocationDirectory, "trx-stream-*.bin"));
             Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
         });
     }
 
     [Fact]
-    public void CompleteInvocation_removes_a_stream_released_between_retries()
+    public async Task CompleteInvocation_waits_for_the_owned_descendant_after_the_lane_root_exits()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file deletion sharing rules.");
+        await InTempDirectoryAsync(async directory =>
+        {
+            var (invocationTrx, canonicalTrx) = PrepareInvocation(directory);
+            var heldPath = Path.Combine(Path.GetDirectoryName(invocationTrx)!, "trx-stream-owned.bin");
+            File.WriteAllBytes(heldPath, [1]);
+            var databasePath = Path.Combine(directory, "cleanup.db");
+            var token = Guid.NewGuid().ToString("N");
+            var readyName = $"Local\\stream-ready-{token}";
+            var releaseName = $"Local\\stream-release-{token}";
+            using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName);
+            using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
+            using var lane = StartStreamHolder(heldPath, readyName, releaseName, asDescendant: true);
+            Assert.True(ready.WaitOne(TimeSpan.FromSeconds(30)), "The owned descendant did not open its stream.");
+            await TestHangGuard.WaitAsync(lane.WaitForExitAsync(CancellationToken.None), "lane root exit");
+            Assert.Equal(0, lane.ExitCode);
+            Assert.False(lane.WaitForOwnedTreeExit(TimeSpan.Zero));
+
+            var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var complete = Task.Run(() => AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx,
+                new AcceptanceStreamCleanupLedger(databasePath), TimeProvider.System, timeout =>
+                {
+                    Assert.Equal(TimeSpan.FromSeconds(5), timeout);
+                    waiting.SetResult();
+                    return lane.WaitForOwnedTreeExit(TimeSpan.FromMinutes(2));
+                }));
+            try
+            {
+                await TestHangGuard.WaitAsync(waiting.Task, "invocation entering the owned-tree exit wait");
+                Assert.Equal("invocation TRX", File.ReadAllText(invocationTrx));
+                Assert.True(File.Exists(heldPath));
+            }
+            finally
+            {
+                release.Set();
+                await TestHangGuard.WaitAsync(complete, "invocation completion after descendant exit");
+            }
+
+            Assert.False(File.Exists(heldPath));
+            Assert.False(File.Exists(databasePath));
+            Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
+        });
+    }
+
+    [Fact]
+    public void Unconfirmed_owned_exit_queues_even_an_unheld_stream()
+    {
         InTempDirectory(directory =>
         {
-            var canonicalTrx = Path.Combine(directory, "lane.trx");
-            var invocationTrx = AcceptanceLaneResultsDirectory.InvocationTrxPath(canonicalTrx);
-            var invocationDirectory = Directory.CreateDirectory(Path.GetDirectoryName(invocationTrx)!).FullName;
-            File.WriteAllText(invocationTrx, "invocation TRX");
-            var releasedPath = Path.Combine(invocationDirectory, "trx-stream-released.bin");
-            var heldPath = Path.Combine(invocationDirectory, "trx-stream-held.bin");
-            File.WriteAllBytes(releasedPath, [1]);
-            File.WriteAllBytes(heldPath, [2]);
-            using var released = File.Open(releasedPath, FileMode.Open, FileAccess.Read, FileShare.None);
-            using var held = File.Open(heldPath, FileMode.Open, FileAccess.Read, FileShare.None);
-            var heldRetryAttempts = new List<int>();
+            var (invocationTrx, canonicalTrx) = PrepareInvocation(directory);
+            var path = Path.Combine(Path.GetDirectoryName(invocationTrx)!, "trx-stream-unconfirmed.bin");
+            File.WriteAllBytes(path, [1]);
+            var databasePath = Path.Combine(directory, "cleanup.db");
+            var cleanup = new AcceptanceStreamCleanupLedger(databasePath);
+            var now = new FixedTimeProvider();
 
-            var retained = AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx, (path, attempt) =>
-            {
-                if (path == releasedPath)
-                {
-                    Assert.Equal(1, attempt);
-                    released.Dispose();
-                }
-                else
-                {
-                    Assert.Equal(heldPath, path);
-                    heldRetryAttempts.Add(attempt);
-                }
-            });
+            AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx, cleanup, now, _ => false);
 
-            Assert.False(File.Exists(releasedPath));
-            Assert.True(File.Exists(heldPath));
-            Assert.Equal(new[] { 1, 2, 3 }, heldRetryAttempts);
-            Assert.Equal(heldPath, Assert.Single(retained).Path);
+            Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
+            Assert.True(File.Exists(path));
+            Assert.Equal("Pending", ReadLedgerRow(databasePath).State);
+            cleanup.Sweep(now.GetUtcNow());
+            Assert.False(File.Exists(path));
+            Assert.Equal("Deleted", ReadLedgerRow(databasePath).State);
         });
+    }
+
+    private static RegisteredOwnedProcess StartStreamHolder(
+        string streamPath, string readyName, string releaseName, bool asDescendant = false)
+    {
+        var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe");
+        var holderScript = $$"""
+            $ErrorActionPreference = 'Stop'
+            $file = [IO.File]::Open('{{streamPath.Replace("'", "''")}}', 'Open', 'Read', 'ReadWrite')
+            $ready = [Threading.EventWaitHandle]::OpenExisting('{{readyName}}')
+            $release = [Threading.EventWaitHandle]::OpenExisting('{{releaseName}}')
+            try { [void]$ready.Set(); [void]$release.WaitOne() } finally { $file.Dispose() }
+            """;
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(holderScript));
+        if (asDescendant)
+        {
+            var wrapper = $$"""
+                $ErrorActionPreference = 'Stop'
+                $start = [Diagnostics.ProcessStartInfo]::new('{{powershell.Replace("'", "''")}}',
+                    '-NoLogo -NoProfile -NonInteractive -EncodedCommand {{encoded}}')
+                $start.UseShellExecute = $false
+                $start.CreateNoWindow = $true
+                [void][Diagnostics.Process]::Start($start)
+                """;
+            encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(wrapper));
+        }
+        var startInfo = new ProcessStartInfo(powershell) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded })
+            startInfo.ArgumentList.Add(argument);
+        return WorkerProcessJobs.StartRegisteredOwnedOrThrow(startInfo, "acceptance-stream-cleanup-test");
+    }
+
+    private static (string Path, string State, string Reason, string Holders) ReadLedgerRow(string path)
+    {
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false
+        }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT path, state, reason, holders FROM stream_cleanup";
+        using var reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        var row = (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3));
+        Assert.False(reader.Read());
+        return row;
+    }
+
+    private static (string InvocationTrx, string CanonicalTrx) PrepareInvocation(string directory)
+    {
+        var canonical = Path.Combine(directory, "lane.trx");
+        var invocation = AcceptanceLaneResultsDirectory.InvocationTrxPath(canonical);
+        Directory.CreateDirectory(Path.GetDirectoryName(invocation)!);
+        File.WriteAllText(invocation, "invocation TRX");
+        return (invocation, canonical);
+    }
+
+    private sealed class FixedTimeProvider : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+    }
+
+    private static async Task InTempDirectoryAsync(Func<string, Task> test)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"lane-results-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try { await test(directory); }
+        finally { Directory.Delete(directory, recursive: true); }
     }
 
     private static void InTempDirectory(Action<string> test)

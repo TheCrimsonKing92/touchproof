@@ -147,12 +147,14 @@ internal static class AcceptanceProcessRunner
         bool resolveBareCommand = false,
         JunitCommandEnvironmentInputs? commandEnvironment = null,
         bool suppressDiagnosticCaptures = false,
-        Action<string, string, Task>? captureObserver = null) =>
+        Action<string, string, Task>? captureObserver = null,
+        Action<Func<TimeSpan, bool>>? completeOwnedInvocation = null) =>
         await AcceptanceCheckProcessInvoker.RunAsync(
             arguments, workingDirectory, commandTimeout, forceUtf8ConsoleOutput, cancellationToken,
             timeoutSignal, registrationIdentityReader, new AcceptanceProcessRequest
             {
                 CleanupObserver = cleanupObserver,
+                CompleteOwnedInvocation = completeOwnedInvocation,
                 CommandIdentityObserver = commandIdentityObserver,
                 HeartbeatContext = heartbeatContext,
                 ProgressSink = progressSink,

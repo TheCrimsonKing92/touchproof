@@ -4,13 +4,10 @@ using DotnetTestTelemetry = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceV
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal sealed record RetainedStreamFile(string Path, string Reason);
-
 internal static class AcceptanceLaneResultsDirectory
 {
     internal const string StreamFilePattern = "trx-stream-*.bin";
-    private const int StreamDeleteMaxAttempts = 4;
-    private const int StreamDeleteRetryDelayMilliseconds = 200;
+    private static readonly TimeSpan OwnedExitTimeout = TimeSpan.FromSeconds(5);
 
     internal static (string[] Arguments, string TrxPath) PrepareInvocation(
         AcceptanceManifestCheck check,
@@ -35,69 +32,28 @@ internal static class AcceptanceLaneResultsDirectory
     internal static string InvocationTrxPath(string canonicalTrxPath) =>
         Path.Combine(Path.GetDirectoryName(canonicalTrxPath)!, $"mtp-{Guid.NewGuid():N}", Path.GetFileName(canonicalTrxPath));
 
-    internal static IReadOnlyList<RetainedStreamFile> CompleteInvocation(string invocationTrxPath, string canonicalTrxPath) =>
-        CompleteInvocation(invocationTrxPath, canonicalTrxPath, onSharingViolation: null);
-
-    internal static IReadOnlyList<RetainedStreamFile> CompleteInvocation(
-        string invocationTrxPath, string canonicalTrxPath, Action<string, int>? onSharingViolation)
+    internal static void CompleteInvocation(
+        string invocationTrxPath, string canonicalTrxPath,
+        AcceptanceStreamCleanupLedger cleanup, TimeProvider timeProvider, Func<TimeSpan, bool>? waitForOwnedExit = null)
     {
         var directory = Path.GetDirectoryName(invocationTrxPath)!;
         if (!Directory.Exists(directory))
-            return [];
+            return;
 
+        var ownedTreeExited = waitForOwnedExit?.Invoke(OwnedExitTimeout) ?? true;
         var invocationTiming = LaneSlotTimingReader.PathFor(invocationTrxPath);
         if (File.Exists(invocationTiming))
             File.Move(invocationTiming, LaneSlotTimingReader.PathFor(canonicalTrxPath), overwrite: true);
         if (File.Exists(invocationTrxPath))
             File.Move(invocationTrxPath, canonicalTrxPath, overwrite: true);
 
-        // The caller waits for this invocation's test host and progress monitor to
-        // finish. A sibling invocation owns a different results directory.
-        List<RetainedStreamFile>? retained = null;
         foreach (var stream in Directory.EnumerateFiles(Path.GetFullPath(directory), StreamFilePattern))
         {
-            if (DeleteStreamWithRetry(stream, onSharingViolation) is { } reason)
-                (retained ??= []).Add(new RetainedStreamFile(stream, reason));
-        }
-        return retained is null ? [] : retained.AsReadOnly();
-    }
-
-    internal static void CompleteInvocationAndReport(
-        string invocationTrxPath, string canonicalTrxPath, string? goalId, string laneName,
-        int? slotIndex, int? childProcessId, TimeSpan elapsed, TimeProvider timeProvider,
-        IAcceptanceRunExecutionContext? executionContext)
-    {
-        foreach (var retained in CompleteInvocation(invocationTrxPath, canonicalTrxPath))
-        {
-            var now = timeProvider.GetUtcNow();
-            var path = AcceptanceGateProgressReporter.QuoteProgressToken(retained.Path);
-            var reason = AcceptanceGateProgressReporter.QuoteProgressToken(
-                OneLineText.Flatten(retained.Reason, new(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false)));
-            AcceptanceGateProgressReporter.Emit(new AcceptanceGateProgress(goalId, "trx-stream-retained", laneName,
-                slotIndex, Environment.ProcessId, childProcessId, now, now, now, elapsed, 0, string.Empty),
-                $"path={path} reason={reason}", executionContext);
-        }
-    }
-
-    private static string? DeleteStreamWithRetry(string path, Action<string, int>? onSharingViolation)
-    {
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                File.Delete(path);
-                return null;
-            }
-            catch (IOException exception) when (attempt < StreamDeleteMaxAttempts && (exception.HResult & 0xFFFF) is 32 or 33)
-            {
-                onSharingViolation?.Invoke(path, attempt);
-                Thread.Sleep(StreamDeleteRetryDelayMilliseconds);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
-                                              ArgumentException or NotSupportedException or System.Security.SecurityException)
-            {
-                return exception.Message;
-            }
+            var reason = ownedTreeExited
+                ? AcceptanceStreamCleanupLedger.TryDelete(stream)
+                : "Owned lane process exit was not confirmed before stream cleanup.";
+            if (reason is not null)
+                cleanup.Record(stream, reason, timeProvider.GetUtcNow());
         }
     }
 
