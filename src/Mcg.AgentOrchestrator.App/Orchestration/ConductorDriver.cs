@@ -1263,7 +1263,7 @@ internal sealed partial class ConductorDriver
             GoalLifecycleState.WorkspaceReady => ExecuteDispatchAndStart(goal, goalPrefix, policy, GoalLifecycleState.WorkspaceReady),
             GoalLifecycleState.Dispatched => ExecuteDispatchAndStart(goal, goalPrefix, policy, GoalLifecycleState.Dispatched),
             GoalLifecycleState.Running => ConductorTickStepLedger.MeasureWithinWalk("walk-running-hold-reason", () =>
-                MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, SandboxPreparationStartStatus.HoldReason(goal, runningHoldReason)))),
+                MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, SandboxPreparationStartStatus.HoldReason(goal, runningHoldReason)) { WakeCondition = ConductorHeldVisitMemo.RunningWorkerWakeCondition(goal, runningHoldReason) })),
             GoalLifecycleState.AwaitingVerification => ConductorTickStepLedger.MeasureWithinWalk("walk-hold-entry-holds", () =>
                 MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, AwaitingVerificationHoldReasonBuilder.Build(goal)))),
             GoalLifecycleState.Verifying => ConductorTickStepLedger.MeasureWalkSubstep("hold-verifying", () => ExecuteVerifying(goal, goalPrefix, policy)),

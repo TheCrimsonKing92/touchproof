@@ -1,14 +1,17 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class FocusedEvidenceDeadlineCaptureStep(
     Func<FocusedEvidenceDeadlineCaptureStep.Request, CancellationToken, FocusedEvidenceDeadlineCaptureStep.Values>? compute = null,
-    Func<DateTimeOffset>? utcNow = null)
+    Func<DateTimeOffset>? utcNow = null,
+    Func<FocusedEvidenceDeadlineCaptureStep.Request, FocusedEvidenceDeadlineCaptureStep.Values>? declaredOnly = null)
 {
-    // A launch never waits on the background capture longer than this; past it the tick computes inline.
+    // A launch never waits on the background capture longer than this; past it the tick uses the
+    // declared-check maximum, which never undercuts the selected checks' and costs no check planning.
     internal static readonly TimeSpan PendingBound = TimeSpan.FromSeconds(30);
 
     internal sealed record RequestKey(
@@ -33,17 +36,21 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
 
     internal sealed record Values(double CheckTimeoutSeconds, double GraceSeconds, double CleanupMarginSeconds);
 
-    private sealed record Pending(RequestKey Key, CancellationTokenSource Cancellation, Task<Values> Capture);
+    private sealed record Pending(RequestKey Key, Guid EntryKey, CancellationTokenSource Cancellation, Task<Values> Capture);
 
     private readonly object _gate = new();
+    private readonly Func<DateTimeOffset> _utcNow = utcNow ?? (static () => DateTimeOffset.UtcNow);
     private readonly Dictionary<GoalId, Pending> _pending = [];
     private readonly Dictionary<GoalId, DateTimeOffset> _firstPendingAt = [];
 
-    internal Values? TryTake(Request request)
+    internal Values? TryTake(Request request) => TryTake(request, out _);
+
+    internal Values? TryTake(Request request, out Guid pendingRequestKey)
     {
         lock (_gate)
         {
-            var now = (utcNow ?? (() => DateTimeOffset.UtcNow))();
+            pendingRequestKey = default;
+            var now = _utcNow();
             var goalId = request.Key.GoalId;
             if (_pending.TryGetValue(goalId, out var pending))
             {
@@ -57,7 +64,10 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
                         return pending.Capture.GetAwaiter().GetResult();
                     }
                     if (!PastBound(goalId, now))
+                    {
+                        pendingRequestKey = pending.EntryKey;
                         return null;
+                    }
                 }
 
                 _pending.Remove(goalId);
@@ -67,7 +77,7 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             if (PastBound(goalId, now))
             {
                 _firstPendingAt.Remove(goalId);
-                return (compute ?? Compute)(request, CancellationToken.None);
+                return (declaredOnly ?? ComputeDeclaredOnly)(request);
             }
             _firstPendingAt.TryAdd(goalId, now);
 
@@ -77,9 +87,18 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             // A goal may stop requesting evidence before the tick can observe a fault.
             _ = capture.ContinueWith(static faulted => { _ = faulted.Exception; }, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            _pending.Add(request.Key.GoalId, new(request.Key, cancellation, capture));
+            // Identify the actual capture shared by equivalent compute inputs, including across retries.
+            pendingRequestKey = Guid.NewGuid();
+            _pending.Add(goalId, new(request.Key, pendingRequestKey, cancellation, capture));
             return null;
         }
+    }
+
+    internal bool IsPendingWithinBound(GoalId goalId, Guid requestKey)
+    {
+        lock (_gate)
+            return _pending.TryGetValue(goalId, out var pending) &&
+                pending.EntryKey == requestKey && !pending.Capture.IsCompleted && !PastBound(goalId, _utcNow());
     }
 
     internal void Discard(GoalId goalId)
@@ -110,7 +129,12 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             return _pending[goalId].Capture;
     }
 
-    internal static Values Compute(Request capture, CancellationToken cancellationToken)
+    internal static Values ComputeDeclaredOnly(Request capture) => Compute(capture, CancellationToken.None, selectChecks: false);
+
+    internal static Values Compute(Request capture, CancellationToken cancellationToken) =>
+        Compute(capture, cancellationToken, selectChecks: true);
+
+    private static Values Compute(Request capture, CancellationToken cancellationToken, bool selectChecks)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var key = capture.Key;
@@ -128,7 +152,7 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
             {
                 settings ??= AcceptanceGateEngineSettings.Load(worktree, key.ProjectHomeDirectory);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(
+                if (selectChecks && GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(
                         key.FocusedRequest, settings, worktree, out var checks, out _, out _) && checks.Count > 0)
                     selectedTimeout = checks.Max(check => settings.ResolveCheckTimeout(check.TimeoutMinutes));
             }
@@ -150,8 +174,10 @@ internal sealed class FocusedEvidenceDeadlineCaptureStep(
     }
 }
 
-internal sealed class FocusedEvidenceDeadlineCapturePendingException()
+internal sealed class FocusedEvidenceDeadlineCapturePendingException(
+    ConductorHoldWakeCondition.LaunchDeadlineCaptureCompleted wakeCondition)
     : Exception($"{ReasonCode}: waiting for the focused-evidence launch deadline.")
 {
     internal const string ReasonCode = "FOCUSED_EVIDENCE_LAUNCH_PENDING";
+    internal ConductorHoldWakeCondition.LaunchDeadlineCaptureCompleted WakeCondition { get; } = wakeCondition;
 }

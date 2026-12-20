@@ -630,6 +630,6 @@ internal sealed partial class ConductorDriver
             Owner = decision.HoldOwner == ConductorHoldOwner.None &&
                 kind == ConductorParallelAcceptanceAttemptDecisionKind.Running
                 ? ConductorHoldOwner.BackgroundAttempt
-                : decision.HoldOwner
+                : decision.HoldOwner, WakeCondition = decision.WakeCondition
         };
 }

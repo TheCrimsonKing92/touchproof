@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -49,6 +50,56 @@ public sealed class WorkerBuildTreeOutputReuseTests
     }
 
     [Fact]
+    public async Task MinimalProjectDefinition_KeepsSdkFrameworkAndDefaultOutputLayout()
+    {
+        using var fixture = CreateFixture();
+        var root = fixture.RepositoryRoot;
+        var forbiddenElements = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "OutputPath", "OutDir", "BaseOutputPath", "IntermediateOutputPath", "BaseIntermediateOutputPath",
+            "ArtifactsPath", "UseArtifactsOutput", "ArtifactsPivots", "ArtifactsProjectName",
+            "AppendTargetFrameworkToOutputPath", "AppendRuntimeIdentifierToOutputPath",
+            "TargetFrameworks", "RuntimeIdentifier", "RuntimeIdentifiers", "UseSharedCompilation", "CscToolPath",
+            "CscToolExe", "DisableImplicitFrameworkReferences", "EnableDefaultCompileItems", "Target", "Import"
+        };
+
+        foreach (var project in new[] { Project, OtherProject })
+        {
+            var definition = ReadDefinition(project, WorkerBuildMinimalProjectDefinition.ProjectText);
+            Assert.Equal("Microsoft.NET.Sdk", (string?)definition.Attribute("Sdk"));
+            Assert.Equal("net10.0", Assert.Single(definition.Descendants("TargetFramework")).Value);
+        }
+
+        var properties = ReadDefinition("Directory.Build.props", WorkerBuildMinimalProjectDefinition.RepositoryPropertiesText);
+        Assert.Equal("$(MSBuildThisFileDirectory)NuGet.Config", Assert.Single(properties.Descendants("RestoreConfigFile")).Value);
+
+        const string requestKey = "project-definition";
+        await BuildWithWorkerAsync(fixture, requestKey);
+
+        var invocation = Assert.Single(fixture.ReadJournaledInvocations(), item => item.RequestKey == requestKey);
+        // The journal covers the two requested projects. BuildWithWorkerAsync also checks the solution publication launch.
+        Assert.Equal(2, invocation.Observations.Count(item => item.Phase == WorkerBuildPhase.CompilerStarted));
+        Assert.NotEmpty(invocation.Children ?? []);
+        fixture.AssertCompilerImages(invocation);
+
+        var (manifest, _) = ReadManifest(fixture);
+        Assert.Contains(Path.Combine("bin", "Feature", "debug", "Feature.dll"), manifest.Keys);
+        Assert.Contains(Path.Combine("bin", "Other", "debug", "Other.dll"), manifest.Keys);
+
+        XElement ReadDefinition(string relativePath, string expected)
+        {
+            var text = File.ReadAllText(Path.Combine(root, relativePath));
+            Assert.Equal(expected, text);
+            var definition = XElement.Parse(text);
+            Assert.Equal("Project", definition.Name.LocalName);
+            Assert.Null(definition.Attribute("InitialTargets"));
+            Assert.Null(definition.Attribute("DefaultTargets"));
+            Assert.DoesNotContain(definition.Descendants(), element => forbiddenElements.Contains(element.Name.LocalName));
+            return definition;
+        }
+    }
+
+    [Fact]
     public async Task TwoTargetWorkerBuild_ProjectFailureMatchesAcrossDeferralSetting()
     {
         using var legacyFixture = CreateFixture(compilerFailure: true);
@@ -93,7 +144,7 @@ public sealed class WorkerBuildTreeOutputReuseTests
     [Fact]
     public void Enrollment_CarriesDeferralSettingFromConductorPolicy()
     {
-        using var fixture = new WorkerBuildRequestFixture(managedHost: true);
+        using var fixture = new WorkerBuildRequestFixture(managedHost: true, compilerMode: WorkerBuildRequestFixture.CompilerMode.Real);
         Assert.True(fixture.Reference.DeferWorkerSolutionPublication);
         var workspace = OrchestratorWorkspace.ForProject("fixture", fixture.RepositoryRoot, dataRootDirectory: fixture.Root)
             with { SqliteStatePath = fixture.StatePath };
@@ -336,8 +387,9 @@ public sealed class WorkerBuildTreeOutputReuseTests
         };
 
     private static WorkerBuildRequestFixture CreateFixture(bool includeOtherInDebugBuild = true, bool compilerFailure = false) => new(
-        extraProject: true, compilerFailure: compilerFailure, seedRepository: root =>
+        extraProject: true, compilerFailure: compilerFailure, compilerMode: WorkerBuildRequestFixture.CompilerMode.Real, seedRepository: root =>
     {
+        WorkerBuildMinimalProjectDefinition.Write(root);
         const string featureId = "{A8AD9F9A-0379-4E30-A6CD-81DE3651191D}";
         const string otherId = "{B8AD9F9A-0379-4E30-A6CD-81DE3651191D}";
         var otherDebugBuild = includeOtherInDebugBuild ? $"{otherId}.Debug|Any CPU.Build.0 = Debug|Any CPU" : "";

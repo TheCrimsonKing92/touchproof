@@ -15,7 +15,8 @@ internal static class AcceptanceCheckProcessInvoker
         CancellationToken cancellationToken,
         CancellationToken timeoutSignal,
         Func<Process, SpawnProcessIdentityReadResult>? registrationIdentityReader,
-        AcceptanceProcessRequest request)
+        AcceptanceProcessRequest request,
+        Func<Task<CaptureLimitResult>, Task<CaptureLimitResult>>? interceptStdoutDrainForTests = null)
     {
         var cleanupObserver = request.CleanupObserver;
         var commandIdentityObserver = request.CommandIdentityObserver;
@@ -255,11 +256,18 @@ internal static class AcceptanceCheckProcessInvoker
                 laneStall?.Complete();
             }
 
-            var captureResults = await GoalAcceptanceVerifierCaptureCustody.CompleteCaptureDrainsAsync(
+            if (interceptStdoutDrainForTests is not null)
+            {
+                captureDrains[0] = interceptStdoutDrainForTests(captureDrains[0]);
+            }
+            var completion = await GoalAcceptanceVerifierCaptureCustody.CompleteCaptureDrainsAsync(
                 process,
                 captureDrains,
                 captureDrainCts,
-                captureSources).ConfigureAwait(false);
+                captureSources,
+                request.SuppressDiagnosticCaptures ? null : commandLine,
+                [stdoutPath, stderrPath]).ConfigureAwait(false);
+            var captureResults = completion.Results;
             captureDrains = null;
             captureDrainCts.Dispose();
             captureDrainCts = null;
@@ -285,8 +293,8 @@ internal static class AcceptanceCheckProcessInvoker
             var stderr = await GoalAcceptanceVerifierCaptureCustody.ReadCapturedFileWithRetryAsync(
                 stderrPath,
                 cappedPaths.Contains(stderrPath)).ConfigureAwait(false);
-            var stdoutBytes = AcceptanceBestEffortFileOperations.TryGetFileLength(stdoutPath);
-            var stderrBytes = AcceptanceBestEffortFileOperations.TryGetFileLength(stderrPath);
+            var stdoutBytes = completion.GetWrittenBytes(0);
+            var stderrBytes = completion.GetWrittenBytes(1);
             elapsed.Stop();
             var captureLimited = captureLimitStop.Stopped;
             timedOut &= !captureLimited;
@@ -298,7 +306,8 @@ internal static class AcceptanceCheckProcessInvoker
                 completedProcessStartedAt = commandIdentityTracker.Identity?.StartedAt ?? completedProcessStartedAt;
                 commandIdentityTracker = null;
             }
-            keepOutputFiles = AcceptanceCaptureDrain.ShouldKeepCaptureFiles(keepCaptureFiles, timedOut, exitCode);
+            keepOutputFiles = keepCaptureFiles is null && completion.CaptureIncomplete ||
+                AcceptanceCaptureDrain.ShouldKeepCaptureFiles(keepCaptureFiles, timedOut, exitCode);
             if (heartbeat is not null)
             {
                 if (heartbeatCts is not null)
@@ -343,7 +352,8 @@ internal static class AcceptanceCheckProcessInvoker
                 LaneStallLimit: timedOut && laneStall is { Stopped: true } ? laneStall.Limit : null, LaneScheduling: sampler?.Summary())
             {
                 StandardOutput = stdout, ResolvedCommandPath = resolvedCommandPath,
-                LaneToolResolution = heartbeatContext?.RequiresAcceptanceLease == true ? new() : null
+                LaneToolResolution = heartbeatContext?.RequiresAcceptanceLease == true ? new() : null,
+                CaptureIncomplete = completion.CaptureIncomplete
             };
         }
         catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)

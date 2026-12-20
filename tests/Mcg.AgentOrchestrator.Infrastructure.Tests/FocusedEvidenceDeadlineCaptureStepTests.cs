@@ -9,6 +9,7 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
 {
     private const string CandidateSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     private static readonly FocusedEvidenceDeadlineCaptureStep.Values Deadline = new(4321, 77, 19);
+    private static readonly FocusedEvidenceDeadlineCaptureStep.Values Declared = new(5400, 77, 19);
     private static readonly DateTimeOffset StartedAt = new(2026, 12, 12, 0, 0, 0, TimeSpan.Zero);
 
     [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -83,28 +84,33 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
     }
 
     [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
-    public void TryTake_CapturePendingPastBound_ComputesInlineInsteadOfHolding()
+    public void TryTake_CapturePendingPastBound_ReturnsDeclaredMaximumWithoutPlanningChecks()
     {
         var now = StartedAt;
         var release = new ManualResetEventSlim();
+        var started = new ManualResetEventSlim();
         var computed = 0;
         var step = new FocusedEvidenceDeadlineCaptureStep((_, token) =>
         {
             if (Interlocked.Increment(ref computed) == 1)
+            {
+                started.Set();
                 release.Wait(token);
+            }
             return Deadline;
-        }, () => now);
+        }, () => now, _ => Declared);
         var goal = GoalId.New();
         var request = CaptureRequest(goal, "batch-1", "round-1", null, 1);
         try
         {
             Assert.Null(step.TryTake(request));
-            now += FocusedEvidenceDeadlineCaptureStep.PendingBound - TimeSpan.FromSeconds(1);
+            Assert.True(started.Wait(TestHangGuard.HangSafetyBound), "Background capture did not start.");
+            now +=FocusedEvidenceDeadlineCaptureStep.PendingBound - TimeSpan.FromSeconds(1);
             Assert.Null(step.TryTake(request));
 
             now += TimeSpan.FromSeconds(1);
-            Assert.Equal(Deadline, step.TryTake(request));
-            Assert.Equal(2, computed);
+            Assert.Equal(Declared, step.TryTake(request));
+            Assert.Equal(1, computed);
         }
         finally { release.Set(); }
     }

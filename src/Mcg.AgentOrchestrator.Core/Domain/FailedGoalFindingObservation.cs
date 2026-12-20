@@ -17,6 +17,8 @@ public sealed record FailedGoalFindingObservation(
     FindingEvidenceReviewContinuation? EvidenceContinuation = null,
     FindingEvidenceBatchClosure? BatchClosure = null)
 {
+    public Conductor.ConductorHoldWakeCondition? WakeCondition { get; init; }
+
     public static FailedGoalFindingObservation None { get; } = new(
         FailedGoalFindingObservationKind.None,
         null,

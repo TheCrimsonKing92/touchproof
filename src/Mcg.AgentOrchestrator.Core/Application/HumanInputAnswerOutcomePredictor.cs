@@ -190,6 +190,8 @@ internal static class PassingVerificationCompletion
         if (PlannerEvidenceRecorder.IsObsoletePlannerEvidenceRound(goal, task)) return false;
         if (task.Status == WorkTaskStatus.Completed ||
             verification is not { Succeeded: true }) return false;
+        if (verification.EvidenceSource == VerificationEvidenceSource.Dispatch && task.LastDispatch is { } dispatch &&
+            HasStaleDispatchTimestamps(verification, dispatch.DispatchedAt)) return false;
 
         var terminalContract = WorkerResultBlockers.AssessSubscriptionVerification(task, verification);
         if (!terminalContract.AllowsCompletion ||
@@ -216,6 +218,45 @@ internal static class PassingVerificationCompletion
 
         return true;
     }
+
+    internal static bool HasMismatchedDispatchAttempt(TaskVerificationRecord verification, DateTimeOffset currentDispatchAt) =>
+        verification.DispatchAttemptAt is { } attemptAt && attemptAt != currentDispatchAt;
+
+    private static bool HasStaleDispatchTimestamps(TaskVerificationRecord verification, DateTimeOffset currentDispatchAt) =>
+        HasMismatchedDispatchAttempt(verification, currentDispatchAt) ||
+        (verification.DispatchStartedAt is { } startedAt && startedAt < currentDispatchAt);
+
+    internal static string? GetStaleDispatchEntryNote(
+        TaskSpec task, TaskVerificationRecord verification, TaskDispatchRecord dispatch)
+    {
+        // An old process may finish after a retry with the identical command and directory.
+        // Reject it before assigning current candidate context, recording findings or verdicts.
+        if (IsStaleVerificationRoleDispatch(task, verification, dispatch))
+            return "Ignored stale verification-role dispatch completion; current attempt is unchanged.";
+
+        if (task.RequiredRole != AgentRole.Planner && HasMismatchedDispatchAttempt(verification, dispatch.DispatchedAt))
+            return "Ignored dispatch completion for a different attempt; current attempt is unchanged.";
+
+        return null;
+    }
+
+    internal static bool RejectStaleDispatchCompletion(
+        TaskVerificationRecord verification, TaskDispatchRecord dispatch, Action<string> recordNote)
+    {
+        if (!HasStaleDispatchTimestamps(verification, dispatch.DispatchedAt)) return false;
+
+        recordNote("Ignored dispatch success with stale attempt timestamps; task status is unchanged.");
+        return true;
+    }
+
+    internal static bool IsStaleVerificationRoleDispatch(
+        TaskSpec task, TaskVerificationRecord verification, TaskDispatchRecord dispatch) =>
+        task.RequiredRole is AgentRole.Reviewer or AgentRole.Tester &&
+        (dispatch.FindingContractVersion is not null || SubscriptionLimitEvidence.IsSubscriptionProviderCliDispatch(dispatch)) &&
+        (HasStaleDispatchTimestamps(verification, dispatch.DispatchedAt) ||
+         (task.LastProcess is { } currentProcess && verification.StandardOutputPath is not null &&
+          (verification.DispatchStartedAt != currentProcess.StartedAt ||
+           !string.Equals(verification.StandardOutputPath, currentProcess.StandardOutputPath, StringComparison.OrdinalIgnoreCase))));
 
     internal static HumanInputDirectiveParseResult? GetPlannerEvidenceBatch(
         TaskSpec task, TaskVerificationRecord verification) =>

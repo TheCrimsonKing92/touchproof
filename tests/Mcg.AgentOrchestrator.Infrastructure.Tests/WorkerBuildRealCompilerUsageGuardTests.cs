@@ -13,6 +13,7 @@ public sealed class WorkerBuildRealCompilerUsageGuardTests
         [ProjectPath + "BuildRequestLauncherContractTests.cs"] = "Real compilation supplies the outcome, exit code and phase baseline for fake-launch parity.",
         [ProjectPath + "WorkerBuildRequestRecoveryTests.cs"] = "An MSBuild gate before CoreCompile verifies managed-host death interrupts the real compiler and preserves its recovery obligation.",
         [ProjectPath + "WorkerBuildRequestStructuralIntegrationTests.cs"] = "Real compilation feeds structural violation replay and a fresh successful correction.",
+        [ProjectPath + "WorkerBuildTreeOutputReuseTests.cs"] = "Real compilation produces both project assemblies for solution publication and verifies that stored outputs can be restored.",
         [ProjectPath + "NonHomeWorkerBuildEvidenceTests.cs"] = "Real compilation through the prompted command verifies that the host builds the selected solution and the conductor consumes its evidence."
     };
 

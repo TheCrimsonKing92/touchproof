@@ -1073,7 +1073,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             var decision = new PolicyDecisionRecord("pre-review-evidence-launch", "Hold", 0,
                 FocusedEvidenceDeadlineCapturePendingException.ReasonCode, ex.Message,
                 [new("goalId", goal.Id.Value), new("candidateSha", context.CandidateSha!)]);
-            return (null, new ConductorAdvanceOutcome.Held(fromState, decision.Reason) { Decision = decision });
+            return (null, new ConductorAdvanceOutcome.Held(fromState, decision.Reason) { Decision = decision, WakeCondition = ex.WakeCondition });
         }
         catch (Exception ex) when (ex is AcceptanceArtifactWriterLeaseBusyException or PreReviewEvidenceBuildSlotsBusyException)
         {
@@ -1751,7 +1751,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                         target?.Key, target?.WorktreePath, _executionDirectory, target?.ProjectHomeDirectory ?? ProjectHomeDirectory),
                     target?.EngineSettings ?? requestContext?.DeadlineEngineSettings ?? requestContext?.ProjectResolutionSettings);
                 deadline = DeadlineCapture is { } step
-                    ? step.TryTake(request) ?? throw new FocusedEvidenceDeadlineCapturePendingException()
+                    ? step.TryTake(request, out var requestKey) ??
+                        throw new FocusedEvidenceDeadlineCapturePendingException(new(request.Key.GoalId, requestKey))
                     : FocusedEvidenceDeadlineCaptureStep.Compute(request, CancellationToken.None);
             }
 
