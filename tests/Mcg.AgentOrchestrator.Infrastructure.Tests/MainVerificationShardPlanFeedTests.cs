@@ -55,16 +55,10 @@ public sealed class MainVerificationShardPlanFeedTests
 
         Assert.True(plan is not null, string.Join(Environment.NewLine, progress));
         Assert.Collection(plan,
-            first =>
-            {
-                Assert.Equal(new[] { Red, Skipped }, first.Classes);
-                Assert.Equal(3000d, first.EstimatedSeconds);
-            },
-            second =>
-            {
-                Assert.Equal(Green, Assert.Single(second.Classes));
-                Assert.Equal(1500d, second.EstimatedSeconds);
-            });
+            first => Assert.Equal(Red, Assert.Single(first.Classes)),
+            second => Assert.Equal(Skipped, Assert.Single(second.Classes)),
+            third => Assert.Equal(Green, Assert.Single(third.Classes)));
+        Assert.All(plan, shard => Assert.Equal(1500d, shard.EstimatedSeconds));
         Assert.DoesNotContain(plan.SelectMany(shard => shard.Classes), name => name == HostOnly);
         foreach (var shard in plan)
         {
@@ -78,7 +72,7 @@ public sealed class MainVerificationShardPlanFeedTests
     }
 
     [Fact]
-    public void MissingMediansUseTheInventoryMeanAndPackIntoSevenShards()
+    public void MissingMediansUseTheInventoryMeanInThePredictedWall()
     {
         var inventory = Inventory(4000);
         var medians = inventory.Take(3800).ToDictionary(name => name, _ => 5d);
@@ -88,9 +82,9 @@ public sealed class MainVerificationShardPlanFeedTests
         var plan = feed.Plan("candidate");
 
         Assert.NotNull(plan);
-        Assert.Equal(7, plan.Count);
-        Assert.Equal(inventory, plan.SelectMany(shard => shard.Classes).ToArray());
-        Assert.All(plan, shard => Assert.Equal(5d * shard.Classes.Count, shard.EstimatedSeconds));
+        var shard = Assert.Single(plan);
+        Assert.Equal(inventory, shard.Classes);
+        Assert.Equal(870d, shard.EstimatedSeconds);
         Assert.Empty(progress);
     }
 
@@ -118,7 +112,7 @@ public sealed class MainVerificationShardPlanFeedTests
         medians.Add(inventory[5], double.NaN);
         var progress = new List<string>();
 
-        var plan = FromInventory(inventory, medians, progress).Plan("candidate");
+        var plan = FromInventory(inventory, medians, progress, laneCount: 1).Plan("candidate");
 
         Assert.NotNull(plan);
         Assert.Equal(32.5, Assert.Single(plan).EstimatedSeconds);
@@ -136,7 +130,7 @@ public sealed class MainVerificationShardPlanFeedTests
     }
 
     [Fact]
-    public void RealSizeInventoryFitsWithLowFixedCostAndExactCoverage()
+    public void FewHundredClassInventoryPlansOneOrTwoPredictedWallShards()
     {
         var inventory = Inventory(400);
         var medians = inventory.Select((name, index) => (Name: name, Seconds: index < 200 ? 150d : 117d))
@@ -147,12 +141,9 @@ public sealed class MainVerificationShardPlanFeedTests
 
         Assert.True(plan is not null, string.Join(Environment.NewLine, progress));
         Assert.Equal(inventory, plan.SelectMany(shard => shard.Classes).Order(StringComparer.Ordinal).ToArray());
-        Assert.InRange(plan.Count, 1, 25);
-        var classSeconds = medians.Values.Sum();
-        Assert.Equal(53400d, classSeconds);
-        Assert.Equal(classSeconds, plan.Sum(shard => shard.EstimatedSeconds));
-        var fixedSeconds = MainVerificationShardDeadlineBound.PerGateFixedSeconds * plan.Count;
-        Assert.InRange(fixedSeconds / (classSeconds + fixedSeconds), 0d, 0.10);
+        Assert.Equal(53400d, medians.Values.Sum());
+        Assert.InRange(plan.Count, 1, 2);
+        Assert.All(plan, shard => Assert.InRange(shard.EstimatedSeconds, 117d, 2400d));
         Assert.Empty(progress);
     }
 
@@ -416,7 +407,8 @@ public sealed class MainVerificationShardPlanFeedTests
         Enumerable.Range(0, count).Select(index => $"Example.Class{index:D4}Tests").ToArray();
 
     private static MainVerificationShardPlanFeed FromInventory(string[] inventory, Dictionary<string, double> medians,
-        List<string> progress) => new(_ => inventory, () => medians, () => [], () => null, progress.Add);
+        List<string> progress, int laneCount = 23) =>
+        new(_ => (inventory, laneCount), () => medians, () => [], () => null, progress.Add);
 
     private sealed class WholeTreeVerifier(Fixture fixture) : IGoalAcceptanceVerifier
     {
