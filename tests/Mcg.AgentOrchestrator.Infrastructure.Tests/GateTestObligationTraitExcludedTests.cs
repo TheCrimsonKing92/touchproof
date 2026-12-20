@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: private repositories and receipts; console capture is AsyncLocal.
@@ -16,6 +17,15 @@ public sealed class GateTestObligationTraitExcludedTests
             public void First() { }
             [Xunit.Fact, Xunit.Trait("Category", "HostIntegration")]
             public void Second() { }
+        }
+        """;
+    private const string OptInReason = "excluded-by-trait:Category=AcceptanceOptIn";
+    private const string OptInSource = """
+        [Xunit.Trait("Category", "AcceptanceOptIn")]
+        public sealed class OptInTests
+        {
+            [Xunit.Fact]
+            public void Check() { }
         }
         """;
 
@@ -99,7 +109,7 @@ public sealed class GateTestObligationTraitExcludedTests
     [Theory]
     [InlineData("missing-execution")]
     [InlineData("missing-manifest")]
-    [InlineData("different-candidate")]
+    [InlineData("unreadable-candidate")]
     [InlineData("vstest-filter")]
     public void UnknownAppliedExclusion_PreservesHold(string scenario)
     {
@@ -109,10 +119,11 @@ public sealed class GateTestObligationTraitExcludedTests
         if (scenario != "missing-execution") fixture.BindExecution();
         if (scenario == "missing-manifest") File.Delete(fixture.ManifestPath);
         if (scenario == "vstest-filter") fixture.WriteManifest("vstest", ["--filter", "FullyQualifiedName~OtherTests"]);
-        if (scenario == "different-candidate")
+        if (scenario == "unreadable-candidate")
         {
-            TestClassRenameEvidenceTests.Git(fixture.WorktreeRoot, "commit", "--allow-empty", "-m", "Different candidate");
-            Assert.NotEqual(fixture.Candidate, TestClassRenameEvidenceTests.Git(fixture.WorktreeRoot, "rev-parse", "HEAD"));
+            Directory.Move(Path.Combine(fixture.WorktreeRoot, ".git"), Path.Combine(fixture.WorktreeRoot, ".git-unreachable"));
+            TestClassRenameEvidenceTests.Git(fixture.WorktreeRoot, "init", "-b", "main");
+            Assert.False(GitCli.Run(fixture.WorktreeRoot, "cat-file", "-e", $"{fixture.Candidate}^{{commit}}").Succeeded);
         }
 
         AssertUnexcludedHold(fixture.Evaluate(), "HostTests");
@@ -230,6 +241,94 @@ public sealed class GateTestObligationTraitExcludedTests
         fixture.AssertLanding(result, unresolved);
     }
 
+    [Fact]
+    public void TrainReceipt_AcceptanceOptInClass_GradesTraitExcluded()
+    {
+        using var fixture = new Fixture(["OptInTests"], OptInSource);
+        var candidate = fixture.CommitCandidateManifest();
+        var receipt = fixture.WriteTrainReceipt(candidate);
+
+        AssertRevisionExclusion(fixture, candidate, receipt, "OptInTests", OptInReason);
+    }
+
+    [Fact]
+    public void TrainReceipt_HostIntegrationClass_GradesTraitExcluded()
+    {
+        using var fixture = new Fixture(["HostTests"]);
+        var candidate = fixture.CommitCandidateManifest();
+        var receipt = fixture.WriteTrainReceipt(candidate);
+
+        AssertRevisionExclusion(fixture, candidate, receipt, "HostTests", Reason);
+    }
+
+    [Fact]
+    public void TrainReceipt_AbsentClass_PreservesSelectorNotFound()
+    {
+        using var fixture = new Fixture(["OptInTests"], OptInSource);
+        var excludedCandidate = fixture.CommitCandidateManifest();
+        AssertRevisionExclusion(fixture, excludedCandidate, fixture.WriteTrainReceipt(excludedCandidate), "OptInTests", OptInReason);
+
+        var absentCandidate = fixture.CommitSource(HostSource);
+        var receipt = fixture.WriteTrainReceipt(absentCandidate);
+        var result = fixture.EvaluateRevision(absentCandidate);
+
+        AssertUnexcludedHold(result, "OptInTests");
+        Assert.Equal(receipt, result.SourceId);
+        fixture.AssertRevisionLanding(absentCandidate, receipt, "OptInTests");
+    }
+
+    [Theory]
+    [InlineData("train-receipt")]
+    [InlineData("live-attempt")]
+    public void ComposedTreeHeadDiffersFromCandidate_GradesTraitExcluded(string source)
+    {
+        using var fixture = new Fixture(["HostTests"]);
+        var candidate = fixture.CommitCandidateManifest();
+        var composedHead = fixture.CommitSource("public class HostTests { [Xunit.Fact] public void Check() { } }");
+        Assert.NotEqual(candidate, composedHead);
+        Assert.Equal(composedHead, TestClassRenameEvidenceTests.Git(fixture.WorktreeRoot, "rev-parse", "HEAD"));
+
+        var sourceId = source == "train-receipt"
+            ? fixture.WriteTrainReceipt(candidate) : fixture.WriteBoundAttempt(candidate);
+
+        AssertRevisionExclusion(fixture, candidate, sourceId, "HostTests", Reason);
+    }
+
+    [Fact]
+    public void TrainReceipt_ClassWithUntraitedTest_PreservesSelectorNotFound()
+    {
+        using var fixture = new Fixture(["OptInTests"], OptInSource);
+        var excludedCandidate = fixture.CommitCandidateManifest();
+        AssertRevisionExclusion(fixture, excludedCandidate, fixture.WriteTrainReceipt(excludedCandidate), "OptInTests", OptInReason);
+
+        var mixedCandidate = fixture.CommitSource("""
+            public sealed class OptInTests
+            {
+                [Xunit.Fact, Xunit.Trait("Category", "AcceptanceOptIn")]
+                public void OptedIn() { }
+                [Xunit.Fact]
+                public void Ordinary() { }
+            }
+            """);
+        var receipt = fixture.WriteTrainReceipt(mixedCandidate);
+        var result = fixture.EvaluateRevision(mixedCandidate);
+
+        AssertUnexcludedHold(result, "OptInTests");
+        Assert.Equal(receipt, result.SourceId);
+        fixture.AssertRevisionLanding(mixedCandidate, receipt, "OptInTests");
+    }
+
+    private static void AssertRevisionExclusion(Fixture fixture, string candidate, string sourceId, string selector, string reason)
+    {
+        var result = fixture.EvaluateRevision(candidate);
+        Assert.Equal(GateTestObligationEvaluator.Outcome.TraitExcluded, result.Outcome);
+        Assert.Equal(sourceId, result.SourceId);
+        var exclusion = Assert.Single(result.TraitExclusions!);
+        Assert.Equal(selector, exclusion.Selector);
+        Assert.Equal(new[] { reason }, exclusion.Reasons);
+        fixture.AssertRevisionLanding(candidate, sourceId);
+    }
+
     private static void AssertExclusion(Fixture fixture, GateTestObligationEvaluator.Result result)
     {
         var exclusion = Assert.Single(result.TraitExclusions!);
@@ -331,6 +430,79 @@ public sealed class GateTestObligationTraitExcludedTests
 
         internal GateTestObligationEvaluator.Result Evaluate() => Assert.Single(
             GateTestObligationEvaluator.Evaluate(Goal, _evidence.OrchestratorDirectory, Candidate));
+
+        internal string CommitCandidateManifest()
+        {
+            var config = Directory.CreateDirectory(Path.Combine(WorktreeRoot, "config"));
+            File.Copy(ManifestPath, Path.Combine(config.FullName, "acceptance-manifest.json"));
+            TestClassRenameEvidenceTests.Commit(WorktreeRoot, "Candidate acceptance manifest", "config");
+            return TestClassRenameEvidenceTests.Git(WorktreeRoot, "rev-parse", "HEAD");
+        }
+
+        internal string CommitSource(string source)
+        {
+            var path = Path.Combine(Path.GetDirectoryName(Project)!, "HostTests.cs");
+            File.WriteAllText(Path.Combine(WorktreeRoot, path), source);
+            TestClassRenameEvidenceTests.Commit(WorktreeRoot, "Change test source", path);
+            return TestClassRenameEvidenceTests.Git(WorktreeRoot, "rev-parse", "HEAD");
+        }
+
+        internal string WriteTrainReceipt(string candidate)
+        {
+            var attempt = _evidence.WriteAttempt([("UnrelatedTests.Check", "Passed")], candidateSha: candidate);
+            File.Delete(attempt.MetadataPath);
+            Assert.Empty(ProspectiveEvidenceGateResolver.ReadAttempts(_evidence.OrchestratorDirectory, Goal.Id, candidate));
+            var head = TestClassRenameEvidenceTests.Git(WorktreeRoot, "rev-parse", "HEAD");
+            var tree = TestClassRenameEvidenceTests.Git(WorktreeRoot, "rev-parse", $"{head}^{{tree}}");
+            var member = new MergeTrainMemberBinding(Goal.Id, candidate, candidate, ["tests"], [], ChangeRiskTier.Behavior,
+                ConductorTransitionDecision.Auto, "Clean", "NoConflictsDetected", candidate, Goal.AuthoritativeBrief.Version);
+            var peer = member with { GoalId = GoalId.New(), BranchRevision = head, CandidateRevision = head,
+                RebasedTrainHeadRevision = head };
+            var identity = MergeTrainIdentity.Create([member, peer], Candidate, tree, "fixture-manifest");
+            var store = new MergeTrainAcceptanceStore(Path.Combine(_evidence.OrchestratorDirectory, "merge-train-acceptance.db"));
+            var receipt = store.SaveGateReceipt(new MergeTrainReceipt(Guid.NewGuid().ToString("N"), identity,
+                MergeTrainGateOutcome.Passed, DateTimeOffset.UnixEpoch, 1, [], 0, [attempt.TrxPath], ValidForLanding: true));
+            Assert.True(receipt.HasAuthoritativeLandingEvidence);
+            Assert.Equal(receipt.ReceiptId, Assert.Single(GroupedGateReceiptTrxEvidence.ReadPassedReceipts(
+                _evidence.OrchestratorDirectory, Goal.Id, candidate)).ReceiptId);
+            return receipt.ReceiptId;
+        }
+
+        internal string WriteBoundAttempt(string candidate)
+        {
+            var attempt = _evidence.WriteAttempt([("UnrelatedTests.Check", "Passed")], candidateSha: candidate);
+            var metadata = JsonNode.Parse(File.ReadAllText(attempt.MetadataPath))!.AsObject();
+            metadata["executionDirectory"] = _evidence.Root;
+            File.WriteAllText(attempt.MetadataPath, metadata.ToJsonString());
+            var source = Assert.Single(ProspectiveEvidenceGateResolver.ReadAttempts(_evidence.OrchestratorDirectory, Goal.Id, candidate));
+            Assert.Equal(WorktreeRoot, source.WorktreeRoot);
+            Assert.NotEmpty(source.Checks!.Declared);
+            return attempt.Id;
+        }
+
+        internal GateTestObligationEvaluator.Result EvaluateRevision(string candidate) => Assert.Single(
+            GateTestObligationEvaluator.Evaluate(Goal, _evidence.OrchestratorDirectory, candidate));
+
+        internal void AssertRevisionLanding(string candidate, string sourceId, string? unresolved = null)
+        {
+            var workspace = OrchestratorWorkspace.ForDirectory(_evidence.Root, _evidence.Root) with
+            { OrchestratorDirectory = _evidence.OrchestratorDirectory, IntegrationBranch = "main" };
+            AsyncLocalConsoleRouter.Capture(() =>
+            {
+                var landing = LandingExecutor.EvaluatePendingHumanInput(Kernel, Goal, workspace, candidate);
+                if (unresolved is null)
+                {
+                    Assert.Empty(landing.ObligationLines);
+                    Assert.Null(landing.HoldDescription);
+                    return;
+                }
+
+                var line = Assert.Single(landing.ObligationLines);
+                Assert.Equal($"gate test obligation {Assert.Single(Goal.GateTestObligations).Id[..8]} " +
+                    $"(brief v{Goal.AuthoritativeBrief.Version}) selector-not-found: {unresolved}; source {sourceId}", line);
+                Assert.Equal(line, landing.HoldDescription);
+            });
+        }
 
         internal void AssertBaselineHold(params string[] selectors)
         {
