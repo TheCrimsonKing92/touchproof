@@ -13,7 +13,7 @@ internal static class ImpactReplayTrxEvidence
         IReadOnlyDictionary<(string ClassName, string Lane), IReadOnlyList<string>> FailingIdentities) Read(
         ImpactReplayStoredAttempt attempt, IReadOnlyList<AcceptanceTestLane> lanes,
         IReadOnlyList<string> checkNames, IReadOnlyList<AcceptanceTestClassDescriptor> classes,
-        IReadOnlyList<string>? poolLaneNames = null)
+        IReadOnlyList<string>? poolLaneNames = null, ImpactReplaySummaryDurations? summary = null)
     {
         var laneNames = lanes.Select(lane => lane.Name).Concat(poolLaneNames ?? []).ToArray();
         var pathsByLane = laneNames.ToDictionary(name => name, _ => new List<string>(), StringComparer.Ordinal);
@@ -22,8 +22,7 @@ internal static class ImpactReplayTrxEvidence
         var warnings = new List<string>();
         var outcomes = new Dictionary<string, string>(StringComparer.Ordinal);
         var identities = new Dictionary<(string ClassName, string Lane), HashSet<string>>();
-        var summary = new Lazy<FinishedAttemptSummaryReader.AttemptView?>(() =>
-            FinishedAttemptSummaryReader.TryRead(attempt.GoalDirectory, attempt.AttemptId));
+        summary ??= new(attempt.GoalDirectory, attempt.AttemptId);
         foreach (var rawPath in attempt.TestResultPaths.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var path = Path.GetFullPath(rawPath.Replace('\\', Path.DirectorySeparatorChar), attempt.GoalDirectory);
@@ -41,21 +40,16 @@ internal static class ImpactReplayTrxEvidence
                 RecordEvidence(path, matching, fatal, fatal.Length > 0);
                 continue;
             }
-            if (read.Status == AcceptanceTrxReadStatus.Missing)
+            if (read.Status == AcceptanceTrxReadStatus.Missing && summary.FindMissingTrxEntry(path) is { } entry)
             {
-                var relativePath = Path.GetRelativePath(attempt.GoalDirectory, path);
-                if (StorageRetentionMaintenance.IsContainedRelativePath(relativePath) &&
-                    summary.Value is { } view && view.Trx.TryGetValue(relativePath.Replace('\\', '/'), out var entry))
-                {
-                    // The summary records raw test names for Failed rows. Other fatal outcomes survive as counters.
-                    var failed = entry.FailingTests.Count > 0 || AcceptanceTrxOutcomeTaxonomy.HasFatalCounter(name =>
-                        int.TryParse(entry.Counters.GetValueOrDefault(name), NumberStyles.Integer,
-                            CultureInfo.InvariantCulture, out var count) ? count : null);
-                    if (failed && entry.FailingTests.Count == 0)
-                        warnings.Add($"Finished-attempt summary reports a fatal outcome without test identities: {path}");
-                    RecordEvidence(path, matching, entry.FailingTests.Select(failure => failure.Name), failed);
-                    continue;
-                }
+                // The summary records raw test names for Failed rows. Other fatal outcomes survive as counters.
+                var failed = entry.FailingTests.Count > 0 || AcceptanceTrxOutcomeTaxonomy.HasFatalCounter(name =>
+                    int.TryParse(entry.Counters.GetValueOrDefault(name), NumberStyles.Integer,
+                        CultureInfo.InvariantCulture, out var count) ? count : null);
+                if (failed && entry.FailingTests.Count == 0)
+                    warnings.Add($"Finished-attempt summary reports a fatal outcome without test identities: {path}");
+                RecordEvidence(path, matching, entry.FailingTests.Select(failure => failure.Name), failed);
+                continue;
             }
             warnings.Add($"TRX {read.Status}: {path}");
             foreach (var lane in matching) outcomes[lane] = "Incomplete";
