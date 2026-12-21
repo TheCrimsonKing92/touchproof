@@ -75,6 +75,81 @@ public sealed class AcceptanceBalancedLaneLaunchBoundTests
     }
 
     [Fact]
+    public void Pack_LaunchFloorAboveWallModel_ReportsSummedSerializedLaunchSeconds()
+    {
+        AcceptanceTestClassDescriptor[] classes = [new("Fixture.A", "Shared"), new("Fixture.B", "Shared"),
+            new("Fixture.C", null)];
+        var medians = new Dictionary<string, double> { ["Fixture.A"] = 10, ["Fixture.B"] = 20, ["Fixture.C"] = 5 };
+        var costs = AcceptanceClassLaunchCosts.Parse(
+            [SummaryLine("Fixture.A", 0, 30_000), SummaryLine("Fixture.B", 0, 45_000), SummaryLine("Fixture.C", 0, 5_000)]);
+
+        var layout = AcceptanceBalancedLanePacker.Pack(classes, medians, new() { LaneCount = 1 }, launchCosts: costs);
+
+        var lane = Assert.Single(layout.Lanes);
+        Assert.Equal(35, lane.PredictedSeconds);
+        Assert.Equal([30d, 5d], lane.Units.Select(unit => unit.PredictedSeconds));
+        Assert.Equal(80, lane.PredictedWallSeconds);
+        Assert.Equal(classes.Sum(item => costs.SerializedLaunchSecondsFor(item.FullName)), lane.PredictedWallSeconds);
+    }
+
+    [Fact]
+    public void Pack_LaunchFloorRanking_SeparatesEqualSecondsHeavyCreateClass()
+    {
+        var (capOnly, floorAware, _) = PackRankingFixture();
+
+        // Both candidate lanes can take L under the count cap (200 of 400 launches each).
+        Assert.Equal(["Fixture.H", "Fixture.L"], capOnly.Lanes[1].Members);
+        Assert.Equal(["Fixture.H"], floorAware.Lanes[1].Members);
+        Assert.Equal(["Fixture.I", "Fixture.L"], floorAware.Lanes[2].Members);
+        Assert.Equal([300d, 290d, 200d], floorAware.Lanes.Select(lane => lane.PredictedWallSeconds));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Pack_ZeroCreateTimeLaunchCosts_MatchesNoCostLayoutBytes(int launches)
+    {
+        AcceptanceTestClassDescriptor[] classes = [new("Fixture.A", null), new("Fixture.B", null)];
+        var medians = classes.ToDictionary(item => item.FullName, _ => 10d);
+        var settings = new AcceptanceBalancedLanePoolSettings { LaneCount = 1 };
+        var noCosts = AcceptanceBalancedLanePacker.Pack(classes, medians, settings);
+        var expected = JsonSerializer.SerializeToUtf8Bytes(noCosts);
+        var zeroCreate = AcceptanceClassLaunchCosts.Parse(classes.Select(item => SummaryLine(item.FullName, launches, 0)));
+        AcceptanceClassLaunchCosts?[] equivalentCosts = [null, AcceptanceClassLaunchCosts.Empty, zeroCreate];
+
+        foreach (var costs in equivalentCosts)
+        {
+            var layout = AcceptanceBalancedLanePacker.Pack(classes, medians, settings, launchCosts: costs);
+            Assert.Equal(expected, JsonSerializer.SerializeToUtf8Bytes(layout));
+        }
+
+        var positiveCreate = AcceptanceClassLaunchCosts.Parse(
+            classes.Select(item => SummaryLine(item.FullName, launches, 15_000)));
+        var withFloor = AcceptanceBalancedLanePacker.Pack(classes, medians, settings, launchCosts: positiveCreate);
+        Assert.Equal(30, Assert.Single(withFloor.Lanes).PredictedWallSeconds);
+    }
+
+    [Fact]
+    public void Pack_LaunchFloorPlan_MaxWallNoWorseThanCapOnlyPlanWithFloor()
+    {
+        var (capOnly, floorAware, costs) = PackRankingFixture();
+
+        // Pin the pre-floor placement and measure both plans with the same launch floor.
+        Assert.Equal(["Fixture.F"], capOnly.Lanes[0].Members);
+        Assert.Equal(["Fixture.H", "Fixture.L"], capOnly.Lanes[1].Members);
+        Assert.Equal(["Fixture.I"], capOnly.Lanes[2].Members);
+        // For this one-slot fixture, the model wall equals each lane's summed class seconds.
+        double WallWithFloor(AcceptanceBalancedLanePrediction lane) =>
+            Math.Max(lane.PredictedSeconds, lane.Members.Sum(costs.SerializedLaunchSecondsFor));
+
+        var baselineMaxWall = capOnly.Lanes.Max(WallWithFloor);
+        var actualMaxWall = floorAware.Lanes.Max(WallWithFloor);
+        Assert.Equal(319, baselineMaxWall);
+        Assert.Equal(actualMaxWall, floorAware.Lanes.Max(lane => lane.PredictedWallSeconds));
+        Assert.True(actualMaxWall <= baselineMaxWall);
+    }
+
+    [Fact]
     public void ReadFiles_MissingDuplicateAndMalformedInputs_RetainsValidClassTotals()
     {
         var root = Directory.CreateTempSubdirectory("launch-costs-");
@@ -160,6 +235,25 @@ public sealed class AcceptanceBalancedLaneLaunchBoundTests
             Assert.True(replay.NewMaxPredictedWallSeconds <= replay.LaunchUnawareMaxPredictedWallSeconds);
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    private static (AcceptanceBalancedLaneLayout CapOnly, AcceptanceBalancedLaneLayout FloorAware,
+        AcceptanceClassLaunchCosts Costs) PackRankingFixture()
+    {
+        AcceptanceTestClassDescriptor[] classes = [new("Fixture.F", null), new("Fixture.H", null),
+            new("Fixture.I", null), new("Fixture.L", null)];
+        var medians = new Dictionary<string, double>
+            { ["Fixture.F"] = 300, ["Fixture.H"] = 100, ["Fixture.I"] = 100, ["Fixture.L"] = 100 };
+        var settings = new AcceptanceBalancedLanePoolSettings { LaneCount = 3 };
+        var capOnlyCosts = AcceptanceClassLaunchCosts.Parse(
+            [SummaryLine("Fixture.F", 400, 0), SummaryLine("Fixture.H", 100, 0),
+                SummaryLine("Fixture.I", 100, 0), SummaryLine("Fixture.L", 100, 0)]);
+        var costs = AcceptanceClassLaunchCosts.Parse(
+            [SummaryLine("Fixture.F", 400, 0), SummaryLine("Fixture.H", 100, 290_000),
+                SummaryLine("Fixture.I", 100, 0), SummaryLine("Fixture.L", 100, 29_000)]);
+
+        return (AcceptanceBalancedLanePacker.Pack(classes, medians, settings, launchCosts: capOnlyCosts),
+            AcceptanceBalancedLanePacker.Pack(classes, medians, settings, launchCosts: costs), costs);
     }
 
     private static string SummaryLine(string className, long launches, double createMilliseconds = 1000) =>
