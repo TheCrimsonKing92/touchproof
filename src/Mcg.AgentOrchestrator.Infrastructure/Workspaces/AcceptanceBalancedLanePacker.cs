@@ -18,7 +18,8 @@ internal static class AcceptanceBalancedLanePacker
 
     internal static AcceptanceBalancedLaneLayout Pack(IReadOnlyList<AcceptanceTestClassDescriptor> classes,
         IReadOnlyDictionary<string, double> medians, AcceptanceBalancedLanePoolSettings settings,
-        IReadOnlyDictionary<string, AcceptanceLaneWallModel.Input>? modelInputs = null)
+        IReadOnlyDictionary<string, AcceptanceLaneWallModel.Input>? modelInputs = null,
+        AcceptanceClassLaunchCosts? launchCosts = null)
     {
         settings.Validate([]);
         var known = medians.Where(pair => double.IsFinite(pair.Value) && pair.Value >= 0)
@@ -37,6 +38,7 @@ internal static class AcceptanceBalancedLanePacker
                 Members = group.Select(item => item.FullName).Order(StringComparer.Ordinal).ToArray(),
                 Known = group.All(item => known.ContainsKey(item.FullName)),
                 Seconds = group.Sum(item => known.GetValueOrDefault(item.FullName, estimate)),
+                Launches = launchCosts is null ? 0 : group.Sum(item => launchCosts.LaunchesFor(item.FullName)),
                 Wall = new AcceptanceLaneWallModel.Unit(
                     group.Sum(item => known.GetValueOrDefault(item.FullName, estimate)),
                     group.Sum(item => modelInputs?.GetValueOrDefault(item.FullName)?.SlotHeldSeconds ??
@@ -44,6 +46,9 @@ internal static class AcceptanceBalancedLanePacker
             }).ToArray();
         var members = Enumerable.Range(0, Math.Min(settings.LaneCount, units.Length)).Select(_ => new List<string>()).ToArray();
         var totals = new double[members.Length];
+        var launchTotals = new decimal[members.Length];
+        var launchCap = launchCosts is null || members.Length == 0 ? 0 : Math.Max(
+            1.25m * units.Sum(unit => unit.Launches) / members.Length, units.Max(unit => unit.Launches));
         var walls = members.Select(_ => new List<AcceptanceLaneWallModel.Unit>()).ToArray();
         var recordedUnits = members.Select(_ => new List<AcceptanceBalancedLaneUnit>()).ToArray();
         var wallPredictions = new double[members.Length];
@@ -53,13 +58,28 @@ internal static class AcceptanceBalancedLanePacker
                      .ThenBy(item => item.Members[0], StringComparer.Ordinal))
         {
             var currentMax = wallPredictions.DefaultIfEmpty(0).Max();
-            var index = unit.Known
-                ? Enumerable.Range(0, knownLaneCount)
+            int index;
+            if (unit.Known)
+            {
+                var candidates = Enumerable.Range(0, knownLaneCount);
+                if (launchCap > 0)
+                {
+                    var withinCap = candidates.Where(candidate => launchTotals[candidate] + unit.Launches <= launchCap).ToArray();
+                    if (withinCap.Length < knownLaneCount &&
+                        withinCap.Any(candidate => model.Predict(walls[candidate].Append(unit.Wall)) <= currentMax))
+                        candidates = withinCap;
+                }
+                index = candidates
                     .OrderBy(candidate => Math.Max(currentMax, model.Predict(walls[candidate].Append(unit.Wall))))
-                    .ThenBy(candidate => totals[candidate]).ThenBy(candidate => candidate).First()
-                : Enumerable.Range(0, members.Length).OrderBy(lane => totals[lane]).ThenBy(lane => lane).First();
+                    .ThenBy(candidate => totals[candidate]).ThenBy(candidate => candidate).First();
+            }
+            else
+            {
+                index = Enumerable.Range(0, members.Length).OrderBy(lane => totals[lane]).ThenBy(lane => lane).First();
+            }
             members[index].AddRange(unit.Members);
             totals[index] += unit.Seconds;
+            launchTotals[index] += unit.Launches;
             walls[index].Add(unit.Wall);
             recordedUnits[index].Add(new(unit.Name, unit.Wall.RunsAlone ? "collection" : "class",
                 unit.Members, unit.Seconds, model.Predict([unit.Wall])));
