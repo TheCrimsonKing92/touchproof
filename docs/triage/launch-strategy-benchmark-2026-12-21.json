@@ -1,0 +1,419 @@
+{
+  "schemaVersion": 1,
+  "measuredAtUtc": "2026-12-21T04:48:59.9028769+00:00",
+  "commit": "a62f09e891634fc0f7290fc51d2f226a75de05df",
+  "host": {
+    "logicalCores": 24,
+    "osDescription": "Microsoft Windows 10.0.26300",
+    "processArchitecture": "X64",
+    "conditions": "Standalone benchmark with dedicated launch workers and discarded warm-up cells. Other host activity was not controlled."
+  },
+  "launchesPerCell": 512,
+  "smokeLaunchesPerCell": 8,
+  "widths": [
+    1,
+    2,
+    4,
+    8
+  ],
+  "strategies": [
+    "current-lock",
+    "shared-parent-helper",
+    "per-worker-parent-helper",
+    "creator-processes"
+  ],
+  "workloads": [
+    "small-exe",
+    "git"
+  ],
+  "cellOrder": "Width, strategy, workload. Warm-up runs at width 1 with eight launches per strategy and workload.",
+  "cells": [
+    {
+      "strategy": "current-lock",
+      "workload": "small-exe",
+      "width": 1,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 73.5538644,
+      "returnsPerSecond": 6.960885117002772,
+      "createP50Ms": 7.6607,
+      "createP95Ms": 33.7105
+    },
+    {
+      "strategy": "current-lock",
+      "workload": "git",
+      "width": 1,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 34.4686065,
+      "returnsPerSecond": 14.85409629194032,
+      "createP50Ms": 5.0757,
+      "createP95Ms": 11.0221
+    },
+    {
+      "strategy": "shared-parent-helper",
+      "workload": "small-exe",
+      "width": 1,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 44.4324467,
+      "returnsPerSecond": 11.523110655079005,
+      "createP50Ms": 6.2043,
+      "createP95Ms": 8.8736
+    },
+    {
+      "strategy": "shared-parent-helper",
+      "workload": "git",
+      "width": 1,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 27.3951592,
+      "returnsPerSecond": 18.689433277686522,
+      "createP50Ms": 4.5888,
+      "createP95Ms": 8.9139
+    },
+    {
+      "strategy": "per-worker-parent-helper",
+      "workload": "small-exe",
+      "width": 1,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 66.9266837,
+      "returnsPerSecond": 7.650162411976795,
+      "createP50Ms": 7.5706,
+      "createP95Ms": 16.6401
+    },
+    {
+      "strategy": "per-worker-parent-helper",
+      "workload": "git",
+      "width": 1,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 34.6515767,
+      "returnsPerSecond": 14.775662430390938,
+      "createP50Ms": 5.1507,
+      "createP95Ms": 7.4104
+    },
+    {
+      "strategy": "creator-processes",
+      "workload": "small-exe",
+      "width": 1,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 59.2842013,
+      "returnsPerSecond": 8.636364980428606,
+      "createP50Ms": 6.5827,
+      "createP95Ms": 11.4799
+    },
+    {
+      "strategy": "creator-processes",
+      "workload": "git",
+      "width": 1,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 41.481355,
+      "returnsPerSecond": 12.342894777665773,
+      "createP50Ms": 4.9671,
+      "createP95Ms": 16.8656
+    },
+    {
+      "strategy": "current-lock",
+      "workload": "small-exe",
+      "width": 2,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 31.3587428,
+      "returnsPerSecond": 16.327185157435583,
+      "createP50Ms": 7.0538,
+      "createP95Ms": 12.1458
+    },
+    {
+      "strategy": "current-lock",
+      "workload": "git",
+      "width": 2,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 22.495567,
+      "returnsPerSecond": 22.760039789172684,
+      "createP50Ms": 5.4252,
+      "createP95Ms": 13.1614
+    },
+    {
+      "strategy": "shared-parent-helper",
+      "workload": "small-exe",
+      "width": 2,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 24.4775161,
+      "returnsPerSecond": 20.91715507032186,
+      "createP50Ms": 6.7288,
+      "createP95Ms": 14.297
+    },
+    {
+      "strategy": "shared-parent-helper",
+      "workload": "git",
+      "width": 2,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 12.4148834,
+      "returnsPerSecond": 41.240822285934634,
+      "createP50Ms": 4.4751,
+      "createP95Ms": 6.2956
+    },
+    {
+      "strategy": "per-worker-parent-helper",
+      "workload": "small-exe",
+      "width": 2,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 25.1584421,
+      "returnsPerSecond": 20.351021655669214,
+      "createP50Ms": 6.7571,
+      "createP95Ms": 9.0402
+    },
+    {
+      "strategy": "per-worker-parent-helper",
+      "workload": "git",
+      "width": 2,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 12.168391,
+      "returnsPerSecond": 42.076228484111006,
+      "createP50Ms": 4.4856,
+      "createP95Ms": 6.5566
+    },
+    {
+      "strategy": "creator-processes",
+      "workload": "small-exe",
+      "width": 2,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 27.2668617,
+      "returnsPerSecond": 18.777371801464046,
+      "createP50Ms": 6.226,
+      "createP95Ms": 11.2117
+    },
+    {
+      "strategy": "creator-processes",
+      "workload": "git",
+      "width": 2,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 14.3888746,
+      "returnsPerSecond": 35.583046918763195,
+      "createP50Ms": 4.4652,
+      "createP95Ms": 5.8572
+    },
+    {
+      "strategy": "current-lock",
+      "workload": "small-exe",
+      "width": 4,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 12.8361579,
+      "returnsPerSecond": 39.88732485130929,
+      "createP50Ms": 6.739,
+      "createP95Ms": 8.16
+    },
+    {
+      "strategy": "current-lock",
+      "workload": "git",
+      "width": 4,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 6.6371049,
+      "returnsPerSecond": 77.14206837381762,
+      "createP50Ms": 4.4394,
+      "createP95Ms": 6.1594
+    },
+    {
+      "strategy": "shared-parent-helper",
+      "workload": "small-exe",
+      "width": 4,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 12.7001172,
+      "returnsPerSecond": 40.31458859293047,
+      "createP50Ms": 6.7099,
+      "createP95Ms": 16.7405
+    },
+    {
+      "strategy": "shared-parent-helper",
+      "workload": "git",
+      "width": 4,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 7.6013716,
+      "returnsPerSecond": 67.35626501932887,
+      "createP50Ms": 4.911,
+      "createP95Ms": 13.7869
+    },
+    {
+      "strategy": "per-worker-parent-helper",
+      "workload": "small-exe",
+      "width": 4,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 15.9831608,
+      "returnsPerSecond": 32.03371388217529,
+      "createP50Ms": 7.7147,
+      "createP95Ms": 23.9716
+    },
+    {
+      "strategy": "per-worker-parent-helper",
+      "workload": "git",
+      "width": 4,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 9.8351223,
+      "returnsPerSecond": 52.05832570073887,
+      "createP50Ms": 5.2859,
+      "createP95Ms": 25.4902
+    },
+    {
+      "strategy": "creator-processes",
+      "workload": "small-exe",
+      "width": 4,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 14.8689273,
+      "returnsPerSecond": 34.43422579650383,
+      "createP50Ms": 6.5045,
+      "createP95Ms": 18.7398
+    },
+    {
+      "strategy": "creator-processes",
+      "workload": "git",
+      "width": 4,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 7.3351327,
+      "returnsPerSecond": 69.80105486026177,
+      "createP50Ms": 4.6003,
+      "createP95Ms": 12.3995
+    },
+    {
+      "strategy": "current-lock",
+      "workload": "small-exe",
+      "width": 8,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 7.7300312,
+      "returnsPerSecond": 66.23517897314566,
+      "createP50Ms": 7.3821,
+      "createP95Ms": 8.5838
+    },
+    {
+      "strategy": "current-lock",
+      "workload": "git",
+      "width": 8,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 4.3121789,
+      "returnsPerSecond": 118.73347833504774,
+      "createP50Ms": 5.0134,
+      "createP95Ms": 6.3506
+    },
+    {
+      "strategy": "shared-parent-helper",
+      "workload": "small-exe",
+      "width": 8,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 8.6073154,
+      "returnsPerSecond": 59.48428472831378,
+      "createP50Ms": 7.6116,
+      "createP95Ms": 31.2109
+    },
+    {
+      "strategy": "shared-parent-helper",
+      "workload": "git",
+      "width": 8,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 4.4368507,
+      "returnsPerSecond": 115.39716673360229,
+      "createP50Ms": 5.2323,
+      "createP95Ms": 21.2659
+    },
+    {
+      "strategy": "per-worker-parent-helper",
+      "workload": "small-exe",
+      "width": 8,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 9.0634723,
+      "returnsPerSecond": 56.490490956760574,
+      "createP50Ms": 7.5458,
+      "createP95Ms": 33.9578
+    },
+    {
+      "strategy": "per-worker-parent-helper",
+      "workload": "git",
+      "width": 8,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 6.4881514,
+      "returnsPerSecond": 78.91307838469984,
+      "createP50Ms": 5.3614,
+      "createP95Ms": 35.3857
+    },
+    {
+      "strategy": "creator-processes",
+      "workload": "small-exe",
+      "width": 8,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 9.041848,
+      "returnsPerSecond": 56.625592467380564,
+      "createP50Ms": 7.0251,
+      "createP95Ms": 35.3863
+    },
+    {
+      "strategy": "creator-processes",
+      "workload": "git",
+      "width": 8,
+      "launches": 512,
+      "completed": 512,
+      "elapsedSeconds": 4.8175733,
+      "returnsPerSecond": 106.27757339986918,
+      "createP50Ms": 4.8744,
+      "createP95Ms": 25.5525
+    }
+  ],
+  "decisionRule": "Proceed if one alternative reaches at least 1.5 times current-lock returns per second on both workloads at width 4.",
+  "width4Ratios": [
+    {
+      "strategy": "shared-parent-helper",
+      "workload": "small-exe",
+      "ratio": 1.0107117672898327
+    },
+    {
+      "strategy": "shared-parent-helper",
+      "workload": "git",
+      "ratio": 0.8731456964950904
+    },
+    {
+      "strategy": "per-worker-parent-helper",
+      "workload": "small-exe",
+      "ratio": 0.8031050967090313
+    },
+    {
+      "strategy": "per-worker-parent-helper",
+      "workload": "git",
+      "ratio": 0.674837048035488
+    },
+    {
+      "strategy": "creator-processes",
+      "workload": "small-exe",
+      "ratio": 0.8632874208753446
+    },
+    {
+      "strategy": "creator-processes",
+      "workload": "git",
+      "ratio": 0.9048377406996333
+    }
+  ],
+  "decision": "stop",
+  "conclusion": "Treat the remaining limit as inside Windows for this decision and redirect to launch-count reduction (backlog item 6a44cf84)."
+}

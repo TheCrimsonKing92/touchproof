@@ -24,6 +24,7 @@
     <ProjectReference Include="Fixtures\NativeArgumentProbe\Mcg.AgentOrchestrator.NativeArgumentProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\SupervisorLaunchProbe\Mcg.AgentOrchestrator.SupervisorLaunchProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\WorktreeSerializationProbe\Mcg.AgentOrchestrator.WorktreeSerializationProbe.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="Fixtures\LaunchBenchmarkHelper\Mcg.AgentOrchestrator.LaunchBenchmarkHelper.csproj" ReferenceOutputAssembly="false" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.3.2" />
     <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
@@ -52,9 +53,11 @@
     <Compile Remove="Fixtures\NativeArgumentProbe\**\*.cs" />
     <Compile Remove="Fixtures\SupervisorLaunchProbe\**\*.cs" />
     <Compile Remove="Fixtures\WorktreeSerializationProbe\**\*.cs" />
+    <Compile Remove="Fixtures\LaunchBenchmarkHelper\**\*.cs" />
     <Compile Include="StorageRetention\FixtureRootedStorageHealthWriter.cs" />
     <Compile Include="Fixtures\SupervisorLaunchProbe\ProcessImagePathResolver.cs" />
     <Compile Include="Fixtures\SupervisorLaunchProbe\ConductorStartCallerProbe.cs" />
+    <Compile Include="Fixtures\LaunchBenchmarkHelper\LaunchBenchmarkNative.cs" />
     <Content Include="TestData\Fixtures\progressive-review-10bd7223.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TestData\Fixtures\FocusedTrxProjection\retained.trx;TestData\Fixtures\FocusedTrxProjection\retained.ctrf.json"
              CopyToOutputDirectory="PreserveNewest" />
