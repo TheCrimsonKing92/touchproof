@@ -318,7 +318,7 @@ public sealed class GateTestObligationTraitExcludedTests
 
         Assert.DoesNotContain("--filter-not-trait", arguments);
         Assert.Contains("--filter-query", arguments);
-        Assert.Equal("/*/Demo/CheckTests/*Check*/[(Category!=HostIntegration)]",
+        Assert.Equal("/*/Demo/CheckTests/*Check*/[Category!=HostIntegration]",
             arguments[Array.IndexOf(arguments, "--filter-query") + 1]);
     }
 
