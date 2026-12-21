@@ -56,10 +56,15 @@ internal static class MergeTrainBisectionAttempts
                 $"receipt={receipt.ReceiptId} prefix={run.PrefixLength} members={string.Join(',', run.Members)} " +
                 $"tests={string.Join(',', run.Tests)} run={run.Repetition}/{input.Repetitions} verdict={run.Verdict} " +
                 $"run_id={run.RunId} trx={string.Join(',', run.TrxPaths)}", "train-bisection"), token, persistence);
+        var unselectable = result.Evidence?.GetValueOrDefault(MergeTrainPrefixBisection.UnselectableEvidence);
+        if (unselectable is null && result.Reason == MergeTrainPrefixBisection.UnselectableTests)
+            unselectable = MergeTrainPrefixBisection.DescribeUnselectable(
+                result.Dropped?.Where(item => item.Reason == "unselectable-identity").Select(item => item.Identity) ?? []);
+        var rejectionDetail = unselectable is null ? "" : " unselectable=" + unselectable;
         foreach (var member in members)
             ConductorGateProgressLog.TryAppend(writer, member.GoalId.Value,
                 $"receipt={receipt.ReceiptId} {result.Outcome} reason={result.Reason ?? "none"} " +
-                $"source=bisection culprit={result.Member?.GoalId.Value ?? "none"}", "train-bisection-outcome");
+                $"source=bisection culprit={result.Member?.GoalId.Value ?? "none"}{rejectionDetail}", "train-bisection-outcome");
         return result;
     }
 

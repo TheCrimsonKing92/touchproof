@@ -363,17 +363,16 @@ internal sealed partial class ConductorDriver
                     MergeTrainBisectionRunner ?? CreateMergeTrainBisectionRunner(members[0].GoalId), _utcNow(), cancellationToken) : null;
             if (bisection?.OrdinaryFallback == true)
                 return Fallback(OrdinaryFallbackDetail(receipt, attempt), new(composed, receipt, attributed));
-            if (bisection?.Member is { } culprit)
+            if (MergeTrainPrefixBisection.ResolveCulprit(bisection, receipt, workspace.Path, members) is { Member: var culprit } attribution)
             {
-                RecordTrainImplicatedMember(culprit, receipt, bisection.RoutedFailures(receipt).Select(failure => failure.TestName!).ToArray(), "bisection");
+                RecordTrainImplicatedMember(culprit, receipt, attribution.Failures.Select(failure => failure.TestName!).ToArray(), attribution.Source);
                 completeAttributedFailure = () => MergeTrainAttributedFailure.Apply(receipt, culprit,
-                    GetCurrentGoal(goalsById[culprit.GoalId]), "bisection", members.Count, allEjections,
+                    GetCurrentGoal(goalsById[culprit.GoalId]), attribution.Source, members.Count, allEjections,
                     ejection => _mergeTrainAcceptanceStore.RecordEjections(attemptId, [ejection]),
-                    _recordAcceptanceFailure, _cohortKernel.RouteRecordedAcceptanceFailure, bisection.RoutedFailures(receipt));
-                var bisectionEjection = MergeTrainPrefixBisection.CreateEjection(receipt, bisection);
-                allEjections.Add(bisectionEjection);
-                _mergeTrainAcceptanceStore.RecordEjections(attemptId, [bisectionEjection]);
-                AppendTrainEjectionObservation(outerAttemptId ?? attemptId, receipt.Identity, culprit.GoalId, bisectionEjection.Reason, "bisection");
+                    _recordAcceptanceFailure, _cohortKernel.RouteRecordedAcceptanceFailure, attribution.Failures);
+                allEjections.Add(attribution.Ejection);
+                _mergeTrainAcceptanceStore.RecordEjections(attemptId, [attribution.Ejection]);
+                AppendTrainEjectionObservation(outerAttemptId ?? attemptId, receipt.Identity, culprit.GoalId, attribution.Ejection.Reason, attribution.Source);
                 composition = members.Where(member => member.GoalId != culprit.GoalId).ToArray();
                 redDropped = null;
                 if (composition.Count < 2 || attempt == 1)
@@ -382,7 +381,7 @@ internal sealed partial class ConductorDriver
                     return Fallback(OrdinaryFallbackDetail(receipt, attempt), new(composed, receipt, culprit));
                 }
                 pendingRecheck = MergeTrainFocusedRecheckDecision.Plan(receipt, workspace.Path,
-                    culprit, "bisection", MergeTrainRecheckDependencySelector);
+                    culprit, attribution.RecheckSource, MergeTrainRecheckDependencySelector);
                 continue;
             }
             if (attributed is null && !messageSubjectFailure && receipt.Outcome == MergeTrainGateOutcome.Failed && members.Count > 2 && attempt == 0 &&

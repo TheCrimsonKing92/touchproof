@@ -24,8 +24,7 @@ public sealed class PlannerBriefAmendmentHoldOperatorWaitTests
     [InlineData("accept")]
     [InlineData("decline")]
     public Task OperatorPlainAnswer_IsOperatorWaitUntilDisposition(string disposition) =>
-        AssertWaitUntilDisposition("Apply the proposed criterion.", disposition, [],
-            expectedActor: "operator", expectedActorKind: OperatorActorKind.Human);
+        AssertWaitUntilDisposition("Apply the proposed criterion.", disposition);
 
     [Theory]
     [InlineData("accept")]
@@ -110,14 +109,12 @@ public sealed class PlannerBriefAmendmentHoldOperatorWaitTests
         var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
         var notePath = Path.Combine(f.Root, "answer.txt");
         await File.WriteAllTextAsync(notePath, answer);
-        PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(f, workspace,
-            ["--text-file", notePath, "--operator-actor", "author", "--actor-kind", "Agent"]);
-
-        Assert.False(coordinator.ExecutePending(f.Kernel, f.Goal).MutatedGoalState);
-        var rejected = Assert.Single(await intents.ListForGoalAsync(f.Goal.Id.Value));
-        Assert.Equal(OperatorActorKind.Agent, rejected.ActorKind);
-        Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
-        Assert.Contains("leave the request open for the operator", rejected.Outcome);
+        var rejected = Assert.Throws<ArgumentException>(() =>
+            PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(f, workspace,
+                ["--text-file", notePath, "--operator-actor", "author", "--actor-kind", "Agent"]));
+        Assert.Contains("--amendment accept", rejected.Message);
+        Assert.Contains("--amendment decline", rejected.Message);
+        Assert.Empty(await intents.ListForGoalAsync(f.Goal.Id.Value));
         Assert.False(f.Request.IsCompleted);
         Assert.Empty(f.Request.AnswerHistory);
         Assert.Null(f.Kernel.GetPlannerBriefAmendmentRevisionPending(f.Goal.Id));
@@ -133,8 +130,7 @@ public sealed class PlannerBriefAmendmentHoldOperatorWaitTests
         Assert.Empty(ReadPayload(workspace, repository, summary: false).GetProperty("waits").EnumerateArray());
     }
 
-    private static async Task AssertWaitUntilDisposition(string answer, string disposition, string[] attribution,
-        string expectedActor, OperatorActorKind expectedActorKind)
+    private static async Task AssertWaitUntilDisposition(string answer, string disposition)
     {
         using var f = new Fixture(objective: "Implement the current brief.\n\n## Acceptance criteria\n" +
             "- Reproduce the regression.\n");
@@ -142,13 +138,9 @@ public sealed class PlannerBriefAmendmentHoldOperatorWaitTests
         var repository = CreateMigratedStateRepository(workspace.SqliteStatePath);
         var coordinator = OperatorIntentCoordinator.CreateDefault(workspace);
         var notePath = Path.Combine(f.Root, "answer.txt");
-        await File.WriteAllTextAsync(notePath, answer);
-        PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(f, workspace, ["--text-file", notePath, .. attribution]);
-        await ApplyAnswerAsync(coordinator, f, repository);
-        var appliedAnswer = Assert.Single(f.Goal.Timeline.Select(entry => entry.OperatorIntentApplied)
-            .OfType<OperatorIntentAppliedPayload>(), applied => applied.Verb == OperatorIntentVerbs.Answer);
-        Assert.Equal(expectedActor, appliedAnswer.Actor);
-        Assert.Equal(expectedActorKind, appliedAnswer.ActorKind);
+        f.Kernel.SubmitHumanInput(f.Request.Id, answer);
+        await repository.SaveAsync(f.Kernel);
+        await CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory).GetAttentionQueueAsync();
         Assert.Equal(answer, f.Request.Answer);
         Assert.Null(f.Request.AuthoritativeAnswer!.AmendmentDisposition);
 
