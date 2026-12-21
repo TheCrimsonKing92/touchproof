@@ -10,6 +10,9 @@ internal sealed class GateReadyCandidateProjector
     private readonly Func<GoalId, GateReadyLandingScopeObservation> _resolveLandingScope;
     private readonly Func<GoalId, string, string, GateReadyMergeTreeObservation> _readMergeTree;
 
+    // The repository factory binds the single-pair delegate to its repository reader.
+    internal GateReadyPartnerMergeBatch? PartnerMergeBatch => _readMergeTree.Target as GateReadyPartnerMergeBatch;
+
     internal GateReadyCandidateProjector(
         Func<GoalId, GateReadyCandidateRevisionPair> readRevisions,
         Func<GoalId, GateReadyLandingScopeObservation> resolveLandingScope,
@@ -40,7 +43,9 @@ internal sealed class GateReadyCandidateProjector
             throw new InvalidOperationException(
                 $"Goal {goalId.Value[..8]} has no registered worktree.");
 
-        return new GateReadyCandidateProjector(
+        return CreateForRepository(
+            executionDirectory,
+            ResolveWorktree,
             goalId => ConductorGitRevisionReader.ReadRequiredPair(ResolveWorktree(goalId), integrationBranch),
             goalId =>
             {
@@ -50,21 +55,26 @@ internal sealed class GateReadyCandidateProjector
                     result.Files,
                     result.FailureReason);
             },
-            (goalId, branchRevision, mainRevision) =>
-            {
-                var status = gitContext.ReadReviewerMergeTreeStatus(
-                    ResolveWorktree(goalId),
-                    mainRevision,
-                    branchRevision);
-                return new GateReadyMergeTreeObservation(status.IsClean, status.ConflictPaths);
-            });
+            gitContext);
     }
 
-    internal GateReadyCandidateProjectionResult Project(GateReadyCandidateInput input)
+    internal static GateReadyCandidateProjector CreateForRepository(
+        string executionDirectory,
+        Func<GoalId, string> resolveWorktree,
+        Func<GoalId, GateReadyCandidateRevisionPair> readRevisions,
+        Func<GoalId, GateReadyLandingScopeObservation> resolveLandingScope,
+        WorkerGitContext gitContext)
+    {
+        var reader = new GateReadyPartnerMergeBatch(executionDirectory, resolveWorktree, readRevisions, gitContext);
+        return new GateReadyCandidateProjector(readRevisions, resolveLandingScope, reader.ReadMergeTree);
+    }
+
+    internal GateReadyCandidateProjectionResult Project(
+        GateReadyCandidateInput input, GateReadyPartnerMergeRead? precomputed = null)
     {
         ArgumentNullException.ThrowIfNull(input);
 
-        if (!TryReadRevisions(input.GoalId, out var initialRevisions))
+        if (!TryReadRevisions(_readRevisions, input.GoalId, out var initialRevisions))
         {
             return Excluded(GateReadyCandidateExclusionReason.RevisionUnknown);
         }
@@ -114,13 +124,23 @@ internal sealed class GateReadyCandidateProjector
             return Excluded(GateReadyCandidateExclusionReason.ResourcesEmpty);
         }
 
-        GateReadyMergeTreeObservation mergeTree;
+        GateReadyMergeTreeObservation? mergeTree;
         try
         {
-            mergeTree = _readMergeTree(
-                input.GoalId,
-                initialRevisions.BranchRevision!,
-                initialRevisions.MainRevision!);
+            if (precomputed is not null && precomputed.GoalId == input.GoalId &&
+                precomputed.Repository == PartnerMergeBatch?.Repository &&
+                precomputed.MainRevision == initialRevisions.MainRevision &&
+                precomputed.BranchRevision == initialRevisions.BranchRevision)
+            {
+                mergeTree = precomputed.Error is null ? precomputed.Observation : null;
+            }
+            else
+            {
+                mergeTree = _readMergeTree(
+                    input.GoalId,
+                    initialRevisions.BranchRevision!,
+                    initialRevisions.MainRevision!);
+            }
         }
         catch
         {
@@ -139,7 +159,7 @@ internal sealed class GateReadyCandidateProjector
             };
         }
 
-        if (!TryReadRevisions(input.GoalId, out var finalRevisions))
+        if (!TryReadRevisions(_readRevisions, input.GoalId, out var finalRevisions))
         {
             return Excluded(GateReadyCandidateExclusionReason.RevisionUnknown);
         }
@@ -182,14 +202,15 @@ internal sealed class GateReadyCandidateProjector
         return result;
     }
 
-    private bool TryReadRevisions(
+    internal static bool TryReadRevisions(
+        Func<GoalId, GateReadyCandidateRevisionPair> readRevisions,
         GoalId goalId,
         out GateReadyCandidateRevisionPair normalizedRevisions)
     {
         normalizedRevisions = new GateReadyCandidateRevisionPair(null, null);
         try
         {
-            var observed = _readRevisions(goalId);
+            var observed = readRevisions(goalId);
             if (observed is null ||
                 !ConductorGitRevisionReader.TryNormalize(observed.BranchRevision, out var branchRevision) ||
                 !ConductorGitRevisionReader.TryNormalize(observed.MainRevision, out var mainRevision))

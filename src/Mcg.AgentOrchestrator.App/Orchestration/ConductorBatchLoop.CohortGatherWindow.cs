@@ -64,16 +64,10 @@ internal sealed partial class ConductorBatchLoop
         var suppressedPairs = driver.ReadSuppressedGroupedPairs();
         var ineligibleGoalIds = TrainIneligibleCriterionEvidenceGoalIds([ready]);
         var trainImplicatedKeys = driver.ReadTrainImplicatedMemberKeys();
-        var partners = inReview
-            .Where(goal => ConductorMergeTrainSelector.Select(
-                [readyCandidate, new ConductorSpeculativeAcceptanceCandidate(
-                    goal.Id, driver.ProjectInReviewCohortPartner(goal, policy))],
-                suppressedPairFingerprints: suppressedPairs,
-                ineligibleGoalIds: ineligibleGoalIds,
-                trainImplicatedMemberKeys: trainImplicatedKeys) is not null)
-            .Select(goal => goal.Id.Value)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
+        var partners = InReviewCohortPartnerSelector.Select(
+            inReview, readyCandidate, driver.InReviewCohortPartnerMergeBatch,
+            (goal, precomputed) => driver.ProjectInReviewCohortPartner(goal, policy, precomputed),
+            suppressedPairs, ineligibleGoalIds, trainImplicatedKeys);
         var decision = _cohortGatherWindow.Evaluate(
             ready.Id.Value, partners, now, policy.AcceptanceCohortGatherWindowSeconds);
         if (!decision.Hold)
