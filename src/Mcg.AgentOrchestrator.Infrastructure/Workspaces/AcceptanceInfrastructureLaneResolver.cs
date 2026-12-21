@@ -23,10 +23,11 @@ internal static class AcceptanceInfrastructureLaneResolver
     {
         if (settings.BalancedLanePool is not { } pool)
             return new(AcceptanceLaneMembership.ResolveOwnedCollections(settings.InfrastructureTestLanes, worktreePath), null);
-        var inputs = AcceptanceClassDurationHistoryStore.ReadModelInputs(worktreePath, pool.HistoryWindow, out var failureReason);
+        var inputs = AcceptanceClassDurationHistoryStore.ReadModelInputs(worktreePath, pool.HistoryWindow,
+            out var failureReason, out var launchCosts);
         var medians = inputs.ToDictionary(pair => pair.Key, pair => pair.Value.Seconds, StringComparer.Ordinal);
         var expansion = AcceptanceBalancedLaneExpander.Expand(settings.InfrastructureTestLanes,
-            ResolveClassCensus(settings, worktreePath), medians, pool, inputs);
+            ResolveClassCensus(settings, worktreePath), medians, pool, inputs, launchCosts.IsEmpty ? null : launchCosts);
         return expansion with { Layout = expansion.Layout! with { HistoryReadFailure = failureReason }, ClassMedians = medians };
     }
 

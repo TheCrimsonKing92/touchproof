@@ -4,7 +4,7 @@ using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAccepta
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Attempt-scoped observation owner. The layout never feeds back into this attempt's
-// scheduling; only a successful completed attempt contributes duration observations.
+// scheduling; only a successful completed attempt contributes history observations.
 internal sealed class AcceptanceBalancedLanePlanWriter
 {
     private readonly object _sync = new();
@@ -55,6 +55,10 @@ internal sealed class AcceptanceBalancedLanePlanWriter
         var laneName = _plan.Scheduled.FirstOrDefault(name => check.Name.EndsWith(": " + name, StringComparison.Ordinal)) ?? check.Name;
         var names = laneName == layout.ResidualLaneName ? AcceptanceClassDurationResultReader.ReadNames(result.TestResultPaths) : null;
         var durations = result.Passed ? AcceptanceClassDurationResultReader.ReadModelInputs(result.TestResultPaths) : null;
+        var launchCosts = durations is { Count: > 0 }
+            ? AcceptanceClassLaunchCosts.ReadFiles(result.TestResultPaths!
+                .Select(path => Path.ChangeExtension(path, ".launch-lock-summary.txt")))
+            : AcceptanceClassLaunchCosts.Empty;
         lock (_sync)
         {
             if (names is not null)
@@ -63,9 +67,13 @@ internal sealed class AcceptanceBalancedLanePlanWriter
             if (durations is not null)
             {
                 var scheduledLaneCount = _plan.Scheduled.Count;
-                _samples.AddRange(durations.Select(pair => new AcceptanceClassDurationHistoryStore.Sample(
-                    _plan.AttemptId, laneName, pair.Key, pair.Value.Seconds, pair.Value.SlotHeldSeconds, pair.Value.SlotCount,
-                    ConcurrentLaneCount: scheduledLaneCount > 0 ? scheduledLaneCount : null)));
+                foreach (var (className, duration) in durations)
+                {
+                    var launchCost = launchCosts.ForClass(className);
+                    _samples.Add(new(_plan.AttemptId, laneName, className, duration.Seconds, duration.SlotHeldSeconds,
+                        duration.SlotCount, ConcurrentLaneCount: scheduledLaneCount > 0 ? scheduledLaneCount : null,
+                        Launches: launchCost?.Launches, CreateMilliseconds: launchCost?.CreateMilliseconds));
+                }
             }
         }
     }

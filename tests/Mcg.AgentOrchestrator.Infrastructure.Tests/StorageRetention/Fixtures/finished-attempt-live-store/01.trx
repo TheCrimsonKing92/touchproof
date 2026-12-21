@@ -1,0 +1,26 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="6a412fd1-ffaf-490e-aad6-72f6e322b887" name="fixture-run-xxxxxxxxxxxxxxxxxxxxxxxxxxx" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-06T23:28:34.2264302Z" queuing="2026-12-06T23:28:34.2264302Z" start="2026-12-06T23:28:34.2264302Z" finish="2026-12-06T23:28:37.4747112Z" />
+  <TestSettings name="default" id="76825769-b025-4e4d-9643-888fdd98212d">
+    <Deployment runDeploymentRoot="fixture-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="16d7c31a-6bd9-4dcc-b826-2b0748bdd029" testId="e43ed1ea-8837-49c1-a878-2373b78800e3" testName="Mcg.ConductorHeapOwnerReport.Tests.ConductorNativeMemoryBreakdownTests.ClassifiesCurrentProcessUsingHeapDump" computerName="fixture-xx" duration="00:00:03.0529875" startTime="2026-12-06T23:28:34.3809626+00:00" endTime="2026-12-06T23:28:37.4411046+00:00" testType="13CDC9D9-DDB5-4fa4-A97D-D965CCFC6D4B" outcome="Passed" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" relativeResultsDirectory="16d7c31a-6bd9-4dcc-b826-2b0748bdd029" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Mcg.ConductorHeapOwnerReport.Tests.ConductorNativeMemoryBreakdownTests.ClassifiesCurrentProcessUsingHeapDump" storage="fixture-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" id="e43ed1ea-8837-49c1-a878-2373b78800e3">
+      <Execution id="16d7c31a-6bd9-4dcc-b826-2b0748bdd029" />
+      <TestMethod codeBase="fixture-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" adapterTypeName="executor://30ea7c6e-dd24-4152-a360-1387158cd41d/3.2.2" className="Mcg.ConductorHeapOwnerReport.Tests.ConductorNativeMemoryBreakdownTests" name="ClassifiesCurrentProcessUsingHeapDump" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="e43ed1ea-8837-49c1-a878-2373b78800e3" executionId="16d7c31a-6bd9-4dcc-b826-2b0748bdd029" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="1" executed="1" passed="1" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+  </ResultSummary>
+</TestRun>

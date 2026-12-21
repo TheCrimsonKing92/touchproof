@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Xml;
@@ -141,6 +142,23 @@ internal static class FinishedAttemptEvidenceSummary
     }
 
     internal static bool IsTrx(string path) => path.EndsWith(".trx", StringComparison.OrdinalIgnoreCase);
+
+    internal static FinishedAttemptSummaryReader.AttemptView? ReadValidatedView(string directory, string attemptId)
+    {
+        var summary = ReadSummary(directory, Path.Combine(directory, attemptId + ArtifactSuffix), attemptId, out _);
+        if (summary is null)
+            return null;
+
+        var entries = summary.Trx.ToDictionary(item => item.Key.Replace('\\', '/'), item =>
+            new FinishedAttemptSummaryReader.TrxEntry(
+                new ReadOnlyDictionary<string, string>(item.Value.Counters),
+                Array.AsReadOnly(item.Value.Failures.Select(failure => new FinishedAttemptSummaryReader.FailingTest(
+                    failure.Name, failure.FailureMessage, failure.TopStackFrame)).ToArray()),
+                new ReadOnlyDictionary<string, double>(item.Value.ExecutedSecondsByClass),
+                item.Value.UnattributedSeconds, item.Value.DurationsComplete), StringComparer.OrdinalIgnoreCase);
+        return new(attemptId,
+            new ReadOnlyDictionary<string, FinishedAttemptSummaryReader.TrxEntry>(entries));
+    }
 
     private static Summary? ReadSummary(string directory, string path, string attemptId, out bool exists)
     {

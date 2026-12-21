@@ -9,7 +9,8 @@ internal static class AcceptanceBalancedLaneExpander
     internal static AcceptanceBalancedLaneExpansion Expand(IReadOnlyList<AcceptanceTestLane> lanes,
         IReadOnlyList<AcceptanceTestClassDescriptor> classes, IReadOnlyDictionary<string, double> medians,
         AcceptanceBalancedLanePoolSettings settings,
-        IReadOnlyDictionary<string, AcceptanceLaneWallModel.Input>? modelInputs = null)
+        IReadOnlyDictionary<string, AcceptanceLaneWallModel.Input>? modelInputs = null,
+        AcceptanceClassLaunchCosts? launchCosts = null)
     {
         var (handLanes, pool, constraints) = Partition(lanes, classes, settings);
         var isolated = (settings.IsolationConstraints ?? []).SelectMany(constraint =>
@@ -20,10 +21,10 @@ internal static class AcceptanceBalancedLaneExpander
                 ResidualLaneName = settings.ResidualLaneName,
                 HistoryWindow = settings.HistoryWindow,
                 DefaultClassSecondsWhenNoHistory = settings.DefaultClassSecondsWhenNoHistory
-            }, modelInputs).Lanes.Select(lane => CreateMemberLane(lane.Name, lane.Members, settings,
+            }, modelInputs, launchCosts).Lanes.Select(lane => CreateMemberLane(lane.Name, lane.Members, settings,
                 constraint.ExclusiveResourceKeys, lane.PredictedSeconds, constraint.RequiresBuildSystemChange) with
                 { PackerWallSeconds = lane.PredictedWallSeconds }));
-        var layout = AcceptanceBalancedLanePacker.Pack(pool, medians, settings, modelInputs);
+        var layout = AcceptanceBalancedLanePacker.Pack(pool, medians, settings, modelInputs, launchCosts);
         var balanced = layout.Lanes.Select(lane => CreateMemberLane(lane.Name, lane.Members, settings,
             settings.ExclusiveResourceKeys, lane.PredictedSeconds) with
             { PackerWallSeconds = lane.PredictedWallSeconds });
