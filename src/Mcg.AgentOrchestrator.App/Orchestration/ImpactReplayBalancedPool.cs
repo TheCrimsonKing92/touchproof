@@ -9,7 +9,8 @@ internal static class ImpactReplayBalancedPool
 
     internal static (IReadOnlyList<ImpactReplayBalancedClass> Classes, double SecondsSaved,
         double ObservedSeconds, bool Complete) Read(IReadOnlyList<ImpactReplayLaneOutcome> lanes,
-        IReadOnlyList<AcceptanceTestClassDescriptor> classes, IReadOnlySet<string> selected, bool resolved)
+        IReadOnlyList<AcceptanceTestClassDescriptor> classes, IReadOnlySet<string> selected, bool resolved,
+        ImpactReplaySummaryDurations? summary = null)
     {
         var records = new List<ImpactReplayBalancedClass>();
         var complete = true;
@@ -19,7 +20,7 @@ internal static class ImpactReplayBalancedPool
             if (lane.TrxPaths.Count == 0) complete = false;
             foreach (var path in lane.TrxPaths.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                var read = ImpactReplayTrxDurations.Read(path, classes);
+                var read = ImpactReplayTrxDurations.Read(path, classes, summary);
                 complete &= read.Complete && read.Results.All(r => r.ClassName is not null);
                 observed += read.Results.Sum(r => r.Seconds ?? 0);
                 foreach (var group in read.Results.Where(r => r.ClassName is not null).GroupBy(r => r.ClassName!))

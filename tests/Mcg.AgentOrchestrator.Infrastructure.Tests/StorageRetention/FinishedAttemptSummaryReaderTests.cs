@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -280,6 +282,131 @@ public sealed class FinishedAttemptSummaryReaderTests
         Assert.Empty(GateStatsReader.ReadGateAttempts(fixture.OrchestratorDirectory, "tests-fast", 1, out _));
     }
 
+    [Theory]
+    [InlineData("complete", 5d, true)]
+    [InlineData("incomplete", 5d, false)]
+    [InlineData("unattributed", 9d, true)]
+    public void DurationReaderRecoversRemovedTrxFromSummary(string scenario, double expectedSeconds, bool complete)
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var attempt = WriteAttempt(fixture);
+        var paths = attempt.TestResultPaths.Select(path => Path.Combine(attempt.GoalDirectory, path)).ToArray();
+        if (scenario != "complete")
+        {
+            var document = XDocument.Load(paths[1]);
+            var root = document.Root!;
+            var ns = root.Name.Namespace;
+            var unattributed = scenario == "unattributed";
+            root.Element(ns + "Results")!.Add(new XElement(ns + "UnitTestResult",
+                new XAttribute("testName", unattributed ? "Unknown" : TestClass + ".AnotherTest"),
+                new XAttribute("outcome", "Passed"), new XAttribute("duration", unattributed ? "00:00:04" : "")));
+            var counters = root.Element(ns + "ResultSummary")!.Element(ns + "Counters")!;
+            counters.SetAttributeValue("total", 2);
+            counters.SetAttributeValue("executed", 2);
+            counters.SetAttributeValue("passed", 2);
+            document.Save(paths[1]);
+        }
+
+        var before = paths.Select(path => ImpactReplayTrxDurations.Read(path, [])).ToArray();
+        Assert.Equal(expectedSeconds, before.Sum(read => read.Results.Sum(row => row.Seconds ?? 0)));
+        Assert.Equal(complete, before.All(read => read.Complete));
+        Reduce(attempt);
+        RemoveTrx(attempt);
+
+        var summary = new ImpactReplaySummaryDurations(attempt.GoalDirectory, attempt.AttemptId);
+        for (var i = 0; i < paths.Length; i++)
+        {
+            Assert.False(File.Exists(paths[i]));
+            var after = ImpactReplayTrxDurations.Read(paths[i], [], summary);
+            Assert.Equal(before[i].Complete, after.Complete);
+            Assert.Equal(before[i].Results.Sum(row => row.Seconds ?? 0), after.Results.Sum(row => row.Seconds ?? 0));
+            var expectedByClass = before[i].Results.Where(row => row.Seconds.HasValue).GroupBy(row => row.ClassName)
+                .Select(group => (ClassName: group.Key, Seconds: group.Sum(row => row.Seconds)))
+                .OrderBy(row => row.ClassName, StringComparer.Ordinal).ToArray();
+            Assert.Equal(expectedByClass, after.Results.OrderBy(row => row.ClassName, StringComparer.Ordinal).ToArray());
+        }
+    }
+
+    [Fact]
+    public void ImpactReplayRecordFromSummaryMatchesFullTrxRecord()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var stored = WriteReplayAttempt(fixture);
+        var before = Replay();
+        Assert.True(before.DurationCoverageComplete);
+        Assert.True(before.ObservedInfrastructureSeconds > 0);
+        Assert.True(before.NamedLaneObservedSecondsSaved > 0);
+        Assert.True(before.PoolSecondsSaved > 0);
+        Assert.NotEmpty(before.BalancedClasses!);
+        Assert.NotNull(before.ClassLevelSecondsSaved);
+
+        Reduce(stored);
+        RemoveTrx(stored);
+        Assert.All(stored.TestResultPaths, path => Assert.False(File.Exists(Path.Combine(stored.GoalDirectory, path))));
+        var after = Replay();
+
+        Assert.Equal(before.ObservedInfrastructureSeconds, after.ObservedInfrastructureSeconds);
+        Assert.Equal(before.NamedLaneObservedSecondsSaved, after.NamedLaneObservedSecondsSaved);
+        Assert.Equal(before.PoolSecondsSaved, after.PoolSecondsSaved);
+        Assert.Equal(before.BalancedClasses!.ToArray(), after.BalancedClasses!.ToArray());
+        Assert.Equal(before.DurationCoverageComplete, after.DurationCoverageComplete);
+        Assert.Equal(before.ClassLevelSecondsSaved, after.ClassLevelSecondsSaved);
+        Assert.Equal(before.ClassLevelNonFloorTestSeconds, after.ClassLevelNonFloorTestSeconds);
+        Assert.Equal(before.ClassLevelUnavailableReason, after.ClassLevelUnavailableReason);
+        Assert.DoesNotContain(after.EvidenceWarnings, warning => warning.StartsWith("TRX Missing:", StringComparison.Ordinal));
+
+        ImpactReplayAttemptRecord Replay()
+        {
+            var report = ImpactReplay.Read(fixture.ExecutionDirectory, fixture.OrchestratorDirectory,
+                floor: [], tempCheckoutParent: Path.Combine(fixture.ExecutionDirectory, "checkouts"));
+            Assert.Empty(report.SkippedInputs);
+            Assert.Empty(report.UnreplayableAttempts);
+            Assert.Empty(report.CleanupErrors);
+            return Assert.Single(report.Attempts);
+        }
+    }
+
+    [Theory]
+    [InlineData("no-summary")]
+    [InlineData("path-not-in-summary")]
+    [InlineData("outside-goal")]
+    public void DurationReaderLeavesUnrecoverableMissingTrxEmptyAndIncomplete(string scenario)
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var attempt = WriteAttempt(fixture);
+        var covered = attempt with { TestResultPaths = [attempt.TestResultPaths[1]] };
+        if (scenario == "path-not-in-summary") Reduce(covered);
+
+        File.Delete(Path.Combine(attempt.GoalDirectory, attempt.TestResultPaths[0]));
+        var relativePath = scenario == "outside-goal"
+            ? Path.Combine("..", "elsewhere", attempt.TestResultPaths[0]) : attempt.TestResultPaths[0];
+        var path = Path.GetFullPath(relativePath, attempt.GoalDirectory);
+        var summary = new ImpactReplaySummaryDurations(attempt.GoalDirectory, attempt.AttemptId);
+
+        var missing = ImpactReplayTrxDurations.Read(path, [], summary);
+        Assert.Empty(missing.Results);
+        Assert.False(missing.Complete);
+        var replay = ImpactReplayTrxEvidence.Read(attempt with { TestResultPaths = [relativePath] }, [new(Fast, "")], [Check], []);
+        Assert.Equal("Incomplete", Assert.Single(replay.LaneOutcomes).Outcome);
+        Assert.Contains($"TRX Missing: {path}", replay.Warnings);
+
+        if (scenario != "path-not-in-summary") Reduce(covered);
+        RemoveTrx(covered);
+        var coveredPath = Path.Combine(covered.GoalDirectory, covered.TestResultPaths[0]);
+        if (scenario == "no-summary")
+        {
+            var cachedMiss = ImpactReplayTrxDurations.Read(coveredPath, [], summary);
+            Assert.Empty(cachedMiss.Results);
+            Assert.False(cachedMiss.Complete);
+            summary = new(attempt.GoalDirectory, attempt.AttemptId);
+        }
+
+        // The outside path must leave the lazy lookup untouched for this eligible path.
+        var recovered = ImpactReplayTrxDurations.Read(coveredPath, [], summary);
+        Assert.Equal((TestClass, 3d), Assert.Single(recovered.Results));
+        Assert.True(recovered.Complete);
+    }
+
     private static ImpactReplayStoredAttempt WriteAttempt(RetentionReclaimFixture fixture)
     {
         var directory = Path.Combine(fixture.AttemptRoot(), RetentionReclaimFixture.CompletedId);
@@ -291,7 +418,83 @@ public sealed class FinishedAttemptSummaryReaderTests
             new string('a', 40), new string('b', 40), directory, paths, []);
     }
 
-    private static void WriteTrx(string path, string outcome, int? seconds)
+    private static ImpactReplayStoredAttempt WriteReplayAttempt(RetentionReclaimFixture fixture)
+    {
+        const string testProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests";
+        var files = new Dictionary<string, string>
+        {
+            ["src/Sample/Sample.csproj"] = "<Project Sdk=\"Microsoft.NET.Sdk\" />",
+            ["src/Sample/Alpha.cs"] = "namespace Sample; public class Alpha { public int Value => 1; }",
+            ["src/Sample/Beta.cs"] = "namespace Sample; public class Beta { }",
+            [testProject + "/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj"] = """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <ItemGroup><ProjectReference Include="../../src/Sample/Sample.csproj" /></ItemGroup>
+                </Project>
+                """,
+            ["config/acceptance-manifest.json"] = """
+                {
+                  "version": 1,
+                  "engine": {
+                    "laneTestSourceRoots": ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests"],
+                    "infrastructureTestLanes": [
+                      { "name": "Alpha lane", "filter": "FullyQualifiedName~SampleTests.AlphaTests", "estimatedSerialSeconds": 1 },
+                      { "name": "Beta lane", "filter": "FullyQualifiedName~SampleTests.BetaTests", "estimatedSerialSeconds": 2 },
+                      { "name": "Pool remainder", "filter": "FullyQualifiedName~Pool", "estimatedSerialSeconds": 1 }
+                    ],
+                    "balancedLanePool": { "laneCount": 2, "poolEligibleLaneNames": ["Pool remainder"] }
+                  },
+                  "checks": [{ "name": "Infrastructure tests", "type": "dotnet-test",
+                    "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj" }]
+                }
+                """
+        };
+        var executions = new[]
+        {
+            (LaneSlug: "alpha-lane", ClassName: "AlphaTests", Subject: "Alpha", Seconds: 1),
+            (LaneSlug: "beta-lane", ClassName: "BetaTests", Subject: "Beta", Seconds: 2),
+            (LaneSlug: "balanced-1", ClassName: "PoolAlphaTests", Subject: "Alpha", Seconds: 4),
+            (LaneSlug: "balanced-2", ClassName: "PoolBetaTests", Subject: "Beta", Seconds: 8)
+        };
+        foreach (var execution in executions)
+        {
+            files[$"{testProject}/{execution.ClassName}.cs"] = $$"""
+                namespace SampleTests;
+                public class {{execution.ClassName}} { [Xunit.Fact] public void Works() { var subject = new Sample.{{execution.Subject}}(); } }
+                """;
+        }
+
+        var repository = new FixtureRepositoryWriter(fixture.ExecutionDirectory);
+        repository.Initialize();
+        var identity = new FixtureRepositoryWriter.Identity("Replay fixture", "replay@example.invalid", RetentionReclaimFixture.Now);
+        var snapshot = files.ToDictionary(file => file.Key, file => Encoding.UTF8.GetBytes(file.Value));
+        var mainHeadSha = repository.WriteSnapshot(snapshot, [], "Initial sources", identity);
+        snapshot["src/Sample/Alpha.cs"] = Encoding.UTF8.GetBytes("namespace Sample; public class Alpha { public int Value => 2; }");
+        var branchHeadSha = repository.WriteSnapshot(snapshot, [mainHeadSha], "Change Alpha", identity);
+        repository.SelectTip("main", branchHeadSha);
+
+        const string goalId = RetentionReclaimFixture.CompletedId;
+        var directory = Path.Combine(fixture.AttemptRoot(), goalId);
+        Directory.CreateDirectory(directory);
+        var paths = new List<string>();
+        foreach (var execution in executions)
+        {
+            var path = $"{AttemptId}.infrastructure-tests-{execution.LaneSlug}.trx";
+            paths.Add(path);
+            WriteTrx(Path.Combine(directory, path), "Passed", execution.Seconds, "SampleTests." + execution.ClassName);
+        }
+        var startedAt = RetentionReclaimFixture.Now;
+        File.WriteAllText(Path.Combine(directory, AttemptId + ".attempt.json"), JsonSerializer.Serialize(new
+        {
+            attemptId = AttemptId, goalId, kind = "gate", startedAt, branchHeadSha, mainHeadSha, testResultPaths = paths
+        }));
+        File.WriteAllText(Path.Combine(directory, AttemptId + ".result.json"), JsonSerializer.Serialize(new
+        {
+            kind = "completed", branchHeadSha, mainHeadSha
+        }));
+        return new(AttemptId, goalId, startedAt, mainHeadSha, branchHeadSha, directory, paths, []);
+    }
+
+    private static void WriteTrx(string path, string outcome, int? seconds, string className = TestClass)
     {
         var executed = outcome == "NotExecuted" ? 0 : 1;
         var passed = outcome == "Passed" ? 1 : 0;
@@ -301,7 +504,7 @@ public sealed class FinishedAttemptSummaryReaderTests
         File.WriteAllText(path, $"""
             <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
               <Results>
-                <UnitTestResult testName="{TestClass}.Read(value.with.dot)" outcome="{outcome}" duration="{duration}" />
+                <UnitTestResult testName="{className}.Read(value.with.dot)" outcome="{outcome}" duration="{duration}" />
               </Results>
               <ResultSummary><Counters total="1" executed="{executed}" passed="{passed}" failed="{failed}" timeout="{timeout}" /></ResultSummary>
             </TestRun>

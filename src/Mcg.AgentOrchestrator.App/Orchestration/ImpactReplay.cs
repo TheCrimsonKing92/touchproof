@@ -211,7 +211,8 @@ internal static class ImpactReplay
             var declaredGuards = impact.DeclaredGuards;
             var selectedLanes = new HashSet<string>(attemptFloor, StringComparer.Ordinal);
             var selectedFullNames = new HashSet<string>(StringComparer.Ordinal);
-            var observedPool = ImpactReplayBalancedPool.Read(evidence.BalancedLaneOutcomes, classes, selectedFullNames, false);
+            var summaryDurations = new ImpactReplaySummaryDurations(attempt.GoalDirectory, attempt.AttemptId);
+            var observedPool = ImpactReplayBalancedPool.Read(evidence.BalancedLaneOutcomes, classes, selectedFullNames, false, summaryDurations);
             var unmapped = false;
             foreach (var selector in selection.TestClassNames.Concat(augmented.QualifiedClasses).Distinct(StringComparer.Ordinal))
             {
@@ -251,7 +252,7 @@ internal static class ImpactReplay
             failures = query.Classify(failures, evidence.FailingIdentities, warnings);
             sink.Phase(ImpactReplayPhase.ImpactAnalysis);
             cancellationToken.ThrowIfCancellationRequested();
-            var pool = ImpactReplayBalancedPool.Read(evidence.BalancedLaneOutcomes, classes, selectedFullNames, resolved);
+            var pool = ImpactReplayBalancedPool.Read(evidence.BalancedLaneOutcomes, classes, selectedFullNames, resolved, summaryDurations);
             double observedNamed = 0, savedNamed = 0;
             var durationComplete = pool.Complete;
             foreach (var lane in evidence.LaneOutcomes)
@@ -259,7 +260,7 @@ internal static class ImpactReplay
                 if (lane.TrxPaths.Count == 0) durationComplete = false;
                 foreach (var path in lane.TrxPaths.Distinct(StringComparer.OrdinalIgnoreCase))
                 {
-                    var duration = ImpactReplayTrxDurations.Read(path, classes);
+                    var duration = ImpactReplayTrxDurations.Read(path, classes, summaryDurations);
                     durationComplete &= duration.Complete;
                     var seconds = duration.Results.Sum(r => r.Seconds ?? 0);
                     observedNamed += seconds;
@@ -270,7 +271,7 @@ internal static class ImpactReplay
                 attemptFloor, ImpactReplayClassLevelSavings.RetainedClasses(selectedFullNames, guards?.Classes ?? [],
                     lanes, attemptFloor, classes), classes, resolved,
                 unmapped || augmented.AbandonReason is not null || selection.Outcome == ReverseDependencySelectionOutcome.Abandoned,
-                durationComplete);
+                durationComplete, summaryDurations);
             var record = new ImpactReplayAttemptRecord(attempt.AttemptId, attempt.GoalId, attempt.StartedAt, attempt.MainHeadSha,
                 attempt.BranchHeadSha, unmapped || augmented.AbandonReason is not null ? "Abandoned" : selection.Outcome.ToString(),
                 augmented.AbandonReason is not null ? "ChangedTestSupportUnresolved" :
