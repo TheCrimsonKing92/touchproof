@@ -186,12 +186,8 @@ internal sealed partial class ConductorDriver
         var baselineArms = (baselineEvidence.Arms ?? []).Select(CreateFindingEvidenceArmReceipt).ToArray();
         receiptIdentity += ":baseline-arm";
         var baseline = baselineArms.SingleOrDefault(arm => arm.Arm == FindingEvidenceArm.Baseline);
-        if (baseline is null || baseline.Disposition is
-                FindingEvidenceArmDisposition.ApparatusFailure or FindingEvidenceArmDisposition.Inconclusive)
+        if (FindingBaselineArmBinding.GetMissingReason(candidateSha, baseline) is { } reason)
         {
-            var reason = baseline is null
-                ? "baseline arm absent from focused evidence result"
-                : $"baseline arm {baseline.Disposition}: {baseline.Summary}";
             return RecordMissingBaselineAndRoute(
                 goal, requestingTask, policy, batch, candidateSha, findingRoundFingerprint,
                 requestContext, requestIdentity,
