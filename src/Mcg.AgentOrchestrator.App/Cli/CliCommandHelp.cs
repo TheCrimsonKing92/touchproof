@@ -1013,6 +1013,35 @@ internal static class CliCommandHelp
         return position;
     }
 
+    internal static (string EpicReference, List<string> MemberIds, string? IdsFile, bool DryRun) ParseEpicAssignMany(
+        IReadOnlyList<string> args)
+    {
+        var positional = new List<string>();
+        string? idsFile = null;
+        var dryRun = false;
+        for (var index = 1; index < args.Count; index++)
+        {
+            var part = args[index];
+            if (part.Equals("--dry-run", StringComparison.OrdinalIgnoreCase))
+                dryRun = true;
+            else if (part.Equals("--ids-file", StringComparison.OrdinalIgnoreCase)
+                || part.StartsWith("--ids-file=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (idsFile is not null)
+                    throw new ArgumentException("--ids-file may be supplied only once.");
+                idsFile = part.Contains('=') ? part[(part.IndexOf('=') + 1)..]
+                    : ++index < args.Count ? args[index] : null;
+                if (string.IsNullOrWhiteSpace(idsFile) || idsFile.StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("--ids-file requires a path.");
+            }
+            else
+                positional.Add(part);
+        }
+        if (positional.Count == 0)
+            throw new ArgumentException(EpicAssignManyUsage);
+        return (positional[0], positional.Skip(1).ToList(), idsFile, dryRun);
+    }
+
     internal static void ThrowIfInvalidFlags(IReadOnlyList<string> args)
     {
         if (CliFleetCapacityQueryCommand.IsCommand(args))

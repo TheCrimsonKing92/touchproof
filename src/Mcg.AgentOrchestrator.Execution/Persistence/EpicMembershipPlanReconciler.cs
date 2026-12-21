@@ -9,16 +9,7 @@ internal static class EpicMembershipPlanReconciler
     internal static void ValidateDestination(SqliteConnection connection, string backlogItemId,
         string destinationEpicId, int position, bool isSameEpic)
     {
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT COUNT(*), COUNT(CASE WHEN backlog_item_id = $backlog THEN 1 END)
-            FROM epic_plan_items WHERE epic_id = $epic
-            """;
-        command.Parameters.AddWithValue("$backlog", backlogItemId);
-        command.Parameters.AddWithValue("$epic", destinationEpicId);
-        using var reader = command.ExecuteReader();
-        reader.Read();
-        var count = reader.GetInt32(0);
+        var (count, alreadyPresent) = ReadDestination(connection, backlogItemId, destinationEpicId);
         try
         {
             EpicPlanStore.ValidateInsertion(position, count);
@@ -28,9 +19,29 @@ internal static class EpicMembershipPlanReconciler
             throw new ArgumentException($"Invalid --plan-at. {error.Message}", error);
         }
 
-        if (!isSameEpic && reader.GetInt32(1) != 0)
+        if (!isSameEpic && alreadyPresent)
             throw new InvalidOperationException(
                 $"Backlog item '{backlogItemId}' already has a slice in the destination plan. Omit --plan-at to keep that slice.");
+    }
+
+    private static (int Count, bool AlreadyPresent) ReadDestination(SqliteConnection connection,
+        string backlogItemId, string destinationEpicId)
+    {
+        using var command = connection.CreateCommand();
+        // The oldest portfolio schema has no plan table. Validate against an empty plan before upgrading it.
+        command.CommandText = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'epic_plan_items'";
+        if (command.ExecuteScalar() is null)
+            return (0, false);
+
+        command.CommandText = """
+            SELECT COUNT(*), COUNT(CASE WHEN backlog_item_id = $backlog THEN 1 END)
+            FROM epic_plan_items WHERE epic_id = $epic
+            """;
+        command.Parameters.AddWithValue("$backlog", backlogItemId);
+        command.Parameters.AddWithValue("$epic", destinationEpicId);
+        using var reader = command.ExecuteReader();
+        reader.Read();
+        return (reader.GetInt32(0), reader.GetInt32(1) != 0);
     }
 
     internal static void Reconcile(SqliteConnection connection, string backlogItemId,

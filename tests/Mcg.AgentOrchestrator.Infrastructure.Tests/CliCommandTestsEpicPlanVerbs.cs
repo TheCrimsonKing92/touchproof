@@ -165,6 +165,13 @@ public sealed class CliCommandTestsEpicPlanVerbs : CliCommandTestBase
     [Fact]
     public async Task EpicAssign_Refusals_LeaveMembershipAndBothPlansUnchanged()
     {
+        var emptyWorkspace = CreateRefinedWorkspace(Path.Combine(root, "missing-portfolio"));
+        Assert.False(File.Exists(emptyWorkspace.PortfolioStorePath));
+        var unknownEpic = Assert.Throws<InvalidOperationException>(() =>
+            Execute(emptyWorkspace, "epic-assign", "missing-member", "Unknown epic"));
+        Assert.Contains("Epic 'Unknown epic' was not found.", unknownEpic.Message);
+        Assert.False(File.Exists(emptyWorkspace.PortfolioStorePath));
+
         var (workspace, portfolio, source, destination, item) = await CreateAssignmentFixtureAsync();
         var goalId = await SeedGoalAsync(workspace, portfolio, source);
         var path = workspace.PortfolioStorePath;
@@ -189,6 +196,31 @@ public sealed class CliCommandTestsEpicPlanVerbs : CliCommandTestBase
             Assert.Contains(message, error.Message);
             Assert.Equal(before, Dump(path));
         }
+    }
+
+    [Fact]
+    public async Task EpicAssign_LegacyPlan_UpgradesOnlyAfterPositionValidation()
+    {
+        var (workspace, portfolio, _, destination, item) = await CreateAssignmentFixtureAsync();
+        var path = workspace.PortfolioStorePath;
+        ExecutePortfolioSql(path, """
+            DROP TABLE epic_plan_items;
+            DROP TABLE epic_decisions;
+            ALTER TABLE epics DROP COLUMN description;
+            UPDATE store_schema_versions SET version = 1 WHERE store_name = 'portfolio';
+            """);
+        string[] legacyTables = ["sqlite_schema", "store_schema_versions", "backlog_epic_memberships"];
+        var before = Dump(path, legacyTables);
+
+        var error = Assert.Throws<ArgumentException>(() =>
+            Execute(workspace, "epic-assign", item.Id, destination.Id, "--plan-at", "2"));
+        Assert.Contains("between 1 and 1", error.Message);
+        Assert.Equal(before, Dump(path, legacyTables));
+
+        Execute(workspace, "epic-assign", item.Id, destination.Id, "--plan-at", "1");
+        Assert.Equal(destination.Id, (await portfolio.GetBacklogMembershipAsync(item.Id))!.EpicId);
+        var slice = Assert.Single((await EpicPlanStore.OpenReadOnly(path).LoadAsync(destination.Id)).Items);
+        Assert.Equal((1, item.Id), (slice.Position, slice.BacklogItemId));
     }
 
     [Fact]
@@ -240,11 +272,17 @@ public sealed class CliCommandTestsEpicPlanVerbs : CliCommandTestBase
     [Fact]
     public async Task EpicAssignMany_BacklogMove_CleansSourcePlan_DryRunChangesNothing()
     {
-        var (workspace, portfolio, source, destination, item) = await CreateAssignmentFixtureAsync();
+        var (workspace, _, source, destination, item) = await CreateAssignmentFixtureAsync();
         var path = workspace.PortfolioStorePath;
         var second = await new BacklogStore(workspace.BacklogStorePath).AddAsync("Second slice");
         Execute(workspace, "epic-plan-add", source.Id, "--backlog", second.Id);
+        var plans = EpicPlanStore.OpenReadOnly(path);
+        var beforeDestination = (await plans.LoadAsync(destination.Id)).Items.ToArray();
+        var backlogPath = workspace.BacklogStorePath;
+        ExecutePortfolioSql(backlogPath, "UPDATE store_schema_versions SET version = 3 WHERE store_name = 'backlog';");
+        var beforeBacklog = Dump(backlogPath, "backlog", "store_schema_versions");
         ExecutePortfolioSql(path, """
+            UPDATE store_schema_versions SET version = 2 WHERE store_name = 'portfolio';
             CREATE TRIGGER reject_second_move BEFORE INSERT ON backlog_epic_memberships
             WHEN NEW.backlog_item_id = (
                 SELECT backlog_item_id FROM epic_plan_items WHERE kind = 'slice' ORDER BY id DESC LIMIT 1
@@ -252,13 +290,12 @@ public sealed class CliCommandTestsEpicPlanVerbs : CliCommandTestBase
             BEGIN SELECT RAISE(ABORT, 'reject second move'); END;
             """);
         var before = Dump(path);
-        var plans = EpicPlanStore.OpenReadOnly(path);
-        var beforeDestination = (await plans.LoadAsync(destination.Id)).Items.ToArray();
 
         var preview = Execute(workspace, "epic-assign-many", destination.Id, item.Id, second.Id, "--dry-run");
         Assert.Contains("dry-run", preview);
         Assert.Contains($"moved-from {source.Id}", preview);
         Assert.Equal(before, Dump(path));
+        Assert.Equal(beforeBacklog, Dump(backlogPath, "backlog", "store_schema_versions"));
 
         var error = Assert.Throws<SqliteException>(() =>
             Execute(workspace, "epic-assign-many", destination.Id, item.Id, second.Id));
@@ -267,11 +304,30 @@ public sealed class CliCommandTestsEpicPlanVerbs : CliCommandTestBase
 
         ExecutePortfolioSql(path, "DROP TRIGGER reject_second_move");
         Execute(workspace, "epic-assign-many", destination.Id, item.Id, second.Id);
-        Assert.Equal(destination.Id, (await portfolio.GetBacklogMembershipAsync(item.Id))!.EpicId);
-        Assert.Equal(destination.Id, (await portfolio.GetBacklogMembershipAsync(second.Id))!.EpicId);
+        var upgradedPortfolio = PortfolioStore.OpenReadOnly(path);
+        Assert.Equal(destination.Id, (await upgradedPortfolio.GetBacklogMembershipAsync(item.Id))!.EpicId);
+        Assert.Equal(destination.Id, (await upgradedPortfolio.GetBacklogMembershipAsync(second.Id))!.EpicId);
         Assert.Equal(new (int, string?)[] { (1, "Source first"), (2, "Source last") },
             (await plans.LoadAsync(source.Id)).Items.Select(row => (row.Position, row.Text)));
         Assert.Equal(beforeDestination, (await plans.LoadAsync(destination.Id)).Items.ToArray());
+        Assert.Equal(beforeBacklog, Dump(backlogPath, "backlog", "store_schema_versions"));
+    }
+
+    [Fact]
+    public async Task EpicAssignMany_GoalDryRun_LeavesMissingBacklogStoreUncreated()
+    {
+        var workspace = CreateRefinedWorkspace(root);
+        var portfolio = new PortfolioStore(workspace.PortfolioStorePath);
+        var source = await portfolio.AddEpicAsync("Source");
+        var destination = await portfolio.AddEpicAsync("Destination");
+        var goalId = await SeedGoalAsync(workspace, portfolio, source);
+        Assert.False(File.Exists(workspace.BacklogStorePath));
+
+        var preview = Execute(workspace, "epic-assign-many", destination.Id, goalId, "--dry-run");
+
+        Assert.Contains($"moved-from {source.Id}", preview);
+        Assert.Equal(source.Id, (await portfolio.GetGoalMembershipAsync(goalId))!.EpicId);
+        Assert.False(File.Exists(workspace.BacklogStorePath));
     }
 
     [Fact]

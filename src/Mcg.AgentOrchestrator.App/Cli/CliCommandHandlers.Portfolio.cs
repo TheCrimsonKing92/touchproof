@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.Data.Sqlite;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -74,49 +75,25 @@ private static bool? TryExecutePortfolioCommand(string command, IReadOnlyList<st
         case "epic-assign":
         {
             var planAt = CliCommandHelp.ParseEpicAssignPlanAt(parts);
-            var store = new PortfolioStore(context.Workspace.PortfolioStorePath);
-            var epic = store.ResolveEpicAsync(parts[2]).GetAwaiter().GetResult()
-                ?? throw new InvalidOperationException($"Epic '{parts[2]}' was not found.");
-            var assignment = ResolvePortfolioAssignmentTarget(LoadPortfolioGoalIds(context),
-                new BacklogStore(context.Workspace.BacklogStorePath), parts[1]);
-            if (planAt.HasValue && assignment.GoalId is not null)
+            var (store, epicId) = PortfolioAssignmentLookup.OpenPortfolio(context.Workspace.PortfolioStorePath, parts[2]);
+            using var backlog = PortfolioAssignmentLookup.OpenBacklog(context.Workspace.BacklogStorePath);
+            var assignment = PortfolioAssignmentLookup.ResolveTarget(PortfolioAssignmentLookup.LoadGoalIds(context), backlog, parts[1]);
+            var isGoal = assignment.Kind == PortfolioMemberKind.Goal;
+            if (planAt.HasValue && isGoal)
                 throw new ArgumentException("--plan-at applies only to backlog items.");
-            if (assignment.GoalId is string goalId)
-                store.AssignGoalToEpicAsync(goalId, epic.Id).GetAwaiter().GetResult();
+            var assignedId = assignment.MemberId!;
+            if (isGoal)
+                store.AssignGoalToEpicAsync(assignedId, epicId).GetAwaiter().GetResult();
             else
-                store.AssignBacklogItemToEpicAsync(assignment.BacklogItem!.Id, epic.Id, planAt: planAt).GetAwaiter().GetResult();
-            var kind = assignment.GoalId is null ? "backlog" : "goal";
-            var assignedId = assignment.GoalId ?? assignment.BacklogItem!.Id;
-            Console.WriteLine($"Assigned {kind} {assignedId[..8]} to epic {epic.Id[..8]}");
+                store.AssignBacklogItemToEpicAsync(assignedId, epicId, planAt: planAt).GetAwaiter().GetResult();
+            var kind = isGoal ? "goal" : "backlog";
+            Console.WriteLine($"Assigned {kind} {assignedId[..8]} to epic {epicId[..8]}");
             return false;
         }
 
         case "epic-assign-many":
         {
-            var positional = new List<string>();
-            string? idsFile = null;
-            var dryRun = false;
-            for (var index = 1; index < parts.Count; index++)
-            {
-                var part = parts[index];
-                if (part.Equals("--dry-run", StringComparison.OrdinalIgnoreCase))
-                    dryRun = true;
-                else if (part.Equals("--ids-file", StringComparison.OrdinalIgnoreCase)
-                    || part.StartsWith("--ids-file=", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (idsFile is not null)
-                        throw new ArgumentException("--ids-file may be supplied only once.");
-                    idsFile = part.Contains('=') ? part[(part.IndexOf('=') + 1)..]
-                        : ++index < parts.Count ? parts[index] : null;
-                    if (string.IsNullOrWhiteSpace(idsFile) || idsFile.StartsWith("--", StringComparison.Ordinal))
-                        throw new ArgumentException("--ids-file requires a path.");
-                }
-                else
-                    positional.Add(part);
-            }
-            if (positional.Count == 0)
-                throw new ArgumentException(CliCommandHelp.EpicAssignManyUsage);
-            var ids = positional.Skip(1).ToList();
+            var (epicReference, ids, idsFile, dryRun) = CliCommandHelp.ParseEpicAssignMany(parts);
             if (idsFile is not null)
             {
                 try
@@ -133,21 +110,16 @@ private static bool? TryExecutePortfolioCommand(string command, IReadOnlyList<st
             if (ids.Count == 0)
                 throw new ArgumentException(CliCommandHelp.EpicAssignManyUsage);
 
-            var store = new PortfolioStore(context.Workspace.PortfolioStorePath);
-            var epic = store.ResolveEpicAsync(positional[0]).GetAwaiter().GetResult()
-                ?? throw new InvalidOperationException($"Epic '{positional[0]}' was not found.");
-            var goalIds = LoadPortfolioGoalIds(context);
-            var backlogStore = new BacklogStore(context.Workspace.BacklogStorePath);
+            var (store, epicId) = PortfolioAssignmentLookup.OpenPortfolio(context.Workspace.PortfolioStorePath, epicReference, dryRun);
+            var goalIds = PortfolioAssignmentLookup.LoadGoalIds(context);
+            using var backlog = PortfolioAssignmentLookup.OpenBacklog(context.Workspace.BacklogStorePath);
             var members = new List<PortfolioAssignmentRequest>();
             var ambiguities = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var id in ids)
             {
                 try
                 {
-                    var target = ResolvePortfolioAssignmentTarget(goalIds, backlogStore, id);
-                    members.Add(target.GoalId is not null
-                        ? new(id, PortfolioMemberKind.Goal, target.GoalId)
-                        : new(id, PortfolioMemberKind.BacklogItem, target.BacklogItem!.Id));
+                    members.Add(PortfolioAssignmentLookup.ResolveTarget(goalIds, backlog, id));
                 }
                 catch (KeyNotFoundException)
                 {
@@ -158,7 +130,7 @@ private static bool? TryExecutePortfolioCommand(string command, IReadOnlyList<st
                     ambiguities.Add(id, ex.Message);
                 }
             }
-            var results = store.AssignManyAsync(epic.Id, members, dryRun).GetAwaiter().GetResult();
+            var results = store.AssignManyAsync(epicId, members, dryRun).GetAwaiter().GetResult();
             var byInput = results.ToDictionary(result => result.Request.RequestedId, StringComparer.OrdinalIgnoreCase);
             foreach (var id in ids)
             {
@@ -177,7 +149,7 @@ private static bool? TryExecutePortfolioCommand(string command, IReadOnlyList<st
                     Console.WriteLine($"{label}: {result.Token}");
                 }
             }
-            Console.WriteLine($"epic-assign-many {epic.Id[..8]}: "
+            Console.WriteLine($"epic-assign-many {epicId[..8]}: "
                 + $"assigned={results.Count(r => r.Outcome == PortfolioAssignmentOutcome.Assigned)} "
                 + $"already-member={results.Count(r => r.Outcome == PortfolioAssignmentOutcome.AlreadyMember)} "
                 + $"moved={results.Count(r => r.Outcome == PortfolioAssignmentOutcome.MovedFrom)} "
@@ -259,33 +231,62 @@ private static bool? TryExecutePortfolioCommand(string command, IReadOnlyList<st
             return null;
     }
 }
-
-private static IReadOnlyList<string> LoadPortfolioGoalIds(CliExecutionContext context)
-{
-    if (!File.Exists(context.Workspace.SqliteStatePath))
-        return [];
-    var repository = SqliteOrchestratorStateRepository.OpenReadOnly(context.Workspace.SqliteStatePath);
-    return repository.ListGoalMetadataAsync().GetAwaiter().GetResult().Select(goal => goal.Id).ToArray();
 }
 
-private static PortfolioAssignmentTarget ResolvePortfolioAssignmentTarget(
-    IReadOnlyList<string> goalIds, BacklogStore backlogStore, string idOrPrefix)
+internal static class PortfolioAssignmentLookup
 {
-    var goalMatches = goalIds
-        .Where(id => id.StartsWith(idOrPrefix, StringComparison.OrdinalIgnoreCase))
-        .ToArray();
-    var backlog = backlogStore.GetByIdPrefixAsync(idOrPrefix).GetAwaiter().GetResult();
+    internal static (PortfolioStore Store, string EpicId) OpenPortfolio(
+        string path, string reference, bool readOnly = false)
+    {
+        var store = PortfolioStore.OpenForMembershipAssignment(path, readOnly);
+        var epicId = File.Exists(path) ? store.ResolveMembershipEpicIdAsync(reference).GetAwaiter().GetResult() : null;
+        return (store, epicId ?? throw new InvalidOperationException($"Epic '{reference}' was not found."));
+    }
 
-    if (goalMatches.Length > 1)
-        throw new InvalidOperationException($"Goal prefix '{idOrPrefix}' is ambiguous.");
-    if (goalMatches.Length == 1 && backlog is not null)
-        throw new InvalidOperationException($"Portfolio assignment target '{idOrPrefix}' matches both a goal and a backlog item.");
-    if (goalMatches.Length == 1)
-        return new PortfolioAssignmentTarget(goalMatches[0], null);
-    if (backlog is not null)
-        return new PortfolioAssignmentTarget(null, backlog);
-    throw new KeyNotFoundException($"Goal or backlog item '{idOrPrefix}' was not found.");
-}
+    internal static SqliteConnection? OpenBacklog(string path) => File.Exists(path)
+        ? SqliteStoreConnectionPolicy.Open(path, readOnly: true, SqliteStoreDurability.Strict, foreignKeys: false,
+            operationTag: nameof(OpenBacklog))
+        : null;
 
-private sealed record PortfolioAssignmentTarget(string? GoalId, BacklogItem? BacklogItem);
+    internal static IReadOnlyList<string> LoadGoalIds(CliExecutionContext context)
+    {
+        if (!File.Exists(context.Workspace.SqliteStatePath))
+            return [];
+        var repository = SqliteOrchestratorStateRepository.OpenReadOnly(context.Workspace.SqliteStatePath);
+        return repository.ListGoalMetadataAsync().GetAwaiter().GetResult().Select(goal => goal.Id).ToArray();
+    }
+
+    internal static PortfolioAssignmentRequest ResolveTarget(
+        IReadOnlyList<string> goalIds, SqliteConnection? backlog, string idOrPrefix)
+    {
+        var goalMatches = goalIds
+            .Where(id => id.StartsWith(idOrPrefix, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var backlogId = backlog is null ? null : FindBacklogId(backlog, idOrPrefix);
+
+        if (goalMatches.Length > 1)
+            throw new InvalidOperationException($"Goal prefix '{idOrPrefix}' is ambiguous.");
+        if (goalMatches.Length == 1 && backlogId is not null)
+            throw new InvalidOperationException($"Portfolio assignment target '{idOrPrefix}' matches both a goal and a backlog item.");
+        if (goalMatches.Length == 1)
+            return new(idOrPrefix, PortfolioMemberKind.Goal, goalMatches[0]);
+        if (backlogId is not null)
+            return new(idOrPrefix, PortfolioMemberKind.BacklogItem, backlogId);
+        throw new KeyNotFoundException($"Goal or backlog item '{idOrPrefix}' was not found.");
+    }
+
+    private static string? FindBacklogId(SqliteConnection connection, string prefix)
+    {
+        // The membership command needs only the ID, which is available before backlog schema upgrades.
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id FROM backlog WHERE id LIKE $prefix ORDER BY created_at ASC LIMIT 2";
+        command.Parameters.AddWithValue("$prefix", prefix + "%");
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+            return null;
+        var id = reader.GetString(0);
+        if (reader.Read())
+            throw new InvalidOperationException($"Ambiguous id prefix '{prefix}' matches multiple items.");
+        return id;
+    }
 }
