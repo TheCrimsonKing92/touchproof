@@ -99,7 +99,7 @@ internal static class FindingRoundBatchAccounting
 
     internal static HashSet<string> NonExecutableFindingIds(IReadOnlyList<Observation> observations) =>
         observations.Where(item => item.Kind is "unavailable" or "superseded" or SelectorRefused ||
-                item is { Kind: "executed", CandidateRerun: not null })
+                item is { Kind: "executed" or "covered", CandidateRerun: not null })
             .SelectMany(item => item.FindingIds).ToHashSet(StringComparer.Ordinal);
 
     internal static Summary Summarize(Goal goal, TaskSpec task, FindingEvidenceBatchIdentity identity, string reason)

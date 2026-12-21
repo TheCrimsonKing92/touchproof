@@ -653,14 +653,30 @@ internal static class FindingRoundBatchCoordinator
         var attributedIds = attribution.Findings.Select(finding => finding.StableId).ToHashSet(StringComparer.Ordinal);
         var rerun = new FindingRoundBatchAccounting.ConfirmedCandidateRerun(rerunReceiptId,
             attribution.FailingTestIdentities.ToArray(), attribution.CandidateTestResultPaths.ToArray());
+        var attributedRequests = new HashSet<string>(StringComparer.Ordinal);
         foreach (var member in batch.Members)
         {
             var findingIds = member.Findings.Select(finding => finding.StableId).Where(attributedIds.Contains).ToArray();
-            if (findingIds.Length > 0)
-                FindingRoundBatchAccounting.Record(goal, identity,
-                    new(identity.Key, "executed", member.Identity, findingIds, candidateReceiptId, CandidateRerun: rerun),
-                    driver._recordFindingEvidenceRequest);
+            if (findingIds.Length == 0) continue;
+            attributedRequests.Add(member.Identity);
+            FindingRoundBatchAccounting.Record(goal, identity,
+                new(identity.Key, "executed", member.Identity, findingIds, candidateReceiptId, CandidateRerun: rerun),
+                driver._recordFindingEvidenceRequest);
         }
+
+        if (batch.Members.Count < 2) return;
+
+        // A narrower member can share the original candidate execution of the confirmed superset.
+        var initial = FindingEvidenceRoundPlanner.BuildInitialRequestDispositions(
+            [batch], batch, receipt.CandidateSha, round, receipt.ExecutionBasisIdentity!);
+        var completed = FindingEvidenceRequestCompletion.BuildDispositions(initial, batch, receipt,
+            ConductorDriver.FormatFindingEvidenceSelection);
+        foreach (var disposition in completed.Where(disposition =>
+                     disposition is { Decision: FindingEvidenceRequestDecision.CoveredByReceipt, CoveringRequestIdentity: { } owner } &&
+                     attributedRequests.Contains(owner) && !attributedIds.Contains(disposition.FindingStableId)))
+            FindingRoundBatchAccounting.Record(goal, identity,
+                new(identity.Key, "covered", disposition.RequestIdentity + ":" + disposition.FindingStableId,
+                    [disposition.FindingStableId], candidateReceiptId, CandidateRerun: rerun), driver._recordFindingEvidenceRequest);
     }
 
     internal static HashSet<string> ReadRequestSettlements(Goal goal, TaskSpec task, IReadOnlyList<ReviewFinding> findings,
