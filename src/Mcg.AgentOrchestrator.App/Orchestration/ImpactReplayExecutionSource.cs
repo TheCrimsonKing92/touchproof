@@ -66,7 +66,8 @@ internal class ImpactReplayExecutionSource
         var poolNames = ImpactReplayBalancedPool.LaneNames(settings.BalancedLanePool);
         sink.Phase(ImpactReplayPhase.EvidenceReading);
         cancellationToken.ThrowIfCancellationRequested();
-        var evidence = ImpactReplayTrxEvidence.Read(attempt, lanes, checkNames, classes, poolNames);
+        var summaryDurations = new ImpactReplaySummaryDurations(attempt.GoalDirectory, attempt.AttemptId);
+        var evidence = ImpactReplayTrxEvidence.Read(attempt, lanes, checkNames, classes, poolNames, summaryDurations);
         if (evidence.LaneOutcomes.Count == 0 && evidence.BalancedLaneOutcomes.Count == 0)
         {
             return new(ImpactReplayCaseKind.Skipped, Diagnostic: new(attempt.AttemptId, "No Infrastructure.Tests lane evidence."));
@@ -89,7 +90,6 @@ internal class ImpactReplayExecutionSource
             out var declaredGuards, augmented.QualifiedClasses, testProjectDirectories);
         var selectedLanes = new HashSet<string>(attemptFloor, StringComparer.Ordinal);
         var selectedFullNames = new HashSet<string>(StringComparer.Ordinal);
-        var summaryDurations = new ImpactReplaySummaryDurations(attempt.GoalDirectory, attempt.AttemptId);
         var observedPool = ImpactReplayBalancedPool.Read(evidence.BalancedLaneOutcomes, classes, selectedFullNames, false, summaryDurations);
         var unmapped = false;
         foreach (var selector in selection.TestClassNames.Concat(augmented.QualifiedClasses).Distinct(StringComparer.Ordinal))

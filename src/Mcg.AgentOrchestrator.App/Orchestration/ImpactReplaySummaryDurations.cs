@@ -5,12 +5,18 @@ internal sealed class ImpactReplaySummaryDurations(string goalDirectory, string 
     private readonly Lazy<FinishedAttemptSummaryReader.AttemptView?> _summary = new(() =>
         FinishedAttemptSummaryReader.TryRead(goalDirectory, attemptId));
 
-    internal (IReadOnlyList<(string? ClassName, double? Seconds)> Results, bool Complete)? ReadMissingTrx(string path)
+    internal FinishedAttemptSummaryReader.TrxEntry? FindMissingTrxEntry(string path)
     {
         var relativePath = Path.GetRelativePath(goalDirectory, path);
-        if (!StorageRetentionMaintenance.IsContainedRelativePath(relativePath) ||
-            _summary.Value is not { } view || !view.Trx.TryGetValue(relativePath.Replace('\\', '/'), out var entry))
+        if (!StorageRetentionMaintenance.IsContainedRelativePath(relativePath))
             return null;
+
+        return _summary.Value?.Trx.GetValueOrDefault(relativePath.Replace('\\', '/'));
+    }
+
+    internal (IReadOnlyList<(string? ClassName, double? Seconds)> Results, bool Complete)? ReadMissingTrx(string path)
+    {
+        if (FindMissingTrxEntry(path) is not { } entry) return null;
 
         var results = new List<(string? ClassName, double? Seconds)>();
         foreach (var (className, seconds) in entry.ExecutedSecondsByClass.OrderBy(item => item.Key, StringComparer.Ordinal))

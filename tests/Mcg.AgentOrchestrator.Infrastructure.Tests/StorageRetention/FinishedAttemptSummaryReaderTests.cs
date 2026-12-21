@@ -314,6 +314,10 @@ public sealed class FinishedAttemptSummaryReaderTests
         RemoveTrx(attempt);
 
         var summary = new ImpactReplaySummaryDurations(attempt.GoalDirectory, attempt.AttemptId);
+        var evidence = ImpactReplayTrxEvidence.Read(attempt, [new(Fast, ""), new(Slow, "")], [Check], [], summary: summary);
+        Assert.Contains(evidence.LaneOutcomes, lane => lane.Lane == Fast && lane.Outcome == "Failed");
+        // Duration recovery must use the view already loaded by the outcome reader.
+        File.Delete(SummaryPath(attempt.GoalDirectory, attempt.AttemptId));
         for (var i = 0; i < paths.Length; i++)
         {
             Assert.False(File.Exists(paths[i]));
