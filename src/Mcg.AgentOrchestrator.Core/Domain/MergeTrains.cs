@@ -135,6 +135,9 @@ public sealed record MergeTrainReceipt(
     internal const int InfrastructureDetailLimit = 256;
 
     public IReadOnlyList<AcceptanceCohortEvidenceArtifact> GateEvidenceArtifacts { get; init; } = [];
+    internal const string HungLaneArtifactKind = "hung-lane";
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal IReadOnlyList<string> HungLaneEvidencePayloads { get; init; } = [];
     public MergeTrainRecheckProvenance? Recheck { get; init; }
     public string? GateAttemptId { get; init; }
     public string? GateLanePlanPath { get; init; }

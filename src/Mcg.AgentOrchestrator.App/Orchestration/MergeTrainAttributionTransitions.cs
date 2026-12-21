@@ -33,6 +33,7 @@ internal static class MergeTrainAttributionTransitions
         internal IReadOnlyList<PrefixEvaluated> Evaluations { get; init; } = [];
         internal Bisection.Result? Verdict { get; init; }
         internal Recheck.Outcome? RecheckOutcome { get; init; }
+        internal IReadOnlyDictionary<string, string>? Evidence { get; init; }
     }
 
     internal abstract record Event(Binding Binding);
@@ -147,19 +148,50 @@ internal static class MergeTrainAttributionTransitions
                 var stage = outcome.Implicated(receipt).Count > 0 ? Stage.Culprit :
                     outcome.FallbackReason is "interaction" or "all-members-failed" ? Stage.Inconclusive : Stage.Unavailable;
                 next = state with { Stage = stage, RecheckOutcome = outcome };
+                if (recheckCache is null || saved)
+                    next = AddHungLaneEvidence(next, receipt);
                 break;
             default:
                 return Reject();
         }
-        if (persistence is not null && next.Verdict is { } verdict)
+        if (next.Verdict is not null)
         {
-            var outcome = Save(state.Binding.ReceiptId, verdict);
-            next = next with { Verdict = outcome, Stage = VerdictStage(outcome) };
+            var recorded = persistence?.Store.ReadBisectionOutcome(state.Binding.ReceiptId, state.Binding.TrainId);
+            if (recorded is not null)
+            {
+                var outcome = Decode<Bisection.Result>(recorded);
+                next = next with { Verdict = outcome, Stage = VerdictStage(outcome) };
+            }
+            else
+            {
+                if (next.Stage is Stage.Inconclusive or Stage.Unavailable)
+                    next = AddHungLaneEvidence(next, receipt ?? persistence?.Store.TryReadReceiptByReceiptId(state.Binding.ReceiptId));
+                if (persistence is not null)
+                {
+                    var outcome = Save(state.Binding.ReceiptId, next.Verdict!);
+                    next = next with { Verdict = outcome, Stage = VerdictStage(outcome) };
+                }
+            }
         }
         return new(Status.Applied, next, saved);
 
         T Save<T>(string key, T value) where T : class =>
             Decode<T>(persistence!.Store.SaveBisectionOutcome(key, state.Binding.TrainId, JsonSerializer.Serialize(value)));
+    }
+
+    private static State AddHungLaneEvidence(State state, MergeTrainReceipt? receipt)
+    {
+        if (state.Stage is not (Stage.Inconclusive or Stage.Unavailable) || receipt is null ||
+            Bind(receipt, state.Binding.Source) != state.Binding)
+            return state;
+
+        var evidence = state.Verdict?.Evidence is { } existing
+            ? new Dictionary<string, string>(existing) : new Dictionary<string, string>();
+        if (!MergeTrainHungLaneEvidence.AddReferences(receipt, evidence))
+            return state;
+
+        return state.Verdict is { } verdict
+            ? state with { Verdict = verdict with { Evidence = evidence } } : state with { Evidence = evidence };
     }
 
     internal static void ValidateCheckpoint(State state, PrefixCheckpoint checkpoint)

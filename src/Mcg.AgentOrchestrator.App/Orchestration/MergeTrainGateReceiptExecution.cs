@@ -72,6 +72,7 @@ internal static class MergeTrainGateReceiptExecution
         {
             GateAttemptId = attemptId,
             GateLanePlanPath = owner.ResultsPrefix + AcceptanceGateLanePlan.ArtifactSuffix,
+            HungLaneEvidencePayloads = MergeTrainHungLaneEvidence.Collect(owner.ResultsPrefix),
             FailedCheckEvidence = failedChecks.Select(check => ReadFailedCheckEvidence(check, receiptPaths)).ToArray(),
             InfrastructureReasonCode = infrastructure?.InfrastructureReasonCode,
             InfrastructureDetail = infrastructure?.InfrastructureDetail
