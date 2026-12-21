@@ -6,6 +6,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal sealed record AcceptanceProcessRequest
 {
     public Action<AcceptanceProcessCleanupObservation>? CleanupObserver { get; init; } = null;
+    internal Action<Func<TimeSpan, bool>>? CompleteOwnedInvocation { get; init; }
     public Action<SpawnProcessIdentity>? CommandIdentityObserver { get; init; } = null;
     public GateHeartbeatContext? HeartbeatContext { get; init; } = null;
     public Action<AcceptanceGateProgress>? ProgressSink { get; init; } = null;

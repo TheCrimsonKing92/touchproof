@@ -493,9 +493,12 @@ internal sealed class OwnedProcessGroup : IDisposable
     internal static int ReadProcessExitCode(SafeFileHandle processHandle) =>
         WindowsJob.ReadProcessExitCode(processHandle);
 
-    // Bounded wait for the WHOLE job tree (children and grandchildren) to exit after a kill,
-    // polled via a duplicated job handle because Kill() closes the group's own handle. Slot
-    // release/handoff must never proceed over a live gate-owned process.
+    internal bool WaitForExit(TimeSpan timeout) =>
+        OperatingSystem.IsWindows()
+            ? _jobHandle is { } job && WaitForJobExit(job, timeout)
+            : WaitForMembersToExit(TryGetActiveProcessIds, belongsToGroup: null, timeout);
+
+    // The duplicate job handle lets release paths observe exit after closing the group's own handle.
     public static bool WaitForJobExit(SafeFileHandle jobHandle, TimeSpan timeout)
     {
         if (!OperatingSystem.IsWindows())
@@ -503,24 +506,41 @@ internal sealed class OwnedProcessGroup : IDisposable
             return true;
         }
 
-        var deadline = DateTimeOffset.UtcNow.Add(timeout);
-        while (DateTimeOffset.UtcNow < deadline)
+        return WaitForMembersToExit(
+            (out IReadOnlyList<int> ids) => WindowsJob.TryGetActiveProcessIds(jobHandle, out ids),
+            process => WindowsJob.Contains(process.SafeHandle, jobHandle), timeout);
+    }
+
+    private delegate bool ReadMembers(out IReadOnlyList<int> members);
+
+    private static bool WaitForMembersToExit(ReadMembers readMembers, Func<Process, bool>? belongsToGroup, TimeSpan timeout)
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (readMembers(out var members))
         {
-            if (!WindowsJob.TryGetActiveProcessCount(jobHandle, out var activeProcesses))
-            {
-                return false;
-            }
-
-            if (activeProcesses == 0)
-            {
+            if (members.Count == 0)
                 return true;
+            if (Stopwatch.GetElapsedTime(started) >= timeout)
+                return false;
+            foreach (var processId in members)
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(processId);
+                    if (belongsToGroup is not null && !belongsToGroup(process))
+                        continue; // The PID was recycled before the handle could be opened.
+                    var remaining = timeout - Stopwatch.GetElapsedTime(started);
+                    if (!process.WaitForExit(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero))
+                        return false;
+                }
+                catch (ArgumentException) { } // The process exited before we acquired its handle.
+                catch (InvalidOperationException) { } // The process is no longer associated with the handle.
+                catch (Win32Exception) { return false; } // No positive evidence of exit.
             }
-
-            Thread.Sleep(50);
+            // A member can create another child before exiting. Confirm the group itself is empty.
         }
 
-        return WindowsJob.TryGetActiveProcessCount(jobHandle, out var finalActiveProcesses) &&
-            finalActiveProcesses == 0;
+        return false;
     }
 
     public void Dispose()

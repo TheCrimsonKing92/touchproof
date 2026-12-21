@@ -18,7 +18,6 @@ internal static class AcceptanceCheckProcessInvoker
         AcceptanceProcessRequest request,
         Func<Task<CaptureLimitResult>, Task<CaptureLimitResult>>? interceptStdoutDrainForTests = null)
     {
-        var cleanupObserver = request.CleanupObserver;
         var commandIdentityObserver = request.CommandIdentityObserver;
         var heartbeatContext = request.HeartbeatContext;
         var progressSink = request.ProgressSink;
@@ -175,7 +174,7 @@ internal static class AcceptanceCheckProcessInvoker
             var sampler = heartbeatContext is null ? null : new LaneSchedulingSampler(process.Id);
             completedProcessId = process.Id;
             completedProcessStartedAt = directCommandIdentity?.StartedAt ?? process.Identity?.StartedAt;
-            ObserveProcessCleanup(cleanupObserver, process.Id, process, "started");
+            ObserveProcessCleanup(request, process.Id, process, "started");
             if (captureConnections is not null)
             {
                 await Task.WhenAll(captureConnections)
@@ -322,7 +321,7 @@ internal static class AcceptanceCheckProcessInvoker
 
                 heartbeatFinalized = true;
                 heartbeat.WriteFinal(timedOut ? "timed-out" : captureLimited ? "failed" : "completed", childPid: process.Id, exitCode: exitCode);
-                ObserveProcessCleanup(cleanupObserver, process.Id, process, "heartbeat-final");
+                ObserveProcessCleanup(request, process.Id, process, "heartbeat-final");
                 heartbeat = null;
                 heartbeatCts?.Dispose();
                 heartbeatCts = null;
@@ -355,6 +354,17 @@ internal static class AcceptanceCheckProcessInvoker
                 LaneToolResolution = heartbeatContext?.RequiresAcceptanceLease == true ? new() : null,
                 CaptureIncomplete = completion.CaptureIncomplete
             };
+            if (request.CompleteOwnedInvocation is { } completeInvocation)
+            {
+                var ownedProcess = process;
+                completeInvocation(timeout =>
+                {
+                    var exited = ownedProcess.WaitForOwnedTreeExit(timeout);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return ReleaseRegistration(ownedProcess) || exited;
+                });
+                cancellationToken.ThrowIfCancellationRequested();
+            }
         }
         catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -410,7 +420,7 @@ internal static class AcceptanceCheckProcessInvoker
                     heartbeat.WriteFinal("failed", childPid: startedProcessId, exitCode: null);
                     if (process is not null)
                     {
-                        ObserveProcessCleanup(cleanupObserver, process.Id, process, "heartbeat-final");
+                        ObserveProcessCleanup(request, process.Id, process, "heartbeat-final");
                     }
                 }
             }
@@ -427,12 +437,8 @@ internal static class AcceptanceCheckProcessInvoker
                         await AcceptanceProcessCancellationCleanup.StopOwnedTreeAsync(
                             process, callerCancellation, CaptureDrainTimeout).ConfigureAwait(false);
                     }
-                    if (process is not null && startedProcessId is { } processId && !registrationReleased)
-                    {
-                        registrationReleased = true;
-                        _ = process.Release(out accounting);
-                        ObserveProcessCleanup(cleanupObserver, process.Id, process, "registration-released");
-                    }
+                    if (process is not null && startedProcessId is not null && !registrationReleased)
+                        _ = ReleaseRegistration(process);
                 }
                 finally
                 {
@@ -441,7 +447,7 @@ internal static class AcceptanceCheckProcessInvoker
                         var disposedProcessId = process.Id;
                         processDisposed = true;
                         process.Dispose();
-                        ObserveProcessCleanup(cleanupObserver, disposedProcessId, process, "owned-child-disposed");
+                        ObserveProcessCleanup(request, disposedProcessId, process, "owned-child-disposed");
                         process = null;
                     }
 
@@ -458,27 +464,20 @@ internal static class AcceptanceCheckProcessInvoker
         if (callerCancellation is not null) throw callerCancellation;
         return result with { ResourceAccounting = GateJobImageAccounting.FinishCommand(
             accounting, imageAccounting, completedProcessId, completedProcessStartedAt) };
+        bool ReleaseRegistration(RegisteredOwnedProcess ownedProcess)
+        {
+            registrationReleased = true;
+            _ = ownedProcess.Release(out accounting, out var exitConfirmed);
+            ObserveProcessCleanup(request, ownedProcess.Id, ownedProcess, "registration-released");
+            return exitConfirmed;
+        }
     }
 
     private static void ObserveProcessCleanup(
-        Action<AcceptanceProcessCleanupObservation>? observer,
-        int processId,
-        RegisteredOwnedProcess process,
-        string stage)
-    {
-        if (observer is null)
-        {
-            return;
-        }
-
-        observer(new AcceptanceProcessCleanupObservation(
-            processId,
-            stage,
-            WorkerProcessJobs.HasActiveRegistryEntryForTests(processId),
-            WorkerProcessJobs.HasActiveJobForTests(processId),
-            process.HasOpenNativeHandle,
-            process.IsDisposed));
-    }
+        AcceptanceProcessRequest request, int processId, RegisteredOwnedProcess process, string stage) =>
+        request.CleanupObserver?.Invoke(new AcceptanceProcessCleanupObservation(
+            processId, stage, WorkerProcessJobs.HasActiveRegistryEntryForTests(processId),
+            WorkerProcessJobs.HasActiveJobForTests(processId), process.HasOpenNativeHandle, process.IsDisposed));
 
     private static RegisteredOwnedProcess StartAcceptanceProcess(
         ProcessStartInfo startInfo,
