@@ -135,13 +135,14 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         Assert.False(GitRevisionReader.TryLocateRefStore(checkout, Environment.GetEnvironmentVariable, out _, out _));
 
         var received = new List<(string, string)>();
+        var underlyingRunner = LandingExecutor.GitRunner;
         using var runner = LandingExecutor.UseGitRunner((directory, arguments) =>
         {
             received.Add((directory, string.Join(' ', arguments)));
-            return GitCli.Run(directory, arguments);
+            return underlyingRunner(directory, arguments);
         });
-        var launches = new GitLaunches();
-        using (launches)
+        var launches = 0;
+        using (FixtureGitLaunchBudget.ObserveThreadStarts(_ => launches++))
         {
             Assert.False(MultiRepositoryLandingRepair.InProgressOperation(checkout));
             File.WriteAllText(marker, expectedHead + "\n");
@@ -152,7 +153,7 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
             Assert.Equal(expectedHead, MultiRepositoryLandingRepair.ReadWorktreeHead(checkout));
             Assert.Equal(expectedMain, repair.ReadIntegrationBase("crosswalk").Tip);
         }
-        Assert.Empty(launches.Commands);
+        Assert.Equal(0, launches);
         Assert.Equal(new[]
         {
             (checkout, "rev-parse " + mainRef),

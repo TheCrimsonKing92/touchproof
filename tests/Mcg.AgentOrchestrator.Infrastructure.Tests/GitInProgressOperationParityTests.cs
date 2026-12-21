@@ -1,7 +1,6 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 using Fixture = GitRefFileResolverParityTests.Fixture;
-using static GoalRepositoryWorktreeProvisionerFixtureSeedTests;
 
 // Parallel-safe: each case owns its repositories and passes any environment override per call.
 public sealed class GitInProgressOperationParityTests
@@ -54,20 +53,16 @@ public sealed class GitInProgressOperationParityTests
         using var fixture = new Fixture();
         var overrides = new Dictionary<string, string> { [name] = Path.Combine(fixture.Repo, ".git") };
         var received = new List<string>();
-        var launches = new GitLaunches();
-        using (launches)
+        Assert.False(GitInProgressOperationProbe.IsInProgress(fixture.Repo, (directory, arguments) =>
         {
-            Assert.False(GitInProgressOperationProbe.IsInProgress(fixture.Repo, (directory, arguments) =>
-            {
-                Assert.Equal(fixture.Repo, directory);
-                received.Add(string.Join(' ', arguments));
-                var result = GitCli.RunDirect(directory, null, overrides, arguments);
-                Assert.True(result.Succeeded, result.Error);
-                return result.Output.TrimEnd('\r', '\n');
-            }, key => GitPathQuery.EnvironmentValue(overrides, key)));
-        }
+            Assert.Equal(fixture.Repo, directory);
+            var result = GitCli.RunDirect(directory, null, overrides, arguments);
+            Assert.True(result.ProcessStarted);
+            Assert.True(result.Succeeded, result.Error);
+            received.Add(string.Join(' ', arguments));
+            return result.Output.TrimEnd('\r', '\n');
+        }, key => GitPathQuery.EnvironmentValue(overrides, key)));
         Assert.Equal(MarkerNames.Select(marker => "rev-parse --path-format=absolute --git-path " + marker), received);
-        Assert.Equal(Enumerable.Repeat("rev-parse", 6), launches.Commands);
     }
 
     [Fact]
