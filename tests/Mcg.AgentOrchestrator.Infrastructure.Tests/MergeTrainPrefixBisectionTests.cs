@@ -93,6 +93,53 @@ public sealed class MergeTrainPrefixBisectionTests
         Assert.Null(result.Member);
     }
 
+    [Fact]
+    public void QuotedDataCaseSelectsMethodLevelSelectorWithoutDropping()
+    {
+        var input = MergeTrainPrefixBisection.SelectInput(
+            [TestName + "(state: \"reconciled\")", TestName + " (state: \"pending\")", TestName], [], repetitions: 1);
+
+        Assert.Null(input.Unavailable);
+        Assert.Equal([TestName], input.Tests);
+        Assert.Empty(input.Dropped);
+    }
+
+    [Fact]
+    public void DataCaseFailureBisectsToCulpritWithoutSelectionMismatch()
+    {
+        var members = Members(3);
+        string[] cases = [TestName + "(state: \"reconciled\")", TestName + "(state: \"pending\")"];
+        var observed = new List<MergeTrainPrefixBisection.Run>();
+        var result = MergeTrainPrefixBisection.Search(members, Main, [cases[0]], false, (prefix, _, tests, _) =>
+        {
+            Assert.Equal([TestName], tests);
+            return Execution(cases, prefix.Contains(members[1]), prefix.Count);
+        }, observed.Add, CancellationToken.None);
+
+        Assert.Equal("culprit", result.Outcome);
+        Assert.Equal(members[1], result.Member);
+        Assert.Null(result.Reason);
+        Assert.Equal(new[] { (0, "passing"), (1, "passing"), (2, "failing") },
+            observed.Select(run => (run.PrefixLength, run.Verdict)));
+    }
+
+    [Fact]
+    public void UnqualifiedDataCaseStaysUnselectableAndNeverInvokesRunner()
+    {
+        const string identity = "Fails(state: \"reconciled\")";
+        var result = MergeTrainPrefixBisection.Search(Members(3), Main, [identity], false,
+            (_, _, _, _) => throw new Xunit.Sdk.XunitException("runner must not execute"),
+            _ => throw new Xunit.Sdk.XunitException("no invocation event"), CancellationToken.None);
+
+        Assert.Equal("prefix-bisection unavailable", result.Outcome);
+        Assert.Equal("unselectable-tests", result.Reason);
+        Assert.Empty(result.Runs);
+        using var evidence = JsonDocument.Parse(result.Evidence!["unselectable"]);
+        var rejected = Assert.Single(evidence.RootElement.EnumerateArray());
+        Assert.Equal(identity, rejected.GetProperty("identity").GetString());
+        Assert.Equal("not fully qualified", rejected.GetProperty("reason").GetString());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -198,12 +245,46 @@ public sealed class MergeTrainPrefixBisectionTests
         });
     }
 
+    [Fact]
+    public void CulpritRoutesOriginalDataCaseRowsAndListsTheirTrxPaths()
+    {
+        var firstCase = TestName + "(state: \"pending\")";
+        var secondCase = TestName + " (state: \"reconciled\")";
+        WithStore((workspace, fixture, store) =>
+        {
+            var first = fixture.WriteTrx((firstCase, "Failed"), ("Unqualified(x: 1)", "Failed"));
+            var second = fixture.WriteTrx((secondCase, "Failed"));
+            var receipt = store.SaveGateReceipt(fixture.Receipt with { GateTestResultPaths = [first, second] });
+            var input = MergeTrainBisectionAttempts.SelectFinalInput(receipt, []);
+
+            Assert.Null(input.Unavailable);
+            Assert.Equal([TestName], input.Tests);
+            Assert.Equal(2, receipt.GateTestResultPaths.Count);
+            Assert.Equal(receipt.GateTestResultPaths.Order(StringComparer.Ordinal), input.TrxPaths!.Order(StringComparer.Ordinal));
+
+            var result = MergeTrainBisectionAttempts.Run(receipt, fixture.Members, workspace, [], (prefix, _, tests, _) =>
+            {
+                Assert.Equal([TestName], tests);
+                return Execution([firstCase, secondCase], prefix.Contains(fixture.Members[1]), prefix.Count);
+            }, receipt.CompletedAt, CancellationToken.None);
+
+            Assert.Equal("culprit", result.Outcome);
+            var expectedMember = fixture.Members[1];
+            var actualMember = Assert.IsType<MergeTrainMemberBinding>(result.Member);
+            Assert.Equal(expectedMember.GoalId, actualMember.GoalId);
+            Assert.Equal(expectedMember.BranchRevision, actualMember.BranchRevision);
+            Assert.Equal(expectedMember.CandidateRevision, actualMember.CandidateRevision);
+            Assert.Equal(new[] { firstCase, secondCase }.Order(StringComparer.Ordinal),
+                result.RoutedFailures(receipt).Select(failure => failure.TestName!).Order(StringComparer.Ordinal));
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void PrefixZeroUsesRetainedFinalRunsAndDropsOnlyUnselectableIdentities(bool finalRunStillFails)
     {
-        const string dataCase = "Ns.Cases.Test(x: 1)";
+        const string dataCase = "Cases(x: 1)";
         const string remaining = "Ns.OtherLane.Fails";
         WithStore((workspace, fixture, store) =>
         {
