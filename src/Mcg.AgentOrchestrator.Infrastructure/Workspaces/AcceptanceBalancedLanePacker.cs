@@ -39,6 +39,8 @@ internal static class AcceptanceBalancedLanePacker
                 Known = group.All(item => known.ContainsKey(item.FullName)),
                 Seconds = group.Sum(item => known.GetValueOrDefault(item.FullName, estimate)),
                 Launches = launchCosts is null ? 0 : group.Sum(item => launchCosts.LaunchesFor(item.FullName)),
+                SerializedLaunchSeconds = launchCosts is null ? 0 :
+                    group.Sum(item => launchCosts.SerializedLaunchSecondsFor(item.FullName)),
                 Wall = new AcceptanceLaneWallModel.Unit(
                     group.Sum(item => known.GetValueOrDefault(item.FullName, estimate)),
                     group.Sum(item => modelInputs?.GetValueOrDefault(item.FullName)?.SlotHeldSeconds ??
@@ -47,6 +49,7 @@ internal static class AcceptanceBalancedLanePacker
         var members = Enumerable.Range(0, Math.Min(settings.LaneCount, units.Length)).Select(_ => new List<string>()).ToArray();
         var totals = new double[members.Length];
         var launchTotals = new decimal[members.Length];
+        var serializedLaunchSeconds = new double[members.Length];
         var launchCap = launchCosts is null || members.Length == 0 ? 0 : Math.Max(
             1.25m * units.Sum(unit => unit.Launches) / members.Length, units.Max(unit => unit.Launches));
         var walls = members.Select(_ => new List<AcceptanceLaneWallModel.Unit>()).ToArray();
@@ -66,11 +69,13 @@ internal static class AcceptanceBalancedLanePacker
                 {
                     var withinCap = candidates.Where(candidate => launchTotals[candidate] + unit.Launches <= launchCap).ToArray();
                     if (withinCap.Length < knownLaneCount &&
-                        withinCap.Any(candidate => model.Predict(walls[candidate].Append(unit.Wall)) <= currentMax))
+                        withinCap.Any(candidate => PredictLaneWall(model, walls[candidate].Append(unit.Wall),
+                            serializedLaunchSeconds[candidate] + unit.SerializedLaunchSeconds) <= currentMax))
                         candidates = withinCap;
                 }
                 index = candidates
-                    .OrderBy(candidate => Math.Max(currentMax, model.Predict(walls[candidate].Append(unit.Wall))))
+                    .OrderBy(candidate => Math.Max(currentMax, PredictLaneWall(model, walls[candidate].Append(unit.Wall),
+                        serializedLaunchSeconds[candidate] + unit.SerializedLaunchSeconds)))
                     .ThenBy(candidate => totals[candidate]).ThenBy(candidate => candidate).First();
             }
             else
@@ -80,20 +85,25 @@ internal static class AcceptanceBalancedLanePacker
             members[index].AddRange(unit.Members);
             totals[index] += unit.Seconds;
             launchTotals[index] += unit.Launches;
+            serializedLaunchSeconds[index] += unit.SerializedLaunchSeconds;
             walls[index].Add(unit.Wall);
             recordedUnits[index].Add(new(unit.Name, unit.Wall.RunsAlone ? "collection" : "class",
                 unit.Members, unit.Seconds, model.Predict([unit.Wall])));
-            wallPredictions[index] = model.Predict(walls[index]);
+            wallPredictions[index] = PredictLaneWall(model, walls[index], serializedLaunchSeconds[index]);
         }
         return new(settings.HistoryWindow, estimate, members.Select((list, index) =>
             new AcceptanceBalancedLanePrediction($"{settings.LaneNamePrefix} {index + 1}", totals[index], list.ToArray())
             {
-                PredictedWallSeconds = model.Predict(walls[index]),
+                PredictedWallSeconds = wallPredictions[index],
                 Units = recordedUnits[index].OrderByDescending(unit => unit.PredictedSeconds)
                     .ThenBy(unit => unit.Name, StringComparer.Ordinal).ThenBy(unit => unit.Kind, StringComparer.Ordinal).ToArray()
             }).ToArray(),
             settings.ResidualLaneName, []);
     }
+
+    private static double PredictLaneWall(AcceptanceLaneWallModel model,
+        IEnumerable<AcceptanceLaneWallModel.Unit> walls, double serializedLaunchSeconds) =>
+        Math.Max(model.Predict(walls), serializedLaunchSeconds);
 
     internal static IReadOnlyList<AcceptanceSelectedLaneCosts> PackSelected(
         IReadOnlyDictionary<string, double> costs, IReadOnlyDictionary<string, AcceptanceTestClassDescriptor> classes,
