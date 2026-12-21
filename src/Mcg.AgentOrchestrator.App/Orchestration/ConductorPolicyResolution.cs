@@ -16,6 +16,7 @@ internal sealed record ConductorPolicyResolution(
         $"acceptanceWidth={policy.AcceptanceWidth} adoptedBuildPushEnabled={policy.AdoptedBuildPushEnabled} " +
         $"maxConcurrentSoloRepairChecks={policy.MaxConcurrentSoloRepairChecks} " +
         $"buildRootReapIntervalSeconds={policy.BuildRootReapIntervalSeconds} {policy.Features.ToLogFields()} " +
+        FormattableString.Invariant($"projectIdleStopMinutes={policy.ProjectIdleStopWindow.TotalMinutes} ") +
         FormattableString.Invariant($"treeOutputStoreMaxBytes={TreeBuildOutputStoreBudget.Resolve(policy.TreeOutputStoreMaxBytes)}");
 
     private static string FormatPolicyValues(string prefix, ConductorAutonomyPolicy policy)

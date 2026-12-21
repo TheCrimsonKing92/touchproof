@@ -65,6 +65,7 @@ public sealed record ConductorAutonomyPolicy(
     public const int DefaultAutomaticRetryOperatorRoutingHoldSeconds = 180;
     public const int DefaultAuthorRecommendationWaitSeconds = 300;
     public const int DefaultBuildRootReapIntervalSeconds = 300;
+    private static readonly TimeSpan DefaultProjectIdleStopWindow = TimeSpan.FromMinutes(30);
     public const int MinimumAcceptanceWidth = 1;
     public const int MaximumAcceptanceWidth = 4;
 
@@ -75,6 +76,7 @@ public sealed record ConductorAutonomyPolicy(
     public int BuildRootReapIntervalSeconds { get; init; } = DefaultBuildRootReapIntervalSeconds;
     // Default: min(BuildThrottleLimit, max(1, logical cores / 4)) using integer division.
     public int MaxConcurrentSoloRepairChecks { get; init; } = HostSoloRepairCheckLimit;
+    public TimeSpan ProjectIdleStopWindow { get; init; } = DefaultProjectIdleStopWindow;
     public long? TreeOutputStoreMaxBytes { get; init; }
     public bool DeferWorkerSolutionPublication { get; init; } = true;
     public Guid? PreTesterResolverObservationWindowId { get; init; }
@@ -177,6 +179,9 @@ public sealed record ConductorAutonomyPolicy(
         if (MaxConcurrentSoloRepairChecks <= 0)
             errors.Add($"maxConcurrentSoloRepairChecks must be greater than zero (got {MaxConcurrentSoloRepairChecks}).");
 
+        if (ProjectIdleStopWindow <= TimeSpan.Zero)
+            errors.Add("projectIdleStopMinutes must represent a positive duration.");
+
         if (MaxCriterionRetries < 0)
             errors.Add($"maxCriterionRetries must be zero or greater (got {MaxCriterionRetries}).");
 
@@ -260,6 +265,7 @@ public sealed record ConductorAutonomyPolicy(
         sb.AppendLine($"  \"features\": {JsonSerializer.Serialize(Features, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })},");
         sb.AppendLine($"  \"maxConcurrentPaidWorkers\": {MaxConcurrentPaidWorkers},");
         sb.AppendLine($"  \"maxConcurrentSoloRepairChecks\": {MaxConcurrentSoloRepairChecks},");
+        sb.AppendLine(FormattableString.Invariant($"  \"projectIdleStopMinutes\": {ProjectIdleStopWindow.TotalMinutes},"));
         sb.AppendLine($"  \"maxCriterionRetries\": {MaxCriterionRetries},");
         sb.AppendLine($"  \"maxEmptyOutputDispatchRetries\": {MaxEmptyOutputDispatchRetries},");
         sb.AppendLine($"  \"maxEmptyOutputAutoRecoverCycles\": {MaxEmptyOutputAutoRecoverCycles},");
@@ -584,6 +590,7 @@ public sealed record ConductorAutonomyPolicy(
             {
                 Features = ParseFeatures(root, src),
                 MaxConcurrentSoloRepairChecks = maxConcurrentSoloRepairChecks,
+                ProjectIdleStopWindow = ParseProjectIdleStopWindow(root, src),
                 TreeOutputStoreMaxBytes = ReadOptionalInt64(root, "treeOutputStoreMaxBytes", src),
                 DeferWorkerSolutionPublication = deferWorkerSolutionPublication,
                 PreTesterResolverObservationWindowId = ParseObservationWindowId(root, src),
@@ -600,6 +607,20 @@ public sealed record ConductorAutonomyPolicy(
 
             return policy;
         }
+    }
+
+    private static TimeSpan ParseProjectIdleStopWindow(JsonElement root, string src)
+    {
+        if (!root.TryGetProperty("projectIdleStopMinutes", out var value))
+            return DefaultProjectIdleStopWindow;
+
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var minutes) &&
+            double.IsFinite(minutes) && minutes > 0 && minutes <= TimeSpan.MaxValue.TotalMinutes)
+        {
+            return TimeSpan.FromMinutes(minutes);
+        }
+
+        throw new FormatException($"conductor-policy.json{src}: projectIdleStopMinutes must represent a positive duration.");
     }
 
     private static Guid? ParseObservationWindowId(JsonElement root, string src)

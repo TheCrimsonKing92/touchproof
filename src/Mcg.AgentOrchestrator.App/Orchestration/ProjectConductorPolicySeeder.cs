@@ -18,7 +18,7 @@ internal static class ProjectConductorPolicySeeder
 
     private static readonly HashSet<string> AllowedKeys = new(StringComparer.Ordinal)
     {
-        "name", "maxCriterionRetries", "plannerSampleCount", "acceptanceWidth",
+        "name", "maxCriterionRetries", "plannerSampleCount", "acceptanceWidth", "projectIdleStopMinutes",
         "cascadeTesterCheapFirst", "autoPromoteRiskThreshold", "transitionMap", "features"
     };
 
