@@ -25,11 +25,12 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
         "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Second.cs",
         ThrowPath
     ];
+    // Distinct subsystem reservations let all three source changes enter the replay train.
     private static readonly string[] ReachMemberPaths =
     [
-        "src/Mcg.AgentOrchestrator.Core/First.cs",
-        "src/Mcg.AgentOrchestrator.Infrastructure/Second.cs",
-        "src/Mcg.AgentOrchestrator.App/Thrower.cs"
+        "src/Mcg.AgentOrchestrator.Core/Application/First.cs",
+        "src/Mcg.AgentOrchestrator.Infrastructure/Verification/Second.cs",
+        "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/Thrower.cs"
     ];
 
     [Theory]
