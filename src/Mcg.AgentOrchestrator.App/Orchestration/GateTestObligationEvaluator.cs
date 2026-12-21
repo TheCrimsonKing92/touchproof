@@ -95,7 +95,8 @@ internal static class GateTestObligationEvaluator
                 ? FollowAnswerRebinds(result, sources, orchestratorDirectory,
                     AnsweredSelectorRebinding.For(goal, obligation, answeredRequests)) : result;
             if (result.Outcome == Outcome.SelectorNotFound && !string.IsNullOrWhiteSpace(candidateSha))
-                result = GateTestObligationTraitExclusionFollow.Follow(result, sources, orchestratorDirectory, candidateSha);
+                result = GateTestObligationTraitExclusionFollow.Follow(result, sources, orchestratorDirectory, candidateSha,
+                    goal.Id, renameScope?.RepositoryDirectory);
             if (result.Outcome == Outcome.Satisfied &&
                 sources.FirstOrDefault(source => source.Id == result.SourceId)?.CarriedFrom is { } from)
                 result = result with { CarryForward = new(goal.Id.Value, from, candidateSha!) };
@@ -109,7 +110,8 @@ internal static class GateTestObligationEvaluator
             .Select(attempt => new Source(attempt.Id, attempt.CompletedAt, attempt.Paths, attempt.BriefVersion,
                 carriedFrom, attempt.Checks, attempt.WorktreeRoot))
             .Concat(GroupedGateReceiptTrxEvidence.ReadPassedReceipts(orchestratorDirectory, goalId, sha)
-                .Select(receipt => new Source(receipt.ReceiptId, receipt.CompletedAt, receipt.TrxPaths, receipt.BriefVersion, carriedFrom)));
+                .Select(receipt => new Source(receipt.ReceiptId, receipt.CompletedAt, receipt.TrxPaths, receipt.BriefVersion,
+                    carriedFrom, CandidateRevision: receipt.CandidateRevision)));
 
     private static Result FollowRenames(Result original, IReadOnlyList<Source> sources,
         string orchestratorDirectory, IReadOnlyList<TestClassRenameEvidence.ClassRename> renames)
@@ -251,5 +253,6 @@ internal static class GateTestObligationEvaluator
 
     internal sealed record Source(
         string Id, DateTimeOffset CompletedAt, IReadOnlyList<string> Paths, int? BriefVersion, string? CarriedFrom = null,
-        ProspectiveEvidenceGateResolver.GateCheckOutcomes? Checks = null, string? WorktreeRoot = null);
+        ProspectiveEvidenceGateResolver.GateCheckOutcomes? Checks = null, string? WorktreeRoot = null,
+        string? CandidateRevision = null);
 }

@@ -2674,7 +2674,15 @@ public sealed class WorkerProcessJobsTests : IDisposable
     [Xunit.Theory(DisplayName = "WorkerProcessJobs_fallback_taskkill_tree_kills_unregistered_wrapper_and_grandchild")]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task WorkerProcessJobsFallbackTaskkillTreeKillsUnregisteredWrapperAndGrandchild(bool taskkillFails)
+    public Task WorkerProcessJobsFallbackTaskkillTreeKillsUnregisteredWrapperAndGrandchild(bool taskkillFails) =>
+        AssertFallbackTerminatesUnregisteredTree(taskkillFails);
+
+    [Xunit.Fact]
+    public Task WorkerProcessJobsFallbackKillsGrandchildAfterTaskkillStopsOnlyWrapper() =>
+        AssertFallbackTerminatesUnregisteredTree(taskkillFails: true, taskkillTerminatesWrapper: true);
+
+    private static async Task AssertFallbackTerminatesUnregisteredTree(
+        bool taskkillFails, bool taskkillTerminatesWrapper = false)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -2721,7 +2729,17 @@ public sealed class WorkerProcessJobsTests : IDisposable
             {
                 Environment.SetEnvironmentVariable("PATH", Environment.GetFolderPath(Environment.SpecialFolder.Windows));
                 var stopped = taskkillFails
-                    ? WorkerProcessJobs.TryKillWindowsProcessTree(wrapperIdentity.ProcessId, _ => false)
+                    ? WorkerProcessJobs.TryKillWindowsProcessTree(wrapperIdentity.ProcessId, _ =>
+                    {
+                        if (taskkillTerminatesWrapper)
+                        {
+                            Assert.True(SpawnProcessIdentityReader.TryRead(wrapper, out var identity));
+                            TestOwnedProcessStop.StopRootIfSame(wrapper, identity, TestHangGuard.Bound);
+                            Assert.False(grandchild.HasExited);
+                        }
+
+                        return false;
+                    })
                     : WorkerProcessJobs.TryKillOrFallback(wrapperIdentity.ProcessId);
                 Assert.True(stopped, "The unregistered tree should be killed even without System32 on PATH.");
             }
