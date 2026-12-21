@@ -1,9 +1,23 @@
+using Mcg.AgentOrchestrator.Core;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Each answer is proved from current metadata. A decline belongs to the caller's normal Git path.
 internal static class GitMetadataLookup
 {
     internal readonly record struct Answer(int ExitCode, string Output, string Error);
+
+    private static readonly AsyncLocal<bool> LandingRefReads = new();
+    private static readonly AsyncLocal<DelegatedRefRead?> DelegatedRead = new();
+    private sealed record DelegatedRefRead(string Directory, string[] Arguments);
+
+    internal static T WithLandingRefReads<T>(Func<T> read)
+    {
+        var previous = LandingRefReads.Value;
+        LandingRefReads.Value = true;
+        try { return read(); }
+        finally { LandingRefReads.Value = previous; }
+    }
 
     // Keep the general GitCli interception limited to its existing argument shapes.
     internal static bool IsLookupShape(IReadOnlyList<string> arguments)
@@ -22,6 +36,13 @@ internal static class GitMetadataLookup
         Func<string, string?> environment, out string output)
     {
         output = string.Empty;
+        if (DelegatedRead.Value is { } delegated && delegated.Directory == directory &&
+            arguments.SequenceEqual(delegated.Arguments))
+        {
+            if (!TryAnswerLandingRef(directory, arguments, environment, out var landingAnswer)) return false;
+            output = landingAnswer.Output;
+            return true;
+        }
         if (!IsLookupShape(arguments) || !TryAnswerRead(directory, arguments, environment, out var answer) ||
             answer.ExitCode != 0) return false;
         output = answer.Output;
@@ -31,6 +52,19 @@ internal static class GitMetadataLookup
     internal static GitCli.GitResult Run(string directory, string[] arguments,
         Func<string, string[], GitCli.GitResult> runner)
     {
+        if (LandingRefReads.Value && LandingRevision(arguments) is not null)
+        {
+            if (runner == GitCli.Run)
+                return TryAnswerLandingRef(directory, arguments, Environment.GetEnvironmentVariable, out var landingAnswer)
+                    ? new GitCli.GitResult(landingAnswer.ExitCode, landingAnswer.Output, landingAnswer.Error)
+                    : runner(directory, arguments);
+
+            // Interceptors own the result. Only a matching GitCli delegation can use the proof.
+            var previous = DelegatedRead.Value;
+            DelegatedRead.Value = new(directory, (string[])arguments.Clone());
+            try { return runner(directory, arguments); }
+            finally { DelegatedRead.Value = previous; }
+        }
         if (runner == GitCli.Run && TryAnswerRead(directory, arguments, Environment.GetEnvironmentVariable, out var answer))
             // Legacy callers use ProcessStarted as part of their success contract, as in GitCli.Run.
             return new GitCli.GitResult(answer.ExitCode, answer.Output, answer.Error);
@@ -61,9 +95,67 @@ internal static class GitMetadataLookup
             }
             // Git's native output encoding and canonical Windows path spelling must be proved.
             if (!GitPathQuery.TryQuery(directory, arguments.Skip(1).ToArray(), environment, out var path) ||
-                !path.All(char.IsAscii) || OperatingSystem.IsWindows() && !GitWindowsDirectoryPath.HasExactSpelling(directory))
+                !HasProvenPathOutput(directory, path))
                 return false;
             answer = new Answer(0, path + "\n", string.Empty);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    internal static bool HasProvenPathOutput(string directory, string path)
+    {
+        try
+        {
+            return path.All(char.IsAscii) &&
+                (!OperatingSystem.IsWindows() || GitWindowsDirectoryPath.HasExactSpelling(directory));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            NotSupportedException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    private static string? LandingRevision(IReadOnlyList<string> arguments)
+    {
+        var revision = arguments switch
+        {
+            ["rev-parse", var plain] => plain,
+            ["rev-parse", "--verify", var verified] => verified,
+            _ => null,
+        };
+        return revision is not null && (revision == "HEAD" || GitRefStoreReader.IsFullReference(revision))
+            ? revision : null;
+    }
+
+    private static bool TryAnswerLandingRef(string directory, IReadOnlyList<string> arguments,
+        Func<string, string?> environment, out Answer answer)
+    {
+        answer = default;
+        var revision = LandingRevision(arguments);
+        if (revision is null) return false;
+        try
+        {
+            if (GitPathQuery.RefusingEnvironmentVariables.Any(name => environment(name) is not null) ||
+                environment("GIT_REPLACE_REF_BASE") is not null || environment("GIT_NO_REPLACE_OBJECTS") is not null ||
+                arguments.Count == 2 && GitLookupDirectoryProbe.EntryExists(Path.Combine(directory, revision)))
+                return false;
+
+            var relaxation = new GitConfigProofRelaxation(AcceptTrustCtimeBoolean: true, AcceptBareForLinkedWorktree: true);
+            bool Locate(out string git, out string common) =>
+                GitRevisionReader.TryLocateRefStore(directory, environment, out git, out common,
+                    configRelaxation: relaxation);
+            if (!Locate(out var gitDirectory, out var commonDirectory)) return false;
+            var provedRelaxation = GitRevisionReader.ConfirmConfigRelaxation(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)), gitDirectory, commonDirectory, relaxation);
+            if (!GitRefStoreReader.TryResolve(gitDirectory, commonDirectory, revision, GitRefReadPolicy.GitParity,
+                () => Locate(out var finalGit, out var finalCommon) && finalGit == gitDirectory &&
+                    finalCommon == commonDirectory, out var id, provedRelaxation)) return false;
+            answer = new Answer(0, id + "\n", string.Empty);
             return true;
         }
         catch (Exception)

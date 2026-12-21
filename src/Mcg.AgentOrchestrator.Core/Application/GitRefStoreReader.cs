@@ -10,6 +10,9 @@ internal enum GitRefReadPolicy
     LiteralRef,
 }
 
+internal readonly record struct GitConfigProofRelaxation(
+    bool AcceptTrustCtimeBoolean, bool AcceptBareForLinkedWorktree);
+
 // One read attempt over a caller-proved metadata location. The caller owns retries and fallback.
 internal static class GitRefStoreReader
 {
@@ -20,7 +23,8 @@ internal static class GitRefStoreReader
     internal static bool IsPackedRefsLocked(string commonDirectory) => Locked(PackedRefsPath(commonDirectory));
 
     internal static bool TryResolve(string gitDirectory, string commonDirectory, string revision,
-        GitRefReadPolicy policy, Func<bool> locationUnchanged, out string objectId)
+        GitRefReadPolicy policy, Func<bool> locationUnchanged, out string objectId,
+        GitConfigProofRelaxation configRelaxation = default)
     {
         objectId = string.Empty;
         try
@@ -30,7 +34,7 @@ internal static class GitRefStoreReader
                 EntryExists(Path.Combine(gitDirectory, "reftable")) ||
                 !HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out var idLength,
                     worktreeConfigPath: gitParity ? null : Path.Combine(gitDirectory, "config.worktree"),
-                    policy: policy) ||
+                    policy: policy, configRelaxation: configRelaxation) ||
                 !TryReadSupportedRefs(commonDirectory, idLength, out var packed)) return false;
             var fullReference = revision == "HEAD" ||
                 (gitParity ? IsFullReference(revision) : IsLiteralBranchReference(revision));
@@ -325,7 +329,7 @@ internal static class GitRefStoreReader
 
     internal static bool HasConclusiveWorkTreeConfig(string path, out int objectIdLength,
         bool allowIdentityConfiguration = true, string? worktreeConfigPath = null,
-        GitRefReadPolicy policy = GitRefReadPolicy.GitParity)
+        GitRefReadPolicy policy = GitRefReadPolicy.GitParity, GitConfigProofRelaxation configRelaxation = default)
     {
         objectIdLength = 40;
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
@@ -355,6 +359,10 @@ internal static class GitRefStoreReader
                     repositoryFormatVersion = value;
                     break;
                 case ConfigSetting.Bare when string.Equals(value, "false", StringComparison.OrdinalIgnoreCase): break;
+                case ConfigSetting.Bare when configRelaxation.AcceptBareForLinkedWorktree && boolean == true: break;
+                case ConfigSetting.Unmodeled when configRelaxation.AcceptTrustCtimeBoolean && boolean.HasValue &&
+                    assignment.Section == "core" && assignment.Key.Equals("trustctime", StringComparison.OrdinalIgnoreCase):
+                    break;
                 case ConfigSetting.FileMode or ConfigSetting.IgnoreCase or ConfigSetting.Boolean
                     when value is not null && boolean.HasValue: break;
                 case ConfigSetting.AutoCrlf when value is not null && (boolean.HasValue || value == "input"): break;
@@ -374,7 +382,8 @@ internal static class GitRefStoreReader
         if (hasObjectFormat && repositoryFormatVersion != "1") return false;
         return !worktreeConfigEnabled || worktreeConfigPath is null ||
             !EntryExists(worktreeConfigPath) ||
-            HasConclusiveWorkTreeConfig(worktreeConfigPath, out _, allowIdentityConfiguration, policy: policy);
+            HasConclusiveWorkTreeConfig(worktreeConfigPath, out _, allowIdentityConfiguration, policy: policy,
+                configRelaxation: configRelaxation with { AcceptBareForLinkedWorktree = false });
     }
 
     // Subsections are opaque to these readers, but their quotes and escapes determine where the header ends.

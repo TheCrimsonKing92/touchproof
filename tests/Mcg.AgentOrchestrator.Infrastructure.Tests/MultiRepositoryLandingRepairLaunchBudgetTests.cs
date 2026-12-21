@@ -1,6 +1,9 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Mcg.AgentOrchestrator.Infrastructure.Tests;
 using Xunit;
 using Xunit.v3;
 using static GoalRepositoryWorktreeProvisionerFixtureSeedTests;
@@ -9,12 +12,17 @@ using Role = MultiRepositoryAcceptanceGateSeedTemplate.RepositoryRole;
 // Parallel-safe: each case owns its repositories; launch observation is AsyncLocal-filtered and chained.
 public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
 {
+    private const int LaunchCeiling = 1018;
+    private const string Baseline = "Baseline 2baa20854: 1,352 real git launches";
+    private const string CensusTotalPrefix = "GitLaunches MultiRepositoryLandingRepairTests total = ";
+
     [Fact]
     public void LandingRepairCases_WarmSeed_ReportsRealGitLaunches()
     {
         var cases = DiscoverLandingRepairCases().OrderBy(testCase => testCase.Name, StringComparer.Ordinal).ToArray();
         var caseNames = cases.Select(testCase => testCase.Name).ToHashSet(StringComparer.Ordinal);
         Assert.Equal(cases.Length, caseNames.Count);
+        Assert.Equal(18, cases.Length);
         Assert.All(BaselineCases, name => Assert.Contains(name, caseNames));
 
         // Baseline and candidate use the same warm-seed, sequential, in-process replay.
@@ -36,8 +44,19 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         var seed = new MultiRepositoryLandingRepairTests.RepositorySeed();
         var output = TestContext.Current.TestOutputHelper!;
         var total = 0;
+        var totalsByForm = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var unattributed = 0;
         foreach (var (name, method, arguments) in cases)
         {
+            var forms = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            using var observer = FixtureGitLaunchBudget.ObserveThreadStarts(start =>
+            {
+                if (start.ArgumentList is ["rev-parse", ..])
+                {
+                    var form = "rev-parse " + string.Join(' ', start.ArgumentList.Skip(1).Select(NormalizeArgument));
+                    forms[form] = forms.GetValueOrDefault(form) + 1;
+                }
+            });
             var launches = new GitLaunches();
             using (launches)
                 method.Invoke(new MultiRepositoryLandingRepairTests(seed), BindingFlags.DoNotWrapExceptions,
@@ -45,13 +64,106 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
 
             var count = launches.Commands.Length;
             output.WriteLine($"GitLaunches {nameof(MultiRepositoryLandingRepairTests)}.{name} = {count}");
+            foreach (var (form, launchesForForm) in forms)
+            {
+                output.WriteLine($"  {form} = {launchesForForm}");
+                totalsByForm[form] = totalsByForm.GetValueOrDefault(form) + launchesForForm;
+            }
+            var unobserved = launches.Commands.Count(command => command == "rev-parse") - forms.Values.Sum();
+            if (unobserved != 0) output.WriteLine($"  rev-parse unattributed = {unobserved}");
+            unattributed += unobserved;
             total += count;
         }
 
-        output.WriteLine($"GitLaunches {nameof(MultiRepositoryLandingRepairTests)} total = {total}; cases = {cases.Length}");
-        // The warm, sequential replay at a94b109a0dc4cdceb787bfdd97670568c896a3ff measured 18 cases.
-        const int baselineGitLaunches = 2717;
-        Assert.InRange(total, 1, baselineGitLaunches / 2);
+        output.WriteLine($"{CensusTotalPrefix}{total}; cases = {cases.Length}");
+        output.WriteLine("rev-parse totals by form");
+        foreach (var (form, count) in totalsByForm)
+            output.WriteLine($"  {form} = {count}");
+        output.WriteLine($"  rev-parse unattributed = {unattributed}");
+        output.WriteLine(Baseline);
+        Assert.InRange(total, 1, LaunchCeiling - 1);
+    }
+
+    private static string NormalizeArgument(string argument) =>
+        Path.IsPathFullyQualified(argument) ? "<path>" :
+            Regex.Replace(argument, @"(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})(?![0-9a-f])",
+                match => match.Length == 32 ? "<goal-id>" : "<object-id>", RegexOptions.CultureInvariant);
+
+    [Fact]
+    public void CensusReceipt_StatesTotalBelowCeilingAndBaseline()
+    {
+        var root = InfrastructureTestSupport.FindRepositoryRoot();
+        var lines = File.ReadAllLines(Path.Combine(root, "docs", "triage", "landing-repair-revparse-census-79a851d1.txt"));
+        var totalLine = Assert.Single(lines, line => line.StartsWith(CensusTotalPrefix, StringComparison.Ordinal));
+        var fields = totalLine[CensusTotalPrefix.Length..].Split("; ");
+        Assert.Equal(2, fields.Length);
+        Assert.Equal("cases = 18", fields[1]);
+        var total = int.Parse(fields[0], System.Globalization.CultureInfo.InvariantCulture);
+        Assert.InRange(total, 1, LaunchCeiling - 1);
+        var caseTotal = 0;
+        foreach (var name in BaselineCases)
+        {
+            var prefix = $"GitLaunches {nameof(MultiRepositoryLandingRepairTests)}.{name} = ";
+            var row = Assert.Single(lines, line => line.StartsWith(prefix, StringComparison.Ordinal));
+            caseTotal += int.Parse(row[prefix.Length..], System.Globalization.CultureInfo.InvariantCulture);
+        }
+        Assert.Equal(total, caseTotal);
+        Assert.Contains("rev-parse totals by form", lines);
+        Assert.Contains(Baseline, lines);
+    }
+
+    [Fact]
+    public void LandingRepairReads_CandidateCheckoutUnderWrapper_LaunchNoGit()
+    {
+        using var fixture = new MultiRepositoryAcceptanceGateFixture();
+        var repair = new MultiRepositoryLandingRepair(fixture.Repositories.Workspace, fixture.Repositories.Registry);
+        var checkout = fixture.SecondaryWorktree;
+        var branch = GoalRepositoryWorktreeLayout.BranchName(fixture.Goal.Id, "crosswalk");
+        var main = fixture.Repositories.Crosswalk.IntegrationBranch;
+        var mainRef = "refs/heads/" + main;
+        var goalRef = "refs/heads/" + branch;
+        var expectedMain = DirectGit(checkout, "rev-parse", mainRef);
+        var expectedGoal = DirectGit(checkout, "rev-parse", "--verify", goalRef);
+        var expectedHead = DirectGit(checkout, "rev-parse", "HEAD");
+        var marker = DirectGit(checkout, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD");
+        var common = DirectGit(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir");
+        Assert.Equal("false", DirectGit(checkout, "config", "--local", "--get", "core.trustctime"));
+        Assert.False(GitRevisionReader.HasConclusiveWorkTreeConfig(Path.Combine(common, "config"), out _));
+        Assert.False(GitRevisionReader.TryLocateRefStore(checkout, Environment.GetEnvironmentVariable, out _, out _));
+
+        var received = new List<(string, string)>();
+        using var runner = LandingExecutor.UseGitRunner((directory, arguments) =>
+        {
+            received.Add((directory, string.Join(' ', arguments)));
+            return GitCli.Run(directory, arguments);
+        });
+        var launches = new GitLaunches();
+        using (launches)
+        {
+            Assert.False(MultiRepositoryLandingRepair.InProgressOperation(checkout));
+            File.WriteAllText(marker, expectedHead + "\n");
+            try { Assert.True(MultiRepositoryLandingRepair.InProgressOperation(checkout)); }
+            finally { File.Delete(marker); }
+            Assert.Equal(expectedMain, MultiRepositoryLandingRepair.ReadBranchTip(checkout, main, verify: false));
+            Assert.Equal(expectedGoal, MultiRepositoryLandingRepair.ReadBranchTip(checkout, branch, verify: true));
+            Assert.Equal(expectedHead, MultiRepositoryLandingRepair.ReadWorktreeHead(checkout));
+            Assert.Equal(expectedMain, repair.ReadIntegrationBase("crosswalk").Tip);
+        }
+        Assert.Empty(launches.Commands);
+        Assert.Equal(new[]
+        {
+            (checkout, "rev-parse " + mainRef),
+            (checkout, "rev-parse --verify " + goalRef),
+            (checkout, "rev-parse HEAD"),
+            (fixture.Repositories.Crosswalk.CheckoutPath, "rev-parse " + mainRef),
+        }, received);
+    }
+
+    private static string DirectGit(string checkout, params string[] arguments)
+    {
+        var result = GitCli.RunDirect(checkout, arguments);
+        Assert.True(result.Succeeded, result.Error);
+        return result.Output.TrimEnd('\r', '\n');
     }
 
     private static IEnumerable<(string Name, MethodInfo Method, object?[] Arguments)> DiscoverLandingRepairCases()

@@ -93,6 +93,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var unavailableBaselineLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(FindingUnavailableBaselineRoutingTests).FullName!));
         Assert.StartsWith("Balanced ", unavailableBaselineLane.Name, StringComparison.Ordinal);
+        var operationParityLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(GitInProgressOperationParityTests).FullName!));
+        Assert.StartsWith("Balanced ", operationParityLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,

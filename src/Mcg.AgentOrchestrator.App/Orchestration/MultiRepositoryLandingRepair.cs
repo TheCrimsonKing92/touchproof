@@ -38,9 +38,8 @@ internal sealed class MultiRepositoryLandingRepair(OrchestratorWorkspace workspa
                 var root = key == "default" ? workspace.ExecutionDirectory : goal.Repositories.CheckoutRoots[key];
                 var branch = key == "default" ? GoalWorktrees.BranchName(goal.Id)
                     : GoalRepositoryWorktreeLayout.BranchName(goal.Id, key);
-                var tip = MultiRepositoryBranchTipReader.Read(root, branch,
-                    () => Git(root, "rev-parse", "--verify", "refs/heads/" + branch));
-                var integration = new MultiRepositoryIntegrationBases(workspace, registry).Resolve(key);
+                var tip = ReadBranchTip(root, branch, verify: true);
+                var integration = ReadIntegrationBase(key);
                 if (branch == integration.Branch)
                     return Refuse("repository-unavailable", key + ": candidate is the integration branch.");
                 foreach (var commit in failure.CompensatingCommits[key])
@@ -81,7 +80,7 @@ internal sealed class MultiRepositoryLandingRepair(OrchestratorWorkspace workspa
                         WorktreePrefix(goal.Id, repository.Key) + Guid.NewGuid().ToString("N"), WorktreeLeaf);
                     // Observe the local integration base when this repository actually starts,
                     // after any earlier repository has finished rebuilding.
-                    var integrationTip = new MultiRepositoryIntegrationBases(workspace, registry).Resolve(repository.Key).Tip;
+                    var integrationTip = ReadIntegrationBase(repository.Key).Tip;
                     progress = new(repository.Tip, integrationTip, path);
                     store.RecordRepairProgress(goal.Id, failure.TupleCanonical, repository.Key, progress);
                     // All intermediate commits live off-branch. A conflict or process stop cannot
@@ -93,7 +92,7 @@ internal sealed class MultiRepositoryLandingRepair(OrchestratorWorkspace workspa
                         Git(path, "merge", "--no-edit", progress.IntegrationTip);
                         foreach (var commit in repository.Compensations.Reverse())
                             Git(path, "revert", "--no-edit", commit);
-                        progress = progress with { RebuiltTip = Git(path, "rev-parse", "HEAD") };
+                        progress = progress with { RebuiltTip = ReadWorktreeHead(path) };
                         // Save before publication, including the commit-to-progress crash window.
                         store.RecordRepairProgress(goal.Id, failure.TupleCanonical, repository.Key, progress);
                     }
@@ -106,8 +105,7 @@ internal sealed class MultiRepositoryLandingRepair(OrchestratorWorkspace workspa
                 }
 
                 // Recheck immediately before advancing the candidate. No force, reset, or stash.
-                var current = MultiRepositoryBranchTipReader.Read(repository.Root, repository.Branch,
-                    () => Git(repository.Root, "rev-parse", "refs/heads/" + repository.Branch));
+                var current = ReadBranchTip(repository.Root, repository.Branch, verify: false);
                 if (current != progress.StartingTip)
                     return Refuse("repair-conflict", repository.Key + ": candidate changed before publication.");
                 var checkout = FindCheckout(repository.Root, repository.Branch);
@@ -147,6 +145,17 @@ internal sealed class MultiRepositoryLandingRepair(OrchestratorWorkspace workspa
     private static MultiRepositoryLandingRepairResult Refuse(string reason, string detail) => new(false, reason, detail);
     private static string Git(string root, params string[] args) => RepositoryIntegrationLanding.Git(root, args);
 
+    internal RepositoryLandingTarget ReadIntegrationBase(string key) =>
+        GitMetadataLookup.WithLandingRefReads(() => new MultiRepositoryIntegrationBases(workspace, registry).Resolve(key));
+
+    internal static string ReadBranchTip(string root, string branch, bool verify) =>
+        GitMetadataLookup.WithLandingRefReads(() => MultiRepositoryBranchTipReader.Read(root, branch,
+            () => verify ? Git(root, "rev-parse", "--verify", "refs/heads/" + branch)
+                : Git(root, "rev-parse", "refs/heads/" + branch)));
+
+    internal static string ReadWorktreeHead(string checkout) =>
+        GitMetadataLookup.WithLandingRefReads(() => Git(checkout, "rev-parse", "HEAD"));
+
     private static bool Ancestor(string root, string ancestor, string tip)
     {
         var result = LandingExecutor.GitRunner(root, ["merge-base", "--is-ancestor", ancestor, tip]);
@@ -169,13 +178,11 @@ internal sealed class MultiRepositoryLandingRepair(OrchestratorWorkspace workspa
     private static bool Clean(string checkout)
     {
         if (Git(checkout, "status", "--porcelain", "--untracked-files=all").Length > 0) return false;
-        foreach (var name in new[] { "MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD", "sequencer", "rebase-merge", "rebase-apply" })
-        {
-            var path = Git(checkout, "rev-parse", "--path-format=absolute", "--git-path", name);
-            if (File.Exists(path) || Directory.Exists(path)) return false;
-        }
-        return true;
+        return !InProgressOperation(checkout);
     }
+
+    internal static bool InProgressOperation(string checkout) =>
+        GitInProgressOperationProbe.IsInProgress(checkout, Git, Environment.GetEnvironmentVariable);
 
     private static string WorktreePrefix(GoalId id, string key) => "mcg-tuple-repair-" + id.Value + "-" + key + "-";
 
