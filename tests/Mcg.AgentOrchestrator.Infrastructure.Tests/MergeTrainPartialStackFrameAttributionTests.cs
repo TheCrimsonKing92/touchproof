@@ -8,7 +8,10 @@ using Mcg.AgentOrchestrator.Infrastructure;
 // Parallel-safe: each case owns its repository, worktrees, stores, and verifier.
 public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCohortWorkflowTests
 {
-    private const string OwnedIdentity = "ConductorDriverTestsPreTesterDeferredEvidence.NonLiveRecordedAttempt_ComputesSelectionAndKeepsOutcome";
+    private const string BalancedClass = "ConductorDriverTestsPreTesterDeferredEvidence";
+    private const string BalancedMethod = "NonLiveRecordedAttempt_ComputesSelectionAndKeepsOutcome";
+    private const string BalancedReach = BalancedClass + ":reach";
+    private const string OwnedIdentity = BalancedClass + "." + BalancedMethod;
     private const string QuotedIdentity = OwnedIdentity + " (state: \"reconciled\")";
     private const string ReuseIdentity = "Ns.WorkerBuildTreeOutputReuseTests.ReusesOutput";
     private const string UnqualifiedIdentity = "UnqualifiedFailure";
@@ -21,6 +24,13 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
         "tests/Mcg.AgentOrchestrator.Core.Tests/First.cs",
         "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Second.cs",
         ThrowPath
+    ];
+    // Distinct subsystem reservations let all three source changes enter the replay train.
+    private static readonly string[] ReachMemberPaths =
+    [
+        "src/Mcg.AgentOrchestrator.Core/Application/First.cs",
+        "src/Mcg.AgentOrchestrator.Infrastructure/Verification/Second.cs",
+        "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/Thrower.cs"
     ];
 
     [Theory]
@@ -150,6 +160,90 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
         });
     }
 
+    [Fact]
+    public void StackFreeFailureAttributesOnlyMemberReachingClass()
+    {
+        WithRepository(repo =>
+        {
+            var (main, members) = CommitMembers(repo, ReachMemberPaths);
+            var path = RedTrx(repo, "balanced-2-rerun", OwnedIdentity, "");
+            var result = MergeTrainPartialStackFrameAttribution.TryAttribute(Receipt(main, members, [path]), repo, members);
+
+            Assert.Equal(members[2], result.Member);
+            Assert.Equal(OwnedIdentity, Assert.Single(result.Owned));
+            Assert.Equal(OwnedIdentity, Assert.Single(result.Reached));
+            Assert.Empty(result.Unexplained);
+            Assert.Equal("reach", result.RecheckSource);
+            var routed = Assert.Single(result.RoutedFailures);
+            Assert.Equal(OwnedIdentity, routed.TestName);
+            Assert.Contains($"subject=reach:{BalancedClass}:reach", routed.Message);
+        }, "_ = new Thrower().Value;");
+    }
+
+    [Theory]
+    [InlineData("two-members", "_ = new Member1(); _ = new Thrower().Value;", BalancedReach, "", BalancedReach)]
+    [InlineData("no-member", "", "", "", "")]
+    [InlineData("different-frame-owner", "_ = new Member1();", BalancedReach, "", "")]
+    [InlineData("unresolved-member", "_ = new Thrower().Value;", "", null, BalancedReach)]
+    public void DeclinesClassReachWithAmbiguityNoOwnerOrConflictingFrame(
+        string scenario, string dependencies, string firstReach, string? secondReach, string thirdReach)
+    {
+        WithRepository(repo =>
+        {
+            var (main, members) = CommitMembers(repo, ReachMemberPaths);
+            if (scenario == "unresolved-member")
+                members[1] = members[1] with { LandingPaths = [.. members[1].LandingPaths, "src/Mcg.AgentOrchestrator.Infrastructure/Missing.cs"] };
+            var context = Assert.IsType<MergeTrainClassReachAttribution.FailingClassContext>(
+                MergeTrainClassReachAttribution.TryReadFailingClassContext(repo, [BalancedClass]));
+            Assert.Equal(new[] { firstReach, secondReach, thirdReach }, members.Select(member =>
+                MergeTrainClassReachAttribution.EvaluateMember(context, member) is { } evidence
+                    ? string.Join(",", evidence) : null));
+
+            var paths = new List<string> { RedTrx(repo, "balanced-2-rerun", OwnedIdentity, "") };
+            if (scenario != "no-member")
+                paths.Add(RedTrx(repo, "owned-frame", UnqualifiedIdentity, Frame(ReachMemberPaths[2], 3)));
+            var result = MergeTrainPartialStackFrameAttribution.TryAttribute(Receipt(main, members, paths.ToArray()), repo, members);
+
+            Assert.Null(result.Member);
+            Assert.Empty(result.RoutedFailures);
+            if (scenario == "different-frame-owner")
+            {
+                Assert.Equal(OwnedIdentity, Assert.Single(result.Reached));
+                Assert.Equal(new[] { OwnedIdentity, UnqualifiedIdentity }, result.Owned);
+            }
+            else
+            {
+                Assert.Equal(OwnedIdentity, Assert.Single(result.Unexplained));
+                Assert.Empty(result.Reached);
+            }
+        }, dependencies);
+    }
+
+    [Fact]
+    public void ReplayTrain1197e550StackFree_AttributesThirdMemberByClassReach()
+    {
+        var reuse = ReuseIdentity + "(reuse: true)";
+        WithTrain(QuotedIdentity, reuse, train =>
+        {
+            Assert.Equal(0, train.PrefixCalls);
+            var bisection = Assert.Single(Events(train, "train-bisection-outcome"), record => record.GoalId == train.Goals[2].Id.Value);
+            Assert.Contains("prefix-bisection unavailable reason=unselectable-tests", bisection.Detail);
+            var ejection = Assert.Single(train.Result.Ejections);
+            Assert.Equal(train.Goals[2].Id, ejection.GoalId);
+            Assert.Equal(MergeTrainEjectionReason.RedAttributedMember, ejection.Reason);
+            var passingReceipt = Assert.IsType<MergeTrainReceipt>(train.Result.Receipt);
+            Assert.Equal(MergeTrainGateOutcome.Passed, passingReceipt.Outcome);
+            Assert.Equal(train.Goals.Take(2).Select(goal => goal.Id), passingReceipt.Identity.Members.Select(member => member.GoalId));
+            Assert.All(train.Goals.Take(2), goal => Assert.Equal(GoalStatus.Verified, goal.Status));
+            Assert.Contains("attribution=stack-frame-partial", Assert.Single(Events(train, "train-attribution")).Detail);
+            var routed = Assert.Single(MergeTrainPrefixBisection.ReadEjectionFailures(train.FailedReceipt, ejection.Detail)!);
+            Assert.Equal(QuotedIdentity, routed.TestName);
+            Assert.Contains($"subject=reach:{BalancedClass}:reach", routed.Message);
+            Assert.DoesNotContain("subject=stack-frame:", routed.Message);
+            Assert.Contains("unexplained=" + JsonSerializer.Serialize(new[] { reuse }), routed.Message);
+        }, stackFree: true);
+    }
+
     private static void AssertRejections(string json)
     {
         using var document = JsonDocument.Parse(json);
@@ -164,12 +258,12 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
         Assert.Equal(reason, entry.GetProperty("reason").GetString());
     }
 
-    private static void WithTrain(string owned, string unexplained, Action<Train> assert)
+    private static void WithTrain(string owned, string unexplained, Action<Train> assert, bool stackFree = false)
     {
         WithRepository(repo =>
         {
             var kernel = new AgentOrchestratorKernel();
-            var goals = MemberPaths.Select((path, index) =>
+            var goals = (stackFree ? ReachMemberPaths : MemberPaths).Select((path, index) =>
             {
                 var goal = CreateCompletedGoal(kernel, $"Partial frame member {index + 1}", repo);
                 kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective,
@@ -180,8 +274,8 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
             }).ToArray();
             var paths = new[]
             {
-                RedTrx(repo, "balanced-2-rerun", owned, Frame(ThrowPath, 3)),
-                RedTrx(repo, "balanced-3", unexplained, Frame(UnchangedPath, 1))
+                RedTrx(repo, "balanced-2-rerun", owned, stackFree ? "" : Frame(ThrowPath, 3)),
+                RedTrx(repo, "balanced-3", unexplained, stackFree ? "" : Frame(UnchangedPath, 1))
             };
             var verifier = new SequenceAcceptanceVerifier(
             [
@@ -206,10 +300,10 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
                 receipt => receipt.Outcome == MergeTrainGateOutcome.Failed);
             assert(new(workspace, store, red, goals.Select(goal => kernel.GetGoal(goal.Id)).ToArray(), result, verifier, calls));
             AssertNoMergeTrainWorkspaces(repo);
-        });
+        }, stackFree ? "_ = new Thrower().Value;" : null);
     }
 
-    private static void WithRepository(Action<string> use)
+    private static void WithRepository(Action<string> use, string? reachDependencies = null)
     {
         var repo = CreateReducedAcceptanceCohortRepository();
         try
@@ -218,15 +312,23 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
             WriteSource(repo, UnchangedPath, UnchangedSource);
             RunGit(repo, "add", UnchangedPath);
             RunGit(repo, "commit", "-m", "Unchanged failure site");
+            if (reachDependencies is not null)
+            {
+                RepositoryTestReachTests.RepositoryFixture.Populate(repo);
+                WriteSource(repo, $"{RepositoryTestReachTests.RepositoryFixture.TestDirectory}/{BalancedClass}.cs",
+                    $"public class {BalancedClass} {{ [Xunit.Fact] public void {BalancedMethod}() {{ {reachDependencies} }} }}\n");
+                RunGit(repo, "add", "src", "tests");
+                RunGit(repo, "commit", "-m", "Test class reach fixture");
+            }
             use(repo);
         }
         finally { DeleteDirectory(repo); }
     }
 
-    private static (string Main, MergeTrainMemberBinding[] Members) CommitMembers(string repo)
+    private static (string Main, MergeTrainMemberBinding[] Members) CommitMembers(string repo, string[]? memberPaths = null)
     {
         var main = RunGitOutput(repo, "rev-parse", "HEAD").Trim();
-        var members = MemberPaths.Select((path, index) =>
+        var members = (memberPaths ?? MemberPaths).Select((path, index) =>
         {
             WriteSource(repo, path, MemberSource(index));
             RunGit(repo, "add", path);
