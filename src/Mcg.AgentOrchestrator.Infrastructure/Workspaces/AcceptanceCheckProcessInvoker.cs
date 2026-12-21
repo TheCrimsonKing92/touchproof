@@ -243,7 +243,7 @@ internal static class AcceptanceCheckProcessInvoker
                 var stoppedLane = laneStall is { Stopped: true } ? laneStall : null;
                 if (stoppedLane is not null) stoppedLane.EmitTree(await AcceptanceLaneStallTreeSnapshot.CaptureAsync(process.Id, cancellationToken).ConfigureAwait(false), commandIdentityTracker?.Identity);
                 await timing.CaptureAndTerminateAsync(process, directCommandIdentity, arguments,
-                    stoppedLane is null && checkTimeout.IsCancellationRequested, captureLimitStop, cancellationToken).ConfigureAwait(false);
+                    stoppedLane is not null || checkTimeout.IsCancellationRequested, captureLimitStop, cancellationToken).ConfigureAwait(false);
 
                 timedOut = !captureLimitStop.Stopped;
                 if (captureLimitStop.Stopped)
@@ -326,7 +326,6 @@ internal static class AcceptanceCheckProcessInvoker
                 heartbeatCts = null;
                 heartbeatTask = null;
             }
-            // Keep custody through the outer cancellation handler and final capture cleanup.
             cancellationToken.ThrowIfCancellationRequested();
             result = new CommandResult(
                 exitCode,
@@ -354,6 +353,7 @@ internal static class AcceptanceCheckProcessInvoker
                 CaptureIncomplete = completion.CaptureIncomplete,
                 TimeoutStackCapture = timing.Stacks
             };
+            AcceptanceHungLaneSnapshot.CaptureIfStopped(request, result, process.Id);
             if (request.CompleteOwnedInvocation is { } completeInvocation)
             {
                 var ownedProcess = process;
