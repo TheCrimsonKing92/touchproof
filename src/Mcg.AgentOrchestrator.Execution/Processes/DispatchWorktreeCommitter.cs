@@ -10,6 +10,7 @@ internal sealed class DispatchWorktreeCommitter
 {
     private readonly Func<string, string[], GitCli.GitResult> _runGit;
     private readonly bool _useInProcessStatus;
+    private readonly bool _useFramedDispatchLog;
     private readonly Func<string, string, string?>? _resolveRevision;
     private readonly Func<string, bool> _directoryExists;
     private readonly Func<string, bool> _fileExists;
@@ -21,10 +22,13 @@ internal sealed class DispatchWorktreeCommitter
         Func<string, bool>? directoryExists = null,
         Func<string, bool>? fileExists = null,
         Action? beforeWorktreeInspection = null,
-        Func<string, string, string?>? resolveRevision = null)
+        Func<string, string, string?>? resolveRevision = null,
+        bool? framedDispatchLog = null)
     {
         _runGit = runGit ?? GitCli.Run;
         _useInProcessStatus = runGit is null;
+        // Injected runners can opt in once they support the framed log command.
+        _useFramedDispatchLog = framedDispatchLog ?? (runGit is null);
         _resolveRevision = runGit is null ? resolveRevision ??
             ((directory, revision) => GitRevisionReader.Shared.TryResolve(directory, revision, out var id) ? id : null) : null;
         _directoryExists = directoryExists ?? Directory.Exists;
@@ -362,26 +366,33 @@ internal sealed class DispatchWorktreeCommitter
 
             status = _runGit(workingDirectory, ["status", "--short", "--untracked-files=all"]);
         }
-        var dispatch = _runGit(workingDirectory, ["log", "--format=%H", $"--since={dispatchedAt:O}"]);
-        var changedPaths = _runGit(workingDirectory, ["log", "--name-only", "--format=", $"--since={dispatchedAt:O}"]);
+        var log = _useFramedDispatchLog ? DispatchWorktreeLogReader.TryRead(_runGit, workingDirectory, dispatchedAt) : null;
+        GitCli.GitResult? dispatch = null;
+        GitCli.GitResult? changedPaths = null;
+        if (log is null)
+        {
+            dispatch = _runGit(workingDirectory, ["log", "--format=%H", $"--since={dispatchedAt:O}"]);
+            changedPaths = _runGit(workingDirectory, ["log", "--name-only", "--format=", $"--since={dispatchedAt:O}"]);
+        }
+
         var failedGitOperation = new[]
         {
-            (Name: "head", Result: head),
-            (Name: "status", Result: status),
+            (Name: "head", Result: (GitCli.GitResult?)head),
+            (Name: "status", Result: (GitCli.GitResult?)status),
             (Name: "dispatch-log", Result: dispatch),
             (Name: "changed-paths", Result: changedPaths)
-        }.FirstOrDefault(item => !item.Result.Succeeded || item.Result.DrainTimedOut);
-        if (failedGitOperation.Name is not null)
+        }.FirstOrDefault(item => item.Result is { } result && (!result.Succeeded || result.DrainTimedOut));
+        if (failedGitOperation.Result is { } failure)
         {
             return GoalWorktreeInspectionResult.Unavailable(
                 "git-inspection-failed",
-                BuildGitInspectionReceipt(failedGitOperation.Name, failedGitOperation.Result));
+                BuildGitInspectionReceipt(failedGitOperation.Name, failure));
         }
 
-        var commitsAfterDispatch = dispatch.Output
+        var commitsAfterDispatch = log?.CommitCount ?? dispatch!.Value.Output
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
             .Length;
-        var pathsChangedAfterDispatch = changedPaths.Output
+        var pathsChangedAfterDispatch = (log?.PathText ?? changedPaths!.Value.Output)
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Order(StringComparer.OrdinalIgnoreCase)
