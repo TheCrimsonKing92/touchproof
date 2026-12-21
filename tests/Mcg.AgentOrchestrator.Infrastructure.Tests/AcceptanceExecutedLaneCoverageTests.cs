@@ -34,6 +34,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var drainCapLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorBatchLoopTestsSelfHandoffDrainCap).FullName!));
         Assert.StartsWith("DotnetBuildSlots ", drainCapLane.Name, StringComparison.Ordinal);
+        var adjudicationLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(AdjudicationFocusedEvidenceReceiptResolutionTests).FullName!));
+        Assert.StartsWith("Balanced ", adjudicationLane.Name, StringComparison.Ordinal);
         foreach (var idleStopTest in new[] { typeof(ProjectIdleStopMonitorTests), typeof(ProjectFleetRollingRestartTests) })
         {
             var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, idleStopTest.FullName!));
