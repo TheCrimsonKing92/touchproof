@@ -269,24 +269,13 @@ internal sealed partial class ConductorDriver
         out ConductorAdvanceResult result)
     {
         result = default!;
-        var tester = goal.Tasks.First(task => task.RequiredRole == AgentRole.Tester);
-        var lastOperatorAnswer = PreTesterDeferredEvidenceReads.LastOperatorRedLoopAnswerIndex(goal);
-        var redHistory = goal.Timeline
-            .Where((evt, index) => index > lastOperatorAnswer)
-            .Where(evt => evt.TaskId == tester.Id && evt.Kind == ProgressKind.FindingEvidenceRunRecorded &&
-                          PreTesterEvidenceEntryReader.Read(evt)?.Outcome == "actionable-red")
-            .ToArray();
-        var lastTesterDispatch = goal.Timeline
-            .Where(evt => evt.TaskId == tester.Id && evt.Kind == ProgressKind.TaskDispatchRecorded)
-            .Select(evt => evt.OccurredAt).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
-        var window = redHistory.Where(evt => evt.OccurredAt > lastTesterDispatch).ToArray();
-        var decision = PreTesterRedLoopRule.EvaluateRuns(
-            window.Select(evt => PreTesterFailureSignature.ReadRun(evt)).ToArray());
-        if (!decision.Trip) return false;
-        result = Escalate(goal, goalPrefix, policy, fromState,
-            "PRE_TESTER_RED_LOOP: three consecutive candidate RED runs without Tester dispatch; " +
-            $"failing_sets={string.Join(" | ", window.Select(evt => evt.Message))}; " +
-            $"failing_counts={string.Join(',', decision.FailingCounts)}; trip={decision.Kind}");
+        var decision = FocusedEvidenceAttemptTransitions.Apply(new(),
+            FocusedEvidenceAttemptTransitions.ObserveRedRounds(goal), default);
+        if (decision.Result == FocusedEvidenceAttemptTransitions.Result.Rejected)
+            return false;
+        result = decision.Result == FocusedEvidenceAttemptTransitions.Result.Replay
+            ? MakeResult(goal.Id.Value, goalPrefix, policy, new ConductorAdvanceOutcome.Escalated(fromState, decision.Detail!))
+            : Escalate(goal, goalPrefix, policy, fromState, decision.Detail!);
         return true;
     }
 

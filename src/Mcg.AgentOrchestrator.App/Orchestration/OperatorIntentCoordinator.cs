@@ -151,6 +151,7 @@ internal sealed partial class OperatorIntentCoordinator
                 workspace.IntegrationBranch, (g, t, n, k, c) => throw new InvalidOperationException("Intent application cannot retry integration."),
                 _ => throw new InvalidOperationException("Intent application cannot dispatch integration."), statePath: workspace.SqliteStatePath),
             GateCancellation = new(solo, grouped, events),
+            MainFix = new([solo, OwnedChildAttemptCoordinatorFactory.CreateFocusedEvidence(workspace, null)], grouped, workspace),
             AttributionResolution = new(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName),
                 goal => ConductorGitRevisionReader.TryReadGoalPair(workspace.ExecutionDirectory, workspace.IntegrationBranch, goal.Id)),
             LandingRepair = new(workspace, OrchestratorProjectRegistry.CreateDefault()),

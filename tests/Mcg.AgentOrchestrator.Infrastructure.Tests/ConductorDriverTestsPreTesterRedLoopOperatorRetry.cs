@@ -10,8 +10,7 @@ public sealed class ConductorDriverTestsPreTesterRedLoopOperatorRetry
 {
     private const string BaseSha = "aaa1111";
     private const string ChangedCorePath = "tests/Mcg.AgentOrchestrator.Core.Tests/DeclaredCoreTests.cs";
-    private const string EscalationPrefix =
-        "PRE_TESTER_RED_LOOP: three consecutive candidate RED runs without Tester dispatch; ";
+    private const string EscalationPrefix = "PRE_TESTER_RED_LOOP: ";
     private static string Failure => PreTesterAlwaysRunGuardTestClasses.Entries[0].TestClass + ".FailsOnCandidate";
 
     [Fact]
@@ -53,7 +52,8 @@ public sealed class ConductorDriverTestsPreTesterRedLoopOperatorRetry
 
         Assert.IsType<ConductorAdvanceOutcome.Escalated>(result.Outcome);
         var reason = Assert.Single(scenario.Escalations);
-        Assert.StartsWith(EscalationPrefix + "failing_sets=", reason, StringComparison.Ordinal);
+        Assert.StartsWith(EscalationPrefix + "bbb2222: ", reason, StringComparison.Ordinal);
+        Assert.Contains("without Tester dispatch; failing_sets=", reason, StringComparison.Ordinal);
         foreach (var sha in new[] { "bbb2222", "ccc3333", "ddd4444" })
             Assert.Contains("candidate_sha=" + sha, reason, StringComparison.Ordinal);
         foreach (var sha in new[] { "111aaaa", "222bbbb", "333cccc" })
@@ -76,7 +76,7 @@ public sealed class ConductorDriverTestsPreTesterRedLoopOperatorRetry
         var result = scenario.RunRed();
 
         Assert.IsType<ConductorAdvanceOutcome.Escalated>(result.Outcome);
-        Assert.StartsWith(EscalationPrefix + "failing_sets=", Assert.Single(scenario.Escalations),
+        Assert.StartsWith(EscalationPrefix + "bbb2222: ", Assert.Single(scenario.Escalations),
             StringComparison.Ordinal);
         Assert.Equal(3, scenario.Runs);
         var retries = scenario.Goal.Timeline.Where(evt =>
