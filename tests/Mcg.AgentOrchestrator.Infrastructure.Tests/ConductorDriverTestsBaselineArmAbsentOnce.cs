@@ -114,11 +114,17 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
             var newBasisRuns = 0;
             var retries = 0;
             var outcomes = 0;
-            ConductorDriver CreateDriver() => MakeDriver(
+            bool CandidateRerunRequested() => goal.Timeline.Any(evt =>
+                evt.Message.Contains("disposition=candidate-rerun-requested", StringComparison.Ordinal));
+
+            ConductorDriver CreateDriver(bool pauseBeforeRerun = false) => MakeDriver(
                 getPreReviewEvidenceContext: _ => NoPreReviewContext(candidateSha),
                 getFindingEvidenceEngineSettings: _ => settings,
                 focusedEvidenceAttemptCoordinator: new(root, TrunkBranchName.Default, runInline: true,
-                    acquireStableSlotLease: (_, _) => null),
+                    acquireStableSlotLease: (_, _) => null,
+                    tryAcquireAttemptWriterLease: (directory, wait) => pauseBeforeRerun && CandidateRerunRequested()
+                        ? null
+                        : StorageRetentionMaintenance.TryAcquireAttemptWriterLease(directory, wait)),
                 executionDirectory: root,
                 getLandingFileScopes: _ => [],
                 runFocusedEvidence: (_, request) =>
@@ -150,10 +156,11 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
                     kernel.RecordFindingEvidenceOutcome(goalId, taskId, stableId, outcome, receipt);
                 });
 
-            var driver = CreateDriver();
+            var driver = CreateDriver(pauseBeforeRerun: changeBasisAfterRestart);
             for (var tick = 0; tick < 5; tick++)
             {
                 driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+                if (changeBasisAfterRestart && CandidateRerunRequested()) break;
             }
 
             var attempts = Directory.EnumerateFiles(root, "*.attempt.json", SearchOption.AllDirectories)
@@ -163,7 +170,10 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
             {
                 Assert.Single(attempts.Where(attempt =>
                     attempt.RootElement.GetProperty("focusedEvidenceRunsBaselineArm").GetBoolean()));
-                Assert.Equal(3, attempts.Length);
+                if (changeBasisAfterRestart)
+                    Assert.Equal(2, attempts.Length);
+                else
+                    Assert.Equal(3, attempts.Length);
             }
             finally
             {
@@ -180,13 +190,23 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
                 .Single(item => item.StableId == "baseline-missing");
             Assert.False(string.IsNullOrWhiteSpace(finding.EvidenceOutcome?.ReceiptId));
             Assert.Equal(1, outcomes);
-            Assert.Equal(0, retries);
             Assert.Single(goal.Timeline.Where(evt =>
                 evt.Message.Contains("disposition=candidate-rerun-requested", StringComparison.Ordinal)));
-            Assert.Single(goal.Timeline.Where(evt =>
-                evt.Message.Contains("disposition=candidate-rerun-red", StringComparison.Ordinal)));
+            if (!changeBasisAfterRestart)
+            {
+                var route = Assert.Single(goal.Timeline, evt =>
+                    evt.Kind == ProgressKind.TaskRetried && evt.TaskId == developer.Id);
+                Assert.Contains("Baseline unavailable; candidate_rerun_receipt_id=", route.Message, StringComparison.Ordinal);
+                Assert.Equal(1, retries);
+                Assert.Single(goal.Timeline.Where(evt =>
+                    evt.Message.Contains("disposition=candidate-rerun-red", StringComparison.Ordinal)));
+                return;
+            }
 
-            if (!changeBasisAfterRestart) return;
+            Assert.Equal(0, retries);
+            Assert.DoesNotContain(goal.Timeline, evt =>
+                evt.Message.Contains("disposition=candidate-rerun-red", StringComparison.Ordinal));
+
             var prior = FindingRoundBatchCoordinator.Identity(driver, goal, reviewer)!;
             var redReceipt = Assert.Single(reviewer.LastVerification!.FindingEvidenceReceipts!);
             Assert.False(redReceipt.Passed);

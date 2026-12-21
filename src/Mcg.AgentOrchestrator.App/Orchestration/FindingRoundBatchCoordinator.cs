@@ -641,6 +641,66 @@ internal static class FindingRoundBatchCoordinator
                 driver._recordFindingEvidenceRequest);
     }
 
+    internal static void RecordConfirmedCandidateRerun(ConductorDriver driver, Goal goal, TaskSpec task,
+        FindingEvidenceBatch batch, string round, ConductorDriver.ActionableCandidateRedAttribution attribution,
+        string candidateReceiptId, string rerunReceiptId)
+    {
+        if (Identity(driver, goal, task, out var execution) is not { } identity || identity.RoundFingerprint != round ||
+            !FindingRoundBatchAccounting.HasOpenBatch(goal, identity)) return;
+        var receipt = task.LastVerification?.FindingEvidenceReceipts?.FirstOrDefault(item => item.ReceiptId == candidateReceiptId);
+        if (receipt is null || !execution!.Matches(receipt, identity)) return;
+
+        var attributedIds = attribution.Findings.Select(finding => finding.StableId).ToHashSet(StringComparer.Ordinal);
+        var rerun = new FindingRoundBatchAccounting.ConfirmedCandidateRerun(rerunReceiptId,
+            attribution.FailingTestIdentities.ToArray(), attribution.CandidateTestResultPaths.ToArray());
+        var attributedRequests = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var member in batch.Members)
+        {
+            var findingIds = member.Findings.Select(finding => finding.StableId).Where(attributedIds.Contains).ToArray();
+            if (findingIds.Length == 0) continue;
+            attributedRequests.Add(member.Identity);
+            FindingRoundBatchAccounting.Record(goal, identity,
+                new(identity.Key, "executed", member.Identity, findingIds, candidateReceiptId, CandidateRerun: rerun),
+                driver._recordFindingEvidenceRequest);
+        }
+
+        if (batch.Members.Count < 2) return;
+
+        // A narrower member can share the original candidate execution of the confirmed superset.
+        var initial = FindingEvidenceRoundPlanner.BuildInitialRequestDispositions(
+            [batch], batch, receipt.CandidateSha, round, receipt.ExecutionBasisIdentity!);
+        var completed = FindingEvidenceRequestCompletion.BuildDispositions(initial, batch, receipt,
+            ConductorDriver.FormatFindingEvidenceSelection);
+        foreach (var disposition in completed.Where(disposition =>
+                     disposition is { Decision: FindingEvidenceRequestDecision.CoveredByReceipt, CoveringRequestIdentity: { } owner } &&
+                     attributedRequests.Contains(owner) && !attributedIds.Contains(disposition.FindingStableId)))
+            FindingRoundBatchAccounting.Record(goal, identity,
+                new(identity.Key, "covered", disposition.RequestIdentity + ":" + disposition.FindingStableId,
+                    [disposition.FindingStableId], candidateReceiptId, CandidateRerun: rerun), driver._recordFindingEvidenceRequest);
+    }
+
+    internal static HashSet<string> ReadRequestSettlements(Goal goal, TaskSpec task, IReadOnlyList<ReviewFinding> findings,
+        ExecutionContext execution, FindingEvidenceBatchIdentity identity, out FailedGoalFindingObservation? redRoute)
+    {
+        var observations = FindingRoundBatchAccounting.Read(goal, identity);
+        var nonExecutableIds = FindingRoundBatchAccounting.NonExecutableFindingIds(observations);
+        redRoute = null;
+        var settled = observations.FirstOrDefault(item => item is { Kind: "executed", CandidateRerun: not null });
+        if (settled?.CandidateRerun is not { } rerun) return nonExecutableIds;
+
+        var receipt = task.LastVerification?.FindingEvidenceReceipts?.FirstOrDefault(item => item.ReceiptId == settled.ReceiptId);
+        if (receipt is null || !execution.Matches(receipt, identity))
+            throw new InvalidDataException($"Settled candidate rerun {rerun.ReceiptId} has no matching original receipt.");
+
+        var findingIds = observations.Where(item => item.Kind == "executed" && item.CandidateRerun?.ReceiptId == rerun.ReceiptId)
+            .SelectMany(item => item.FindingIds).ToHashSet(StringComparer.Ordinal);
+        var attributedFindings = findings.Where(finding => findingIds.Contains(finding.StableId)).ToArray();
+        var attribution = new ConductorDriver.ActionableCandidateRedAttribution(attributedFindings,
+            rerun.FailingTestIdentities, rerun.TestResultPaths);
+        redRoute = FindingUnavailableBaselineOutcome.BuildRoute(goal, task, receipt.CandidateSha, receipt.ReceiptId, rerun.ReceiptId, attribution);
+        return nonExecutableIds;
+    }
+
     internal static void RecordRerunOutcome(ConductorDriver driver, Goal goal, TaskSpec task,
         FindingEvidenceBatch batch, FindingEvidenceReceipt receipt)
     {
