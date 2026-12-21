@@ -1731,7 +1731,7 @@ internal sealed partial class ConductorBatchLoop
                 ActionableIntentGoalIds = actionableIntentGoalIds,
             };
             // Batch reconciliation needs tick context; its admission observations must not leak into the walk.
-            ConductorTickStepLedger.Measure("begin-tick", () => driver.BeginTick(kernel, totalTicks, changedGoalIds));
+            FallbackAcceptanceSeniority.BeginWalk(driver, kernel, totalTicks, changedGoalIds, eligible, checkpointHeldGoals, setAsideGoals, completedGoals, escalatedGoals);
             admissionClock.Stop();
             _stepLedger.LeavePhase();
             EmitProgress(FormatPhaseTiming(totalTicks, "acceptance-admission", admissionClock.Elapsed,

@@ -23,8 +23,9 @@ internal sealed partial class AdjudicationEvidenceResolver
                 return false;
             }
             var resolved = TryResolve(reference, goal,
-                new AdjudicateOperatorIntentPayload("lesson", "", [], 0, workingDirectory), out entry);
+                new AdjudicateOperatorIntentPayload("lesson", "", [], 0, workingDirectory), out entry, out var rejectionDetail);
             if (resolved) rejection = string.Empty;
+            else if (rejectionDetail is not null) rejection += $": {rejectionDetail}";
             return resolved;
         }
         var colon = reference.IndexOf(':');
