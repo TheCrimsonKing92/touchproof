@@ -31,10 +31,13 @@ public sealed class StateOnlyPendingEvidenceExitReconcileTests
     {
         using var state = new StateOnlyExitReconcileFixture();
         var fixture = state.Inner;
-        ApplyControl(fixture, state.Seed(), "missing");
+        var invocation = state.Seed();
+        ApplyControl(fixture, invocation, "missing");
         Assert.Equal(1, fixture.TerminalSweep(runner: fixture.ControlledCompletionRunner()));
         state.AssertOnlyReservedProcessIdentities(invocationRetained: false);
-        return AssertMissingCompletion(fixture);
+        var outcome = AssertMissingCompletion(fixture);
+        Assert.Equal(invocation.Worker.Pid, fixture.Task.LastProcess!.ChildProcessId);
+        return outcome;
     }
 
     private static (CompletionOutcome Completion, string[] SecondSweepRepairKinds) AssertMissingCompletion(

@@ -138,7 +138,17 @@ internal sealed class StateOnlyExitReconcileFixture : IDisposable
         Assert.Equal(_host.StartedAt, process.ProcessIdentityStartedAt);
         Assert.Equal(_host.ImagePath, process.ProcessIdentityImagePath);
         Assert.Equal(new[] { _host.Pid, _worker.Pid }, process.TrackedProcessIds);
-        Assert.Equal(_worker.Pid, process.ChildProcessId);
+        var childProcessId = process.ChildProcessId;
+        if (childProcessId is null && Inner.Task.CompletionBuildEvidence is { IsPending: true })
+        {
+            // Pending completion can leave the child PID in the exit artifact until finalization.
+            Assert.NotNull(process.ChildExitRecordPath);
+            var childExit = JsonSerializer.Deserialize<DispatchProcessHost.DispatchChildExitRecord>(
+                File.ReadAllText(process.ChildExitRecordPath), JsonSerializerOptions.Web);
+            Assert.NotNull(childExit);
+            childProcessId = childExit.ProcessId;
+        }
+        Assert.Equal(_worker.Pid, childProcessId);
         if (invocationRetained)
         {
             var invocation = Inner.StoredInvocation();
