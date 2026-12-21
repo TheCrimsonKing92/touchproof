@@ -215,7 +215,7 @@ internal static class MergeTrainPrefixBisection
             return CreateCulprit(bisected, "bisection", "bisection", result.RoutedFailures(receipt));
         if (result is { Member: null, Outcome: "prefix-bisection unavailable", Reason: UnselectableTests } &&
             MergeTrainPartialStackFrameAttribution.TryAttribute(receipt, workspacePath, members) is { Member: { } owner } partial)
-            return CreateCulprit(owner, MergeTrainPartialStackFrameAttribution.Source, "stack-frame", partial.RoutedFailures);
+            return CreateCulprit(owner, MergeTrainPartialStackFrameAttribution.Source, partial.RecheckSource, partial.RoutedFailures);
         return null;
 
         // Parent reconciliation reads this receipt-bound envelope for both attribution sources.
