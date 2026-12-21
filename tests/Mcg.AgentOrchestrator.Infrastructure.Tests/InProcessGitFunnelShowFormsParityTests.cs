@@ -184,12 +184,13 @@ public sealed class InProcessGitFunnelShowFormsParityTests
                 CompareGitOutput("ls-files", "--stage");
                 CompareGitOutput("status", "--porcelain=v2", "--branch");
                 CompareGitOutput("log", "-g", "--format=%H %gD %gn <%ge> %gs");
-                var identity = CompareGitOutput("log", "-1", "--format=%an <%ae> %aI%n%cn <%ce> %cI");
+                // The ISO-like placeholders consistently print numeric offsets, including +0000 for UTC.
+                var identity = CompareGitOutput("log", "-1", "--format=%an <%ae> %ai%n%cn <%ce> %ci");
                 const string nameAndEmail = "Show Tests <show@example.com> ";
                 var authorDate = variant == SeedVariant.ZeroDate
-                    ? "2026-01-02T03:04:05+00:00" : "2026-01-01T03:04:05+01:00";
+                    ? "2026-01-02 03:04:05 +0000" : "2026-01-01 03:04:05 +0100";
                 var committerDate = variant == SeedVariant.ZeroDate
-                    ? "2026-01-02T03:04:05+00:00" : "2026-01-02T03:04:05+02:30";
+                    ? "2026-01-02 03:04:05 +0000" : "2026-01-02 03:04:05 +0230";
                 Assert.Equal($"{nameAndEmail}{authorDate}\n{nameAndEmail}{committerDate}\n", identity);
 
                 foreach (var path in new[] { ".git/config", ".git/logs/HEAD", ".git/logs/refs/heads/main" })
