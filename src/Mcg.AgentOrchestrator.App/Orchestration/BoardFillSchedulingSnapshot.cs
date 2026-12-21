@@ -34,7 +34,13 @@ internal sealed record BoardFillSchedulingSnapshot(
     {
         if (!File.Exists(path)) return new([], new Dictionary<string, BacklogItemStatus>(), []);
         using var session = new SqliteReadSession(path, observe);
-        var connection = session.Connection;
+        return Read(session.Connection, rounds, now, additionalStatusIds, observeQuery);
+    }
+
+    internal static BoardFillSchedulingSnapshot Read(SqliteConnection connection,
+        IReadOnlyList<BoardFillDraftRound> rounds, DateTimeOffset now, IEnumerable<string> additionalStatusIds,
+        Action<string, SqliteCommand>? observeQuery = null)
+    {
         var candidates = BoardFillBacklogSnapshot.ReadSchedulingCandidates(connection, observeQuery);
         var statuses = candidates.ToDictionary(item => item.Id, item => item.Status, StringComparer.Ordinal);
         var statusIds = candidates.SelectMany(item => item.Dependencies)

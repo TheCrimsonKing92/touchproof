@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -40,6 +42,7 @@ public sealed class OrchestratorProjectRegistry
     public void RecordDefaultStateLocation(DefaultProjectStateLocation location)
     {
         _ = location.ResolveStateDirectory(DataRootDirectory);
+        using var write = AcquireWriteLease();
         var file = LoadFile();
         file.DefaultProjectStateLocations ??= [];
         if (file.DefaultProjectStateLocations.Any(existing =>
@@ -54,6 +57,7 @@ public sealed class OrchestratorProjectRegistry
 
     public void ClearDefaultStateLocation(string repositoryRoot)
     {
+        using var write = AcquireWriteLease();
         var file = LoadFile();
         if (file.DefaultProjectStateLocations is null) return;
         file.DefaultProjectStateLocations.RemoveAll(location =>
@@ -95,6 +99,7 @@ public sealed class OrchestratorProjectRegistry
                     UseLearnedIntegrationBranch = entry.UseLearnedIntegrationBranch == true,
                     DataRootDirectory = DataRootDirectory,
                     Enabled = entry.Enabled == true,
+                    IdleStopped = entry.IdleStopped == true,
                     ToolRequirements = ProjectToolRequirement.Validate(entry.ToolRequirements ?? []),
                     Delivery = entry.DeliveryAnswer?.Value ?? ProjectDelivery.Direct,
                     ForgeIdentity = entry.ForgeIdentityAnswer?.Value,
@@ -110,6 +115,7 @@ public sealed class OrchestratorProjectRegistry
 
     public OrchestratorProject CreateProject(string name, string rootDirectory, string? integrationBranch = null)
     {
+        using var write = AcquireWriteLease();
         var project = ResolveProjectForCreation(name, rootDirectory, integrationBranch, out var alreadyRegistered);
         if (alreadyRegistered)
         {
@@ -176,6 +182,7 @@ public sealed class OrchestratorProjectRegistry
         {
             IntegrationBranch = existingBranch, DataRootDirectory = DataRootDirectory,
             Enabled = existing.Enabled == true,
+            IdleStopped = existing.IdleStopped == true,
             ToolRequirements = ProjectToolRequirement.Validate(existing.ToolRequirements ?? []),
             Delivery = existing.DeliveryAnswer?.Value ?? ProjectDelivery.Direct,
             ForgeIdentity = existing.ForgeIdentityAnswer?.Value,
@@ -205,24 +212,55 @@ public sealed class OrchestratorProjectRegistry
     }
 
     public void SetFleetEnabled(string name, bool value) =>
-        UpdateFleetEntry(name, entry => entry.Enabled = value ? true : null);
+        UpdateFleetEntry(name, entry =>
+        {
+            entry.Enabled = value ? true : null;
+            entry.IdleStopped = null;
+            return true;
+        });
+
+    public bool MarkIdleStopped(string name)
+    {
+        var marked = false;
+        UpdateFleetEntry(name, entry =>
+        {
+            marked = entry.IdleStopped == true || entry.Enabled == true;
+            if (!marked || entry is { IdleStopped: true, Enabled: false }) return false;
+            entry.IdleStopped = true;
+            entry.Enabled = false;
+            return true;
+        });
+        return marked;
+    }
+
+    public void ClearIdleStop(string name) =>
+        UpdateFleetEntry(name, entry =>
+        {
+            if (entry.IdleStopped is null) return false;
+            entry.IdleStopped = null;
+            return true;
+        });
 
     public void SetToolRequirements(string name, IReadOnlyList<ProjectToolRequirement> requirements)
     {
         var validated = ProjectToolRequirement.Validate(requirements);
-        UpdateFleetEntry(name, entry => entry.ToolRequirements = validated.Count == 0 ? null : validated.ToList());
+        UpdateFleetEntry(name, entry =>
+        {
+            entry.ToolRequirements = validated.Count == 0 ? null : validated.ToList();
+            return true;
+        });
     }
 
-    private void UpdateFleetEntry(string name, Action<ProjectEntry> update)
+    private void UpdateFleetEntry(string name, Func<ProjectEntry, bool> update)
     {
         var normalized = OrchestratorProjectSelection.NormalizeProjectName(name);
         if (normalized.Equals(OrchestratorWorkspace.DefaultProjectName, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The default project is implicit and cannot join the project fleet.");
+        using var write = AcquireWriteLease();
         var file = LoadFile();
         var entry = file.Projects.FirstOrDefault(project => project.Name.Equals(normalized, StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException(UnknownProjectMessage(normalized));
-        update(entry);
-        SaveFile(file);
+        if (update(entry)) SaveFile(file);
     }
 
     public void SetUseLearnedIntegrationBranch(string name, bool value)
@@ -231,6 +269,7 @@ public sealed class OrchestratorProjectRegistry
         if (normalizedName.Equals(OrchestratorWorkspace.DefaultProjectName, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The default project is implicit and cannot use a learned integration branch.");
 
+        using var write = AcquireWriteLease();
         var file = LoadFile();
         var entry = file.Projects.FirstOrDefault(project =>
             project.Name.Equals(normalizedName, StringComparison.OrdinalIgnoreCase));
@@ -254,6 +293,7 @@ public sealed class OrchestratorProjectRegistry
         if (normalizedName.Equals(OrchestratorWorkspace.DefaultProjectName, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("register the project with project create to record delivery");
 
+        using var write = AcquireWriteLease();
         var file = LoadFile();
         var entry = file.Projects.FirstOrDefault(project =>
             project.Name.Equals(normalizedName, StringComparison.OrdinalIgnoreCase));
@@ -356,6 +396,43 @@ public sealed class OrchestratorProjectRegistry
         PublishConductSources();
     }
 
+    private RegistryWriteLease AcquireWriteLease()
+    {
+        var identity = OperatingSystem.IsWindows() ? RegistryPath.ToUpperInvariant() : RegistryPath;
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+        return new RegistryWriteLease("mcg-project-registry-" + key);
+    }
+
+    private sealed class RegistryWriteLease : IDisposable
+    {
+        private readonly Mutex _mutex;
+
+        internal RegistryWriteLease(string name)
+        {
+            _mutex = new Mutex(false, name);
+            try
+            {
+                if (!_mutex.WaitOne(TimeSpan.FromSeconds(5)))
+                    throw new IOException("Timed out waiting to update the project registry.");
+            }
+            catch (AbandonedMutexException)
+            {
+                // The previous writer exited. Load the last atomically published registry.
+            }
+            catch
+            {
+                _mutex.Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            _mutex.ReleaseMutex();
+            _mutex.Dispose();
+        }
+    }
+
     private static bool PathsEqual(string left, string right) =>
         string.Equals(
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)),
@@ -381,6 +458,8 @@ public sealed class OrchestratorProjectRegistry
         public string RootDirectory { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public bool? Enabled { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? IdleStopped { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public List<ProjectToolRequirement>? ToolRequirements { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

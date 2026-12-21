@@ -241,11 +241,14 @@ internal sealed partial class ConductorBatchLoop
         TimeSpan? maxDurationDeferralCeiling = null,
         Action<bool>? onMaxDurationDeferralStateChanged = null,
         bool emitActivationHeartbeat = false,
-        Action? observeTickWithoutDispatch = null)
+        Action? observeTickWithoutDispatch = null,
+        OrchestratorHome? projectIdleStopHome = null, Func<string, bool>? recordProjectIdleStop = null)
     {
         var watchSleep = new ConductorWatchSleep(stopFilePath, ignoreInitialStopFile: onlyGoalId is not null);
         var drain = new ConductorDrainSignal(ConductorDrainSignal.PathFor(stopFilePath), _drainClock,
             ignoreInitial: onlyGoalId is not null);
+        var idleStop = ProjectIdleStopMonitor.CreateFor(_workspace, policy.ProjectIdleStopWindow, _drainClock, projectIdleStopHome,
+            keepAliveWhenIdle && watchInterval is not null && onlyGoalId is null && observeTickWithoutDispatch is null);
         var leaseDirectory = Path.GetDirectoryName(Path.GetFullPath(stopFilePath)) ?? Directory.GetCurrentDirectory();
         var leaseAcquisition = AcquireActiveDatabaseLeases(leaseDirectory, busyWriteDelay);
         if (!leaseAcquisition.Succeeded)
@@ -1298,6 +1301,8 @@ internal sealed partial class ConductorBatchLoop
                     }
                     ConductorTickStepLedger.Measure("resolver-drain-observation", () =>
                         resolverObservation?.ObserveDrainPass(policy.PreTesterResolverObservationWindowId));
+                    if (idleStop is not null)
+                        ConductorTickStepLedger.Measure("project-idle-stop-observation", () => idleStop.Observe(null, null, null));
                     continue;
                 }
                 if (drainOutcome.Disposition == SelfRelaunchDrainDisposition.BreakLoop)
@@ -1436,6 +1441,18 @@ internal sealed partial class ConductorBatchLoop
             var admissionCpuStart = ReadProcessCpu();
             var admissionHold = ConductorAcceptanceAdmissionHold.ForTick(_workspace?.OrchestratorDirectory ?? leaseDirectory,
                 _utcNow, line => EmitProgress(line), kernel, driver, nextTick, mainFixHold);
+            bool? transientLoadHeld = null;
+            if (idleStop is not null && !drain.IsDraining)
+            {
+                transientLoadHeld = hasTransientLoadHold?.Invoke() == true;
+                idleStop.ObserveTick(_workspace!, kernel, driver, !transientLoadHeld.Value && !mainFixHold.Held && pendingSelfRelaunch is null &&
+                    intentsAwaitingReload == 0 && intentBoundary.UnavailableGoalIds.Count == 0 && checkpointHeldGoals.Count == 0,
+                    () => ProjectConductorIdleCheck.ReadBlockers(() => CountRunningDispatches(kernel, null), driver,
+                        _countLiveGroupedGates, _operatorIntents, () => admissionHold.FleetHeld() ? ["fleet-restart-drain"] : []),
+                    recordProjectIdleStop, ObserveDrain,
+                    () => ConductorDrainSignal.Write(ConductorDrainSignal.PathFor(stopFilePath), ConductorDrainSignal.DefaultTimeoutSeconds),
+                    line => EmitProgress(line), nextTick);
+            }
             var hasParkedAcceptanceToReconcile = ConductorTickStepLedger.Measure("admission-pre-batch", () => scopedGoals.Any(goal => goal.IsExplicitlyParked &&
                 driver.ParallelAcceptanceAttemptCoordinator.GetUnreconciledAttempts([goal.Id.Value]).Count > 0));
             if (!drain.IsDraining && eligible.Length == 0 && !hasParkedAcceptanceToReconcile)
@@ -1558,7 +1575,7 @@ internal sealed partial class ConductorBatchLoop
                     onlyGoalId,
                     setAsideGoals,
                     transientRecheckableGoalIds: checkpointHeldGoals.Keys.ToHashSet(StringComparer.Ordinal));
-                var transientLoadRecheckPending = hasTransientLoadHold?.Invoke() == true;
+                var transientLoadRecheckPending = transientLoadHeld ?? (hasTransientLoadHold?.Invoke() == true);
                 if ((keepAliveWhenIdle && watchInterval is not null) || recheckableBlockedGoals > 0 || transientLoadRecheckPending || intentsAwaitingReload > 0)
                 {
                     if (recheckableBlockedGoals > 0 || transientLoadRecheckPending || intentsAwaitingReload > 0)
@@ -2226,28 +2243,11 @@ internal sealed partial class ConductorBatchLoop
         }
     }
 
-    private static void EmitHandoffProgress(
-        int tick,
-        ConductorLoopHandoffResult handoff,
-        string? goalId = null)
+    private static void EmitHandoffProgress(int tick, ConductorLoopHandoffResult handoff, string? goalId = null)
     {
-        var goal = goalId is null ? string.Empty : $" goal={goalId}";
-        if (handoff.Started)
-        {
-            EmitProgress($"LOOP_HANDOFF tick={tick}{goal} pid={handoff.ProcessId} stdout={SanitizeHandoffDetail(handoff.StdoutPath ?? "")} stderr={SanitizeHandoffDetail(handoff.StderrPath ?? "")} verification={SanitizeHandoffDetail(handoff.VerificationOutcome ?? "unknown")}");
-            Console.WriteLine($"[conduct --loop] Handoff started successor pid={handoff.ProcessId} log={handoff.StdoutPath}");
-            return;
-        }
-
-        if (handoff.Failed)
-        {
-            EmitProgress($"LOOP_HANDOFF_FAILED tick={tick} reason={SanitizeHandoffDetail(handoff.Reason ?? "unknown")} stdout={SanitizeHandoffDetail(handoff.StdoutPath ?? "")} stderr={SanitizeHandoffDetail(handoff.StderrPath ?? "")} verification={SanitizeHandoffDetail(handoff.VerificationOutcome ?? "unknown")}");
-            Console.WriteLine($"[conduct --loop] Handoff failed: {handoff.Reason ?? "unknown"}");
-            return;
-        }
-
-        EmitProgress($"LOOP_HANDOFF_SKIPPED tick={tick} reason={SanitizeReason(handoff.Reason ?? "not-started")}");
-        Console.WriteLine($"[conduct --loop] Handoff skipped: {handoff.Reason ?? "not-started"}");
+        var (eventLine, consoleLine) = ConductorDiagnosticText.FormatHandoff(tick, handoff, goalId);
+        EmitProgress(eventLine);
+        Console.WriteLine(consoleLine);
     }
 
     private static void EmitSelfRelaunchRollback(int tick, string goalId, string phase, string reason) =>
@@ -2365,7 +2365,7 @@ internal sealed partial class ConductorBatchLoop
         ConductorHeartbeatDetail.Sanitize(value);
 
     private static string SanitizeHandoffDetail(string value) =>
-        value.Replace(' ', '_').Replace('\t', '_').Replace('\n', '_').Replace('\r', '_');
+        ConductorDiagnosticText.SanitizeField(value);
 
     private static bool PoliciesMatch(ConductorAutonomyPolicy left, ConductorAutonomyPolicy right) =>
         string.Equals(left.ToJson(), right.ToJson(), StringComparison.Ordinal);
