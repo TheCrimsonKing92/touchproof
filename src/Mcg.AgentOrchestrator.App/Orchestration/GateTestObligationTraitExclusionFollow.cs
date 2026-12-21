@@ -128,10 +128,14 @@ internal static class GateTestObligationTraitExclusionFollow
             if (!string.IsNullOrWhiteSpace(filter))
                 arguments.AddRange(AcceptanceCheckCommandBuilder.TranslateMtpFilter(filter));
 
+            // Unattended structural discovery omits opt-in tests from required coverage.
+            var unattendedDiscovery = settings.EnforceStructuralCoverage && string.IsNullOrWhiteSpace(filter) &&
+                !arguments.Any(argument => argument.StartsWith("--filter-", StringComparison.OrdinalIgnoreCase));
             return KnownExclusions.Where(exclusion =>
                 AcceptanceCheckCommandBuilder.HasMtpTraitExclusion(arguments, $"{exclusion.Key}={exclusion.Value}") ||
                 (exclusion.Value == "HostIntegration" &&
-                    AcceptanceCheckCommandBuilder.NeedsUnattendedHostIntegrationExclusion(check))).ToArray();
+                    AcceptanceCheckCommandBuilder.NeedsUnattendedHostIntegrationExclusion(check)) ||
+                (exclusion.Value == "AcceptanceOptIn" && unattendedDiscovery)).ToArray();
         }
 
         if (!AcceptanceCheckCommandBuilder.UsesVstestRunner(check) ||

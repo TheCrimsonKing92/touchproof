@@ -260,6 +260,11 @@ public sealed class GateTestObligationTraitExcludedTests
     {
         using var fixture = new Fixture(["OptInTests"], OptInSource);
         var candidate = fixture.CommitProductionManifest();
+        var settings = AcceptanceGateEngineSettings.Load(fixture.WorktreeRoot);
+        Assert.True(settings.EnforceStructuralCoverage);
+        Assert.False(AcceptanceCheckCommandBuilder.HasMtpTraitExclusion(
+            settings.ResolveMtpInvocation(AcceptancePolicyShardPlanner.InfrastructureTestsProject).Arguments,
+            "Category=AcceptanceOptIn"));
         var receipt = fixture.WriteTrainReceipt(candidate);
 
         AssertRevisionExclusion(fixture, candidate, receipt, "OptInTests", OptInReason);
@@ -290,7 +295,7 @@ public sealed class GateTestObligationTraitExcludedTests
     }
 
     [Fact]
-    public void MtpExactMethodQuery_PreservesProductionInvocationExclusion()
+    public void MtpExactMethodQuery_KeepsAcceptanceOptInTestsSelectable()
     {
         const string method = "Demo.CheckTests.Check";
         const string filter = "FullyQualifiedName~" + method;
@@ -313,7 +318,7 @@ public sealed class GateTestObligationTraitExcludedTests
 
         Assert.DoesNotContain("--filter-not-trait", arguments);
         Assert.Contains("--filter-query", arguments);
-        Assert.Equal("/*/Demo/CheckTests/*Check*/[(Category!=AcceptanceOptIn)&(Category!=HostIntegration)]",
+        Assert.Equal("/*/Demo/CheckTests/*Check*/[(Category!=HostIntegration)]",
             arguments[Array.IndexOf(arguments, "--filter-query") + 1]);
     }
 
