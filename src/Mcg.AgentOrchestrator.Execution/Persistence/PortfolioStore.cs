@@ -339,8 +339,9 @@ public sealed class PortfolioStore
                 throw new InvalidOperationException($"EPIC_ASSIGN_FAILED goal {goalId} epic={epicId} reason=membership-not-inserted");
         });
 
-    public Task AssignBacklogItemToEpicAsync(string backlogItemId, string epicId, string actor = "operator", CancellationToken cancellationToken = default) =>
-        AssignMemberAsync("backlog_epic_memberships", "backlog_item_id", backlogItemId, epicId, actor, cancellationToken);
+    public Task AssignBacklogItemToEpicAsync(string backlogItemId, string epicId, string actor = "operator",
+        CancellationToken cancellationToken = default, int? planAt = null) =>
+        AssignMemberAsync("backlog_epic_memberships", "backlog_item_id", backlogItemId, epicId, actor, cancellationToken, planAt);
 
     public async Task<IReadOnlyList<PortfolioProject>> ListProjectsAsync(CancellationToken cancellationToken = default)
     {
@@ -555,20 +556,13 @@ public sealed class PortfolioStore
                         : PortfolioAssignmentOutcome.MovedFrom;
                     if (outcome != PortfolioAssignmentOutcome.AlreadyMember)
                     {
-                        await using var cmd = conn.CreateCommand();
-                        cmd.CommandText = $"""
-                            INSERT INTO {table} ({column}, epic_id, created_at, created_by)
-                            VALUES ($member_id, $epic_id, $created_at, $created_by)
-                            ON CONFLICT({column}) DO UPDATE SET
-                                epic_id = excluded.epic_id,
-                                created_at = excluded.created_at,
-                                created_by = excluded.created_by
-                            """;
-                        cmd.Parameters.AddWithValue("$member_id", memberId);
-                        cmd.Parameters.AddWithValue("$epic_id", epicId);
-                        cmd.Parameters.AddWithValue("$created_at", DateTimeOffset.UtcNow.ToString("O"));
-                        cmd.Parameters.AddWithValue("$created_by", RequireText(actor, nameof(actor)));
-                        await cmd.ExecuteNonQueryAsync(cancellationToken);
+                        var assignedBy = RequireText(actor, nameof(actor));
+                        if (!dryRun)
+                        {
+                            await UpsertMembershipAsync(conn, table, column, memberId, epicId, assignedBy, cancellationToken);
+                            if (member.Kind == PortfolioMemberKind.BacklogItem && membership is not null)
+                                EpicMembershipPlanReconciler.Reconcile(conn, memberId, membership.EpicId, epicId, null, assignedBy);
+                        }
                     }
                     var result = new PortfolioAssignmentResult(member, outcome,
                         outcome == PortfolioAssignmentOutcome.MovedFrom ? membership!.EpicId : null);
@@ -595,7 +589,8 @@ public sealed class PortfolioStore
         string memberId,
         string epicId,
         string actor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? planAt = null)
     {
         await WithBusyRetryAsync(async () =>
         {
@@ -604,29 +599,47 @@ public sealed class PortfolioStore
             try
             {
                 await RequireEpicAsync(conn, epicId, cancellationToken);
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText = $"""
-                    INSERT INTO {table} ({idColumn}, epic_id, created_at, created_by)
-                    VALUES ($member_id, $epic_id, $created_at, $created_by)
-                    ON CONFLICT({idColumn}) DO UPDATE SET
-                        epic_id = excluded.epic_id,
-                        created_at = excluded.created_at,
-                        created_by = excluded.created_by
-                    """;
-                cmd.Parameters.AddWithValue("$member_id", RequireText(memberId, nameof(memberId)));
-                cmd.Parameters.AddWithValue("$epic_id", epicId);
-                cmd.Parameters.AddWithValue("$created_at", DateTimeOffset.UtcNow.ToString("O"));
-                cmd.Parameters.AddWithValue("$created_by", RequireText(actor, nameof(actor)));
-                await cmd.ExecuteNonQueryAsync(cancellationToken);
+                var id = RequireText(memberId, nameof(memberId));
+                var assignedBy = RequireText(actor, nameof(actor));
+                var membership = await GetMembershipAsync(conn, table, idColumn, id, cancellationToken);
+                var isSameEpic = membership?.EpicId == epicId;
+                if (planAt is int position)
+                    EpicMembershipPlanReconciler.ValidateDestination(conn, id, epicId, position, isSameEpic);
+
+                if (!isSameEpic)
+                {
+                    await UpsertMembershipAsync(conn, table, idColumn, id, epicId, assignedBy, cancellationToken);
+                    if (table == "backlog_epic_memberships")
+                        EpicMembershipPlanReconciler.Reconcile(conn, id, membership?.EpicId, epicId, planAt, assignedBy);
+                }
                 await CommitAsync(conn, cancellationToken);
                 return true;
             }
             catch
             {
-                await RollbackQuietlyAsync(conn, cancellationToken);
+                await RollbackQuietlyAsync(conn, CancellationToken.None);
                 throw;
             }
         }, cancellationToken);
+    }
+
+    private static async Task UpsertMembershipAsync(SqliteConnection conn, string table, string idColumn,
+        string memberId, string epicId, string actor, CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            INSERT INTO {table} ({idColumn}, epic_id, created_at, created_by)
+            VALUES ($member_id, $epic_id, $created_at, $created_by)
+            ON CONFLICT({idColumn}) DO UPDATE SET
+                epic_id = excluded.epic_id,
+                created_at = excluded.created_at,
+                created_by = excluded.created_by
+            """;
+        cmd.Parameters.AddWithValue("$member_id", memberId);
+        cmd.Parameters.AddWithValue("$epic_id", epicId);
+        cmd.Parameters.AddWithValue("$created_at", DateTimeOffset.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$created_by", actor);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public static void Setup(string dbPath)

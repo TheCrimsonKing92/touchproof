@@ -73,22 +73,21 @@ private static bool? TryExecutePortfolioCommand(string command, IReadOnlyList<st
 
         case "epic-assign":
         {
-            CliArgumentParser.RequirePartCount(parts, 3, "epic-assign <goal-or-backlog-id> <epic>");
+            var planAt = CliCommandHelp.ParseEpicAssignPlanAt(parts);
             var store = new PortfolioStore(context.Workspace.PortfolioStorePath);
             var epic = store.ResolveEpicAsync(parts[2]).GetAwaiter().GetResult()
                 ?? throw new InvalidOperationException($"Epic '{parts[2]}' was not found.");
             var assignment = ResolvePortfolioAssignmentTarget(LoadPortfolioGoalIds(context),
                 new BacklogStore(context.Workspace.BacklogStorePath), parts[1]);
-            if (assignment.GoalId is not null)
-            {
-                store.AssignGoalToEpicAsync(assignment.GoalId, epic.Id).GetAwaiter().GetResult();
-                Console.WriteLine($"Assigned goal {assignment.GoalId[..8]} to epic {epic.Id[..8]}");
-            }
+            if (planAt.HasValue && assignment.GoalId is not null)
+                throw new ArgumentException("--plan-at applies only to backlog items.");
+            if (assignment.GoalId is string goalId)
+                store.AssignGoalToEpicAsync(goalId, epic.Id).GetAwaiter().GetResult();
             else
-            {
-                store.AssignBacklogItemToEpicAsync(assignment.BacklogItem!.Id, epic.Id).GetAwaiter().GetResult();
-                Console.WriteLine($"Assigned backlog {assignment.BacklogItem!.Id[..8]} to epic {epic.Id[..8]}");
-            }
+                store.AssignBacklogItemToEpicAsync(assignment.BacklogItem!.Id, epic.Id, planAt: planAt).GetAwaiter().GetResult();
+            var kind = assignment.GoalId is null ? "backlog" : "goal";
+            var assignedId = assignment.GoalId ?? assignment.BacklogItem!.Id;
+            Console.WriteLine($"Assigned {kind} {assignedId[..8]} to epic {epic.Id[..8]}");
             return false;
         }
 

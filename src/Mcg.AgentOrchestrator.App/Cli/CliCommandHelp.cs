@@ -105,7 +105,7 @@ internal static class CliCommandHelp
     public const string EpicPlanDoneUsage = "Usage: epic-plan-done <epic> <n>";
     public const string EpicDecideUsage = "Usage: epic-decide <epic> --text-file <path> [--by <name>]";
     public const string EpicBarUsage = "Usage: epic-bar <epic> --text-file <path>";
-    public const string EpicAssignUsage = "Usage: epic-assign <goal-or-backlog-id> <epic>";
+    public const string EpicAssignUsage = "Usage: epic-assign <goal-or-backlog-id> <epic> [--plan-at <n>]";
     public const string EpicAssignManyUsage = "Usage: epic-assign-many <epic> [<id>...] [--ids-file <path>] [--dry-run]";
     public const string EpicListUsage = "Usage: epic-list [--since <Nh|Nd|timestamp>]";
     public const string EpicMembersUsage = "Usage: epic-members <epic>";
@@ -577,7 +577,7 @@ internal static class CliCommandHelp
 
     private static readonly CommandHelpEntry EpicAssign = new(
         EpicAssignUsage,
-        "Assign a goal or backlog item to one epic.");
+        "Move a goal or backlog item to an epic. Moving a backlog item removes its slice from the source plan; --plan-at inserts it at a one-based position in the destination plan.");
 
     private static readonly CommandHelpEntry EpicAssignMany = new(
         EpicAssignManyUsage,
@@ -996,6 +996,22 @@ internal static class CliCommandHelp
         TryResolveEntry(args, out var entry)
             ? entry.Usage
             : throw new InvalidOperationException($"No usage entry for '{args[0]}'.");
+
+    internal static int? ParseEpicAssignPlanAt(IReadOnlyList<string> args)
+    {
+        if (args.Count < 3 || args.Count > 5
+            || (args.Count > 3 && !args[3].Equals("--plan-at", StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException(EpicAssignUsage);
+
+        if (args.Count == 3)
+            return null;
+
+        if (args.Count != 5 || !int.TryParse(args[4], System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out var position))
+            throw new ArgumentException("--plan-at requires one integer position.");
+
+        return position;
+    }
 
     internal static void ThrowIfInvalidFlags(IReadOnlyList<string> args)
     {
