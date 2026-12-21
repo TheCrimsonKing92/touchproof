@@ -236,6 +236,24 @@ public sealed class MainVerificationShardPlanFeedTests
     [InlineData("System.IDisposable", "namespace Other { public interface IDisposable {} }", false)]
     [InlineData("System.IDisposable", "namespace Other { public class Outer { public enum IDisposable { Value } } }", true)]
     [InlineData("System.IDisposable", "namespace Other { public delegate void IDisposable<T>(); }", true)]
+    [InlineData("System.IDisposable", """
+        #if DEBUG
+        namespace Other { public interface IDisposable {} }
+        #endif
+        """, true)]
+    [InlineData("System.IDisposable", """
+        namespace Other;
+        #if OUTER
+        public interface
+        #if FIRST
+        IOther {}
+        #elif INNER
+        @IDisposable {}
+        #else
+        IFallback {}
+        #endif
+        #endif
+        """, true)]
     public void LookalikeDisposableInterfaceCannotProveHostOnlyExclusion(
         string baseType, string declaration, bool outsideTestProject)
     {

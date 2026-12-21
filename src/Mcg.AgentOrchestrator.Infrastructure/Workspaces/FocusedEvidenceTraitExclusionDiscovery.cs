@@ -1,4 +1,5 @@
 using System.IO.Enumeration;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using static Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier;
 
@@ -145,16 +146,71 @@ internal sealed class FocusedEvidenceTraitExclusionDiscovery
         foreach (var path in paths)
         {
             var root = CSharpSourceFileRootReader.Read(path);
-            foreach (var declaration in root.DescendantNodes(node =>
-                node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or BaseTypeDeclarationSyntax))
-            {
-                if (declaration is BaseTypeDeclarationSyntax type)
-                    names.Add(type.Identifier.ValueText);
-                else if (declaration is DelegateDeclarationSyntax @delegate)
-                    names.Add(@delegate.Identifier.ValueText);
-            }
+            AddDeclaredTypeNames(root, names);
+            if (root.ContainsDirectives)
+                AddConditionalTypeNames(root, names);
         }
         return names;
+    }
+
+    private static void AddDeclaredTypeNames(CompilationUnitSyntax root, HashSet<string> names)
+    {
+        foreach (var declaration in root.DescendantNodes(node =>
+            node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or BaseTypeDeclarationSyntax))
+        {
+            if (declaration is BaseTypeDeclarationSyntax type)
+                names.Add(type.Identifier.ValueText);
+            else if (declaration is DelegateDeclarationSyntax @delegate)
+                names.Add(@delegate.Identifier.ValueText);
+        }
+    }
+
+    private static void AddConditionalTypeNames(CompilationUnitSyntax root, HashSet<string> names)
+    {
+        var symbols = new HashSet<string>(StringComparer.Ordinal);
+        AddConditionalSymbols(root, symbols);
+        if (symbols.Count == 0) return;
+
+        // Parse whole configurations so declarations can span directive boundaries.
+        var source = root.SyntaxTree.GetText();
+        var options = (CSharpParseOptions)root.SyntaxTree.Options;
+        var enabled = new List<string>();
+        string[] knownSymbols;
+        do
+        {
+            knownSymbols = symbols.ToArray();
+            VisitConfigurations(0);
+        }
+        while (symbols.Count != knownSymbols.Length);
+
+        void VisitConfigurations(int index)
+        {
+            if (index < knownSymbols.Length)
+            {
+                VisitConfigurations(index + 1);
+                enabled.Add(knownSymbols[index]);
+                VisitConfigurations(index + 1);
+                enabled.RemoveAt(enabled.Count - 1);
+                return;
+            }
+
+            if (enabled.Count == 0) return; // The default parse was already inspected.
+            var alternate = CSharpSyntaxTree.ParseText(source, options.WithPreprocessorSymbols(enabled))
+                .GetCompilationUnitRoot();
+            AddDeclaredTypeNames(alternate, names);
+            // A different configuration can expose directives previously inside multiline trivia or strings.
+            AddConditionalSymbols(alternate, symbols);
+        }
+    }
+
+    private static void AddConditionalSymbols(CompilationUnitSyntax root, HashSet<string> symbols)
+    {
+        foreach (var trivia in root.DescendantTrivia())
+        {
+            if (trivia.GetStructure() is not ConditionalDirectiveTriviaSyntax directive) continue;
+            foreach (var identifier in directive.Condition.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+                symbols.Add(identifier.Identifier.ValueText);
+        }
     }
 
     private bool ReadAttributes(IEnumerable<FocusedEvidenceAttributeUsageFact> attributes,
