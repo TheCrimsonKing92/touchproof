@@ -108,13 +108,13 @@ public sealed class FindingUnavailableBaselineRoutingTests
             var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
             foreach (var task in goal.Tasks.Where(task => task.Id != reviewer.Id))
                 PassVerification(kernel, goal, task, hasCommittedChanges: task.Id == developer.Id);
-            const string siblingId = "independent-request";
+            const string siblingId = "sibling-request";
             const string siblingClass = "SiblingTests";
             var redFinding = EvidenceFindingWithRequest("Check the failure", FindingId, classes: [TestClass]);
             var sibling = EvidenceFindingWithRequest("Check the independent behavior", siblingId,
                 project: "Core.Tests", classes: [siblingClass]);
             FailReviewerNeedsWork(kernel, goal, reviewer, "The candidate failure needs a baseline",
-                findings: withSibling ? [sibling, redFinding] : [redFinding]);
+                findings: withSibling ? [redFinding, sibling] : [redFinding]);
 
             var runs = 0;
             var siblingRuns = 0;
@@ -179,10 +179,13 @@ public sealed class FindingUnavailableBaselineRoutingTests
             if (withSibling)
             {
                 driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
-                Assert.Equal(1, siblingRuns);
-                Assert.Equal(0, runs);
+                Assert.Equal(0, siblingRuns);
+                Assert.Equal(3, runs);
                 Assert.Empty(retries);
-                var pending = FindingRoundBatchAccounting.Summarize(goal, reviewer, identity!, "after sibling");
+                Assert.DoesNotContain(goal.Timeline, evt => evt.Kind == ProgressKind.TaskRetried && evt.TaskId == developer.Id);
+                var executed = Assert.Single(FindingRoundBatchAccounting.Read(goal, identity!), item => item.Kind == "executed");
+                Assert.Equal(FindingId, Assert.Single(executed.FindingIds));
+                var pending = FindingRoundBatchAccounting.Summarize(goal, reviewer, identity!, "after red re-run");
                 Assert.Equal(2, pending.BatchSize);
                 Assert.Equal(1, pending.NewlyExecuted);
                 Assert.False(pending.IsSettled);

@@ -72,14 +72,17 @@ internal sealed class FindingUnavailableBaselineOutcome
         if (attribution is null)
             return BuildUnroutable(candidateSha, batch, _candidateReceiptId, _rerunReceiptId);
 
-        var route = ConductorDriver.BuildActionableCandidateRedDecision(
-            goal, requestingTask, candidateSha, _candidateReceiptId, attribution,
-            $"Baseline unavailable; candidate_rerun_receipt_id={_rerunReceiptId ?? "none"}.");
-        if (route.TargetTaskId is not null)
+        var route = BuildRoute(goal, requestingTask, candidateSha, _candidateReceiptId, _rerunReceiptId, attribution);
+        if (route.TargetTaskId is not null && _rerunReceiptId is not null)
             FindingRoundBatchCoordinator.RecordConfirmedCandidateRerun(driver, goal, requestingTask,
-                batch, findingRoundFingerprint, attribution.Findings, _candidateReceiptId);
+                batch, findingRoundFingerprint, attribution, _candidateReceiptId, _rerunReceiptId);
         return route;
     }
+
+    internal static FailedGoalFindingObservation BuildRoute(Goal goal, TaskSpec requestingTask, string candidateSha,
+        string candidateReceiptId, string? rerunReceiptId, ConductorDriver.ActionableCandidateRedAttribution attribution) =>
+        ConductorDriver.BuildActionableCandidateRedDecision(goal, requestingTask, candidateSha, candidateReceiptId, attribution,
+            $"Baseline unavailable; candidate_rerun_receipt_id={rerunReceiptId ?? "none"}.");
 
     private static FailedGoalFindingObservation BuildUnroutable(
         string candidateSha, FindingEvidenceBatch batch, string candidateReceiptId, string? rerunReceiptId) =>
