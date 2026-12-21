@@ -331,29 +331,37 @@ public sealed class FinishedAttemptSummaryReaderTests
     public void ImpactReplayRecordFromSummaryMatchesFullTrxRecord()
     {
         using var fixture = new RetentionReclaimFixture();
-        var stored = WriteReplayAttempt(fixture);
-        var before = Replay();
-        Assert.True(before.DurationCoverageComplete);
-        Assert.True(before.ObservedInfrastructureSeconds > 0);
-        Assert.True(before.NamedLaneObservedSecondsSaved > 0);
-        Assert.True(before.PoolSecondsSaved > 0);
-        Assert.NotEmpty(before.BalancedClasses!);
-        Assert.NotNull(before.ClassLevelSecondsSaved);
+        try
+        {
+            var stored = WriteReplayAttempt(fixture);
+            var before = Replay();
+            Assert.True(before.DurationCoverageComplete);
+            Assert.True(before.ObservedInfrastructureSeconds > 0);
+            Assert.True(before.NamedLaneObservedSecondsSaved > 0);
+            Assert.True(before.PoolSecondsSaved > 0);
+            Assert.NotEmpty(before.BalancedClasses!);
+            Assert.NotNull(before.ClassLevelSecondsSaved);
 
-        Reduce(stored);
-        RemoveTrx(stored);
-        Assert.All(stored.TestResultPaths, path => Assert.False(File.Exists(Path.Combine(stored.GoalDirectory, path))));
-        var after = Replay();
+            Reduce(stored);
+            RemoveTrx(stored);
+            Assert.All(stored.TestResultPaths, path => Assert.False(File.Exists(Path.Combine(stored.GoalDirectory, path))));
+            var after = Replay();
 
-        Assert.Equal(before.ObservedInfrastructureSeconds, after.ObservedInfrastructureSeconds);
-        Assert.Equal(before.NamedLaneObservedSecondsSaved, after.NamedLaneObservedSecondsSaved);
-        Assert.Equal(before.PoolSecondsSaved, after.PoolSecondsSaved);
-        Assert.Equal(before.BalancedClasses!.ToArray(), after.BalancedClasses!.ToArray());
-        Assert.Equal(before.DurationCoverageComplete, after.DurationCoverageComplete);
-        Assert.Equal(before.ClassLevelSecondsSaved, after.ClassLevelSecondsSaved);
-        Assert.Equal(before.ClassLevelNonFloorTestSeconds, after.ClassLevelNonFloorTestSeconds);
-        Assert.Equal(before.ClassLevelUnavailableReason, after.ClassLevelUnavailableReason);
-        Assert.DoesNotContain(after.EvidenceWarnings, warning => warning.StartsWith("TRX Missing:", StringComparison.Ordinal));
+            Assert.Equal(before.ObservedInfrastructureSeconds, after.ObservedInfrastructureSeconds);
+            Assert.Equal(before.NamedLaneObservedSecondsSaved, after.NamedLaneObservedSecondsSaved);
+            Assert.Equal(before.PoolSecondsSaved, after.PoolSecondsSaved);
+            Assert.Equal(before.BalancedClasses!.ToArray(), after.BalancedClasses!.ToArray());
+            Assert.Equal(before.DurationCoverageComplete, after.DurationCoverageComplete);
+            Assert.Equal(before.ClassLevelSecondsSaved, after.ClassLevelSecondsSaved);
+            Assert.Equal(before.ClassLevelNonFloorTestSeconds, after.ClassLevelNonFloorTestSeconds);
+            Assert.Equal(before.ClassLevelUnavailableReason, after.ClassLevelUnavailableReason);
+            Assert.DoesNotContain(after.EvidenceWarnings, warning => warning.StartsWith("TRX Missing:", StringComparison.Ordinal));
+        }
+        finally
+        {
+            // FixtureRepositoryWriter marks loose Git objects read-only.
+            SharedTestSupport.RemoveTempDirectory(Path.Combine(fixture.ExecutionDirectory, ".git"));
+        }
 
         ImpactReplayAttemptRecord Replay()
         {
