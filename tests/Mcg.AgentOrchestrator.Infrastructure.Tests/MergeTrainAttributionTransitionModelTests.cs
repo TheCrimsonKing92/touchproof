@@ -81,6 +81,69 @@ public sealed class MergeTrainAttributionTransitionModelTests
     }
 
     [Fact]
+    public void HungLaneArtifacts_EnrichInconclusiveAndUnavailableWithoutImplicating()
+    {
+        MergeTrainPrefixBisectionTests.WithStore((_, fixture, store) =>
+        {
+            var payload = MergeTrainHungLaneEvidence.Serialize(new(1, TestIdentity: new([Test], null)));
+            var receipt = store.SaveGateReceipt(fixture.Receipt with { HungLaneEvidencePayloads = [payload] });
+            var artifact = Assert.Single(receipt.GateEvidenceArtifacts, item => item.Kind == "hung-lane");
+            var binding = Bind(receipt, Source.Bisection);
+            var persistence = new Persistence(store, binding);
+            var requested = new State(binding, fixture.Members);
+            var input = Apply(requested, new InputRead(binding, SingleRunInput with { Repetitions = 2 })).RequireAccepted();
+            var running = Apply(input, new StartPrefixes(binding, true)).RequireAccepted();
+            var first = Apply(running, Evaluation(running, "passing", [])).RequireAccepted();
+            var final = Evaluation(first, "failing", [Test]);
+
+            var inconclusive = Apply(first, final, persistence).RequireAccepted();
+            Assert.Equal(Stage.Inconclusive, inconclusive.Stage);
+            Assert.Equal("inconclusive-flake", inconclusive.Verdict!.Outcome);
+            Assert.Null(inconclusive.Verdict.Member);
+            AssertEvidence(inconclusive.Verdict.Evidence!, artifact.Path);
+
+            var noRunner = new StartPrefixes(binding, false);
+            var unavailable = Apply(input, noRunner, receipt: receipt).RequireAccepted();
+            Assert.Equal(Stage.Unavailable, unavailable.Stage);
+            Assert.Equal("runner-absent", unavailable.Verdict!.Reason);
+            Assert.Null(unavailable.Verdict.Member);
+            AssertEvidence(unavailable.Verdict.Evidence!, artifact.Path);
+
+            var recheckBinding = Bind(receipt, Source.MemberRecheck);
+            var admitted = Apply(new(recheckBinding, fixture.Members), new RecheckAdmitted(recheckBinding)).RequireAccepted();
+            var members = fixture.Members.Select(member => new MergeTrainMemberRecheck.MemberResult(member.GoalId.Value,
+                member.CandidateRevision, member.BranchRevision, member.BriefVersion, "pass", null)).ToArray();
+            var completed = Apply(admitted, new RecheckCompleted(recheckBinding, new(members, "interaction")),
+                receipt: receipt).RequireAccepted();
+            var recheck = Apply(completed, new ResolveRecheck(recheckBinding), receipt: receipt).RequireAccepted();
+            Assert.Equal(Stage.Inconclusive, recheck.Stage);
+            Assert.Empty(recheck.RecheckOutcome!.Implicated(receipt));
+            AssertEvidence(recheck.Evidence!, artifact.Path);
+
+            var original = store.ReadBisectionOutcome(receipt.ReceiptId, receipt.Identity.Value);
+            Assert.Equal(JsonSerializer.Serialize(inconclusive.Verdict), original);
+            File.Delete(artifact.Path);
+            var unreadable = Apply(input, noRunner, receipt: receipt).RequireAccepted();
+            Assert.Equal(Stage.Unavailable, unreadable.Stage);
+            Assert.Null(unreadable.Verdict!.Member);
+            Assert.Equal(artifact.Path, unreadable.Verdict.Evidence!["hung-lane.0.path"]);
+            Assert.Equal("artifact-unavailable", unreadable.Verdict.Evidence["hung-lane.0.unavailable"]);
+            Assert.DoesNotContain("hung-lane.0.tests", unreadable.Verdict.Evidence.Keys);
+
+            var replay = Apply(first, final, persistence).RequireAccepted();
+            Assert.Equal(original, JsonSerializer.Serialize(replay.Verdict));
+            Assert.Equal(original, store.ReadBisectionOutcome(receipt.ReceiptId, receipt.Identity.Value));
+        });
+
+        static void AssertEvidence(IReadOnlyDictionary<string, string> evidence, string path)
+        {
+            Assert.Equal("1", evidence["hung-lane.count"]);
+            Assert.Equal(path, evidence["hung-lane.0.path"]);
+            Assert.Equal(Test, Assert.Single(JsonSerializer.Deserialize<string[]>(evidence["hung-lane.0.tests"])!));
+        }
+    }
+
+    [Fact]
     public void RestartAndReplay_ResumeRecordedBudgetWithoutRerunningPrefixes()
     {
         MergeTrainPrefixBisectionTests.WithStore((workspace, fixture, store) =>

@@ -307,7 +307,7 @@ An episode follows one requested attempt. A capture can restart within that epis
 
 **States.** AttributionRequested, InputSelected, PrefixRunning, MemberRechecked, Escalated, Culprit, MainBaselineRed, Inconclusive, and Unavailable.
 
-The binding is the receipt ID, train identity and attribution source. PrefixRunning names the expected prefix and repetition. Unavailable carries a reason and evidence and never implicates a member.
+The binding is the receipt ID, train identity and attribution source. PrefixRunning names the expected prefix and repetition. Unavailable carries a reason and evidence and never implicates a member. For Inconclusive and Unavailable, the retained `hung-lane` artifacts are an attribution input. The transition records artifact paths and stack-derived test identities or their unavailable reasons. The diagnostics describe the stopped invocation and carry no member implication.
 
 | From | Event and guard | To | Owning writer and observable result |
 | --- | --- | --- | --- |
@@ -332,6 +332,7 @@ The binding is the receipt ID, train identity and attribution source. PrefixRunn
 | `merge_train_bisection_outcomes` | Input, dropped identities, prefix/repetition checkpoints and the terminal outcome. | `MergeTrainAttributionTransitions.Apply` |
 | `merge_train_member_rechecks` | Validated member sweep and fallback reason. | `MergeTrainAttributionTransitions.Apply` |
 | Receipt TRX, failed-lane coverage and attempt-bound lane rerun evidence | Final-run selection uses explicit rerun artifacts where available. Legacy ambiguity is recorded on the input. | Existing gate evidence writers |
+| Receipt `hung-lane` artifacts | Attribution input to Inconclusive and Unavailable. The stopped invocation's bounded stdout tail, last heartbeat and test identities or typed unavailable reasons survive a passing rerun and gate cleanup. | `MergeTrainAcceptanceStore` retains the content-bound artifacts for `MergeTrainAttributionTransitions.Apply` |
 
 ## Gaps
 
@@ -351,7 +352,7 @@ The binding is the receipt ID, train identity and attribution source. PrefixRunn
 14. **M4 Pending and Expired.** The first owning pass at or after 30 minutes expires the hold even without reservation evaluation. Expiry removes the receipt from pending observations and the entry retires within one tick. Its binding keeps an exhausted-budget marker until restart.
 15. **M3 AwaitingCurrentRevisions.** The coordinator holds admission while either revision is missing. The persisted [M3 revision wait](#m3-solo-baseline-repair-groups-checks-and-attribution-requests) resolves when both revisions are available together or escalates on the tenth distinct owning tick. Acceptance completion and the goal walk share each pass identity.
 16. **M5 Waiting.** `DependencyWaitTransitions.Apply` implements the [24-hour age exit and terminal escalation](#m5-dependency-waits). A Waiting dependent retains a Cancelled or Superseded edge and is set aside. Without an established wait, the edge is dropped and audited.
-17. **M8 hung-lane evidence, pending slice.** Retain the stdout tail, heartbeat and in-progress test identity of a lane killed for silence or timeout before gate cleanup. Use that evidence for an Inconclusive or Unavailable verdict. This follow-up absorbs 77d2a46b and 7ca1ee6b.
+17. **M8 hung-lane evidence, resolved.** The train retains stdout, heartbeat and in-progress test evidence from silence stops and timeouts for Inconclusive and Unavailable attribution. This slice absorbs 77d2a46b and 7ca1ee6b.
 18. **M8 skip markers.** `MergeTrainMemberRecheckSkip` also writes early-return markers for the conductor. They carry no implication and are separate from sweep outcomes.
 19. **M8 within-lane ordering.** Where older receipts lack bound rerun records, conflicting pass and fatal rows leave the run order ambiguous. The bisection drops those identities as `final-run-ambiguous` and records their TRX references.
 20. **M8 checkpoint rows.** Input and completed prefixes share the bisection outcome table under derived keys. A member sweep interrupted before persistence starts again under the next owning pass's sweep bound.
