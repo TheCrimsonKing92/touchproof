@@ -18,6 +18,7 @@
     <!-- The structural-marker parity test reflects over these sibling test assemblies. -->
     <ProjectReference Include="..\Mcg.AgentOrchestrator.Core.Tests\Mcg.AgentOrchestrator.Core.Tests.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Mcg.TestAnalyzers.Tests\Mcg.TestAnalyzers.Tests.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="StorageRetention\Mcg.AgentOrchestrator.Infrastructure.StorageRetention.Tests.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\IsolatedDotnetProbe\Mcg.AgentOrchestrator.IsolatedDotnetProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\RealProcessShardProbe\Mcg.AgentOrchestrator.RealProcessShardProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\ConsoleIoProbe\Mcg.AgentOrchestrator.ConsoleIoProbe.csproj" />
