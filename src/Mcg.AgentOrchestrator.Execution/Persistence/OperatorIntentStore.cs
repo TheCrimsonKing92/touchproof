@@ -113,6 +113,10 @@ public interface IOperatorIntentStore
         int limit = 20,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<OperatorIntentRecord>> ListUnfinishedByVerbAsync(
+        string goalId, string verb, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This store does not support unfinished intent queries by verb.");
+
     Task<IReadOnlyList<OperatorIntentRecord>> ListForGoalByIdempotencyPrefixAsync(
         string goalId, string prefix, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This store does not support idempotency-prefix intent queries.");
@@ -507,6 +511,30 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
         cmd.CommandText = $"{SelectColumns} WHERE goal_id = $goal_id ORDER BY created_at DESC, id DESC LIMIT $limit";
         cmd.Parameters.AddWithValue("$goal_id", goalId);
         cmd.Parameters.AddWithValue("$limit", limit);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        var intents = new List<OperatorIntentRecord>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            intents.Add(ReadIntent(reader));
+        }
+
+        return intents;
+    }
+
+    public async Task<IReadOnlyList<OperatorIntentRecord>> ListUnfinishedByVerbAsync(
+        string goalId, string verb, CancellationToken cancellationToken = default)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            {SelectColumns} WHERE goal_id = $goal_id AND verb = $verb
+            AND status IN ($pending, $claimed)
+            ORDER BY created_at, id
+            """;
+        cmd.Parameters.AddWithValue("$goal_id", goalId);
+        cmd.Parameters.AddWithValue("$verb", verb);
+        cmd.Parameters.AddWithValue("$pending", OperatorIntentStatus.Pending.ToString());
+        cmd.Parameters.AddWithValue("$claimed", OperatorIntentStatus.Claimed.ToString());
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         var intents = new List<OperatorIntentRecord>();
         while (await reader.ReadAsync(cancellationToken))
