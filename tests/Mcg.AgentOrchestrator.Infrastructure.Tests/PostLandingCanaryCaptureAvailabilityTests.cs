@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -171,8 +172,10 @@ public sealed class PostLandingCanaryCaptureAvailabilityTests
                 Assert.DoesNotContain(unrelated.Id, holderProcessIds);
             }
 
-            File.WriteAllText(releasePath, "release");
-            Assert.True(unrelated.WaitForExit(TimeSpan.FromSeconds(30)), "Unrelated fixture child did not exit.");
+            unrelated.Kill(entireProcessTree: true);
+            Assert.True(
+                unrelated.WaitForExit(TimeSpan.FromSeconds(15)),
+                "Unrelated fixture child was not terminated after Kill.");
             Assert.True(
                 SpinWait.SpinUntil(
                     () => PostLandingCanaryCaptureAvailability.ObserveOnce(capturePath).ExclusiveOpenSucceeded,
@@ -181,7 +184,7 @@ public sealed class PostLandingCanaryCaptureAvailabilityTests
         }
         finally
         {
-            ReleaseUnrelatedChild(unrelated, releasePath);
+            ReleaseUnrelatedChild(unrelated);
             DeleteFixtureRoot(root);
         }
     }
@@ -292,7 +295,7 @@ public sealed class PostLandingCanaryCaptureAvailabilityTests
         }
         finally
         {
-            ReleaseUnrelatedChild(unrelated, releasePath);
+            ReleaseUnrelatedChild(unrelated);
             DeleteFixtureRoot(root);
         }
     }
@@ -336,7 +339,7 @@ public sealed class PostLandingCanaryCaptureAvailabilityTests
         return process;
     }
 
-    private static void ReleaseUnrelatedChild(Process? unrelated, string releasePath)
+    private static void ReleaseUnrelatedChild(Process? unrelated)
     {
         if (unrelated is null)
         {
@@ -345,28 +348,16 @@ public sealed class PostLandingCanaryCaptureAvailabilityTests
 
         try
         {
-            File.WriteAllText(releasePath, "release");
+            unrelated.Kill(entireProcessTree: true);
+            unrelated.WaitForExit(TimeSpan.FromSeconds(15));
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or AggregateException)
         {
         }
-        catch (UnauthorizedAccessException)
+        finally
         {
+            unrelated.Dispose();
         }
-
-        try
-        {
-            if (!unrelated.WaitForExit(TimeSpan.FromSeconds(30)))
-            {
-                unrelated.Kill(entireProcessTree: true);
-                unrelated.WaitForExit(TimeSpan.FromSeconds(15));
-            }
-        }
-        catch (InvalidOperationException)
-        {
-        }
-
-        unrelated.Dispose();
     }
 
     private const uint GenericWrite = 0x40000000;
