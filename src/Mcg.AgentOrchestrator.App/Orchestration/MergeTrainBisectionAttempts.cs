@@ -171,11 +171,14 @@ internal static class MergeTrainBisectionAttempts
                 dropped.Add(new(identity.Key, passed.Contains(normalized) ? "final-run-ambiguous" : "outside-failed-lane-coverage", trx));
         }
         var selection = MergeTrainPrefixBisection.SelectInput(selected, dropped, repetitions: 1);
+        var pathsBySelector = evidence.ToLookup(pair => MergeTrainPrefixBisection.Selector(pair.Key),
+            pair => pair.Value, StringComparer.Ordinal);
         return selection with
         {
             Dropped = selection.Dropped.Select(identity => identity.Reason == "unselectable-identity"
                 ? identity with { TrxPaths = evidence[identity.Identity] } : identity).ToArray(),
-            TrxPaths = selection.Tests.SelectMany(test => evidence[test]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
+            TrxPaths = selection.Tests.SelectMany(test => pathsBySelector[test]).SelectMany(trx => trx)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
         };
 
         M8.Input Unavailable(string reason, string detail, IEnumerable<string> references) =>
