@@ -7,7 +7,12 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal static class AcceptanceLaneResultsDirectory
 {
     internal const string StreamFilePattern = "trx-stream-*.bin";
+    private const int SharingViolationHResult = unchecked((int)0x80070020);
+    private const int StreamDeleteMaxAttempts = 4;
+    private static readonly TimeSpan StreamDeleteRetryDelay = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan OwnedExitTimeout = TimeSpan.FromSeconds(5);
+
+    internal sealed record RetainedStreamFile(string Path, string Reason);
 
     internal static (string[] Arguments, string TrxPath) PrepareInvocation(
         AcceptanceManifestCheck check,
@@ -32,13 +37,14 @@ internal static class AcceptanceLaneResultsDirectory
     internal static string InvocationTrxPath(string canonicalTrxPath) =>
         Path.Combine(Path.GetDirectoryName(canonicalTrxPath)!, $"mtp-{Guid.NewGuid():N}", Path.GetFileName(canonicalTrxPath));
 
-    internal static void CompleteInvocation(
+    internal static IReadOnlyList<RetainedStreamFile> CompleteInvocation(
         string invocationTrxPath, string canonicalTrxPath,
-        AcceptanceStreamCleanupLedger cleanup, TimeProvider timeProvider, Func<TimeSpan, bool> waitForOwnedExit)
+        AcceptanceStreamCleanupLedger cleanup, TimeProvider timeProvider, Func<TimeSpan, bool> waitForOwnedExit,
+        Action<string, int>? onSharingViolation = null)
     {
         var directory = Path.GetDirectoryName(invocationTrxPath)!;
         if (!Directory.Exists(directory))
-            return;
+            return [];
 
         var ownedTreeExited = waitForOwnedExit(OwnedExitTimeout);
         var invocationTiming = LaneSlotTimingReader.PathFor(invocationTrxPath);
@@ -47,13 +53,46 @@ internal static class AcceptanceLaneResultsDirectory
         if (File.Exists(invocationTrxPath))
             File.Move(invocationTrxPath, canonicalTrxPath, overwrite: true);
 
+        List<RetainedStreamFile>? retained = null;
         foreach (var stream in Directory.EnumerateFiles(Path.GetFullPath(directory), StreamFilePattern))
         {
             var reason = ownedTreeExited
-                ? AcceptanceStreamCleanupLedger.TryDelete(stream)
+                ? TryDeleteStreamWithRetry(stream, onSharingViolation)
                 : AcceptanceStreamCleanupLedger.UnconfirmedExitReason;
-            if (reason is not null)
-                cleanup.Record(stream, reason, timeProvider.GetUtcNow(), ownedTreeExited);
+            if (reason is null)
+                continue;
+
+            (retained ??= []).Add(new(stream, reason));
+            cleanup.Record(stream, reason, timeProvider.GetUtcNow(), ownedTreeExited);
+        }
+
+        return retained is null ? [] : retained.AsReadOnly();
+    }
+
+    private static string? TryDeleteStreamWithRetry(string path, Action<string, int>? onSharingViolation)
+    {
+        // Only a sharing violation with attempts left reaches the next iteration.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Delete(path);
+                return null;
+            }
+            catch (IOException exception) when (exception.HResult == SharingViolationHResult && attempt < StreamDeleteMaxAttempts)
+            {
+                onSharingViolation?.Invoke(path, attempt);
+                Thread.Sleep(StreamDeleteRetryDelay);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return null; // Attempt-directory cleanup already removed the stream.
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+                                              ArgumentException or NotSupportedException or System.Security.SecurityException)
+            {
+                return exception.Message;
+            }
         }
     }
 

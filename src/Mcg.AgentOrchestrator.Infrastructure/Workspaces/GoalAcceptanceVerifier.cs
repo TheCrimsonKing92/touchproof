@@ -2448,15 +2448,25 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             EngineSettings, TranslateCheckMtpFilter, _executionContext, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease));
         var streamCleanup = AcceptanceStreamCleanupLedger.ForStorage(_storageRoot);
         ReapRecordedGateChildBeforeManagedDotnetCommand(check, environment, goalId, stableSlotIndex);
+        IReadOnlyList<AcceptanceLaneResultsDirectory.RetainedStreamFile> retainedStreams = [];
         var result = await RunLaneTestHostWithShardPermitAsync(
             arguments,
             worktreePath,
             AcceptanceLaneCheckTimeout.Resolve(check, EngineSettings),
             CreateGateHeartbeatContext(check, arguments, worktreePath, goalId, stableSlotIndex, environment, true, telemetry.Paths),
             cancellationToken, isMtpLane: true,
-            completeOwnedInvocation: waitForExit => AcceptanceLaneResultsDirectory.CompleteInvocation(
+            completeOwnedInvocation: waitForExit => retainedStreams = AcceptanceLaneResultsDirectory.CompleteInvocation(
                 invocationTrxPath, telemetry.Paths[0], streamCleanup, _timeProvider, waitForExit)).ConfigureAwait(false);
         elapsed.Stop();
+        foreach (var retained in retainedStreams)
+        {
+            var now = _timeProvider.GetUtcNow();
+            var reason = retained.Reason.Replace('\r', ' ').Replace('\n', ' ');
+            EmitGateProgress(new AcceptanceGateProgress(goalId?.Value, "trx-stream-retained", check.Name,
+                stableSlotIndex, Environment.ProcessId, result.ChildProcessId, now - elapsed.Elapsed, now, now, elapsed.Elapsed, 0, string.Empty),
+                $"path={QuoteProgressToken(retained.Path)} reason={QuoteProgressToken(reason)}");
+        }
+
         GoalAcceptanceVerifierTestTelemetry.EmitMissingTrxReceiptIfNeeded(!IsInterrupted(result) && result.ExitCode == 0, telemetry);
         var trxEvidence = GoalAcceptanceVerifierTestTelemetry.InspectTrxCompletionEvidence(telemetry.Paths);
         var executedTestCount = trxEvidence.ExecutedTestCount;

@@ -128,6 +128,28 @@ public sealed class AcceptanceLaneResultsDirectoryTests
     }
 
     [Fact]
+    public void CompleteInvocation_returns_the_held_stream_and_publishes_the_trx()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file deletion sharing rules.");
+        InTempDirectory(directory =>
+        {
+            var (invocationTrx, canonicalTrx) = PrepareInvocation(directory);
+            var heldPath = Path.Combine(Path.GetDirectoryName(invocationTrx)!, "trx-stream-held.bin");
+            File.WriteAllBytes(heldPath, [1]);
+            using var heldStream = File.Open(heldPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            var ledger = new AcceptanceStreamCleanupLedger(Path.Combine(directory, "cleanup.db"));
+
+            var retained = Assert.Single(AcceptanceLaneResultsDirectory.CompleteInvocation(
+                invocationTrx, canonicalTrx, ledger, TimeProvider.System, _ => true));
+
+            Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
+            Assert.True(File.Exists(heldPath));
+            Assert.Equal(heldPath, retained.Path);
+            Assert.False(string.IsNullOrWhiteSpace(retained.Reason));
+        });
+    }
+
+    [Fact]
     public void CompleteInvocation_removes_all_unheld_streams_and_publishes_the_trx()
     {
         InTempDirectory(directory =>
@@ -139,12 +161,93 @@ public sealed class AcceptanceLaneResultsDirectoryTests
             File.WriteAllBytes(Path.Combine(invocationDirectory, "trx-stream-3.bin"), [3]);
 
             var databasePath = Path.Combine(directory, "cleanup.db");
-            AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx,
+            var retained = AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrx, canonicalTrx,
                 new AcceptanceStreamCleanupLedger(databasePath), TimeProvider.System, _ => true);
 
+            Assert.Empty(retained);
             Assert.False(File.Exists(databasePath));
             Assert.Empty(Directory.EnumerateFiles(invocationDirectory, "trx-stream-*.bin"));
             Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
+        });
+    }
+
+    [Fact]
+    public void CompleteInvocation_deletes_a_stream_released_during_retry()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file deletion sharing rules.");
+        InTempDirectory(directory =>
+        {
+            var (invocationTrx, canonicalTrx) = PrepareInvocation(directory);
+            var invocationDirectory = Path.GetDirectoryName(invocationTrx)!;
+            var releasedPath = Path.Combine(invocationDirectory, "trx-stream-released.bin");
+            var heldPath = Path.Combine(invocationDirectory, "trx-stream-held.bin");
+            File.WriteAllBytes(releasedPath, [1]);
+            File.WriteAllBytes(heldPath, [2]);
+            using var releasedStream = File.Open(releasedPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            using var heldStream = File.Open(heldPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            var ledger = new AcceptanceStreamCleanupLedger(Path.Combine(directory, "cleanup.db"));
+            var heldRetries = new List<int>();
+            var releasedRetries = new List<int>();
+
+            var retained = AcceptanceLaneResultsDirectory.CompleteInvocation(
+                invocationTrx, canonicalTrx, ledger, TimeProvider.System, _ => true, (path, attempt) =>
+                {
+                    if (path == releasedPath)
+                    {
+                        releasedRetries.Add(attempt);
+                        releasedStream.Dispose();
+                    }
+                    else
+                    {
+                        Assert.Equal(heldPath, path);
+                        heldRetries.Add(attempt);
+                    }
+                });
+
+            Assert.Equal(new[] { 1 }, releasedRetries);
+            Assert.Equal(new[] { 1, 2, 3 }, heldRetries);
+            Assert.False(File.Exists(releasedPath));
+            Assert.True(File.Exists(heldPath));
+            var retainedFile = Assert.Single(retained);
+            Assert.Equal(heldPath, retainedFile.Path);
+            Assert.False(string.IsNullOrWhiteSpace(retainedFile.Reason));
+            Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
+        });
+    }
+
+    [Fact]
+    public void CompleteInvocation_retains_a_read_only_stream_without_retrying()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows read-only file deletion rules.");
+        InTempDirectory(directory =>
+        {
+            var (invocationTrx, canonicalTrx) = PrepareInvocation(directory);
+            var invocationDirectory = Path.GetDirectoryName(invocationTrx)!;
+            var readOnlyPath = Path.Combine(invocationDirectory, "trx-stream-read-only.bin");
+            var unheldPath = Path.Combine(invocationDirectory, "trx-stream-unheld.bin");
+            File.WriteAllBytes(readOnlyPath, [1]);
+            File.WriteAllBytes(unheldPath, [2]);
+            var attributes = File.GetAttributes(readOnlyPath);
+            File.SetAttributes(readOnlyPath, attributes | FileAttributes.ReadOnly);
+            try
+            {
+                var ledger = new AcceptanceStreamCleanupLedger(Path.Combine(directory, "cleanup.db"));
+                var failure = Assert.Throws<UnauthorizedAccessException>(() => File.Delete(readOnlyPath));
+                var retained = Assert.Single(AcceptanceLaneResultsDirectory.CompleteInvocation(
+                    invocationTrx, canonicalTrx, ledger, TimeProvider.System, _ => true,
+                    (_, _) => Assert.Fail("Read-only deletion must not retry as a sharing violation.")));
+
+                Assert.Equal(readOnlyPath, retained.Path);
+                Assert.Equal(failure.Message, retained.Reason);
+                Assert.True(File.Exists(readOnlyPath));
+                Assert.False(File.Exists(unheldPath));
+                Assert.Equal("invocation TRX", File.ReadAllText(canonicalTrx));
+            }
+            finally
+            {
+                if (File.Exists(readOnlyPath))
+                    File.SetAttributes(readOnlyPath, attributes);
+            }
         });
     }
 
