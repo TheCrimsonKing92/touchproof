@@ -11,12 +11,14 @@ internal static class InProcessGitFunnelSeedTemplate
         var source = Template.Value;
         try
         {
-            CopyDirectory(new DirectoryInfo(source), Directory.CreateDirectory(destination));
+            GitSeedDirectoryCopy.CopyDirectory(new DirectoryInfo(source), Directory.CreateDirectory(destination),
+                "Git seed template copy");
         }
         catch (Exception error)
         {
             // Filesystem exceptions can contain the private source path.
-            throw new IOException($"Git seed template copy failed ({error.GetType().Name}, 0x{error.HResult:X8}).");
+            var errorType = error is GitSeedDirectoryCopy.SeedCopyException ? nameof(IOException) : error.GetType().Name;
+            throw new IOException($"Git seed template copy failed ({errorType}, 0x{error.HResult:X8}).");
         }
     }
 
@@ -50,63 +52,6 @@ internal static class InProcessGitFunnelSeedTemplate
             // Git and the filesystem can both include the private path in their diagnostics.
             throw new InvalidOperationException(
                 $"Git seed template setup failed ({error.GetType().Name}, 0x{error.HResult:X8}).");
-        }
-    }
-
-    private static void CopyDirectory(DirectoryInfo source, DirectoryInfo destination)
-    {
-        RequireIndependentEntry(source);
-        RequireIndependentEntry(destination);
-        foreach (var file in source.EnumerateFiles())
-        {
-            RequireIndependentEntry(file);
-            var target = new FileInfo(Path.Combine(destination.FullName, file.Name));
-            if (target.Exists)
-            {
-                RequireIndependentEntry(target);
-                var attributes = target.Attributes;
-                var writable = attributes & ~(FileAttributes.ReadOnly | FileAttributes.Hidden);
-                if (writable != attributes) target.Attributes = writable;
-            }
-
-            var copy = file.CopyTo(target.FullName, overwrite: true);
-            PreserveMetadata(file, copy);
-        }
-
-        foreach (var child in source.EnumerateDirectories())
-        {
-            CopyDirectory(child, destination.CreateSubdirectory(child.Name));
-        }
-
-        PreserveMetadata(source, destination);
-    }
-
-    private static void RequireIndependentEntry(FileSystemInfo entry)
-    {
-        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("Git seed template copy encountered a reparse point.");
-    }
-
-    private static void PreserveMetadata(FileSystemInfo source, FileSystemInfo destination)
-    {
-        // The source metadata was cached when its attributes were read, before copying its contents.
-        var attributes = source.Attributes;
-        var creation = source.CreationTimeUtc;
-        var lastWrite = source.LastWriteTimeUtc;
-        var lastAccess = source.LastAccessTimeUtc;
-        var destinationAttributes = destination.Attributes;
-        if ((destinationAttributes & FileAttributes.ReadOnly) != 0)
-            destination.Attributes = destinationAttributes & ~FileAttributes.ReadOnly;
-
-        destination.CreationTimeUtc = creation;
-        destination.LastWriteTimeUtc = lastWrite;
-        destination.LastAccessTimeUtc = lastAccess;
-        destination.Attributes = attributes;
-        destination.Refresh();
-        if (destination.Attributes != attributes || destination.CreationTimeUtc != creation ||
-            destination.LastWriteTimeUtc != lastWrite || destination.LastAccessTimeUtc != lastAccess)
-        {
-            throw new IOException("Git seed template copy could not preserve filesystem metadata.");
         }
     }
 
