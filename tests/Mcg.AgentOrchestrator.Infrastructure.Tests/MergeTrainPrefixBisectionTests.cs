@@ -269,7 +269,11 @@ public sealed class MergeTrainPrefixBisectionTests
             }, receipt.CompletedAt, CancellationToken.None);
 
             Assert.Equal("culprit", result.Outcome);
-            Assert.Equal(fixture.Members[1], result.Member);
+            var expectedMember = fixture.Members[1];
+            var actualMember = Assert.IsType<MergeTrainMemberBinding>(result.Member);
+            Assert.Equal(expectedMember.GoalId, actualMember.GoalId);
+            Assert.Equal(expectedMember.BranchRevision, actualMember.BranchRevision);
+            Assert.Equal(expectedMember.CandidateRevision, actualMember.CandidateRevision);
             Assert.Equal(new[] { firstCase, secondCase }.Order(StringComparer.Ordinal),
                 result.RoutedFailures(receipt).Select(failure => failure.TestName!).Order(StringComparer.Ordinal));
         });
