@@ -16,10 +16,16 @@ internal static class GateStatsReader
     internal sealed record TestResult(string Class, string? Test, string? Outcome, double Seconds);
     internal sealed record LaneRun(string Lane, int Run, IReadOnlyList<TestResult> Results);
     internal sealed record GateRunAttempt(string Id, DateTimeOffset RecordedAt, IReadOnlyList<LaneRun> Runs);
-    private sealed record TrxFile(string Path, string Attempt, DateTimeOffset Time, string Lane);
+    private sealed record TrxFile(string Path, string Attempt, DateTimeOffset Time, string Lane,
+        FinishedAttemptSummaryReader.TrxEntry? Summary = null);
+    private sealed record AttemptFiles(string Key, DateTimeOffset Time, IReadOnlyList<TrxFile> Files,
+        string? SummaryGoal = null);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private const string AttemptPattern = @"(?<attempt>.+-(?<time>\d{17})-[0-9a-f]{32})";
+    private static readonly Regex AttemptId = new("^" + AttemptPattern + "$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex AttemptFile = new(
-        @"^(?<attempt>.+-(?<time>\d{17})-[0-9a-f]{32})\.(?<lane>.+)\.trx$",
+        "^" + AttemptPattern + @"\.(?<lane>.+)\.trx$",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex RunSuffix = new(@"^(?<lane>.+)-run-(?<run>\d+)$",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -30,7 +36,7 @@ internal static class GateStatsReader
         var groups = DiscoverAttempts(directory, null, int.MaxValue, out skipped);
         var runs = new List<(string, DateTimeOffset, string, int)>();
         foreach (var group in groups)
-        foreach (var file in group)
+        foreach (var file in group.Files)
         {
             var suffix = RunSuffix.Match(file.Lane);
             var retry = 0;
@@ -97,19 +103,31 @@ internal static class GateStatsReader
 
     internal static IReadOnlyList<GateAttempt> ReadGateAttempts(string directory, string? lane, int last, out int skipped)
     {
-        var groups = DiscoverAttempts(directory, lane, last, out skipped);
+        var groups = DiscoverAttempts(directory, lane, last, out skipped, includeSummaries: true);
         var attempts = new List<GateAttempt>();
         foreach (var group in groups)
         {
             var totals = new Dictionary<string, double>(StringComparer.Ordinal);
-            foreach (var file in group)
+            foreach (var file in group.Files)
             {
+                if (file.Summary is { } entry)
+                {
+                    // The summary stores executed durations only and omits classes with only skipped rows.
+                    if (entry.DurationsComplete && entry.UnattributedSeconds == 0)
+                        foreach (var (name, seconds) in entry.ExecutedSecondsByClass)
+                            totals[name] = totals.GetValueOrDefault(name) + seconds;
+                    else if (entry.ExecutedSecondsByClass.Count != 0 || entry.UnattributedSeconds != 0 ||
+                        (int.TryParse(entry.Counters.GetValueOrDefault("executed"), out var executed) && executed > 0) ||
+                        (int.TryParse(entry.Counters.GetValueOrDefault("total"), out var total) && total > 0))
+                        skipped++;
+                    continue;
+                }
                 var results = ReadTrx(file.Path);
                 if (results is null) { skipped++; continue; }
                 foreach (var result in results)
                     totals[result.Class] = totals.GetValueOrDefault(result.Class) + result.Seconds;
             }
-            attempts.Add(new(group.Key, group.First().Time, totals));
+            attempts.Add(new(group.Key, group.Time, totals));
         }
         return attempts;
     }
@@ -122,7 +140,7 @@ internal static class GateStatsReader
         foreach (var group in groups)
         {
             var runs = new List<LaneRun>();
-            foreach (var file in group)
+            foreach (var file in group.Files)
             {
                 var suffix = RunSuffix.Match(file.Lane);
                 var run = 0;
@@ -132,36 +150,87 @@ internal static class GateStatsReader
                 if (results is null) { skipped++; continue; }
                 runs.Add(new(suffix.Success ? suffix.Groups["lane"].Value : file.Lane, run, results));
             }
-            attempts.Add(new(group.Key, group.First().Time, runs));
+            attempts.Add(new(group.Key, group.Time, runs));
         }
         return attempts;
     }
 
-    private static IGrouping<string, TrxFile>[] DiscoverAttempts(string directory, string? lane, int last, out int skipped)
+    private static IReadOnlyList<AttemptFiles> DiscoverAttempts(string directory, string? lane, int last,
+        out int skipped, bool includeSummaries = false)
     {
         skipped = 0;
         var files = new List<TrxFile>();
+        var summaries = new List<AttemptFiles>();
         var root = Path.Combine(directory, "acceptance-gate-attempts");
         foreach (var goal in Entries(root, true, ref skipped))
-        foreach (var path in Entries(goal, false, ref skipped))
         {
-            var match = AttemptFile.Match(Path.GetFileName(path));
-            if (!match.Success) { skipped++; continue; }
-            if (lane is not null && !lane.Equals(match.Groups["lane"].Value, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!DateTimeOffset.TryParseExact(match.Groups["time"].Value, "yyyyMMddHHmmssfff",
-                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time))
-            { skipped++; continue; }
-            files.Add(new(path, Path.Combine(goal, match.Groups["attempt"].Value), time, match.Groups["lane"].Value));
+            var present = includeSummaries ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
+            foreach (var path in Entries(goal, false, ref skipped))
+            {
+                var match = AttemptFile.Match(Path.GetFileName(path));
+                if (!match.Success) { skipped++; continue; }
+                var id = match.Groups["attempt"].Value;
+                present?.Add(id);
+                var fileLane = match.Groups["lane"].Value;
+                if (lane is not null && !lane.Equals(fileLane, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!TryReadAttemptTime(match, out var time)) { skipped++; continue; }
+                files.Add(new(path, Path.Combine(goal, id), time, fileLane));
+            }
+            if (present is null) continue;
+            var suffix = FinishedAttemptEvidenceSummary.ArtifactSuffix;
+            foreach (var path in Entries(goal, false, ref skipped, "*" + suffix))
+            {
+                var name = Path.GetFileName(path);
+                if (!name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
+                var id = name[..^suffix.Length];
+                if (!present.Add(id)) continue;
+                var match = AttemptId.Match(id);
+                if (!match.Success || !TryReadAttemptTime(match, out var time)) { skipped++; continue; }
+                summaries.Add(new(Path.Combine(goal, id), time, [], goal));
+            }
         }
-        return files.GroupBy(file => file.Attempt, StringComparer.Ordinal)
-            .OrderByDescending(group => group.First().Time).ThenBy(group => group.Key, StringComparer.Ordinal).Take(last).ToArray();
+
+        var ordered = files.GroupBy(file => file.Attempt, StringComparer.Ordinal)
+            .Select(group => new AttemptFiles(group.Key, group.First().Time, group.ToArray()))
+            .Concat(summaries).OrderByDescending(group => group.Time).ThenBy(group => group.Key, StringComparer.Ordinal);
+        var attempts = new List<AttemptFiles>();
+        foreach (var group in ordered)
+        {
+            if (attempts.Count >= last) break;
+            if (group.SummaryGoal is not { } goal)
+            {
+                attempts.Add(group);
+                continue;
+            }
+
+            var id = Path.GetFileName(group.Key);
+            var view = FinishedAttemptSummaryReader.TryRead(goal, id);
+            if (view is null) { skipped++; continue; }
+            var summaryFiles = new List<TrxFile>();
+            foreach (var (path, entry) in view.Trx)
+            {
+                // Gate stats discovers top-level TRX files only.
+                if (path.Contains('/')) continue;
+                var match = AttemptFile.Match(path);
+                if (!match.Success || !id.Equals(match.Groups["attempt"].Value, StringComparison.OrdinalIgnoreCase)) continue;
+                var fileLane = match.Groups["lane"].Value;
+                if (lane is not null && !lane.Equals(fileLane, StringComparison.OrdinalIgnoreCase)) continue;
+                summaryFiles.Add(new(path, group.Key, group.Time, fileLane, entry));
+            }
+            if (summaryFiles.Count > 0) attempts.Add(group with { Files = summaryFiles });
+        }
+        return attempts;
     }
 
-    private static string[] Entries(string directory, bool directories, ref int skipped)
+    private static bool TryReadAttemptTime(Match match, out DateTimeOffset time) =>
+        DateTimeOffset.TryParseExact(match.Groups["time"].Value, "yyyyMMddHHmmssfff", CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal, out time);
+
+    private static string[] Entries(string directory, bool directories, ref int skipped, string searchPattern = "*.trx")
     {
         try
         {
-            return directories ? Directory.GetDirectories(directory) : Directory.GetFiles(directory, "*.trx");
+            return directories ? Directory.GetDirectories(directory) : Directory.GetFiles(directory, searchPattern);
         }
         catch (DirectoryNotFoundException) { return []; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { skipped++; return []; }

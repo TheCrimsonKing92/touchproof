@@ -14,6 +14,16 @@ internal sealed class AcceptanceClassLaunchCosts
 
     internal bool IsEmpty => costs.Count == 0;
 
+    internal static AcceptanceClassLaunchCosts Empty { get; } = new(
+        new Dictionary<string, (decimal Launches, double CreateMilliseconds)>(StringComparer.Ordinal));
+
+    internal static AcceptanceClassLaunchCosts FromMedians(
+        IReadOnlyDictionary<string, (decimal Launches, double CreateMilliseconds)> medians) =>
+        medians.Count == 0 ? Empty : new(medians);
+
+    internal (decimal Launches, double CreateMilliseconds)? ForClass(string className) =>
+        costs.TryGetValue(className, out var cost) ? cost : null;
+
     internal decimal LaunchesFor(string className) => costs.GetValueOrDefault(className).Launches;
 
     internal double SerializedLaunchSecondsFor(string className) =>

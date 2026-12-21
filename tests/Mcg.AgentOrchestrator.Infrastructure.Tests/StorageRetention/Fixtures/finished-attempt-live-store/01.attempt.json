@@ -1,0 +1,12 @@
+{
+  "attemptId": "293185a7-0-20261206232557392-72013e10a46e4c7aaf44e3c82a0a4fe8",
+  "goalId": "293185a770b640fe991026f5e3a94896",
+  "goalPrefix": "293185a7",
+  "startedAt": "2026-12-06T23:25:57.3925215+00:00",
+  "branchHeadSha": "5a8d0642ecc5cb09c9793d2a567a7f7267977258",
+  "mainHeadSha": "d4b08895aac7e5ec916664504d6641ce8f405171",
+  "kind": "gate",
+  "testResultPaths": [
+    "293185a7-0-20261206232557392-72013e10a46e4c7aaf44e3c82a0a4fe8.reviewer-focused-evidence-tests-mcg-conductorheapownerreport-tests-mcg-conductorheapownerreport-tests-csproj-fullyqua-49ef3760084475b9.trx"
+  ]
+}
