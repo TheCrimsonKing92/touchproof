@@ -192,7 +192,7 @@ internal sealed partial class ConductorDriver
                 goal, requestingTask, policy, batch, candidateSha, findingRoundFingerprint,
                 requestContext, requestIdentity,
                 candidateReceiptId, initialEvidence, initialArms, baselineAttempt!, baselineAttempt?.ResultPath,
-                reason, stageRerunSuppressions, out decision);
+                reason, stageRerunSuppressions, out decision, baseline);
         }
 
         evidence = RetainNegativeControlEvidence(baselineEvidence, initialEvidence);
@@ -218,7 +218,8 @@ internal sealed partial class ConductorDriver
         string? resultPath,
         string reason,
         Action<FindingRoundRedCoverage.Delivery>? stageRerunSuppressions,
-        out FailedGoalFindingObservation decision)
+        out FailedGoalFindingObservation decision,
+        FindingEvidenceArmReceipt? baselineArm = null)
     {
         var guard = BuildMissingBaselineGuard(candidateSha, findingRoundFingerprint, requestIdentity, requestContext);
         var receipt = new FindingEvidenceReceipt(
@@ -238,7 +239,7 @@ internal sealed partial class ConductorDriver
         return RouteUnconfirmedCandidateRed(
             goal, requestingTask, policy, batch, candidateSha, findingRoundFingerprint,
             requestContext, receiptId, guard, stageRerunSuppressions, out decision,
-            repeatedRed: reason == RepeatedRedWithoutBaseline);
+            repeatedRed: reason == RepeatedRedWithoutBaseline, baselineArm: baselineArm);
     }
 
     private bool RouteUnconfirmedCandidateRed(
@@ -253,18 +254,22 @@ internal sealed partial class ConductorDriver
         string guard,
         Action<FindingRoundRedCoverage.Delivery>? stageRerunSuppressions,
         out FailedGoalFindingObservation decision,
-        bool repeatedRed = false)
+        bool repeatedRed = false,
+        FindingEvidenceArmReceipt? baselineArm = null)
     {
         var rerunGuard = FindingEvidenceRequestReceipt.BuildRerunGuard(guard);
         var (terminal, hasRequest) = FindingEvidenceRequestTimeline.ReadRerun(
             goal.Timeline, requestingTask.Id, candidateSha, findingRoundFingerprint, guard, rerunGuard);
         if (terminal is not null)
         {
+            var candidateReceiptId = terminal.OriginalReceiptId ?? originalReceiptId;
             decision = FindingEvidenceRequestTimeline.IsGreen(terminal)
                 ? BuildCandidateRerunGreenDecision(
                     goal, requestingTask, candidateSha, batch, requestContext,
                     FindingEvidenceRequestTimeline.RequireReceiptId(terminal, "candidate-rerun-green"))
-                : BuildBaselineExecutionFailureEscalation(candidateSha, batch, terminal.OriginalReceiptId ?? originalReceiptId);
+                : FindingUnavailableBaselineOutcome.ReplayConfirmedRed(
+                    this, goal, requestingTask, candidateSha, batch, terminal, candidateReceiptId, repeatedRed, baselineArm)
+                    ?? BuildBaselineExecutionFailureEscalation(candidateSha, batch, candidateReceiptId, null);
             return false;
         }
 
@@ -289,7 +294,7 @@ internal sealed partial class ConductorDriver
         if (repeatedRed || HasBoundedBaselineAbsence(goal, requestingTask.Id, guard, originalReceiptId))
         {
             RecordTerminal(FindingEvidenceRequestReceiptDecision.CandidateRerunRed, "red");
-            decision = BuildBaselineExecutionFailureEscalation(candidateSha, batch, originalReceiptId);
+            decision = BuildBaselineExecutionFailureEscalation(candidateSha, batch, originalReceiptId, null);
             return false;
         }
 
@@ -318,7 +323,7 @@ internal sealed partial class ConductorDriver
                     $"finding-evidence disposition=candidate-rerun-unusable; {guard}; " +
                     $"reason={TrimForConductorMessage(decision.Evidence)}");
                 if (rerunAttempt is not null) _focusedEvidenceAttemptCoordinator.MarkReconciled(rerunAttempt);
-                decision = BuildBaselineExecutionFailureEscalation(candidateSha, batch, originalReceiptId);
+                decision = BuildBaselineExecutionFailureEscalation(candidateSha, batch, originalReceiptId, null);
             }
             return false;
         }
@@ -337,18 +342,6 @@ internal sealed partial class ConductorDriver
                 candidate.ExecutedTestCount!.Value,
                 ResolveFindingEvidenceRequiredTestClasses(batch.TypedRequest),
                 allowShortNamePrefixCoverage: true);
-        var confirmedRed = rerun.Accepted && candidate is
-        {
-            Accepted: true,
-            Disposition: FindingEvidenceArmDisposition.Red,
-            Passed: false,
-            FailingTestIdentities.Count: > 0
-        } && string.Equals(candidate.Sha, candidateSha, StringComparison.OrdinalIgnoreCase);
-        var (receiptDecision, disposition) = green
-            ? (FindingEvidenceRequestReceiptDecision.CandidateRerunGreen, "green")
-            : confirmedRed
-                ? (FindingEvidenceRequestReceiptDecision.CandidateRerunRed, "red")
-                : (FindingEvidenceRequestReceiptDecision.CandidateRerunUnusable, "unusable");
         if (green)
         {
             var receipt = new FindingEvidenceReceipt(
@@ -378,16 +371,22 @@ internal sealed partial class ConductorDriver
                             SourceReceiptIds: [originalReceiptId, rerunReceiptId]), receipt);
                 }
                 FindingRoundBatchCoordinator.RecordRerunOutcome(this, goal, requestingTask, batch, receipt);
-                RecordTerminal(receiptDecision, disposition, green);
+                RecordTerminal(FindingEvidenceRequestReceiptDecision.CandidateRerunGreen, "green", green: true);
                 stageRerunSuppressions?.Invoke(new(rerunReceiptId, batch.Findings, [rerunReceiptId]));
             });
             decision = BuildCandidateRerunGreenDecision(
                 goal, requestingTask, candidateSha, batch, requestContext, rerunReceiptId);
             return false;
         }
+        var unavailableBaseline = FindingUnavailableBaselineOutcome.TryChoose(
+            candidateSha, baselineArm, rerun.Accepted, candidate, originalReceiptId, rerunReceiptId);
+        var (receiptDecision, disposition) = unavailableBaseline is null
+            ? (FindingEvidenceRequestReceiptDecision.CandidateRerunUnusable, "unusable")
+            : (FindingEvidenceRequestReceiptDecision.CandidateRerunRed, "red");
         RecordTerminal(receiptDecision, disposition);
         if (rerunAttempt is not null) _focusedEvidenceAttemptCoordinator.MarkReconciled(rerunAttempt);
-        decision = BuildBaselineExecutionFailureEscalation(candidateSha, batch, originalReceiptId);
+        decision = unavailableBaseline?.Route(this, goal, requestingTask, candidateSha, batch, findingRoundFingerprint) ??
+            BuildBaselineExecutionFailureEscalation(candidateSha, batch, originalReceiptId, null);
         return false;
     }
 
@@ -403,12 +402,12 @@ internal sealed partial class ConductorDriver
                 "The candidate re-run was GREEN after baseline execution failed.");
 
     internal static FailedGoalFindingObservation BuildBaselineExecutionFailureEscalation(
-        string candidateSha, FindingEvidenceBatch batch, string receiptId) =>
+        string candidateSha, FindingEvidenceBatch batch, string candidateReceiptId, string? baselineReceiptId) =>
         FailedGoalFindingObservation.Observed(
             FailedGoalFindingObservationKind.FindingOperatorEvidenceRequired,
             $"Baseline execution failure for candidate RED finding(s) " +
             $"{string.Join(',', batch.Findings.Select(finding => finding.StableId))} at candidate {candidateSha}; " +
-            $"candidate_receipt_id={receiptId}; baseline_receipt_id={receiptId}. No worker was dispatched.");
+            $"candidate_receipt_id={candidateReceiptId}; baseline_receipt_id={baselineReceiptId ?? "none"}. No worker was dispatched.");
 
     private static string BuildFindingEvidenceRequestIdentity(IReadOnlyList<ReviewFinding> findings)
     {
@@ -606,7 +605,7 @@ internal sealed partial class ConductorDriver
             return true;
         }
         if (CandidateRedBaselineInheritance.TryBuildUnattributableRedEscalation(
-                candidateSha, arms, batch, routedReceiptId, out decision))
+                candidateSha, arms, batch, receipt.ReceiptId, out decision, baselineReceiptId: routedReceiptId))
         {
             FindingRoundBatchCoordinator.RecordOutcome(this, goal, requestingTask, candidateSha,
                 findingRoundFingerprint, batchBasisIdentity, batch, "unavailable", routedReceiptId, decision.Evidence);

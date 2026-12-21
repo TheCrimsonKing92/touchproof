@@ -51,7 +51,8 @@ internal static class CandidateRedBaselineInheritance
         IReadOnlyList<FindingEvidenceArmReceipt> arms,
         FindingEvidenceBatch batch,
         string receiptId,
-        out FailedGoalFindingObservation decision)
+        out FailedGoalFindingObservation decision,
+        string? baselineReceiptId = null)
     {
         decision = FailedGoalFindingObservation.None;
         var candidate = arms.SingleOrDefault(arm => arm.Arm == FindingEvidenceArm.Candidate);
@@ -92,7 +93,8 @@ internal static class CandidateRedBaselineInheritance
         if (baseline?.Disposition is
                 FindingEvidenceArmDisposition.ApparatusFailure or FindingEvidenceArmDisposition.Inconclusive)
         {
-            decision = ConductorDriver.BuildBaselineExecutionFailureEscalation(candidateSha, batch, receiptId);
+            decision = ConductorDriver.BuildBaselineExecutionFailureEscalation(
+                candidateSha, batch, receiptId, baselineReceiptId ?? receiptId);
             return true;
         }
 
