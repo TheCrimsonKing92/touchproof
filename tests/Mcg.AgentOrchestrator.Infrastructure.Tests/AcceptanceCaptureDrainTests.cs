@@ -77,6 +77,35 @@ public sealed class AcceptanceCaptureDrainTests
         }
     }
 
+    [Xunit.Fact]
+    public async Task DrainPastLimit_PreservesCapStopWhenTimeoutArrivesDuringPublication()
+    {
+        const int cap = 512;
+        var path = Path.Combine(Path.GetTempPath(), $"mcg-drain-{Guid.NewGuid():N}.out");
+        using var stop = new CaptureLimitStop(enabled: true);
+        bool? timeoutSelected = null;
+        try
+        {
+            await using var source = new MemoryStream(new byte[cap + 1]);
+            var result = await AcceptanceCaptureDrain.DrainCappedCaptureAsync(
+                source, path, cap, () => DateTimeOffset.UnixEpoch, stop.OnLimitReached,
+                CancellationToken.None, publicationDelaySource: (_, _) =>
+                {
+                    // Reaching this hook requires a read that has already crossed the cap.
+                    timeoutSelected = stop.TrySelectTimeout();
+                    return Task.CompletedTask;
+                });
+
+            Xunit.Assert.Equal(false, timeoutSelected);
+            Xunit.Assert.True(stop.Stopped);
+            Xunit.Assert.True(result.LimitReached);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Xunit.Theory]
     [Xunit.InlineData(null, false, 0, false)]
     [Xunit.InlineData(null, true, 0, true)]

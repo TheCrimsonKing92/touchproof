@@ -193,7 +193,7 @@ public sealed class ProcessTreeGuiSuppressionTests
     }
 
     [Fact(DisplayName = "MTP build and runner spawns inherit fault-dialog suppression and restore parent mode")]
-    public void MtpSpawnsInheritFaultDialogSuppressionAndRestoreParentMode()
+    public async Task MtpSpawnsInheritFaultDialogSuppressionAndRestoreParentMode()
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -249,11 +249,13 @@ public sealed class ProcessTreeGuiSuppressionTests
                 }
                 "@
                 $before = [McgMtpOuterErrorModeProbe]::GetErrorMode()
+                [Console]::Error.WriteLine('Preparing the MTP startup hook.')
                 Import-Module $env:MCG_PROBE_MODULE -Force
                 $module = Get-Module MtpTestRunner
                 $startupHook = & $module { Resolve-MtpFaultDialogStartupHook }
 
                 $env:MCG_PROBE_OUTPUT = $env:MCG_PROBE_BUILD_OUTPUT
+                [Console]::Error.WriteLine('Running the MTP build probe.')
                 $build = & $module {
                     param($hook)
                     $arguments = [string[]]@($env:MCG_PROBE_SHELL, '-NoProfile', '-NonInteractive', '-File', $env:MCG_PROBE_SCRIPT)
@@ -262,6 +264,7 @@ public sealed class ProcessTreeGuiSuppressionTests
                 $afterBuild = [McgMtpOuterErrorModeProbe]::GetErrorMode()
 
                 $env:MCG_PROBE_OUTPUT = $env:MCG_PROBE_RUNNER_OUTPUT
+                [Console]::Error.WriteLine('Running the MTP apphost probe.')
                 $runner = & $module {
                     param($hook)
                     $arguments = [string[]]@($env:MCG_PROBE_SHELL, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $env:MCG_PROBE_SCRIPT)
@@ -269,6 +272,7 @@ public sealed class ProcessTreeGuiSuppressionTests
                 } $startupHook
                 $afterRunner = [McgMtpOuterErrorModeProbe]::GetErrorMode()
 
+                [Console]::Error.WriteLine('Running the MTP failed-launch probe.')
                 $missing = & $module {
                     param($hook)
                     $arguments = [string[]]@($env:MCG_PROBE_MISSING)
@@ -293,6 +297,7 @@ public sealed class ProcessTreeGuiSuppressionTests
                 redirectStandardInput: false);
             startInfo.CreateNoWindow = true;
             startInfo.Environment.Remove("DOTNET_STARTUP_HOOKS");
+            startInfo.Environment.Remove("MCG_MTP_TEST_TIMEOUT_SIGNAL_PATH");
             startInfo.Environment["MCG_PROBE_MODULE"] = modulePath;
             startInfo.Environment["MCG_PROBE_SHELL"] = WorkerShell.Executable;
             startInfo.Environment["MCG_PROBE_SCRIPT"] = childScript;
@@ -309,10 +314,24 @@ public sealed class ProcessTreeGuiSuppressionTests
                 ?? throw new InvalidOperationException("Failed to start standalone MTP error-mode probe.");
             var stdoutRead = process.StandardOutput.ReadToEndAsync();
             var stderrRead = process.StandardError.ReadToEndAsync();
-            Assert.True(process.WaitForExit(30_000), "Timed out waiting for standalone MTP error-mode probe.");
-            var stdout = stdoutRead.GetAwaiter().GetResult();
-            var stderr = stderrRead.GetAwaiter().GetResult();
-            Assert.Equal(0, process.ExitCode);
+            try
+            {
+                // The outer budget covers startup-hook compilation and the apphost's own timeout and cleanup.
+                await Task.WhenAll(process.WaitForExitAsync(), stdoutRead, stderrRead).WaitAsync(TimeSpan.FromMinutes(2));
+            }
+            catch (TimeoutException ex)
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit(10_000);
+                }
+                var diagnostics = stderrRead.IsCompletedSuccessfully ? await stderrRead : "stderr drain incomplete";
+                throw new TimeoutException($"Timed out waiting for standalone MTP error-mode probe. {diagnostics}", ex);
+            }
+            var stdout = await stdoutRead;
+            var stderr = await stderrRead;
+            Assert.True(process.ExitCode == 0, $"MTP error-mode probe exited with {process.ExitCode}. stdout={stdout} stderr={stderr}");
             Assert.True(File.Exists(buildModePath), $"Build child did not report error mode. stdout={stdout} stderr={stderr}");
             Assert.True(File.Exists(runnerModePath), $"Runner child did not report error mode. stdout={stdout} stderr={stderr}");
 

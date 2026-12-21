@@ -16,4 +16,8 @@ internal sealed record GateHeartbeatContext(
     internal GateReplayReceipt.LaunchIdentity? FocusedReplayIdentity { get; init; }
     internal IReadOnlyList<string>? DeclaredTestResultPaths { get; init; }
     internal bool RequiresAcceptanceLease { get; init; }
+    internal bool CaptureTestHostStacks { get; init; }
+
+    internal GateHeartbeatContext ForTestHostLane(bool isTestLane) =>
+        isTestLane ? this with { CaptureTestHostStacks = true } : this;
 }

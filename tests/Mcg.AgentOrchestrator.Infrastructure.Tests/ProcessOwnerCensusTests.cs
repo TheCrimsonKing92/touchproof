@@ -34,6 +34,7 @@ public sealed class ProcessOwnerCensusTests
             ["Execution/Processes/WorkerProcessRunner.Bounded.cs"] = (2, "The constructor registers the job under the current owner."),
             ["Execution/Processes/WorkerProcessRunner.cs"] = (1, "The constructor registers the job under the current owner."),
             ["Execution/Workers/HermesAcpLifecycle.cs"] = (1, "A local job registers at construction or is nested in a Worker job."),
+            ["Infrastructure/Diagnostics/DotnetDiagnosticTool.cs"] = (1, "Registers under the current owner when the registry is installed and contains the tool for deadline cleanup."),
             ["Infrastructure/Workspaces/DisposableTrialRoot.cs"] = (2, "The constructor registers locally when running in the conductor."),
             ["Infrastructure/Workspaces/ExperimentReplayProcess.cs"] = (1, "The constructor registers locally when running in the conductor.")
         };

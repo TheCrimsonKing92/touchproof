@@ -52,7 +52,7 @@ public sealed class AcceptanceCaptureIncompleteTests
                     CaptureObserver = (stdout, stderr, _) => (stdoutPath, stderrPath) = (stdout, stderr)
                 },
                 // Job termination closes the inherited pipe. Keep completion pending after that cleanup.
-                interceptStdoutDrainForTests: async drain =>
+                interceptStdoutDrainForTests: async (drain, _) =>
                 {
                     var descendantReady = File.Exists(identityPath);
                     var capture = await drain;
@@ -179,6 +179,120 @@ public sealed class AcceptanceCaptureIncompleteTests
         {
             DeleteCaptures(result?.StdoutPath, result?.StderrPath);
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds,
+        Skip = "Uses the Windows PowerShell fixture.", SkipUnless = nameof(IsWindows))]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Output_cap_signaled_during_timeout_drain_preserves_capture_limit_result(bool captureTestHostStacks)
+    {
+        var root = Directory.CreateTempSubdirectory("mcg-acceptance-late-cap-");
+        using var cancellation = new CancellationTokenSource(TestHangGuard.HangSafetyBound);
+        using var timeoutSignal = new CancellationTokenSource();
+        var settings = new AcceptanceGateEngineSettings();
+        try
+        {
+            var result = await AcceptanceCheckProcessInvoker.RunAsync(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    "$gate = [System.Threading.ManualResetEvent]::new($false); [void]$gate.WaitOne()"],
+                root.FullName, TestHangGuard.HangSafetyBound, forceUtf8ConsoleOutput: false,
+                cancellationToken: cancellation.Token, timeoutSignal: timeoutSignal.Token,
+                registrationIdentityReader: null,
+                request: new AcceptanceProcessRequest
+                {
+                    CaptureTestHostStacks = captureTestHostStacks,
+                    CommandIdentityObserver = _ => timeoutSignal.Cancel(),
+                    EngineSettings = settings,
+                    KeepCaptureFiles = false,
+                    StopOnCaptureLimit = true
+                },
+                interceptStdoutDrainForTests: async (drain, onLimitReached) =>
+                {
+                    // This hook runs after wait cancellation and the timeout branch.
+                    Assert.True(timeoutSignal.IsCancellationRequested);
+                    Assert.NotNull(onLimitReached);
+                    var capture = await drain;
+                    onLimitReached();
+                    return capture with { LimitReached = true };
+                });
+
+            Assert.True(result.CaptureLimited);
+            Assert.False(result.TimedOut);
+            Assert.Equal(-1, result.ExitCode);
+            Assert.Equal(settings.OutputCaptureLimitBytes, result.CaptureLimitBytes);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds,
+        Skip = "Uses the Windows PowerShell fixture.", SkipUnless = nameof(IsWindows))]
+    public async Task Output_cap_reached_during_stack_capture_preserves_timeout_result()
+    {
+        const int capBytes = 4096;
+        var root = Directory.CreateTempSubdirectory("mcg-acceptance-stack-cap-");
+        var eventName = "mcg-acceptance-stack-cap-" + Guid.NewGuid().ToString("N");
+        var powerShell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe");
+        using var writeOutput = new EventWaitHandle(false, EventResetMode.ManualReset, eventName);
+        using var cancellation = new CancellationTokenSource(TestHangGuard.HangSafetyBound);
+        using var timeoutSignal = new CancellationTokenSource();
+        var outputLimit = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var limitReached = outputLimit.Task.Unwrap();
+        using var capture = AcceptanceLaneTimeoutStackCapture.PushInputsForTests(new(
+            ResolveStack: () =>
+            {
+                writeOutput.Set();
+                limitReached.WaitAsync(TestHangGuard.Bound, cancellation.Token).GetAwaiter().GetResult();
+                return null;
+            },
+            ResolveDump: () => null,
+            Clock: new OwnerConsoleTestClock()));
+        try
+        {
+            var result = await AcceptanceCheckProcessInvoker.RunAsync(
+                [powerShell, "-NoProfile", "-NonInteractive", "-Command",
+                    $"$emit = [System.Threading.EventWaitHandle]::OpenExisting('{eventName}'); [void]$emit.WaitOne(); " +
+                    $"[Console]::Error.Write('z' * {capBytes * 2}); [Console]::Error.Flush(); " +
+                    "$hold = [System.Threading.ManualResetEvent]::new($false); [void]$hold.WaitOne()"],
+                root.FullName, TestHangGuard.HangSafetyBound, forceUtf8ConsoleOutput: false,
+                cancellationToken: cancellation.Token, timeoutSignal: timeoutSignal.Token,
+                registrationIdentityReader: null,
+                request: new AcceptanceProcessRequest
+                {
+                    AttemptResultsPrefix = root.FullName,
+                    CaptureTestHostStacks = true,
+                    CommandIdentityObserver = _ => timeoutSignal.Cancel(),
+                    CaptureObserver = (_, _, reached) => outputLimit.TrySetResult(reached),
+                    EngineSettings = new AcceptanceGateEngineSettings { OutputCaptureLimitBytes = capBytes },
+                    KeepCaptureFiles = false,
+                    StopOnCaptureLimit = true
+                },
+                interceptStdoutDrainForTests: async (drain, onLimitReached) =>
+                {
+                    // Stderr reached its cap during diagnostics. Model a stdout drain that
+                    // observed its cap then but delivers the notification after termination.
+                    var captureResult = await drain;
+                    Assert.True(limitReached.IsCompletedSuccessfully);
+                    Assert.NotNull(onLimitReached);
+                    onLimitReached();
+                    return captureResult with { LimitReached = true };
+                });
+
+            Assert.Equal("tool-missing", result.TimeoutStackCapture?.UnavailableReason);
+            Assert.True(limitReached.IsCompletedSuccessfully);
+            Assert.True(result.TimedOut);
+            Assert.False(result.CaptureLimited);
+            Assert.Equal(-1, result.ExitCode);
+            Assert.Null(result.CaptureLimitBytes);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
         }
     }
 

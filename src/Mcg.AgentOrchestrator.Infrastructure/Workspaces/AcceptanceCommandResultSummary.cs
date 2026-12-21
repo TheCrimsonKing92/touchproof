@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using static Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptanceProcessRunner;
@@ -65,6 +66,12 @@ internal static class AcceptanceCommandResultSummary
         {
             details.Add("Last output:");
             details.Add(tail);
+        }
+
+        if (result.TimeoutStackCapture is { } stacks)
+        {
+            details.Add("Timeout stacks:");
+            details.Add(JsonSerializer.Serialize(stacks));
         }
 
         return string.Join(Environment.NewLine, details);
