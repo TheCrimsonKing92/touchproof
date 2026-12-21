@@ -641,6 +641,24 @@ internal static class FindingRoundBatchCoordinator
                 driver._recordFindingEvidenceRequest);
     }
 
+    internal static void RecordConfirmedCandidateRerun(ConductorDriver driver, Goal goal, TaskSpec task,
+        FindingEvidenceBatch batch, string round, IReadOnlyList<ReviewFinding> attributedFindings, string candidateReceiptId)
+    {
+        if (Identity(driver, goal, task, out var execution) is not { } identity || identity.RoundFingerprint != round ||
+            !FindingRoundBatchAccounting.HasOpenBatch(goal, identity)) return;
+        var receipt = task.LastVerification?.FindingEvidenceReceipts?.FirstOrDefault(item => item.ReceiptId == candidateReceiptId);
+        if (receipt is null || !execution!.Matches(receipt, identity)) return;
+
+        var attributedIds = attributedFindings.Select(finding => finding.StableId).ToHashSet(StringComparer.Ordinal);
+        foreach (var member in batch.Members)
+        {
+            var findingIds = member.Findings.Select(finding => finding.StableId).Where(attributedIds.Contains).ToArray();
+            if (findingIds.Length > 0)
+                FindingRoundBatchAccounting.Record(goal, identity,
+                    new(identity.Key, "executed", member.Identity, findingIds, candidateReceiptId), driver._recordFindingEvidenceRequest);
+        }
+    }
+
     internal static void RecordRerunOutcome(ConductorDriver driver, Goal goal, TaskSpec task,
         FindingEvidenceBatch batch, FindingEvidenceReceipt receipt)
     {

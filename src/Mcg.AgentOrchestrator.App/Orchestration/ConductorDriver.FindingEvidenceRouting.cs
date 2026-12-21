@@ -268,7 +268,7 @@ internal sealed partial class ConductorDriver
                     goal, requestingTask, candidateSha, batch, requestContext,
                     FindingEvidenceRequestTimeline.RequireReceiptId(terminal, "candidate-rerun-green"))
                 : FindingUnavailableBaselineOutcome.ReplayConfirmedRed(
-                    goal, requestingTask, candidateSha, batch, terminal, candidateReceiptId, repeatedRed, baselineArm)
+                    this, goal, requestingTask, candidateSha, batch, terminal, candidateReceiptId, repeatedRed, baselineArm)
                     ?? BuildBaselineExecutionFailureEscalation(candidateSha, batch, candidateReceiptId, null);
             return false;
         }
@@ -385,7 +385,7 @@ internal sealed partial class ConductorDriver
             : (FindingEvidenceRequestReceiptDecision.CandidateRerunRed, "red");
         RecordTerminal(receiptDecision, disposition);
         if (rerunAttempt is not null) _focusedEvidenceAttemptCoordinator.MarkReconciled(rerunAttempt);
-        decision = unavailableBaseline?.Route(goal, requestingTask, candidateSha, batch) ??
+        decision = unavailableBaseline?.Route(this, goal, requestingTask, candidateSha, batch, findingRoundFingerprint) ??
             BuildBaselineExecutionFailureEscalation(candidateSha, batch, originalReceiptId, null);
         return false;
     }

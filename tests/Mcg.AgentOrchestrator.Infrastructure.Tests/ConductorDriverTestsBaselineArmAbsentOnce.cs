@@ -113,6 +113,7 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
             var settings = new AcceptanceGateEngineSettings();
             var newBasisRuns = 0;
             var retries = 0;
+            var developerRetries = new List<string>();
             var outcomes = 0;
             bool CandidateRerunRequested() => goal.Timeline.Any(evt =>
                 evt.Message.Contains("disposition=candidate-rerun-requested", StringComparison.Ordinal));
@@ -145,7 +146,8 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
                 },
                 retryTaskWithRoundKind: (goalId, taskId, message, roundKind) =>
                 {
-                    retries++;
+                    if (changeBasisAfterRestart || taskId == reviewer.Id) retries++;
+                    if (taskId == developer.Id) developerRetries.Add(message);
                     return kernel.RetryTask(goalId, taskId, message, retryRoundKind: roundKind);
                 },
                 recordFindingEvidenceRequest: (goalId, taskId, message) =>
@@ -194,7 +196,9 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
                 evt.Message.Contains("disposition=candidate-rerun-requested", StringComparison.Ordinal)));
             if (!changeBasisAfterRestart)
             {
-                Assert.Equal(1, retries);
+                Assert.Contains("Baseline unavailable; candidate_rerun_receipt_id=",
+                    Assert.Single(developerRetries), StringComparison.Ordinal);
+                Assert.Equal(0, retries);
                 Assert.Single(goal.Timeline.Where(evt =>
                     evt.Message.Contains("disposition=candidate-rerun-red", StringComparison.Ordinal)));
                 return;

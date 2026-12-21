@@ -31,6 +31,13 @@ public sealed class FindingUnavailableBaselineRoutingTests
         AssertDeveloperRoute(result);
     }
 
+    [Fact]
+    public void ConfirmedRedRerun_SettlesItsRequestInADistinctRequestBatch()
+    {
+        var result = Run("absent", "red", withSibling: true);
+        AssertDeveloperRoute(result);
+    }
+
     [Theory]
     [InlineData("unusable")]
     [InlineData("unconfirmed")]
@@ -91,7 +98,7 @@ public sealed class FindingUnavailableBaselineRoutingTests
         Assert.Null(result.Escalation);
     }
 
-    private static RoutingResult Run(string baseline, string rerun)
+    private static RoutingResult Run(string baseline, string rerun, bool withSibling = false)
     {
         var root = ConductorDriverTests.CreateTempDirectory();
         try
@@ -101,10 +108,16 @@ public sealed class FindingUnavailableBaselineRoutingTests
             var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
             foreach (var task in goal.Tasks.Where(task => task.Id != reviewer.Id))
                 PassVerification(kernel, goal, task, hasCommittedChanges: task.Id == developer.Id);
+            const string siblingId = "independent-request";
+            const string siblingClass = "SiblingTests";
+            var redFinding = EvidenceFindingWithRequest("Check the failure", FindingId, classes: [TestClass]);
+            var sibling = EvidenceFindingWithRequest("Check the independent behavior", siblingId,
+                project: "Core.Tests", classes: [siblingClass]);
             FailReviewerNeedsWork(kernel, goal, reviewer, "The candidate failure needs a baseline",
-                findings: [EvidenceFindingWithRequest("Check the failure", FindingId, classes: [TestClass])]);
+                findings: withSibling ? [sibling, redFinding] : [redFinding]);
 
             var runs = 0;
+            var siblingRuns = 0;
             var retries = new List<(TaskId TaskId, string Message)>();
             string? escalation = null;
             var driver = MakeDriver(
@@ -115,6 +128,12 @@ public sealed class FindingUnavailableBaselineRoutingTests
                 getLandingFileScopes: _ => [],
                 runFocusedEvidence: (_, request) =>
                 {
+                    if (request.Contains(siblingClass, StringComparison.Ordinal))
+                    {
+                        Assert.DoesNotContain(TestClass, request, StringComparison.Ordinal);
+                        siblingRuns++;
+                        return GreenRerun(root, request, siblingClass);
+                    }
                     runs++;
                     var red = CandidateRedFindingEvidence(request, CandidateSha, FailingTest);
                     var candidate = red.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate);
@@ -148,12 +167,26 @@ public sealed class FindingUnavailableBaselineRoutingTests
                 },
                 recordFindingEvidenceOutcome: (goalId, taskId, stableId, outcome, receipt) =>
                     kernel.RecordFindingEvidenceOutcome(goalId, taskId, stableId, outcome, receipt),
+                recordFindingEvidenceRequest: (goalId, taskId, message) =>
+                    kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
                 recordFindingEvidenceRequestDispositions: (goalId, taskId, dispositions) =>
                     kernel.RecordFindingEvidenceRequestDispositions(goalId, taskId, dispositions),
                 writeEscalation: (_, _, message) => escalation = message);
             driver.FindingEvidenceRequestReceiptRecorder = (goalId, taskId, receipt, message) =>
                 kernel.RecordFindingEvidenceRequest(goalId, taskId, receipt, message);
 
+            var identity = FindingRoundBatchCoordinator.Identity(driver, goal, reviewer);
+            if (withSibling)
+            {
+                driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+                Assert.Equal(1, siblingRuns);
+                Assert.Equal(0, runs);
+                Assert.Empty(retries);
+                var pending = FindingRoundBatchAccounting.Summarize(goal, reviewer, identity!, "after sibling");
+                Assert.Equal(2, pending.BatchSize);
+                Assert.Equal(1, pending.NewlyExecuted);
+                Assert.False(pending.IsSettled);
+            }
             driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
 
             Assert.Equal(3, runs);
@@ -165,6 +198,17 @@ public sealed class FindingUnavailableBaselineRoutingTests
                     FindingEvidenceRequestReceiptDecision.CandidateRerunGreen or
                     FindingEvidenceRequestReceiptDecision.CandidateRerunUnusable);
             Assert.Equal(absence.FindingEvidenceRequest!.ReceiptId, terminal.OriginalReceiptId);
+            if (withSibling)
+            {
+                Assert.Equal(1, siblingRuns);
+                var executed = FindingRoundBatchAccounting.Read(goal, identity!).Where(item => item.Kind == "executed").ToArray();
+                var redOutcome = Assert.Single(executed, item => item.ReceiptId == terminal.OriginalReceiptId);
+                Assert.Equal(FindingId, Assert.Single(redOutcome.FindingIds));
+                Assert.Single(executed, item => item.FindingIds.SequenceEqual([siblingId]));
+                var settled = FindingRoundBatchAccounting.Summarize(goal, reviewer, identity!, "after red re-run");
+                Assert.Equal(2, settled.NewlyExecuted);
+                Assert.True(settled.IsSettled);
+            }
             return new RoutingResult(developer.Id, reviewer.Id, retries, escalation, absence.Message,
                 absence.FindingEvidenceRequest.ReceiptId!, terminal);
         }
@@ -174,9 +218,9 @@ public sealed class FindingUnavailableBaselineRoutingTests
         }
     }
 
-    private static FocusedEvidenceRunResult GreenRerun(string root, string request)
+    private static FocusedEvidenceRunResult GreenRerun(string root, string request, string testClass = TestClass)
     {
-        var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(root, request, CandidateSha, [TestClass]);
+        var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(root, request, CandidateSha, [testClass]);
         return green with
         {
             Arms = [green.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate)],
