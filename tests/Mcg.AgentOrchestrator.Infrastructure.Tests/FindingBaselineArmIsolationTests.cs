@@ -234,7 +234,7 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
         FocusedEvidenceExecution.RunBaselineFocusedEvidenceArmAsync(
             runner, getBaselineRoot, _ => null, (selected, _, _, _, _) => new(selected, []), (arm, _) => arm,
             DotnetBuildStorageLayout.CaptureStorageRoot(), scenario.Root, baselineSha, scenario.Goal,
-            checks, coverage, null, null, default, executionOwner: owner, partitionCandidateOnlySelections: true);
+            checks, coverage, null, null, default, executionOwner: owner);
 
     private static readonly FocusedEvidenceExecution.FocusedEvidenceArmRunner UnexpectedBaselineExecution =
         (_, _, _, _, _, _, _, _, _, _, _, _, _) =>
