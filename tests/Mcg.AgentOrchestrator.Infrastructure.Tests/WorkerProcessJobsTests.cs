@@ -2109,56 +2109,62 @@ public sealed class WorkerProcessJobsTests : IDisposable
     }
 
     [Xunit.Fact(DisplayName = "WorkerProcessJobs_release_waits_for_gate_owned_child_process_tree")]
-    public void WorkerProcessJobsReleaseWaitsForGateOwnedChildProcessTree()
+    public async Task WorkerProcessJobsReleaseWaitsForGateOwnedChildProcessTree()
     {
         if (!OperatingSystem.IsWindows())
         {
             return;
         }
 
-        var directory = Path.Combine(Path.GetTempPath(), "mcg-worker-job-tests");
-        var marker = Path.Combine(directory, Guid.NewGuid().ToString("n") + ".pid");
-        var startSignal = Path.Combine(directory, Guid.NewGuid().ToString("n") + ".go");
-        Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
-        Process? wrapper = null;
+        var directory = Path.Combine(Path.GetTempPath(), "mcg-worker-job-tests", Guid.NewGuid().ToString("n"));
+        var marker = Path.Combine(directory, "grandchild.pid");
+        var stderrPath = Path.Combine(directory, "wrapper.err");
+        Directory.CreateDirectory(directory);
         try
         {
-            wrapper = Process.Start(new ProcessStartInfo
-            {
-                FileName = WorkerShell.Executable,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            }.WithArguments(
-                WorkerShell.BaseArguments().Concat([
-                    $"while (-not (Test-Path -LiteralPath '{startSignal}')) {{ Start-Sleep -Milliseconds 25 }}; " +
-                    "$p = Start-Process ping.exe -ArgumentList '-n 9999 127.0.0.1' -PassThru -WindowStyle Hidden; " +
-                    $"Set-Content -LiteralPath '{marker}' -Value $p.Id; " +
-                    "Start-Sleep -Seconds 9999"
-                ])))
-                ?? throw new InvalidOperationException("Failed to start wrapper process.");
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var watcher = new FileSystemWatcher(directory, Path.GetFileName(marker));
+            watcher.Created += (_, _) => ready.TrySetResult();
+            watcher.Renamed += (_, _) => ready.TrySetResult();
+            watcher.Error += (_, args) => ready.TrySetException(args.GetException());
+            watcher.EnableRaisingEvents = true;
 
-            Assert.True(WorkerProcessJobs.TryRegister(wrapper, "acceptance:test-slot"));
-            File.WriteAllText(startSignal, "go");
-            var childPid = WaitForPidFile(marker);
-            WorkerProcessJobs.Release(wrapper.Id);
-
-            Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
-            Assert.True(WaitUntilNotRunning(wrapper.Id, TimeSpan.FromSeconds(2)));
-            Assert.True(WaitUntilNotRunning(childPid, TimeSpan.FromSeconds(2)));
-        }
-        finally
-        {
-            if (wrapper is not null)
+            // Suspending the managed fixture until registration keeps its descendant inside the job.
+            using var wrapper = WorkerProcessJobs.StartRegisteredWithFileCaptureOrThrow(
+                CreateIsolatedDotnetProbeStartInfo(marker),
+                Path.Combine(directory, "wrapper.out"), stderrPath, "acceptance:test-slot");
+            using var exitWait = new CancellationTokenSource();
+            try
             {
-                try { WorkerProcessJobs.TryKillOrFallback(wrapper.Id); } catch { }
-                wrapper.Dispose();
+                var wrapperExit = wrapper.WaitForExitAsync(exitWait.Token);
+                if (File.Exists(marker)) ready.TrySetResult();
+                var setup = await TestHangGuard.WaitAsync(
+                    Task.WhenAny(ready.Task, wrapperExit), "grandchild PID publication or wrapper exit");
+                await setup;
+                if (wrapper.HasExited)
+                {
+                    Assert.Fail($"Grandchild wrapper exited during setup (exit {wrapper.ExitCode}). {File.ReadAllText(stderrPath)}");
+                }
+
+                Assert.True(int.TryParse(File.ReadAllText(marker), out var childPid) && childPid > 0,
+                    "Grandchild readiness file must contain a positive PID.");
+                using var child = Process.GetProcessById(childPid);
+                Assert.False(child.HasExited, "Grandchild must be running before job release.");
+                Assert.True(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
+
+                WorkerProcessJobs.Release(wrapper.Id);
+
+                Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
+                await TestHangGuard.WaitAsync(Task.WhenAll(wrapperExit, child.WaitForExitAsync(exitWait.Token)),
+                    "released wrapper and grandchild exit");
             }
-
-            try { File.Delete(marker); } catch { }
-            try { File.Delete(startSignal); } catch { }
+            finally
+            {
+                exitWait.Cancel();
+                try { WorkerProcessJobs.TryKillOrFallback(wrapper.Id); } catch { }
+            }
         }
+        finally { SharedTestSupport.RemoveTempDirectory(directory); }
     }
 
     [Xunit.Theory(DisplayName = "Conductor detach controls missing-exit requeue by worker-result evidence")]
@@ -3060,33 +3066,6 @@ public sealed class WorkerProcessJobsTests : IDisposable
         startInfo.ArgumentList.Add("spawn-descendant");
         startInfo.ArgumentList.Add(readyPath);
         return startInfo;
-    }
-
-    private static int WaitForPidFile(string path)
-    {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            try
-            {
-                if (File.Exists(path) &&
-                    int.TryParse(File.ReadAllText(path).Trim(), out var pid) &&
-                    pid > 0)
-                {
-                    return pid;
-                }
-            }
-            catch (IOException)
-            {
-                // The writer can still hold the pid file open when it first appears; a sharing
-                // violation here means "not ready yet", not failure — keep polling until the
-                // deadline. (Killed a full acceptance-gate attempt as a flake on 2026-07-25.)
-            }
-
-            Thread.Sleep(50);
-        }
-
-        throw new TimeoutException("Timed out waiting for grandchild pid file.");
     }
 
     private static bool WaitUntilNotRunning(int processId, TimeSpan timeout)
