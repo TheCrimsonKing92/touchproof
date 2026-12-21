@@ -145,7 +145,7 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
                 },
                 retryTaskWithRoundKind: (goalId, taskId, message, roundKind) =>
                 {
-                    if (changeBasisAfterRestart || taskId == reviewer.Id) retries++;
+                    retries++;
                     return kernel.RetryTask(goalId, taskId, message, retryRoundKind: roundKind);
                 },
                 recordFindingEvidenceRequest: (goalId, taskId, message) =>
@@ -197,7 +197,7 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
                 var route = Assert.Single(goal.Timeline, evt =>
                     evt.Kind == ProgressKind.TaskRetried && evt.TaskId == developer.Id);
                 Assert.Contains("Baseline unavailable; candidate_rerun_receipt_id=", route.Message, StringComparison.Ordinal);
-                Assert.Equal(0, retries);
+                Assert.Equal(1, retries);
                 Assert.Single(goal.Timeline.Where(evt =>
                     evt.Message.Contains("disposition=candidate-rerun-red", StringComparison.Ordinal)));
                 return;
