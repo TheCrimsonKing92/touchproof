@@ -36,12 +36,12 @@ internal sealed class OperatorIntentAdjudication(
     {
         var shape = NormalizeShape(payload.Shape);
         var verifiedRegate = shape == "reopen-regate" && goal.Status == GoalStatus.Verified;
-        var manifest = BuildEvidenceManifest(goal, payload, out var unresolvedEvidence);
+        var manifest = BuildEvidenceManifest(goal, payload, out var unresolvedReason);
         var heldReceipt = verifiedRegate
             ? passedGateHold?.Invoke(goal) : null;
         var canRegatePassedHold = heldReceipt is not null && requestPassedGateRegate is not null;
         manifest = PassedGateHoldEvidence.Include(manifest, heldReceipt);
-        var reason = PreflightRejection(goal, task, intent, payload, shape, unresolvedEvidence, now,
+        var reason = PreflightRejection(goal, task, intent, payload, shape, unresolvedReason, now,
             out var retryCause, out var reversibility, out var stewardClose, out var stewardRegate,
             canRegatePassedHold);
         var caseE = (payload.EvidenceReferences ?? []).Contains("steward-case=E", StringComparer.Ordinal);
@@ -217,8 +217,8 @@ internal sealed class OperatorIntentAdjudication(
     internal string? RouteRejection(Goal goal, TaskSpec task, OperatorIntentRecord intent,
         AdjudicateOperatorIntentPayload payload, DateTimeOffset now)
     {
-        BuildEvidenceManifest(goal, payload, out var unresolvedEvidence);
-        var reason = PreflightRejection(goal, task, intent, payload, "route", unresolvedEvidence, now,
+        BuildEvidenceManifest(goal, payload, out var unresolvedReason);
+        var reason = PreflightRejection(goal, task, intent, payload, "route", unresolvedReason, now,
             out _, out _, out _, out _);
         if (reason is not null) return reason;
         var assurance = ResolveAuthorizationTier(intent.AuthenticationAssurance);
@@ -228,11 +228,11 @@ internal sealed class OperatorIntentAdjudication(
     }
 
     private string? PreflightRejection(Goal goal, TaskSpec task, OperatorIntentRecord intent,
-        AdjudicateOperatorIntentPayload payload, string shape, bool unresolvedEvidence, DateTimeOffset now,
+        AdjudicateOperatorIntentPayload payload, string shape, string? unresolvedReason, DateTimeOffset now,
         out RetryCause? retryCause, out DecisionReversibility? reversibility,
         out bool stewardClose, out bool stewardRegate, bool canRegatePassedHold = false)
     {
-        var reason = Validate(goal, task, payload, shape, unresolvedEvidence, out retryCause,
+        var reason = Validate(goal, task, payload, shape, unresolvedReason, out retryCause,
             OperatorRouteNoteAdmission.Admits(task, intent), canRegatePassedHold);
         var caseE = (payload.EvidenceReferences ?? []).Contains("steward-case=E", StringComparer.Ordinal);
         stewardClose = intent.AuthenticationAssurance == StewardAssurance && shape == "close" &&
@@ -362,7 +362,7 @@ internal sealed class OperatorIntentAdjudication(
         TaskSpec task,
         AdjudicateOperatorIntentPayload payload,
         string shape,
-        bool unresolvedEvidence,
+        string? unresolvedReason,
         out RetryCause? retryCause,
         bool admitsOperatorNote,
         bool canRegatePassedHold)
@@ -400,8 +400,7 @@ internal sealed class OperatorIntentAdjudication(
              !Enum.IsDefined(parsedCause) || parsedCause == RetryCause.Unknown))
             return "unknown-retry-cause";
         if (shape == "route") retryCause = Enum.Parse<RetryCause>(payload.Cause!, ignoreCase: true);
-        if (unresolvedEvidence) return "evidence-reference-unresolved";
-        return null;
+        return unresolvedReason;
     }
 
     private static string WithReopenRefusalHint(Goal goal, TaskSpec task, string reason) =>
@@ -424,19 +423,25 @@ internal sealed class OperatorIntentAdjudication(
     private EvidenceManifest BuildEvidenceManifest(
         Goal goal,
         AdjudicateOperatorIntentPayload payload,
-        out bool unresolved)
+        out string? unresolvedReason)
     {
-        unresolved = false;
+        unresolvedReason = null;
+        string? focusedDetail = null;
         var entries = new List<EvidenceManifestEntry>();
         foreach (var reference in (payload.EvidenceReferences ?? [])
             .Where(reference => !string.IsNullOrWhiteSpace(reference))
             .Select(reference => reference.Trim())
             .Distinct(StringComparer.Ordinal))
         {
-            if (!evidenceResolver.TryResolve(reference, goal, payload, out var entry))
-                unresolved = true;
+            if (!evidenceResolver.TryResolve(reference, goal, payload, out var entry, out var rejectionDetail))
+            {
+                unresolvedReason ??= "evidence-reference-unresolved";
+                focusedDetail ??= rejectionDetail;
+            }
             entries.Add(entry);
         }
+        if (focusedDetail is not null)
+            unresolvedReason += $": {focusedDetail}";
         return EvidenceManifest.Create(entries);
     }
 
