@@ -142,7 +142,9 @@ internal sealed class HumanInputRequestRegistrar(
                 isAnswerRequired,
                 isExternallyBlocked,
                 suggestedDefaultAnswer,
-                resumeCommand ?? HumanInputRequest.BuildDefaultResumeCommand(id),
+                kind == HumanWaitKind.PlannerBriefAmendment
+                    ? PlannerBriefAmendmentWaitSpec.ResumeCommand(goal.Id, id)
+                    : resumeCommand ?? HumanInputRequest.BuildDefaultResumeCommand(id),
                 effectiveQuestionFingerprint,
                 blockerFingerprint,
                 evidenceOwner: evidenceOwner,

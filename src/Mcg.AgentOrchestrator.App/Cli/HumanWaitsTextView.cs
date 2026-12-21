@@ -56,12 +56,12 @@ internal static class HumanWaitsTextView
                 Console.WriteLine($"    evidence: identity={System.Text.Json.JsonSerializer.Serialize(request.PlannerIdentity)} owner={request.EvidenceOwner ?? "operator"} availability={payload.Availability} next={request.ResumeCommand}");
             if (!compact && (goals ?? []).Any(goal => PostLandingFollowUpAttention.IsFollowUp(goal, request)))
                 Console.WriteLine($"    follow-up: {PostLandingFollowUpAttention.Label}");
-            var resumeCommand = string.Equals(
+            var resumeCommand = PlannerBriefAmendmentWaitSpec.DisplayResumeCommand(request);
+            if (!PlannerBriefAmendmentWaitSpec.IsAmendmentWait(request) && string.Equals(
                 request.ResumeCommand,
                 HumanInputRequest.BuildDefaultResumeCommand(request.Id),
-                StringComparison.Ordinal)
-                ? $"attention answer {request.GoalId.Value[..8]} {request.Id.Value[..8]} <answer>"
-                : request.ResumeCommand;
+                StringComparison.Ordinal))
+                resumeCommand = $"attention answer {request.GoalId.Value[..8]} {request.Id.Value[..8]} <answer>";
             Console.WriteLine($"    resume: {resumeCommand}");
         }
 

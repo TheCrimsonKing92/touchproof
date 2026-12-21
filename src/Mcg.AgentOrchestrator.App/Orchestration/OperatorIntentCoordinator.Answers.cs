@@ -61,17 +61,6 @@ internal sealed partial class OperatorIntentCoordinator
         if (payload.TargetKind == OperatorAnswerTargetKind.HumanInput && kernel.HumanInputRequests.Any(request =>
             request.Id.Value == payload.TargetId && request.GoalId == goal.Id && ConductorConflictIntegration.IsScopeRequirement(request)))
             throw new InvalidOperationException("Use the typed integration-scope command to resolve this requirement.");
-        if (payload.AmendmentDisposition is not null &&
-            (!PlannerBriefAmendmentDispositions.IsSupported(payload.AmendmentDisposition) ||
-             payload.TargetKind != OperatorAnswerTargetKind.HumanInput ||
-             !kernel.HumanInputRequests.Any(request => request.Id.Value == payload.TargetId &&
-                 request.GoalId == goal.Id && IsPlannerBriefAmendmentWithPayload(request))))
-            throw new InvalidOperationException("--amendment requires a request carrying a Planner brief amendment payload and accepts only accept or decline.");
-        if (payload.ActorKind == OperatorActorKind.Agent && payload.AmendmentDisposition is null &&
-            payload.TargetKind == OperatorAnswerTargetKind.HumanInput &&
-            kernel.HumanInputRequests.Any(request => request.Id.Value == payload.TargetId &&
-                request.GoalId == goal.Id && IsPlannerBriefAmendmentWithPayload(request)))
-            throw new InvalidOperationException("An agent answer to a Planner brief amendment request must carry --amendment accept or decline. Please leave the request open for the operator.");
         var decisions = _decisions ?? throw new InvalidOperationException("Answer decision store is not configured.");
         TaskSpec? developer = null;
         AdjudicateOperatorIntentPayload? route = null;
@@ -88,6 +77,22 @@ internal sealed partial class OperatorIntentCoordinator
             if (reason is not null) throw new InvalidOperationException(reason);
         }
         var priorDecision = decisions.GetDecisionStateAsync($"answer-{intent.Id}").GetAwaiter().GetResult();
+        var targetRequest = payload.TargetKind == OperatorAnswerTargetKind.HumanInput
+            ? kernel.HumanInputRequests.FirstOrDefault(candidate =>
+                candidate.Id.Value == payload.TargetId && candidate.GoalId == goal.Id)
+            : null;
+        if (payload.TargetKind == OperatorAnswerTargetKind.HumanInput && targetRequest is null)
+            throw new KeyNotFoundException($"Human-input request '{payload.TargetId}' was not found for goal '{goal.Id.Value}'.");
+        if (priorDecision?.Receipt is null)
+        {
+            var hold = targetRequest is { IsCompleted: true } && PlannerBriefAmendmentWaitSpec.IsAmendmentWait(targetRequest)
+                ? kernel.GetPlannerBriefAmendmentRevisionPending(goal.Id)
+                : null;
+            if (PlannerBriefAmendmentWaitSpec.AdmissionRejection(
+                targetRequest, goal, hold, payload.AmendmentDisposition, payload.ScopeGrant is not null) is { } reason &&
+                !IsRecoveringRecordedAmendmentAnswer(targetRequest, intent, payload))
+                throw new InvalidOperationException(reason);
+        }
         var verdictGate = verdictObligation is null
             ? null : ResolveVerdictGateReference(goal, verdictObligation, payload.Verdict!.Value, payload.Text, priorDecision?.Request);
         if (priorDecision?.Receipt is { } priorReceipt)
@@ -104,12 +109,7 @@ internal sealed partial class OperatorIntentCoordinator
                         : "grant-answer-conflict: the clarification no longer matches this answer.");
                 replayBrief = PrepareClarificationBrief(goal, intent, payload, clarification);
             }
-            var replayRequest = payload.TargetKind == OperatorAnswerTargetKind.HumanInput
-                ? kernel.HumanInputRequests.FirstOrDefault(candidate =>
-                    candidate.Id.Value == payload.TargetId && candidate.GoalId == goal.Id)
-                : null;
-            if (payload.TargetKind == OperatorAnswerTargetKind.HumanInput && replayRequest is null)
-                throw new KeyNotFoundException($"Human-input request '{payload.TargetId}' was not found for goal '{goal.Id.Value}'.");
+            var replayRequest = targetRequest;
             if (replayRequest?.TaskId is { } replayTaskId && !goal.Tasks.Any(task => task.Id == replayTaskId))
                 throw new InvalidOperationException($"Human-input request '{payload.TargetId}' no longer has a waiting task.");
             if (verdictGate is not null && replayRequest is { IsCompleted: true } &&
@@ -224,9 +224,7 @@ internal sealed partial class OperatorIntentCoordinator
                     throw new InvalidOperationException(rejection);
                 break;
             case OperatorAnswerTargetKind.HumanInput:
-                var request = kernel.HumanInputRequests.FirstOrDefault(candidate => candidate.Id.Value == payload.TargetId);
-                if (request is null || request.GoalId != goal.Id)
-                    throw new KeyNotFoundException($"Human-input request '{payload.TargetId}' was not found for goal '{goal.Id.Value}'.");
+                var request = targetRequest!;
                 if (request.Kind != HumanWaitKind.PlannerBriefAmendment && payload.ScopeGrant is { } humanGrant)
                     revisedBrief = PrepareScopeGrant(goal, humanGrant);
                 ReconcileExitedPlannerAmendmentRound(kernel, goal, request, payload.AmendmentDisposition);
@@ -366,6 +364,10 @@ internal sealed partial class OperatorIntentCoordinator
         {
             try
             {
+                if (PlannerBriefAmendmentWaitSpec.IsAmendmentWait(request) &&
+                    PlannerBriefAmendmentWaitSpec.AdmissionRejection(
+                        request, goal, null, payload.AmendmentDisposition, grants.Length > 0) is { } admissionRejection)
+                    throw new InvalidOperationException(admissionRejection);
                 string? checkout = null;
                 var resolveCheckout = ScopeGrantCheckout;
                 var candidate = AuthorScopeGrantEligibility.ForRequest(request, goal,
@@ -483,7 +485,19 @@ internal sealed partial class OperatorIntentCoordinator
     }
 
     internal static bool IsPlannerBriefAmendmentWithPayload(HumanInputRequest request) =>
-        request is { Kind: HumanWaitKind.PlannerBriefAmendment, Amendment: not null };
+        PlannerBriefAmendmentWaitSpec.IsAmendmentWait(request);
+
+    // The request can be persisted before the answer's decision receipt is recorded.
+    private static bool IsRecoveringRecordedAmendmentAnswer(
+        HumanInputRequest? request, OperatorIntentRecord intent, AnswerOperatorIntentPayload payload) =>
+        PlannerBriefAmendmentWaitSpec.IsAmendmentWait(request) &&
+        PlannerBriefAmendmentDispositions.IsSupported(payload.AmendmentDisposition) &&
+        request!.AuthoritativeAnswer is { Origin: HumanInputAnswerOrigin.Operator } answer &&
+        PlannerBriefAmendmentWaitSpec.Project(request, null) is
+            PlannerBriefAmendmentWaitState.Accepted or PlannerBriefAmendmentWaitState.Declined &&
+        intent.ClaimedAt is { } claimedAt && answer.AnsweredAt >= claimedAt &&
+        answer.AmendmentDisposition == payload.AmendmentDisposition &&
+        string.Equals(answer.Text, payload.Text.Trim(), StringComparison.Ordinal);
 
     internal static void RequireScopeGrantCategory(
         AgentOrchestratorKernel kernel, Goal goal, OperatorAnswerTargetKind kind, string targetId,

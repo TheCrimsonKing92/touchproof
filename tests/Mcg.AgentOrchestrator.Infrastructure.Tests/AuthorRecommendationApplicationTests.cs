@@ -223,7 +223,7 @@ public sealed class AuthorRecommendationApplicationTests
     }
 
     [Xunit.Fact]
-    public async Task AgentPlainAnswer_ToPlannerBriefAmendment_IsRejectedAndHumanPlainAnswerCompletes()
+    public async Task AgentAndHumanPlainAnswers_ToPlannerBriefAmendment_AreRejected()
     {
         using var fixture = new Fixture();
         var request = fixture.RaiseAmendmentQuestion("missing-evidence");
@@ -234,20 +234,22 @@ public sealed class AuthorRecommendationApplicationTests
         var rejected = await fixture.Intents.GetAsync(agent.Id);
         Assert.NotNull(rejected);
         Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
-        Assert.Contains("leave the request open for the operator", rejected.Outcome);
+        Assert.Contains("--amendment accept", rejected.Outcome);
+        Assert.Contains("--amendment decline", rejected.Outcome);
         Assert.False(request.IsCompleted);
         Assert.Empty(request.AnswerHistory);
 
         var human = await fixture.EnqueueAmendmentAnswer(request.Id, OperatorActorKind.Human);
-        Assert.True(fixture.ApplyPending().MutatedGoalState);
+        Assert.False(fixture.ApplyPending().MutatedGoalState);
 
-        Assert.Equal(OperatorIntentStatus.Applied, (await fixture.Intents.GetAsync(human.Id))!.Status);
-        Assert.True(request.IsCompleted);
-        Assert.Equal(Recommendation, request.AuthoritativeAnswer!.Text);
-        Assert.Null(request.AuthoritativeAnswer.AmendmentDisposition);
-        var pending = Assert.IsType<PlannerBriefAmendmentRevisionPendingHold>(
-            fixture.Kernel.GetPlannerBriefAmendmentRevisionPending(fixture.Goal.Id));
-        Assert.Equal(request.Id, pending.RequestId);
+        var rejectedHuman = await fixture.Intents.GetAsync(human.Id);
+        Assert.NotNull(rejectedHuman);
+        Assert.Equal(OperatorIntentStatus.Rejected, rejectedHuman.Status);
+        Assert.Contains("--amendment accept", rejectedHuman.Outcome);
+        Assert.Contains("--amendment decline", rejectedHuman.Outcome);
+        Assert.False(request.IsCompleted);
+        Assert.Empty(request.AnswerHistory);
+        Assert.Null(fixture.Kernel.GetPlannerBriefAmendmentRevisionPending(fixture.Goal.Id));
     }
 
     [Xunit.Fact]
