@@ -180,7 +180,7 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
                 .Single(item => item.StableId == "baseline-missing");
             Assert.False(string.IsNullOrWhiteSpace(finding.EvidenceOutcome?.ReceiptId));
             Assert.Equal(1, outcomes);
-            Assert.Equal(0, retries);
+            Assert.Equal(1, retries);
             Assert.Single(goal.Timeline.Where(evt =>
                 evt.Message.Contains("disposition=candidate-rerun-requested", StringComparison.Ordinal)));
             Assert.Single(goal.Timeline.Where(evt =>

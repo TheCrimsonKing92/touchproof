@@ -70,9 +70,8 @@ public sealed class ConductorDriverTestsGoalAddedTestFileInsideChanges
             }
             else
             {
-                Assert.Null(retried);
-                Assert.Contains("Baseline execution failure", escalation, StringComparison.Ordinal);
-                Assert.Contains("No worker was dispatched", escalation, StringComparison.Ordinal);
+                Assert.Equal(developer.Id, retried);
+                Assert.Null(escalation);
                 Assert.Single(goal.Timeline.Where(evt =>
                     evt.Message.Contains("disposition=candidate-rerun-requested", StringComparison.Ordinal)));
                 Assert.Single(goal.Timeline.Where(evt =>

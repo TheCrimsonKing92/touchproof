@@ -85,6 +85,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var shardDeadlineBoundLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(MainVerificationShardDeadlineBoundTests).FullName!));
         Assert.StartsWith("Balanced ", shardDeadlineBoundLane.Name, StringComparison.Ordinal);
+        var unavailableBaselineLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(FindingUnavailableBaselineRoutingTests).FullName!));
+        Assert.StartsWith("Balanced ", unavailableBaselineLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,
