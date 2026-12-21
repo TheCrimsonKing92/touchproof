@@ -49,14 +49,14 @@ internal static class AttentionShowAgentReadView
                     plannerEvidence = wait.PlannerEvidence,
                     owner = wait.EvidenceOwner ?? "operator",
                     availability = wait.PlannerEvidence?.Availability,
-                    nextAction = wait.ResumeCommand,
+                    nextAction = PlannerBriefAmendmentWaitSpec.DisplayResumeCommand(wait),
                     requestedAt = wait.RequestedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
                     isAutoDefaultable = wait.IsAutoDefaultable,
                     isDismissible = wait.IsDismissible,
                     isAnswerRequired = GateOwnedWaitLabel.IsAnswerRequired(wait),
                     isGateOwned = GateOwnedWaitLabel.IsGateOwned(wait),
                     isExternallyBlocked = wait.IsExternallyBlocked,
-                    resumeCommand = wait.ResumeCommand
+                    resumeCommand = PlannerBriefAmendmentWaitSpec.DisplayResumeCommand(wait)
                 }).ToArray(),
                 ["gateEvidence"] = gateRows,
                 ["items"] = items.Select(item => new ItemRow(
