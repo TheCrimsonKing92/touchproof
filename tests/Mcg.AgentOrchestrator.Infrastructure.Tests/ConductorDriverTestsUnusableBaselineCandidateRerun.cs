@@ -82,9 +82,9 @@ public sealed class ConductorDriverTestsUnusableBaselineCandidateRerun
             Assert.Equal(3, runs);
             Assert.Single(goal.Timeline.Where(evt =>
                 evt.Message.Contains("disposition=candidate-rerun-requested", StringComparison.Ordinal)));
-            Assert.DoesNotContain(developer.Id, retried);
             if (rerunGreen)
             {
+                Assert.DoesNotContain(developer.Id, retried);
                 Assert.Equal([reviewer.Id], retried);
                 var reloaded = AgentOrchestratorKernel.FromSnapshot(JsonSerializer.Deserialize<OrchestratorSnapshot>(
                     JsonSerializer.Serialize(kernel.ExportSnapshot()))!);
@@ -127,9 +127,8 @@ public sealed class ConductorDriverTestsUnusableBaselineCandidateRerun
             }
             else
             {
-                Assert.Empty(retried);
-                Assert.Contains("Baseline execution failure", escalation, StringComparison.Ordinal);
-                Assert.Contains("No worker was dispatched", escalation, StringComparison.Ordinal);
+                Assert.Equal([developer.Id], retried);
+                Assert.Null(escalation);
             }
         }
         finally
