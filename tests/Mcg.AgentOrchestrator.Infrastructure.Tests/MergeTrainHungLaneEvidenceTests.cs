@@ -9,6 +9,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 
+[LiveTreeStructural]
 public sealed class MergeTrainHungLaneEvidenceTests
 {
     private const string Lane = "fixture test lane";
@@ -148,7 +149,10 @@ public sealed class MergeTrainHungLaneEvidenceTests
             HeartbeatPath = Path.Combine(prefix, "first-heartbeat.json");
             var heartbeat = new GateHeartbeatContext(goalId?.Value, "verification-check", Lane, stableSlotIndex,
                 HeartbeatPath, null, "", null) { CaptureTestHostStacks = true, AttemptIdentity = owner.Identity };
-            var releaseName = "mcg-hung-lane-" + Guid.NewGuid().ToString("N");
+            var eventPrefix = "mcg-hung-lane-" + Guid.NewGuid().ToString("N");
+            var stdoutReadyName = eventPrefix + "-stdout-ready";
+            var releaseName = eventPrefix + "-release";
+            using var stdoutReady = new EventWaitHandle(false, EventResetMode.ManualReset, stdoutReadyName);
             using var release = new EventWaitHandle(false, EventResetMode.ManualReset, releaseName);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
             using var registry = WorkerProcessJobs.UseRegistryScopeForTests(null);
@@ -160,28 +164,33 @@ public sealed class MergeTrainHungLaneEvidenceTests
                     [Console]::WriteLine('  Probe!{Test}()')
                     [Console]::WriteLine('  xunit.v3.core!Xunit.v3.TestRunner.InvokeTest()')
                     """)[1..]));
-            Task? outputObserved = null;
             var stopped = await AcceptanceProcessRunner.RunProcessAsync(Script($"""
-                [Console]::Write('{Output}')
+                $stdoutReady = [Threading.EventWaitHandle]::OpenExisting('{stdoutReadyName}')
                 $release = [Threading.EventWaitHandle]::OpenExisting('{releaseName}')
+                [Console]::Write('{Output}')
+                [Console]::Out.Flush()
+                [void]$stdoutReady.Set()
                 [void]$release.WaitOne()
                 """), worktreePath, TimeSpan.FromMinutes(5), false, stop.Token,
                 cleanupObserver: observation =>
                 {
-                    if (observation.Stage == "started" && !outputObserved!.Wait(HangGuard, stop.Token))
+                    if (observation.Stage != "started") return;
+                    var signal = WaitHandle.WaitAny([stdoutReady, stop.Token.WaitHandle], HangGuard);
+                    stop.Token.ThrowIfCancellationRequested();
+                    if (signal == WaitHandle.WaitTimeout)
                         throw new TimeoutException("The blocked lane did not write its stdout marker.");
                 },
-                heartbeatContext: heartbeat, engineSettings: new() { OutputCaptureLimitBytes = Output.Length },
+                heartbeatContext: heartbeat,
                 attemptResultsPrefix: prefix, gateInvocationId: owner.Identity.AttemptId,
                 heartbeatInterval: TimeSpan.FromMilliseconds(25), keepCaptureFiles: false,
-                captureObserver: (stdout, stderr, observed) => (StdoutPath, StderrPath, outputObserved) = (stdout, stderr, observed))
+                captureObserver: (stdout, stderr, _) => (StdoutPath, StderrPath) = (stdout, stderr))
                 .ConfigureAwait(false);
             Assert.True(stopped.TimedOut);
             Assert.Equal(TimeSpan.Zero, stopped.LaneStallLimit);
             Silence = Assert.IsType<TimeSpan>(stopped.LaneStallSilence);
             LastHeartbeat = GateHeartbeatArtifacts.TryReadSnapshot(HeartbeatPath);
-            Assert.False(File.Exists(StdoutPath));
-            Assert.False(File.Exists(StderrPath));
+            Assert.False(File.Exists(Assert.IsType<string>(StdoutPath)));
+            Assert.False(File.Exists(Assert.IsType<string>(StderrPath)));
 
             var pass = await AcceptanceProcessRunner.RunProcessAsync(Script("exit 0"), worktreePath,
                 HangGuard, false, stop.Token, keepCaptureFiles: false).ConfigureAwait(false);
