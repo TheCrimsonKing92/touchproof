@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using static InProcessGitFunnelCensusShapeParityTests;
 using static InProcessGitRepositoryStateCauses;
+using SeedVariant = InProcessGitFunnelRepositoryStateSeedTemplate.Variant;
 
 [LiveTreeStructural]
 public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
@@ -110,6 +111,227 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
         finally { SharedTestSupport.RemoveTempDirectory(temp); }
     }
 
+    [Fact]
+    public void CopiedRepositoryStateVariants_MatchDirectRealGitBuild()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            var committedHeads = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var variant in Enum.GetValues<SeedVariant>())
+            {
+                var direct = Path.Combine(root, variant.ToString(), "direct");
+                var copy = Path.Combine(root, variant.ToString(), "copy");
+                BuildVariantDirectlyWithRealGit(direct, variant);
+                InProcessGitFunnelRepositoryStateSeedTemplate.CopyTo(copy, variant);
+
+                foreach (var path in new[] { ".git/config", ".git/index" })
+                    Assert.Equal(File.ReadAllBytes(Path.Combine(direct, path)), File.ReadAllBytes(Path.Combine(copy, path)));
+
+                var head = CompareGitOutput("rev-parse", "HEAD");
+                if (variant is SeedVariant.BinaryBlobCommitted or SeedVariant.ExecutableCommitted or SeedVariant.LargeBlobCommitted)
+                    Assert.True(committedHeads.Add(head), $"Seed variant {variant} repeated an existing committed HEAD.");
+                CompareGitOutput("fsck", "--strict");
+                CompareGitOutput("ls-files", "--stage");
+                CompareGitOutput("status", "--porcelain=v2", "--branch");
+                CompareGitOutput("reflog", "show", "--all");
+
+                var directHooks = Path.Combine(direct, ".git", "hooks");
+                var copyHooks = Path.Combine(copy, ".git", "hooks");
+                var hookEntries = HookEntries(directHooks);
+                Assert.Equal(hookEntries, HookEntries(copyHooks));
+                foreach (var entry in hookEntries)
+                {
+                    var expected = Path.Combine(directHooks, entry);
+                    var actual = Path.Combine(copyHooks, entry);
+                    if (Directory.Exists(expected))
+                        Assert.True(Directory.Exists(actual));
+                    else
+                        Assert.Equal(File.ReadAllBytes(expected), File.ReadAllBytes(actual));
+                }
+
+                string CompareGitOutput(params string[] args)
+                {
+                    using var realOnly = InProcessGitFunnel.Observe(realOnly: true);
+                    var expected = InfrastructureTestSupport.RunGitProbe(direct, args, IdentityDates);
+                    var actual = InfrastructureTestSupport.RunGitProbe(copy, args, IdentityDates);
+                    Assert.NotNull(expected.ChildProcessId);
+                    Assert.NotNull(actual.ChildProcessId);
+                    Assert.True(expected.Succeeded, expected.ToString());
+                    Assert.True(actual.Succeeded, actual.ToString());
+                    Assert.False(expected.StandardOutputTruncated || actual.StandardOutputTruncated);
+                    Assert.False(expected.StandardErrorTruncated || actual.StandardErrorTruncated);
+                    Assert.Equal(expected.StandardOutputByteCount, actual.StandardOutputByteCount);
+                    Assert.Equal(expected.StandardErrorByteCount, actual.StandardErrorByteCount);
+                    Assert.Equal(expected.StandardOutput, actual.StandardOutput);
+                    Assert.Equal(expected.StandardError, actual.StandardError);
+                    return actual.StandardOutput;
+                }
+            }
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+
+        static string[] HookEntries(string path) => Directory.GetFileSystemEntries(path, "*", SearchOption.AllDirectories)
+            .Select(entry => Path.GetRelativePath(path, entry)).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    [Fact]
+    public void CopiedRepositoryStateVariant_StaysIsolatedWhenOneCopyIsDirtied()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const SeedVariant variant = SeedVariant.AutocrlfTrueStaged;
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            var first = Path.Combine(root, "first");
+            var second = Path.Combine(root, "second");
+            var original = InProcessGitFunnelRepositoryStateSeedTemplate.ReadFiles(variant);
+            InProcessGitFunnelRepositoryStateSeedTemplate.CopyTo(first, variant);
+            InProcessGitFunnelRepositoryStateSeedTemplate.CopyTo(second, variant);
+            AssertFilesMatch(first);
+            AssertFilesMatch(second);
+
+            RunReal(first, "commit", "-m", "Commit staged bytes");
+            var tracked = Path.Combine(first, "seed.txt");
+            File.WriteAllText(tracked, "another staged change\r\n");
+            RunReal(first, "add", "seed.txt");
+            RunReal(first, "config", "user.name", "Isolated Repository State Tests");
+            File.WriteAllText(Path.Combine(first, "extra.txt"), "untracked\n");
+
+            foreach (var path in new[] { "seed.txt", ".git/index", ".git/config", ".git/refs/heads/main" })
+            {
+                var relative = path.Replace('/', Path.DirectorySeparatorChar);
+                Assert.False(original[relative].SequenceEqual(File.ReadAllBytes(Path.Combine(first, relative))), path);
+            }
+            Assert.True(File.Exists(Path.Combine(first, "extra.txt")));
+
+            AssertFilesMatch(second);
+            var templateAfter = InProcessGitFunnelRepositoryStateSeedTemplate.ReadFiles(variant);
+            Assert.Equal(original.Keys, templateAfter.Keys);
+            foreach (var (path, bytes) in original)
+                Assert.Equal(bytes, templateAfter[path]);
+
+            void AssertFilesMatch(string repository)
+            {
+                var paths = Directory.EnumerateFiles(repository, "*", SearchOption.AllDirectories)
+                    .Select(path => Path.GetRelativePath(repository, path)).Order(StringComparer.Ordinal);
+                Assert.Equal(original.Keys, paths);
+                foreach (var (path, bytes) in original)
+                    Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(repository, path)));
+            }
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    [Fact]
+    public void RepositoryStateVariant_WarmTemplate_LaunchesNoSetupGitAndComparedOperationStillLaunches()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            foreach (var variant in Enum.GetValues<SeedVariant>())
+            {
+                InProcessGitFunnelRepositoryStateSeedTemplate.ReadFiles(variant);
+                Assert.Equal(1, InProcessGitFunnelRepositoryStateSeedTemplate.BuildCount(variant));
+
+                var copy = Path.Combine(root, variant.ToString());
+                using (var counter = InfrastructureTestSupport.CountGitProbeLaunches())
+                using (var observation = InProcessGitFunnel.Observe(realOnly: true))
+                {
+                    InProcessGitFunnelRepositoryStateSeedTemplate.CopyTo(copy, variant);
+                    Assert.Empty(observation.Launched);
+                    Assert.Equal(0, counter.Count);
+                }
+
+                string[] args = variant switch
+                {
+                    SeedVariant.AutocrlfTrueStaged or SeedVariant.AutocrlfInputStaged => ["commit", "-m", "Commit staged bytes"],
+                    SeedVariant.LongLineStaged or SeedVariant.InvalidUtf8Staged or SeedVariant.IdentityNameUnsetStaged =>
+                        ["commit", "-m", "Commit fixture"],
+                    SeedVariant.BinaryBlobCommitted or SeedVariant.ExecutableCommitted or SeedVariant.LargeBlobCommitted =>
+                        ["show", "HEAD:seed.txt"],
+                    _ => throw new ArgumentOutOfRangeException(nameof(variant), variant, "No real-git comparison was arranged."),
+                };
+                using var expectedCounter = InfrastructureTestSupport.CountGitProbeLaunches();
+                using var expectedObservation = InProcessGitFunnel.Observe(realOnly: true);
+                var expected = InfrastructureTestSupport.RunGitProbe(copy, args, IdentityDates);
+                Assert.NotNull(expected.ChildProcessId);
+                Assert.Equal(new[] { args[0] }, expectedObservation.Launched);
+                Assert.Equal(1, expectedCounter.Count);
+                // Caller counters cannot see Git on the dedicated build thread.
+                Assert.Equal(1, InProcessGitFunnelRepositoryStateSeedTemplate.BuildCount(variant));
+            }
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    private static void BuildVariantDirectlyWithRealGit(string root, SeedVariant variant)
+    {
+        Directory.CreateDirectory(root);
+        RunReal(root, "init", "-b", "main");
+        RunReal(root, "config", "user.name", "Census Tests");
+        RunReal(root, "config", "user.email", "census@example.com");
+        var tracked = Path.Combine(root, "seed.txt");
+        File.WriteAllText(tracked, "seed\n");
+        PinWorkFileTime();
+        RunReal(root, "add", "seed.txt");
+        RunReal(root, "commit", "-m", "Seed");
+
+        switch (variant)
+        {
+            case SeedVariant.AutocrlfTrueStaged:
+            case SeedVariant.AutocrlfInputStaged:
+                RunReal(root, "config", "core.autocrlf", variant == SeedVariant.AutocrlfTrueStaged ? "true" : "input");
+                File.WriteAllText(tracked, "seed\r\nstaged\r\n");
+                AddSeed();
+                break;
+            case SeedVariant.BinaryBlobCommitted:
+                File.WriteAllBytes(tracked, [1, 0, 2]);
+                AddSeed();
+                RunReal(root, "commit", "-m", "Commit fixture");
+                break;
+            case SeedVariant.LongLineStaged:
+                File.WriteAllText(tracked, new string('x', 500) + "\n");
+                AddSeed();
+                break;
+            case SeedVariant.ExecutableCommitted:
+                RunReal(root, "update-index", "--chmod=+x", "seed.txt");
+                RunReal(root, "commit", "-m", "Commit fixture");
+                break;
+            case SeedVariant.InvalidUtf8Staged:
+                File.WriteAllBytes(tracked, [0xff, 0xfe, 10]);
+                AddSeed();
+                break;
+            case SeedVariant.IdentityNameUnsetStaged:
+                RunReal(root, "config", "--unset", "user.name");
+                File.WriteAllText(tracked, "staged\n");
+                AddSeed();
+                break;
+            case SeedVariant.LargeBlobCommitted:
+                File.WriteAllText(tracked, new string('x', 8192));
+                AddSeed();
+                RunReal(root, "commit", "-m", "Large blob");
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(variant), variant, "No direct repository-state fixture was arranged.");
+        }
+
+        void AddSeed()
+        {
+            PinWorkFileTime();
+            RunReal(root, "add", "seed.txt");
+        }
+
+        void PinWorkFileTime()
+        {
+            var time = InProcessGitFunnelRepositoryStateSeedTemplate.PinnedWorkFileTime;
+            File.SetCreationTimeUtc(tracked, time);
+            File.SetLastWriteTimeUtc(tracked, time);
+        }
+    }
+
     private static string ReadCensus() => File.ReadAllText(Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(),
         "docs", "triage", "git-funnel-fallthrough-census-2026-12-16.md"));
 
@@ -131,16 +353,15 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
     {
         var main = Path.Combine(root, "main");
         var linked = Path.Combine(root, "linked");
-        Seed(main);
         if (scenario is "commit-autocrlf" or "commit-autocrlf-input")
         {
-            RunReal(main, "config", "core.autocrlf", scenario == "commit-autocrlf" ? "true" : "input");
+            var variant = scenario == "commit-autocrlf" ? SeedVariant.AutocrlfTrueStaged : SeedVariant.AutocrlfInputStaged;
+            InProcessGitFunnelRepositoryStateSeedTemplate.CopyTo(main, variant);
             var file = Path.Combine(main, "seed.txt");
-            File.WriteAllText(file, "seed\r\nstaged\r\n");
-            RunReal(main, "add", "seed.txt");
             File.WriteAllText(file, scenario == "commit-autocrlf" ? "seed\r\nstaged\r\nunstaged\r\n" : "seed\nstaged\nunstaged\n");
             return (main, ["commit", "-m", "Commit staged bytes"]);
         }
+        Seed(main);
         if (scenario == "add-configured-start")
         {
             RunReal(main, "config", "core.trustctime", "false");
@@ -293,7 +514,7 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
         try
         {
             var main = Path.Combine(temp, "main");
-            Seed(main);
+            SeedForCause(main, cause);
             var (caller, args) = ArrangeUnservedState(temp, main, cause);
             var causeDetail = cause == UnresolvedWorktreeStart ? "ref-name" : null;
             var row = RecordLaunch(temp, caller, args, causeDetail);
@@ -304,11 +525,27 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
         finally { SharedTestSupport.RemoveTempDirectory(temp); }
     }
 
+    private static void SeedForCause(string main, string cause)
+    {
+        SeedVariant? variant = cause switch
+        {
+            BinaryShowBlob => SeedVariant.BinaryBlobCommitted,
+            CommitBreakDetection => SeedVariant.LongLineStaged,
+            UnreadableShowTree => SeedVariant.ExecutableCommitted,
+            UnsupportedCommitLineDiff => SeedVariant.InvalidUtf8Staged,
+            UnsupportedIdentity => SeedVariant.IdentityNameUnsetStaged,
+            _ => null,
+        };
+        if (variant is SeedVariant seed)
+            InProcessGitFunnelRepositoryStateSeedTemplate.CopyTo(main, seed);
+        else
+            Seed(main);
+    }
+
     private static (string Caller, string[] Arguments) ArrangeUnservedState(string root, string main, string cause)
     {
         var git = Path.Combine(main, ".git");
         var target = Path.Combine(root, "target");
-        var tracked = Path.Combine(main, "seed.txt");
         string[] commit = ["commit", "-m", "Commit fixture"];
         string[] show = ["show", "HEAD:seed.txt"];
         string[] list = ["worktree", "list", "--porcelain"];
@@ -325,9 +562,6 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
         switch (cause)
         {
             case BinaryShowBlob:
-                File.WriteAllBytes(tracked, [1, 0, 2]);
-                RunReal(main, "add", "seed.txt");
-                RunReal(main, commit);
                 return (main, show);
             case CaseCollidingTreePaths:
                 var writer = new FixtureRepositoryWriter(main);
@@ -340,8 +574,6 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
                 RunReal(main, "update-ref", "refs/heads/collision", collision);
                 return (main, ["worktree", "add", "--detach", target, "collision"]);
             case CommitBreakDetection:
-                File.WriteAllText(tracked, new string('x', 500) + "\n");
-                RunReal(main, "add", "seed.txt");
                 return (main, commit);
             case CommitInProgress:
                 Write("MERGE_HEAD", Tip() + "\n");
@@ -395,8 +627,6 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             case UnreadableShowCommit:
                 return (main, ["show", "absent:seed.txt"]);
             case UnreadableShowTree:
-                RunReal(main, "update-index", "--chmod=+x", "seed.txt");
-                RunReal(main, commit);
                 return (main, show);
             case UnregisteredWorktreeTarget:
                 return (main, remove);
@@ -411,8 +641,6 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             case UnsafeWorktreeTarget:
                 return (main, ["worktree", "add", "-b", "topic", Path.Combine(root, "tárget"), "HEAD"]);
             case UnsupportedCommitLineDiff:
-                File.WriteAllBytes(tracked, [0xff, 0xfe, 10]);
-                RunReal(main, "add", "seed.txt");
                 return (main, commit);
             case UnsupportedCommitPathspec:
                 return (main, ["commit", "-m", "Commit fixture", "--", "absent.txt"]);
@@ -426,9 +654,6 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
             case UnsupportedHost:
                 return (main, list);
             case UnsupportedIdentity:
-                RunReal(main, "config", "--unset", "user.name");
-                File.WriteAllText(tracked, "staged\n");
-                RunReal(main, "add", "seed.txt");
                 return (main, commit);
             case UnsupportedShowCommitDate:
                 using (InProcessGitFunnel.Observe(realOnly: true))
@@ -510,13 +735,10 @@ public sealed class InProcessGitFunnelRepositoryStateCauseParityTests
         try
         {
             var repository = Path.Combine(temp, "main");
-            Seed(repository);
             if (command == "show")
-            {
-                File.WriteAllText(Path.Combine(repository, "seed.txt"), new string('x', 8192));
-                RunReal(repository, "add", "seed.txt");
-                RunReal(repository, "commit", "-m", "Large blob");
-            }
+                InProcessGitFunnelRepositoryStateSeedTemplate.CopyTo(repository, SeedVariant.LargeBlobCommitted);
+            else
+                Seed(repository);
             string[] args = command switch
             {
                 "commit" => ["commit", "-m", "--all"],

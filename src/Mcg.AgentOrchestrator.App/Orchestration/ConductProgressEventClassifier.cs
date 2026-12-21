@@ -20,6 +20,7 @@ internal static class ConductProgressEventClassifier
             "INVALIDATED_ATTEMPT_STOP" => "invalidated-attempt-stop",
             // Named from the emitter so the operator-visible token and its classification cannot drift.
             ConductorUnappliedExitWatch.EventName => "exit-unapplied",
+            ProjectIdleStopMonitor.EventName => ProjectIdleStopMonitor.EventKind,
             "GOAL" => ClassifyGoalEvent(line),
             "GOAL_STALLED" => "goal-stalled",
             "GOAL_LEFT_WORKING_SET" => "goal-left-working-set",

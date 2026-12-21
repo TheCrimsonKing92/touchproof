@@ -33,6 +33,7 @@ internal sealed class ProjectFleetRollingRestart
     private readonly TimeSpan _drainTimeout;
     private readonly TimeSpan _drainPollInterval;
     private readonly TimeSpan _startTimeout;
+    private readonly Func<OrchestratorProject, bool>? _isIdleStopped;
 
     internal ProjectFleetRollingRestart(
         ProjectFleetSupervisor supervisor, Func<OrchestratorProject, string?> readOldBuildCommit,
@@ -40,12 +41,14 @@ internal sealed class ProjectFleetRollingRestart
         TimeSpan? stopTimeout = null, TimeSpan? pollInterval = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
         Func<OrchestratorProject, bool>? liveGateProbe = null, TimeSpan? drainTimeout = null,
-        TimeSpan? drainPollInterval = null, TimeSpan? startTimeout = null)
+        TimeSpan? drainPollInterval = null, TimeSpan? startTimeout = null,
+        Func<OrchestratorProject, bool>? isIdleStopped = null)
     {
         _supervisor = supervisor;
         _readOldBuildCommit = readOldBuildCommit;
         _time = time;
         _pidProbe = pidProbe;
+        _isIdleStopped = isIdleStopped;
         _homeRoot = homeRoot is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(homeRoot));
         _stopTimeout = stopTimeout ?? TimeSpan.FromSeconds(30);
         _pollInterval = pollInterval ?? TimeSpan.FromMilliseconds(100);
@@ -66,7 +69,7 @@ internal sealed class ProjectFleetRollingRestart
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(targetBuildCommit);
         var results = new List<ProjectFleetRollingRestartProject>();
-        foreach (var project in projects.Where(project => project.Enabled)
+        foreach (var project in projects.Where(project => project.Enabled || project.IdleStopped)
                      .OrderBy(project => project.Name, StringComparer.OrdinalIgnoreCase)
                      .ThenBy(project => project.Name, StringComparer.Ordinal))
         {
@@ -101,6 +104,8 @@ internal sealed class ProjectFleetRollingRestart
         {
             try
             {
+                if (project.IdleStopped || _isIdleStopped?.Invoke(project) == true)
+                    return Outcome("skipped-idle-stopped");
                 oldCommit = _readOldBuildCommit(project);
                 if (_homeRoot is not null && _homeRoot.Equals(
                         Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.RootDirectory)),
@@ -154,6 +159,13 @@ internal sealed class ProjectFleetRollingRestart
                 }
 
                 token.ThrowIfCancellationRequested();
+                failureState = "failed-status-read";
+                if (_isIdleStopped?.Invoke(project) == true)
+                {
+                    var cleanup = WithdrawStop("");
+                    return Outcome("skipped-idle-stopped", string.IsNullOrWhiteSpace(cleanup) ? null : cleanup.Trim());
+                }
+
                 failureState = "failed-stop";
                 // An existing operator request still forbids restart after its lock owner exits.
                 if (ownedStopFile is null)
