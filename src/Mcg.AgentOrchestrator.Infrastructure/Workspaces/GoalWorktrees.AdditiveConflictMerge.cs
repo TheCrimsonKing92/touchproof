@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
@@ -21,6 +22,7 @@ public static partial class GoalWorktrees
         string? branch = null, main = null, checkout = null;
         var outcome = AdditiveConflictProbeOutcome.Indeterminate;
         var reason = "probe-unavailable";
+        var checkoutAdded = false;
         try
         {
             var worktree = TryResolve(executionDirectory, goalId);
@@ -30,14 +32,20 @@ public static partial class GoalWorktrees
             main = ResolveRequiredRef(executionDirectory, $"{baseBranch}^{{commit}}");
             checkout = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("additive-conflict-probes"), Guid.NewGuid().ToString("N"));
             var added = RunAdditiveGit(executionDirectory, "worktree", "add", "--detach", "--quiet", checkout, branch);
-            if (CompleteGit(added))
+            checkoutAdded = CompleteGit(added);
+            if (checkoutAdded)
             {
                 var prepared = TryPrepareAdditiveMerge(checkout, branch, main, frozenPaths,
-                    out _, out _, out var files, out _, out reason, out var observationFailed);
+                    out _, out _, out var files, out _, out reason, out var observationFailed, out var mergeFailure,
+                    probeCheckout: true);
                 outcome = prepared || reason == "merge-clean" ? AdditiveConflictProbeOutcome.Resolvable
                     : files.Length > 0 && !observationFailed ? AdditiveConflictProbeOutcome.Unresolvable
                     : AdditiveConflictProbeOutcome.Indeterminate;
+                if (mergeFailure is { } failedMerge)
+                    reason = FormatProbeGitFailure(reason, failedMerge);
             }
+            else
+                reason = FormatProbeGitFailure(reason, added);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException or InvalidOperationException)
         {
@@ -46,7 +54,7 @@ public static partial class GoalWorktrees
         }
         finally
         {
-            if (checkout is not null)
+            if (checkout is not null && (checkoutAdded || Directory.Exists(checkout)))
             {
                 try
                 {
@@ -55,13 +63,14 @@ public static partial class GoalWorktrees
                     if (!CompleteGit(removed))
                     {
                         outcome = AdditiveConflictProbeOutcome.Indeterminate;
-                        reason = "probe-cleanup-failed";
+                        reason = checkoutAdded ? "probe-cleanup-failed" : $"{reason} cleanup=failed";
                     }
                 }
                 catch (Exception ex)
                 {
                     outcome = AdditiveConflictProbeOutcome.Indeterminate;
-                    reason = $"probe-cleanup-failed: {ex.Message}";
+                    reason = checkoutAdded ? $"probe-cleanup-failed: {ex.Message}"
+                        : $"{reason} cleanup=failed cleanup-error={FirstProbeErrorLine(ex.Message)}";
                 }
             }
         }
@@ -93,7 +102,7 @@ public static partial class GoalWorktrees
             try
             {
                 if (TryPrepareAdditiveMerge(worktreePath, oldHead, integratedMain, options.FrozenPaths,
-                        out var resolved, out var registryPlans, out var mergeFiles, out hunks, out reason, out _))
+                         out var resolved, out var registryPlans, out var mergeFiles, out hunks, out reason, out _, out _))
                 {
                     files = mergeFiles;
                     foreach (var (path, bytes) in resolved)
@@ -187,6 +196,23 @@ public static partial class GoalWorktrees
 
     private static bool CompleteGit(GitCli.GitResult result) => result.Succeeded && !result.DrainTimedOut;
 
+    private static string FormatProbeGitFailure(string reason, GitCli.GitResult result)
+    {
+        var exit = result.ProcessStarted ? result.ExitCode.ToString(CultureInfo.InvariantCulture) : "not-started";
+        var drain = result.DrainTimedOut ? " drain=timed-out" : string.Empty;
+        return $"{reason} exit={exit} error={FirstProbeErrorLine(result.Error)}{drain}";
+    }
+
+    private static string FirstProbeErrorLine(string message)
+    {
+        var error = message.AsSpan();
+        var lineEnd = error.IndexOfAny('\r', '\n');
+        if (lineEnd >= 0)
+            error = error[..lineEnd];
+        error = error.Trim();
+        return error.IsEmpty ? "none" : error.ToString();
+    }
+
     internal static bool IsAdditiveCheckoutClean(string path, string branch, string head) =>
         IsAdditiveCheckoutClean(path, branch, head, out _);
 
@@ -215,17 +241,21 @@ public static partial class GoalWorktrees
     private static bool TryPrepareAdditiveMerge(
         string path, string oldHead, string integratedMain, IReadOnlyCollection<string> frozenPaths,
         out Dictionary<string, byte[]> resolved, out List<RegistryAwareConflictMerge.Plan> registryPlans,
-        out string[] files, out int hunks, out string reason, out bool observationFailed)
+        out string[] files, out int hunks, out string reason, out bool observationFailed,
+        out GitCli.GitResult? mergeFailure, bool probeCheckout = false)
     {
         observationFailed = false;
+        mergeFailure = null;
         resolved = new(StringComparer.Ordinal);
         registryPlans = [];
         files = [];
         hunks = 0;
         reason = "merge-failed";
-        var merge = RunAdditiveGit(path, "-c", "merge.conflictStyle=diff3", "-c", "rerere.enabled=false",
-            "-c", "rerere.autoupdate=false", "merge", "--no-ff", "--no-commit", integratedMain);
+        var worktreeArguments = probeCheckout ? GitCli.GetRelativeWorktreeGitArguments(path) : [];
+        var merge = RunAdditiveGit(path, [.. worktreeArguments, "-c", "merge.conflictStyle=diff3", "-c", "rerere.enabled=false",
+            "-c", "rerere.autoupdate=false", "merge", "--no-ff", "--no-commit", integratedMain]);
         if (CompleteGit(merge)) { reason = "merge-clean"; return false; }
+        mergeFailure = merge;
         if (merge.DrainTimedOut || !merge.ProcessStarted) return false;
         var status = RunAdditiveGit(path, "status", "--porcelain=v2", "-z", "--untracked-files=all");
         if (!CompleteGit(status)) return false;
@@ -233,6 +263,7 @@ public static partial class GoalWorktrees
             .Where(entry => entry.StartsWith("u ", StringComparison.Ordinal))
             .Select(entry => entry.Split(' ', 11)).ToArray();
         if (entries.Length == 0) return false;
+        mergeFailure = null;
         reason = "not-content-conflict";
         if (entries.Any(entry => entry.Length != 11)) return false;
         files = entries.Select(entry => entry[10]).Order(StringComparer.Ordinal).ToArray();

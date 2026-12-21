@@ -117,11 +117,15 @@ public sealed class AdmissionFactsRepositoryFailureTests
     }
 
     [Theory]
-    [InlineData(true, "probe-cleanup-failed")]
-    [InlineData(false, "merge-failed")]
-    public void IndeterminateProbe_ReportsFailureAndRetriesUnchangedInputs(bool failAdd, string reason)
+    [InlineData("add", "probe-unavailable exit=129", true)]
+    [InlineData("merge", "merge-failed exit=129", true)]
+    [InlineData("status", "merge-failed exit=1", false)]
+    public void IndeterminateProbe_ReportsFailureAndRetriesUnchangedInputs(
+        string failedCommand, string reasonAndExit, bool expectInvalidOptionInReason)
     {
         using var fixture = new AdditiveConflictGitFixture();
+        const string invalidOption = "--admission-test-invalid-option";
+        var beforeWorktrees = AdditiveConflictGitFixture.Git(fixture.Repository, "worktree", "list", "--porcelain");
         var input = Input(fixture, fixture.GoalId);
         var repository = new AdmissionFactsRepository("main");
         var now = new DateTimeOffset(2026, 11, 5, 0, 0, 0, TimeSpan.Zero);
@@ -135,12 +139,17 @@ public sealed class AdmissionFactsRepositoryFailureTests
             {
                 previous?.Invoke(info);
                 var args = info.ArgumentList;
-                if (injectFailure && (failAdd
-                        ? args.Contains("worktree") && args.Contains("add")
-                        : args.Contains("status") && args.Contains("--porcelain=v2")))
+                var isProbeCommand = failedCommand switch
+                {
+                    "add" => args.Contains("worktree") && args.Contains("add"),
+                    "merge" => args.Contains("merge") && args.Contains("--no-commit"),
+                    "status" => args.Contains("status") && args.Contains("--porcelain=v2"),
+                    _ => throw new ArgumentOutOfRangeException(nameof(failedCommand))
+                };
+                if (injectFailure && isProbeCommand)
                 {
                     injected++;
-                    args.Add("--admission-test-invalid-option");
+                    args.Add(invalidOption);
                 }
             };
             try { return repository.Derive(inputs, token); }
@@ -157,7 +166,14 @@ public sealed class AdmissionFactsRepositoryFailureTests
             var failure = Assert.Single(repository.DrainReports().Where(line =>
                 line.StartsWith("ADMISSION_FACTS_FAILED ", StringComparison.Ordinal)));
             Assert.Contains($"goal={input.GoalId.Value} inputs={input.Identity}", failure);
-            Assert.Contains($"Conflict probe indeterminate: reason={reason} branch={input.Branch} main={input.Main}", failure);
+            Assert.Contains($"Conflict probe indeterminate: reason={reasonAndExit} error=", failure);
+            if (expectInvalidOptionInReason)
+                Assert.Contains($"error: unknown option `{invalidOption[2..]}'", failure);
+            else
+                Assert.DoesNotContain(invalidOption, failure);
+            Assert.DoesNotContain("usage: git", failure);
+            Assert.Contains($" branch={input.Branch} main={input.Main}", failure);
+            Assert.Equal(beforeWorktrees, AdditiveConflictGitFixture.Git(fixture.Repository, "worktree", "list", "--porcelain"));
 
             queue.Start();
             AdmissionFactsTestData.Wait(queue.Completion, "Backoff check did not finish.");
