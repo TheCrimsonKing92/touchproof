@@ -34,7 +34,7 @@ internal static class MergeTrainPrefixBisection
         internal bool OrdinaryFallback => Outcome is "inconclusive-flake" or "inconclusive-split" or "main-baseline-red";
         internal IReadOnlyList<AcceptanceTrxFailure> RoutedFailures(MergeTrainReceipt receipt) =>
             MergeTrainRedAttribution.ReadFatalFailures(InputTrxPaths ?? receipt.GateTestResultPaths)
-                .Where(failure => Input is null || Input.Contains(failure.TestName ?? "", StringComparer.Ordinal))
+                .Where(failure => Input is null || Input.Contains(Selector(failure.TestName ?? ""), StringComparer.Ordinal))
                 .Select(failure => failure with
             {
                 Message = MergeTrainAttributedFailure.BoundMessage(failure.Message) + "\nprefix_trx=" +
@@ -51,17 +51,21 @@ internal static class MergeTrainPrefixBisection
         Search(new(new("in-memory", "in-memory", mainRevision, M8.Source.Bisection), members),
             SelectInput(tests, [], repeat ? 2 : 1), runner, observe, cancellationToken);
 
+    internal static string Selector(string identity) => AcceptanceTrxTestIdentityResolver.NormalizeSelector(identity).Trim();
+
     internal static M8.Input SelectInput(IReadOnlyList<string> tests, IReadOnlyList<M8.DroppedIdentity> omitted,
         int repetitions)
     {
         var dropped = omitted.ToList();
         var selected = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var identity in tests.Distinct(StringComparer.Ordinal))
         {
-            if (ConductorAcceptanceCohortFocusedAttribution.TrySelect([identity], []) is null)
+            var selector = Selector(identity);
+            if (ConductorAcceptanceCohortFocusedAttribution.TrySelect([selector], []) is null)
                 dropped.Add(new(identity, "unselectable-identity", []));
-            else
-                selected.Add(identity);
+            else if (seen.Add(selector))
+                selected.Add(selector);
         }
         var cap = AcceptanceFailureAttributionPlanner.MaxCandidateRerunIdentities;
         var reason = selected.Count > cap
@@ -82,10 +86,8 @@ internal static class MergeTrainPrefixBisection
         JsonSerializer.Serialize(identities.Select(identity => new
         {
             identity,
-            reason = AcceptanceTrxTestIdentityResolver.NormalizeSelector(identity) != identity.Trim()
-                ? "parameterized display name"
-                : ConductorAcceptanceCohortFocusedAttribution.TrySelect([identity], []) is null
-                    ? "not fully qualified" : "capped"
+            reason = ConductorAcceptanceCohortFocusedAttribution.TrySelect([Selector(identity)], []) is null
+                ? "not fully qualified" : "capped"
         }));
 
     internal static Result Search(M8.State state, M8.Input input, Runner? runner, Action<Run> observe,
@@ -146,7 +148,8 @@ internal static class MergeTrainPrefixBisection
         }
         unavailable ??= result?.Unavailable ?? Interpret(result?.Execution, tests);
         var failed = unavailable is null
-            ? result!.Execution!.Failures.Select(failure => failure.TestName!).Distinct(StringComparer.Ordinal).ToArray()
+            ? result!.Execution!.Failures.Select(failure => Selector(failure.TestName ?? ""))
+                .Distinct(StringComparer.Ordinal).ToArray()
             : [];
         var run = new Run(state.Prefix, state.Repetition, members, tests, unavailable is not null ? "unavailable" :
             failed.Length == 0 ? "passing" : failed.Length == tests.Count ? "failing" : "inconclusive-split",
@@ -175,11 +178,11 @@ internal static class MergeTrainPrefixBisection
     {
         if (execution is null) return Refuse("runner-returned-no-result", "execution", "absent");
         var selected = tests.ToHashSet(StringComparer.Ordinal);
-        if (!selected.SetEquals(execution.ExecutedTests))
+        if (!selected.SetEquals(execution.ExecutedTests.Select(Selector)))
             return Refuse("executed-tests-mismatch", "executedTests", string.Join(",", execution.ExecutedTests));
         foreach (var failure in execution.Failures)
         {
-            if (!selected.Contains(failure.TestName ?? ""))
+            if (!selected.Contains(Selector(failure.TestName ?? "")))
                 return Refuse("failure-outside-selection", "failedTest", failure.TestName ?? "");
             if (!AcceptanceTrxOutcomeTaxonomy.IsFatal(failure.Outcome))
                 return Refuse("non-fatal-outcome", "outcome", failure.Outcome ?? "");
