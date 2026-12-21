@@ -179,14 +179,22 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task BaselineEntryPoint_RefusesCandidateCommitBaseline(bool abbreviated)
+    [InlineData("full-sha")]
+    [InlineData("abbreviated-sha")]
+    [InlineData("merge-base")]
+    public async Task BaselineEntryPoint_RefusesCandidateCommitBaseline(string baselineSource)
     {
         using var scenario = CreateScenario();
         var fake = scenario.CompletedExecutor();
         var candidateSha = scenario.Head;
-        var requestedBaseline = abbreviated ? candidateSha[..12] : candidateSha;
+        var requestedBaseline = baselineSource switch
+        {
+            "full-sha" => candidateSha,
+            "abbreviated-sha" => candidateSha[..12],
+            "merge-base" => RunGit(scenario, "merge-base", "HEAD", "main").Trim(),
+            _ => throw new ArgumentOutOfRangeException(nameof(baselineSource))
+        };
+        Assert.StartsWith(requestedBaseline, candidateSha, StringComparison.Ordinal);
         var baselineRoot = Path.Combine(scenario.Root, ".orchestrator", "baselines");
 
         var baseline = await RunBaselineEntryPointAsync(scenario, requestedBaseline, [FocusedCheck()], new([]),
