@@ -42,6 +42,12 @@ internal sealed class StateOnlyExitReconcileFixture : IDisposable
             log + ".out.log", log + ".err.log", log + ".exit.txt", reference.DispatchAt, null, null,
             OwnedProcessIds: [_host.Pid, _worker.Pid], ChildExitRecordPath: log + ".child-exit.json",
             ProcessIdentityStartedAt: _host.StartedAt, ProcessIdentityImagePath: _host.ImagePath);
+        // Missing-history reconciliation validates the launch contract retained by the dispatch host.
+        DispatchProcessHost.WriteParameters(log + ".dispatch.json", new(
+            dispatch.Command, dispatch.WorkingDirectory, process.StandardOutputPath, process.StandardErrorPath,
+            process.ExitCodePath, HeartbeatPath: null, DisableSharedCompilation: true,
+            ChildExitRecordPath: process.ChildExitRecordPath, TaskIntentAdmission: reference.Admission,
+            WorkerBuildHost: reference, WorkerTaskId: build.TaskId.Value, DispatchAttemptAt: reference.DispatchAt));
         Inner.Kernel.RecordTaskProcessStarted(build.GoalId, build.TaskId, process);
         Inner.Save();
 
@@ -125,18 +131,26 @@ internal sealed class StateOnlyExitReconcileFixture : IDisposable
         return stored;
     }
 
-    internal void AssertOnlyReservedProcessIdentities()
+    internal void AssertOnlyReservedProcessIdentities(bool invocationRetained = true)
     {
         var process = Assert.IsType<TaskProcessRecord>(Inner.Task.LastProcess);
-        var invocation = Inner.StoredInvocation();
         Assert.Equal(_host.Pid, process.ProcessId);
         Assert.Equal(_host.StartedAt, process.ProcessIdentityStartedAt);
         Assert.Equal(_host.ImagePath, process.ProcessIdentityImagePath);
         Assert.Equal(new[] { _host.Pid, _worker.Pid }, process.TrackedProcessIds);
         Assert.Equal(_worker.Pid, process.ChildProcessId);
-        Assert.Equal(_host, invocation.Host);
-        Assert.Equal(_worker, invocation.Worker);
-        Assert.All(invocation.Children ?? [], child => Assert.Equal(_compiler, child));
+        if (invocationRetained)
+        {
+            var invocation = Inner.StoredInvocation();
+            Assert.Equal(_host, invocation.Host);
+            Assert.Equal(_worker, invocation.Worker);
+            Assert.All(invocation.Children ?? [], child => Assert.Equal(_compiler, child));
+        }
+        else
+        {
+            var build = Inner.Build;
+            Assert.Empty(build.Operations.Load(build.GoalId.Value).GetTask(build.GoalId, build.TaskId).WorkerBuildInvocations);
+        }
         AssertReservedProcessesAreAbsent();
     }
 
