@@ -53,9 +53,9 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
 
         string Git(params string[] arguments)
         {
-            var result = GitCli.Run(scenario.Root, arguments);
-            Assert.True(result.Succeeded, result.Error);
-            return result.Output;
+            var result = InfrastructureTestSupport.RunGitProbe(scenario.Root, arguments);
+            Assert.True(result.Succeeded, result.StandardError);
+            return result.StandardOutput;
         }
 
         async Task<(RemoteFirstFocusedEvidence.ArmReceipt, AcceptanceCheckResult)> RunArmAsync(

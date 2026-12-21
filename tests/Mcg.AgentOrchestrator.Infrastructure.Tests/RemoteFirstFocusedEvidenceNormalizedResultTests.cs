@@ -131,8 +131,8 @@ public sealed class RemoteFirstFocusedEvidenceNormalizedResultTests : RemoteFirs
             if (fault == "custody")
             {
                 // Force existing retention to fail, while leaving source completion and selection valid.
-                Directory.CreateDirectory(Path.Combine(remoteFolder, GoalAcceptanceVerifier.ShortHash("selected-attempt"),
-                    result.Lane, Path.GetFileName(source)));
+                Directory.CreateDirectory(Path.Combine(ExpectedCandidateLaneFolder(scenario, "selected-attempt", result.Lane),
+                    Path.GetFileName(source)));
             }
             return result;
         });
@@ -178,8 +178,7 @@ public sealed class RemoteFirstFocusedEvidenceNormalizedResultTests : RemoteFirs
         else Assert.Null(check.OutputTail);
         var retained = check.TestResultPaths!;
         Assert.Equal(sources.Count, retained.Count);
-        var folder = Path.Combine(Path.GetDirectoryName(scenario.Prefix)!, "remote-first",
-            GoalAcceptanceVerifier.ShortHash(request.AttemptId), request.Lane);
+        var folder = ExpectedCandidateLaneFolder(scenario, request.AttemptId, request.Lane);
         for (var index = 0; index < sources.Count; index++)
         {
             Assert.Equal(Path.Combine(folder, Path.GetFileName(sources[index])), retained[index]);
@@ -193,6 +192,12 @@ public sealed class RemoteFirstFocusedEvidenceNormalizedResultTests : RemoteFirs
         var health = Assert.Single(scenario.Health());
         Assert.Equal(red ? RemoteLaneOutcomeCode.RemoteRed : RemoteLaneOutcomeCode.Accepted, health.Outcome);
         Assert.Equal(health.Expected, health.Observed);
+    }
+
+    private static string ExpectedCandidateLaneFolder(Scenario scenario, string runId, string lane)
+    {
+        var armKey = GoalAcceptanceVerifier.ShortHash($"{runId}\n{scenario.Head}\ncandidate");
+        return Path.Combine(Path.GetDirectoryName(scenario.Prefix)!, "remote-first", $"candidate-{armKey}", lane);
     }
 
     private static TestResultReadResult AssertRoundTrip(string source, string retainedPath)
