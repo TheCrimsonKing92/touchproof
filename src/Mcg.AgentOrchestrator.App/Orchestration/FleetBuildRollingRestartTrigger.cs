@@ -102,7 +102,8 @@ internal sealed class FleetBuildRollingRestartTrigger(
                     new SystemConductorSupervisorProcessHost(), prefix), ProjectEnvironmentResolver.CreateSystem(),
                 null, () => commit, homeRoot);
             return new ProjectFleetRollingRestart(supervisor, ReadOldCommit, TimeProvider.System,
-                    homeRoot: homeRoot, liveGateProbe: FleetRestartAdmissionHold.HasLiveGate)
+                    homeRoot: homeRoot, liveGateProbe: FleetRestartAdmissionHold.HasLiveGate,
+                    isIdleStopped: project => registry.GetRequiredProject(project.Name).IdleStopped)
                 .RunAsync(projects, commit, token);
         }, append, Path.Combine(homeWorkspace.OrchestratorDirectory, StatusFileName),
             acquireBuildLease: prefix => prefix is { Count: >= 2 }

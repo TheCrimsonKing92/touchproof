@@ -80,6 +80,7 @@ internal static class ConductEventOperatorClassifier
             "acceptance-cohort" when detail.StartsWith("ACCEPTANCE_COHORT ", StringComparison.Ordinal)
                 && HasToken("outcome=failed") => Decision,
             "loop-handoff" when StartsWithToken("ACTIVATION_ADOPTED") || StartsWithToken("FLEET_BUILD_ADOPTED") => Outcome,
+            ProjectIdleStopMonitor.EventKind when StartsWithToken(ProjectIdleStopMonitor.EventName) => Outcome,
             "loop-handoff" or "adopted-build-push" when StartsWithToken("ADOPTED_BUILD_PUSHED") => Outcome,
             "loop-relaunch" when (StartsWithToken("LOOP_RELAUNCH_SCHEDULED") && !HasToken("reason=home-build-adopted"))
                 || StartsWithToken("LOOP_RELAUNCH_NOT_REQUIRED") => Outcome,
