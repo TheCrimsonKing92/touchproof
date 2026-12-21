@@ -11,8 +11,10 @@ internal static class FindingRoundBatchAccounting
     internal const string SelectorRefused = "selector-refused";
 
     internal sealed record Member(string RequestIdentity, string[] FindingIds);
+    internal sealed record ConfirmedCandidateRerun(string ReceiptId, string[] FailingTestIdentities, string[] TestResultPaths);
     internal sealed record Observation(string BatchKey, string Kind, string Identity, string[] FindingIds,
-        string? ReceiptId = null, AgentRole? Role = null, string? Eligibility = null);
+        string? ReceiptId = null, AgentRole? Role = null, string? Eligibility = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConfirmedCandidateRerun? CandidateRerun = null);
     internal sealed record Summary(int BatchSize, int NewlyExecuted, int Covered, int Unavailable,
         int CoalescedSelectionCount, int TesterCallsAvoided, int ReviewerCallsAvoided,
         int UnknownSelections, int? PaidVerificationCallsAvoided, string RoutingReason, Observation[] EligibilityWitnesses,
@@ -40,7 +42,8 @@ internal static class FindingRoundBatchAccounting
     {
         lock (goal)
         {
-            if (Read(goal, identity).Any(item => item.Kind == observation.Kind && item.Identity == observation.Identity)) return;
+            if (Read(goal, identity).Any(item => item.Kind == observation.Kind && item.Identity == observation.Identity &&
+                    (observation.CandidateRerun is null || item.CandidateRerun is not null))) return;
             record(goal.Id, identity.RequestingTaskId, Prefix + JsonSerializer.Serialize(observation));
         }
     }
@@ -94,8 +97,9 @@ internal static class FindingRoundBatchAccounting
         ReviewFindings.GetOpenBlockingFindings(task.LastVerification?.MergedReviewFindings ?? [],
             goal.EffectiveAcceptanceCriteriaCorrections).Select(finding => finding.StableId).ToHashSet(StringComparer.Ordinal);
 
-    internal static HashSet<string> NonExecutableFindingIds(Goal goal, FindingEvidenceBatchIdentity identity) =>
-        Read(goal, identity).Where(item => item.Kind is "unavailable" or "superseded" or SelectorRefused)
+    internal static HashSet<string> NonExecutableFindingIds(IReadOnlyList<Observation> observations) =>
+        observations.Where(item => item.Kind is "unavailable" or "superseded" or SelectorRefused ||
+                item is { Kind: "executed" or "covered", CandidateRerun: not null })
             .SelectMany(item => item.FindingIds).ToHashSet(StringComparer.Ordinal);
 
     internal static Summary Summarize(Goal goal, TaskSpec task, FindingEvidenceBatchIdentity identity, string reason)
