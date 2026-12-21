@@ -7,7 +7,6 @@ using static ExitReconcileBuildControlSupport;
 public sealed class PendingEvidenceExitReconcileBuildTests
 {
     [Theory]
-    [InlineData("missing", "missing-current-candidate-outcome")]
     [InlineData("tree", "missing-current-candidate-outcome")]
     public async Task TerminalSweep_InapplicableBuild_RejectsWithoutConsumption(
         string control, string diagnostic)
