@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using static GoalRepositoryWorktreeProvisionerFixtureSeedTests;
 using static WorkerDispatchTestsSeededRepositoryFactory;
+using SeedVariant = InProcessGitFunnelShowFormsSeedTemplate.Variant;
 
 // Each case owns its repositories and sets dates only on its Git commands.
 public sealed class InProcessGitFunnelShowFormsParityTests
@@ -162,27 +163,177 @@ public sealed class InProcessGitFunnelShowFormsParityTests
         finally { SharedTestSupport.RemoveTempDirectory(root); }
     }
 
+    [Fact]
+    public void CopiedSeedVariants_MatchDirectRealGitSeed()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            var heads = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var variant in Enum.GetValues<SeedVariant>())
+            {
+                var direct = Path.Combine(root, variant.ToString(), "direct");
+                var copy = Path.Combine(root, variant.ToString(), "copy");
+                BuildSeedDirectlyWithRealGit(direct, variant);
+                InProcessGitFunnelShowFormsSeedTemplate.CopyTo(copy, variant);
+
+                var head = CompareGitOutput("rev-parse", "--verify", "HEAD");
+                Assert.True(heads.Add(head), $"Seed variant {variant} repeated an existing HEAD.");
+                CompareGitOutput("fsck", "--strict");
+                CompareGitOutput("ls-files", "--stage");
+                CompareGitOutput("status", "--porcelain=v2", "--branch");
+                CompareGitOutput("log", "-g", "--format=%H %gD %gn <%ge> %gs");
+                var identity = CompareGitOutput("log", "-1", "--format=%an <%ae> %aI%n%cn <%ce> %cI");
+                const string nameAndEmail = "Show Tests <show@example.com> ";
+                var authorDate = variant == SeedVariant.ZeroDate
+                    ? "2026-01-02T03:04:05+00:00" : "2026-01-01T03:04:05+01:00";
+                var committerDate = variant == SeedVariant.ZeroDate
+                    ? "2026-01-02T03:04:05+00:00" : "2026-01-02T03:04:05+02:30";
+                Assert.Equal($"{nameAndEmail}{authorDate}\n{nameAndEmail}{committerDate}\n", identity);
+
+                foreach (var path in new[] { ".git/config", ".git/logs/HEAD", ".git/logs/refs/heads/main" })
+                {
+                    Assert.Equal(File.ReadAllBytes(Path.Combine(direct, path)),
+                        File.ReadAllBytes(Path.Combine(copy, path)));
+                }
+
+                var directHooks = Path.Combine(direct, ".git", "hooks");
+                var copyHooks = Path.Combine(copy, ".git", "hooks");
+                var hookEntries = Directory.GetFileSystemEntries(directHooks, "*", SearchOption.AllDirectories)
+                    .Select(path => Path.GetRelativePath(directHooks, path)).Order(StringComparer.Ordinal).ToArray();
+                Assert.Equal(hookEntries, Directory.GetFileSystemEntries(copyHooks, "*", SearchOption.AllDirectories)
+                    .Select(path => Path.GetRelativePath(copyHooks, path)).Order(StringComparer.Ordinal));
+                foreach (var entry in hookEntries)
+                {
+                    var directEntry = Path.Combine(directHooks, entry);
+                    var copyEntry = Path.Combine(copyHooks, entry);
+                    if (Directory.Exists(directEntry))
+                        Assert.True(Directory.Exists(copyEntry));
+                    else
+                        Assert.Equal(File.ReadAllBytes(directEntry), File.ReadAllBytes(copyEntry));
+                }
+
+                string CompareGitOutput(params string[] args)
+                {
+                    var expected = Run(direct, args, realOnly: true);
+                    var actual = Run(copy, args, realOnly: true);
+                    AssertRealLaunch(expected, args[0], 0);
+                    AssertRealLaunch(actual, args[0], 0);
+                    Assert.False(expected.Result.StandardOutputTruncated || actual.Result.StandardOutputTruncated);
+                    Assert.False(expected.Result.StandardErrorTruncated || actual.Result.StandardErrorTruncated);
+                    Assert.Equal(expected.Result.StandardOutputByteCount, actual.Result.StandardOutputByteCount);
+                    Assert.Equal(expected.Result.StandardErrorByteCount, actual.Result.StandardErrorByteCount);
+                    Assert.Equal(expected.Result.StandardOutput, actual.Result.StandardOutput);
+                    Assert.Equal(expected.Result.StandardError, actual.Result.StandardError);
+                    return actual.Result.StandardOutput;
+                }
+            }
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    [Fact]
+    public void CopiedSeedVariants_StayIsolatedWhenOneCopyIsDirtied()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            foreach (var variant in Enum.GetValues<SeedVariant>())
+            {
+                var first = Path.Combine(root, variant.ToString(), "first");
+                var second = Path.Combine(root, variant.ToString(), "second");
+                var original = InProcessGitFunnelShowFormsSeedTemplate.ReadFiles(variant);
+                InProcessGitFunnelShowFormsSeedTemplate.CopyTo(first, variant);
+
+                var head = RunReal(first, "rev-parse", "--verify", "HEAD");
+                var tracked = Path.Combine(first, "tracked.txt");
+                File.WriteAllText(tracked, "tracked\n");
+                RunReal(first, "add", "tracked.txt");
+                RunReal(first, "commit", "-m", "Track isolation file");
+                File.WriteAllText(tracked, "modified\n");
+                RunReal(first, "add", "tracked.txt");
+                RunReal(first, "config", "user.name", "Isolated Show Tests");
+                File.WriteAllText(Path.Combine(first, "extra.txt"), "untracked\n");
+
+                Assert.NotEqual(head, RunReal(first, "rev-parse", "--verify", "HEAD"));
+                Assert.Equal("tracked\n", RunReal(first, "show", "HEAD:tracked.txt"));
+                Assert.Equal("modified\n", RunReal(first, "show", ":tracked.txt"));
+                Assert.Equal("Isolated Show Tests\n", RunReal(first, "config", "--local", "--get", "user.name"));
+                Assert.Contains("? extra.txt\n", RunReal(first, "status", "--porcelain=v2"), StringComparison.Ordinal);
+
+                InProcessGitFunnelShowFormsSeedTemplate.CopyTo(second, variant);
+                var templateAfterMutation = InProcessGitFunnelShowFormsSeedTemplate.ReadFiles(variant);
+                var secondPaths = Directory.EnumerateFiles(second, "*", SearchOption.AllDirectories)
+                    .Select(path => Path.GetRelativePath(second, path)).Order(StringComparer.Ordinal);
+                Assert.Equal(original.Keys, secondPaths);
+                Assert.Equal(original.Keys, templateAfterMutation.Keys);
+                foreach (var (path, bytes) in original)
+                {
+                    Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(second, path)));
+                    Assert.Equal(bytes, templateAfterMutation[path]);
+                }
+            }
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
+    [Fact]
+    public void SeedForm_WarmTemplate_LaunchesNoSetupGitAndComparedOperationStillLaunches()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var variants = Enum.GetValues<SeedVariant>();
+        foreach (var variant in variants)
+        {
+            InProcessGitFunnelShowFormsSeedTemplate.ReadFiles(variant);
+            Assert.Equal(1, InProcessGitFunnelShowFormsSeedTemplate.BuildCount(variant));
+        }
+
+        // Exercise each distinct form from the theories with its independent real-git comparison.
+        (string Form, int Exit)[] cases =
+        [
+            ("quiet-ref", 0), ("quiet-absent-ref", 1), ("ref", 0), ("absent-ref", 128),
+            ("blob", 0), ("nested-blob", 0), ("linked-blob", 0), ("missing-path", 128),
+            ("untracked-path", 128), ("date", 0), ("reordered-flags", 0), ("tree", 0),
+            ("large-blob", 0), ("invalid-utf8", 0), ("zero-date", 0), ("unknown-revision", 128)
+        ];
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            foreach (var (form, exit) in cases)
+            {
+                string checkout;
+                string[] args;
+                using (var counter = InfrastructureTestSupport.CountGitProbeLaunches())
+                using (var observation = InProcessGitFunnel.Observe(realOnly: true))
+                {
+                    (checkout, args) = SeedForm(Path.Combine(root, form), form);
+                    string[] expectedExtras = form switch
+                    {
+                        "linked-blob" => ["worktree"],
+                        "date" => ["rev-parse"],
+                        _ => []
+                    };
+                    Assert.DoesNotContain(observation.Launched, verb => verb is "init" or "config" or "add" or "commit");
+                    Assert.Equal(expectedExtras, observation.Launched);
+                    Assert.Equal(expectedExtras.Length, counter.Count);
+                }
+
+                AssertRealLaunch(Run(checkout, args, realOnly: true), args[0], exit);
+            }
+
+            // The caller's observation cannot see setup on the dedicated build thread.
+            foreach (var variant in variants)
+                Assert.Equal(1, InProcessGitFunnelShowFormsSeedTemplate.BuildCount(variant));
+        }
+        finally { SharedTestSupport.RemoveTempDirectory(root); }
+    }
+
     private static (string Checkout, string[] Args) SeedForm(string root, string form)
     {
         var main = Path.Combine(root, "main");
-        Directory.CreateDirectory(main);
-        RunReal(main, "init", "-b", "main");
-        RunReal(main, "config", "user.name", "Show Tests");
-        RunReal(main, "config", "user.email", "show@example.com");
-        Directory.CreateDirectory(Path.Combine(main, "nested"));
-        File.WriteAllText(Path.Combine(main, "nested", "child.txt"), "child\n");
-        var blob = form switch
-        {
-            "large-blob" => Encoding.UTF8.GetBytes(new string('x', 4097)),
-            "invalid-utf8" => new byte[] { 0xff },
-            _ => Encoding.UTF8.GetBytes(BlobText)
-        };
-        File.WriteAllBytes(Path.Combine(main, "seed.txt"), blob);
-        RunReal(main, "add", "seed.txt", "nested/child.txt");
-        if (form == "zero-date")
-            InProcessGitFunnelCensusShapeParityTests.RunReal(main, "commit", "-m", "Seed");
-        else
-            RunReal(main, "commit", "-m", "Seed");
+        InProcessGitFunnelShowFormsSeedTemplate.CopyTo(main, VariantFor(form));
 
         if (form == "untracked-path")
             File.WriteAllText(Path.Combine(main, "untracked.txt"), "worktree only\n");
@@ -212,6 +363,36 @@ public sealed class InProcessGitFunnelShowFormsParityTests
             _ => throw new ArgumentOutOfRangeException(nameof(form), form, "Unknown show form.")
         };
         return (main, args);
+    }
+
+    private static SeedVariant VariantFor(string form) => form switch
+    {
+        "large-blob" => SeedVariant.LargeBlob,
+        "invalid-utf8" => SeedVariant.InvalidUtf8,
+        "zero-date" => SeedVariant.ZeroDate,
+        _ => SeedVariant.Default
+    };
+
+    private static void BuildSeedDirectlyWithRealGit(string root, SeedVariant variant)
+    {
+        Directory.CreateDirectory(root);
+        RunReal(root, "init", "-b", "main");
+        RunReal(root, "config", "user.name", "Show Tests");
+        RunReal(root, "config", "user.email", "show@example.com");
+        Directory.CreateDirectory(Path.Combine(root, "nested"));
+        File.WriteAllText(Path.Combine(root, "nested", "child.txt"), "child\n");
+        var blob = variant switch
+        {
+            SeedVariant.LargeBlob => Encoding.UTF8.GetBytes(new string('x', 4097)),
+            SeedVariant.InvalidUtf8 => new byte[] { 0xff },
+            _ => Encoding.UTF8.GetBytes(BlobText)
+        };
+        File.WriteAllBytes(Path.Combine(root, "seed.txt"), blob);
+        RunReal(root, "add", "seed.txt", "nested/child.txt");
+        if (variant == SeedVariant.ZeroDate)
+            InProcessGitFunnelCensusShapeParityTests.RunReal(root, "commit", "-m", "Seed");
+        else
+            RunReal(root, "commit", "-m", "Seed");
     }
 
     private static void AssertFallback(string checkout, string[] args, int exit)
