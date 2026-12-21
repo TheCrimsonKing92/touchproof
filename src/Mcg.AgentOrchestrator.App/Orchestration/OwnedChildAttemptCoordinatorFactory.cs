@@ -2,9 +2,13 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-// Production attempt coordinators carry the workspace's state identity into child metadata.
+// Attempt coordinators that launch a child carry the workspace's state identity into its metadata.
 internal static class OwnedChildAttemptCoordinatorFactory
 {
+    internal static ConductorParallelAcceptanceAttemptCoordinator CreateInline(string purpose, string integrationBranch) =>
+        new(Path.Combine(OrchestratorTempRoot.GetPurposeDirectory(purpose), Guid.NewGuid().ToString("N")),
+            integrationBranch, runInline: true, acquireStableSlotLease: (_, _) => null);
+
     internal static ConductorGroupedGateAttemptCoordinator CreateGroupedGate(
         OrchestratorWorkspace workspace, DotnetBuildStorageRoot? buildStorageRoot) =>
         new(
