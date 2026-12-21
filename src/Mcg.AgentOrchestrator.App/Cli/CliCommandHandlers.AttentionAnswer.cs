@@ -19,7 +19,8 @@ internal static partial class CliCommandHandlers
         if (waitSeconds.HasValue && emitAgentReadEnvelope)
             throw new ArgumentException(CliCommandHelp.AttentionUsage);
         var answerParts = AttentionAnswerMetadata.WithoutAnswerMetadataFlags(parts, out var verdict);
-        var amendmentDisposition = PlannerBriefAmendmentDispositions.ParseFlag(GetFlagValue(parts, "--amendment"));
+        var amendmentDisposition = PlannerBriefAmendmentDispositions.ParseFlag(
+            GetFlagValue(parts, PlannerBriefAmendmentWaitSpec.AmendmentFlag));
         var (route, cause) = AttentionAnswerMetadata.GetAnswerRoute(parts);
         if (answerParts.Count < 4)
             throw new ArgumentException(CliCommandHelp.AttentionUsage);
@@ -50,12 +51,13 @@ internal static partial class CliCommandHandlers
             CliCommandHelp.AttentionUsage, "--text-file");
         (OperatorAnswerTargetKind Kind, string Id) target;
         var clarification = globalClarification;
+        HumanInputRequest? humanRequest = null;
 
         if (globalHumanRequest)
         {
-            var request = OrchestratorEntityResolver.ResolveHumanInputRequest(context.Kernel, id);
-            goal = context.Kernel.GetGoal(request.GoalId);
-            target = (OperatorAnswerTargetKind.HumanInput, request.Id.Value);
+            humanRequest = OrchestratorEntityResolver.ResolveHumanInputRequest(context.Kernel, id);
+            goal = context.Kernel.GetGoal(humanRequest.GoalId);
+            target = (OperatorAnswerTargetKind.HumanInput, humanRequest.Id.Value);
         }
         else
         {
@@ -72,8 +74,8 @@ internal static partial class CliCommandHandlers
                     if (!matchesHumanRequest)
                         throw new ArgumentException(
                             $"Clarification id '{id}' was not found for goal '{goal!.Id.Value}'. Run `attention show {goal.Id.Value[..8]}` to list valid identifiers, including human-wait request ids.");
-                    var request = OrchestratorEntityResolver.ResolveHumanInputRequest(context.Kernel, goal!.Id, id);
-                    target = (OperatorAnswerTargetKind.HumanInput, request.Id.Value);
+                    humanRequest = OrchestratorEntityResolver.ResolveHumanInputRequest(context.Kernel, goal!.Id, id);
+                    target = (OperatorAnswerTargetKind.HumanInput, humanRequest.Id.Value);
                     goto Submit;
                 }
             }
@@ -87,9 +89,7 @@ internal static partial class CliCommandHandlers
     Submit:
         AttentionAnswerMetadata.ValidateAnswerMetadata(context, goal!, target, scopeGrant, amendmentDisposition,
             clarification, criterionOwnerMapping, verdict, route, answer);
-        if (amendmentDisposition is not null && (target.Kind != OperatorAnswerTargetKind.HumanInput ||
-            !context.Kernel.HumanInputRequests.Any(request => request.Id.Value == target.Id && request.Amendment is not null)))
-            throw new ArgumentException("--amendment requires a request carrying a Planner brief amendment payload.");
+        AttentionAnswerMetadata.RequireAmendmentAdmission(context, goal!, humanRequest, amendmentDisposition, scopeGrant is not null);
         var attribution = CliPersistentStateRunner.ResolveOperatorIntentAttribution(
             parts, CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli);
         var intentId = Guid.NewGuid().ToString("N");
