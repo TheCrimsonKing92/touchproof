@@ -30,6 +30,7 @@ internal sealed partial class OperatorIntentCoordinator
     internal ClaudeUsageBackfillIntentHandler? ClaudeUsageBackfills { get; init; }
     internal DriverUsageIntentHandler? DriverUsage { get; init; }
     internal GoalCreationOperatorIntentHandler? GoalCreation { get; init; }
+    internal MainFixIntentHandler? MainFix { get; init; }
 
     public IReadOnlyList<string> ExecuteWorkspacePending(AgentOrchestratorKernel kernel) =>
         ExecuteWorkspacePending(kernel, out _);
@@ -55,6 +56,9 @@ internal sealed partial class OperatorIntentCoordinator
                 replayed = intent.Verb switch
                 {
                     OperatorIntentVerbs.GoalCreate => ApplyGoalCreation(kernel, intent, out outcomeSummary),
+                    OperatorIntentVerbs.MainFix =>
+                        (MainFix ?? throw new InvalidOperationException("Main-fix intent services are unavailable."))
+                            .Apply(kernel, intent, out outcomeSummary),
                     OperatorIntentVerbs.ExecutorSetSlots or OperatorIntentVerbs.ExecutorSetEnabled or OperatorIntentVerbs.FocusedEvidenceSet =>
                         ApplyExecutorSetting(intent, out outcomeSummary),
                     OperatorIntentVerbs.ClaudeUsageBackfill =>

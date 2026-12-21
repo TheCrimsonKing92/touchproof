@@ -193,7 +193,7 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
                 Entered.TrySetResult();
                 Release.Task.WaitAsync(cancellation).GetAwaiter().GetResult();
                 return Deadline;
-            });
+            }, utcNow: () => StartedAt);
             Coordinator = new(Path.Combine(Root, "attempts"), TrunkBranchName.Default, utcNow: () => StartedAt,
                 holderLease: _lease, isProcessAlive: processId => processId == Holder.ProcessId,
                 launchOwnedProcess: launch =>

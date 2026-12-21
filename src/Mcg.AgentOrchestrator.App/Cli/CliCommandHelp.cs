@@ -700,6 +700,7 @@ internal static class CliCommandHelp
         CliExperimentReplayCommand.Usage, "Operator-only fixed-sample paired replay of recorded Developer rounds.");
     internal const string CancelDispatchUsage = "Usage: cancel-dispatch [options] [--wait[=<seconds>]] [--json]";
     public const string GateCancelUsage = "Usage: gate-cancel <goal-prefix> --text-file <path> [--attempt <attempt-id>] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
+    public const string MainFixUsage = "Usage: main-fix <commit> --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     public const string ResolveAttributionUsage = "Usage: resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <ref> [--evidence <ref>...] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry ResolveAttribution = new(
         ResolveAttributionUsage, "Queue an evidence-backed resolution for the current pair's unresolved attribution. If none exists, retired targets the oldest escalated-link finding.");
@@ -713,6 +714,8 @@ internal static class CliCommandHelp
         MultiRepositoryLandingRepairUsage, "Queue repair of a compensated tuple landing on the next conductor tick; re-gating is required.");
     private static readonly CommandHelpEntry GateCancel = new(
         GateCancelUsage, "Queue a typed request that stops the goal's live gate attempt without a verdict on the next tick.");
+    private static readonly CommandHelpEntry MainFix = new(
+        MainFixUsage, "Queue a fast-forward of the workspace integration branch to a commit for a conductor tick when no gate attempt reserves capacity.");
     private static readonly CommandHelpEntry ExecutorSetSlots = new(
         ExecutorSetSlotsUsage, "Queue an audited host executor slot change for the next tick.");
     private static readonly CommandHelpEntry ExecutorSetEnabled = new(
@@ -1468,6 +1471,11 @@ internal static class CliCommandHelp
         if (args[0].Equals("gate-cancel", StringComparison.OrdinalIgnoreCase))
         {
             entry = GateCancel;
+            return true;
+        }
+        if (CliMainFixCommand.IsCommand(args))
+        {
+            entry = MainFix;
             return true;
         }
         if (args[0].Equals(OperatorIntentVerbs.AttributionResolve, StringComparison.OrdinalIgnoreCase))

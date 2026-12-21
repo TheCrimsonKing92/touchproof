@@ -181,6 +181,7 @@ internal static IReadOnlyList<string> RecognizedCommands { get; } =
     "note",
     "gate-satisfied",
     "gate-cancel",
+    OperatorIntentVerbs.MainFix,
     OperatorIntentVerbs.AttributionResolve,
     "obligation-rebind",
     "repair-multi-repository-landing",

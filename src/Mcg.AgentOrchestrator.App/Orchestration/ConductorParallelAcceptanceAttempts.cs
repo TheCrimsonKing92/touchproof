@@ -326,6 +326,8 @@ internal sealed record ConductorParallelAcceptanceAttempt(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReplayRejectedVerifierResultRecorded { get; init; }
     public string? FocusedExecutionBasisIdentity { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FindingEvidenceOutcomeReason? FocusedEvidenceOutcomeReason { get; init; }
     public FindingEvidenceReceipt? OriginalFocusedReceipt { get; init; }
     public SourceRevertedCandidateObservation? PartialSourceRevertCandidate { get; init; }
     public DateTimeOffset? PartialSourceRevertRestorationCompletedAt { get; init; }
@@ -945,8 +947,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 
         var now = _utcNow();
         var cancellationRecorded = FocusedEvidenceAttemptDeadline.IsOverdueCancellation(attempt);
-        if (!cancellationRecorded && (attempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Running ||
-            !FocusedEvidenceAttemptDeadline.IsOverdue(attempt, now, out _, out _)))
+        if (!cancellationRecorded && FocusedEvidenceAttemptTransitions.Apply(
+                FocusedEvidenceAttemptTransitions.State.FromPersisted(attempt),
+                new FocusedEvidenceAttemptTransitions.DeadlineReached(), now).Result != FocusedEvidenceAttemptTransitions.Result.Applied)
             return null;
         if (HasPublishedFocusedEvidence(attempt))
             return null;
@@ -998,16 +1001,12 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             if (current.AttemptId != attempt.AttemptId || IsReconciled(current) || HasPublishedFocusedEvidence(current))
                 return null;
 
-            if (current.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running &&
-                FocusedEvidenceAttemptDeadline.IsOverdue(current, now, out var elapsed, out var bound))
+            var decision = FocusedEvidenceAttemptTransitions.Apply(
+                FocusedEvidenceAttemptTransitions.State.FromPersisted(current),
+                new FocusedEvidenceAttemptTransitions.DeadlineReached(), now);
+            if (decision.Result == FocusedEvidenceAttemptTransitions.Result.Applied)
             {
-                current = current with
-                {
-                    Outcome = ConductorParallelAcceptanceAttemptOutcome.Cancelled,
-                    CompletedAt = current.CompletedAt ?? now,
-                    Detail = $"{FocusedEvidenceAttemptDeadline.OverdueDetailPrefix} " +
-                        $"elapsed={FormatElapsed(elapsed)} bound={FormatElapsed(bound)} started={current.StartedAt:O}"
-                };
+                current = decision.State.Attempt!;
                 WriteAttemptFile(current);
             }
             if (!FocusedEvidenceAttemptDeadline.IsOverdueCancellation(current))
@@ -1068,10 +1067,11 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         {
             return (EvaluateFocusedEvidence(candidate, policy, context.FocusedRequest!, runFocusedEvidence, requestContext), null);
         }
-        catch (FocusedEvidenceDeadlineCapturePendingException ex)
+        catch (FocusedEvidenceDeadlineCapturePendingException ex) when
+            (ex.Decision.Effect == FocusedEvidenceAttemptTransitions.Effect.HoldCapture)
         {
             var decision = new PolicyDecisionRecord("pre-review-evidence-launch", "Hold", 0,
-                FocusedEvidenceDeadlineCapturePendingException.ReasonCode, ex.Message,
+                FocusedEvidenceDeadlineCapturePendingException.ReasonCode, ex.Decision.Detail!,
                 [new("goalId", goal.Id.Value), new("candidateSha", context.CandidateSha!)]);
             return (null, new ConductorAdvanceOutcome.Held(fromState, decision.Reason) { Decision = decision, WakeCondition = ex.WakeCondition });
         }
@@ -1445,16 +1445,14 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 throw new InvalidDataException(
                     $"Acceptance attempt identity changed at canonical metadata path '{attempt.MetadataPath}'.");
             }
-            if (current.ReconciledAt.HasValue)
-            {
+            var decision = FocusedEvidenceAttemptTransitions.Apply(
+                FocusedEvidenceAttemptTransitions.State.FromPersisted(current),
+                new FocusedEvidenceAttemptTransitions.OwningTick(), _utcNow());
+            if (decision.Result == FocusedEvidenceAttemptTransitions.Result.Replay)
                 return;
-            }
-
-            WriteAttemptFile(current with
-            {
-                ReconciledAt = _utcNow(),
-                LastHeartbeatAt = _utcNow()
-            });
+            if (decision.Result == FocusedEvidenceAttemptTransitions.Result.Rejected)
+                throw new InvalidOperationException($"Cannot reconcile running focused-evidence attempt '{current.AttemptId}'.");
+            WriteAttemptFile(decision.State.Attempt!);
         }
         if (current.Kind == PreReviewEvidenceDispatchKind && OwnsEvidencePermitTicket &&
             current.Outcome != ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot)
@@ -1616,21 +1614,10 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
     {
         var elapsed = DurationSeconds(attempt);
         var humanElapsed = elapsed is double seconds
-            ? FormatElapsed(TimeSpan.FromSeconds(seconds))
+            ? FocusedEvidenceAttemptTransitions.FormatElapsed(TimeSpan.FromSeconds(seconds))
             : "unknown";
-        var bound = FormatElapsed(FocusedEvidenceAttemptDeadline.BoundFor(attempt));
+        var bound = FocusedEvidenceAttemptTransitions.FormatElapsed(FocusedEvidenceAttemptDeadline.BoundFor(attempt));
         return $"PRE_REVIEW_FOCUSED_EVIDENCE_RUNNING: attempt {attempt.Ordinal}, {humanElapsed} elapsed of {bound} bound (attempt={attempt.AttemptId})";
-    }
-
-    private static string FormatElapsed(TimeSpan elapsed)
-    {
-        var wholeSeconds = Math.Max(0, (long)elapsed.TotalSeconds);
-        var hours = wholeSeconds / 3600;
-        var minutes = wholeSeconds % 3600 / 60;
-        var seconds = wholeSeconds % 60;
-        return hours > 0
-            ? $"{hours}h{minutes}m{seconds}s"
-            : $"{minutes}m{seconds}s";
     }
 
     private bool IsLiveAttempt(ConductorParallelAcceptanceAttempt attempt) =>
@@ -1751,8 +1738,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                         target?.Key, target?.WorktreePath, _executionDirectory, target?.ProjectHomeDirectory ?? ProjectHomeDirectory),
                     target?.EngineSettings ?? requestContext?.DeadlineEngineSettings ?? requestContext?.ProjectResolutionSettings);
                 deadline = DeadlineCapture is { } step
-                    ? step.TryTake(request, out var requestKey) ??
-                        throw new FocusedEvidenceDeadlineCapturePendingException(new(request.Key.GoalId, requestKey))
+                    ? step.TryTake(request, out var requestKey, out var hold) ??
+                        throw new FocusedEvidenceDeadlineCapturePendingException(new(request.Key.GoalId, requestKey), hold!)
                     : FocusedEvidenceDeadlineCaptureStep.Compute(request, CancellationToken.None);
             }
 
@@ -2287,31 +2274,39 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             var artifact = ToArtifact(run);
             var prefix = attempt.ResultPath[..^".result.json".Length];
             var outcome = OutcomeFor(run, attempt.Kind);
+            var observation = new FocusedEvidenceAttemptTransitions.ResultObserved(
+                outcome, AcceptanceRunDetail(run), run.FocusedEvidence?.OutcomeReason);
             var publication = attempt.GateProvenanceFor(outcome) is { } planned
                 ? AcceptanceGateOutcomeLedger.PreparePublication(prefix, artifact, gateSelection, planned) : null;
-            WriteResult(attempt.ResultPath, artifact);
-            var resultFingerprint = HashReplayResult(JsonSerializer.Serialize(artifact, JsonOptions));
-            var originalFocusedReceipt = CaptureOriginalFocusedReceipt(attempt, run);
-            _resultPublishedForTests?.Invoke(attempt);
-            ConductorParallelAcceptanceAttempt? terminal = null;
-            var claimedTerminal = TryPersistTerminal(attempt, current => terminal = WithTerminalTransientFailure(current, current with
+            var claimedTerminal = false;
+            if (TryPublishRunResult(attempt, artifact, observation))
             {
-                BranchHeadSha = run.Candidate.BranchHeadSha,
-                MainHeadSha = run.Candidate.MainHeadSha,
-                Outcome = outcome,
-                CompletedAt = _utcNow(),
-                LastHeartbeatAt = _utcNow(),
-                Detail = AcceptanceRunDetail(run),
-                TestResultPaths = ResultTestPaths(run),
-                ReplayResultFingerprint = resultFingerprint,
-                ReplayRejectedVerifierResultRecorded = current.ReplayRejectedPriorAttemptId is not null && run.Acceptance is not null,
-                EffectiveManifestIdentity = preReviewManifestIdentity ?? current.EffectiveManifestIdentity,
-                OriginalFocusedReceipt = originalFocusedReceipt
-            }, run));
-            // A result observer can persist the same terminal classification before this process claims it.
-            if (publication is not null &&
-                (terminal ?? TryReadAttemptFile(attempt.MetadataPath))?.RecordedGateProvenance(attempt.AttemptId) is { } recorded)
-                AcceptanceGateOutcomeLedger.Publish(publication, recorded);
+                var resultFingerprint = HashReplayResult(JsonSerializer.Serialize(artifact, JsonOptions));
+                var originalFocusedReceipt = CaptureOriginalFocusedReceipt(attempt, run);
+                _resultPublishedForTests?.Invoke(attempt);
+                ConductorParallelAcceptanceAttempt? terminal = null;
+                claimedTerminal = TryPersistTerminal(attempt, observation, (current, completed) =>
+                    terminal = WithTerminalTransientFailure(current, completed with
+                    {
+                        BranchHeadSha = run.Candidate.BranchHeadSha,
+                        MainHeadSha = run.Candidate.MainHeadSha,
+                        TestResultPaths = ResultTestPaths(run),
+                        ReplayResultFingerprint = resultFingerprint,
+                        ReplayRejectedVerifierResultRecorded = current.ReplayRejectedPriorAttemptId is not null && run.Acceptance is not null,
+                        EffectiveManifestIdentity = preReviewManifestIdentity ?? current.EffectiveManifestIdentity,
+                        OriginalFocusedReceipt = originalFocusedReceipt
+                    }, run));
+                // A result observer can persist the same terminal classification before this process claims it.
+                if (publication is not null &&
+                    (terminal ?? TryReadAttemptFile(attempt.MetadataPath))?.RecordedGateProvenance(attempt.AttemptId) is { } recorded)
+                    AcceptanceGateOutcomeLedger.Publish(publication, recorded);
+            }
+            else
+            {
+                TryAppendAttemptLog(attempt.StderrPath,
+                    $"terminal outcome ignored because focused-evidence result publication was rejected{Environment.NewLine}");
+            }
+
             WriteTerminalExitReceipt(
                 attempt,
                 claimedTerminal,
@@ -2339,6 +2334,31 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 FaultOutcomeFor(attempt.Kind),
                 ex.Message);
             TryAppendAttemptLog(attempt.StderrPath, $"{ex}{Environment.NewLine}");
+        }
+    }
+
+    private bool TryPublishRunResult(
+        ConductorParallelAcceptanceAttempt attempt,
+        ConductorParallelAcceptanceRunArtifact artifact,
+        FocusedEvidenceAttemptTransitions.ResultObserved observation)
+    {
+        if (attempt.Kind != PreReviewEvidenceDispatchKind)
+        {
+            WriteResult(attempt.ResultPath, artifact);
+            return true;
+        }
+
+        lock (MetadataWriteGate)
+        {
+            var current = TryReadAttemptFile(attempt.MetadataPath);
+            if (current is null || current.AttemptId != attempt.AttemptId ||
+                FocusedEvidenceAttemptTransitions.Apply(
+                    FocusedEvidenceAttemptTransitions.State.FromPersisted(current),
+                    observation, _utcNow()).Result != FocusedEvidenceAttemptTransitions.Result.Applied)
+                return false;
+
+            WriteResult(attempt.ResultPath, artifact);
+            return true;
         }
     }
 
@@ -2588,12 +2608,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         string detail,
         bool transient = false)
     {
-        var claimedTerminal = TryPersistTerminal(attempt, current => current with
+        var claimedTerminal = TryPersistTerminal(attempt, new(outcome, detail), (current, completed) => completed with
         {
-            Outcome = outcome,
-            CompletedAt = _utcNow(),
-            LastHeartbeatAt = _utcNow(),
-            Detail = detail,
             TransientFailureCount = transient
                 ? CountConsecutiveTransientFailures(current) + 1
                 : current.TransientFailureCount
@@ -2634,12 +2650,10 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         string stderrDetail)
     {
         var transient = IsTransientAttemptIo(exception);
-        var claimedTerminal = TryPersistTerminal(attempt, current => current with
+        var observation = new FocusedEvidenceAttemptTransitions.ResultObserved(
+            ConductorParallelAcceptanceAttemptOutcome.LaunchFailed, exception.Message);
+        var claimedTerminal = TryPersistTerminal(attempt, observation, (current, completed) => completed with
         {
-            Outcome = ConductorParallelAcceptanceAttemptOutcome.LaunchFailed,
-            CompletedAt = _utcNow(),
-            LastHeartbeatAt = _utcNow(),
-            Detail = exception.Message,
             TransientFailureCount = transient
                 ? CountConsecutiveTransientFailures(current) + 1
                 : current.TransientFailureCount
@@ -2649,13 +2663,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 
         TryAppendAttemptLog(attempt.StderrPath, stderrDetail);
         WriteTerminalExitReceipt(attempt, claimedTerminal, claimedExitCode: 1);
-        return TryReadAttemptFile(attempt.MetadataPath) ?? attempt with
-        {
-            Outcome = ConductorParallelAcceptanceAttemptOutcome.LaunchFailed,
-            CompletedAt = _utcNow(),
-            LastHeartbeatAt = _utcNow(),
-            Detail = exception.Message
-        };
+        return TryReadAttemptFile(attempt.MetadataPath) ?? FocusedEvidenceAttemptTransitions.Apply(
+            FocusedEvidenceAttemptTransitions.State.FromPersisted(attempt),
+            observation, _utcNow()).State.Attempt!;
     }
 
     private void ReleaseUnusedGateTicket(GoalId goalId) =>
@@ -2739,15 +2749,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 return null;
             }
 
-            var dead = effectiveAttempt with
-            {
-                Outcome = ConductorParallelAcceptanceAttemptOutcome.ProcessDied,
-                CompletedAt = _utcNow(),
-                Detail = "owner process was not alive, heartbeat was stale, and no terminal result artifact existed",
-                TransientFailureCount = CountConsecutiveTransientFailures(effectiveAttempt) + 1
-            };
-            Persist(dead, emitTerminalEvent: true);
-            return ConductorParallelAcceptanceAttemptDecision.TerminalWithoutRun(dead);
+            return PersistObservedApparatusFailure(effectiveAttempt, ConductorParallelAcceptanceAttemptOutcome.ProcessDied,
+                "owner process was not alive, heartbeat was stale, and no terminal result artifact existed", transient: true);
         }
 
         return null;
@@ -2777,20 +2780,15 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             return false;
         }
 
-        var stale = current with
-        {
-            Outcome = ConductorParallelAcceptanceAttemptOutcome.StaleCandidate,
-            InvalidatedAt = current.InvalidatedAt ?? _utcNow(),
-            CompletedAt = _utcNow(),
-            ReconciledAt = _utcNow(),
-            LastHeartbeatAt = _utcNow(),
-            Detail = detail,
-            SupersessionCause = supersessionCause
-        };
+        var decision = FocusedEvidenceAttemptTransitions.Apply(
+            FocusedEvidenceAttemptTransitions.State.FromPersisted(current),
+            new FocusedEvidenceAttemptTransitions.Invalidate(detail, supersessionCause), _utcNow());
+        if (decision.Result != FocusedEvidenceAttemptTransitions.Result.Applied)
+            return false;
         // A failed append must leave the terminal metadata eligible for a retry.
         if (current.RecordedGateProvenance(attempt.AttemptId) is not null)
             AcceptanceGateOutcomeLedger.Invalidate(current.ResultPath[..^".result.json".Length]);
-        WriteAttemptFile(stale);
+        WriteAttemptFile(decision.State.Attempt!);
         return true;
     }
 
@@ -2802,14 +2800,14 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         lock (MetadataWriteGate)
         {
             var current = TryReadAttemptFile(attempt.MetadataPath) ?? attempt;
-            superseded = current with
-            {
-                SupersededBy = successor.AttemptId,
-                SupersessionCause = current.SupersessionCause ?? ConductorEvidenceSupersessionCause.CoordinatorReplacement,
-                CompletedAt = current.CompletedAt ?? _utcNow(),
-                LastHeartbeatAt = _utcNow()
-            };
-            WriteAttemptFile(superseded);
+            var decision = FocusedEvidenceAttemptTransitions.Apply(
+                FocusedEvidenceAttemptTransitions.State.FromPersisted(current),
+                new FocusedEvidenceAttemptTransitions.Supersede(successor.AttemptId), _utcNow());
+            if (decision.Result == FocusedEvidenceAttemptTransitions.Result.Rejected)
+                throw new InvalidOperationException($"Attempt '{current.AttemptId}' already has a different successor.");
+            superseded = decision.State.Attempt!;
+            if (decision.Result == FocusedEvidenceAttemptTransitions.Result.Applied)
+                WriteAttemptFile(superseded);
         }
 
         // The old terminal event must be durable before the successor start is visible.
@@ -2867,17 +2865,35 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 return ConductorParallelAcceptanceAttemptDecision.Completed(current, run);
             }
 
-            var outcome = current.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running
-                ? OutcomeFor(run, current.Kind)
-                : current.Outcome;
-            updated = WithTerminalTransientFailure(current, current with
+            var completed = current;
+            if (current.Kind == PreReviewEvidenceDispatchKind)
+            {
+                var decision = FocusedEvidenceAttemptTransitions.Apply(
+                    FocusedEvidenceAttemptTransitions.State.FromPersisted(current),
+                    new FocusedEvidenceAttemptTransitions.ResultObserved(
+                        OutcomeFor(run, current.Kind), current.Detail ?? AcceptanceRunDetail(run),
+                        run.FocusedEvidence?.OutcomeReason), _utcNow());
+                if (decision.Result == FocusedEvidenceAttemptTransitions.Result.Rejected)
+                    return ConductorParallelAcceptanceAttemptDecision.TerminalWithoutRun(current);
+                if (decision.Result == FocusedEvidenceAttemptTransitions.Result.Replay)
+                    return EnsureRepeatRunMeasurement(ConductorParallelAcceptanceAttemptDecision.Completed(current, run));
+                completed = decision.State.Attempt!;
+            }
+            else
+            {
+                completed = current with
+                {
+                    Outcome = current.Outcome == ConductorParallelAcceptanceAttemptOutcome.Running
+                        ? OutcomeFor(run, current.Kind) : current.Outcome,
+                    CompletedAt = current.CompletedAt ?? _utcNow(),
+                    LastHeartbeatAt = _utcNow(),
+                    Detail = current.Detail ?? AcceptanceRunDetail(run)
+                };
+            }
+            updated = WithTerminalTransientFailure(current, completed with
             {
                 BranchHeadSha = run.Candidate.BranchHeadSha,
                 MainHeadSha = run.Candidate.MainHeadSha,
-                Outcome = outcome,
-                CompletedAt = current.CompletedAt ?? _utcNow(),
-                LastHeartbeatAt = _utcNow(),
-                Detail = current.Detail ?? AcceptanceRunDetail(run),
                 TestResultPaths = ResultTestPaths(run) ?? current.TestResultPaths,
                 ReplayRejectedVerifierResultRecorded = current.ReplayRejectedVerifierResultRecorded ||
                     (current.ReplayRejectedPriorAttemptId is not null && verifierResultRecorded)
@@ -2990,31 +3006,42 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 
     private ConductorParallelAcceptanceAttemptDecision MarkCorrupt(
         ConductorParallelAcceptanceAttempt attempt,
-        string detail)
-    {
-        var corrupt = attempt with
-        {
-            Outcome = ConductorParallelAcceptanceAttemptOutcome.CorruptArtifacts,
-            CompletedAt = _utcNow(),
-            Detail = detail
-        };
-        Persist(corrupt);
-        return ConductorParallelAcceptanceAttemptDecision.TerminalWithoutRun(corrupt);
-    }
+        string detail) =>
+        PersistObservedApparatusFailure(attempt, ConductorParallelAcceptanceAttemptOutcome.CorruptArtifacts, detail, transient: false);
 
     private ConductorParallelAcceptanceAttemptDecision MarkTransientArtifactReadFailure(
         ConductorParallelAcceptanceAttempt attempt,
-        string detail)
+        string detail) =>
+        PersistObservedApparatusFailure(attempt, ConductorParallelAcceptanceAttemptOutcome.CorruptArtifacts, detail, transient: true);
+
+    private ConductorParallelAcceptanceAttemptDecision PersistObservedApparatusFailure(
+        ConductorParallelAcceptanceAttempt attempt,
+        ConductorParallelAcceptanceAttemptOutcome outcome,
+        string detail,
+        bool transient)
     {
-        var transient = attempt with
+        ConductorParallelAcceptanceAttempt terminal;
+        lock (MetadataWriteGate)
         {
-            Outcome = ConductorParallelAcceptanceAttemptOutcome.CorruptArtifacts,
-            CompletedAt = _utcNow(),
-            Detail = detail,
-            TransientFailureCount = CountConsecutiveTransientFailures(attempt) + 1
-        };
-        Persist(transient);
-        return ConductorParallelAcceptanceAttemptDecision.TerminalWithoutRun(transient);
+            var current = (TryReadAttemptFile(attempt.MetadataPath) ?? attempt) with { MetadataPath = attempt.MetadataPath };
+            if (current.AttemptId != attempt.AttemptId)
+                return ConductorParallelAcceptanceAttemptDecision.Running(current);
+            if (outcome == ConductorParallelAcceptanceAttemptOutcome.ProcessDied && HasPublishedFocusedEvidence(current))
+                return ConductorParallelAcceptanceAttemptDecision.Running(current);
+            var decision = FocusedEvidenceAttemptTransitions.Apply(
+                FocusedEvidenceAttemptTransitions.State.FromPersisted(current),
+                new FocusedEvidenceAttemptTransitions.ApparatusFailed(outcome, detail), _utcNow());
+            if (decision.Result != FocusedEvidenceAttemptTransitions.Result.Applied)
+                return ConductorParallelAcceptanceAttemptDecision.TerminalWithoutRun(current);
+            terminal = decision.State.Attempt!;
+            if (transient)
+                terminal = terminal with { TransientFailureCount = CountConsecutiveTransientFailures(current) + 1 };
+            WriteAttemptFile(terminal);
+            if (outcome == ConductorParallelAcceptanceAttemptOutcome.ProcessDied)
+                AppendTerminalAttemptEvent(terminal);
+        }
+        EmitEvidenceEnd(terminal);
+        return ConductorParallelAcceptanceAttemptDecision.TerminalWithoutRun(terminal);
     }
 
     private ConductorParallelAcceptanceAttempt CreateAttempt(
@@ -3228,18 +3255,14 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         return attempt with { MetadataPath = canonicalPath };
     }
 
-    private void Persist(ConductorParallelAcceptanceAttempt attempt, bool emitTerminalEvent = false)
+    private void Persist(ConductorParallelAcceptanceAttempt attempt)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(attempt.MetadataPath) ?? _rootDirectory);
         ConductorParallelAcceptanceAttempt persisted;
         lock (MetadataWriteGate)
         {
-            var shouldEmit = emitTerminalEvent && !File.Exists(attempt.ResultPath) &&
-                TryReadAttemptFile(attempt.MetadataPath) is { Outcome: ConductorParallelAcceptanceAttemptOutcome.Running } current &&
-                current.AttemptId == attempt.AttemptId;
             persisted = attempt with { LastHeartbeatAt = _utcNow() };
             WriteAttemptFile(persisted);
-            if (shouldEmit) AppendTerminalAttemptEvent(persisted);
         }
 
         EmitEvidenceEnd(persisted);
@@ -3247,7 +3270,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
 
     private bool TryPersistTerminal(
         ConductorParallelAcceptanceAttempt attempt,
-        Func<ConductorParallelAcceptanceAttempt, ConductorParallelAcceptanceAttempt> transition)
+        FocusedEvidenceAttemptTransitions.ResultObserved observation,
+        Func<ConductorParallelAcceptanceAttempt, ConductorParallelAcceptanceAttempt, ConductorParallelAcceptanceAttempt> enrich)
     {
         ConductorParallelAcceptanceAttempt terminal;
         lock (MetadataWriteGate)
@@ -3261,7 +3285,12 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 return false;
             }
 
-            terminal = transition(current);
+            var decision = FocusedEvidenceAttemptTransitions.Apply(
+                FocusedEvidenceAttemptTransitions.State.FromPersisted(current),
+                observation, _utcNow());
+            if (decision.Result != FocusedEvidenceAttemptTransitions.Result.Applied)
+                return false;
+            terminal = enrich(current, decision.State.Attempt!);
             WriteAttemptFile(terminal);
         }
 

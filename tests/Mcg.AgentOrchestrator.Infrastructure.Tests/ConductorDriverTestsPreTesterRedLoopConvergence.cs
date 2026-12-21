@@ -1,3 +1,4 @@
+using System.Text;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -9,10 +10,9 @@ using static ConductorDriverTests;
 public sealed class ConductorDriverTestsPreTesterRedLoopConvergence
 {
     private const string BaseSha = "aaa1111";
-    private const string CandidateSha = "bbb2222";
+    private const string CandidateSha = "bbb2222bbb2222bbb2222bbb2222bbb2222bbb22";
     private const string ChangedCorePath = "tests/Mcg.AgentOrchestrator.Core.Tests/DeclaredCoreTests.cs";
-    private const string EscalationPrefix =
-        "PRE_TESTER_RED_LOOP: three consecutive candidate RED runs without Tester dispatch; failing_sets=";
+    private const string EscalationPrefix = "PRE_TESTER_RED_LOOP: ";
     private static string Failure(int number) =>
         PreTesterAlwaysRunGuardTestClasses.Entries[0].TestClass + ".T" + number;
 
@@ -86,11 +86,21 @@ public sealed class ConductorDriverTestsPreTesterRedLoopConvergence
         Assert.StartsWith(EscalationPrefix, reason, StringComparison.Ordinal);
         Assert.Contains("failing_counts=" + counts, reason, StringComparison.Ordinal);
         Assert.EndsWith("trip=" + kind, reason, StringComparison.Ordinal);
-        var runMessages = scenario.Goal.Timeline.Where(evt =>
+        var runs = scenario.Goal.Timeline.Where(evt =>
             evt.TaskId == scenario.Tester.Id && evt.Kind == ProgressKind.FindingEvidenceRunRecorded)
-            .Select(evt => evt.Message);
-        Assert.Equal(EscalationPrefix + string.Join(" | ", runMessages) +
+            .ToArray();
+        var rounds = runs.Select(evt => Assert.IsType<PreTesterEvidenceEntry>(PreTesterEvidenceEntryReader.Read(evt)))
+            .Select(entry => entry.CandidateSha + ": " + string.Join(',', entry.FailingTests)).ToArray();
+        Assert.Equal(EscalationPrefix + string.Join(" | ", rounds) +
+            "; three consecutive candidate RED runs without Tester dispatch; failing_sets=" +
+            string.Join(" | ", runs.Select(evt => evt.Message)) +
             "; failing_counts=" + counts + "; trip=" + kind, reason);
+        if (kind == "repeat")
+        {
+            var bytes = Encoding.UTF8.GetBytes(reason);
+            var prefix = Encoding.UTF8.GetString(bytes.AsSpan(0, Math.Min(bytes.Length, 400)));
+            Assert.StartsWith(EscalationPrefix + string.Join(" | ", rounds), prefix, StringComparison.Ordinal);
+        }
     }
 
     private sealed class Scenario : IDisposable
@@ -141,7 +151,7 @@ public sealed class ConductorDriverTestsPreTesterRedLoopConvergence
         {
             for (var index = 0; index < counts.Length; index++)
             {
-                var sha = (index + 1).ToString("x7");
+                var sha = (index + 1).ToString("x40");
                 Kernel.RecordFindingEvidenceRun(Goal.Id, Tester.Id,
                     PreTesterEvidenceIndexLines.FormatMarker(new PreTesterEvidenceEntry(
                         "actionable-red", sha, "old-" + sha, ["Core.Tests:DeclaredCoreTests"], [], null,
