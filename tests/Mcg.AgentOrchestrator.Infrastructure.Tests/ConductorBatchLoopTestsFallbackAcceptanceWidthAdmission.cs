@@ -1,3 +1,4 @@
+using System.Reflection;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -182,6 +183,93 @@ public sealed class ConductorBatchLoopTestsFallbackAcceptanceWidthAdmission : Co
         Assert.Equal(0, fixture.LaunchCount(goal));
     }
 
+    [Xunit.Fact]
+    public void FreeSlot_YoungerVisitedFirst_SeniorReceivesSlot()
+    {
+        using var fixture = new AdmissionFixture();
+        var (senior, younger) = fixture.CreateVerifiedPair();
+        fixture.Driver.BeginTick(fixture.Kernel, 1);
+
+        var held = Held(fixture.Driver.AdvanceOnce(younger, Width(1)));
+        Assert.Equal(GoalLifecycleState.Verified, held.State);
+        Assert.Equal(GoalStatus.Verified, younger.Status);
+        Assert.Equal(0, fixture.LaunchCount(younger));
+        Assert.Empty(fixture.Attempts(younger));
+
+        var admitted = Held(fixture.Driver.AdvanceOnce(senior, Width(1)));
+        Assert.Equal(GoalLifecycleState.Verifying, admitted.State);
+        Assert.Equal(1, fixture.LaunchCount(senior));
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running,
+            Assert.Single(fixture.Attempts(senior)).Outcome);
+    }
+
+    [Xunit.Fact]
+    public void FreeSlot_SkippedGoal_ReasonNamesSeniorNotWidth()
+    {
+        using var fixture = new AdmissionFixture();
+        var (senior, younger) = fixture.CreateVerifiedPair();
+        fixture.Driver.BeginTick(fixture.Kernel, 1);
+
+        var held = Held(fixture.Driver.AdvanceOnce(younger, Width(1)));
+        var decision = Assert.IsType<PolicyDecisionRecord>(held.Decision);
+        Assert.Equal("Hold", decision.Action);
+        Assert.Equal(6, decision.Rung);
+        Assert.Equal("acceptance-width-admission", decision.DiscriminatingEvidence);
+        Assert.Contains(senior.Id.Value, decision.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("acceptance width", decision.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(decision.Reason, held.Reason);
+    }
+
+    [Xunit.Fact]
+    public void FreeSlot_SeniorWithLiveAttempt_AdmitsYounger()
+    {
+        using var fixture = new AdmissionFixture();
+        var (senior, younger) = fixture.CreateVerifiedPair();
+        var policy = Width(2);
+        fixture.Driver.BeginTick(fixture.Kernel, 1);
+        Assert.Equal(GoalLifecycleState.Verified, Held(fixture.Driver.AdvanceOnce(younger, policy)).State);
+
+        // Record the launch before the goal lifecycle observes it so the senior stays in the Verified set.
+        var candidate = Assert.IsType<ConductorParallelAcceptanceCandidate>(
+            fixture.Driver.TryBuildParallelAcceptanceCandidate(senior, policy, slotIndex: 0, out _));
+        var started = fixture.Coordinator.Evaluate(candidate, policy, (_, _, _, _, _) =>
+            throw new InvalidOperationException("Expected the fixture to launch an owned process."));
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, started.Kind);
+        Assert.Single(fixture.Coordinator.GetCapacityReservingAttempts([senior.Id.Value]));
+        Assert.Equal(GoalStatus.Verified, senior.Status);
+
+        var admitted = Held(fixture.Driver.AdvanceOnce(younger, policy));
+        Assert.Equal(GoalLifecycleState.Verifying, admitted.State);
+        Assert.Equal(1, fixture.LaunchCount(younger));
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running,
+            Assert.Single(fixture.Attempts(younger)).Outcome);
+    }
+
+    [Xunit.Fact]
+    public void FreeSlot_SeniorWithOperatorOwnedRepairHold_AdmitsYounger()
+    {
+        using var fixture = new AdmissionFixture(goal => (RepairBranch(goal), RepairMain));
+        var (senior, younger) = fixture.CreateVerifiedPair();
+        var policy = Width(1);
+        fixture.Driver.BeginTick(fixture.Kernel, 1);
+        Assert.Equal(GoalLifecycleState.Verified, Held(fixture.Driver.AdvanceOnce(younger, policy)).State);
+
+        fixture.SeedOperatorOwnedRepairHold(senior);
+        Assert.Null(fixture.Driver.TryBuildParallelAcceptanceCandidate(senior, policy, slotIndex: 0, out var decline));
+        Assert.Equal(SoloHoldReasons.RepairEvidenceRequired, decline);
+        Assert.Equal(GoalStatus.Verified, senior.Status);
+
+        var admitted = Held(fixture.Driver.AdvanceOnce(younger, policy));
+        Assert.Equal(GoalLifecycleState.Verifying, admitted.State);
+        Assert.Equal(1, fixture.LaunchCount(younger));
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running,
+            Assert.Single(fixture.Attempts(younger)).Outcome);
+    }
+
+    private static readonly string RepairMain = new('a', 40);
+
+    private static string RepairBranch(Goal goal) => goal.Id.Value.PadRight(40, '0');
+
     private static ConductorAutonomyPolicy Width(int width)
         => ConductorAutonomyPolicy.Conservative with { AcceptanceWidth = width };
 
@@ -317,7 +405,7 @@ public sealed class ConductorBatchLoopTestsFallbackAcceptanceWidthAdmission : Co
         internal ConductorParallelAcceptanceAttemptCoordinator Coordinator { get; }
         internal ConductorDriver Driver { get; }
 
-        internal AdmissionFixture()
+        internal AdmissionFixture(Func<Goal, (string? BranchHeadSha, string? MainHeadSha)>? resolveAcceptanceHeads = null)
         {
             Coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 _attemptRoot, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default,
@@ -332,11 +420,58 @@ public sealed class ConductorBatchLoopTestsFallbackAcceptanceWidthAdmission : Co
                 getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
                 runAcceptanceWithSlot: (_, _) => AcceptanceVerificationSummary.PassedWithNoUnmetCriteria,
                 getLandingFileScopes: _ => ["docs/test-audit/critical-lanes-2026-10.md"],
-                parallelAcceptanceAttemptCoordinator: Coordinator);
+                parallelAcceptanceAttemptCoordinator: Coordinator,
+                resolveAcceptanceHeads: resolveAcceptanceHeads);
         }
 
         internal Goal CreateGoal() => GoalLifecycleCommands.CreateAndActivateSimpleGoal(
             Kernel, DefaultAgents(), "Update docs/test-audit/critical-lanes-2026-10.md");
+
+        internal (Goal Senior, Goal Younger) CreateVerifiedPair()
+        {
+            var senior = CreateGoal();
+            var younger = CreateGoal();
+            var verifiedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            PassVerificationAt(Kernel, senior, senior.Tasks.Single(), verifiedAt);
+            PassVerificationAt(Kernel, younger, younger.Tasks.Single(), verifiedAt.AddMinutes(1));
+            Assert.Equal(GoalStatus.Verified, senior.Status);
+            Assert.Equal(GoalStatus.Verified, younger.Status);
+            return (senior, younger);
+        }
+
+        internal void SeedOperatorOwnedRepairHold(Goal goal)
+        {
+            var workspace = OrchestratorWorkspace.ForProject("fallback-width-admission", Path.Combine(_attemptRoot, "repo"),
+                dataRootDirectory: Path.Combine(_attemptRoot, "data"));
+            Directory.CreateDirectory(workspace.OrchestratorDirectory);
+            var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+            var finding = SoloRepairReplayTests.Finding() with
+            {
+                Candidate = RepairBranch(goal), Main = RepairMain, Baseline = RepairMain, Inherited = false,
+                Proof = null, Reason = "Unresolved verifier evidence"
+            };
+            store.Retain(goal.Id.Value, [finding]);
+            var pair = new SoloRepairAttributionPair(goal.Id.Value, SoloBaselineRepairStore.AttributionFindingKey(finding),
+                RepairBranch(goal), RepairMain);
+            var clock = new SoloRepairCheckTestDatabase.ManualClock();
+            var wait = new SoloRepairAttributionEvent.WaitObserved(pair, Guid.NewGuid(), finding.Reason!);
+            Assert.Equal(SoloRepairAttributionState.AttributionWaiting, SoloBaselineRepairTransitions.Apply(store, wait, clock).State);
+            clock.Advance(TimeSpan.FromDays(1));
+            Assert.Equal(SoloRepairAttributionState.AttributionEscalated,
+                SoloBaselineRepairTransitions.Apply(store, wait with { Tick = Guid.NewGuid() }, clock).State);
+
+            static GateReadyCandidateRevisionPair ReadRevisions(Goal current) => new(RepairBranch(current), RepairMain);
+            var repair = new SoloBaselineRepairCoordinator(workspace, Kernel, new ConductorDriverTests.FakeAcceptanceVerifier(),
+                ReadRevisions, _ => null, () => throw new InvalidOperationException("Unexpected repair routing."),
+                _ => new(WorkspaceExists: true), (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+                (_, _) => throw new InvalidOperationException("Unexpected repair verification."),
+                readRecheckScope: (_, _, _) => SoloRepairRecheckScope.Unknown);
+            var field = typeof(ConductorDriver).GetField(nameof(ConductorDriver._soloBaselineRepair),
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            field.SetValue(Driver, repair);
+            Driver.CohortAttributionRevisionReader = ReadRevisions;
+        }
 
         internal Goal StartOccupant()
         {
