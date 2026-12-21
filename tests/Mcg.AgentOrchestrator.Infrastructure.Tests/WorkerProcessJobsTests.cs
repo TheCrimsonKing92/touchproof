@@ -2117,48 +2117,54 @@ public sealed class WorkerProcessJobsTests : IDisposable
         }
 
         var directory = Path.Combine(Path.GetTempPath(), "mcg-worker-job-tests", Guid.NewGuid().ToString("n"));
-        var marker = Path.Combine(directory, "child-ready.pid");
+        var marker = Path.Combine(directory, "grandchild.pid");
+        var stderrPath = Path.Combine(directory, "wrapper.err");
         Directory.CreateDirectory(directory);
-        Process? wrapper = null;
         try
         {
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var watcher = new FileSystemWatcher(directory, Path.GetFileName(marker));
             watcher.Created += (_, _) => ready.TrySetResult();
             watcher.Renamed += (_, _) => ready.TrySetResult();
-            watcher.Error += (_, error) => ready.TrySetException(error.GetException());
+            watcher.Error += (_, args) => ready.TrySetException(args.GetException());
             watcher.EnableRaisingEvents = true;
 
-            wrapper = WorkerProcessJobs.StartRegisteredOrThrow(
-                CreateIsolatedDotnetProbeStartInfo(marker), "acceptance:test-slot");
-            var wrapperExit = wrapper.WaitForExitAsync();
-            if (File.Exists(marker)) ready.TrySetResult();
-            var first = await TestHangGuard.WaitAsync(Task.WhenAny(ready.Task, wrapperExit), "gate-owned child readiness");
-            if (first == wrapperExit)
-                Assert.Fail($"The probe exited before publishing its child PID. Exit code: {wrapper.ExitCode}.");
-            await ready.Task;
-
-            var childPid = int.Parse(File.ReadAllText(marker), System.Globalization.CultureInfo.InvariantCulture);
-            using var child = Process.GetProcessById(childPid);
-            _ = child.SafeHandle;
-            Assert.True(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
-            Assert.False(wrapper.HasExited);
-            Assert.False(child.HasExited);
-            WorkerProcessJobs.Release(wrapper.Id);
-
-            Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
-            await TestHangGuard.WaitAsync(Task.WhenAll(wrapperExit, child.WaitForExitAsync()), "gate-owned process tree exit");
-        }
-        finally
-        {
-            if (wrapper is not null)
+            // Suspending the managed fixture until registration keeps its descendant inside the job.
+            using var wrapper = WorkerProcessJobs.StartRegisteredWithFileCaptureOrThrow(
+                CreateIsolatedDotnetProbeStartInfo(marker),
+                Path.Combine(directory, "wrapper.out"), stderrPath, "acceptance:test-slot");
+            using var exitWait = new CancellationTokenSource();
+            try
             {
-                try { WorkerProcessJobs.TryKillOrFallback(wrapper.Id); } catch { }
-                wrapper.Dispose();
-            }
+                var wrapperExit = wrapper.WaitForExitAsync(exitWait.Token);
+                if (File.Exists(marker)) ready.TrySetResult();
+                var setup = await TestHangGuard.WaitAsync(
+                    Task.WhenAny(ready.Task, wrapperExit), "grandchild PID publication or wrapper exit");
+                await setup;
+                if (wrapper.HasExited)
+                {
+                    Assert.Fail($"Grandchild wrapper exited during setup (exit {wrapper.ExitCode}). {File.ReadAllText(stderrPath)}");
+                }
 
-            try { Directory.Delete(directory, recursive: true); } catch { }
+                Assert.True(int.TryParse(File.ReadAllText(marker), out var childPid) && childPid > 0,
+                    "Grandchild readiness file must contain a positive PID.");
+                using var child = Process.GetProcessById(childPid);
+                Assert.False(child.HasExited, "Grandchild must be running before job release.");
+                Assert.True(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
+
+                WorkerProcessJobs.Release(wrapper.Id);
+
+                Assert.False(WorkerProcessJobs.HasRegisteredJob(wrapper.Id));
+                await TestHangGuard.WaitAsync(Task.WhenAll(wrapperExit, child.WaitForExitAsync(exitWait.Token)),
+                    "released wrapper and grandchild exit");
+            }
+            finally
+            {
+                exitWait.Cancel();
+                try { WorkerProcessJobs.TryKillOrFallback(wrapper.Id); } catch { }
+            }
         }
+        finally { SharedTestSupport.RemoveTempDirectory(directory); }
     }
 
     [Xunit.Theory(DisplayName = "Conductor detach controls missing-exit requeue by worker-result evidence")]
