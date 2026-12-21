@@ -10,7 +10,7 @@ internal sealed partial class ConductorBatchLoop
         ConductorAcceptanceCapacitySnapshot activeCohorts,
         string goalId,
         int width,
-        int tick, ConductorDriver? driver = null)
+        int tick, ConductorDriver? driver = null, Func<Goal, bool>? isWaiterEligible = null)
     {
         var reservations = BuildActiveParallelAcceptanceReservations(coordinator, goals);
         if (reservations.Failure is { } capacityFailure)
@@ -33,7 +33,7 @@ internal sealed partial class ConductorBatchLoop
             return new LiveAcceptanceAdmissionDecision(true, string.Empty);
         }
 
-        return FallbackAcceptanceSeniority.Apply(DecideLiveAcceptanceAdmission(census, width), goals, reservations.Attempts, goalId, driver);
+        return FallbackAcceptanceSeniority.Apply(DecideLiveAcceptanceAdmission(census, width), goals, reservations.Attempts, goalId, driver, isWaiterEligible);
     }
 
     internal static bool MarkParallelAcceptanceStarted(

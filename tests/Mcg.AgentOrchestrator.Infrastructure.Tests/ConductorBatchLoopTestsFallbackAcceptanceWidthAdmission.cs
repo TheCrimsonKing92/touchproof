@@ -266,6 +266,47 @@ public sealed class ConductorBatchLoopTestsFallbackAcceptanceWidthAdmission : Co
             Assert.Single(fixture.Attempts(younger)).Outcome);
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData(true)]
+    [Xunit.InlineData(false)]
+    public void FreeSlot_SeniorOutOfScopeOrEscalated_AdmitsYounger(bool runOnlyYounger)
+    {
+        using var fixture = new AdmissionFixture();
+        var senior = fixture.CreateGoal();
+        var younger = fixture.CreateGoal();
+        var verifiedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        PassVerificationAt(fixture.Kernel, senior, senior.Tasks.Single(), verifiedAt);
+        Assert.Equal(GoalStatus.Verified, senior.Status);
+        if (!runOnlyYounger)
+        {
+            fixture.Kernel.RecordGoalPolicyDecision(senior.Id, "Operator review is required.",
+                new ConductorTickOutcomePayload("Escalated", "Verified", nameof(ConductorEscalationKind.AcceptanceVerificationFailed)));
+        }
+
+        var refreshed = false;
+        var loop = new ConductorBatchLoop(refreshGoalDispatchesBeforeAdvance: (kernel, goal) =>
+        {
+            Assert.Equal(younger.Id, goal.Id);
+            Assert.NotEqual(GoalStatus.Verified, goal.Status);
+            PassVerificationAt(kernel, goal, goal.Tasks.Single(), verifiedAt.AddMinutes(1));
+            refreshed = true;
+            return null;
+        });
+
+        var result = loop.Run(fixture.Kernel, fixture.Driver, Width(1), NoStopPath(),
+            maxIterations: 1, onlyGoalId: runOnlyYounger ? younger.Id.Value : null);
+
+        Assert.True(refreshed);
+        Assert.Equal(runOnlyYounger ? 0 : 1, result.Escalated);
+        Assert.Equal(GoalStatus.Verified, senior.Status);
+        Assert.Equal(0, fixture.LaunchCount(senior));
+        Assert.Empty(fixture.Attempts(senior));
+        Assert.Equal(GoalStatus.Verifying, younger.Status);
+        Assert.Equal(1, fixture.LaunchCount(younger));
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running,
+            Assert.Single(fixture.Attempts(younger)).Outcome);
+    }
+
     private static readonly string RepairMain = new('a', 40);
 
     private static string RepairBranch(Goal goal) => goal.Id.Value.PadRight(40, '0');

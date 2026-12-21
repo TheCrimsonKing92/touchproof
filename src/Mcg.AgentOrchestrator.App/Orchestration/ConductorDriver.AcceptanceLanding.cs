@@ -340,7 +340,7 @@ internal sealed partial class ConductorDriver
                 GetActiveAcceptanceCohortCapacity(),
                 goal.Id.Value,
                 Math.Min(GetAcceptanceSlotCount(goal), policy.AcceptanceWidth),
-                _conductorTick, driver: this);
+                _conductorTick, driver: this, isWaiterEligible: _isFallbackAcceptanceWaiterEligible);
             facts = facts with { AdmissionAdmitted = admission.IsAdmitted, AdmissionReason = admission.Reason };
             if (!admission.IsAdmitted)
             {
