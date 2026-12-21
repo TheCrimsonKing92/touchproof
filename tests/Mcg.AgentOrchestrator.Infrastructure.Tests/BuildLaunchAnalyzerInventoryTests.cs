@@ -80,6 +80,46 @@ public sealed class BuildLaunchAnalyzerInventoryTests
     }
 
     [Fact]
+    public void NestedIsolatedTestBuilds_CarrySharedAnalyzersOff()
+    {
+        var root = VerifiedRepositoryRoot.Find();
+        (string Path, string Start, string End, string Route)[] builds =
+        [
+            ("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/MtpTestRunnerScriptTests.cs",
+                "public static void RunManagedProjectContract(", "diagnostics.RunPhase(\"build\", buildStartInfo)",
+                @"(?m)^\s*foreach \(var argument in BuildAnalyzerArguments\.Off\)\s*\{\s*buildStartInfo\.ArgumentList\.Add\(argument\);\s*\}"),
+            ("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PreTesterResolverCorpusTests.cs",
+                "ReplayBuild StageApp(", "var app = Path.Combine(stage,",
+                """(?m)^\s*Dotnet\(checkout, root,\s*\[\s*"build",[^\]]*^\s*\.\.\s*BuildAnalyzerArguments\.Off\s*\]\);""")
+        ];
+
+        foreach (var (path, start, end, route) in builds)
+        {
+            var source = File.ReadAllText(Path.Combine(root, path));
+            var startIndex = source.IndexOf(start, StringComparison.Ordinal);
+            Assert.True(startIndex >= 0, $"{path}: missing build start anchor '{start}'");
+            var endIndex = source.IndexOf(end, startIndex + start.Length, StringComparison.Ordinal);
+            Assert.True(endIndex >= 0, $"{path}: missing build end anchor '{end}'");
+
+            var build = source[startIndex..endIndex];
+            Assert.Null(FindNestedAnalyzerArgumentFailure(path, build, route));
+            var withoutSharedArguments = build.Replace("BuildAnalyzerArguments.Off", "", StringComparison.Ordinal);
+            Assert.Equal($"{path}: missing analyzer-off arguments",
+                FindNestedAnalyzerArgumentFailure(path, withoutSharedArguments, route));
+        }
+    }
+
+    private static string? FindNestedAnalyzerArgumentFailure(string path, string build, string route)
+    {
+        if (!Regex.IsMatch(build, route))
+            return $"{path}: missing analyzer-off arguments";
+        if (Regex.Matches(build, @"\bBuildAnalyzerArguments\.Off\b").Count != 1 ||
+            Regex.IsMatch(build, @"(?:RunAnalyzers|EnforceCodeStyleInBuild)\s*=", RegexOptions.IgnoreCase))
+            return $"{path}: expected exactly one shared analyzer-off argument list";
+        return null;
+    }
+
+    [Fact]
     public void ScriptAndLauncherSites_ReferenceSharedSource()
     {
         var root = VerifiedRepositoryRoot.Find();
