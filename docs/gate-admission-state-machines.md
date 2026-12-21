@@ -274,6 +274,35 @@ Each episode binds a goal, task, latest prepared dispatch and the reservation re
 
 `ReservationBlockedStartBound` counts qualifying ticks independently of set-aside selection. The first expired tick counts as one, and the first two ticks allow the start path to proceed. On tick three the conductor rechecks the episode in the same goal state store used by dispatch-start claims. One transaction returns the task to assignment and records the typed policy decision with the goal, task, receipt and tick count. A recorded start or an outstanding start claim closes the episode to automatic re-derivation. Tick counts are local to the active conductor run.
 
+## M7. Focused-evidence attempts
+
+**States.** Requested, CapturePending, Running, Completed, Reconciled, Superseded, and Invalidated.
+
+An episode follows one requested attempt. A capture can restart within that episode when its compute inputs change. Completed attempts and their terminal dispositions are reconstructed from the existing attempt metadata. Reconciled carries one verdict: Green, ActionableRed, Inconclusive, or ApparatusFailure.
+
+| From | Event and guard | To | Owning writer and observable result |
+| --- | --- | --- | --- |
+| Requested | The next owning tick sees an eligible request after normal admission checks | CapturePending or Running | `FocusedEvidenceAttemptTransitions.Apply` starts capture preparation or takes available launch inputs. |
+| Requested or CapturePending | The request is replaced or no longer applies | Superseded or Invalidated | `FocusedEvidenceAttemptTransitions.Apply` closes the old episode. |
+| CapturePending | An owning tick sees changed compute inputs before the bound | CapturePending | `FocusedEvidenceAttemptTransitions.Apply` retains the first pending timestamp, increments the restart count, and exposes the new fingerprint. A hold reports age and whether capture is running, restarted, or completed-not-taken. |
+| CapturePending | An owning tick can take the completed capture for the current inputs | Running | `FocusedEvidenceAttemptTransitions.Apply` authorizes consumption and launch with the captured deadline. |
+| CapturePending | `PendingBound` is reached at 30 seconds from the first pending `TryTake`, including across capture restarts | Running | `FocusedEvidenceAttemptTransitions.Apply` selects `ComputeDeclaredOnly` and the existing declared maximum for launch. |
+| Running | The attempt publishes a result before the timeout disposition wins | Completed | `FocusedEvidenceAttemptTransitions.Apply` records the observed outcome and completion time. Published completion takes precedence over overdue cancellation. |
+| Running | The owning tick is past the recorded `FocusedEvidenceAttemptDeadline.BoundFor` and the holder has settled without published results | Completed | `FocusedEvidenceAttemptTransitions.Apply` selects overdue cancellation (Inconclusive). The bound uses recorded check timeout and grace plus the existing cleanup and additional execution allowances. |
+| Running or Completed | The attempt observer establishes a process or artifact failure before reconciliation | Completed | `FocusedEvidenceAttemptTransitions.Apply` records the apparatus failure and its evidence. |
+| Completed | The first owning tick whose snapshot contains the eligible completion | Reconciled | `FocusedEvidenceAttemptTransitions.Apply` stamps `ReconciledAt` with the tick time and retains the verdict. |
+| Running or Completed | The applicable candidate or request changes | Superseded or Invalidated | `FocusedEvidenceAttemptTransitions.Apply` records the successor or stale candidate disposition. |
+| Reconciled | ActionableRed recurs without a Tester dispatch or operator reset and the existing rule trips | Reconciled | `FocusedEvidenceAttemptTransitions.Apply` authorizes `PRE_TESTER_RED_LOOP` at three or more runs (repeat or grew) and at the five-run cap. The detail lists each candidate SHA and all failing identities before selections. |
+| Superseded or Invalidated | A late result arrives | Same terminal state | `FocusedEvidenceAttemptTransitions.Apply` rejects the result without changing attempt metadata. |
+
+### M7 inventory
+
+| Store or source | State and evidence | Owning writer |
+| --- | --- | --- |
+| `FocusedEvidenceDeadlineCaptureStep` | Requested, CapturePending, first pending observation, compute-input fingerprint, restarts, capture consumption and declared fallback. | `FocusedEvidenceAttemptTransitions.Apply` |
+| `ConductorParallelAcceptanceAttempts.cs` attempt metadata | Running, completion, overdue cancellation, reconciliation time, successor and stale-candidate disposition. | `FocusedEvidenceAttemptTransitions.Apply` |
+| `ConductorDriver.PreTesterDeferredEvidence.cs` timeline | ActionableRed run window, decision, round identities and selection detail. | `FocusedEvidenceAttemptTransitions.Apply` |
+
 ## M8. Merge-train failure attribution
 
 **States.** AttributionRequested, InputSelected, PrefixRunning, MemberRechecked, Escalated, Culprit, MainBaselineRed, Inconclusive, and Unavailable.
@@ -326,6 +355,7 @@ The binding is the receipt ID, train identity and attribution source. PrefixRunn
 18. **M8 skip markers.** `MergeTrainMemberRecheckSkip` also writes early-return markers for the conductor. They carry no implication and are separate from sweep outcomes.
 19. **M8 within-lane ordering.** Where older receipts lack bound rerun records, conflicting pass and fatal rows leave the run order ambiguous. The bisection drops those identities as `final-run-ambiguous` and records their TRX references.
 20. **M8 checkpoint rows.** Input and completed prefixes share the bisection outcome table under derived keys. A member sweep interrupted before persistence starts again under the next owning pass's sweep bound.
+21. **M7 operator and holder writers.** The `OperatorCancel`, `SupersededMainStop` and `HolderLease` partials retain their own stop, invalidation and holder-settlement metadata writes.
 
 ## Enforcement follow-ups
 

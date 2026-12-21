@@ -14,6 +14,7 @@ public static class OperatorIntentVerbs
     public const string DriverSessionRegister = "driver-session-register";
     public const string DriverUsageRecord = "driver-usage-record";
     public const string GateCancel = "gate-cancel";
+    public const string MainFix = "main-fix";
     public const string ObligationRebind = "obligation-rebind";
     public const string MultiRepositoryLandingRepair = "repair-multi-repository-landing";
     public const string GoalIsolation = "goal-isolation";
@@ -70,6 +71,7 @@ public sealed record DriverUsageRecordOperatorIntentPayload(string AssociationId
 public sealed record ClaudeUsageBackfillFill(
     string GoalId, DateTimeOffset DispatchedAt, long InputTokens, long CachedInputTokens, long OutputTokens);
 public sealed record GateCancelOperatorIntentPayload(string Reason, string? AttemptId);
+public sealed record MainFixOperatorIntentPayload(string Commit, string Note);
 public sealed record ObligationRebindOperatorIntentPayload(string OldClass, string NewClass, string Reason);
 
 public enum OperatorActorKind
