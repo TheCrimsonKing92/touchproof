@@ -10,12 +10,17 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Failure is monotonic in prefix length by the operator's specification ruling.
 internal static class MergeTrainPrefixBisection
 {
+    internal const string UnselectableTests = "unselectable-tests";
+    internal const string UnselectableEvidence = "unselectable";
+
     internal delegate RunResult? Runner(IReadOnlyList<MergeTrainMemberBinding> prefix, string mainRevision,
         IReadOnlyList<string> tests, CancellationToken cancellationToken);
     internal sealed record RunResult(MergeTrainReproductionAttribution.RunResult? Execution,
         IReadOnlyList<string> TrxPaths, string RunId, M8.Unavailability? Unavailable = null);
     internal sealed record Run(int PrefixLength, int Repetition, IReadOnlyList<string> Members,
         IReadOnlyList<string> Tests, string Verdict, IReadOnlyList<string> TrxPaths, string RunId);
+    internal sealed record Culprit(MergeTrainMemberBinding Member, string Source, string RecheckSource,
+        IReadOnlyList<AcceptanceTrxFailure> Failures, MergeTrainEjection Ejection);
     internal sealed record Result(string Outcome, string? Reason, MergeTrainMemberBinding? Member,
         IReadOnlyList<Run> Runs)
     {
@@ -58,13 +63,30 @@ internal static class MergeTrainPrefixBisection
             else
                 selected.Add(identity);
         }
-        var reason = selected.Count > AcceptanceFailureAttributionPlanner.MaxCandidateRerunIdentities
+        var cap = AcceptanceFailureAttributionPlanner.MaxCandidateRerunIdentities;
+        var reason = selected.Count > cap
             ? "identity-cap-exceeded" : selected.Count == 0 ? tests.Count == 0
-                ? "no-final-run-failures" : "unselectable-tests" : null;
-        return new(selected, dropped, repetitions, reason is null ? null : new(reason,
-            new Dictionary<string, string> { ["identities"] = string.Join(",", tests),
-                ["selectedCount"] = selected.Count.ToString() }));
+                ? "no-final-run-failures" : UnselectableTests : null;
+        if (reason is null) return new(selected, dropped, repetitions);
+        var evidence = new Dictionary<string, string>
+        {
+            ["identities"] = string.Join(",", tests), ["selectedCount"] = selected.Count.ToString()
+        };
+        if (reason == UnselectableTests || selected.Count > cap)
+            evidence[UnselectableEvidence] = DescribeUnselectable(
+                dropped.Skip(omitted.Count).Select(item => item.Identity).Concat(selected.Skip(cap)));
+        return new(selected, dropped, repetitions, new(reason, evidence));
     }
+
+    internal static string DescribeUnselectable(IEnumerable<string> identities) =>
+        JsonSerializer.Serialize(identities.Select(identity => new
+        {
+            identity,
+            reason = AcceptanceTrxTestIdentityResolver.NormalizeSelector(identity) != identity.Trim()
+                ? "parameterized display name"
+                : ConductorAcceptanceCohortFocusedAttribution.TrySelect([identity], []) is null
+                    ? "not fully qualified" : "capped"
+        }));
 
     internal static Result Search(M8.State state, M8.Input input, Runner? runner, Action<Run> observe,
         CancellationToken cancellationToken, M8.Persistence? persistence = null)
@@ -186,9 +208,22 @@ internal static class MergeTrainPrefixBisection
         return intersection?.Any(pair => pair.Value.Count > 0) == true;
     }
 
-    internal static MergeTrainEjection CreateEjection(MergeTrainReceipt receipt, Result result) =>
-        new(result.Member!.GoalId, MergeTrainEjectionReason.RedAttributedMember, [],
-            $"Dropped after RED receipt {receipt.ReceiptId}.\nbisection=" + JsonSerializer.Serialize(result.RoutedFailures(receipt)));
+    internal static Culprit? ResolveCulprit(Result? result, MergeTrainReceipt receipt, string workspacePath,
+        IReadOnlyList<MergeTrainMemberBinding> members)
+    {
+        if (result?.Member is { } bisected)
+            return CreateCulprit(bisected, "bisection", "bisection", result.RoutedFailures(receipt));
+        if (result is { Member: null, Outcome: "prefix-bisection unavailable", Reason: UnselectableTests } &&
+            MergeTrainPartialStackFrameAttribution.TryAttribute(receipt, workspacePath, members) is { Member: { } owner } partial)
+            return CreateCulprit(owner, MergeTrainPartialStackFrameAttribution.Source, "stack-frame", partial.RoutedFailures);
+        return null;
+
+        // Parent reconciliation reads this receipt-bound envelope for both attribution sources.
+        Culprit CreateCulprit(MergeTrainMemberBinding member, string source, string recheckSource,
+            IReadOnlyList<AcceptanceTrxFailure> failures) => new(member, source, recheckSource, failures,
+                new(member.GoalId, MergeTrainEjectionReason.RedAttributedMember, [],
+                    $"Dropped after RED receipt {receipt.ReceiptId}.\nbisection=" + JsonSerializer.Serialize(failures)));
+    }
 
     internal static IReadOnlyList<AcceptanceTrxFailure>? ReadEjectionFailures(MergeTrainReceipt receipt, string detail) =>
         MergeTrainReproductionAttribution.ReadEjectionFailures(receipt,
