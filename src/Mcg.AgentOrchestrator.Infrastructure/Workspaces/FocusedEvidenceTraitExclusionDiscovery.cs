@@ -1,3 +1,5 @@
+using System.IO.Enumeration;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using static Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
@@ -8,15 +10,18 @@ internal sealed class FocusedEvidenceTraitExclusionDiscovery
 {
     private readonly IReadOnlyList<Declaration> _declarations;
     private readonly IReadOnlyList<FocusedEvidenceUsingDirectiveFact> _globalUsings;
+    private readonly Lazy<HashSet<string>> _checkoutTypeNames;
 
     private FocusedEvidenceTraitExclusionDiscovery(IReadOnlyList<Declaration> declarations,
-        IReadOnlyList<FocusedEvidenceUsingDirectiveFact> globalUsings)
+        IReadOnlyList<FocusedEvidenceUsingDirectiveFact> globalUsings, string worktreePath)
     {
         _declarations = declarations;
         _globalUsings = globalUsings;
+        _checkoutTypeNames = new(() => ReadCheckoutTypeNames(worktreePath));
     }
 
-    private sealed record Declaration(FocusedEvidenceDeclarationFacts.DeclaredType Type, FocusedEvidenceDeclarationFacts File);
+    private sealed record Declaration(FocusedEvidenceDeclarationFacts.DeclaredType Type,
+        FocusedEvidenceDeclarationFacts File, string Path);
 
     internal static FocusedEvidenceTraitExclusionDiscovery? Read(string worktreePath, string project)
     {
@@ -24,11 +29,11 @@ internal sealed class FocusedEvidenceTraitExclusionDiscovery
         {
             var store = FocusedEvidenceDeclarationFactStore.Current;
             var files = FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(worktreePath, project)
-                .Select(path => store.Read(path, worktreePath)).ToArray();
+                .Select(path => (Path: path, Facts: store.Read(path, worktreePath))).ToArray();
             // Unrelated conditional files need not defeat the proof; inspect selected declarations below.
-            if (files.Any(file => file.ContainsDiagnostics)) return null;
-            return new(files.SelectMany(file => file.Types.Select(type => new Declaration(type, file))).ToArray(),
-                files.SelectMany(file => file.Usings).Where(item => item.IsGlobal).ToArray());
+            if (files.Any(file => file.Facts.ContainsDiagnostics)) return null;
+            return new(files.SelectMany(file => file.Facts.Types.Select(type => new Declaration(type, file.Facts, file.Path))).ToArray(),
+                files.SelectMany(file => file.Facts.Usings).Where(item => item.IsGlobal).ToArray(), worktreePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -53,7 +58,7 @@ internal sealed class FocusedEvidenceTraitExclusionDiscovery
             var className = type.Key;
             if (tokens.Any(token => token.Kind == FocusedEvidenceTokenKind.ExcludedClass &&
                 className.Contains(token.Value, StringComparison.OrdinalIgnoreCase))) continue;
-            if (type.Any(part => part.Type.HasBaseList || part.Type.Shape.HasTypeParameters ||
+            if (type.Any(part => part.Type.Shape.HasTypeParameters ||
                 part.Type.Shape.IsAbstract || part.Type.Shape.IsStructOrInterface || part.Type.Shape.IsNested ||
                 part.File.ContainsDirectives)) return null;
             var classTraits = new List<(string Key, string Value)>();
@@ -72,8 +77,84 @@ internal sealed class FocusedEvidenceTraitExclusionDiscovery
                 foreach (var exclusion in removing)
                     reasons.Add($"excluded-by-trait:{exclusion.Key}={exclusion.Value}");
             }
+            if (type.Any(part => part.Type.HasBaseList && !HasOnlyTestFreeInterfaces(part))) return null;
         }
         return discovered > 0 ? reasons.ToArray() : null;
+    }
+
+    private bool HasOnlyTestFreeInterfaces(Declaration part)
+    {
+        if (HasUsingAlias(part.File)) return false;
+        try
+        {
+            // Use the original base syntax so a base-constructor invocation cannot appear to be an interface.
+            var baseLists = CSharpSourceFileRootReader.Read(part.Path).DescendantNodes().OfType<TypeDeclarationSyntax>()
+                .Where(type => type.BaseList is not null &&
+                    FocusedEvidenceParsedRootCache.GetDeclaredTypeName(type).QualifiedName == part.Type.QualifiedName)
+                .Select(type => type.BaseList!).ToArray();
+            return baseLists.Length > 0 && baseLists.All(list => list.Types.Count > 0 && list.Types.All(entry =>
+                entry is SimpleBaseTypeSyntax { ContainsDiagnostics: false } simple &&
+                TestFreeInterfaceName(simple.Type) is { } name && !_checkoutTypeNames.Value.Contains(name)));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static string? TestFreeInterfaceName(TypeSyntax type)
+    {
+        var qualifier = type switch
+        {
+            SimpleNameSyntax => null,
+            QualifiedNameSyntax { Left: IdentifierNameSyntax identifier } => identifier.Identifier.ValueText,
+            QualifiedNameSyntax
+            {
+                Left: AliasQualifiedNameSyntax { Alias.Identifier.Text: "global", Name: IdentifierNameSyntax identifier }
+            } => identifier.Identifier.ValueText,
+            _ => string.Empty
+        };
+        var name = type is QualifiedNameSyntax qualified ? qualified.Right : type as SimpleNameSyntax;
+        return (qualifier, name?.Identifier.ValueText, name) switch
+        {
+            (null or "System", "IDisposable" or "IAsyncDisposable", IdentifierNameSyntax systemInterface) =>
+                systemInterface.Identifier.ValueText,
+            (null or "Xunit", "IAsyncLifetime", IdentifierNameSyntax lifetimeInterface) => lifetimeInterface.Identifier.ValueText,
+            (null or "Xunit", "IClassFixture", GenericNameSyntax { Arity: 1 } fixtureInterface)
+                when fixtureInterface.TypeArgumentList.Arguments[0] is not OmittedTypeArgumentSyntax => fixtureInterface.Identifier.ValueText,
+            _ => null
+        };
+    }
+
+    private static HashSet<string> ReadCheckoutTypeNames(string worktreePath)
+    {
+        var paths = new FileSystemEnumerable<string>(worktreePath, (ref FileSystemEntry entry) => entry.ToFullPath(),
+            new EnumerationOptions
+            {
+                RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false
+            })
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+                !entry.IsDirectory && entry.FileName.EndsWith(".cs", StringComparison.OrdinalIgnoreCase),
+            ShouldRecursePredicate = (ref FileSystemEntry entry) =>
+                !entry.FileName.Equals("bin", StringComparison.OrdinalIgnoreCase) &&
+                !entry.FileName.Equals("obj", StringComparison.OrdinalIgnoreCase) &&
+                !entry.FileName.Equals(".git", StringComparison.OrdinalIgnoreCase)
+        };
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            var root = CSharpSourceFileRootReader.Read(path);
+            foreach (var declaration in root.DescendantNodes(node =>
+                node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or BaseTypeDeclarationSyntax))
+            {
+                if (declaration is BaseTypeDeclarationSyntax type)
+                    names.Add(type.Identifier.ValueText);
+                else if (declaration is DelegateDeclarationSyntax @delegate)
+                    names.Add(@delegate.Identifier.ValueText);
+            }
+        }
+        return names;
     }
 
     private bool ReadAttributes(IEnumerable<FocusedEvidenceAttributeUsageFact> attributes,
