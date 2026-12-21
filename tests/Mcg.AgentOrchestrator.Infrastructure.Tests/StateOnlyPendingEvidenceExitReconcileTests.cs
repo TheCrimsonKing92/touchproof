@@ -13,34 +13,42 @@ public sealed class StateOnlyPendingEvidenceExitReconcileTests
     public async Task TerminalSweep_MissingHistory_NativeMatchesStateOnly()
     {
         var native = await RunNativeMissing();
-        Assert.Equal(native, RunStateOnlyMissing());
+        var stored = RunStateOnlyMissing();
+        Assert.Equal(native.Completion, stored.Completion);
+        Assert.Equal(native.SecondSweepRepairKinds, stored.SecondSweepRepairKinds);
     }
 
-    private static async Task<CompletionOutcome> RunNativeMissing()
+    private static async Task<(CompletionOutcome Completion, string[] SecondSweepRepairKinds)> RunNativeMissing()
     {
         using var fixture = new ExitReconcileBuildFixture();
         var invocation = await fixture.CompleteNativeDispatch();
         ApplyControl(fixture, invocation, "missing");
         Assert.Equal(1, fixture.TerminalSweep(runner: fixture.ControlledCompletionRunner()));
-        return AssertPendingCompletion(fixture);
+        return AssertMissingCompletion(fixture);
     }
 
-    private static CompletionOutcome RunStateOnlyMissing()
+    private static (CompletionOutcome Completion, string[] SecondSweepRepairKinds) RunStateOnlyMissing()
     {
         using var state = new StateOnlyExitReconcileFixture();
         var fixture = state.Inner;
-        var build = fixture.Build;
         ApplyControl(fixture, state.Seed(), "missing");
         Assert.Equal(1, fixture.TerminalSweep(runner: fixture.ControlledCompletionRunner()));
         state.AssertOnlyReservedProcessIdentities(invocationRetained: false);
+        return AssertMissingCompletion(fixture);
+    }
 
+    private static (CompletionOutcome Completion, string[] SecondSweepRepairKinds) AssertMissingCompletion(
+        ExitReconcileBuildFixture fixture)
+    {
+        var build = fixture.Build;
+        TerminalGoalSweepResult? secondSweep = null;
         var outcome = AssertPendingCompletion(fixture, afterReload: secondRunner =>
         {
             var pending = Assert.IsType<CompletionBuildEvidenceOperation>(fixture.Task.CompletionBuildEvidence);
-            var sweep = TerminalGoalSweep.Run(fixture.Kernel, fixture.Workspace.ExecutionDirectory, "main",
+            secondSweep = TerminalGoalSweep.Run(fixture.Kernel, fixture.Workspace.ExecutionDirectory, "main",
                 onlyGoalId: build.GoalId, orchestratorDirectory: fixture.Workspace.OrchestratorDirectory,
                 dispatchRunner: secondRunner);
-            Assert.All(sweep.Goals, goal => Assert.Empty(goal.Repairs));
+            Assert.Equal(new[] { build.GoalId }, secondSweep.ExplicitlySweptGoalIds);
             Assert.Equal(1, fixture.CompletionLaunches);
 
             var stored = build.Operations.Load(build.GoalId.Value).GetTask(build.GoalId, build.TaskId);
@@ -51,6 +59,10 @@ public sealed class StateOnlyPendingEvidenceExitReconcileTests
             Assert.Empty(stored.WorkerBuildInvocations);
         });
         Assert.Equal(0, outcome.StoredInvocationCount);
-        return outcome;
+        Assert.NotNull(secondSweep);
+        // Preserve one entry per reported repair so the comparison also checks multiplicity.
+        var repairKinds = secondSweep.Goals.SelectMany(goal => goal.Repairs)
+            .Select(repair => repair.Kind).Order(StringComparer.Ordinal).ToArray();
+        return (outcome, repairKinds);
     }
 }
