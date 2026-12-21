@@ -15,7 +15,9 @@ internal sealed class AcceptanceBalancedLaneReplay
     internal sealed record GateInput(string GateId, string ReceiptsPath, LaneInput[] Lanes,
         AcceptanceTestClassDescriptor[]? Classes = null, int? SlotCount = null);
     internal sealed record LaneResult(string Lane, double ActualWallSeconds, double PredictedWallSeconds);
-    internal sealed record Result(string GateId, IReadOnlyList<LaneResult> Lanes, double NewMaxPredictedWallSeconds);
+    internal sealed record PlannedLaneLaunches(string Lane, decimal Launches, double PredictedWallSeconds);
+    internal sealed record Result(string GateId, IReadOnlyList<LaneResult> Lanes, double NewMaxPredictedWallSeconds,
+        IReadOnlyList<PlannedLaneLaunches> PlannedLanes, double LaunchUnawareMaxPredictedWallSeconds);
 
     internal Result Read(string manifestPath)
     {
@@ -52,9 +54,11 @@ internal sealed class AcceptanceBalancedLaneReplay
             throw new InvalidDataException("Receipt lanes do not match TRX lane bindings.");
         var measurements = new Dictionary<string, AcceptanceLaneWallModel.Input>(StringComparer.Ordinal);
         var membership = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var summaryPaths = new List<string>();
         foreach (var lane in gate.Lanes)
         {
             var paths = lane.TrxPaths.Select(path => Path.GetFullPath(path, directory)).ToArray();
+            summaryPaths.AddRange(paths.Select(path => Path.ChangeExtension(path, ".launch-lock-summary.txt")));
             var identities = paths.SelectMany(path => ValidateTimes(path, receipts[lane.Name].Wall))
                 .ToHashSet(StringComparer.Ordinal);
             var timing = LaneSlotTimingReader.Read(paths);
@@ -92,10 +96,16 @@ internal sealed class AcceptanceBalancedLaneReplay
                     group.First().Collection is not null));
             return new LaneResult(lane.Name, receipts[lane.Name].Wall, model.Predict(units));
         }).ToArray();
-        var layout = AcceptanceBalancedLanePacker.Pack(classes,
-            measurements.ToDictionary(pair => pair.Key, pair => pair.Value.Seconds, StringComparer.Ordinal),
-            new() { LaneCount = gate.Lanes.Length }, measurements);
-        return new(gate.GateId, rows, layout.Lanes.Max(lane => lane.PredictedWallSeconds));
+        var medians = measurements.ToDictionary(pair => pair.Key, pair => pair.Value.Seconds, StringComparer.Ordinal);
+        var settings = new AcceptanceBalancedLanePoolSettings { LaneCount = gate.Lanes.Length };
+        var launchCosts = AcceptanceClassLaunchCosts.ReadFiles(summaryPaths);
+        var launchUnaware = AcceptanceBalancedLanePacker.Pack(classes, medians, settings, measurements);
+        var layout = launchCosts.IsEmpty ? launchUnaware :
+            AcceptanceBalancedLanePacker.Pack(classes, medians, settings, measurements, launchCosts);
+        var plannedLanes = layout.Lanes.Select(lane => new PlannedLaneLaunches(lane.Name,
+            lane.Members.Sum(launchCosts.LaunchesFor), lane.PredictedWallSeconds)).ToArray();
+        return new(gate.GateId, rows, plannedLanes.Max(lane => lane.PredictedWallSeconds), plannedLanes,
+            launchUnaware.Lanes.Max(lane => lane.PredictedWallSeconds));
     }
 
     private static IReadOnlySet<string> ValidateTimes(string path, double wall)

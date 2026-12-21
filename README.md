@@ -85,7 +85,7 @@ Start with the [operator runbook](docs/operator-runbook.md) for setup, operation
 ## Projects
 
 The current project inventory is derived from `src/**/*.csproj` (5 production projects) and
-`tests/**/*.csproj` (17 test/support projects). See the
+`tests/**/*.csproj` (18 test/support projects). See the
 [architecture map](docs/architecture.md) for the dependency graph, state ownership, current seams,
 and the separately labelled modular-monolith target.
 
@@ -114,6 +114,7 @@ and the separately labelled modular-monolith target.
 | `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/NativeArgumentProbe/Mcg.AgentOrchestrator.NativeArgumentProbe.csproj` | Apphost fixture for package-helper arguments and byte streams. | Product tooling or a standalone test suite. |
 | `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/SupervisorLaunchProbe/Mcg.AgentOrchestrator.SupervisorLaunchProbe.csproj` | Executable fixture for Windows launch-authority comparisons and real supervisor handoff lifetime tests. | Product hosting or general test execution. |
 | `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/WorktreeSerializationProbe/Mcg.AgentOrchestrator.WorktreeSerializationProbe.csproj` | Executable fixture for cross-process worktree creation and deterministically paused git checkout tests. | Product hosting or general test execution. |
+| `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/LaunchBenchmarkHelper/Mcg.AgentOrchestrator.LaunchBenchmarkHelper.csproj` | Executable fixture for measuring Windows process-launch strategies. | Product hosting or general test execution. |
 <!-- current-project-inventory:end -->
 
 `scripts/OrchestratorSqliteTools/OrchestratorSqliteTools.csproj` and
