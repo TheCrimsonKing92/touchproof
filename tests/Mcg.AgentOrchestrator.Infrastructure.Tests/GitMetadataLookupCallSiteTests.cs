@@ -44,13 +44,14 @@ public sealed class GitMetadataLookupCallSiteTests
         fixture.Crosswalk.Git("worktree", "add", "-b", GoalRepositoryWorktreeLayout.BranchName(goal.Id, "crosswalk"),
             checkout, "main");
         var admin = GitWorkspaceLaunchFixture.AdminDirectory(checkout);
-        // The final marker makes preflight refuse after all six path lookups, before repair mutates refs.
+        // The final marker makes preflight refuse before repair mutates refs.
         File.WriteAllText(Path.Combine(admin, "rebase-apply"), string.Empty);
         var store = new MultiRepositoryLandingRecordStore(fixture.Workspace.OrchestratorDirectory);
         store.Write(new MultiRepositoryLandingFailure(goal.Id, "fixture-tuple", "default", "fixture",
             new Dictionary<string, IReadOnlyList<string>> { ["crosswalk"] = [fixture.Crosswalk.Git("rev-parse", "main")] },
             [], DateTimeOffset.UnixEpoch));
         var observedPaths = new List<string>();
+        var observedStatus = new List<(string Root, bool Succeeded, string Output)>();
         using var runner = LandingExecutor.UseGitRunner((root, arguments) =>
         {
             if (arguments.Contains("--git-path"))
@@ -58,7 +59,10 @@ public sealed class GitMetadataLookupCallSiteTests
                 Assert.Equal(Path.GetFullPath(checkout), Path.GetFullPath(root));
                 observedPaths.Add(arguments[^1]);
             }
-            return GitCli.Run(root, arguments);
+            var gitResult = GitCli.Run(root, arguments);
+            if (arguments[0] == "status")
+                observedStatus.Add((Path.GetFullPath(root), gitResult.Succeeded, gitResult.Output.Trim()));
+            return gitResult;
         });
         using var recording = new GitWorkspaceLaunchFixture.Recording();
 
@@ -66,11 +70,17 @@ public sealed class GitMetadataLookupCallSiteTests
 
         Assert.False(result.Repaired);
         Assert.Equal("workspace-dirty", result.Reason);
-        Assert.Equal(new[] { "MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD", "sequencer", "rebase-merge", "rebase-apply" },
-            observedPaths);
+        Assert.Equal((Path.GetFullPath(checkout), true, string.Empty), Assert.Single(observedStatus));
+        Assert.Empty(observedPaths);
         _ = recording.Close(null);
         Assert.DoesNotContain(recording.Arguments, IsPathLookup);
         Assert.Contains(recording.Arguments, arguments => arguments[0] == "status");
+
+        var markerNames = new[] { "MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD", "sequencer", "rebase-merge", "rebase-apply" };
+        var markerPaths = GitInProgressOperationProbe.MarkerPaths(checkout,
+            (_, arguments) => throw new InvalidOperationException("Unexpected marker fallback: " + string.Join(' ', arguments)),
+            Environment.GetEnvironmentVariable);
+        Assert.Equal(markerNames.Select(name => Path.Combine(admin, name)), markerPaths.Select(Path.GetFullPath));
     }
 
     [Fact]
