@@ -208,6 +208,28 @@ internal static class GitCli
             Volatile.Read(ref CompletionObserver), TimeProvider.System,
             configureStart: start => start.StandardOutputEncoding = Encoding.UTF8);
 
+    internal static string[] GetRelativeWorktreeGitArguments(string workingDirectory)
+    {
+        if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("GIT_DIR") is not null ||
+            Environment.GetEnvironmentVariable("GIT_WORK_TREE") is not null)
+            return [];
+
+        // Git for Windows rejects explicit GIT_DIR values longer than PATH_MAX - 40, including
+        // the directory that git merge passes to its stash child. Git first discovers and checks
+        // the checkout normally; use a shorter spelling of that same directory for the merge.
+        const int maxGitDirectoryBytes = 220;
+        var discovered = RunWithUtf8Output(workingDirectory, "rev-parse", "--absolute-git-dir");
+        var absolute = discovered.Output.TrimEnd('\r', '\n');
+        if (!discovered.Succeeded || discovered.DrainTimedOut || !Path.IsPathFullyQualified(absolute) ||
+            Encoding.UTF8.GetByteCount(absolute) <= maxGitDirectoryBytes)
+            return [];
+
+        var relative = Path.GetRelativePath(workingDirectory, absolute).Replace('\\', '/');
+        return !Path.IsPathFullyQualified(relative) && Encoding.UTF8.GetByteCount(relative) <= maxGitDirectoryBytes
+            ? [$"--git-dir={relative}", "--work-tree=."]
+            : [];
+    }
+
     internal static GitResult RunWithRawUtf8Output(string workingDirectory, params string[] args) =>
         RunWithRawUtf8Output(workingDirectory, null, args);
 
