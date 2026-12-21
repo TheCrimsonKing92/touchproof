@@ -2461,7 +2461,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         foreach (var retained in retainedStreams)
         {
             var now = _timeProvider.GetUtcNow();
-            var reason = retained.Reason.Replace('\r', ' ').Replace('\n', ' ');
+            var reason = OneLineText.Flatten(retained.Reason,
+                new OneLineTextOptions(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false));
             EmitGateProgress(new AcceptanceGateProgress(goalId?.Value, "trx-stream-retained", check.Name,
                 stableSlotIndex, Environment.ProcessId, result.ChildProcessId, now - elapsed.Elapsed, now, now, elapsed.Elapsed, 0, string.Empty),
                 $"path={QuoteProgressToken(retained.Path)} reason={QuoteProgressToken(reason)}");
