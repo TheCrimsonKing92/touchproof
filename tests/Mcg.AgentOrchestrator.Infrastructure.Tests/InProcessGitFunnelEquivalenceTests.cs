@@ -321,6 +321,84 @@ public sealed class InProcessGitFunnelEquivalenceTests
         });
     }
 
+    [Fact]
+    public void CopiedSeed_MatchesRealGitSetup_LaunchesNoGitAndStaysIsolatedWhenDirtied()
+    {
+        WithRepository(root =>
+        {
+            var direct = Path.Combine(root, "direct");
+            var first = Path.Combine(root, "first");
+            var second = Path.Combine(root, "second");
+            Directory.CreateDirectory(direct);
+            using (var counter = CountGitProbeLaunches())
+            {
+                BuildSeedWithRealGit(direct);
+                Assert.Equal(4, counter.Count);
+            }
+
+            CopyWithoutLaunches(first);
+            CompareGitOutput("fsck", "--strict");
+            var head = CompareGitOutput("rev-parse", "--verify", "HEAD");
+            CompareGitOutput("rev-parse", "--verify", "HEAD^{tree}");
+            CompareGitOutput("ls-files", "--stage");
+            CompareGitOutput("status", "--porcelain=v2", "--branch");
+            CompareGitOutput("config", "--local", "--list");
+            var identity = CompareGitOutput("log", "-1", "--format=%an <%ae> %ai%n%cn <%ce> %ci");
+            const string seedIdentity = "Funnel Tests <funnel@example.com> 2026-01-02 03:04:05 +0230\n";
+            Assert.Equal(seedIdentity + seedIdentity, identity);
+            foreach (var path in new[] { ".git/config", ".git/logs/HEAD", ".git/logs/refs/heads/main" })
+            {
+                Assert.Equal(File.ReadAllBytes(Path.Combine(direct, path)), File.ReadAllBytes(Path.Combine(first, path)));
+            }
+
+            var original = InProcessGitFunnelEquivalenceSeedTemplate.ReadFiles();
+            var tracked = Path.Combine(first, "tracked.txt");
+            File.WriteAllText(tracked, "tracked\n");
+            RealGit(first, "add", "tracked.txt");
+            RealGitWithFixedEnvironment(first, "commit", "-m", "Track isolation file");
+            File.WriteAllText(tracked, "modified\n");
+            RealGit(first, "add", "tracked.txt");
+            File.WriteAllText(Path.Combine(first, "extra.txt"), "untracked\n");
+            RealGit(first, "config", "user.name", "Isolated Funnel Tests");
+
+            Assert.NotEqual(head, RealGit(first, "rev-parse", "--verify", "HEAD"));
+            Assert.Equal("tracked\n", RealGit(first, "show", "HEAD:tracked.txt"));
+            Assert.Equal("modified\n", RealGit(first, "show", ":tracked.txt"));
+            Assert.Contains("? extra.txt\n", RealGit(first, "status", "--porcelain=v2"), StringComparison.Ordinal);
+            Assert.Equal("Isolated Funnel Tests\n", RealGit(first, "config", "--local", "--get", "user.name"));
+
+            CopyWithoutLaunches(second);
+            var templateAfterMutation = InProcessGitFunnelEquivalenceSeedTemplate.ReadFiles();
+            var secondPaths = Directory.EnumerateFiles(second, "*", SearchOption.AllDirectories)
+                .Select(path => Path.GetRelativePath(second, path)).Order(StringComparer.Ordinal);
+            Assert.Equal(original.Keys, secondPaths);
+            Assert.Equal(original.Keys, templateAfterMutation.Keys);
+            foreach (var (path, bytes) in original)
+            {
+                Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(second, path)));
+                Assert.Equal(bytes, templateAfterMutation[path]);
+            }
+
+            string CompareGitOutput(params string[] args)
+            {
+                var expected = RealGitWithFixedEnvironment(direct, args);
+                var actual = RealGitWithFixedEnvironment(first, args);
+                Assert.Equal(expected.StandardOutput, actual.StandardOutput);
+                Assert.Equal(expected.StandardError, actual.StandardError);
+                return expected.StandardOutput;
+            }
+        });
+
+        static void CopyWithoutLaunches(string destination)
+        {
+            using var counter = CountGitProbeLaunches();
+            using var observation = InProcessGitFunnel.Observe(realOnly: true);
+            BuildSeed(destination);
+            Assert.Equal(0, counter.Count);
+            Assert.Empty(observation.Launched);
+        }
+    }
+
     private sealed record ScriptResult((int? Exit, string Output)[] Calls, string Head, string Status, string Index,
         SortedDictionary<string, byte[]> InitFiles, string[] ReflogSubjects, string[] Served, int Launched);
 
@@ -523,7 +601,9 @@ public sealed class InProcessGitFunnelEquivalenceTests
         return new(calls.ToArray(), head, status, index, initFiles, subjects, serving.Served, launched);
     }
 
-    private static void BuildSeed(string root)
+    private static void BuildSeed(string root) => InProcessGitFunnelEquivalenceSeedTemplate.CopyTo(root);
+
+    internal static void BuildSeedWithRealGit(string root)
     {
         using var real = InProcessGitFunnel.Observe(realOnly: true);
         foreach (var args in new[] { new[] { "init", "-b", "main" }, ["config", "user.name", "Funnel Tests"],
