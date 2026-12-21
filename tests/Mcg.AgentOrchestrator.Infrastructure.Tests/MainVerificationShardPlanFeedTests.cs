@@ -174,19 +174,107 @@ public sealed class MainVerificationShardPlanFeedTests
             Assert.Single(progress), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("System.IDisposable")]
+    [InlineData("System.IAsyncDisposable")]
+    [InlineData("Xunit.IAsyncLifetime")]
+    [InlineData("Xunit.IClassFixture<object>")]
+    [InlineData("global::System.IDisposable")]
+    [InlineData("@IDisposable, global::@Xunit.@IClassFixture<object>")]
+    public void SupportedTestFreeInterfaceHostOnlyClassIsLeftOutOfANonNullPlan(string interfaces)
+    {
+        using var fixture = new Fixture();
+        var commit = fixture.Commit($$"""
+            using System;
+            namespace Example;
+            public sealed class AGreenTests { [Xunit.Fact] public void Runs() {} }
+            public sealed class HostOnlyTests : {{interfaces}}
+            {
+                [Xunit.Fact, Xunit.Trait("Category", "HostIntegration")] public void HostTest() {}
+                public void Dispose() {}
+                public System.Threading.Tasks.ValueTask DisposeAsync() => default;
+                public System.Threading.Tasks.ValueTask InitializeAsync() => default;
+            }
+            """);
+        fixture.RecordCosts("sample", (Green, 10));
+        var progress = new List<string>();
+
+        var plan = MainVerificationShardPlanFeed.ForWorkspace(fixture.Workspace, progress.Add).Plan(commit);
+
+        Assert.True(plan is not null, string.Join(Environment.NewLine, progress));
+        var classes = plan.SelectMany(shard => shard.Classes).ToArray();
+        Assert.Equal(Green, Assert.Single(classes));
+        Assert.DoesNotContain(HostOnly, classes);
+        Assert.Empty(progress);
+    }
+
     [Fact]
     public void IndeterminateHostOnlyClassFallsBackWithInventoryDiagnostic()
     {
         using var fixture = new Fixture();
         var commit = fixture.Commit("""
             namespace Example;
+            public abstract class HostBase {}
             public sealed class AGreenTests { [Xunit.Fact] public void Runs() {} }
-            public sealed class HostOnlyTests : System.IDisposable
+            public sealed class HostOnlyTests : HostBase
+            {
+                [Xunit.Fact, Xunit.Trait("Category", "HostIntegration")] public void HostTest() {}
+            }
+            """);
+        fixture.RecordCosts("sample", (Green, 10));
+        var progress = new List<string>();
+
+        Assert.Null(MainVerificationShardPlanFeed.ForWorkspace(fixture.Workspace, progress.Add).Plan(commit));
+
+        var fallback = Assert.Single(progress);
+        Assert.StartsWith($"MAIN_VERIFICATION_SHARD_PLAN result=fallback commit={commit} reason=inventory:", fallback);
+        Assert.Contains(HostOnly, fallback, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("IDisposable", "namespace Example { public interface IDisposable {} }", false)]
+    [InlineData("System.IDisposable", "namespace Other { public interface IDisposable {} }", false)]
+    [InlineData("System.IDisposable", "namespace Other { public class Outer { public enum IDisposable { Value } } }", true)]
+    [InlineData("System.IDisposable", "namespace Other { public delegate void IDisposable<T>(); }", true)]
+    [InlineData("System.IDisposable", """
+        #if DEBUG
+        namespace Other { public interface IDisposable {} }
+        #endif
+        """, true)]
+    [InlineData("System.IDisposable", """
+        namespace Other;
+        #if OUTER
+        public interface
+        #if FIRST
+        IOther {}
+        #elif INNER
+        @IDisposable {}
+        #else
+        IFallback {}
+        #endif
+        #endif
+        """, true)]
+    public void LookalikeDisposableInterfaceCannotProveHostOnlyExclusion(
+        string baseType, string declaration, bool outsideTestProject)
+    {
+        using var fixture = new Fixture();
+        if (outsideTestProject)
+        {
+            var directory = Path.Combine(fixture.Workspace.ExecutionDirectory, "config");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "Lookalike.g.cs"), declaration);
+        }
+
+        var commit = fixture.Commit($$"""
+            namespace Example;
+            public sealed class AGreenTests { [Xunit.Fact] public void Runs() {} }
+            public sealed class HostOnlyTests : {{baseType}}
             {
                 [Xunit.Fact, Xunit.Trait("Category", "HostIntegration")] public void HostTest() {}
                 public void Dispose() {}
             }
-            """);
+            """, helperSource: outsideTestProject ? null : declaration);
+        fixture.RecordCosts("sample", (Green, 10));
         var progress = new List<string>();
 
         Assert.Null(MainVerificationShardPlanFeed.ForWorkspace(fixture.Workspace, progress.Add).Plan(commit));
