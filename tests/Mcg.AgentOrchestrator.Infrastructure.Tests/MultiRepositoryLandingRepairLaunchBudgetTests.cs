@@ -22,7 +22,7 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         var cases = DiscoverLandingRepairCases().OrderBy(testCase => testCase.Name, StringComparer.Ordinal).ToArray();
         var caseNames = cases.Select(testCase => testCase.Name).ToHashSet(StringComparer.Ordinal);
         Assert.Equal(cases.Length, caseNames.Count);
-        Assert.Equal(18, cases.Length);
+        Assert.Equal(19, cases.Length); // The 18 pinned cases and the setup regression.
         Assert.All(BaselineCases, name => Assert.Contains(name, caseNames));
 
         // Baseline and candidate use the same warm-seed, sequential, in-process replay.
@@ -45,33 +45,31 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         var output = TestContext.Current.TestOutputHelper!;
         var total = 0;
         var totalsByForm = new SortedDictionary<string, int>(StringComparer.Ordinal);
-        var unattributed = 0;
+        var commandIndex = GitCli.HardeningArguments.Count;
         foreach (var (name, method, arguments) in cases)
         {
             var forms = new SortedDictionary<string, int>(StringComparer.Ordinal);
-            using var observer = FixtureGitLaunchBudget.ObserveThreadStarts(start =>
-            {
-                if (start.ArgumentList is ["rev-parse", ..])
-                {
-                    var form = "rev-parse " + string.Join(' ', start.ArgumentList.Skip(1).Select(NormalizeArgument));
-                    forms[form] = forms.GetValueOrDefault(form) + 1;
-                }
-            });
             var launches = new GitLaunches();
             using (launches)
+            using (FixtureGitLaunchBudget.ObserveThreadStarts(start =>
+            {
+                if (start.ArgumentList.Count <= commandIndex || start.ArgumentList[commandIndex] != "rev-parse")
+                    return;
+                var form = "rev-parse " + string.Join(' ', start.ArgumentList.Skip(commandIndex + 1).Select(NormalizeArgument));
+                forms[form] = forms.GetValueOrDefault(form) + 1;
+            }))
                 method.Invoke(new MultiRepositoryLandingRepairTests(seed), BindingFlags.DoNotWrapExceptions,
                     binder: null, parameters: arguments, culture: null);
 
-            var count = launches.Commands.Length;
+            var commands = launches.Commands;
+            var count = commands.Length;
+            Assert.Equal(commands.Count(command => command == "rev-parse"), forms.Values.Sum());
             output.WriteLine($"GitLaunches {nameof(MultiRepositoryLandingRepairTests)}.{name} = {count}");
             foreach (var (form, launchesForForm) in forms)
             {
                 output.WriteLine($"  {form} = {launchesForForm}");
                 totalsByForm[form] = totalsByForm.GetValueOrDefault(form) + launchesForForm;
             }
-            var unobserved = launches.Commands.Count(command => command == "rev-parse") - forms.Values.Sum();
-            if (unobserved != 0) output.WriteLine($"  rev-parse unattributed = {unobserved}");
-            unattributed += unobserved;
             total += count;
         }
 
@@ -79,7 +77,6 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         output.WriteLine("rev-parse totals by form");
         foreach (var (form, count) in totalsByForm)
             output.WriteLine($"  {form} = {count}");
-        output.WriteLine($"  rev-parse unattributed = {unattributed}");
         output.WriteLine(Baseline);
         Assert.InRange(total, 1, LaunchCeiling - 1);
     }
@@ -97,18 +94,24 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         var totalLine = Assert.Single(lines, line => line.StartsWith(CensusTotalPrefix, StringComparison.Ordinal));
         var fields = totalLine[CensusTotalPrefix.Length..].Split("; ");
         Assert.Equal(2, fields.Length);
-        Assert.Equal("cases = 18", fields[1]);
+        Assert.Equal("cases = 19", fields[1]);
         var total = int.Parse(fields[0], System.Globalization.CultureInfo.InvariantCulture);
         Assert.InRange(total, 1, LaunchCeiling - 1);
+        var casePrefix = $"GitLaunches {nameof(MultiRepositoryLandingRepairTests)}.";
+        var caseRows = lines.Where(line => line.StartsWith(casePrefix, StringComparison.Ordinal)).ToArray();
+        Assert.Equal(19, caseRows.Length);
         var caseTotal = 0;
-        foreach (var name in BaselineCases)
+        foreach (var (name, _, _) in DiscoverLandingRepairCases())
         {
-            var prefix = $"GitLaunches {nameof(MultiRepositoryLandingRepairTests)}.{name} = ";
-            var row = Assert.Single(lines, line => line.StartsWith(prefix, StringComparison.Ordinal));
+            var prefix = $"{casePrefix}{name} = ";
+            var row = Assert.Single(caseRows, line => line.StartsWith(prefix, StringComparison.Ordinal));
             caseTotal += int.Parse(row[prefix.Length..], System.Globalization.CultureInfo.InvariantCulture);
         }
         Assert.Equal(total, caseTotal);
-        Assert.Contains("rev-parse totals by form", lines);
+        var formHeader = Array.IndexOf(lines, "rev-parse totals by form");
+        Assert.True(formHeader >= 0);
+        Assert.Contains(lines.Skip(formHeader + 1),
+            line => line.StartsWith("  rev-parse ", StringComparison.Ordinal));
         Assert.Contains(Baseline, lines);
     }
 
