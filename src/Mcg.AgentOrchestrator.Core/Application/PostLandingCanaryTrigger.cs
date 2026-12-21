@@ -163,6 +163,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceSelectedExecutionSession",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceSourceMutation",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceStartupContractValidator",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceStreamCleanupLedger",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceStructuralCoverageEvaluator",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceStructuralCoveragePartitionPlan",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceTestInventorySource",

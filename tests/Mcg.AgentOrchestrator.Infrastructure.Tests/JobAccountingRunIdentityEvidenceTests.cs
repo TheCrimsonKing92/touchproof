@@ -308,8 +308,14 @@ public sealed class JobAccountingRunIdentityEvidenceTests
                     try { RunChild(); }
                     finally
                     {
-                        try { process.Release(out accounting); }
+                        try { _ = ReleaseRegistration(process); }
                         finally { process.Dispose(); }
+                    }
+
+                    bool ReleaseRegistration(RegisteredOwnedProcess ownedProcess)
+                    {
+                        _ = ownedProcess.Release(out accounting, out var exitConfirmed);
+                        return exitConfirmed;
                     }
                 }
             }
@@ -345,6 +351,9 @@ public sealed class JobAccountingRunIdentityEvidenceTests
 
         Assert.True(ProcessInvokerChainReleasesInFinally(invoker, processRunner, captureLimit,
             workerProcessJobs, ownedProcessGroup, out var failure), failure);
+        Assert.False(ProcessInvokerChainReleasesInFinally(
+            invoker.Replace("_ = ownedProcess.Release(out accounting, out var exitConfirmed);", ""),
+            processRunner, captureLimit, workerProcessJobs, ownedProcessGroup, out _));
         Assert.False(ProcessInvokerChainReleasesInFinally(invoker.Replace("process.Dispose();", ""),
             processRunner, captureLimit, workerProcessJobs, ownedProcessGroup, out _));
         var disposeInTry = invoker.Replace("process.Dispose();", "")
@@ -913,8 +922,10 @@ public sealed class JobAccountingRunIdentityEvidenceTests
                             HasGuid(initializer.Value))) &&
                     method.DescendantNodes().OfType<FinallyClauseSyntax>().Any(clause =>
                         clause.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(call =>
-                            call.Expression.ToString() == "process.Release" &&
-                            call.ArgumentList.Arguments.FirstOrDefault()?.RefKindKeyword.IsKind(SyntaxKind.OutKeyword) == true)) &&
+                            HasTokens(call, "ReleaseRegistration(process)"))) &&
+                    method.DescendantNodes().OfType<LocalFunctionStatementSyntax>().Any(local =>
+                        local.Identifier.ValueText == "ReleaseRegistration" &&
+                        HasTokens(local, "ownedProcess.Release(out accounting, out var exitConfirmed)")) &&
                     method.DescendantNodes().OfType<FinallyClauseSyntax>().Any(clause =>
                         clause.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(call =>
                             call.Expression.ToString() == "process.Dispose" && call.ArgumentList.Arguments.Count == 0)))),

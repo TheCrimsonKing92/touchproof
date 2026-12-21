@@ -198,6 +198,14 @@ internal sealed class RegisteredOwnedProcess : IDisposable
         }
     }
 
+    internal bool WaitForOwnedTreeExit(TimeSpan timeout)
+    {
+        if (!OwnsRegisteredJob)
+            throw new InvalidOperationException("Cannot wait for an owned tree after its registration was released.");
+
+        return _registration.Group.WaitForExit(timeout);
+    }
+
     internal void Kill(bool entireProcessTree)
     {
         if (Volatile.Read(ref _registrationReleased) == 0)
@@ -302,9 +310,12 @@ internal sealed class RegisteredOwnedProcess : IDisposable
         }
     }
 
-    internal bool Release(out WorkerProcessJobAccounting? accounting)
+    internal bool Release(out WorkerProcessJobAccounting? accounting) => Release(out accounting, out _);
+
+    internal bool Release(out WorkerProcessJobAccounting? accounting, out bool jobExitConfirmed)
     {
         accounting = null;
+        jobExitConfirmed = false;
         if (Interlocked.Exchange(ref _registrationReleased, 1) != 0)
         {
             return false;
@@ -314,7 +325,8 @@ internal sealed class RegisteredOwnedProcess : IDisposable
             _processId,
             _registration,
             _lifecycleAuthority,
-            out accounting);
+            out accounting,
+            out jobExitConfirmed);
         return true;
     }
 
@@ -613,7 +625,7 @@ public static partial class WorkerProcessJobs
     private static string SanitizeDiagnostic(string value) =>
         OneLineText.Flatten(value).Trim();
 
-    private static bool TryKillMatchedProcess(Process? process)
+    private static bool TryKillMatchedProcess(Process? process, bool allowExitedRoot = false)
     {
         if (process is null)
         {
@@ -622,7 +634,7 @@ public static partial class WorkerProcessJobs
 
         try
         {
-            if (process.HasExited)
+            if (!allowExitedRoot && process.HasExited)
             {
                 return false;
             }
@@ -1759,9 +1771,11 @@ public static partial class WorkerProcessJobs
         int processId,
         RegisteredJob registration,
         object lifecycleAuthority,
-        out WorkerProcessJobAccounting? accounting)
+        out WorkerProcessJobAccounting? accounting,
+        out bool jobExitConfirmed)
     {
         accounting = null;
+        jobExitConfirmed = false;
         if (!registration.IsAuthorizedBy(lifecycleAuthority))
         {
             throw new InvalidOperationException(
@@ -1785,7 +1799,8 @@ public static partial class WorkerProcessJobs
                 kill: true,
                 captureAccounting: true,
                 preferDuplicate: false,
-                out accounting);
+                out accounting,
+                out jobExitConfirmed);
         }
     }
 
@@ -2516,7 +2531,9 @@ public static partial class WorkerProcessJobs
         // Pin the original process before taskkill so a failed attempt cannot redirect the
         // in-process fallback to a recycled PID.
         using var target = TryRetainProcessForExitWait(processId);
-        return tryTaskkillProcessTree(processId) || TryKillMatchedProcess(target);
+        // A failed taskkill can leave children running after the root exits. The retained
+        // handle still lets the managed tree kill find those children.
+        return tryTaskkillProcessTree(processId) || TryKillMatchedProcess(target, allowExitedRoot: true);
     }
 
     private static bool TryTaskkillProcessTree(int processId)
@@ -2549,7 +2566,7 @@ public static partial class WorkerProcessJobs
                 return false;
             }
 
-            return process.ExitCode == 0 || !IsProcessRunning(processId);
+            return process.ExitCode == 0;
         }
         catch
         {
