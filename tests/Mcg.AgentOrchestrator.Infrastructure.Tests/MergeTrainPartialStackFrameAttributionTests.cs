@@ -13,7 +13,9 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
     private const string BalancedReach = BalancedClass + ":reach";
     private const string OwnedIdentity = BalancedClass + "." + BalancedMethod;
     private const string QuotedIdentity = OwnedIdentity + " (state: \"reconciled\")";
+    private const string UnselectableOwnedIdentity = BalancedClass + "<int>." + BalancedMethod + "(state: \"reconciled\")";
     private const string ReuseIdentity = "Ns.WorkerBuildTreeOutputReuseTests.ReusesOutput";
+    private const string UnselectableReuseIdentity = "Ns.WorkerBuildTreeOutputReuseTests<int>.ReusesOutput(reuse: true)";
     private const string UnqualifiedIdentity = "UnqualifiedFailure";
     private const string UnchangedPath = "tests/Fixture/WorkerBuildTreeOutputReuseTests.cs";
     private const string ThrowPath = "tests/Mcg.AgentOrchestrator.Dashboard.Tests/Thrower.cs";
@@ -58,7 +60,7 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
     [Fact]
     public void ReplayTrain1197e550_AttributesThirdMemberAndLeavesOthersEligible()
     {
-        WithTrain(QuotedIdentity, ReuseIdentity + "(reuse: true)", train =>
+        WithTrain(UnselectableOwnedIdentity, UnselectableReuseIdentity, train =>
         {
             Assert.Equal(2, train.FailedReceipt.GateTestResultPaths.Count);
             Assert.Equal(0, train.PrefixCalls);
@@ -108,7 +110,7 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
     public void ConductorAppliesPartialAttributionOnlyForUnselectableTests(bool unselectable)
     {
         var otherIdentity = unselectable ? UnqualifiedIdentity : ReuseIdentity;
-        WithTrain(unselectable ? QuotedIdentity : "Ns." + OwnedIdentity, otherIdentity, train =>
+        WithTrain(unselectable ? UnselectableOwnedIdentity : "Ns." + OwnedIdentity, otherIdentity, train =>
         {
             var reason = unselectable ? "unselectable-tests" : "unusable-result:runner-returned-no-result";
             var outcomes = Events(train, "train-bisection-outcome");
@@ -128,8 +130,8 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
             Assert.Equal(MergeTrainEjectionReason.RedAttributedMember, ejection.Reason);
             Assert.Contains("attribution=stack-frame-partial", Assert.Single(Events(train, "train-attribution")).Detail);
             var routed = Assert.Single(MergeTrainPrefixBisection.ReadEjectionFailures(train.FailedReceipt, ejection.Detail)!);
-            Assert.Equal(QuotedIdentity, routed.TestName);
-            Assert.Contains("owned=" + JsonSerializer.Serialize(new[] { QuotedIdentity }), routed.Message);
+            Assert.Equal(UnselectableOwnedIdentity, routed.TestName);
+            Assert.Contains("owned=" + JsonSerializer.Serialize(new[] { UnselectableOwnedIdentity }), routed.Message);
             Assert.Contains("unexplained=" + JsonSerializer.Serialize(new[] { otherIdentity }), routed.Message);
         });
     }
@@ -137,7 +139,7 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
     [Fact]
     public void UnselectableTestsEvidenceAndOutcomeLogNameEachIdentityWithReason()
     {
-        WithTrain(QuotedIdentity, UnqualifiedIdentity, train =>
+        WithTrain(UnselectableOwnedIdentity, UnqualifiedIdentity, train =>
         {
             var stored = train.Store.ReadBisectionOutcome(train.FailedReceipt.ReceiptId, train.FailedReceipt.Identity.Value);
             Assert.NotNull(stored);
@@ -222,8 +224,7 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
     [Fact]
     public void ReplayTrain1197e550StackFree_AttributesThirdMemberByClassReach()
     {
-        var reuse = ReuseIdentity + "(reuse: true)";
-        WithTrain(QuotedIdentity, reuse, train =>
+        WithTrain(UnselectableOwnedIdentity, UnselectableReuseIdentity, train =>
         {
             Assert.Equal(0, train.PrefixCalls);
             var bisection = Assert.Single(Events(train, "train-bisection-outcome"), record => record.GoalId == train.Goals[2].Id.Value);
@@ -237,10 +238,10 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
             Assert.All(train.Goals.Take(2), goal => Assert.Equal(GoalStatus.Verified, goal.Status));
             Assert.Contains("attribution=stack-frame-partial", Assert.Single(Events(train, "train-attribution")).Detail);
             var routed = Assert.Single(MergeTrainPrefixBisection.ReadEjectionFailures(train.FailedReceipt, ejection.Detail)!);
-            Assert.Equal(QuotedIdentity, routed.TestName);
+            Assert.Equal(UnselectableOwnedIdentity, routed.TestName);
             Assert.Contains($"subject=reach:{BalancedClass}:reach", routed.Message);
             Assert.DoesNotContain("subject=stack-frame:", routed.Message);
-            Assert.Contains("unexplained=" + JsonSerializer.Serialize(new[] { reuse }), routed.Message);
+            Assert.Contains("unexplained=" + JsonSerializer.Serialize(new[] { UnselectableReuseIdentity }), routed.Message);
         }, stackFree: true);
     }
 
@@ -248,7 +249,7 @@ public sealed class MergeTrainPartialStackFrameAttributionTests : AcceptanceCoho
     {
         using var document = JsonDocument.Parse(json);
         Assert.Collection(document.RootElement.EnumerateArray(),
-            item => AssertRejection(item, QuotedIdentity, "parameterized display name"),
+            item => AssertRejection(item, UnselectableOwnedIdentity, "not fully qualified"),
             item => AssertRejection(item, UnqualifiedIdentity, "not fully qualified"));
     }
 

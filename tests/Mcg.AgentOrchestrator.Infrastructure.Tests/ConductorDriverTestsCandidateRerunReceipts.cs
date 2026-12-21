@@ -165,6 +165,8 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
                 focusedEvidenceAttemptCoordinator: coordinator,
                 getLandingFileScopes: _ => [],
                 runFocusedEvidence: (_, request) => CandidateOnlyRed(request, candidateHead, "OutsideTests.FailingMethod"),
+                retryTaskWithRoundKind: (goalId, taskId, message, roundKind) =>
+                    kernel.RetryTask(goalId, taskId, message, retryRoundKind: roundKind),
                 recordFindingEvidenceRequest: (goalId, taskId, message) =>
                     kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
                 recordFindingEvidenceOutcome: (goalId, taskId, stableId, result, receipt) =>
@@ -221,7 +223,10 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
             Complete(next);
             Tick();
             Assert.Single(BaselineAbsences(goal));
-            Assert.Contains("Baseline execution failure", escalation, StringComparison.Ordinal);
+            var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
+            var retry = Assert.Single(goal.Timeline, evt => evt.Kind == ProgressKind.TaskRetried && evt.TaskId == developer.Id);
+            Assert.Contains("Baseline unavailable; candidate_rerun_receipt_id=", retry.Message, StringComparison.Ordinal);
+            Assert.Null(escalation);
             Assert.Equal(outcome == "unresolved-main" ? 2 : 3, launches);
 
             void Tick() => driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
