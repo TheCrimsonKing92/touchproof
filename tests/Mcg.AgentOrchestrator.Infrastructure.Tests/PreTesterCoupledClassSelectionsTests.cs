@@ -296,10 +296,16 @@ public sealed class PreTesterCoupledClassSelectionsTests
         var configuration = current.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
         var reflected = new List<FindingEvidenceSelection>();
         // Include every project mentioning the marker, even if an alias hides an application from discovery.
-        foreach (var directory in Directory.EnumerateDirectories(Path.Combine(root, "tests")))
+        // Nested projects (such as Infrastructure.Tests/StorageRetention) own the sources under their directory.
+        var projectFiles = Directory.EnumerateFiles(Path.Combine(root, "tests"), "*.csproj", SearchOption.AllDirectories).ToArray();
+        var projectDirectories = projectFiles.Select(path => Path.GetDirectoryName(path)! + Path.DirectorySeparatorChar).ToArray();
+        foreach (var project in projectFiles)
         {
-            var project = Directory.EnumerateFiles(directory, "*.csproj").SingleOrDefault();
-            if (project is null || !DeveloperDeferredTestSelections.EnumerateSourceFiles(directory)
+            var directory = Path.GetDirectoryName(project)!;
+            var nested = projectDirectories.Where(other => other.Length > directory.Length + 1 &&
+                other.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (!DeveloperDeferredTestSelections.EnumerateSourceFiles(directory)
+                    .Where(path => !nested.Any(other => path.StartsWith(other, StringComparison.OrdinalIgnoreCase)))
                     .Any(path => File.ReadAllText(path).Contains("LiveTreeStructural", StringComparison.Ordinal))) continue;
             var name = Path.GetFileNameWithoutExtension(project);
             var assembly = current;
@@ -311,7 +317,7 @@ public sealed class PreTesterCoupledClassSelectionsTests
             }
             reflected.AddRange(assembly.GetTypes().Where(type => type.CustomAttributes.Any(attribute =>
                     attribute.AttributeType.FullName == typeof(LiveTreeStructuralAttribute).FullName))
-                .Select(type => new FindingEvidenceSelection(Path.GetFileName(directory), type.Name)));
+                .Select(type => new FindingEvidenceSelection(name, type.Name)));
         }
         Assert.NotEmpty(reflected);
         Assert.Equal(reflected.Select(ConductorDriver.FormatFindingEvidenceSelection).Order().ToArray(),
