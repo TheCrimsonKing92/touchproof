@@ -3506,6 +3506,11 @@ file static class MtpTestRunnerScriptTestSupport
                 buildStartInfo.ArgumentList.Add(argument);
             }
 
+            foreach (var argument in BuildAnalyzerArguments.Off)
+            {
+                buildStartInfo.ArgumentList.Add(argument);
+            }
+
             var buildResult = diagnostics.RunPhase("build", buildStartInfo);
             Xunit.Assert.True(
                 buildResult.ExitCode == 0,

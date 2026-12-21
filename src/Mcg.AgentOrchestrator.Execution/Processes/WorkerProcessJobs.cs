@@ -198,6 +198,14 @@ internal sealed class RegisteredOwnedProcess : IDisposable
         }
     }
 
+    internal bool WaitForOwnedTreeExit(TimeSpan timeout)
+    {
+        if (!OwnsRegisteredJob)
+            throw new InvalidOperationException("Cannot wait for an owned tree after its registration was released.");
+
+        return _registration.Group.WaitForExit(timeout);
+    }
+
     internal void Kill(bool entireProcessTree)
     {
         if (Volatile.Read(ref _registrationReleased) == 0)
@@ -302,9 +310,12 @@ internal sealed class RegisteredOwnedProcess : IDisposable
         }
     }
 
-    internal bool Release(out WorkerProcessJobAccounting? accounting)
+    internal bool Release(out WorkerProcessJobAccounting? accounting) => Release(out accounting, out _);
+
+    internal bool Release(out WorkerProcessJobAccounting? accounting, out bool jobExitConfirmed)
     {
         accounting = null;
+        jobExitConfirmed = false;
         if (Interlocked.Exchange(ref _registrationReleased, 1) != 0)
         {
             return false;
@@ -314,7 +325,8 @@ internal sealed class RegisteredOwnedProcess : IDisposable
             _processId,
             _registration,
             _lifecycleAuthority,
-            out accounting);
+            out accounting,
+            out jobExitConfirmed);
         return true;
     }
 
@@ -1759,9 +1771,11 @@ public static partial class WorkerProcessJobs
         int processId,
         RegisteredJob registration,
         object lifecycleAuthority,
-        out WorkerProcessJobAccounting? accounting)
+        out WorkerProcessJobAccounting? accounting,
+        out bool jobExitConfirmed)
     {
         accounting = null;
+        jobExitConfirmed = false;
         if (!registration.IsAuthorizedBy(lifecycleAuthority))
         {
             throw new InvalidOperationException(
@@ -1785,7 +1799,8 @@ public static partial class WorkerProcessJobs
                 kill: true,
                 captureAccounting: true,
                 preferDuplicate: false,
-                out accounting);
+                out accounting,
+                out jobExitConfirmed);
         }
     }
 

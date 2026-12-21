@@ -2446,17 +2446,29 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             testResultsDirectoryOverride);
         var (arguments, invocationTrxPath) = AcceptanceLaneResultsDirectory.PrepareInvocation(check, environment, telemetry,
             EngineSettings, TranslateCheckMtpFilter, _executionContext, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease));
+        var streamCleanup = AcceptanceStreamCleanupLedger.ForStorage(_storageRoot);
         ReapRecordedGateChildBeforeManagedDotnetCommand(check, environment, goalId, stableSlotIndex);
+        IReadOnlyList<AcceptanceLaneResultsDirectory.RetainedStreamFile> retainedStreams = [];
         var result = await RunLaneTestHostWithShardPermitAsync(
             arguments,
             worktreePath,
             AcceptanceLaneCheckTimeout.Resolve(check, EngineSettings),
             CreateGateHeartbeatContext(check, arguments, worktreePath, goalId, stableSlotIndex, environment, true, telemetry.Paths),
-            cancellationToken, isMtpLane: true).ConfigureAwait(false);
+            cancellationToken, isMtpLane: true,
+            completeOwnedInvocation: waitForExit => retainedStreams = AcceptanceLaneResultsDirectory.CompleteInvocation(
+                invocationTrxPath, telemetry.Paths[0], streamCleanup, _timeProvider, waitForExit)).ConfigureAwait(false);
         elapsed.Stop();
-        AcceptanceLaneResultsDirectory.CompleteInvocation(invocationTrxPath, telemetry.Paths[0]);
-        var processPassed = !IsInterrupted(result) && result.ExitCode == 0;
-        GoalAcceptanceVerifierTestTelemetry.EmitMissingTrxReceiptIfNeeded(processPassed, telemetry);
+        foreach (var retained in retainedStreams)
+        {
+            var now = _timeProvider.GetUtcNow();
+            var reason = OneLineText.Flatten(retained.Reason,
+                new OneLineTextOptions(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false));
+            EmitGateProgress(new AcceptanceGateProgress(goalId?.Value, "trx-stream-retained", check.Name,
+                stableSlotIndex, Environment.ProcessId, result.ChildProcessId, now - elapsed.Elapsed, now, now, elapsed.Elapsed, 0, string.Empty),
+                $"path={QuoteProgressToken(retained.Path)} reason={QuoteProgressToken(reason)}");
+        }
+
+        GoalAcceptanceVerifierTestTelemetry.EmitMissingTrxReceiptIfNeeded(!IsInterrupted(result) && result.ExitCode == 0, telemetry);
         var trxEvidence = GoalAcceptanceVerifierTestTelemetry.InspectTrxCompletionEvidence(telemetry.Paths);
         var executedTestCount = trxEvidence.ExecutedTestCount;
         var selectionCoverage = check.IsFocusedEvidenceSelection && executedTestCount != 0
@@ -3429,7 +3441,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         CancellationToken timeoutSignal,
         bool resolveBareCommand,
         JunitCommandEnvironmentInputs? commandEnvironment = null,
-        bool suppressDiagnosticCaptures = false)
+        bool suppressDiagnosticCaptures = false,
+        Action<Func<TimeSpan, bool>>? completeOwnedInvocation = null)
     {
         var result = _requiresTestTelemetryReceipt
             ? await AcceptanceProcessRunner.RunProcessAsync(
@@ -3450,8 +3463,11 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 stopOnCaptureLimit: StopsOnCaptureLimit(heartbeatContext),
                 resolveBareCommand: resolveBareCommand,
                 commandEnvironment: commandEnvironment,
-                suppressDiagnosticCaptures: suppressDiagnosticCaptures).ConfigureAwait(false)
+                suppressDiagnosticCaptures: suppressDiagnosticCaptures,
+                completeOwnedInvocation: completeOwnedInvocation).ConfigureAwait(false)
             : await _runner(arguments, workingDirectory, timeout, cancellationToken).ConfigureAwait(false);
+        if (!_requiresTestTelemetryReceipt)
+            completeOwnedInvocation?.Invoke(static _ => true); // The injected runner has no owned process.
         return !_requiresTestTelemetryReceipt && heartbeatContext.RequiresAcceptanceLease && result.LaneToolResolution is null
             ? result with { LaneToolResolution = new() }
             : result;
@@ -3469,7 +3485,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
 
         return new GateHeartbeatContext(
             goalId?.Value, "verification-check", check.Name, stableSlotIndex,
-            heartbeatPath, ResolveStableSlotHeartbeatMirrorPath(environment, heartbeatPath, _storageRoot),
+            heartbeatPath, GateHeartbeatArtifacts.ResolveStableSlotHeartbeatMirrorPath(environment, heartbeatPath, _storageRoot),
             string.Join(' ', arguments.Select(QuoteForDisplay)),
             environment?.RootPath)
         {
@@ -3480,27 +3496,6 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             RequiresAcceptanceLease = requiresAcceptanceLease,
             DeclaredTestResultPaths = declaredTestResultPaths
         };
-    }
-
-    // An attempt can run several checks after releasing its build permit, and unrelated goals can hash to
-    // the same permit index. Mirror each live run to a path keyed by its attempt-scoped primary heartbeat
-    // so terminal updates can never overwrite a sibling. Gate-status enumerates these run-scoped mirrors.
-    private static string? ResolveStableSlotHeartbeatMirrorPath(
-        DotnetBuildEnvironment? environment,
-        string primaryHeartbeatPath,
-        DotnetBuildStorageRoot storageRoot)
-    {
-        if (environment?.BuildPermitIndex is not { } slotIndex ||
-            slotIndex < 0 ||
-            slotIndex >= DotnetBuildEnvironmentManager.StableSlotCount)
-        {
-            return null;
-        }
-
-        var stableSlotPath = GateHeartbeatArtifacts.GetStableSlotPath(slotIndex, storageRoot);
-        return primaryHeartbeatPath.Equals(stableSlotPath, StringComparison.OrdinalIgnoreCase)
-            ? null
-            : GateHeartbeatArtifacts.GetRunScopedStableSlotPath(slotIndex, primaryHeartbeatPath, storageRoot);
     }
 
     internal string ResolveGateHeartbeatPath(
@@ -3618,7 +3613,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             check.Name,
             null,
             heartbeatPath,
-            ResolveStableSlotHeartbeatMirrorPath(
+            GateHeartbeatArtifacts.ResolveStableSlotHeartbeatMirrorPath(
                 environment,
                 heartbeatPath,
                 DotnetBuildEnvironmentManager.CaptureStorageRoot()),
