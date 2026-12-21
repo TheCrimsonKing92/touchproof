@@ -11,8 +11,17 @@ internal sealed partial class AdjudicationEvidenceResolver(string? orchestratorD
         string reference,
         Goal goal,
         AdjudicateOperatorIntentPayload payload,
-        out EvidenceManifestEntry entry)
+        out EvidenceManifestEntry entry) =>
+        TryResolve(reference, goal, payload, out entry, out _);
+
+    public bool TryResolve(
+        string reference,
+        Goal goal,
+        AdjudicateOperatorIntentPayload payload,
+        out EvidenceManifestEntry entry,
+        out string? rejectionDetail)
     {
+        rejectionDetail = null;
         var colon = reference.IndexOf(':');
         var kind = colon > 0 ? reference[..colon].ToLowerInvariant() : string.Empty;
         var value = colon > 0 ? reference[(colon + 1)..] : string.Empty;
@@ -29,13 +38,36 @@ internal sealed partial class AdjudicationEvidenceResolver(string? orchestratorD
                 }
                 case "focused-evidence":
                 {
-                    var receipt = goal.Tasks.SelectMany(task => task.PreReviewEvidenceHistory)
-                        .FirstOrDefault(item => !string.IsNullOrWhiteSpace(value) &&
-                            (string.Equals(item.EvidencePointer, value, StringComparison.Ordinal) ||
-                             string.Equals(item.CandidateSha, value, StringComparison.OrdinalIgnoreCase)));
-                    if (receipt is null) break;
-                    entry = new EvidenceManifestEntry(reference, Hash(JsonSerializer.SerializeToUtf8Bytes(receipt)));
-                    return true;
+                    var preReviewReceipts = goal.Tasks.SelectMany(task => task.PreReviewEvidenceHistory);
+                    var testerReceipts = goal.Tasks.SelectMany(task => task.VerificationHistory)
+                        .SelectMany(verification => verification.FindingEvidenceReceipts ?? []);
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        var preReviewReceipt = preReviewReceipts.FirstOrDefault(item =>
+                            string.Equals(item.EvidencePointer, value, StringComparison.Ordinal) ||
+                            string.Equals(item.CandidateSha, value, StringComparison.OrdinalIgnoreCase));
+                        if (preReviewReceipt is not null)
+                        {
+                            entry = new EvidenceManifestEntry(reference,
+                                Hash(JsonSerializer.SerializeToUtf8Bytes(preReviewReceipt)));
+                            return true;
+                        }
+
+                        var testerReceipt = testerReceipts.FirstOrDefault(item =>
+                            string.Equals(item.ReceiptId, value, StringComparison.Ordinal) ||
+                            string.Equals(item.CandidateSha, value, StringComparison.OrdinalIgnoreCase));
+                        if (testerReceipt is not null)
+                        {
+                            entry = new EvidenceManifestEntry(reference,
+                                Hash(JsonSerializer.SerializeToUtf8Bytes(testerReceipt)));
+                            return true;
+                        }
+                    }
+
+                    rejectionDetail = FocusedEvidenceMissDetail(goal.Id, value,
+                        preReviewReceipts.Select(item => item.EvidencePointer)
+                            .Concat(testerReceipts.Select(item => item.ReceiptId)));
+                    break;
                 }
                 case "acceptance-attempt":
                 {
@@ -76,6 +108,17 @@ internal sealed partial class AdjudicationEvidenceResolver(string? orchestratorD
         catch (System.Xml.XmlException) { }
         entry = new EvidenceManifestEntry(reference, Hash(Encoding.UTF8.GetBytes(reference)));
         return false;
+    }
+
+    private static string FocusedEvidenceMissDetail(GoalId goalId, string value, IEnumerable<string?> knownIds)
+    {
+        const int knownIdLimit = 10;
+        var keyKind = value.Length is 40 or 64 && value.All(char.IsAsciiHexDigit) ? "candidate sha" : "receipt id";
+        var ids = knownIds.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal).ToArray();
+        var known = ids.Length == 0 ? "none" : string.Join(", ", ids.Take(knownIdLimit));
+        var omitted = ids.Length > knownIdLimit ? $"; omitted: {ids.Length - knownIdLimit}" : string.Empty;
+        return $"no focused-evidence receipt for {keyKind} {value} on goal {goalId.Value}; known: {known}{omitted}";
     }
 
     private static string Hash(byte[] bytes) =>
