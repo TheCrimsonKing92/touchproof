@@ -35,9 +35,9 @@ public sealed partial class GoalAcceptanceVerifier
                 wait?.Admit();
                 wait?.Execute();
             }
-            return await RunWithGateHeartbeatAsync(arguments, workingDirectory, timeout, heartbeatContext,
-                cancellationToken, timeoutSignal: default, resolveBareCommand: false,
-                completeOwnedInvocation: completeOwnedInvocation).ConfigureAwait(false);
+            return await RunWithGateHeartbeatAsync(arguments, workingDirectory, timeout,
+                heartbeatContext.ForTestHostLane(isMtpLane || IsDotnetTestCommand(arguments)), cancellationToken, timeoutSignal: default,
+                resolveBareCommand: false, completeOwnedInvocation: completeOwnedInvocation).ConfigureAwait(false);
         }
 
         var pool = _shardPermitPool ??= GateShardPermitPool.ForRoot(
@@ -91,9 +91,9 @@ public sealed partial class GoalAcceptanceVerifier
         {
             _testOverrides.OnShardPermitAcquiredForTests?.Invoke(heartbeatContext.CurrentTarget);
             wait?.Execute();
-            return await RunWithGateHeartbeatAsync(arguments, workingDirectory, timeout, heartbeatContext,
-                cancellationToken, timeoutSignal: default, resolveBareCommand: false,
-                completeOwnedInvocation: completeOwnedInvocation).ConfigureAwait(false);
+            return await RunWithGateHeartbeatAsync(arguments, workingDirectory, timeout,
+                heartbeatContext.ForTestHostLane(true), cancellationToken, timeoutSignal: default,
+                resolveBareCommand: false, completeOwnedInvocation: completeOwnedInvocation).ConfigureAwait(false);
         }
         finally
         {

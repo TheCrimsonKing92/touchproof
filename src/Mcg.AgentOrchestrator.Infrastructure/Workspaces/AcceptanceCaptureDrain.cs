@@ -92,6 +92,13 @@ internal static class AcceptanceCaptureDrain
                     writtenBytes = writtenBytes > long.MaxValue - read
                         ? long.MaxValue
                         : writtenBytes + read;
+                    // Publish the cap before async file I/O lets timeout capture select its outcome.
+                    if (!limitReached && writtenBytes >= limitBytes)
+                    {
+                        limitReached = true;
+                        onLimitReached?.Invoke();
+                    }
+
                     var persist = checked((int)Math.Min(read, Math.Max(0, limitBytes - persistedBytes)));
                     if (persist > 0)
                     {
@@ -112,12 +119,6 @@ internal static class AcceptanceCaptureDrain
                                     : publicationDelaySource(effectivePublicationInterval, publicationDelayCancellation.Token);
                             }
                         }
-                    }
-
-                    if (!limitReached && writtenBytes >= limitBytes)
-                    {
-                        limitReached = true;
-                        onLimitReached?.Invoke();
                     }
                 }
             }

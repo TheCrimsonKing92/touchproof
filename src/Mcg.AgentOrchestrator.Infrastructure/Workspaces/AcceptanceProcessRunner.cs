@@ -173,6 +173,7 @@ internal static class AcceptanceProcessRunner
                 ResolveBareCommand = resolveBareCommand,
                 CommandEnvironment = commandEnvironment,
                 SuppressDiagnosticCaptures = suppressDiagnosticCaptures || commandEnvironment is not null,
+                CaptureTestHostStacks = heartbeatContext?.CaptureTestHostStacks == true,
                 CaptureObserver = captureObserver,
             }).ConfigureAwait(false);
 

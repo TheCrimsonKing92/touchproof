@@ -16,7 +16,7 @@ internal static class AcceptanceCheckProcessInvoker
         CancellationToken timeoutSignal,
         Func<Process, SpawnProcessIdentityReadResult>? registrationIdentityReader,
         AcceptanceProcessRequest request,
-        Func<Task<CaptureLimitResult>, Task<CaptureLimitResult>>? interceptStdoutDrainForTests = null)
+        Func<Task<CaptureLimitResult>, Action?, Task<CaptureLimitResult>>? interceptStdoutDrainForTests = null)
     {
         var commandIdentityObserver = request.CommandIdentityObserver;
         var heartbeatContext = request.HeartbeatContext;
@@ -38,7 +38,7 @@ internal static class AcceptanceCheckProcessInvoker
         var timedOut = false;
         var onCaptureLimitReached = request.ObserveCaptureLimit(stdoutPath, stderrPath, captureLimitStop.OnLimitReached);
         using var laneStall = AcceptanceLaneStallMonitor.ForHeartbeat(heartbeatContext, TimeProvider.System, AcceptanceLaneResultsDirectory.ProbeFor(arguments));
-        var elapsed = Stopwatch.StartNew();
+        var timing = new AcceptanceLaneTimeoutStackCapture.CheckTiming(request);
         CancellationTokenSource? heartbeatCts = null;
         Task? heartbeatTask = null;
         GateHeartbeatRuntime? heartbeat = null;
@@ -224,13 +224,10 @@ internal static class AcceptanceCheckProcessInvoker
                     heartbeat.WriteRunning, () => { qosSweep?.RunPass(); sampler?.Tick(); }, heartbeatCts.Token, heartbeatInterval ?? DefaultHeartbeatInterval);
             }
 
-            using var timeoutCts = timeoutSignal.CanBeCanceled
-                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSignal, captureLimitStop.Token, laneStall?.Token ?? CancellationToken.None)
-                : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, captureLimitStop.Token, laneStall?.Token ?? CancellationToken.None);
-            if (!timeoutSignal.CanBeCanceled)
-            {
-                timeoutCts.CancelAfter(commandTimeout);
-            }
+            using var checkTimer = timeoutSignal.CanBeCanceled ? null : new CancellationTokenSource(commandTimeout);
+            var checkTimeout = checkTimer?.Token ?? timeoutSignal;
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken, checkTimeout, captureLimitStop.Token, laneStall?.Token ?? CancellationToken.None);
 
             try
             {
@@ -243,8 +240,10 @@ internal static class AcceptanceCheckProcessInvoker
                 {
                     throw;
                 }
-                if (laneStall is { Stopped: true }) laneStall.EmitTree(await AcceptanceLaneStallTreeSnapshot.CaptureAsync(process.Id, cancellationToken).ConfigureAwait(false), commandIdentityTracker?.Identity);
-                try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
+                var stoppedLane = laneStall is { Stopped: true } ? laneStall : null;
+                if (stoppedLane is not null) stoppedLane.EmitTree(await AcceptanceLaneStallTreeSnapshot.CaptureAsync(process.Id, cancellationToken).ConfigureAwait(false), commandIdentityTracker?.Identity);
+                await timing.CaptureAndTerminateAsync(process, directCommandIdentity, arguments,
+                    stoppedLane is null && checkTimeout.IsCancellationRequested, captureLimitStop, cancellationToken).ConfigureAwait(false);
 
                 timedOut = !captureLimitStop.Stopped;
                 if (captureLimitStop.Stopped)
@@ -257,7 +256,7 @@ internal static class AcceptanceCheckProcessInvoker
 
             if (interceptStdoutDrainForTests is not null)
             {
-                captureDrains[0] = interceptStdoutDrainForTests(captureDrains[0]);
+                captureDrains[0] = interceptStdoutDrainForTests(captureDrains[0], onCaptureLimitReached);
             }
             var completion = await GoalAcceptanceVerifierCaptureCustody.CompleteCaptureDrainsAsync(
                 process,
@@ -294,7 +293,7 @@ internal static class AcceptanceCheckProcessInvoker
                 cappedPaths.Contains(stderrPath)).ConfigureAwait(false);
             var stdoutBytes = completion.GetWrittenBytes(0);
             var stderrBytes = completion.GetWrittenBytes(1);
-            elapsed.Stop();
+            var elapsed = timing.GetElapsed();
             var captureLimited = captureLimitStop.Stopped;
             timedOut &= !captureLimited;
             var exitCode = timedOut || captureLimited ? -1 : process.ExitCode;
@@ -337,7 +336,7 @@ internal static class AcceptanceCheckProcessInvoker
                 request.SuppressDiagnosticCaptures ? null : stdoutPath,
                 request.SuppressDiagnosticCaptures ? null : stderrPath,
                 commandTimeout,
-                elapsed.Elapsed,
+                elapsed,
                 ResourceAccounting: null,
                 ResourceAccountingExpected: OperatingSystem.IsWindows(),
                 stdoutBytes,
@@ -352,7 +351,8 @@ internal static class AcceptanceCheckProcessInvoker
             {
                 StandardOutput = stdout, ResolvedCommandPath = resolvedCommandPath,
                 LaneToolResolution = heartbeatContext?.RequiresAcceptanceLease == true ? new() : null,
-                CaptureIncomplete = completion.CaptureIncomplete
+                CaptureIncomplete = completion.CaptureIncomplete,
+                TimeoutStackCapture = timing.Stacks
             };
             if (request.CompleteOwnedInvocation is { } completeInvocation)
             {

@@ -26,6 +26,8 @@ internal sealed record AcceptanceProcessRequest
     internal IReadOnlyDictionary<string, string?>? ChildEnvironmentOverrides { get; init; }
     internal JunitCommandEnvironmentInputs? CommandEnvironment { get; init; }
     internal bool SuppressDiagnosticCaptures { get; init; }
+    internal bool CaptureTestHostStacks { get; init; }
+    internal TimeProvider ElapsedClock { get; init; } = TimeProvider.System;
 
     internal Action? ObserveCaptureLimit(string stdoutPath, string stderrPath, Action? onLimitReached)
     {

@@ -274,7 +274,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         bool CaptureLimited = false,
         long? CaptureLimitBytes = null,
         TimeSpan? LaneStallSilence = null,
-        TimeSpan? LaneStallLimit = null, LaneSchedulingSummary? LaneScheduling = null)
+        TimeSpan? LaneStallLimit = null, LaneSchedulingSummary? LaneScheduling = null, AcceptanceLaneTimeoutStacks? TimeoutStackCapture = null)
     {
         internal string? StandardOutput { get; init; }
         internal string? ResolvedCommandPath { get; init; }
@@ -2293,7 +2293,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 BuildInterruptedOutput(result),
                 ResultSummary: BuildGenericCommandResultSummary(result),
                 Advisory: check.Advisory,
-                ResolvedCommandPath: result.ResolvedCommandPath), false);
+                ResolvedCommandPath: result.ResolvedCommandPath) { TimeoutStackCapture = result.TimeoutStackCapture }, false);
         }
 
         return (GoTestJsonGateReceipt.Attach(check, arguments, result, worktreePath, _executionContext?.ResultsPrefix, TailOutput, new AcceptanceCheckResult(
@@ -2511,7 +2511,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             environment.ArtifactsPath,
             "goal-acceptance-verifier",
             environment.LeaseId,
-            (long)elapsed.Elapsed.TotalMilliseconds,
+            (long)AcceptanceLaneTimeoutStackCapture.WithoutCapture(elapsed.Elapsed, result.TimeoutStackCapture).TotalMilliseconds,
             ResultSummary: resultSummary,
             TestResultPaths: durableTestResultPaths,
             FailureClassification: policyFailure,
@@ -2531,7 +2531,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             ChildProcessId: result.ChildProcessId,
             ChildProcessStartedAt: result.ChildProcessStartedAt, LaneScheduling: result.LaneScheduling,
             AllSkippedSelections: selectionCoverage.AllSkippedSelections is { Count: > 0 }
-                ? selectionCoverage.AllSkippedSelections : null) { LaneToolResolution = result.LaneToolResolution });
+                ? selectionCoverage.AllSkippedSelections : null) { LaneToolResolution = result.LaneToolResolution, TimeoutStackCapture = result.TimeoutStackCapture });
         return (FocusedEvidenceExecution.AttachZeroTestFilter(check, verdict, arguments), false);
     }
 
@@ -2742,7 +2742,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 environment.ArtifactsPath,
                 "goal-acceptance-verifier",
                 environment.LeaseId,
-                (long)elapsed.Elapsed.TotalMilliseconds,
+                (long)AcceptanceLaneTimeoutStackCapture.WithoutCapture(elapsed.Elapsed, result.TimeoutStackCapture).TotalMilliseconds,
                 lockRemediationApplied,
                 BuildManagedDotnetResultSummary(result, lockRemediationApplied),
                 TestResultPaths: durableTestResultPaths,
@@ -2761,7 +2761,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                     _invocationContext?.Ordinal ?? 0),
                 ChildProcessId: result.ChildProcessId,
                 ChildProcessStartedAt: result.ChildProcessStartedAt, LaneScheduling: result.LaneScheduling)
-                { LaneToolResolution = result.LaneToolResolution }, check.IsFocusedEvidenceSelection);
+                { LaneToolResolution = result.LaneToolResolution, TimeoutStackCapture = result.TimeoutStackCapture }, check.IsFocusedEvidenceSelection);
             return (FocusedEvidenceExecution.AttachZeroTestFilter(check, verdict, arguments), lockRemediationApplied);
         }
         catch (Exception ex) when (IsBuildArtifactIoException(ex) &&
@@ -2832,7 +2832,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 environment.ArtifactsPath,
                 "goal-acceptance-verifier",
                 environment.LeaseId,
-                (long)elapsed.Elapsed.TotalMilliseconds,
+                (long)AcceptanceLaneTimeoutStackCapture.WithoutCapture(elapsed.Elapsed, result.TimeoutStackCapture).TotalMilliseconds,
                 true,
                 BuildManagedDotnetResultSummary(result, transientCompilerLockRetried: true),
                 TestResultPaths: durableTestResultPaths,
@@ -2851,7 +2851,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                     _invocationContext?.Ordinal ?? 0),
                 ChildProcessId: result.ChildProcessId,
                 ChildProcessStartedAt: result.ChildProcessStartedAt, LaneScheduling: result.LaneScheduling)
-                { LaneToolResolution = result.LaneToolResolution }, check.IsFocusedEvidenceSelection);
+                { LaneToolResolution = result.LaneToolResolution, TimeoutStackCapture = result.TimeoutStackCapture }, check.IsFocusedEvidenceSelection);
             return (FocusedEvidenceExecution.AttachZeroTestFilter(check, verdict, arguments), true);
         }
         finally
