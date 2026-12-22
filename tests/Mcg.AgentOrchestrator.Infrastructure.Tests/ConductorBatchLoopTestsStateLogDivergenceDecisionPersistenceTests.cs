@@ -1,8 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsStateLogDivergenceDecisionPersistenceTests(ITestOutputHelper output)
 {
     [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]

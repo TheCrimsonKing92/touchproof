@@ -35,6 +35,12 @@ public sealed partial class BackgroundDispatchRunner
                 }
                 if (ShouldDeferProcessReconciliationForOperatorCancelIntent(goal.Id, task))
                     continue;
+
+                // Building the outcome can record completion build evidence on the live task.
+                var previousStatus = task.Status;
+                var previousProcess = SnapshotProcess(process);
+                var previousVerificationCount = task.VerificationHistoryCount;
+                var previousBuild = SnapshotCompletionBuild(task.CompletionBuildEvidence);
                 var recoveryDecision = _recoveryPolicy.Evaluate(process, _recoveryService.AnyTrackedProcessStillRunning(process));
                 if (!_recoveryService.TryCompleteFromExitFile(
                         process,
@@ -62,7 +68,12 @@ public sealed partial class BackgroundDispatchRunner
                     : new DispatchRefreshOutcome(process, null, RecoveryDecision: verdict.RecoveryDecision);
                 outcome = DispatchExitSweepEligibility.FenceAutoRequeue(task, outcome);
                 ApplyRefreshOutcomeAndWriteDiagnostics(kernel, goal.Id, task.Id, outcome, processInspection.Get);
-                if (outcome.RecoveryDecision?.Action != DispatchRecoveryAction.Hold)
+                var appliedTask = kernel.GetTask(goal.Id, task.Id);
+                var taskChanged = previousStatus != appliedTask.Status ||
+                    !SameProcessValues(previousProcess, appliedTask.LastProcess) ||
+                    previousVerificationCount != appliedTask.VerificationHistoryCount ||
+                    !SameCompletionBuildValues(previousBuild, appliedTask.CompletionBuildEvidence);
+                if (taskChanged || outcome.RecoveryDecision is { Action: not DispatchRecoveryAction.Hold })
                 {
                     reconciled++;
                 }
@@ -70,4 +81,43 @@ public sealed partial class BackgroundDispatchRunner
         }
         return reconciled;
     }
+
+    private static TaskProcessRecord SnapshotProcess(TaskProcessRecord process) => process with
+    {
+        OwnedProcessIds = process.OwnedProcessIds?.ToArray(),
+        NonBlockingProcessIds = process.NonBlockingProcessIds?.ToArray()
+    };
+
+    private static CompletionBuildEvidenceOperation? SnapshotCompletionBuild(CompletionBuildEvidenceOperation? build) =>
+        build is null ? null : build with
+        {
+            Projects = build.Projects.ToArray(),
+            BuildTargets = build.BuildTargets?.ToArray(),
+            WorkerProcess = SnapshotProcess(build.WorkerProcess)
+        };
+
+    private static bool SameProcessValues(TaskProcessRecord previous, TaskProcessRecord? current) =>
+        current is not null &&
+        (previous with
+        {
+            OwnedProcessIds = current.OwnedProcessIds,
+            NonBlockingProcessIds = current.NonBlockingProcessIds
+        }) == current &&
+        SameSequenceValues(previous.OwnedProcessIds, current.OwnedProcessIds) &&
+        SameSequenceValues(previous.NonBlockingProcessIds, current.NonBlockingProcessIds);
+
+    private static bool SameCompletionBuildValues(CompletionBuildEvidenceOperation? previous, CompletionBuildEvidenceOperation? current) =>
+        previous is null || current is null ? previous == current :
+        (previous with
+        {
+            Projects = current.Projects,
+            BuildTargets = current.BuildTargets,
+            WorkerProcess = current.WorkerProcess
+        }) == current &&
+        previous.Projects.SequenceEqual(current.Projects) &&
+        SameSequenceValues(previous.BuildTargets, current.BuildTargets) &&
+        SameProcessValues(previous.WorkerProcess, current.WorkerProcess);
+
+    private static bool SameSequenceValues<T>(IReadOnlyList<T>? previous, IReadOnlyList<T>? current) =>
+        previous is null ? current is null : current is not null && previous.SequenceEqual(current);
 }

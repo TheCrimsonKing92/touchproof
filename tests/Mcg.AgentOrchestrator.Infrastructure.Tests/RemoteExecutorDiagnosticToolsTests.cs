@@ -145,9 +145,10 @@ public sealed class RemoteExecutorDiagnosticToolsTests
             {
                 var (args, directory, bound, stop) = _calls[index];
                 Assert.Equal(new[] { SshRemoteLaneExecutor.SshPath, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "admin",
-                    "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command" }, args[..^1]);
+                    "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand" }, args[..^1]);
                 Assert.Equal($"try {{ {commands[index]}; exit $LASTEXITCODE }} " +
-                    "catch [System.Management.Automation.CommandNotFoundException] { Write-Output diagnostic-dotnet-unavailable; exit 1 }", args[^1]);
+                    "catch [System.Management.Automation.CommandNotFoundException] { Write-Output diagnostic-dotnet-unavailable; exit 1 }",
+                    System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(args[^1])));
                 Assert.Equal("fixture", directory);
                 Assert.Equal(index == 0 ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(2), bound);
                 Assert.Equal(CancellationToken.None, stop);

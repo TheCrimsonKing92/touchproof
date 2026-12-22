@@ -4,8 +4,6 @@ using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 using ManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
 // DotnetBuildSlots owns real builds; each fact owns its fixture and child environment.
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsAnalyzerAuthority
 {
     [Xunit.Fact]

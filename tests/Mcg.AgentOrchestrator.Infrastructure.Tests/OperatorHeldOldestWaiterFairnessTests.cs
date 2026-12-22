@@ -4,8 +4,6 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection(TestCollections.DotnetBuildSlots)]
-[Trait("Isolation", "DotnetBuildSlots")]
 public sealed class OperatorHeldOldestWaiterFairnessTests(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     [Fact]
@@ -115,7 +113,6 @@ public sealed class OperatorHeldOldestWaiterFairnessTests(ITestOutputHelper outp
         {
             Kernel = new(new ScenarioClock(_time));
             _policy = ConductorAutonomyPolicy.Conservative with { AcceptanceWidth = width };
-            ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             var livePids = new HashSet<int>();
             var nextPid = 8600;
             var attempts = new ConductorParallelAcceptanceAttemptCoordinator(Path.Combine(_root, "attempts"),
@@ -213,7 +210,6 @@ public sealed class OperatorHeldOldestWaiterFairnessTests(ITestOutputHelper outp
 
         public void Dispose()
         {
-            ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             TryDeleteDirectory(_root);
         }
 

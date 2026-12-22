@@ -527,7 +527,13 @@ internal static partial class StorageRetentionMaintenance
         internal IReadOnlyDictionary<string, long> RetainedBytes() =>
             SumRetainedAttemptBytes(_observations.Values);
 
-        internal void AddFile(EvidenceRetentionDecision decision) =>
+        internal void AddFile(EvidenceRetentionDecision decision)
+        {
+            if (!GateAttemptFileKinds.IsLiveProgress(decision.Path))
+                AddEntry(decision, new FileInfo(decision.Path));
+        }
+
+        internal void AddLiveProgressFile(EvidenceRetentionDecision decision) =>
             AddEntry(decision, new FileInfo(decision.Path));
 
         internal void AddDirectory(EvidenceRetentionDecision decision, string? byteReason = null) =>
@@ -997,6 +1003,13 @@ internal static partial class StorageRetentionMaintenance
                 return;
             }
 
+            var retainedProgress = LiveProgressEvidenceReclaim.Sweep(
+                goalDirectory, family, goalId, now, attemptDecisions.AddLiveProgressFile);
+            var protectedEntries = retainedProgress.Select(path =>
+                Path.GetRelativePath(goalDirectory, path).Split(
+                    [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], 2)[0])
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
             var candidates = new List<(
                 FileInfo File,
                 long Length,
@@ -1009,7 +1022,22 @@ internal static partial class StorageRetentionMaintenance
                 FinishedAttemptEvidenceSummary.FileStamp? SummaryStamp)>();
             if (goalId.Equals("operator", StringComparison.OrdinalIgnoreCase))
             {
-                deleted += SweepOperatorAttemptEntries(goalDirectory, family, now, reclaim, attemptDecisions);
+                if (protectedEntries.Count == 0 || reclaim.OwnerlessAttemptMaxAge is not { } ageLimit)
+                {
+                    deleted += SweepOperatorAttemptEntries(goalDirectory, family, now, reclaim, attemptDecisions);
+                    return;
+                }
+
+                foreach (var entry in new DirectoryInfo(goalDirectory).EnumerateFileSystemInfos())
+                {
+                    if (protectedEntries.Contains(entry.Name))
+                        continue;
+                    var (decision, bytes) = ReclaimAgedEntry(entry, family, null, EvidenceOwnerResolution.Unrecorded,
+                        "ownerless-operator-attempt-past-age", ageLimit, now);
+                    attemptDecisions.AddEntry(decision, entry, bytes);
+                    if (decision.Action == EvidenceRetentionAction.Deleted)
+                        deleted++;
+                }
                 return;
             }
             var attemptRecords = new AttemptRecordPassCache(goalDirectory, goalId, attemptRecordParseObserver);
@@ -1026,7 +1054,11 @@ internal static partial class StorageRetentionMaintenance
             {
                 if (owners.Length == 0 && goals.Any(goal => !goal.IsStoreStandIn))
                 {
-                    deleted += TryReclaimUnknownGoalDirectory(goalDirectory, family, now, reclaim, attemptDecisions);
+                    if (protectedEntries.Count == 0 || reclaim.OwnerlessAttemptMaxAge is null)
+                        deleted += TryReclaimUnknownGoalDirectory(goalDirectory, family, now, reclaim, attemptDecisions);
+                    else
+                        attemptDecisions.AddDirectory(new EvidenceRetentionDecision(family, EvidenceRetentionAction.Preserved,
+                            goalDirectory, null, EvidenceOwnerResolution.Unmatched, "live-progress-retains-directory"));
                     return;
                 }
                 attemptDecisions.AddDirectory(new EvidenceRetentionDecision(
@@ -1136,6 +1168,7 @@ internal static partial class StorageRetentionMaintenance
                 }
                 deleted += ReclaimTerminalGoalAttempts(goalDirectory, family, goal, attempts, now,
                     reclaim, decisions, retainedAttemptIds, wholeAttemptExclusions, terminalAttemptEnumerationObserver,
+                    buildOwnership: protectedEntries.Count == 0 ? null : ProtectWholeAttempts,
                     ownerRecords: ownerRecords);
                 if (!Directory.Exists(goalDirectory))
                 {
@@ -1146,6 +1179,28 @@ internal static partial class StorageRetentionMaintenance
                     attemptDecisions.AddDirectory(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
                         goalDirectory, goal.GoalId, EvidenceOwnerResolution.UniqueTerminal, invalidReason));
                     return;
+                }
+
+                StorageRetentionAttemptEntryOwnership ProtectWholeAttempts(string directory,
+                    IEnumerable<FileSystemInfo> entries, IReadOnlyCollection<RetentionAttemptIdentity> identities)
+                {
+                    var ownership = StorageRetentionAttemptEntryOwnership.Build(directory, entries, identities);
+                    return new StorageRetentionAttemptEntryOwnership(EligibleEntries());
+
+                    IEnumerable<(RetentionAttemptIdentity Owner, FileSystemInfo Entry)> EligibleEntries()
+                    {
+                        foreach (var identity in identities)
+                        {
+                            var unit = ownership.EntriesFor(identity);
+                            if (unit.Any(entry => protectedEntries.Contains(entry.Name)))
+                            {
+                                retainedAttemptIds.Add(identity.AttemptId);
+                                continue;
+                            }
+                            foreach (var entry in unit)
+                                yield return (identity, entry);
+                        }
+                    }
                 }
             }
 
@@ -1319,8 +1374,8 @@ internal static partial class StorageRetentionMaintenance
 
             foreach (var path in artifactPaths)
             {
-                // The records remain evidence for subsequent sweeps, including when an artifact is published again.
-                if (AcceptanceArtifactOwnerRecord.IsCommittedPath(path))
+                // Progress already has its own verdict. Committed owner records remain evidence for later sweeps.
+                if (GateAttemptFileKinds.IsLiveProgress(path) || AcceptanceArtifactOwnerRecord.IsCommittedPath(path))
                     continue;
 
                 var owner = ResolveArtifactOwner(path);

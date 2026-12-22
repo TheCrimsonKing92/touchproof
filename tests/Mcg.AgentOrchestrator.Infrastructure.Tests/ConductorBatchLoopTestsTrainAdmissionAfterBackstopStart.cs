@@ -5,8 +5,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Isolated repositories, stores and build leases; the collection protects the fairness reset.
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsTrainAdmissionAfterBackstopStart : AcceptanceCohortWorkflowTests
 {
     [Theory]
@@ -17,7 +15,6 @@ public sealed class ConductorBatchLoopTestsTrainAdmissionAfterBackstopStart : Ac
         var repo = CreateReducedAcceptanceCohortRepository();
         try
         {
-            ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             AddAcceptanceManifest(repo);
             var workspace = OrchestratorWorkspace.ForDirectory(repo);
             Assert.Equal(Path.GetFullPath(repo), Path.GetFullPath(workspace.ExecutionDirectory));
@@ -92,7 +89,6 @@ public sealed class ConductorBatchLoopTestsTrainAdmissionAfterBackstopStart : Ac
         }
         finally
         {
-            ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             DeleteDirectory(repo);
         }
     }

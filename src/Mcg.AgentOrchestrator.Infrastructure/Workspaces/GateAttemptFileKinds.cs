@@ -15,6 +15,13 @@ internal static class GateAttemptFileKinds
     internal sealed record Consumer(string Symbol, string Source);
     internal sealed record Kind(string FileNamePattern, Lifetime Retention, params Consumer[] Consumers);
 
+    private static readonly Consumer[] GateHeartbeatConsumers =
+    [
+        new("GateHeartbeatArtifacts", "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateHeartbeatArtifacts.cs:210"),
+        new("CliGateStatsTrendCommand.SummaryPrefix", "src/Mcg.AgentOrchestrator.App/Cli/CliGateStatsTrendCommand.cs:226"),
+        new("GateFailureClassificationReader.HasFreshHeartbeat", "src/Mcg.AgentOrchestrator.App/Orchestration/GateFailureClassificationReader.cs:194")
+    ];
+
     // Match specific TRX forms before the per-lane pattern. A summary TRX belongs to
     // its own invocation, and a remote-red TRX can be the only receipt of a remote run.
     internal static IReadOnlyList<Kind> Catalog { get; } =
@@ -71,8 +78,8 @@ internal static class GateAttemptFileKinds
             new Consumer("GoalAcceptanceVerifierDotnetBuildSlotTestsSshRemoteLaneDiagnostics", "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierDotnetBuildSlotTestsSshRemoteLaneDiagnostics.cs:37")),
         new("*.heartbeat.json", Lifetime.LiveProgress,
             new Consumer("ConductorParallelAcceptanceAttemptCoordinator.ReadHeartbeatObservedAt", "src/Mcg.AgentOrchestrator.App/Orchestration/ConductorParallelAcceptanceAttempts.cs:3882")),
-        new("gate-heartbeat.json", Lifetime.LiveProgress,
-            new Consumer("GateHeartbeatArtifacts", "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateHeartbeatArtifacts.cs:210")),
+        new(GateHeartbeatArtifacts.FileName, Lifetime.RetainedEvidence, GateHeartbeatConsumers),
+        new($"*.{GateHeartbeatArtifacts.FileName}", Lifetime.RetainedEvidence, GateHeartbeatConsumers),
         new("*.exit.txt", Lifetime.RetainedEvidence,
             new Consumer("ConductorParallelAcceptanceAttemptCoordinator", "src/Mcg.AgentOrchestrator.App/Orchestration/ConductorParallelAcceptanceAttempts.cs:1373")),
         new(".mcg-artifacts-custody.json", Lifetime.RetainedEvidence,
@@ -96,6 +103,15 @@ internal static class GateAttemptFileKinds
         new("run-identity.json", Lifetime.RetainedEvidence,
             new Consumer("MtpTestRunnerScriptTests.NestedDiagnostics_RunExit_PreservesFilesAcrossCleanup", "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/MtpTestRunnerScriptTests.cs:561"))
     ];
+
+    internal static Kind? Classify(string path)
+    {
+        var fileName = Path.GetFileName(path);
+        return Catalog.FirstOrDefault(kind =>
+            FileSystemName.MatchesSimpleExpression(kind.FileNamePattern, fileName));
+    }
+
+    internal static bool IsLiveProgress(string path) => Classify(path)?.Retention == Lifetime.LiveProgress;
 
     internal static IEnumerable<string> Census(IReadOnlyList<Kind> catalog, IEnumerable<string> producedFiles)
     {

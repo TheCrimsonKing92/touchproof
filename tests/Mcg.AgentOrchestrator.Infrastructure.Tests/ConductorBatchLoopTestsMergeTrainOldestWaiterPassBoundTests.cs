@@ -22,7 +22,7 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
         Assert.Equal(fixture.Goals[0].Id, fixture.Solos[0]);
         Assert.Contains(fixture.Lines, line => line.Contains("result=train-declined") &&
             line.Contains("oldest=" + fixture.Goals[0].Id.Value[..8]));
-        _ = repetition; // Independent runs guard accidental dependence on static fairness history.
+        _ = repetition; // Each run starts with its own fairness history.
     }
 
     [Theory]
@@ -38,7 +38,6 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
         fixture.Occupied = false;
         if (relaunch)
         {
-            ResetParallelAcceptanceFairnessForTests();
             fixture.Loop = new();
         }
         fixture.Tick();
@@ -363,7 +362,6 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
 
         internal Fixture(bool protectedHead = true, bool extraProtectedGoal = false, bool trainsEnabled = true, int goalCount = 3)
         {
-            ResetParallelAcceptanceFairnessForTests();
             _census = GateLoadContextProbe.PushLiveGateOccupantProbe(() => Occupied
                 ? [new(123456, "external-acceptance", 0, TimeSpan.Zero, RunClass: GateHeartbeatRunClass.Acceptance)] : []);
             Goals = Enumerable.Range(0, extraProtectedGoal ? 4 : goalCount).Select(index =>
@@ -437,7 +435,6 @@ public sealed class ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests(
         public void Dispose()
         {
             _census.Dispose();
-            ResetParallelAcceptanceFairnessForTests();
             _isolated.Dispose();
             TryDeleteDirectory(_root);
         }

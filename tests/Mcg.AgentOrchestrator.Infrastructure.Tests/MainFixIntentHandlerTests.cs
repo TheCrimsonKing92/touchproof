@@ -56,11 +56,57 @@ public sealed class MainFixIntentHandlerTests
     }
 
     [Theory]
-    [InlineData("divergent", "main-fix-not-fast-forward", false)]
+    [InlineData(0)]
+    [InlineData(33_000)]
+    public async Task Tick_TargetDivergedByCleanLanding_ReplaysOntoMainWithoutResubmission(int paddingLength)
+    {
+        var padding = new string('x', paddingLength);
+        var message = $"Fix\n\nKeep the fix message body. {padding}café\n\nTested-by: Fixture\n";
+        using var fixture = new Fixture(message);
+        Assert.Equal(message, fixture.ReadCommitMessage(fixture.Target));
+        var intent = await fixture.Submit(fixture.Target);
+        var intervening = fixture.LandOnMain("intervening.txt", "intervening landing\n");
+
+        var lines = fixture.Tick(out var deferred);
+
+        Assert.False(deferred);
+        Assert.EndsWith("result=applied", Assert.Single(lines));
+        var persisted = await fixture.Read(intent);
+        Assert.Equal(OperatorIntentStatus.Applied, persisted.Status);
+        var replayed = fixture.Main();
+        Assert.NotEqual(fixture.Target, replayed);
+        Assert.Equal($"{replayed} {intervening}", fixture.Git("rev-list", "--parents", "-n", "1", replayed));
+        Assert.Equal("main fix", fixture.Git("show", $"{replayed}:fix.txt"));
+        Assert.Equal("intervening landing", fixture.Git("show", $"{replayed}:intervening.txt"));
+        Assert.Equal(message, fixture.ReadCommitMessage(replayed));
+        Assert.Contains($"submitted={fixture.Target}", persisted.Outcome);
+        Assert.Contains($"replay-commit={replayed}", persisted.Outcome);
+    }
+
+    [Fact]
+    public async Task Tick_TargetConflictsWithIntermediateLanding_RejectsWithConflictPathsAndLeavesMain()
+    {
+        using var fixture = new Fixture();
+        var target = fixture.ConflictingTarget();
+        var intent = await fixture.Submit(target);
+        var intervening = fixture.LandOnMain("seed.txt", "intervening landing\n");
+
+        var lines = fixture.Tick(out var deferred);
+
+        Assert.False(deferred);
+        Assert.EndsWith("result=rejected reason=main-fix-replay-conflict: seed.txt", Assert.Single(lines));
+        var persisted = await fixture.Read(intent);
+        Assert.Equal(OperatorIntentStatus.Rejected, persisted.Status);
+        Assert.Equal("Rejected main-fix: main-fix-replay-conflict: seed.txt", persisted.Outcome);
+        Assert.Equal(intervening, fixture.Main());
+    }
+
+    [Theory]
+    [InlineData("divergent-merge", "main-fix-not-fast-forward", false)]
     [InlineData("behind", "main-fix-target-behind-main", false)]
     [InlineData("equal", "main-fix-target-already-main", false)]
     [InlineData("missing", "main-fix-target-unresolvable", false)]
-    [InlineData("divergent", "main-fix-not-fast-forward", true)]
+    [InlineData("divergent-merge", "main-fix-not-fast-forward", true)]
     public async Task Tick_NonFastForwardTarget_RejectsWithReasonAndLeavesMain(
         string targetKind, string expectedReason, bool reserveSolo)
     {
@@ -72,7 +118,7 @@ public sealed class MainFixIntentHandlerTests
         }
         var commit = targetKind switch
         {
-            "divergent" => fixture.DivergentTarget(),
+            "divergent-merge" => fixture.DivergentMergeTarget(),
             "behind" => fixture.Parent,
             "equal" => fixture.OriginalMain,
             _ => new string('1', 40)
@@ -127,7 +173,7 @@ public sealed class MainFixIntentHandlerTests
         internal string OriginalMain { get; }
         internal string Target { get; }
 
-        internal Fixture()
+        internal Fixture(string targetMessage = "Fix\n\nKeep the fix message body.\n\nTested-by: Fixture\n")
         {
             Git("switch", "-c", "main");
             Parent = Git("rev-parse", "HEAD^");
@@ -135,7 +181,9 @@ public sealed class MainFixIntentHandlerTests
             Git("switch", "-c", "fix");
             File.WriteAllText(Path.Combine(git.Repository, "fix.txt"), "main fix\n");
             Git("add", "fix.txt");
-            Git("commit", "-m", "Fix");
+            var messagePath = Path.Combine(git.Repository, ".git", "fix-message");
+            File.WriteAllText(messagePath, targetMessage);
+            Git("-c", "i18n.commitEncoding=UTF-8", "commit", "--cleanup=verbatim", "-F", messagePath);
             Target = Git("rev-parse", "HEAD");
             Git("switch", "main");
 
@@ -189,18 +237,46 @@ public sealed class MainFixIntentHandlerTests
             return attempt;
         }
 
-        internal string DivergentTarget()
+        internal string DivergentMergeTarget()
         {
-            Git("switch", "-c", "divergent", Parent);
-            Git("commit", "--allow-empty", "-m", "Divergent fix");
-            var target = Git("rev-parse", "HEAD");
+            var tree = Git("rev-parse", $"{Parent}^{{tree}}");
+            var side = Git("commit-tree", tree, "-p", Parent, "-m", "Divergent fix");
+            var target = Git("commit-tree", tree, "-p", Parent, "-p", side, "-m", "Divergent merge fix");
+            Assert.Equal($"{target} {Parent} {side}", Git("rev-list", "--parents", "-n", "1", target));
+            Assert.Equal(Parent, Git("merge-base", OriginalMain, target));
+            return target;
+        }
+
+        internal string ConflictingTarget()
+        {
+            Git("switch", "-c", "conflicting-fix", OriginalMain);
+            var target = CommitFile("seed.txt", "change from fix\n", "Conflicting fix");
             Git("switch", "main");
             return target;
         }
 
+        internal string LandOnMain(string path, string content) => CommitFile(path, content, "Intervening landing");
+
+        private string CommitFile(string path, string content, string message)
+        {
+            File.WriteAllText(Path.Combine(git.Repository, path), content);
+            Git("add", path);
+            Git("commit", "-m", message);
+            return Git("rev-parse", "HEAD");
+        }
+
         internal string Main() => Git("rev-parse", "refs/heads/main");
         internal void AdvanceMainToTarget() => Git("merge", "--ff-only", Target);
-        private string Git(params string[] args) => git.Git(args);
+        internal string Git(params string[] args) => git.Git(args);
+
+        internal string ReadCommitMessage(string commit)
+        {
+            var result = GitCli.RunWithRawUtf8Output(git.Repository, "log", "-1", "--no-show-signature",
+                "--encoding=UTF-8", "--format=format:%B", commit);
+            Assert.True(result.ProcessStarted && !result.DrainTimedOut && result.Succeeded, result.Error);
+            return result.Output;
+        }
+
         internal IReadOnlyList<string> Tick(out bool deferred) => coordinator.ExecuteWorkspacePending(tickKernel, out deferred);
 
         internal Task<OperatorIntentRecord> Submit(string commit)

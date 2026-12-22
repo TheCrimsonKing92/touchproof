@@ -6,8 +6,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Each case owns its kernels, stores and attempt directories. The collection isolates
 // the conductor's gate census; no worker or acceptance process is launched.
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsPassedGateHoldFaultIsolation(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

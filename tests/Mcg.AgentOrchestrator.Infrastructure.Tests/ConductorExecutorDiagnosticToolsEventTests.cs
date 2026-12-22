@@ -124,8 +124,8 @@ public sealed class ConductorExecutorDiagnosticToolsEventTests
     private static ConductorExecutorToolsDeploy WithRepairs(Fixture fixture, List<string> repairs,
         Func<string, GoalAcceptanceVerifier.CommandResult> repair) => fixture.Create((args, directory, bound, stop) =>
     {
-        var command = args[^1];
-        if (args[^2] != "-Command" || command.Contains("dotnet tool list --global;", StringComparison.Ordinal))
+        var command = Fixture.DiagnosticScript(args);
+        if (command is null || command.Contains("dotnet tool list --global;", StringComparison.Ordinal))
             return fixture.Transport(args, directory, bound, stop);
 
         repairs.Add(command);

@@ -5,8 +5,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 using Fixture = DotnetBuildEnvironmentManagerFocusedChildFixture;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsFocusedChildFailures
 {
     public static bool IsWindows => OperatingSystem.IsWindows();

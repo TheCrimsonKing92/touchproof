@@ -3,8 +3,6 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection("DotnetBuildSlots")]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsActivationAdmissionProbeLine(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

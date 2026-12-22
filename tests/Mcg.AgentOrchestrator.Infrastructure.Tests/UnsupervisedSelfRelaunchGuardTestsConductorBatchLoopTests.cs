@@ -5,8 +5,6 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class UnsupervisedSelfRelaunchGuardTestsConductorBatchLoopTests : ConductorBatchLoopTests
 {
     public UnsupervisedSelfRelaunchGuardTestsConductorBatchLoopTests(ITestOutputHelper output) : base(output) { }

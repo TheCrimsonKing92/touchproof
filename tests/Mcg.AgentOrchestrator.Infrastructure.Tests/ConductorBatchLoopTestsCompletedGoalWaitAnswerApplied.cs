@@ -6,8 +6,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Each case owns its SQLite stores; the loop uses semantic callbacks and no workers.
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

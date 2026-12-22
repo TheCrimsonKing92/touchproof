@@ -175,6 +175,7 @@ public sealed class GuardShapedTestClassificationArchitectureTests
         new("SourceSnapshotStructureTests", "Checks the migrated source snapshot consumers and their read boundaries."),
         new("SpecClarificationKeyTests", "Censuses source literals for the clarification key owner."),
         new("StatePersistenceAndPerformanceTests", "Checks the specific persistence smoke test source for wall-clock assertions."),
+        new("StorageRetentionMarkedClassParityTests", "Compares marker discovery and reflection over its own built test assembly."),
         new("StorageRetentionTestsProjectIsolationTests", "Checks the StorageRetention test lane project and manifest wiring."),
         new("SubscriptionHarnessContextFloorBaselineTests", "Compares a checked-in context floor measurement with its baseline document."),
         new("TaskIntentDispatchAdmissionTests", "Uses a recorded dispatch sample to exercise started-attempt reconciliation."),

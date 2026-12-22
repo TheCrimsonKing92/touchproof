@@ -5,9 +5,6 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-// Private SQLite/attempt roots; the collection also isolates shared acceptance fairness state.
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsAcceptanceAcknowledgementReadmit : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsAcceptanceAcknowledgementReadmit(ITestOutputHelper output) : base(output) { }
@@ -83,7 +80,6 @@ public sealed class ConductorBatchLoopTestsAcceptanceAcknowledgementReadmit : Co
         var neighborHolds = 0;
         var gateRuns = 0;
         var landings = 0;
-        ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
         try
         {
             var repositoryA = OpenStateRepository(Path.Combine(root, "state.db"));
@@ -325,7 +321,6 @@ public sealed class ConductorBatchLoopTestsAcceptanceAcknowledgementReadmit : Co
         finally
         {
             // Launches are injected callbacks, with no child processes or pending async work.
-            ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             Directory.Delete(root, recursive: true);
         }
     }

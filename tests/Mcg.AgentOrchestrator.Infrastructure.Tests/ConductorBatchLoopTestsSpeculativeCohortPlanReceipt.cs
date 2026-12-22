@@ -4,8 +4,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsSpeculativeCohortPlanReceipt : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsSpeculativeCohortPlanReceipt(ITestOutputHelper output) : base(output) { }
