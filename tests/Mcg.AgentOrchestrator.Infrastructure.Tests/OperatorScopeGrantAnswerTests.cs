@@ -540,6 +540,7 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
             var revisedGoal = Assert.Single(applied.Goals);
             storedGoal = storedGoal with
             {
+                Objective = revisedGoal.Objective,
                 BriefVersions = revisedGoal.BriefVersions,
                 Timeline = answerPersisted
                     ? revisedGoal.Timeline.Where(entry => entry.OperatorIntentApplied?.IntentId != pending.Id).ToArray()
