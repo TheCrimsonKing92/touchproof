@@ -37,9 +37,13 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var adjudicationLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(AdjudicationFocusedEvidenceReceiptResolutionTests).FullName!));
         Assert.StartsWith("Balanced ", adjudicationLane.Name, StringComparison.Ordinal);
-        foreach (var idleStopTest in new[] { typeof(ProjectIdleStopMonitorTests), typeof(ProjectFleetRollingRestartTests) })
+        foreach (var balancedTest in new[]
+                 {
+                     typeof(ProjectIdleStopMonitorTests), typeof(ProjectFleetRollingRestartTests),
+                     typeof(RemoteExecutorDiagnosticToolsTests), typeof(ConductorExecutorDiagnosticToolsEventTests)
+                 })
         {
-            var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, idleStopTest.FullName!));
+            var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, balancedTest.FullName!));
             Assert.StartsWith("Balanced ", lane.Name, StringComparison.Ordinal);
         }
         var forcedStopLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(

@@ -10,9 +10,9 @@ internal static class DotnetDiagnosticTool
 
     internal sealed record Result(int ExitCode, string Output, bool OutputTruncated);
 
-    internal static string? ResolveDump() => Resolve("dotnet-dump", "MCG_ORCHESTRATOR_DUMP_TOOL");
+    internal static string? ResolveDump() => Resolve(ExecutorDiagnosticToolPins.Dump.ExecutableName, "MCG_ORCHESTRATOR_DUMP_TOOL");
 
-    internal static string? ResolveStack() => Resolve("dotnet-stack", "MCG_ORCHESTRATOR_STACK_TOOL");
+    internal static string? ResolveStack() => Resolve(ExecutorDiagnosticToolPins.Stack.ExecutableName, "MCG_ORCHESTRATOR_STACK_TOOL");
 
     internal static string[] HeapCollectArguments(int pid, string path) =>
         ["collect", "-p", pid.ToString(CultureInfo.InvariantCulture), "-o", path, "--type", "Heap"];
