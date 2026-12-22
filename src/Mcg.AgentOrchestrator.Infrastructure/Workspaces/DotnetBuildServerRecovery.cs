@@ -15,6 +15,7 @@ internal static class DotnetBuildServerRecovery
     private static int s_compilerLockRecoveryRequested;
     private static readonly object s_buildServerRecoverySync = new();
     private static DotnetBuildServerShutdownOutcome? s_lastBuildServerShutdownOutcome;
+    private static ExecutionLeaseObservation? s_executionLeaseObservation;
 
     internal const string SuppressShutdownSwitchName = "Mcg.AgentOrchestrator.SuppressBuildServerShutdown";
     private static readonly AsyncLocal<Action?> ShutdownBuildServersOverride = new();
@@ -130,10 +131,13 @@ internal static class DotnetBuildServerRecovery
         }
     }
 
-    internal static void RegisterExecutionLease()
+    internal static string? RegisterExecutionLease()
     {
         lock (s_buildServerRecoverySync)
+        {
             s_heldExecutionLeaseCount++;
+            return s_executionLeaseObservation?.RecordAcquisition(s_heldExecutionLeaseCount);
+        }
     }
 
     internal static void RequestCompilerLockRecovery()
@@ -142,7 +146,7 @@ internal static class DotnetBuildServerRecovery
             s_compilerLockRecoveryRequested = 1;
     }
 
-    internal static void ReleaseExecutionLease(bool attemptPendingRecovery)
+    internal static void ReleaseExecutionLease(string? observationOwner, bool attemptPendingRecovery)
     {
         lock (s_buildServerRecoverySync)
         {
@@ -153,8 +157,75 @@ internal static class DotnetBuildServerRecovery
                 throw new InvalidOperationException("The held dotnet build execution lease count became negative.");
             }
 
+            s_executionLeaseObservation?.Record(observationOwner, acquired: false, s_heldExecutionLeaseCount);
             if (attemptPendingRecovery && s_heldExecutionLeaseCount == 0)
                 ShutdownBuildServersForCompilerLockRecovery(requestRecovery: false);
+        }
+    }
+
+    internal static int HeldExecutionLeaseCountForTests
+    {
+        get
+        {
+            lock (s_buildServerRecoverySync)
+                return s_heldExecutionLeaseCount;
+        }
+    }
+
+    internal static ExecutionLeaseObservation ObserveExecutionLeases(
+        Func<string?> getOwner, Action<string?, bool, int> observer)
+    {
+        ArgumentNullException.ThrowIfNull(getOwner);
+        ArgumentNullException.ThrowIfNull(observer);
+        lock (s_buildServerRecoverySync)
+        {
+            if (s_executionLeaseObservation is not null || s_heldExecutionLeaseCount != 0)
+                throw new InvalidOperationException("Lease census observation requires an idle lease counter and no existing observer.");
+
+            return s_executionLeaseObservation = new ExecutionLeaseObservation(getOwner, observer);
+        }
+    }
+
+    internal sealed class ExecutionLeaseObservation(
+        Func<string?> getOwner, Action<string?, bool, int> observer) : IDisposable
+    {
+        internal int Failures { get; private set; }
+
+        internal string? RecordAcquisition(int held)
+        {
+            string? owner = null;
+            try
+            {
+                owner = getOwner();
+            }
+            catch (Exception)
+            {
+                Failures++;
+            }
+
+            Record(owner, acquired: true, held);
+            return owner;
+        }
+
+        internal void Record(string? owner, bool acquired, int held)
+        {
+            try
+            {
+                observer(owner, acquired, held);
+            }
+            catch (Exception)
+            {
+                Failures++;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (s_buildServerRecoverySync)
+            {
+                if (ReferenceEquals(s_executionLeaseObservation, this))
+                    s_executionLeaseObservation = null;
+            }
         }
     }
 }

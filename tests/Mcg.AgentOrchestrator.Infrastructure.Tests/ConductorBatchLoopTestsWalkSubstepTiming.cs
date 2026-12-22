@@ -2,8 +2,6 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsWalkSubstepTiming(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     [Fact]

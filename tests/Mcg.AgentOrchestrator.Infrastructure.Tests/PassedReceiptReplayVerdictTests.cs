@@ -6,8 +6,6 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class PassedReceiptReplayVerdictTests(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     private const string Branch = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

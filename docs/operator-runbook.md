@@ -901,6 +901,11 @@ Notes that will save you time:
 - A loop **crash** can leave in-flight tasks reconcilable, but it can also leave a goal in `Failed` lifecycle that `recover` followed by the conductor sweep clears. A graceful `.conduct-stop` follows the detach/fallback behavior documented in §1.
 - Verification roles (Tester/Reviewer) legitimately change no files; the dispatch gate accepts their `WORKER_RESULT` as evidence. If a verification task still won't pass, `verify-manual <n> passed --text-file <path>` records an operator pass.
 
+#### Committing after a repair versus a failed Developer round
+
+- After a manual worktree repair, such as a stash pop or a privileged rebase finish, commit the repair on the goal branch.
+- Leave a failed Developer round's uncommitted output in the worktree, including when it is present during a manual repair. Route the Developer task so the pre-dispatch failed-round checkpoint can commit the output and record a `Committed` decision bound to that dispatch. A hand-commit can leave the checkpoint with a clean worktree and later Tester findings without a Developer owner.
+
 ---
 
 ### Stuck-goal signatures
@@ -1053,7 +1058,7 @@ Off-path states you will see in escalations: `AwaitingClarification` (refiner ra
 
 ### 6.2 Orchestrator-commit-on-behalf + merge to main
 
-Workers write files only inside their isolated worktree (`.orchestrator-worktrees/<prefix>`), on branch `goal/<prefix>`. When a worker exits with uncommitted changes, the conductor auto-stages and commits them before running the acceptance suite. A successfully landed goal produces two paired commits visible in `git log main`:
+Workers write files only inside their isolated worktree (`.orchestrator-worktrees/<prefix>`), on branch `goal/<prefix>`. When a worker succeeds with uncommitted changes, the conductor auto-stages and commits them before running the acceptance suite. Follow the [worktree repair and failed Developer round rule](#committing-after-a-repair-versus-a-failed-developer-round) when recovering a worktree. A successfully landed goal produces two paired commits visible in `git log main`:
 
 ```
 Orchestrator-committed worker edits for goal <full-goal-id>

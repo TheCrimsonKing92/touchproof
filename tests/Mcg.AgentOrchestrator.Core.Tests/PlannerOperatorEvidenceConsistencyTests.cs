@@ -112,6 +112,22 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
         Assert.Equal(hold.Identity, f.Hold!.Identity);
     }
 
+    [Fact]
+    public void Render_NamesPreCandidateOwnerMismatchRoute()
+    {
+        var f = new Fixture();
+        f.Plan(Request);
+        var hold = Assert.IsType<PlannerOperatorEvidenceConsistencyHold>(f.Hold);
+
+        var detail = hold.Render();
+
+        Assert.Contains("Before a candidate exists, if the criterion's own owner sentence names another role, route the Planner", detail);
+        Assert.Contains("adjudicate --goal <goal> <planner task number> route --cause CriterionEvidenceOwnerMismatch " +
+            "--text-file <explanation> --evidence <ref>", detail);
+        Assert.Contains("criterion-evidence-map decision requires a candidate sha and applies only after a candidate exists", detail);
+        Assert.Contains("Planner brief amendment", detail);
+    }
+
     [Theory]
     [InlineData("structured")]
     [InlineData("marker")]

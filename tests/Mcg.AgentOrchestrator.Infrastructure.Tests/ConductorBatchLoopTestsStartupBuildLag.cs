@@ -6,8 +6,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static LandingExecutorTests;
 
 // Each test uses its own landing repository and store. The loop collection owns build-slot state.
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsStartupBuildLag(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

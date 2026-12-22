@@ -1364,6 +1364,7 @@ internal sealed partial class ConductorBatchLoop
             if (!drain.IsDraining)
                 RunJanitorialPhase("main-suspect-release", nextTick,
                     () => ServiceMainSuspectRelease(driver, canaryDrain.Tasks, canaryDrain.Gate));
+            if (!drain.IsDraining) RunJanitorialPhase(MainDriftScanService.EventKind, nextTick, () => MainDriftScanService.ScheduleForTick(this, _workspace, kernel.Goals, canaryDrain));
             var preWalkClock = StartDiagnosticTimer();
             _stepLedger.EnterPhase("prewalk");
             var preWalkCpuStart = ReadProcessCpu();

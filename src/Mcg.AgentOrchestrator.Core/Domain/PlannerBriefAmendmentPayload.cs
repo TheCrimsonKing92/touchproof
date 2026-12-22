@@ -1,7 +1,11 @@
 namespace Mcg.AgentOrchestrator.Core;
 
-// Captures the criterion and proposal the Planner requested against a specific brief version.
-public sealed record PlannerBriefAmendmentPayload(int CriterionIndex, int RequestedBriefVersion, string? ProposedText = null);
+// Captures the Planner's proposal against a specific brief version and criterion.
+public sealed record PlannerBriefAmendmentPayload(
+    int CriterionIndex,
+    int RequestedBriefVersion,
+    string? ProposedText = null,
+    PlannerBriefAmendmentKind Kind = PlannerBriefAmendmentKind.CriterionReplacement);
 
 public enum PlannerBriefAmendmentDisposition
 {

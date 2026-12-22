@@ -12,7 +12,8 @@ public sealed record HumanInputDirective(
     IReadOnlyList<string>? TestNames = null,
     PlannerEvidencePayload? PlannerEvidence = null,
     int? AmendmentCriterionIndex = null,
-    string? AmendmentProposedText = null);
+    string? AmendmentProposedText = null,
+    PlannerBriefAmendmentKind AmendmentKind = PlannerBriefAmendmentKind.CriterionReplacement);
 
 public sealed record HumanInputDirectiveParseResult(HumanInputDirective? Directive, string? Diagnostic)
 {
@@ -100,7 +101,9 @@ public static class AgentOutputDirectives
 
     internal const string PlannerResponseValidation =
         "Host alone binds goal/task/dispatch brief version. Invalid batch/identity conflicts or out-of-range criteria reject all; fix diagnostics and replan. " +
-        "Evidence conflict: PLANNER_BRIEF_AMENDMENT: JSON line per criterion that needs amending (at most one per criterion): criterion_index (1-based), defect, evidence (path:line), proposed_text, optional fallback_text; report the amendment in blockers; re-emit evidence lines after the ruling (only the owner questions). " +
+        "Evidence conflict: PLANNER_BRIEF_AMENDMENT: JSON line per criterion that needs amending (at most one per criterion): criterion_index (1-based), defect, evidence (path:line), proposed_text, optional fallback_text, " +
+        "optional kind (default criterion_replacement, or scope_grant); " +
+        "report the amendment in blockers; re-emit evidence lines after the ruling (only the owner questions). " +
         "backticked verification commands with TEST-VERIFIABLE or REAL-WORLD-DEPENDENT, and explicit stop conditions. " +
         "Cited repository paths must exist unless explicitly marked as a new file to create. " +
         "Cite each path as a backticked concrete repository-relative file, never a wildcard pattern. Verify each cited path with `git ls-files <path>` before finishing, unless it is marked as a new file. " +
@@ -110,9 +113,9 @@ public static class AgentOutputDirectives
         "or use `" + NewFileCitationMarkerRule.DescriptiveMarkerStart + "` followed by up to three descriptive words and an artifact-kind noun (`store`, `class`, `record`, `interface`, `test`, `fixture`, `script`, `document`, or `receipt`) that ends the clause. " +
         "The descriptive form must end at a period, semicolon, or the end of the line. Alternatively, use the words '" + NewFileCitationMarkerRule.NewFileWords + "', '" +
         NewFileCitationMarkerRule.CreateVerb + "', or '" + NewFileCitationMarkerRule.AddVerb + "' within 24 characters before the path containing no other backtick. " +
-        "One marker per path covers every later mention of that same resolved path anywhere in the plan. Mark each distinct new path at its first mention. " +
-        "For example, write " + NewFileCitationMarkerRule.ExemplarLine + ". " +
-        "Append `(fixture path)` (directory required) or `(string value)` right after a wildcard-free backticked span. " +
+        "One marker per path covers every later mention of that same resolved path anywhere in the plan. Mark at first mention. " +
+        "Example " + NewFileCitationMarkerRule.ExemplarLine + ". " +
+        "Suffix wildcard-free backticks with `(fixture path)` (directory) or `(string value)`. " +
         "To cite a symbol, use a double colon such as `Path/File.cs::SymbolName`, or `Path/File.cs:123`, or `Path/File.cs#L12`; " +
         "a single colon before a symbol name is not recognised and the whole string is then treated as a file path that does not exist. ";
 

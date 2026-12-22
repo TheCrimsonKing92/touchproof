@@ -23,7 +23,7 @@ public sealed class PlannerAmendmentOwnershipWordAcceptTests : CliCommandTestBas
         "`DeclaredTestProjectCatalogImpactRoutingTests` asserts, for every registered project, that a changed test source file under it selects only that project's own impact check. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
     private const string InputB =
         "`GroupedAdmissionLandingHoldTests` and `StalledEvidenceWaitAttentionTests` (with its two gate-owned-wait assertions updated to the new admission behavior) pass on the candidate. Tester owns; Acceptance executes. TEST-VERIFIABLE.";
-    private const string InputC = "Keep it brief. Developer owns; Acceptance executes.";
+    private const string InputC = "Keep it brief. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
 
     [Fact]
     public Task Accept_with_own_in_body_applies_the_proposed_criterion_verbatim() =>

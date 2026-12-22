@@ -32,10 +32,12 @@ public sealed class AuthorScopeGrantOwnerRoutingTests
     [Fact]
     public async Task Author_accept_applies_the_proposed_criterion_and_every_scope_grant()
     {
-        using var fixture = new Fixture(AgentRole.Planner);
+        const string ownership = "Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+        using var fixture = new Fixture(AgentRole.Planner,
+            criterion: "Existing input behavior remains stable. " + ownership);
         var before = fixture.Goal.AuthoritativeBrief;
         var proposed = $"Existing input behavior remains stable. Allow edits to `{Fixture.Source}` and " +
-            $"`{Fixture.Second}` to update the input handling. Every other assertion is kept.";
+            $"`{Fixture.Second}` to update the input handling. Every other assertion is kept. " + ownership;
         var request = fixture.Amendment(proposed,
             $"{Fixture.Source}:1 {Fixture.Second}:1\nFallback: Existing input behavior may change.");
 

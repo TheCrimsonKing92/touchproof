@@ -7,6 +7,9 @@ internal sealed record StorageRetentionReclaimOptions(
     TimeSpan? TerminalJournalCompressionAge,
     Func<IReadOnlyCollection<string>> ProtectedOperatorLogPaths)
 {
+    internal TimeSpan UnfinishedGoalAttemptMaxAge { get; init; } =
+        StorageRetentionMaintenance.AcceptanceArtifactMaxAge;
+
     internal static StorageRetentionReclaimOptions Default => new(
         StorageRetentionMaintenance.AcceptanceArtifactMaxAge,
         StorageRetentionMaintenance.AcceptanceArtifactMaxAge,

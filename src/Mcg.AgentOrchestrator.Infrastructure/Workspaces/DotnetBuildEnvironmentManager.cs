@@ -2036,6 +2036,7 @@ public sealed class DotnetBuildEnvironmentLease : IDisposable
 {
     private readonly FileStream _stream;
     private readonly CancellationToken _cancellationToken;
+    private readonly string? _executionLeaseObservationOwner;
     private readonly object _releaseObserverGate = new();
     private Action? _executionLockReleaseObserver;
     private int _state;
@@ -2051,7 +2052,7 @@ public sealed class DotnetBuildEnvironmentLease : IDisposable
         _stream = stream;
         _cancellationToken = cancellationToken;
         SlotWaitDuration = slotWaitDuration;
-        DotnetBuildServerRecovery.RegisterExecutionLease();
+        _executionLeaseObservationOwner = DotnetBuildServerRecovery.RegisterExecutionLease();
     }
 
     public DotnetBuildEnvironment Environment { get; }
@@ -2087,7 +2088,7 @@ public sealed class DotnetBuildEnvironmentLease : IDisposable
                 }
                 finally
                 {
-                    DotnetBuildServerRecovery.ReleaseExecutionLease(attemptPendingRecovery: true);
+                    DotnetBuildServerRecovery.ReleaseExecutionLease(_executionLeaseObservationOwner, attemptPendingRecovery: true);
                 }
             });
         }
@@ -2154,7 +2155,7 @@ public sealed class DotnetBuildEnvironmentLease : IDisposable
             }
             finally
             {
-                DotnetBuildServerRecovery.ReleaseExecutionLease(attemptPendingRecovery: true);
+                DotnetBuildServerRecovery.ReleaseExecutionLease(_executionLeaseObservationOwner, attemptPendingRecovery: true);
             }
         }
 

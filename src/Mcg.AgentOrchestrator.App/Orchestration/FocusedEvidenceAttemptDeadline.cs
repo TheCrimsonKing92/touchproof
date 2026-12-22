@@ -18,12 +18,19 @@ internal static class FocusedEvidenceAttemptDeadline
         var cleanupMargin = attempt.FocusedEvidenceDeadlineCleanupMarginSeconds is { } marginSeconds
             ? TimeSpan.FromSeconds(marginSeconds)
             : RemoteFirstFocusedEvidence.PhaseCleanupMargin;
-        var armBudget = checkTimeout + grace + cleanupMargin + checkTimeout;
+        var armBudget = OneArmBound(checkTimeout, grace, cleanupMargin);
         // The holder runs the baseline or source-reverted arm after the candidate arm.
         var hasSecondArm = attempt.RunsFocusedEvidenceBaselineArm ||
             attempt.FocusedEvidenceNegativeControl == FindingEvidenceNegativeControl.RevertSrc;
         return hasSecondArm ? armBudget + armBudget : armBudget;
     }
+
+    internal static TimeSpan OneArmBound(FocusedEvidenceDeadlineCaptureStep.Values values) =>
+        OneArmBound(TimeSpan.FromSeconds(values.CheckTimeoutSeconds), TimeSpan.FromSeconds(values.GraceSeconds),
+            TimeSpan.FromSeconds(values.CleanupMarginSeconds));
+
+    private static TimeSpan OneArmBound(TimeSpan checkTimeout, TimeSpan grace, TimeSpan cleanupMargin) =>
+        checkTimeout + grace + cleanupMargin + checkTimeout;
 
     internal static bool IsOverdue(ConductorParallelAcceptanceAttempt attempt, DateTimeOffset now,
         out TimeSpan elapsed, out TimeSpan bound)

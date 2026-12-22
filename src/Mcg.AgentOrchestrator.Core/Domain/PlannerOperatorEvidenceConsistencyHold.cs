@@ -27,6 +27,10 @@ public sealed record PlannerOperatorEvidenceConsistencyHold(
             $"{item.Source.StableId}:{item.CriterionVersion}:{item.Criterion}:{item.Problem}")));
 
     public string Render() => $"{State} goal={GoalId.Value} brief={BriefVersion}: " +
+        "Before a candidate exists, if the criterion's own owner sentence names another role, route the Planner with " +
+        "adjudicate --goal <goal> <planner task number> route --cause CriterionEvidenceOwnerMismatch " +
+        "--text-file <explanation> --evidence <ref>. " +
+        "A criterion-evidence-map decision requires a candidate sha and applies only after a candidate exists. " +
         string.Join("; ", Discrepancies.Select(item =>
             $"criterion {item.Source.CriterionIndex} (v{item.CriterionVersion}) '{item.Criterion}' " +
             $"request={item.RequestId?.Value ?? "missing"} source={item.Source.StableId} " +

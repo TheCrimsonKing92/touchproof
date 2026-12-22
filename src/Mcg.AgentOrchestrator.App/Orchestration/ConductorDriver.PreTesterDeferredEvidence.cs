@@ -11,6 +11,7 @@ internal sealed partial class ConductorDriver
     internal Func<string, string, string, IReadOnlyList<FindingEvidenceSelection>>? PreTesterDiffSelection { get; set; }
     internal Action<string>? PreTesterSelectionStepProbe { get; set; }
     internal Action<string, string>? PreTesterLaunchRequestProbe { get; set; }
+    internal Func<string, AcceptanceGateEngineSettings, PreTesterSerialEvidenceCostGuard.Inputs>? PreTesterSerialCostInputs { get; set; }
     internal PreTesterEvidenceRecorder? PreTesterRecorder { get; set; }
     internal PreTesterResolverObservationWindow? PreTesterResolverObservation { get; set; }
     internal PreTesterTestImpactPlanAttemptCoordinator? PreTesterPlanningAttempts { get; set; }
@@ -25,12 +26,6 @@ internal sealed partial class ConductorDriver
         if (PreTesterDeferredEvidenceDecline.Format(developer, clause, candidateSha, detail) is { } message)
             _recordTaskNote(goal.Id, developer.Id, message);
     }
-
-    private void RecordPreTesterDeferredEvidenceExit(
-        Goal goal, TaskSpec developer, string testsField, PreTesterDeferredEvidenceExit exit,
-        string? priorOutcome, IReadOnlyList<string> notRun) =>
-        _recordTaskNote(goal.Id, developer.Id,
-            PreTesterDeferredEvidenceExitNote.FormatSkipped(testsField, exit, priorOutcome, notRun));
 
     private PreTesterOutOfDiffRerun OutOfDiffRerun(string worktree) => new(worktree, _executionDirectory,
         _getLandingFileScopes, PreTesterFailureHistory ?? ((goal, identities) => CrossGoalTestFailureHistory.Read(
@@ -80,9 +75,8 @@ internal sealed partial class ConductorDriver
                 result = MakeResult(goal.Id.Value, goalPrefix, policy, FocusedEvidencePendingHeld(fromState, priorHold, priorHoldKind));
                 return true;
             }
-            RecordPreTesterDeferredEvidenceExit(goal, developer, testsField,
-                PreTesterDeferredEvidenceExit.PriorOutcomeNotStarted, prior.Outcome,
-                DeveloperDeferredTestClassNames.Parse(testsField));
+            _recordTaskNote(goal.Id, developer.Id, PreTesterDeferredEvidenceExitNote.FormatSkipped(testsField,
+                PreTesterDeferredEvidenceExit.PriorOutcomeNotStarted, prior.Outcome, DeveloperDeferredTestClassNames.Parse(testsField)));
             return false;
         }
         var observation = PreTesterAttemptObservation.ReadRunning(
@@ -138,7 +132,8 @@ internal sealed partial class ConductorDriver
                 var empty = diff.Count == 0 ? PreTesterDeferredEvidenceExit.NoTestClassChanged :
                     PreTesterDeferredEvidenceExit.ChangedClassesNotRunnable;
                 PreTesterStartedEvidence.TryAbandon(prior, empty.ToString(), (entry, line) => recorder.Run(goal.Id, tester.Id, entry, line));
-                RecordPreTesterDeferredEvidenceExit(goal, developer, testsField, empty, prior?.Outcome, primaryNotRun);
+                _recordTaskNote(goal.Id, developer.Id,
+                    PreTesterDeferredEvidenceExitNote.FormatSkipped(testsField, empty, prior?.Outcome, primaryNotRun));
                 return false;
             }
 
@@ -190,9 +185,11 @@ internal sealed partial class ConductorDriver
             RecordStarted();
         if (observation is null)
         {
-            PreTesterLaunchRequestProbe?.Invoke(selection.Request, receiptId);
-            observation = PreTesterAttemptObservation.Reconcile(
-                goal, policy, selection.Request, candidateSha, requestContext, TryReconcileFocusedEvidenceAttempt);
+            observation = new PreTesterSerialEvidenceLaunch(_focusedEvidenceAttemptCoordinator, TryReconcileFocusedEvidenceAttempt,
+                recorder, note => _recordTaskNote(goal.Id, developer.Id, note)).TryReconcile(
+                goal, tester.Id, worktreePath, policy, requestContext, selection, prior, started, needsReplacementStartedEntry,
+                testsField, settings, PreTesterSerialCostInputs, PreTesterLaunchRequestProbe);
+            if (observation is null) return false;
         }
         var (completed, evidence, attempt, decision, kind) = observation;
         if (observation.IsPending)

@@ -92,6 +92,10 @@ internal sealed class MainVerificationRollingAdmission(SqliteRunEventStore event
             { Outcome: "passed", Shards: [{ Outcome: "passed", ExecutedClasses: { } executed }] } => executed,
             { Outcome: "incomplete", Shards: [{ Outcome: "incomplete", FullyPassingClasses: { Count: > 0 } passing }] }
                 => passing,
+            { Outcome: MainFullVerificationResult.PassedWithUnconfirmed, Shards: [{
+                Outcome: MainFullVerificationResult.PassedWithUnconfirmed,
+                ExecutedClasses: { } executed, Unconfirmed: var unconfirmed }] }
+                => MainVerificationUnconfirmedClassCredit.CreditableClasses(executed, unconfirmed),
             _ => null
         };
         if (credit is null)

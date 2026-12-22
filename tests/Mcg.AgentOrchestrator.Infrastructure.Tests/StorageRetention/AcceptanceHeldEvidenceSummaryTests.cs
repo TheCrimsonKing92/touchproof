@@ -29,7 +29,7 @@ public sealed class AcceptanceHeldEvidenceSummaryTests
                 EvidenceOwnerResolution.Unrecorded, reason);
         EvidenceRetentionDecision[] decisions =
         [
-            Decision(EvidenceRetentionAction.Preserved, nonterminal, "non-terminal-evidence-unbounded-by-policy"),
+            Decision(EvidenceRetentionAction.Preserved, nonterminal, "unfinished-goal-evidence-within-age-limit"),
             Decision(EvidenceRetentionAction.DeferredLive, live, "attempt-is-unreconciled"),
             Decision(EvidenceRetentionAction.Preserved, finalA, "final-attempt"),
             Decision(EvidenceRetentionAction.Preserved, finalB, "final-attempt"),
@@ -47,7 +47,7 @@ public sealed class AcceptanceHeldEvidenceSummaryTests
             new("DeferredLive", "attempt-is-unreconciled", 1, 13, 0),
             new("Preserved", "final-attempt", 2, 36, 0),
             new("Preserved", "last-failing-attempt", 2, 23, 1),
-            new("Preserved", "non-terminal-evidence-unbounded-by-policy", 1, 18, 0)
+            new("Preserved", "unfinished-goal-evidence-within-age-limit", 1, 18, 0)
         ];
         Assert.Equal(expected, summary.Rows);
     }

@@ -1,7 +1,6 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
+[Xunit.Collection(TestCollections.IsolatedDotnetRoot)]
 public sealed class GoalWorktreeAcceptanceContentionTestsScenarioHostRootIsolation : GoalAcceptanceVerifierDotnetBuildSlotTests
 {
     [Xunit.Theory]

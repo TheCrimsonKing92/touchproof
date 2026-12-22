@@ -4,9 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
 [LiveTreeStructural]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     [Fact]

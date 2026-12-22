@@ -5,8 +5,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsReapFault : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsReapFault(ITestOutputHelper output) : base(output) { }

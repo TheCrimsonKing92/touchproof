@@ -8,8 +8,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsJanitorial : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsJanitorial(ITestOutputHelper output)
@@ -58,7 +56,7 @@ public sealed class ConductorBatchLoopTestsJanitorial : ConductorBatchLoopTests
                 Assert.True(lockReleased.Wait(TimeSpan.FromSeconds(5)), "The operator writer must release before retry.");
                 return Task.CompletedTask;
             });
-        var writer = Task.Run(() =>
+        var writer = Task.Factory.StartNew(() =>
         {
             using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
             {
@@ -80,9 +78,9 @@ public sealed class ConductorBatchLoopTestsJanitorial : ConductorBatchLoopTests
                 Execute(connection, "ROLLBACK");
                 lockReleased.Set();
             }
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-        Assert.True(lockHeld.Wait(TimeSpan.FromSeconds(5)), "The operator writer must hold the database before the sweep starts.");
+        Assert.True(lockHeld.Wait(TestHangGuard.HangSafetyBound), "The operator writer must hold the database before the sweep starts.");
         var attempts = 0;
         string output;
         try

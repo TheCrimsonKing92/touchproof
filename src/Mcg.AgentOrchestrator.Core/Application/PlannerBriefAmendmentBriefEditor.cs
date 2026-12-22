@@ -6,6 +6,7 @@ namespace Mcg.AgentOrchestrator.Core;
 internal static class PlannerBriefAmendmentBriefEditor
 {
     private const string ScopeChangesCriteria = "The scope grant changes the declared acceptance criteria.";
+    internal const string ScopeOnlyNeedsPaths = "A Scope-only amendment requires Scope paths in proposed_text.";
     private const string ListedPath = @"`[^`\r\n]+`|[\w./\\-]+\.[\w-]+";
     private const string ScopeBullet = @"(?:(?:\r\n|[\r\n])[ \t]*)+[-+*][ \t]+(?:" + ListedPath + @")[ \t]*";
     private static readonly Regex BriefLineEnding = new(@"(\r\n|[\r\n\f\u0085\u2028\u2029])");
@@ -23,9 +24,14 @@ internal static class PlannerBriefAmendmentBriefEditor
     internal static (string Text, string? Reason) Apply(GoalBriefVersion brief, PlannerBriefAmendmentPayload amendment,
         OperatorScopeGrantBriefEdit? scopeGrantEdit, IReadOnlyList<GoalBriefVersion> briefHistory)
     {
+        if (amendment.Kind is not (PlannerBriefAmendmentKind.CriterionReplacement or PlannerBriefAmendmentKind.ScopeGrant))
+            throw new PlannerBriefAmendmentAcceptRejectedException($"Unsupported Planner brief amendment kind '{amendment.Kind}'.");
+
         var proposed = amendment.ProposedText;
         if (string.IsNullOrWhiteSpace(proposed))
-            throw new PlannerBriefAmendmentAcceptRejectedException("The amendment has no stored proposed text.");
+            throw new PlannerBriefAmendmentAcceptRejectedException(amendment.Kind == PlannerBriefAmendmentKind.ScopeGrant
+                ? ScopeOnlyNeedsPaths
+                : "The amendment has no stored proposed text.");
         var grant = scopeGrantEdit?.Target as PlannerAmendmentScopeGrant;
         if (brief.Version > amendment.RequestedBriefVersion && grant?.IsContinuation != true &&
             !TargetsUnchangedCriterion(brief, amendment, briefHistory))
@@ -49,20 +55,16 @@ internal static class PlannerBriefAmendmentBriefEditor
             return (revisedScope, grant.Reason);
         }
 
+        if (amendment.Kind == PlannerBriefAmendmentKind.ScopeGrant)
+            throw new PlannerBriefAmendmentAcceptRejectedException(
+                "Accepting a Scope-only amendment requires an explicit grant for a Scope path listed in proposed_text.");
+
         var existing = expected[index - 1];
         var existingOwnership = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(existing);
         var proposedOwnership = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(proposed);
         if (PlannerBriefAmendmentCriterionText.GetIncompleteReason(
-                proposed, proposedOwnership, existing, existingOwnership) is { } reason)
+                proposed, proposedOwnership, existing, existingOwnership, index) is { } reason)
             throw new PlannerBriefAmendmentAcceptRejectedException(reason);
-
-        var replacement = proposed;
-        if (proposedOwnership.Length == 0 && existingOwnership.Length > 0)
-        {
-            var body = proposed.TrimEnd();
-            var separator = body[^1] is '.' or '!' or '?' ? " " : ". ";
-            replacement = body + separator + existingOwnership;
-        }
 
         // Parse progressively to locate the criterion and its continuation lines
         // with the same rules used to count and read declared criteria.
@@ -83,7 +85,7 @@ internal static class PlannerBriefAmendmentBriefEditor
             if (previous is null)
             {
                 var originalLine = parts[partIndex].TrimEnd();
-                parts[partIndex] = originalLine[..^current.Length] + replacement;
+                parts[partIndex] = originalLine[..^current.Length] + proposed;
             }
             else
             {
@@ -94,7 +96,7 @@ internal static class PlannerBriefAmendmentBriefEditor
         }
 
         var revised = string.Concat(parts);
-        expected[index - 1] = replacement.Trim();
+        expected[index - 1] = proposed.Trim();
         if (!AcceptanceCriteriaParser.ParseDeclared(revised).SequenceEqual(expected, StringComparer.Ordinal))
             throw new PlannerBriefAmendmentAcceptRejectedException("The proposed text cannot be applied as a single declared criterion.");
         if (string.Equals(revised, brief.Text, StringComparison.Ordinal))
@@ -124,12 +126,24 @@ internal static class PlannerBriefAmendmentBriefEditor
 
     internal static string[]? GetScopeOnlyAdditions(PlannerBriefAmendmentPayload amendment)
     {
-        if (ScopeOnlyProposal.Match(amendment.ProposedText ?? string.Empty) is not { Success: true } proposal ||
-            !int.TryParse(proposal.Groups["criterion"].ValueSpan, out var target) || target != amendment.CriterionIndex)
-            return null;
-        return ScopePathToken.Matches(proposal.Groups["files"].Value)
-            .Select(match => NormalizeScopePath(match.Value.Trim('`'))).Distinct(ScopePathComparer).ToArray();
+        var proposed = amendment.ProposedText ?? string.Empty;
+        switch (amendment.Kind)
+        {
+            case PlannerBriefAmendmentKind.CriterionReplacement:
+                if (ScopeOnlyProposal.Match(proposed) is not { Success: true } proposal ||
+                    !int.TryParse(proposal.Groups["criterion"].ValueSpan, out var target) || target != amendment.CriterionIndex)
+                    return null;
+                return ReadScopePaths(proposal.Groups["files"].Value).ToArray();
+            case PlannerBriefAmendmentKind.ScopeGrant:
+                var paths = ReadScopePaths(proposed).Where(path => path.Length > 0).ToArray();
+                return paths.Length > 0 ? paths : null;
+            default:
+                return null;
+        }
     }
+
+    private static IEnumerable<string> ReadScopePaths(string text) =>
+        ScopePathToken.Matches(text).Select(match => NormalizeScopePath(match.Value.Trim('`'))).Distinct(ScopePathComparer);
 
     internal static string NormalizeScopePath(string path)
     {
@@ -258,8 +272,13 @@ internal static class PlannerBriefAmendmentAnswer
         string note, string intentId, OperatorScopeGrant grant, Func<OperatorScopeGrantBriefEdit> prepareEdit,
         bool isDecisionReplay, IReadOnlyList<string>? validatedAdditions = null)
     {
-        if (PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(request.Amendment!) is not { } listed)
+        var amendment = request.Amendment!;
+        if (PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(amendment) is not { } listed)
+        {
+            if (amendment.Kind == PlannerBriefAmendmentKind.ScopeGrant)
+                throw new PlannerBriefAmendmentAcceptRejectedException(PlannerBriefAmendmentBriefEditor.ScopeOnlyNeedsPaths);
             return false;
+        }
 
         var brief = goal.AuthoritativeBrief;
         var previousAnswer = request.AuthoritativeAnswer;

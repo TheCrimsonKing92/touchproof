@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -9,6 +10,13 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     private const string GrantedPath = "tests/ScopedAnswer.cs";
     private const string OtherPath = "tests/Other.cs";
     private const string Purpose = "Cover the scoped answer";
+    private const string Ownership = "Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+    private const string ShortScopeNote =
+        "Unchanged criterion text; scope additionally authorizes a minimal edit to `tests/ScopedAnswer.cs`.";
+    private const string LongScopeNote =
+        "Unchanged criterion text; scope additionally authorizes a minimal edit to `tests/ScopedAnswer.cs` to cover the " +
+        "operator answer and verify the existing brief version, its original criteria, the recorded amendment disposition, " +
+        "and the checkout state visible to the worker after the grant.";
     private const string Brief = """
         # Verify Planner amendment answers
 
@@ -17,6 +25,18 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         1. Verify that a Planner amendment answer flows through the operator command, records the authoritative disposition, preserves the declared acceptance criteria exactly as they were written, and makes the granted checkout file available to the worker.
            Preserve this continuation line too.
         2. Verify the focused behavior.
+
+        ## Scope
+
+        - `src/Existing.cs` — Existing implementation
+        """;
+    private const string OwnedBrief = """
+        # Verify Planner amendment answers
+
+        ## Acceptance Criteria
+
+        1. Verify that accepting a Planner amendment records the proposed criterion in the authoritative brief and returns the Planner to assigned work. Developer owns; Acceptance executes. TEST-VERIFIABLE.
+        2. Verify the focused behavior. Developer owns; Acceptance executes. TEST-VERIFIABLE.
 
         ## Scope
 
@@ -55,11 +75,11 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     }
 
     [Theory]
-    [InlineData("Keep it brief.")]
-    [InlineData("Scope also adds `tests/ScopedAnswer.cs`.")]
-    [InlineData("Criterion 2 is unchanged and Scope adds `tests/ScopedAnswer.cs`.")]
-    [InlineData("Criterion 1 is not unchanged, and Scope adds `tests/ScopedAnswer.cs`.")]
-    [InlineData("Criterion 1 is unchanged, and Scope adds `tests/ScopedAnswer.cs`. Replace criterion 1.")]
+    [InlineData("Keep it brief. " + Ownership)]
+    [InlineData("Scope also adds `tests/ScopedAnswer.cs`. " + Ownership)]
+    [InlineData("Criterion 2 is unchanged and Scope adds `tests/ScopedAnswer.cs`. " + Ownership)]
+    [InlineData("Criterion 1 is not unchanged, and Scope adds `tests/ScopedAnswer.cs`. " + Ownership)]
+    [InlineData("Criterion 1 is unchanged, and Scope adds `tests/ScopedAnswer.cs`. Replace criterion 1. " + Ownership)]
     public async Task Accept_with_short_criterion_edit_still_rejects_as_incomplete(string proposal)
     {
         using var fixture = new AmendmentFixture(objective: Brief, proposedText: proposal);
@@ -69,6 +89,223 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
 
         Assert.Equal(OperatorIntentStatus.Rejected, answer.Status);
         Assert.Contains("The proposed text is incomplete", answer.Outcome, StringComparison.Ordinal);
+        Assert.Equal(original, fixture.Goal.AuthoritativeBrief);
+        Assert.False(fixture.Request.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData(ShortScopeNote)]
+    [InlineData(LongScopeNote)]
+    public async Task Accept_with_incident_note_as_replacement_reports_meta_phrase_and_preserves_brief(string proposal)
+    {
+        using var fixture = new AmendmentFixture(objective: OwnedBrief, proposedText: proposal);
+        var original = fixture.Goal.AuthoritativeBrief;
+        var criteria = AcceptanceCriteriaParser.ParseDeclared(original.Text).ToArray();
+        Assert.True(ShortScopeNote.Length < criteria[0].Length && criteria[0].Length < LongScopeNote.Length);
+        Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, fixture.Request.Amendment!.Kind);
+        Assert.Equal(proposal, fixture.Request.Amendment.ProposedText);
+
+        var answer = await AcceptWithoutGrant(fixture);
+
+        Assert.Equal(OperatorIntentStatus.Rejected, answer.Status);
+        Assert.Contains("meta phrase 'Unchanged criterion text'", answer.Outcome, StringComparison.Ordinal);
+        Assert.Contains("Supply the complete criterion", answer.Outcome, StringComparison.Ordinal);
+        Assert.Contains("file a ScopeGrant amendment", answer.Outcome, StringComparison.Ordinal);
+        var after = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(original, after);
+        Assert.Equal(criteria, AcceptanceCriteriaParser.ParseDeclared(after.Text).ToArray());
+        Assert.Equal(DeclaredCriteriaBytes(original.Text), DeclaredCriteriaBytes(after.Text));
+        Assert.False(fixture.Request.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData(ShortScopeNote)]
+    [InlineData(LongScopeNote)]
+    public async Task Accept_with_incident_note_as_scope_grant_adds_one_file_and_preserves_criteria(string proposal)
+    {
+        using var fixture = new AmendmentFixture(objective: OwnedBrief.ReplaceLineEndings("\r\n"),
+            proposedText: proposal, kind: "scope_grant");
+        var original = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(PlannerBriefAmendmentKind.ScopeGrant, fixture.Request.Amendment!.Kind);
+        Assert.DoesNotContain(GrantedPath, original.Text, StringComparison.Ordinal);
+
+        var answer = await AcceptWithGrant(fixture);
+
+        Assert.Equal(OperatorIntentStatus.Applied, answer.Status);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, fixture.Request.AuthoritativeAnswer!.AmendmentDisposition);
+        var revised = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(2, revised.Version);
+        var scopeStart = revised.Text.IndexOf("## Scope", StringComparison.Ordinal);
+        Assert.True(scopeStart >= 0);
+        Assert.Equal(original.Text[..original.Text.IndexOf("## Scope", StringComparison.Ordinal)], revised.Text[..scopeStart]);
+        var addedLine = Assert.Single(revised.Text[scopeStart..].Split("\r\n"),
+            line => line.Contains(GrantedPath, StringComparison.Ordinal));
+        Assert.Equal($"- `{GrantedPath}` — {Purpose}", addedLine);
+        Assert.Equal(AcceptanceCriteriaParser.ParseDeclared(original.Text).ToArray(),
+            AcceptanceCriteriaParser.ParseDeclared(revised.Text).ToArray());
+        Assert.Equal(DeclaredCriteriaBytes(original.Text), DeclaredCriteriaBytes(revised.Text));
+        Assert.EndsWith("remaining: none", revised.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Accept_with_typed_scope_grant_requires_an_explicit_grant()
+    {
+        using var fixture = new AmendmentFixture(objective: OwnedBrief, proposedText: ShortScopeNote, kind: "scope_grant");
+        var original = fixture.Goal.AuthoritativeBrief;
+
+        var answer = await AcceptWithoutGrant(fixture);
+
+        Assert.Equal(OperatorIntentStatus.Rejected, answer.Status);
+        Assert.Contains("Scope-only amendment requires an explicit grant", answer.Outcome, StringComparison.Ordinal);
+        Assert.Equal(original, fixture.Goal.AuthoritativeBrief);
+        Assert.False(fixture.Request.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData("Add the implementation file to Scope.", "Scope paths in proposed_text")]
+    [InlineData("Add `tests/Other.cs` to Scope.", "not a Scope addition listed by the amendment")]
+    public async Task Accept_with_typed_scope_grant_requires_the_granted_path_in_proposed_text(string proposal, string reason)
+    {
+        using var fixture = new AmendmentFixture(objective: OwnedBrief, proposedText: proposal, kind: "scope_grant");
+        var original = fixture.Goal.AuthoritativeBrief;
+
+        var answer = await AcceptWithGrant(fixture);
+
+        Assert.Equal(OperatorIntentStatus.Rejected, answer.Status);
+        Assert.Contains(reason, answer.Outcome, StringComparison.Ordinal);
+        Assert.Equal(original, fixture.Goal.AuthoritativeBrief);
+        Assert.False(fixture.Request.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData("Unchanged criterion text")]
+    [InlineData("Criterion text unchanged")]
+    [InlineData("sAmE   as BEFORE")]
+    public async Task Accept_rejects_meta_phrase_even_with_valid_owner_and_verifiability(string phrase)
+    {
+        const string body = "Verify that accepting a Planner amendment records the entire proposed criterion verbatim " +
+            "in the next authoritative brief, preserves the other declared criteria and returns the Planner to assigned work.";
+        var proposal = $"{phrase}; {body} {Ownership}";
+        using var fixture = new AmendmentFixture(objective: OwnedBrief, proposedText: proposal, kind: "criterion_replacement");
+        var original = fixture.Goal.AuthoritativeBrief;
+        var criterion = AcceptanceCriteriaParser.ParseDeclared(original.Text)[0];
+        Assert.True(body.Length > criterion.IndexOf('.') + 1);
+
+        var answer = await AcceptWithoutGrant(fixture);
+
+        Assert.Equal(OperatorIntentStatus.Rejected, answer.Status);
+        Assert.Contains($"meta phrase '{phrase}'", answer.Outcome, StringComparison.Ordinal);
+        Assert.Equal(original, fixture.Goal.AuthoritativeBrief);
+        Assert.False(fixture.Request.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Accept_with_complete_replacement_criterion_applies_it_verbatim()
+    {
+        const string withoutTag = "Verify that accepting a Planner amendment records the entire proposed criterion verbatim " +
+            "in the next authoritative brief and returns the Planner to assigned work. Developer owns; Acceptance executes.";
+        const string proposal = withoutTag + " TEST-VERIFIABLE.";
+        var legacyBrief = OwnedBrief.Replace(" " + Ownership, string.Empty, StringComparison.Ordinal);
+        using var untagged = new AmendmentFixture(objective: legacyBrief, proposedText: withoutTag);
+        var original = untagged.Goal.AuthoritativeBrief;
+
+        var rejected = await AcceptWithoutGrant(untagged);
+
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
+        Assert.Contains("has no verifiability tag", rejected.Outcome, StringComparison.Ordinal);
+        Assert.Equal(original, untagged.Goal.AuthoritativeBrief);
+
+        using var fixture = new AmendmentFixture(objective: OwnedBrief, proposedText: proposal, kind: "criterion_replacement");
+        var originalText = fixture.Goal.AuthoritativeBrief.Text;
+        var originalCriteria = AcceptanceCriteriaParser.ParseDeclared(originalText);
+
+        var answer = await AcceptWithoutGrant(fixture);
+
+        Assert.Equal(OperatorIntentStatus.Applied, answer.Status);
+        var revised = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(2, revised.Version);
+        Assert.Equal(new[] { proposal, originalCriteria[1] }, AcceptanceCriteriaParser.ParseDeclared(revised.Text).ToArray());
+        Assert.Equal(originalText.Replace(originalCriteria[0], proposal, StringComparison.Ordinal), revised.Text);
+    }
+
+    [Theory]
+    [InlineData("", PlannerBriefAmendmentKind.CriterionReplacement)]
+    [InlineData(", \"kind\": \"criterion_replacement\"", PlannerBriefAmendmentKind.CriterionReplacement)]
+    [InlineData(", \"kind\": \"scope_grant\"", PlannerBriefAmendmentKind.ScopeGrant)]
+    public void Amendment_line_parses_the_supported_kinds(string kindField, PlannerBriefAmendmentKind expected)
+    {
+        var parsed = ParseAmendmentLine(kindField);
+
+        Assert.False(parsed.IsMalformed);
+        Assert.Equal(expected, Assert.IsType<HumanInputDirective>(parsed.Directive).AmendmentKind);
+    }
+
+    [Theory]
+    [InlineData("\"criterion\"")]
+    [InlineData("\"SCOPE_GRANT\"")]
+    [InlineData("\" scope_grant\"")]
+    [InlineData("\"\"")]
+    [InlineData("null")]
+    [InlineData("1")]
+    [InlineData("true")]
+    [InlineData("{}")]
+    public void Amendment_line_rejects_unsupported_kinds(string kindValue)
+    {
+        var parsed = ParseAmendmentLine($", \"kind\": {kindValue}");
+
+        Assert.True(parsed.IsMalformed);
+        Assert.Null(parsed.Directive);
+        Assert.Contains("kind", parsed.Diagnostic, StringComparison.Ordinal);
+        Assert.Contains("criterion_replacement", parsed.Diagnostic, StringComparison.Ordinal);
+        Assert.Contains("scope_grant", parsed.Diagnostic, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Stored_amendment_payload_without_kind_reads_as_criterion_replacement()
+    {
+        const string json = """{"CriterionIndex":1,"RequestedBriefVersion":1,"ProposedText":"Stored proposal"}""";
+
+        var payload = JsonSerializer.Deserialize<PlannerBriefAmendmentPayload>(
+            json, SqliteOrchestratorStateRepository.HistorySerializerOptions);
+
+        Assert.NotNull(payload);
+        Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, payload.Kind);
+        Assert.Equal(1, payload.CriterionIndex);
+        Assert.Equal(1, payload.RequestedBriefVersion);
+        Assert.Equal("Stored proposal", payload.ProposedText);
+    }
+
+    [Fact]
+    public void Accept_rejects_an_unsupported_stored_kind_before_editing_the_brief()
+    {
+        const string proposal = "Verify that an accepted amendment replaces the entire declared criterion, including the owner " +
+            "and verifiability tag, and preserves all other declared criteria in the new version. " + Ownership;
+        using var fixture = new AmendmentFixture(objective: OwnedBrief, proposedText: proposal);
+        var original = fixture.Goal.AuthoritativeBrief;
+        var unsupported = fixture.Request.Amendment! with { Kind = (PlannerBriefAmendmentKind)7 };
+
+        var rejection = Assert.Throws<PlannerBriefAmendmentAcceptRejectedException>(() =>
+            PlannerBriefAmendmentBriefEditor.Apply(original, unsupported, null, fixture.Goal.BriefVersions));
+
+        Assert.Contains("Unsupported Planner brief amendment kind '7'", rejection.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Developer owns; Reviewer executes. " + Ownership)]
+    [InlineData("Developer owns; Reviewer executes. Verify the recorded decision. " + Ownership)]
+    [InlineData("Judge owns; Acceptance executes. TEST-VERIFIABLE.")]
+    [InlineData("Developer owns; Judge executes. TEST-VERIFIABLE.")]
+    public async Task Accept_with_invalid_owner_region_rejects_without_applying(string ownerRegion)
+    {
+        const string body = "Verify that accepting a Planner amendment records the entire proposed criterion verbatim " +
+            "in the next authoritative brief and returns the Planner to assigned work.";
+        using var fixture = new AmendmentFixture(objective: OwnedBrief, proposedText: $"{body} {ownerRegion}");
+        var original = fixture.Goal.AuthoritativeBrief;
+
+        var answer = await AcceptWithoutGrant(fixture);
+
+        Assert.Equal(OperatorIntentStatus.Rejected, answer.Status);
+        Assert.Contains("exactly one owner sentence using supported roles", answer.Outcome, StringComparison.Ordinal);
         Assert.Equal(original, fixture.Goal.AuthoritativeBrief);
         Assert.False(fixture.Request.IsCompleted);
     }
@@ -143,15 +380,30 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         Assert.Single(fixture.Request.AnswerHistory);
     }
 
-    private async Task<OperatorIntentRecord> AcceptWithGrant(AmendmentFixture fixture, string grantedPath = GrantedPath)
+    private static HumanInputDirectiveParseResult ParseAmendmentLine(string kindField) =>
+        AgentOutputDirectives.ParseHumanInputRequest(
+            $$"""PLANNER_BRIEF_AMENDMENT: {"criterion_index":1,"defect":"Needs an amendment","evidence":"seed.txt:1","proposed_text":"Update Scope"{{kindField}}}""",
+            AgentRole.Planner);
+
+    private Task<OperatorIntentRecord> AcceptWithoutGrant(AmendmentFixture fixture) =>
+        ExecuteAccept(fixture, CreateRefinedWorkspace(fixture.Root),
+            ["Apply the proposed criterion.", "--amendment", "accept"]);
+
+    private Task<OperatorIntentRecord> AcceptWithGrant(AmendmentFixture fixture, string grantedPath = GrantedPath)
     {
         var workspace = CreateRefinedWorkspace(fixture.Root);
         var path = Path.Combine(workspace.ExecutionDirectory, grantedPath);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "// focused test");
-        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
-        PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(fixture, workspace,
+        return ExecuteAccept(fixture, workspace,
             ["Apply the scoped answer.", "--amendment", "accept", "--grant-file", grantedPath, "--grant-purpose", Purpose]);
+    }
+
+    private static async Task<OperatorIntentRecord> ExecuteAccept(
+        AmendmentFixture fixture, OrchestratorWorkspace workspace, string[] arguments)
+    {
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(fixture, workspace, arguments);
         var pending = Assert.Single(await intents.ListForGoalAsync(fixture.Goal.Id.Value),
             intent => intent.Status == OperatorIntentStatus.Pending);
 

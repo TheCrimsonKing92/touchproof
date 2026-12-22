@@ -68,7 +68,26 @@ public sealed class MainVerificationShardPlanFeedTests
             Assert.Equal("passed", execution.Outcome);
             Assert.Equal(shard.Classes.Count, execution.ExecutedClassCount);
         }
-        Assert.Empty(progress);
+        Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=inventory commit={commit} plannedClasses=3 " +
+            "skipped-by-declaration=0 undiscoverable=0", Assert.Single(progress));
+    }
+
+    [Fact]
+    public void Plan_IncidentCheckout_DropsFourControlsAndKeepsTheHostOnlyClasses()
+    {
+        using var fixture = new Fixture();
+        var commit = fixture.CommitUnrunnableIncident();
+        var progress = new List<string>();
+
+        var plan = MainVerificationShardPlanFeed.ForWorkspace(fixture.Workspace, progress.Add).Plan(commit);
+
+        Assert.True(plan is not null, string.Join(Environment.NewLine, progress));
+        var planned = plan.SelectMany(shard => shard.Classes).ToArray();
+        Assert.DoesNotContain(planned, name => name.StartsWith(Fixture.IncidentGuardClass + "+Controls+", StringComparison.Ordinal));
+        string[] expected = [Green, Fixture.IncidentGuardClass, .. Fixture.IncidentHostOnlyClasses];
+        Assert.Equal(expected.Order(StringComparer.Ordinal), planned.Order(StringComparer.Ordinal));
+        Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=inventory commit={commit} plannedClasses=5 " +
+            "skipped-by-declaration=0 undiscoverable=4", Assert.Single(progress));
     }
 
     [Fact]
@@ -205,7 +224,8 @@ public sealed class MainVerificationShardPlanFeedTests
         var classes = plan.SelectMany(shard => shard.Classes).ToArray();
         Assert.Equal(Green, Assert.Single(classes));
         Assert.DoesNotContain(HostOnly, classes);
-        Assert.Empty(progress);
+        Assert.Equal($"MAIN_VERIFICATION_SHARD_PLAN result=inventory commit={commit} plannedClasses=1 " +
+            "skipped-by-declaration=0 undiscoverable=0", Assert.Single(progress));
     }
 
     [Fact]
@@ -525,8 +545,16 @@ public sealed class MainVerificationShardPlanFeedTests
             throw new InvalidOperationException("The passing fixture must not rerun.");
     }
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
+        internal const string TestProject = "tests/Fixture.Tests.csproj";
+        internal static string IncidentGuardClass => typeof(SlotFixtureCollectionGuardTests).FullName!;
+        internal static IReadOnlyList<string> IncidentHostOnlyClasses { get; } =
+        [
+            typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyHandleProbe).FullName!,
+            typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffStdout).FullName!,
+            typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSuppressionFailure).FullName!,
+        ];
         private readonly ConductorVerbStartTests.Fixture _root = new();
         private readonly List<(string Path, Guid Id)> _launches = [];
         private readonly SpawnProcessIdentity _owner;
@@ -575,6 +603,26 @@ public sealed class MainVerificationShardPlanFeedTests
             return (path, claimed);
         }
 
+        internal string CommitUnrunnableIncident(double greenSeconds = 10)
+        {
+            var sourceDirectory = Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
+            var fixtureDirectory = Path.GetDirectoryName(TestSource)!;
+            Directory.CreateDirectory(fixtureDirectory);
+            foreach (var className in IncidentHostOnlyClasses.Append(IncidentGuardClass))
+            {
+                var fileName = className[(className.LastIndexOf('.') + 1)..] + ".cs";
+                File.Copy(Path.Combine(sourceDirectory, fileName), Path.Combine(fixtureDirectory, fileName));
+            }
+
+            var commit = Commit("""
+                namespace Example;
+                public sealed class AGreenTests { [Xunit.Fact] public void Runs() {} }
+                """);
+            RecordCosts("incident", [(Green, greenSeconds), (IncidentGuardClass, 10d),
+                .. IncidentHostOnlyClasses.Select(name => (name, 10d))]);
+            return commit;
+        }
+
         internal string Commit(string source, string? helperSource = null, string? defineConstants = null)
         {
             var root = Workspace.ExecutionDirectory;
@@ -588,16 +636,16 @@ public sealed class MainVerificationShardPlanFeedTests
             var project = new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"));
             if (defineConstants is not null)
                 project.Add(new XElement("PropertyGroup", new XElement("DefineConstants", defineConstants)));
-            project.Save(Path.Combine(tests, "Fixture.Tests.csproj"));
+            project.Save(Path.Combine(root, TestProject));
             File.WriteAllText(Path.Combine(root, "config", "acceptance-manifest.json"), $$"""
                 {
                   "engine": { "mtpInvocations": [{
-                    "project": "tests/Fixture.Tests.csproj",
+                    "project": "{{TestProject}}",
                     "executablePathTemplate": "bin/Fixture{executableExtension}",
                     "arguments": ["{executable}"]
                   }] },
                   "checks": [{
-                    "name": "{{FixtureTestCheck}}", "type": "dotnet-test", "runner": "mtp", "project": "tests/Fixture.Tests.csproj"
+                    "name": "{{FixtureTestCheck}}", "type": "dotnet-test", "runner": "mtp", "project": "{{TestProject}}"
                   }]
                 }
                 """);
@@ -614,17 +662,13 @@ public sealed class MainVerificationShardPlanFeedTests
                 5, completed: true, passed: true));
         }
 
-        internal AcceptanceVerificationResult PassWithEvidenceFor(IEnumerable<string> classes)
+        internal AcceptanceVerificationResult PassWithEvidenceFor(IEnumerable<string> classes) =>
+            PassWithClassOutcomes(classes.Select(name => (name, "Passed")));
+
+        internal AcceptanceVerificationResult PassWithClassOutcomes(IEnumerable<(string ClassName, string Outcome)> rows)
         {
-            var executed = classes.ToArray();
             var trx = Path.Combine(Workspace.ExecutionDirectory, Guid.NewGuid().ToString("N") + ".trx");
-            new XDocument(new XElement("TestRun",
-                new XElement("TestDefinitions", executed.Select((name, index) => new XElement("UnitTest",
-                    new XAttribute("id", index), new XElement("TestMethod", new XAttribute("className", name),
-                        new XAttribute("name", "Runs"))))),
-                new XElement("Results", executed.Select((_, index) => new XElement("UnitTestResult",
-                    new XAttribute("testId", index), new XAttribute("outcome", "Passed")))),
-                new XElement("ResultSummary", new XElement("Counters", new XAttribute("total", executed.Length))))).Save(trx);
+            MainVerificationShardRunTests.WriteClassOutcomesTrx(trx, rows);
             return new(true, false, 0, null, TestResultPaths: [trx]);
         }
 

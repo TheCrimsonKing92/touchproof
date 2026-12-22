@@ -3116,7 +3116,7 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
             Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, decision.Kind);
             Assert.True(coordinator.HasLiveAttempt(running.Id.Value));
             Assert.Equal(waiting.Id, oldestWaiter!.Id);
-            Assert.False(ConductorBatchLoop.ShouldDeferForParallelAcceptanceFairness(oldestWaiter.Id.Value));
+            Assert.False(new ConductorBatchLoop().ShouldDeferForParallelAcceptanceFairness(oldestWaiter.Id.Value));
 
             now = now.AddMinutes(2);
             Assert.False(coordinator.HasLiveAttempt(running.Id.Value));
@@ -3134,7 +3134,7 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
     public void ParallelAcceptance_stall_observation_never_counts_persisted_running_attempt()
     {
         using var _ = IsolatedDotnetRootScope();
-        ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
+        var loop = new ConductorBatchLoop();
         var kernel = new AgentOrchestratorKernel();
         var running = GoalLifecycleCommands.CreateAndActivateSimpleGoal(
             kernel,
@@ -3171,7 +3171,7 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
             {
                 var liveGoalIds = coordinator.GetLiveAttemptGoalIds([running.Id.Value]);
                 var waiter = ParallelAcceptanceWaiterSelection.SelectOldestWaiter([running], liveGoalIds);
-                var observation = ConductorBatchLoop.ObserveOldestParallelAcceptanceWaiter(waiter);
+                var observation = loop.ObserveOldestParallelAcceptanceWaiter(waiter);
 
                 Assert.Contains(running.Id.Value, liveGoalIds);
                 Assert.Null(observation.Waiter);
@@ -3181,7 +3181,6 @@ public sealed partial class ConductorBatchLoopTestsParallelAcceptance : Conducto
         }
         finally
         {
-            ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             TryDeleteDirectory(attemptRoot);
         }
     }

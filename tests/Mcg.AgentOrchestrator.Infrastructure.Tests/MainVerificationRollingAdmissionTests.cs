@@ -226,6 +226,57 @@ public sealed class MainVerificationRollingAdmissionTests
         Assert.Equal(4, fixture.Launches.Count);
     }
 
+    [Fact]
+    public void RetryUncovered_FeedPlan_QueuesOnlyTheUncoveredRunnableClass()
+    {
+        using var source = new MainVerificationShardPlanFeedTests.Fixture();
+        var commit = source.CommitUnrunnableIncident(greenSeconds: MainVerificationShardPlanFeed.TargetSeconds + 1);
+        var guard = MainVerificationShardPlanFeedTests.Fixture.IncidentGuardClass;
+        var hostOnly = MainVerificationShardPlanFeedTests.Fixture.IncidentHostOnlyClasses;
+        var reported = hostOnly.Append(guard).Order(StringComparer.Ordinal).ToArray();
+        using var fixture = new Fixture { Tip = commit };
+        var feed = MainVerificationShardPlanFeed.ForWorkspace(source.Workspace, fixture.Progress.Add);
+        using var coordinator = fixture.Create(feed.Plan);
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        var originalPlan = fixture.Interval.Plan;
+        Assert.Equal(reported.Append(Green).Order(StringComparer.Ordinal),
+            originalPlan.SelectMany(shard => shard.Classes).Order(StringComparer.Ordinal));
+        var normalShard = Assert.Single(originalPlan, shard => shard.Classes.Contains(Green));
+        Assert.Equal(Green, Assert.Single(normalShard.Classes));
+
+        for (var index = 0; index < originalPlan.Count; index++)
+        {
+            if (index > 0)
+                Assert.Equal(Admit, coordinator.Service(0, () => true));
+
+            var shard = originalPlan[index];
+            var isNormalShard = shard == normalShard;
+            // A zero-row TRX is unparseable. Omit the TRX for the shard with no reported classes.
+            var execution = MainFullVerificationRunner.ExecuteShard(shard,
+                selected => isNormalShard
+                    ? new(Passed: true, Skipped: false, ExitCode: 0, OutputTail: null)
+                    : source.PassWithClassOutcomes(selected.Select(name => (name, name == guard ? "Passed" : "NotExecuted"))),
+                _ => new("passed"));
+            Assert.Equal(isNormalShard ? "incomplete" : "passed", execution.Outcome);
+            Assert.Equal(isNormalShard ? [Green] : Array.Empty<string>(), execution.MissingClasses ?? []);
+            fixture.ExecuteNext(shard.Classes.ToArray(), execution, expectedAttempt: index + 1);
+            coordinator.Poll();
+        }
+
+        Assert.True(fixture.Interval.IsExhausted);
+        Assert.True(fixture.Interval.CanRetryUncovered);
+        Assert.Equal(reported, fixture.Interval.CoveredClasses);
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+
+        Assert.Equal(1, fixture.Interval.RetryRounds);
+        var retry = Assert.Single(fixture.Interval.Plan.Skip(originalPlan.Count));
+        Assert.Equal(Green, Assert.Single(retry.Classes));
+        fixture.ExecuteNext([Green], Passed(Green), expectedAttempt: originalPlan.Count + 1);
+        coordinator.Poll();
+        Assert.True(fixture.Interval.IsComplete);
+    }
+
     [Theory]
     [InlineData("Failed")]
     [InlineData("Inconclusive")]
@@ -257,6 +308,87 @@ public sealed class MainVerificationRollingAdmissionTests
         Assert.Equal(1, fixture.Interval.RetryRounds);
         var retry = fixture.ExecuteNext([Red, missing], Passed(Red, missing), expectedAttempt: 2);
         Assert.True(retry.Classes.ToHashSet(StringComparer.Ordinal).SetEquals([Red, missing]));
+    }
+
+    [Fact]
+    public void PassedWithUnconfirmedShardCreditsClassesWithoutAnUnconfirmedTestAndRetriesOnlyTheRest()
+    {
+        string[] planned = [Green, Skipped, Red];
+        using var fixture = new Fixture();
+        using var coordinator = fixture.Create(_ => [new(planned, 600)]);
+        var trx = Path.Combine(fixture.ExecutionDirectory, "unconfirmed.trx");
+        MainVerificationShardRunTests.WriteClassOutcomesTrx(trx,
+            [(Green, "Passed"), (Skipped, "Failed"), (Red, "Passed")]);
+        var result = MainFullVerificationRunner.ExecuteShard(new(planned, 600),
+            _ => new(false, false, 1, null, TestResultPaths: [trx]),
+            _ => new(MainFullVerificationResult.PassedWithUnconfirmed, Failures: [], Unconfirmed: [Skipped + ".Runs"]));
+
+        Assert.Equal(planned, result.ExecutedClasses!);
+        Assert.Equal(Skipped + ".Runs", Assert.Single(result.Unconfirmed!));
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext(planned, result);
+        coordinator.Poll();
+        Assert.Equal(new[] { Green, Red }, fixture.Interval.CoveredClasses);
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        Assert.Equal(1, fixture.Interval.RetryRounds);
+        fixture.ExecuteNext([Skipped], Passed(Skipped), expectedAttempt: 2);
+    }
+
+    [Theory]
+    [InlineData(Skipped + ".Runs")]
+    [InlineData("YSkippedTests.Runs")]
+    public void PassedWithUnconfirmedShardExcludesTheClassOfAFullyQualifiedOrShortUnconfirmedName(string unconfirmed)
+    {
+        string[] planned = [Green, Skipped, Red];
+        using var fixture = new Fixture();
+        using var coordinator = fixture.Create(_ => [new(planned, 600)]);
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext(planned, new(MainFullVerificationResult.PassedWithUnconfirmed,
+            Failures: [], Unconfirmed: [unconfirmed], ExecutedClasses: planned));
+        coordinator.Poll();
+
+        Assert.Equal(new[] { Green, Red }, fixture.Interval.CoveredClasses);
+    }
+
+    [Fact]
+    public void PassedWithUnconfirmedShardWithAnUnmappedUnconfirmedNameCreditsNothing()
+    {
+        string[] planned = [Green, Skipped, Red];
+        using var fixture = new Fixture();
+        using var coordinator = fixture.Create(_ => [new(planned, 600)]);
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext(planned, new(MainFullVerificationResult.PassedWithUnconfirmed,
+            Failures: [], Unconfirmed: [Skipped + ".Runs", "Other.UnknownTests.Runs"], ExecutedClasses: planned));
+        coordinator.Poll();
+
+        Assert.Empty(fixture.Interval.CoveredClasses);
+    }
+
+    [Fact]
+    public void FailedShardCreditsNoClasses()
+    {
+        string[] planned = [Green, Skipped, Red];
+        using var fixture = new Fixture();
+        using var coordinator = fixture.Create(_ => [new(planned, 600)]);
+        var failed = new MainFullVerificationResult("failed", Failures: [new(Red + ".Runs")],
+            Unconfirmed: [Green + ".Runs"], ExecutedClasses: planned);
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext(planned, failed);
+        coordinator.Poll();
+        Assert.Empty(fixture.Interval.CoveredClasses);
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        fixture.ExecuteNext(planned, failed with
+        {
+            Outcome = MainFullVerificationResult.PassedWithUnconfirmed,
+            Failures = []
+        }, expectedAttempt: 2);
+        coordinator.Poll();
+        Assert.Equal(new[] { Skipped, Red }, fixture.Interval.CoveredClasses);
     }
 
     [Fact]

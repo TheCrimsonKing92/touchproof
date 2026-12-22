@@ -71,7 +71,7 @@ public sealed class GoalAcceptanceVerifierSplitFactParityTests
         {
             var collection = CollectionName(fragment);
             if (fragment == typeof(GoalWorktreeAcceptanceContentionTestsScenarioHostRootIsolation))
-                Assert.Equal(TestCollections.DotnetBuildSlots, collection);
+                Assert.Equal(TestCollections.IsolatedDotnetRoot, collection);
             else if (fragment == typeof(GoalAcceptanceLaneIsolatedRootGuardTests))
                 Assert.Equal("IsolatedProcessSpawning", collection);
             else

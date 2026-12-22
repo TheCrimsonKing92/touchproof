@@ -4,8 +4,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorCrossTickTests
 {
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -96,6 +94,22 @@ public sealed class ConductorCrossTickTests
         Assert.Equal(
             ConductorParallelAcceptanceAttemptOutcome.Running,
             fixture.RequiredHandleForTests(overtaking).Attempt.Outcome);
+
+        // Admit work on a separate loop while this loop tracks the stalled waiter.
+        await using (var otherFixture = new HoldingAcceptanceAttemptsAcrossTicksFixture(time))
+        {
+            var otherKernel = new AgentOrchestratorKernel();
+            var otherGoal = CreateGoal(otherKernel, "Update src/IndependentAcrossTicks.cs");
+            var otherDriver = CreateDriver(
+                otherFixture.AttemptCoordinator,
+                goal => [$"src/{goal.Id.Value}.cs"],
+                () => paidWorkerStartCount++);
+            PassVerification(otherKernel, otherGoal, time.GetUtcNow());
+            otherFixture.RunTickForTests(otherKernel, otherDriver);
+            Assert.Equal(
+                ConductorParallelAcceptanceAttemptOutcome.Running,
+                otherFixture.RequiredHandleForTests(otherGoal).Attempt.Outcome);
+        }
 
         fixture.AdvanceTimeForTests(TimeSpan.FromSeconds(1));
         BatchTickSummary? tick2 = null;

@@ -7,8 +7,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 // Owns its kernel, SQLite stores and attempt artifacts. The collection isolates the
 // gate census probe; gate execution, process liveness and landing are injected.
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsPassedGateHoldWorkflow : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsPassedGateHoldWorkflow(ITestOutputHelper output) : base(output) { }

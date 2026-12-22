@@ -27,6 +27,8 @@ internal static class ConductorGoalHoldTracker
             {
                 TrackGoalHold(kernel, goal, PlannerOperatorEvidenceConsistencyHold.State, consistency.Render(),
                     observedAt, TimeSpan.MaxValue, changedGoalIds, tickLines, consistency.Identity, driver, conductEventLogWriter);
+                if (PlannerEvidenceOwnerMismatchRouter.Observe(kernel, goal, consistency, tickLines))
+                    changedGoalIds.Add(goal.Id);
                 return;
             }
 

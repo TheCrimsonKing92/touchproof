@@ -520,6 +520,7 @@ internal sealed class MainFullVerificationRunner(
             classes.UnionWith(read.Rows.Where(row => row.TestName is not null &&
                 (string.Equals(row.Outcome, "Passed", StringComparison.OrdinalIgnoreCase) ||
                  AcceptanceTrxOutcomeTaxonomy.IsFatal(row.Outcome) ||
+                 string.Equals(row.Outcome, "NotExecuted", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(row.Outcome, "Inconclusive", StringComparison.OrdinalIgnoreCase))).Select(row => row.ClassName));
         }
         return paths.Count > 0 || verification.Passed && !verification.Skipped ? classes : null;

@@ -1,7 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsStewardHarvestSuperseded
 {
     [Xunit.Theory]
