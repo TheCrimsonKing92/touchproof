@@ -1797,21 +1797,17 @@ public sealed partial class AgentOrchestratorKernel
         string? evidenceOwner = null,
         PlannerEvidenceStoreReference? storeReference = null,
         IReadOnlyList<string>? testNames = null, PlannerEvidenceIdentity? plannerIdentity = null, PlannerEvidencePayload? plannerEvidence = null,
-        int? amendmentCriterionIndex = null, string? amendmentProposedText = null)
-    {
-        var registrar = new HumanInputRequestRegistrar(_humanInputRequestLock, _humanInputRequests, _clock,
-            EnsureGoalCanResumeWork, HoldTaskForExistingHumanInput, ResetAnsweredHumanInputSuppressionStreaks,
-            AppendDuplicateHumanInputSuppressed, RestoreTaskAfterSuppressedAnsweredInput,
-            AppendContradictoryRecordAdvisoryIfNeeded, (g, t, k, message) => Append(g, t, k, message));
-        return registrar.Request(GetGoal(goalId), taskId, question, kind, isAutoDefaultable, isDismissible,
+        int? amendmentCriterionIndex = null, string? amendmentProposedText = null) =>
+        CreateHumanInputRegistrar().Request(GetGoal(goalId), taskId, question, kind, isAutoDefaultable, isDismissible,
             isAnswerRequired, isExternallyBlocked, suggestedDefaultAnswer, resumeCommand, questionFingerprint,
             blockerFingerprint, completedRound, workerResultLogReference, recordDuplicateSuppression,
             evidenceOwner, storeReference, testNames, plannerIdentity, plannerEvidence, amendmentCriterionIndex, amendmentProposedText);
-    }
 
-    private void AppendContradictoryRecordAdvisoryIfNeeded(Goal goal, HumanInputRequest request) =>
-        HumanInputSuppression.AppendContradictoryRecordAdvisoryIfNeeded(goal, request,
-            _humanInputRequests.Values, (g, t, k, message) => Append(g, t, k, message));
+    internal HumanInputRequestRegistrar CreateHumanInputRegistrar() =>
+        new(_humanInputRequestLock, _humanInputRequests, _clock,
+            EnsureGoalCanResumeWork, HoldTaskForExistingHumanInput, ResetAnsweredHumanInputSuppressionStreaks,
+            AppendDuplicateHumanInputSuppressed, RestoreTaskAfterSuppressedAnsweredInput,
+            (g, t, k, message) => Append(g, t, k, message));
 
     private void RestoreTaskAfterSuppressedAnsweredInput(Goal goal, TaskId? taskId,
         HumanInputRequest request, int? completedRound, string? workerResultLogReference)

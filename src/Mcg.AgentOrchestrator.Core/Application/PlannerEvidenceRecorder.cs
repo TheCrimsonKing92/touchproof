@@ -129,10 +129,12 @@ internal sealed class PlannerEvidenceRecorder(
             }
             // Evidence replays stay answered. An amendment batch never authorizes completion.
             foreach (var amendment in batch.Directives.Where(directive => directive.Kind == HumanWaitKind.PlannerBriefAmendment))
-                kernel.RequestHumanInputDeduplicated(goal.Id, task.Id, amendment.Question, kind: amendment.Kind,
+                kernel.CreateHumanInputRegistrar().Request(goal, task.Id, amendment.Question,
+                    isAnswerRequired: true, kind: amendment.Kind,
                     questionFingerprint: amendment.QuestionFingerprint, blockerFingerprint: amendment.BlockerFingerprint,
                     recordDuplicateSuppression: false, amendmentCriterionIndex: amendment.AmendmentCriterionIndex,
-                    amendmentProposedText: amendment.AmendmentProposedText);
+                    amendmentProposedText: amendment.AmendmentProposedText,
+                    amendmentKind: amendment.AmendmentKind);
             blocksActiveWork = kernel.GetPendingBlockingHumanInput(goal.Id).Any(item => item.TaskId == task.Id) ||
                 batch.Directives.Any(directive => directive.Kind == HumanWaitKind.PlannerBriefAmendment);
         }

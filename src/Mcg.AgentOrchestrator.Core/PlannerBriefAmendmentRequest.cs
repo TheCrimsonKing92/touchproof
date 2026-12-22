@@ -4,7 +4,8 @@ using System.Text.Json;
 namespace Mcg.AgentOrchestrator.Core;
 
 internal sealed record PlannerBriefAmendmentRequest(
-    int CriterionIndex, string Defect, string Evidence, string ProposedText, string? FallbackText)
+    int CriterionIndex, string Defect, string Evidence, string ProposedText, string? FallbackText,
+    PlannerBriefAmendmentKind Kind)
 {
     private const string Prefix = "PLANNER_BRIEF_AMENDMENT:";
 
@@ -54,8 +55,22 @@ internal sealed record PlannerBriefAmendmentRequest(
                     return Malformed("fallback_text must be a string or null");
                 fallback = fallbackProperty.GetString()?.Trim();
             }
+            var kind = PlannerBriefAmendmentKind.CriterionReplacement;
+            if (root.TryGetProperty("kind", out var kindProperty))
+            {
+                switch (kindProperty.ValueKind == JsonValueKind.String ? kindProperty.GetString() : null)
+                {
+                    case "criterion_replacement":
+                        break;
+                    case "scope_grant":
+                        kind = PlannerBriefAmendmentKind.ScopeGrant;
+                        break;
+                    default:
+                        return Malformed("kind must be \"criterion_replacement\" or \"scope_grant\" when present");
+                }
+            }
             criterionIndex = index;
-            return new PlannerBriefAmendmentRequest(index, defect, evidence, proposed, fallback).ToDirective();
+            return new PlannerBriefAmendmentRequest(index, defect, evidence, proposed, fallback, kind).ToDirective();
         }
         catch (JsonException)
         {
@@ -79,7 +94,7 @@ internal sealed record PlannerBriefAmendmentRequest(
             $"planner-brief-amendment\ncriterion:{CriterionIndex.ToString(CultureInfo.InvariantCulture)}\ndefect:{Defect}");
         return new(new HumanInputDirective(question, fingerprint,
             fingerprint, HumanWaitKind.PlannerBriefAmendment, AmendmentCriterionIndex: CriterionIndex,
-            AmendmentProposedText: ProposedText), null);
+            AmendmentProposedText: ProposedText, AmendmentKind: Kind), null);
     }
 
     private static string? ReadRequiredString(JsonElement root, string name) =>
