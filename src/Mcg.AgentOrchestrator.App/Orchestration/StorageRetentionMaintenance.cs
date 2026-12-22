@@ -1956,12 +1956,12 @@ internal static partial class StorageRetentionMaintenance
                 if (finishedReductions is not null)
                 {
                     var owner = ResolveFinishedAttemptOwner(root, goal.GoalId, attempts, path, ownerRecords);
-                    if (pastUnfinishedLimit || !isPreReview ||
+                    if (requiresSummaryForReclaim || (!pastUnfinishedLimit && !isPreReview) ||
                         (owner.Attempt is { } attempt && finishedReductions.ContainsKey(attempt.AttemptId)))
                         return owner;
                 }
 
-                // The short window only widens owner resolution for attempts participating in summary reduction.
+                // Ordinary reclamation must use the same owner lookup as its pre-delete check.
                 return EvidenceRetentionPolicy.ResolveOwner(attempts, path, ownerRecords);
             }
         }

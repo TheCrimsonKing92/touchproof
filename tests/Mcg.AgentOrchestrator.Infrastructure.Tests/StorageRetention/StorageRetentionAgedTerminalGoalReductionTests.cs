@@ -130,18 +130,23 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData(GateStore, true)]
-    [Xunit.InlineData(ReviewStore, true)]
-    [Xunit.InlineData(GateStore, false)]
-    [Xunit.InlineData(ReviewStore, false)]
-    public void FailedGoalPastUnfinishedLimitStillReclaimsOlderUnprotectedAttempt(string store, bool finalHasTrx)
+    [Xunit.InlineData(GateStore, true, false)]
+    [Xunit.InlineData(ReviewStore, true, false)]
+    [Xunit.InlineData(GateStore, false, false)]
+    [Xunit.InlineData(ReviewStore, false, false)]
+    [Xunit.InlineData(GateStore, true, true)]
+    [Xunit.InlineData(ReviewStore, true, true)]
+    public void FailedGoalPastUnfinishedLimitStillReclaimsOlderUnprotectedAttempt(
+        string store, bool finalHasTrx, bool useAttemptIdDirectory)
     {
         using var fixture = new RetentionReclaimFixture();
-        var older = WriteAttempt(fixture, store, "older", 1, startedDays: 30);
+        var older = WriteAttempt(fixture, store, "older", 1, startedDays: 30, useAttemptIdDirectory: useAttemptIdDirectory);
         var final = WriteAttempt(fixture, store, "final", 2, declareTrx: finalHasTrx);
         if (!finalHasTrx)
             File.Delete(final.Trx);
         File.SetLastWriteTimeUtc(older.Result, Now.AddDays(-30).UtcDateTime);
+        var olderPayload = Path.Combine(Path.GetDirectoryName(older.Result)!, "payload.txt");
+        File.SetLastWriteTimeUtc(olderPayload, Now.AddDays(-30).UtcDateTime);
         var directory = Path.Combine(fixture.AttemptRoot(store), GoalId);
         var unattributed = fixture.WriteAgedFile(Path.Combine(directory, "unattributed.log"), 30);
 
@@ -154,6 +159,10 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
         Assert.Contains(result.Decisions, decision => decision.Path == older.Result &&
             decision.Action == EvidenceRetentionAction.Deleted && decision.Reason == "past-age-bound" &&
             decision.AttemptId == older.Id);
+        Assert.False(File.Exists(olderPayload));
+        Assert.Contains(result.Decisions, decision => decision.Path == olderPayload &&
+            decision.Action == EvidenceRetentionAction.Deleted && decision.Reason == "past-age-bound" &&
+            decision.AttemptId is null);
         Assert.False(File.Exists(unattributed));
         Assert.Contains(result.Decisions, decision => decision.Path == unattributed &&
             decision.Action == EvidenceRetentionAction.Deleted && decision.Reason == "past-age-bound");
