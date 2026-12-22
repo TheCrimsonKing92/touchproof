@@ -90,6 +90,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var shardPlanFeedLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(MainVerificationShardPlanFeedTests).FullName!));
         Assert.StartsWith("Balanced ", shardPlanFeedLane.Name, StringComparison.Ordinal);
+        var unrunnableClassProofLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(MainVerificationUnrunnableClassProofTests).FullName!));
+        Assert.StartsWith("Balanced ", unrunnableClassProofLane.Name, StringComparison.Ordinal);
         var shardDeadlineBoundLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(MainVerificationShardDeadlineBoundTests).FullName!));
         Assert.StartsWith("Balanced ", shardDeadlineBoundLane.Name, StringComparison.Ordinal);

@@ -226,6 +226,57 @@ public sealed class MainVerificationRollingAdmissionTests
         Assert.Equal(4, fixture.Launches.Count);
     }
 
+    [Fact]
+    public void RetryUncovered_FeedPlan_QueuesOnlyTheUncoveredRunnableClass()
+    {
+        using var source = new MainVerificationShardPlanFeedTests.Fixture();
+        var commit = source.CommitUnrunnableIncident(greenSeconds: MainVerificationShardPlanFeed.TargetSeconds + 1);
+        var guard = MainVerificationShardPlanFeedTests.Fixture.IncidentGuardClass;
+        var hostOnly = MainVerificationShardPlanFeedTests.Fixture.IncidentHostOnlyClasses;
+        var reported = hostOnly.Append(guard).Order(StringComparer.Ordinal).ToArray();
+        using var fixture = new Fixture { Tip = commit };
+        var feed = MainVerificationShardPlanFeed.ForWorkspace(source.Workspace, fixture.Progress.Add);
+        using var coordinator = fixture.Create(feed.Plan);
+
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+        var originalPlan = fixture.Interval.Plan;
+        Assert.Equal(reported.Append(Green).Order(StringComparer.Ordinal),
+            originalPlan.SelectMany(shard => shard.Classes).Order(StringComparer.Ordinal));
+        var normalShard = Assert.Single(originalPlan, shard => shard.Classes.Contains(Green));
+        Assert.Equal(Green, Assert.Single(normalShard.Classes));
+
+        for (var index = 0; index < originalPlan.Count; index++)
+        {
+            if (index > 0)
+                Assert.Equal(Admit, coordinator.Service(0, () => true));
+
+            var shard = originalPlan[index];
+            var isNormalShard = shard == normalShard;
+            // A zero-row TRX is unparseable. Omit the TRX for the shard with no reported classes.
+            var execution = MainFullVerificationRunner.ExecuteShard(shard,
+                selected => isNormalShard
+                    ? new(Passed: true, Skipped: false, ExitCode: 0, OutputTail: null)
+                    : source.PassWithClassOutcomes(selected.Select(name => (name, name == guard ? "Passed" : "NotExecuted"))),
+                _ => new("passed"));
+            Assert.Equal(isNormalShard ? "incomplete" : "passed", execution.Outcome);
+            Assert.Equal(isNormalShard ? [Green] : Array.Empty<string>(), execution.MissingClasses ?? []);
+            fixture.ExecuteNext(shard.Classes.ToArray(), execution, expectedAttempt: index + 1);
+            coordinator.Poll();
+        }
+
+        Assert.True(fixture.Interval.IsExhausted);
+        Assert.True(fixture.Interval.CanRetryUncovered);
+        Assert.Equal(reported, fixture.Interval.CoveredClasses);
+        Assert.Equal(Admit, coordinator.Service(0, () => true));
+
+        Assert.Equal(1, fixture.Interval.RetryRounds);
+        var retry = Assert.Single(fixture.Interval.Plan.Skip(originalPlan.Count));
+        Assert.Equal(Green, Assert.Single(retry.Classes));
+        fixture.ExecuteNext([Green], Passed(Green), expectedAttempt: originalPlan.Count + 1);
+        coordinator.Poll();
+        Assert.True(fixture.Interval.IsComplete);
+    }
+
     [Theory]
     [InlineData("Failed")]
     [InlineData("Inconclusive")]

@@ -38,7 +38,7 @@ internal sealed class MainVerificationShardPlanFeed(
         var events = new SqliteRunEventStore(workspace.RunEventStorePath, ensureSchema: false);
         var backstop = new SelectedExecutionBackstopStore(events);
         return new(
-            commit => ReadInventoryAtCommit(workspace, commit),
+            commit => ReadInventoryAtCommit(workspace, commit, progress),
             () => ReadHistory(workspace),
             () => ReadRecordedFailures(events),
             () => backstop.ReadAsync().GetAwaiter().GetResult(),
@@ -201,7 +201,7 @@ internal sealed class MainVerificationShardPlanFeed(
     }
 
     private static (IReadOnlyList<string> Classes, int LaneCount) ReadInventoryAtCommit(
-        OrchestratorWorkspace workspace, string commit)
+        OrchestratorWorkspace workspace, string commit, Action<string> progress)
     {
         if (!ConductorGitRevisionReader.IsValid(commit))
             throw new InvalidDataException("Invalid main commit.");
@@ -218,7 +218,15 @@ internal sealed class MainVerificationShardPlanFeed(
             if (!string.Equals(GoalWorktrees.ResolveRequiredRef(checkout, "HEAD"), commit, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Main inventory checkout revision mismatch.");
 
-            return ReadUnattendedInventory(checkout, workspace.ProjectHomeDirectoryOrNull);
+            var dropped = new Dictionary<string, MainVerificationUnrunnableClassProof.Reason>(StringComparer.Ordinal);
+            var inventory = ReadUnattendedInventory(checkout, workspace.ProjectHomeDirectoryOrNull, dropped);
+            var planned = inventory.Classes;
+            var counts = dropped.Where(item => !planned.Contains(item.Key)).ToLookup(item => item.Value);
+            progress(ConductorDiagnosticText.BoundSingleLine(
+                $"MAIN_VERIFICATION_SHARD_PLAN result=inventory commit={commit} plannedClasses={planned.Count} " +
+                $"skipped-by-declaration={counts[MainVerificationUnrunnableClassProof.Reason.SkippedByDeclaration].Count()} " +
+                $"undiscoverable={counts[MainVerificationUnrunnableClassProof.Reason.Undiscoverable].Count()}"));
+            return (planned.ToArray(), inventory.LaneCount);
         }
         finally
         {
@@ -231,7 +239,8 @@ internal sealed class MainVerificationShardPlanFeed(
         }
     }
 
-    private static (IReadOnlyList<string> Classes, int LaneCount) ReadUnattendedInventory(string checkout, string? projectHome)
+    private static (HashSet<string> Classes, int LaneCount) ReadUnattendedInventory(string checkout, string? projectHome,
+        Dictionary<string, MainVerificationUnrunnableClassProof.Reason> dropped)
     {
         var settings = AcceptanceGateEngineSettings.Load(checkout, projectHome);
         var checks = settings.DeclaredDotnetTestChecks.GroupBy(check => check.Project!, StringComparer.OrdinalIgnoreCase);
@@ -250,10 +259,10 @@ internal sealed class MainVerificationShardPlanFeed(
                 .Select(pair => pair.Second.Split('=', 2))
                 .Select(parts => parts.Length == 2 ? (Key: parts[0], Value: parts[1]) :
                     throw new InvalidDataException($"Invalid discovery trait filter for '{project.Key}'.")).ToArray();
-            names.UnionWith(ReadUnattendedProjectInventory(checkout, project.Key, exclusions));
+            names.UnionWith(ReadUnattendedProjectInventory(checkout, project.Key, exclusions, dropped));
         }
 
-        return (names.ToArray(), ResolveShardLaneCount(settings));
+        return (names, ResolveShardLaneCount(settings));
     }
 
     private static int ResolveShardLaneCount(AcceptanceGateEngineSettings settings)
@@ -269,7 +278,8 @@ internal sealed class MainVerificationShardPlanFeed(
     }
 
     private static IEnumerable<string> ReadUnattendedProjectInventory(string checkout, string project,
-        IReadOnlyList<(string Key, string Value)> exclusions)
+        IReadOnlyList<(string Key, string Value)> exclusions,
+        Dictionary<string, MainVerificationUnrunnableClassProof.Reason> dropped)
     {
         var inventory = AcceptanceTestClassSourceScanner.ScanProject(checkout, project);
         var paths = FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(checkout, project).ToArray();
@@ -303,6 +313,7 @@ internal sealed class MainVerificationShardPlanFeed(
 
         var proof = possibleExclusions.Count == 0 ? null : FocusedEvidenceTraitExclusionDiscovery.Read(checkout, project)
             ?? throw new InvalidDataException($"Cannot read trait declarations for '{project}'.");
+        var unrunnable = new MainVerificationUnrunnableClassProof(paths.Zip(files));
         var hasGlobalAlias = files.Any(file => file.Usings.Any(item => item is { HasAlias: true, IsGlobal: true }));
         var unattendedTests = new Lazy<HashSet<string>>(() => AcceptanceTestClassSourceScannerFactAncestry.Resolve(
             AcceptanceTestClassSourceCache.Current.Extract(checkout, paths).Zip(files,
@@ -323,7 +334,11 @@ internal sealed class MainVerificationShardPlanFeed(
                     throw new InvalidDataException($"Cannot establish unattended eligibility for '{item.FullName}' in '{project}'.");
             }
 
-            yield return item.FullName;
+            var reason = unrunnable.Classify(item.FullName);
+            if (reason == MainVerificationUnrunnableClassProof.Reason.Runnable)
+                yield return item.FullName;
+            else if (!dropped.TryAdd(item.FullName, reason) && reason == MainVerificationUnrunnableClassProof.Reason.Undiscoverable)
+                dropped[item.FullName] = reason;
         }
 
         bool CouldBeExcluded(IEnumerable<FocusedEvidenceAttributeUsageFact> attributes) => attributes.Any(attribute =>
