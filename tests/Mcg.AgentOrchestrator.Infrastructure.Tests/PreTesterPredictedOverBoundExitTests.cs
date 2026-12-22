@@ -1,0 +1,112 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+
+using Scenario = ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.Scenario;
+
+public sealed class PreTesterPredictedOverBoundExitTests
+{
+    private const string Project = "Mcg.AgentOrchestrator.Infrastructure.Tests";
+
+    [Theory]
+    [InlineData(60, 50)]
+    [InlineData(55, null)]
+    public void OverBoundSelectionAbandonsStartedEntryAndDispatchesTesterWithoutLaunching(int alphaSeconds, int? betaSeconds)
+    {
+        using var scenario = CreateScenario();
+        var roles = new List<AgentRole>();
+        var launchRequests = new List<string>();
+        var driver = scenario.Driver(_ => throw new Xunit.Sdk.XunitException("Over-bound evidence must not run."), roles.Add);
+        driver.PreTesterRecorder = new(
+            (goal, task, entry, note) => scenario.Kernel.RecordFindingEvidenceRequest(goal, task, entry, note),
+            (goal, task, entry, note) => scenario.Kernel.RecordFindingEvidenceRun(goal, task, entry, note));
+        driver.PreTesterLaunchRequestProbe = (request, _) => launchRequests.Add(request);
+        driver.PreTesterSerialCostInputs = (_, _) => CostInputs(alphaSeconds, betaSeconds);
+
+        var result = driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(result.Outcome);
+        Assert.Equal([AgentRole.Tester], roles);
+        Assert.Empty(launchRequests);
+        Assert.Null(driver.FocusedEvidenceAttemptCoordinator.TryReadLatest(scenario.Goal.Id.Value));
+        var started = Assert.Single(scenario.Goal.Timeline, item =>
+            item.TaskId == scenario.Tester.Id && item.Kind == ProgressKind.FindingEvidenceRequestRecorded &&
+            PreTesterEvidenceEntryReader.Read(item)?.Outcome == "started");
+        var abandoned = PreTesterEvidenceIndexLines.Latest(scenario.Goal, scenario.Tester.Id, scenario.Candidate);
+        Assert.NotNull(abandoned);
+        Assert.Equal("abandoned", abandoned.Outcome);
+        Assert.Equal("predicted-over-bound", abandoned.AbandonmentReason);
+        Assert.Equal(PreTesterEvidenceEntryReader.Read(started)!.ReceiptId, abandoned.ReceiptId);
+        var note = Assert.Single(scenario.ExitNotes());
+        Assert.Contains("exit=predicted-over-bound", note, StringComparison.Ordinal);
+        Assert.Contains("predicted_seconds=110 bound_seconds=100", note, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(40, 50)] // Under the bound.
+    [InlineData(50, 50)] // Equal to the bound.
+    public void AtOrUnderBoundRunsTheSelectionBeforeTester(int alphaSeconds, int? betaSeconds)
+    {
+        using var scenario = CreateScenario();
+        var order = new List<string>();
+        var requests = new List<string>();
+        var driver = scenario.Driver(request =>
+        {
+            order.Add("focused");
+            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(scenario.Root, request, scenario.Candidate);
+        }, role => order.Add(role.ToString()));
+        driver.PreTesterLaunchRequestProbe = (request, _) => requests.Add(request);
+        driver.PreTesterSerialCostInputs = (_, _) => CostInputs(alphaSeconds, betaSeconds);
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        Assert.Equal(["focused", "Tester"], order);
+        var request = Assert.Single(requests);
+        Assert.Contains("DeferredAlphaTests", request, StringComparison.Ordinal);
+        Assert.Contains("DeferredBetaTests", request, StringComparison.Ordinal);
+        Assert.Equal("green", PreTesterEvidenceIndexLines.Latest(scenario.Goal, scenario.Tester.Id, scenario.Candidate)?.Outcome);
+        Assert.Empty(scenario.ExitNotes());
+    }
+
+    [Fact]
+    public void UnreadableHistoryRecordsReasonAndStillRunsBeforeTester()
+    {
+        using var scenario = CreateScenario();
+        var order = new List<string>();
+        var launchRequests = new List<string>();
+        const string failure = "class-history-read:JsonException";
+        var driver = scenario.Driver(request =>
+        {
+            order.Add("focused");
+            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(scenario.Root, request, scenario.Candidate);
+        }, role => order.Add(role.ToString()));
+        driver.PreTesterLaunchRequestProbe = (request, _) => launchRequests.Add(request);
+        driver.PreTesterSerialCostInputs = (_, _) => CostInputs(60, 50) with { Deadline = null, Failure = failure };
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        Assert.Equal(["focused", "Tester"], order);
+        Assert.Single(launchRequests);
+        Assert.Empty(scenario.ExitNotes());
+        var note = Assert.Single(scenario.Goal.Timeline, item => item.TaskId == scenario.Developer.Id &&
+            item.Kind == ProgressKind.TaskNote &&
+            item.Message.StartsWith("pre-tester-deferred-evidence cost-unavailable:", StringComparison.Ordinal));
+        Assert.Contains($"route=serial-launch reason={failure}", note.Message, StringComparison.Ordinal);
+    }
+
+    private static Scenario CreateScenario()
+    {
+        var scenario = new Scenario("deferred naming DeferredAlphaTests, DeferredBetaTests", Project, "DeferredAlphaTests");
+        File.WriteAllText(Path.Combine(scenario.Worktree, "tests", Project, "DeferredBetaTests.cs"),
+            "public class DeferredBetaTests { [Xunit.Fact] public void Runs() {} }");
+        return scenario;
+    }
+
+    private static PreTesterSerialEvidenceCostGuard.Inputs CostInputs(int alphaSeconds, int? betaSeconds)
+    {
+        var medians = new Dictionary<string, double> { ["DeferredAlphaTests"] = alphaSeconds };
+        if (betaSeconds is { } value)
+            medians.Add("DeferredBetaTests", value);
+        return new(medians, 1, new(40, 15, 5));
+    }
+}

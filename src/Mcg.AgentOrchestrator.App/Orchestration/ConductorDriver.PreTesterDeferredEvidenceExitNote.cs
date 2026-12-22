@@ -7,7 +7,9 @@ internal enum PreTesterDeferredEvidenceExit
     PriorOutcomeNotStarted,
     NoTestClassChanged,
     ChangedClassesNotRunnable,
-    RefreshUnusableContinues
+    RefreshUnusableContinues,
+    PredictedOverBound,
+    RepeatedOverdue
 }
 
 internal static class PreTesterDeferredEvidenceExitNote
@@ -16,7 +18,8 @@ internal static class PreTesterDeferredEvidenceExitNote
         string testsField,
         PreTesterDeferredEvidenceExit exit,
         string? priorOutcome,
-        IReadOnlyList<string> notRun)
+        IReadOnlyList<string> notRun,
+        string? detail = null)
     {
         var slug = Slug(exit);
         var parsed = DeveloperDeferredTestClassNames.Parse(testsField);
@@ -26,11 +29,22 @@ internal static class PreTesterDeferredEvidenceExitNote
                 " reason=The diff changed no test class, and no resolvable test classes were declared.",
             PreTesterDeferredEvidenceExit.ChangedClassesNotRunnable =>
                 " reason=The changed test classes have no configured focused evidence project, and no runnable test classes were declared.",
+            PreTesterDeferredEvidenceExit.PredictedOverBound =>
+                $" reason={RequireDetail(detail)}",
+            PreTesterDeferredEvidenceExit.RepeatedOverdue =>
+                " reason=Focused evidence for this receipt and branch head was cancelled overdue repeatedly; " +
+                $"route=tester-focused-tests full-gate-backstop {RequireDetail(detail)}",
             _ => ""
         };
         return $"pre-tester-deferred-evidence skipped: exit={slug} " +
             $"prior={priorOutcome ?? "<none>"} parsed={FormatNames(parsed)} not_run={FormatNames(notRun)}{reason}";
     }
+
+    private static string RequireDetail(string? detail) =>
+        detail ?? throw new InvalidDataException("A pre-Tester serial evidence exit requires numeric detail.");
+
+    internal static string FormatCostUnavailable(string reason) =>
+        $"pre-tester-deferred-evidence cost-unavailable: route=serial-launch reason={reason.Replace('\r', ' ').Replace('\n', ' ')}";
 
     public static string FormatSelected(PreTesterEvidenceEntry entry) =>
         $"pre-tester-deferred-evidence selected: diff={FormatOrigins(entry.DiffSelections)} " +
@@ -55,6 +69,8 @@ internal static class PreTesterDeferredEvidenceExitNote
         PreTesterDeferredEvidenceExit.NoTestClassChanged => "no-test-class-changed",
         PreTesterDeferredEvidenceExit.ChangedClassesNotRunnable => "changed-classes-not-runnable",
         PreTesterDeferredEvidenceExit.RefreshUnusableContinues => "refresh-unusable-continues",
+        PreTesterDeferredEvidenceExit.PredictedOverBound => "predicted-over-bound",
+        PreTesterDeferredEvidenceExit.RepeatedOverdue => "repeated-overdue",
         _ => throw new InvalidDataException("Unknown pre-Tester deferred-evidence exit.")
     };
 }

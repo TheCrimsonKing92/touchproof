@@ -1,0 +1,66 @@
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
+
+namespace Mcg.AgentOrchestrator.App.Orchestration;
+
+internal sealed class PreTesterSerialEvidenceLaunch(
+    ConductorParallelAcceptanceAttemptCoordinator coordinator,
+    PreTesterOutOfDiffRerun.ReconcileAttempt reconcile,
+    PreTesterEvidenceRecorder recorder,
+    Action<string> recordNote)
+{
+    internal PreTesterAttemptObservation? TryReconcile(
+        Goal goal, TaskId testerId, string worktreePath, ConductorAutonomyPolicy policy,
+        ConductorFocusedEvidenceRequestContext context, PreTesterSelectionMemo.Entry selection,
+        PreTesterEvidenceEntry? prior, PreTesterEvidenceEntry started, bool recordedReplacement,
+        string testsField, AcceptanceGateEngineSettings settings,
+        Func<string, AcceptanceGateEngineSettings, PreTesterSerialEvidenceCostGuard.Inputs>? readCost,
+        Action<string, string>? launchProbe)
+    {
+        var candidateSha = started.CandidateSha;
+        var receiptId = selection.ReceiptId;
+        var (exit, detail) = Evaluate(goal, worktreePath, candidateSha, settings, selection, readCost);
+        if (exit is { } skip)
+        {
+            // A holder may have published a result before this tick. Observe it without allowing a launch.
+            if (coordinator.ReadUnreconciledFocusedReceiptResult(goal.Id, receiptId, candidateSha) is { } readyAttempt)
+                return PreTesterAttemptObservation.Reconcile(goal, policy, selection.Request, candidateSha, context, reconcile, readyAttempt);
+
+            if (prior is null && !recordedReplacement)
+                PreTesterStartedEvidence.RecordStarted(started, (entry, line) => recorder.Request(goal.Id, testerId, entry, line));
+            PreTesterStartedEvidence.TryAbandon(prior ?? started, skip.ToString(),
+                (entry, line) => recorder.Run(goal.Id, testerId, entry, line));
+            recordNote(PreTesterDeferredEvidenceExitNote.FormatSkipped(testsField, skip, prior?.Outcome, selection.NotRun, detail));
+            return null;
+        }
+
+        launchProbe?.Invoke(selection.Request, receiptId);
+        return PreTesterAttemptObservation.Reconcile(goal, policy, selection.Request, candidateSha, context, reconcile);
+    }
+
+    private (PreTesterDeferredEvidenceExit? Exit, string? Detail) Evaluate(
+        Goal goal, string worktreePath, string candidateSha, AcceptanceGateEngineSettings settings,
+        PreTesterSelectionMemo.Entry selection,
+        Func<string, AcceptanceGateEngineSettings, PreTesterSerialEvidenceCostGuard.Inputs>? readCost)
+    {
+        var overdue = coordinator.CountOverdueFocusedReceiptAttempts(goal.Id, selection.ReceiptId, candidateSha);
+        if (overdue >= PreTesterOverdueAttemptCount.Threshold)
+            return (PreTesterDeferredEvidenceExit.RepeatedOverdue, FormattableString.Invariant(
+                $"overdue_cancellations={overdue} threshold={PreTesterOverdueAttemptCount.Threshold}"));
+
+        var inputs = readCost?.Invoke(worktreePath, settings) ??
+            PreTesterSerialEvidenceCostGuard.Read(worktreePath, settings, () =>
+                FocusedEvidenceDeadlineCaptureStep.ComputeDeclaredOnly(new(
+                    new(goal.Id, "", goal.AuthoritativeBrief.Version, selection.Request, "pre-tester-deferred",
+                        null, null, null, worktreePath, null, null),
+                    settings)));
+        var cost = PreTesterSerialEvidenceCostGuard.Evaluate(selection.Distinct, inputs);
+        if (!cost.Run)
+            return (PreTesterDeferredEvidenceExit.PredictedOverBound, FormattableString.Invariant(
+                $"{cost.Reason}; route=tester-focused-tests full-gate-backstop predicted_seconds={cost.PredictedSeconds:G} bound_seconds={cost.BoundSeconds:G}"));
+        if (cost.Reason is { } reason)
+            recordNote(PreTesterDeferredEvidenceExitNote.FormatCostUnavailable(reason));
+        return (null, null);
+    }
+}
