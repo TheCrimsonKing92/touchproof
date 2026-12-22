@@ -12,15 +12,10 @@ public enum PlannerBriefAmendmentDisposition
 internal static class PlannerBriefAmendmentDispositions
 {
     internal static bool IsSupported(PlannerBriefAmendmentDisposition? disposition) =>
-        disposition is PlannerBriefAmendmentDisposition.Decline or PlannerBriefAmendmentDisposition.Accept;
+        PlannerBriefAmendmentWaitSpec.IsSupportedDisposition(disposition);
 
-    internal static PlannerBriefAmendmentDisposition? ParseFlag(string? value) => value switch
-    {
-        null => null,
-        _ when value.Equals("decline", StringComparison.OrdinalIgnoreCase) => PlannerBriefAmendmentDisposition.Decline,
-        _ when value.Equals("accept", StringComparison.OrdinalIgnoreCase) => PlannerBriefAmendmentDisposition.Accept,
-        _ => throw new ArgumentException("--amendment accepts only accept or decline.")
-    };
+    internal static PlannerBriefAmendmentDisposition? ParseFlag(string? value) =>
+        PlannerBriefAmendmentWaitSpec.ParseFlag(value);
 }
 
 public sealed class PlannerBriefAmendmentAcceptRejectedException(string message, Exception? innerException = null)

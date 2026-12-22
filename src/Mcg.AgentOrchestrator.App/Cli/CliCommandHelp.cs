@@ -30,7 +30,7 @@ internal static class CliCommandHelp
     public const string AcceptanceRetryUsage = "Usage: acceptance-retry <goal-prefix> <reason> --confirm-acceptance-retry";
     public const string GoalAmendUsage = "Usage: goal-amend <goal-prefix> --waive <criterion-number|exact-text> --reason <reason> [--disposition <criterion-reference>=<prose>] [--disposition-file <criterion-reference>=<path>] [--actor <name>] | goal-amend <goal-prefix> --waive <criterion-number|exact-text> --reason-file <path> [--disposition <criterion-reference>=<prose>] [--disposition-file <criterion-reference>=<path>] [--actor <name>]";
     public const string ReviseUsage = "Usage: revise <goal-prefix> <new-brief> [--reason <reason>] [--supersede-answer <clarification-id>=<replacement>...] [--correct-ruling <ruling-id>=<replacement>...] | revise <goal-prefix> --brief-file <path|-> [--reason <reason>|--reason-file <path|->] [--supersede-answer <clarification-id>=<replacement>...] [--correct-ruling <ruling-id>=<replacement>...] | revise <goal-prefix> --history (- reads stdin for revise file flags)";
-    public const string AnswerUsage = "Usage: answer <request-id> <answer> [--gate-deliverable <id>...] | answer <request-id> --text-file <path> [--gate-deliverable <id>...]";
+    public const string AnswerUsage = "Usage: " + AnswerHumanInputCommand.Usage;
     public const string SupersedeUsage = "Usage: supersede <goal-id> <clarification-id> <answer> | supersede <goal-id> <clarification-id> --text-file <path>";
     public const string GateSatisfiedUsage = "Usage: gate-satisfied <request-id|task-note-record-id> <deliverable-id> <evidence> | gate-satisfied <request-id|task-note-record-id> <deliverable-id> --text-file <path>";
     private const string AttentionHistorySyntax = "attention show [--all|--include-parked]";
@@ -105,7 +105,7 @@ internal static class CliCommandHelp
     public const string EpicPlanDoneUsage = "Usage: epic-plan-done <epic> <n>";
     public const string EpicDecideUsage = "Usage: epic-decide <epic> --text-file <path> [--by <name>]";
     public const string EpicBarUsage = "Usage: epic-bar <epic> --text-file <path>";
-    public const string EpicAssignUsage = "Usage: epic-assign <goal-or-backlog-id> <epic>";
+    public const string EpicAssignUsage = "Usage: epic-assign <goal-or-backlog-id> <epic> [--plan-at <n>]";
     public const string EpicAssignManyUsage = "Usage: epic-assign-many <epic> [<id>...] [--ids-file <path>] [--dry-run]";
     public const string EpicListUsage = "Usage: epic-list [--since <Nh|Nd|timestamp>]";
     public const string EpicMembersUsage = "Usage: epic-members <epic>";
@@ -577,7 +577,7 @@ internal static class CliCommandHelp
 
     private static readonly CommandHelpEntry EpicAssign = new(
         EpicAssignUsage,
-        "Assign a goal or backlog item to one epic.");
+        "Move a goal or backlog item to an epic. Moving a backlog item removes its slice from the source plan; --plan-at inserts it at a one-based position in the destination plan.");
 
     private static readonly CommandHelpEntry EpicAssignMany = new(
         EpicAssignManyUsage,
@@ -700,6 +700,7 @@ internal static class CliCommandHelp
         CliExperimentReplayCommand.Usage, "Operator-only fixed-sample paired replay of recorded Developer rounds.");
     internal const string CancelDispatchUsage = "Usage: cancel-dispatch [options] [--wait[=<seconds>]] [--json]";
     public const string GateCancelUsage = "Usage: gate-cancel <goal-prefix> --text-file <path> [--attempt <attempt-id>] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
+    public const string MainFixUsage = "Usage: main-fix <commit> --text-file <path> [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     public const string ResolveAttributionUsage = "Usage: resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <ref> [--evidence <ref>...] [--idempotency-key <key>] [--operator-actor <actor>] [--actor-kind <human|agent>] [--wait[=<seconds>]] [--json]";
     private static readonly CommandHelpEntry ResolveAttribution = new(
         ResolveAttributionUsage, "Queue an evidence-backed resolution for the current pair's unresolved attribution. If none exists, retired targets the oldest escalated-link finding.");
@@ -713,6 +714,8 @@ internal static class CliCommandHelp
         MultiRepositoryLandingRepairUsage, "Queue repair of a compensated tuple landing on the next conductor tick; re-gating is required.");
     private static readonly CommandHelpEntry GateCancel = new(
         GateCancelUsage, "Queue a typed request that stops the goal's live gate attempt without a verdict on the next tick.");
+    private static readonly CommandHelpEntry MainFix = new(
+        MainFixUsage, "Queue a fast-forward of the workspace integration branch to a commit for a conductor tick when no gate attempt reserves capacity.");
     private static readonly CommandHelpEntry ExecutorSetSlots = new(
         ExecutorSetSlotsUsage, "Queue an audited host executor slot change for the next tick.");
     private static readonly CommandHelpEntry ExecutorSetEnabled = new(
@@ -993,6 +996,51 @@ internal static class CliCommandHelp
         TryResolveEntry(args, out var entry)
             ? entry.Usage
             : throw new InvalidOperationException($"No usage entry for '{args[0]}'.");
+
+    internal static int? ParseEpicAssignPlanAt(IReadOnlyList<string> args)
+    {
+        if (args.Count < 3 || args.Count > 5
+            || (args.Count > 3 && !args[3].Equals("--plan-at", StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException(EpicAssignUsage);
+
+        if (args.Count == 3)
+            return null;
+
+        if (args.Count != 5 || !int.TryParse(args[4], System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out var position))
+            throw new ArgumentException("--plan-at requires one integer position.");
+
+        return position;
+    }
+
+    internal static (string EpicReference, List<string> MemberIds, string? IdsFile, bool DryRun) ParseEpicAssignMany(
+        IReadOnlyList<string> args)
+    {
+        var positional = new List<string>();
+        string? idsFile = null;
+        var dryRun = false;
+        for (var index = 1; index < args.Count; index++)
+        {
+            var part = args[index];
+            if (part.Equals("--dry-run", StringComparison.OrdinalIgnoreCase))
+                dryRun = true;
+            else if (part.Equals("--ids-file", StringComparison.OrdinalIgnoreCase)
+                || part.StartsWith("--ids-file=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (idsFile is not null)
+                    throw new ArgumentException("--ids-file may be supplied only once.");
+                idsFile = part.Contains('=') ? part[(part.IndexOf('=') + 1)..]
+                    : ++index < args.Count ? args[index] : null;
+                if (string.IsNullOrWhiteSpace(idsFile) || idsFile.StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("--ids-file requires a path.");
+            }
+            else
+                positional.Add(part);
+        }
+        if (positional.Count == 0)
+            throw new ArgumentException(EpicAssignManyUsage);
+        return (positional[0], positional.Skip(1).ToList(), idsFile, dryRun);
+    }
 
     internal static void ThrowIfInvalidFlags(IReadOnlyList<string> args)
     {
@@ -1468,6 +1516,11 @@ internal static class CliCommandHelp
         if (args[0].Equals("gate-cancel", StringComparison.OrdinalIgnoreCase))
         {
             entry = GateCancel;
+            return true;
+        }
+        if (CliMainFixCommand.IsCommand(args))
+        {
+            entry = MainFix;
             return true;
         }
         if (args[0].Equals(OperatorIntentVerbs.AttributionResolve, StringComparison.OrdinalIgnoreCase))

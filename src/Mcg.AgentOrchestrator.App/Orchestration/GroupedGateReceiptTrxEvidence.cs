@@ -6,7 +6,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class GroupedGateReceiptTrxEvidence
 {
     internal sealed record Receipt(
-        string Kind, string ReceiptId, DateTimeOffset CompletedAt, IReadOnlyList<string> TrxPaths, int? BriefVersion = null);
+        string Kind, string ReceiptId, DateTimeOffset CompletedAt, IReadOnlyList<string> TrxPaths, int? BriefVersion = null,
+        string? CandidateRevision = null);
 
     internal sealed record SelectorEvidence(
         string Selector, int Passed, int Failed, int Superseded, int Skipped, bool Satisfied,
@@ -27,22 +28,22 @@ internal static class GroupedGateReceiptTrxEvidence
             {
                 var store = MergeTrainAcceptanceStore.OpenReadOnly(trainPath);
                 receipts.AddRange(store.ReadPassedReceiptsForGoal(goalId)
-                    .Where(receipt => receipt.Identity.Members.Any(member => member.GoalId == goalId &&
-                        string.Equals(member.CandidateRevision, candidate, StringComparison.OrdinalIgnoreCase)))
-                    .Select(receipt => new Receipt("merge-train", receipt.ReceiptId,
-                        receipt.CompletedAt, receipt.GateTestResultPaths,
-                        receipt.Identity.Members.Single(member => member.GoalId == goalId).BriefVersion)));
+                    .SelectMany(receipt => receipt.Identity.Members
+                        .Where(member => member.GoalId == goalId &&
+                            string.Equals(member.CandidateRevision, candidate, StringComparison.OrdinalIgnoreCase))
+                        .Select(member => new Receipt("merge-train", receipt.ReceiptId, receipt.CompletedAt,
+                            receipt.GateTestResultPaths, member.BriefVersion, member.CandidateRevision))));
             }
             var cohortPath = Path.Combine(orchestratorDirectory, "cohort-acceptance.db");
             if (File.Exists(cohortPath))
             {
                 var store = new CohortAcceptanceStore(cohortPath);
                 receipts.AddRange(store.ReadPassedReceiptsForGoal(goalId)
-                    .Where(receipt => receipt.Identity.Members.Any(member => member.GoalId == goalId &&
-                        string.Equals(member.CandidateRevision, candidate, StringComparison.OrdinalIgnoreCase)))
-                    .Select(receipt => new Receipt("cohort", receipt.ReceiptId,
-                        receipt.CompletedAt, receipt.GateTestResultPaths,
-                        receipt.Identity.Members.Single(member => member.GoalId == goalId).BriefVersion)));
+                    .SelectMany(receipt => receipt.Identity.Members
+                        .Where(member => member.GoalId == goalId &&
+                            string.Equals(member.CandidateRevision, candidate, StringComparison.OrdinalIgnoreCase))
+                        .Select(member => new Receipt("cohort", receipt.ReceiptId, receipt.CompletedAt,
+                            receipt.GateTestResultPaths, member.BriefVersion, member.CandidateRevision))));
             }
             return receipts.OrderByDescending(receipt => receipt.CompletedAt)
                 .ThenBy(receipt => receipt.Kind == "merge-train" ? 0 : 1)

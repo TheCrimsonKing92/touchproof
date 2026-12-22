@@ -1,6 +1,6 @@
 # Gate admission and landing state machines
 
-This specification is normative for merge-train receipts and holds, cohort receipts and invalidations, solo baseline repair, and pending landing admission holds. Each model identifies current behavior and marks proposed transitions and bounds for its enforcement slice. The inventory describes executable writes in the current worktree.
+This specification is normative for merge-train receipts, holds and failure attribution, cohort receipts and invalidations, solo baseline repair, and pending landing admission holds. Each model identifies current behavior and marks proposed transitions and bounds for its enforcement slice. The inventory describes executable writes in the current worktree.
 
 A state belongs to a specific receipt, landing intent, repair group, request, dependency, or reservation as identified in its model. A terminal state ends that instance's authority to wait or land. Its evidence may be retained, and fresh work may open a new instance with a new identity. An absent state is idle and has no outstanding work. Store records survive restart. Process-local trackers reset on restart. Within a pass, eligibility and Ready are projections of the current inputs.
 
@@ -21,8 +21,8 @@ Each location identifies the mutation statement, including both branches where a
 | `merge_train_implicated_candidates` | Original implication of an exact candidate revision, with the main revision recorded as attribution evidence. | `MergeTrainReceiptTransitions.Persistence.RecordImplication`, called by `RecordTrainImplicatedCandidate`. |
 | `merge_train_pair_suppressions` | Original suppression of an exact pair fingerprint. | `MergeTrainReceiptTransitions.Persistence.SuppressPair`, called by `SuppressPair`. |
 | `merge_train_guard_renewals` | Subsequent implication and suppression intervals. | `MergeTrainReceiptTransitions.Persistence.RenewGuard`, called when a guard is recorded again after expiry. |
-| `merge_train_bisection_outcomes` | Cached bisection result for receipt and train. | `MergeTrainAcceptanceStore.SaveBisectionOutcome`, called by bisection attempts. |
-| `merge_train_member_rechecks` | Cached member recheck or skip result for receipt and train. | `MergeTrainMemberRecheckOutcomeCache`, called by member recheck and recheck skip. |
+| `merge_train_bisection_outcomes` | Cached bisection input, prefix checkpoints and verdict for receipt and train. | `MergeTrainAcceptanceStore.SaveBisectionOutcome`, called by `MergeTrainAttributionTransitions.Apply`. |
+| `merge_train_member_rechecks` | Cached member recheck or skip result for receipt and train. | `MergeTrainMemberRecheckOutcomeCache`, called by `MergeTrainAttributionTransitions.Apply` for outcomes and by recheck skip for markers. |
 | `MergeTrainReceiptTransitions.HoldLedger` | Qualifying hold count, held members, per-pass observation and release by receipt generation. | `HoldLedger.Update`, called when `Apply` changes a local hold. |
 | `ConductorBatchLoop._reportedStaleMergeTrainReceiptIds` | Deduplicates stale diagnostics by receipt generation while the pass is waiting. | `HoldLedger.ReportStaleOnce` and `RetireStaleReports`, called by admission and owning-pass reconciliation. |
 
@@ -274,6 +274,66 @@ Each episode binds a goal, task, latest prepared dispatch and the reservation re
 
 `ReservationBlockedStartBound` counts qualifying ticks independently of set-aside selection. The first expired tick counts as one, and the first two ticks allow the start path to proceed. On tick three the conductor rechecks the episode in the same goal state store used by dispatch-start claims. One transaction returns the task to assignment and records the typed policy decision with the goal, task, receipt and tick count. A recorded start or an outstanding start claim closes the episode to automatic re-derivation. Tick counts are local to the active conductor run.
 
+## M7. Focused-evidence attempts
+
+**States.** Requested, CapturePending, Running, Completed, Reconciled, Superseded, and Invalidated.
+
+An episode follows one requested attempt. A capture can restart within that episode when its compute inputs change. Completed attempts and their terminal dispositions are reconstructed from the existing attempt metadata. Reconciled carries one verdict: Green, ActionableRed, Inconclusive, or ApparatusFailure.
+
+| From | Event and guard | To | Owning writer and observable result |
+| --- | --- | --- | --- |
+| Requested | The next owning tick sees an eligible request after normal admission checks | CapturePending or Running | `FocusedEvidenceAttemptTransitions.Apply` starts capture preparation or takes available launch inputs. |
+| Requested or CapturePending | The request is replaced or no longer applies | Superseded or Invalidated | `FocusedEvidenceAttemptTransitions.Apply` closes the old episode. |
+| CapturePending | An owning tick sees changed compute inputs before the bound | CapturePending | `FocusedEvidenceAttemptTransitions.Apply` retains the first pending timestamp, increments the restart count, and exposes the new fingerprint. A hold reports age and whether capture is running, restarted, or completed-not-taken. |
+| CapturePending | An owning tick can take the completed capture for the current inputs | Running | `FocusedEvidenceAttemptTransitions.Apply` authorizes consumption and launch with the captured deadline. |
+| CapturePending | `PendingBound` is reached at 30 seconds from the first pending `TryTake`, including across capture restarts | Running | `FocusedEvidenceAttemptTransitions.Apply` selects `ComputeDeclaredOnly` and the existing declared maximum for launch. |
+| Running | The attempt publishes a result before the timeout disposition wins | Completed | `FocusedEvidenceAttemptTransitions.Apply` records the observed outcome and completion time. Published completion takes precedence over overdue cancellation. |
+| Running | The owning tick is past the recorded `FocusedEvidenceAttemptDeadline.BoundFor` and the holder has settled without published results | Completed | `FocusedEvidenceAttemptTransitions.Apply` selects overdue cancellation (Inconclusive). The bound uses recorded check timeout and grace plus the existing cleanup and additional execution allowances. |
+| Running or Completed | The attempt observer establishes a process or artifact failure before reconciliation | Completed | `FocusedEvidenceAttemptTransitions.Apply` records the apparatus failure and its evidence. |
+| Completed | The first owning tick whose snapshot contains the eligible completion | Reconciled | `FocusedEvidenceAttemptTransitions.Apply` stamps `ReconciledAt` with the tick time and retains the verdict. |
+| Running or Completed | The applicable candidate or request changes | Superseded or Invalidated | `FocusedEvidenceAttemptTransitions.Apply` records the successor or stale candidate disposition. |
+| Reconciled | ActionableRed recurs without a Tester dispatch or operator reset and the existing rule trips | Reconciled | `FocusedEvidenceAttemptTransitions.Apply` authorizes `PRE_TESTER_RED_LOOP` at three or more runs (repeat or grew) and at the five-run cap. The detail lists each candidate SHA and all failing identities before selections. |
+| Superseded or Invalidated | A late result arrives | Same terminal state | `FocusedEvidenceAttemptTransitions.Apply` rejects the result without changing attempt metadata. |
+
+### M7 inventory
+
+| Store or source | State and evidence | Owning writer |
+| --- | --- | --- |
+| `FocusedEvidenceDeadlineCaptureStep` | Requested, CapturePending, first pending observation, compute-input fingerprint, restarts, capture consumption and declared fallback. | `FocusedEvidenceAttemptTransitions.Apply` |
+| `ConductorParallelAcceptanceAttempts.cs` attempt metadata | Running, completion, overdue cancellation, reconciliation time, successor and stale-candidate disposition. | `FocusedEvidenceAttemptTransitions.Apply` |
+| `ConductorDriver.PreTesterDeferredEvidence.cs` timeline | ActionableRed run window, decision, round identities and selection detail. | `FocusedEvidenceAttemptTransitions.Apply` |
+
+## M8. Merge-train failure attribution
+
+**States.** AttributionRequested, InputSelected, PrefixRunning, MemberRechecked, Escalated, Culprit, MainBaselineRed, Inconclusive, and Unavailable.
+
+The binding is the receipt ID, train identity and attribution source. PrefixRunning names the expected prefix and repetition. Unavailable carries a reason and evidence and never implicates a member. For Inconclusive and Unavailable, the retained `hung-lane` artifacts are an attribution input. The transition records artifact paths and stack-derived test identities or their unavailable reasons. The diagnostics describe the stopped invocation and carry no member implication.
+
+| From | Event and guard | To | Owning writer and observable result |
+| --- | --- | --- | --- |
+| AttributionRequested | One receipt input read selects final-run fatal identities and records each dropped identity | InputSelected | `MergeTrainAttributionTransitions.Apply` freezes the input and repetition count. |
+| AttributionRequested | The input read is unreadable, inconsistent, over the identity cap or yields no selectable identities | Unavailable | `MergeTrainAttributionTransitions.Apply` records the reason after one selection pass. |
+| InputSelected | One start decision finds a runner or a recoverable prefix checkpoint | PrefixRunning | `MergeTrainAttributionTransitions.Apply` sets prefix 0 as the first evaluation. |
+| InputSelected | One start decision finds no runner or checkpoint | Unavailable | `MergeTrainAttributionTransitions.Apply` records `runner-absent`. |
+| PrefixRunning | A complete evaluation advances a repetition or narrows the green and red bounds | PrefixRunning | `MergeTrainAttributionTransitions.Apply` checkpoints each evaluation. At most r × (1 + ⌈log₂ n⌉) evaluations for n members and r repetitions (one or two), each subject to the focused verifier's execution limits. |
+| PrefixRunning | Prefix 0 consistently fails, or the passing and failing bounds become adjacent | MainBaselineRed or Culprit | `MergeTrainAttributionTransitions.Apply` records the verdict within the evaluation budget. Only the adjacent-bound exit implicates a member. |
+| PrefixRunning | Repetitions disagree, or the same proper subset fails on every repetition | Inconclusive | `MergeTrainAttributionTransitions.Apply` records the flake or split within the evaluation budget. |
+| PrefixRunning | The runner is unavailable, execution evidence is unusable, or the evaluation budget is exhausted | Unavailable | `MergeTrainAttributionTransitions.Apply` records the cause and diagnostic evidence within the evaluation budget. |
+| AttributionRequested | One recheck admission decision accepts the receipt for the existing escalation path | Escalated | `MergeTrainAttributionTransitions.Apply` opens one sweep for the receipt's ordered members. |
+| Escalated | The sweep returns evidence for the receipt or reports an input refusal | MemberRechecked | `MergeTrainAttributionTransitions.Apply` validates the roster after at most one focused verification per member in the owning pass. |
+| MemberRechecked | One resolution classifies the sweep. A pass and fail implicate the failing members. A complete all-pass or all-fail sweep is inconclusive. An input refusal or execution failure without an attributable split is unavailable. | Culprit, Inconclusive or Unavailable | `MergeTrainAttributionTransitions.Apply` persists the sweep before implication and uses the first recorded outcome on replay. |
+| PrefixRunning | Restart reads matching input and checkpoints | PrefixRunning or a terminal verdict | `MergeTrainAttributionTransitions.Apply` restores completed evaluations in order and retains the consumed budget. Cancellation propagates and makes no terminal write. |
+| Any recorded state | An identical prefix event is replayed, or a stale binding or out-of-order event arrives | Same recorded state | `MergeTrainAttributionTransitions.Apply` replays or rejects without another write. |
+
+### M8 inventory
+
+| Store or source | State and evidence | Owning writer |
+| --- | --- | --- |
+| `merge_train_bisection_outcomes` | Input, dropped identities, prefix/repetition checkpoints and the terminal outcome. | `MergeTrainAttributionTransitions.Apply` |
+| `merge_train_member_rechecks` | Validated member sweep and fallback reason. | `MergeTrainAttributionTransitions.Apply` |
+| Receipt TRX, failed-lane coverage and attempt-bound lane rerun evidence | Final-run selection uses explicit rerun artifacts where available. Legacy ambiguity is recorded on the input. | Existing gate evidence writers |
+| Receipt `hung-lane` artifacts | Attribution input to Inconclusive and Unavailable. The stopped invocation's bounded stdout tail, last heartbeat and test identities or typed unavailable reasons survive a passing rerun and gate cleanup. | `MergeTrainAcceptanceStore` retains the content-bound artifacts for `MergeTrainAttributionTransitions.Apply` |
+
 ## Gaps
 
 1. **96061fbd, M1 Released with a persisted Passed receipt.** The tick limit releases the in-memory hold, but the stored pass has no invalidation writer. Restart also loses the release latch. Apply the [M1 durable invalidation on release](#m1-merge-train-receipts-and-holds) within one tick.
@@ -292,6 +352,11 @@ Each episode binds a goal, task, latest prepared dispatch and the reservation re
 14. **M4 Pending and Expired.** The first owning pass at or after 30 minutes expires the hold even without reservation evaluation. Expiry removes the receipt from pending observations and the entry retires within one tick. Its binding keeps an exhausted-budget marker until restart.
 15. **M3 AwaitingCurrentRevisions.** The coordinator holds admission while either revision is missing. The persisted [M3 revision wait](#m3-solo-baseline-repair-groups-checks-and-attribution-requests) resolves when both revisions are available together or escalates on the tenth distinct owning tick. Acceptance completion and the goal walk share each pass identity.
 16. **M5 Waiting.** `DependencyWaitTransitions.Apply` implements the [24-hour age exit and terminal escalation](#m5-dependency-waits). A Waiting dependent retains a Cancelled or Superseded edge and is set aside. Without an established wait, the edge is dropped and audited.
+17. **M8 hung-lane evidence, resolved.** The train retains stdout, heartbeat and in-progress test evidence from silence stops and timeouts for Inconclusive and Unavailable attribution. This slice absorbs 77d2a46b and 7ca1ee6b.
+18. **M8 skip markers.** `MergeTrainMemberRecheckSkip` also writes early-return markers for the conductor. They carry no implication and are separate from sweep outcomes.
+19. **M8 within-lane ordering.** Where older receipts lack bound rerun records, conflicting pass and fatal rows leave the run order ambiguous. The bisection drops those identities as `final-run-ambiguous` and records their TRX references.
+20. **M8 checkpoint rows.** Input and completed prefixes share the bisection outcome table under derived keys. A member sweep interrupted before persistence starts again under the next owning pass's sweep bound.
+21. **M7 operator and holder writers.** The `OperatorCancel`, `SupersededMainStop` and `HolderLease` partials retain their own stop, invalidation and holder-settlement metadata writes.
 
 ## Enforcement follow-ups
 
@@ -300,5 +365,6 @@ Each episode binds a goal, task, latest prepared dispatch and the reservation re
 3. **Solo baseline repair groups, checks and attribution requests.** `SoloBaselineRepairTransitions.Apply` owns writes for checks, staged execution, revision waits, repair groups and dependencies. The binding model covers bounded exits, restart and replay. The same transition type owns attribution waits and their dispositions, including a focused pass on the unmoved pair and an operator resolution on the conductor tick. M3 enforcement is complete.
 4. **Pending landing admission holds.** `PendingLandingHoldTransitions.Apply` owns the receipt lifetime and reservation disposition. It validates proposals before the admission pass publishes consumed reservations. The ownership and model tests cover the writer boundary, bounded exits, retries, unchanged main, expired entry retirement and restart.
 5. **Dependency waits.** `DependencyWaitTransitions.Apply` owns edge reconciliation and wait lifetime. The ownership and model tests cover the mutation boundary, landing, terminal status, abandonment, supersession, the persisted deadline, and replay.
+6. **Merge-train failure attribution.** `MergeTrainAttributionTransitions.Apply` owns attribution outcome writes. The model and ownership tests cover bounded exits, prefix recovery, runner refusals and replay. Inconclusive and Unavailable outcomes use the retained hung-lane evidence described in Gap 17.
 
 Each follow-up confirms or adjusts its proposed bounds and exercises expiry with a controlled tick or clock. Cover successful exit, timeout and replay for every applicable state. Exercise rejected transitions so deadlines cannot grant landing authority or revive a terminal binding.

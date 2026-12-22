@@ -1,4 +1,5 @@
 using System.Text;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -9,10 +10,10 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class PreTesterStructuralEditTriggers
 {
-    private const string InfrastructureTests = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/";
+    private const string InfrastructureTests = DeclaredTestProjectCatalog.InfrastructureRoot;
     private const string CoreSources = "src/Mcg.AgentOrchestrator.Core/";
     private const string GuidanceGuard = "GuidanceTextBudgetTests";
-    private const string GuidanceGuardSource = "tests/Mcg.AgentOrchestrator.Core.Tests/" + GuidanceGuard + ".cs";
+    private const string GuidanceGuardSource = DeclaredTestProjectCatalog.CoreRoot + GuidanceGuard + ".cs";
     // Keep the SQL marker split because the inventory scans source files for the literal statement.
     private const string SchemaStatement = "CREATE TABLE" + " IF NOT EXISTS";
     private static readonly HashSet<string> ExcludedSourceDirectories = new(StringComparer.OrdinalIgnoreCase)

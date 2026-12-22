@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -26,14 +25,13 @@ internal sealed class DotnetDumpConductorDiagnosticDumpCapture(
         int? processId, string outputDirectory, CancellationToken cancellationToken)
     {
         if (processId is not > 0) return ConductorDumpCaptureResult.NotCaptured("pid-unknown");
-        var tool = resolveTool is null ? ResolveTool() : resolveTool();
+        var tool = resolveTool is null ? DotnetDiagnosticTool.ResolveDump() : resolveTool();
         if (string.IsNullOrWhiteSpace(tool)) return ConductorDumpCaptureResult.NotCaptured("tool-missing");
 
         Directory.CreateDirectory(outputDirectory);
         var path = Path.Combine(outputDirectory,
             $"conductor-tick-stall-{processId}-{DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture)}.dmp");
-        var args = new[] { "collect", "-p", processId.Value.ToString(CultureInfo.InvariantCulture),
-            "-o", path, "--type", "Heap" };
+        var args = DotnetDiagnosticTool.HeapCollectArguments(processId.Value, path);
         try
         {
             var exitCode = await (runProcess ?? RunProcessAsync)(tool, args, _timeout, cancellationToken)
@@ -56,54 +54,11 @@ internal sealed class DotnetDumpConductorDiagnosticDumpCapture(
         }
     }
 
-    private static string? ResolveTool()
-    {
-        var configured = Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_DUMP_TOOL");
-        if (!string.IsNullOrWhiteSpace(configured)) return File.Exists(configured) ? configured : null;
-        var extensions = OperatingSystem.IsWindows()
-            ? (Environment.GetEnvironmentVariable("PATHEXT") ?? ".EXE;.CMD;.BAT").Split(';')
-            : [string.Empty];
-        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
-                     .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            foreach (var extension in extensions)
-            {
-                var candidate = Path.Combine(directory, "dotnet-dump" + extension.ToLowerInvariant());
-                if (File.Exists(candidate)) return candidate;
-            }
-        }
-
-        return null;
-    }
-
     private static async Task<int> RunProcessAsync(
         string tool, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        using var process = new HandleListLaunchedProcess();
-        process.StartInfo = new ProcessStartInfo(tool)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        foreach (var arg in args) process.StartInfo.ArgumentList.Add(arg);
-        process.Start();
-        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout);
-        try
-        {
-            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-            throw;
-        }
-
-        await Task.WhenAll(stdout, stderr).ConfigureAwait(false);
-        return process.ExitCode;
+        return (await DotnetDiagnosticTool.RunAsync(tool, args, timeoutCts.Token).ConfigureAwait(false)).ExitCode;
     }
 }

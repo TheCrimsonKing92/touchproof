@@ -85,7 +85,7 @@ public sealed class DisposableTrialRootTests(Xunit.ITestOutputHelper output)
                 "Set-Content -LiteralPath $marker -Value $name -ErrorAction Stop }; exit 0";
             using var process = lease.Start(PowerShellCommand(script));
 
-            Xunit.Assert.True(process.WaitForExit(15_000), "Trial environment writer did not exit.");
+            Xunit.Assert.True(process.WaitForExit((int)TestHangGuard.HangSafetyBound.TotalMilliseconds), "Trial environment writer did not exit.");
             Xunit.Assert.Equal(0, process.ExitCode);
             foreach (var variable in TrialRootEnvironment.RootLocalVariables)
             {

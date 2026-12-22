@@ -182,7 +182,8 @@ internal static class ProspectiveEvidenceGateResolver
     {
         if (string.IsNullOrWhiteSpace(candidateSha)) return [];
         var attempts = new List<GateAttempt>();
-        var manifests = new Dictionary<string, IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck>>(StringComparer.OrdinalIgnoreCase);
+        var manifests = new Dictionary<string, (IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck> Checks,
+            AcceptanceGateEngineSettings? EngineSettings)>(StringComparer.OrdinalIgnoreCase);
         try
         {
             var directory = Path.Combine(orchestratorDirectory, "acceptance-gate-attempts", goalId.Value);
@@ -248,19 +249,22 @@ internal static class ProspectiveEvidenceGateResolver
 
     private static GateCheckOutcomes? ReadCheckOutcomes(
         JsonElement metadata, string metadataPath, string orchestratorDirectory,
-        Dictionary<string, IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck>> manifests)
+        Dictionary<string, (IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck> Checks,
+            AcceptanceGateEngineSettings? EngineSettings)> manifests)
     {
-        IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck> declared;
+        (IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck> Checks,
+            AcceptanceGateEngineSettings? EngineSettings) declaration;
         try
         {
             var manifestPath = AcceptanceManifestLocator.Resolve(
                 GetString(metadata, "executionDirectory") ?? orchestratorDirectory, orchestratorDirectory);
-            if (!manifests.TryGetValue(manifestPath, out declared!))
+            if (!manifests.TryGetValue(manifestPath, out declaration))
             {
                 using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
-                declared = manifest.RootElement.TryGetProperty("checks", out var checks)
-                    ? checks.Deserialize<GoalAcceptanceVerifier.AcceptanceManifestCheck[]>(CheckJsonOptions) ?? [] : [];
-                manifests[manifestPath] = declared;
+                var checks = manifest.RootElement.TryGetProperty("checks", out var checkElement)
+                    ? checkElement.Deserialize<GoalAcceptanceVerifier.AcceptanceManifestCheck[]>(CheckJsonOptions) ?? [] : [];
+                declaration = (checks, ReadManifestEngineSettings(manifest.RootElement));
+                manifests[manifestPath] = declaration;
             }
         }
         catch (Exception)
@@ -269,6 +273,7 @@ internal static class ProspectiveEvidenceGateResolver
             return null;
         }
 
+        var (declared, settings) = declaration;
         var explicitOutcomes = new Dictionary<string, bool>(StringComparer.Ordinal);
         try
         {
@@ -278,7 +283,7 @@ internal static class ProspectiveEvidenceGateResolver
             var root = result.RootElement;
             if (GetString(root, "kind") != "accepted" || !root.TryGetProperty("acceptance", out var acceptance) ||
                 acceptance.ValueKind != JsonValueKind.Object)
-                return new(declared, explicitOutcomes, false);
+                return new(declared, explicitOutcomes, false, settings);
 
             if (acceptance.TryGetProperty("unmetCriteria", out var criteria) && criteria.ValueKind == JsonValueKind.Array)
             {
@@ -300,12 +305,31 @@ internal static class ProspectiveEvidenceGateResolver
                     if (failure.GetString() is { } name) explicitOutcomes[name] = false;
             }
             return new(declared, explicitOutcomes,
-                acceptance.TryGetProperty("passed", out var accepted) && accepted.ValueKind == JsonValueKind.True && noFailedChecks);
+                acceptance.TryGetProperty("passed", out var accepted) && accepted.ValueKind == JsonValueKind.True && noFailedChecks,
+                settings);
         }
         catch (Exception)
         {
             // Missing or malformed results carry declarations but establish no outcomes.
-            return new(declared, new Dictionary<string, bool>(StringComparer.Ordinal), false);
+            return new(declared, new Dictionary<string, bool>(StringComparer.Ordinal), false, settings);
+        }
+    }
+
+    internal static AcceptanceGateEngineSettings? ReadManifestEngineSettings(JsonElement manifest)
+    {
+        if (!manifest.TryGetProperty("engine", out var engine)) return new();
+        try
+        {
+            var settings = engine.Deserialize<AcceptanceGateEngineSettings>(CheckJsonOptions);
+            if (settings?.MtpInvocations is not { } invocations || invocations.Any(invocation =>
+                invocation is null || string.IsNullOrWhiteSpace(invocation.Project) || invocation.Arguments is null ||
+                invocation.Arguments.Any(argument => argument is null))) return null;
+            return settings;
+        }
+        catch (JsonException)
+        {
+            // Check outcomes do not depend on engine settings, but exclusion cannot be established.
+            return null;
         }
     }
 
@@ -319,7 +343,8 @@ internal static class ProspectiveEvidenceGateResolver
 
     internal sealed record GateCheckOutcomes(
         IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck> Declared,
-        IReadOnlyDictionary<string, bool> Explicit, bool PassedWithNoFailedChecks);
+        IReadOnlyDictionary<string, bool> Explicit, bool PassedWithNoFailedChecks,
+        AcceptanceGateEngineSettings? EngineSettings = null);
 }
 
 internal sealed record ProspectiveEvidenceGateResolution(

@@ -18,17 +18,20 @@
     <!-- The structural-marker parity test reflects over these sibling test assemblies. -->
     <ProjectReference Include="..\Mcg.AgentOrchestrator.Core.Tests\Mcg.AgentOrchestrator.Core.Tests.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Mcg.TestAnalyzers.Tests\Mcg.TestAnalyzers.Tests.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="StorageRetention\Mcg.AgentOrchestrator.Infrastructure.StorageRetention.Tests.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\IsolatedDotnetProbe\Mcg.AgentOrchestrator.IsolatedDotnetProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\RealProcessShardProbe\Mcg.AgentOrchestrator.RealProcessShardProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\ConsoleIoProbe\Mcg.AgentOrchestrator.ConsoleIoProbe.csproj" />
     <ProjectReference Include="Fixtures\NativeArgumentProbe\Mcg.AgentOrchestrator.NativeArgumentProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\SupervisorLaunchProbe\Mcg.AgentOrchestrator.SupervisorLaunchProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\WorktreeSerializationProbe\Mcg.AgentOrchestrator.WorktreeSerializationProbe.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="Fixtures\LaunchBenchmarkHelper\Mcg.AgentOrchestrator.LaunchBenchmarkHelper.csproj" ReferenceOutputAssembly="false" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.3.2" />
     <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
     <!-- The worker build host prefetches unconditional package declarations. -->
     <PackageReference Include="Node.js.redist.win" Version="[24.22.1.1]" GeneratePathProperty="true" PrivateAssets="all" ExcludeAssets="all" />
+    <PackageDownload Include="dotnet-stack" Version="[10.0.750501]" />
   </ItemGroup>
   <!-- Keep the fixture Node runtime in the test output copied by focused verification. -->
   <PropertyGroup>
@@ -38,6 +41,11 @@
   <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
     <None Include="$(PkgNode_js_redist_win)/tools/$(FixtureNodeArchitecture)/node.exe"
           Link="provider-console-fixture/node.exe" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- Keep the managed stack tool in the test closure for hermetic runner environments. -->
+  <ItemGroup>
+    <None Include="$(NuGetPackageRoot)dotnet-stack/10.0.750501/tools/net8.0/any/**/*"
+          Link="timeout-stack-tool/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="Cli\**\*.cs" />
@@ -52,9 +60,11 @@
     <Compile Remove="Fixtures\NativeArgumentProbe\**\*.cs" />
     <Compile Remove="Fixtures\SupervisorLaunchProbe\**\*.cs" />
     <Compile Remove="Fixtures\WorktreeSerializationProbe\**\*.cs" />
+    <Compile Remove="Fixtures\LaunchBenchmarkHelper\**\*.cs" />
     <Compile Include="StorageRetention\FixtureRootedStorageHealthWriter.cs" />
     <Compile Include="Fixtures\SupervisorLaunchProbe\ProcessImagePathResolver.cs" />
     <Compile Include="Fixtures\SupervisorLaunchProbe\ConductorStartCallerProbe.cs" />
+    <Compile Include="Fixtures\LaunchBenchmarkHelper\LaunchBenchmarkNative.cs" />
     <Content Include="TestData\Fixtures\progressive-review-10bd7223.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TestData\Fixtures\FocusedTrxProjection\retained.trx;TestData\Fixtures\FocusedTrxProjection\retained.ctrf.json"
              CopyToOutputDirectory="PreserveNewest" />

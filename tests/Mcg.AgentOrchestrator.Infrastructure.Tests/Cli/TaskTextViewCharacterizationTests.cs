@@ -170,6 +170,41 @@ public sealed class TaskTextViewCharacterizationTests
             CaptureLines(() => TaskTextView.PrintPendingHumanInput(kernel)));
     }
 
+    [Fact]
+    public void PendingAndAnswer_ReportTheSameDeveloperRouteForTheReviewer()
+    {
+        using var fixture = new AnswerFixture(AgentRole.Reviewer, developerFirst: true);
+        var developer = fixture.Goal.Tasks[0];
+        fixture.Kernel.ReportTaskProgress(fixture.Goal.Id, developer.Id, WorkTaskStatus.Completed, "Candidate ready.");
+        fixture.RecordDispatch(briefVersion: 1);
+        var requestId = fixture.Request().Id;
+        fixture.Verify();
+        var request = fixture.GetRequest(requestId);
+
+        var plain = Assert.Single(CaptureLines(() => fixture.Execute(["pending"], changesState: false)));
+        Assert.Equal(PendingLine(request, 1, "completes the task"), plain);
+        var ineligible = fixture.Kernel.RequestHumanInput(fixture.Goal.Id, null, "Which receipt applies?",
+            HumanWaitKind.ProspectiveAcceptanceEvidence);
+        var routingLines = CaptureLines(() => fixture.Execute(["pending", "--route-developer"], changesState: false));
+        Assert.Equal(2, routingLines.Length);
+        var routing = Assert.Single(routingLines, line => line.StartsWith(request.Id.Value[..8], StringComparison.Ordinal));
+        Assert.Equal(PendingLine(request, 1, "routes Developer task 11223344 to Assigned")
+            .Replace("| answer:", "| answer --route-developer:", StringComparison.Ordinal), routing);
+        Assert.Contains(routingLines, line => line.StartsWith(ineligible.Id.Value[..8], StringComparison.Ordinal) &&
+            line.Contains("| answer --route-developer: refused -", StringComparison.Ordinal));
+        Assert.False(request.IsCompleted);
+
+        var answerArgs = CliArgumentParser.NormalizeArgs(
+            ["answer", request.Id.Value, "Apply the revised contract.", "--route-developer"]);
+        CliCommandHelp.ThrowIfInvalidFlags(answerArgs);
+        var output = CaptureLines(() => fixture.Execute(answerArgs, changesState: true));
+
+        Assert.Contains("Task 12345678 after answer: Assigned (was WaitingForHuman)", output);
+        Assert.Contains("Answer outcome: RoutesOwningDeveloper developer=11223344 status=Assigned", output);
+        Assert.Equal("Apply the revised contract.", request.Answer);
+        Assert.Equal("Apply the revised contract.", fixture.Goal.Tasks[0].AcceptedRetryFeedback?.Message);
+    }
+
     [Theory]
     [InlineData(true, false, WorkTaskStatus.Completed, "completes the task")]
     [InlineData(false, false, WorkTaskStatus.Assigned, "returns the task for another round")]
@@ -397,15 +432,20 @@ public sealed class TaskTextViewCharacterizationTests
         private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("mcg-answer-outcome-");
         internal AgentOrchestratorKernel Kernel { get; private set; } = new(Clock);
         private readonly GoalId _goalId = new("answer01");
+        private readonly int _askingTaskIndex;
         internal Goal Goal => Kernel.GetGoal(_goalId);
-        internal TaskSpec Task => Goal.Tasks[0];
-        internal TaskSnapshot TaskSnapshot => Kernel.ExportSnapshot().Goals.Single().Tasks[0];
+        internal TaskSpec Task => Goal.Tasks[_askingTaskIndex];
+        internal TaskSnapshot TaskSnapshot => Kernel.ExportSnapshot().Goals.Single().Tasks[_askingTaskIndex];
 
-        internal AnswerFixture(AgentRole role = AgentRole.Developer)
+        internal AnswerFixture(AgentRole role = AgentRole.Developer, bool developerFirst = false)
         {
-            Kernel.CreateGoal(_goalId, "Resolve the human input",
-                [new TaskSpec(new TaskId("12345678-answer"), "Answering task", role),
-                 new TaskSpec(new TaskId("87654321-next"), "Downstream task", AgentRole.Tester)]);
+            var tasks = new List<TaskSpec>();
+            if (developerFirst)
+                tasks.Add(new TaskSpec(new TaskId("11223344-owner"), "Owning Developer", AgentRole.Developer));
+            _askingTaskIndex = tasks.Count;
+            tasks.Add(new TaskSpec(new TaskId("12345678-answer"), "Answering task", role));
+            tasks.Add(new TaskSpec(new TaskId("87654321-next"), "Downstream task", AgentRole.Tester));
+            Kernel.CreateGoal(_goalId, "Resolve the human input", tasks);
             Kernel.ActivateGoal(_goalId, AgentCatalog.Default().Agents);
         }
 
@@ -444,20 +484,25 @@ public sealed class TaskTextViewCharacterizationTests
         {
             var snapshot = Kernel.ExportSnapshot();
             var goal = Assert.Single(snapshot.Goals);
+            var tasks = goal.Tasks.ToArray();
+            tasks[_askingTaskIndex] = update(tasks[_askingTaskIndex]);
             Kernel = AgentOrchestratorKernel.FromSnapshot(snapshot with
             {
-                Goals = [goal with { Tasks = [update(goal.Tasks[0]), .. goal.Tasks.Skip(1)] }]
+                Goals = [goal with { Tasks = tasks }]
             }, Clock);
         }
 
         internal void LoadRequests(IReadOnlyList<HumanInputRequestSnapshot> requests) =>
             Kernel = AgentOrchestratorKernel.FromSnapshot(Kernel.ExportSnapshot() with { HumanInputRequests = requests }, Clock);
 
-        internal void Answer(HumanInputRequest request)
+        internal void Answer(HumanInputRequest request) =>
+            Execute(["answer", request.Id.Value, "Use the authoritative contract."], changesState: true);
+
+        internal void Execute(IReadOnlyList<string> args, bool changesState)
         {
             var context = new CliExecutionContext(Kernel, OrchestratorWorkspace.ForDirectory(_root.FullName),
                 new InMemoryModelProviderRegistry([]), AgentCatalog.Default().Agents, WorkerProfileCatalog.Default(), Goal);
-            Assert.True(CliCommandHandlers.Execute(["answer", request.Id.Value, "Use the authoritative contract."], context));
+            Assert.Equal(changesState, CliCommandHandlers.Execute(args, context));
         }
 
         internal void AssertPredictionThenAnswer(HumanInputRequest request, HumanInputAnswerEffect effect, WorkTaskStatus status)

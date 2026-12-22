@@ -292,13 +292,8 @@ internal static class GoalAcceptanceEvidenceBundleBuilder
 
         if (check.CommandLine.Contains("Mcg.AgentOrchestrator.sln", StringComparison.OrdinalIgnoreCase))
         {
-            string[] aggregateNames =
-            [
-                "core tests",
-                "infrastructure tests",
-                "provider environment tests",
-                "cli tests"
-            ];
+            var aggregateNames = DeclaredTestProjectCatalog.Default.Projects
+                .Where(project => project.SolutionAggregate).Select(project => project.AggregateCheck!);
             var aggregateChecks = aggregateNames
                 .Select(name => acceptanceChecks.FirstOrDefault(result =>
                     !result.Advisory &&
@@ -318,31 +313,9 @@ internal static class GoalAcceptanceEvidenceBundleBuilder
                 ResultSummary: "covered by all project test checks");
         }
 
-        var aggregateName = check.CommandLine.Contains(
-            "Mcg.AgentOrchestrator.Infrastructure.OwnerConsole.Tests.csproj",
-            StringComparison.OrdinalIgnoreCase)
-            ? "owner console tests"
-            : check.CommandLine.Contains(
-            "Mcg.AgentOrchestrator.Infrastructure.StorageRetention.Tests.csproj",
-            StringComparison.OrdinalIgnoreCase)
-            ? "storage retention tests"
-            : check.CommandLine.Contains(
-            "Mcg.AgentOrchestrator.Infrastructure.Tests.csproj",
-            StringComparison.OrdinalIgnoreCase)
-            ? "infrastructure tests"
-            : check.CommandLine.Contains(
-                "Mcg.AgentOrchestrator.Core.Tests.csproj",
-                StringComparison.OrdinalIgnoreCase)
-                ? "core tests"
-                : check.CommandLine.Contains(
-                    "Mcg.AgentOrchestrator.Infrastructure.ProviderEnvironment.Tests.csproj",
-                    StringComparison.OrdinalIgnoreCase)
-                    ? "provider environment tests"
-                    : check.CommandLine.Contains(
-                        "Mcg.AgentOrchestrator.Infrastructure.Cli.Tests.csproj",
-                        StringComparison.OrdinalIgnoreCase)
-                        ? "cli tests"
-                        : null;
+        var aggregateName = DeclaredTestProjectCatalog.Default.Projects
+            .FirstOrDefault(project => project.AggregateCheck is not null &&
+                check.CommandLine.Contains(project.FileName, StringComparison.OrdinalIgnoreCase))?.AggregateCheck;
         return aggregateName is null
             ? null
             : acceptanceChecks.FirstOrDefault(result =>

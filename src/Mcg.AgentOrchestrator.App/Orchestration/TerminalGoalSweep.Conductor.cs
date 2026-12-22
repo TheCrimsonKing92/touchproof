@@ -22,6 +22,12 @@ internal static partial class TerminalGoalSweep
     {
         // Retained for the existing caller. Build-root admission depends on state changes.
         _ = buildRootReapIntervalSeconds;
+        var storage = DotnetBuildEnvironmentManager.CaptureStorageRoot();
+        ConductorTickStepLedger.Measure("acceptance-stream-cleanup", () =>
+        {
+            AcceptanceStreamCleanupLedger.ForStorage(storage).Sweep(TimeProvider.System.GetUtcNow());
+            return true;
+        });
         receiptDigests.CollectRefresh(() =>
         {
             var operations = new GoalDispatchOperations();
@@ -34,7 +40,7 @@ internal static partial class TerminalGoalSweep
 
         var buildRootGoals = ObserveConductorBuildRootGoals(
             kernel, goalReloads, evictedGoals, checkpointHeldGoalIds,
-            GetOwnedRootSweepState(workspace.SqliteStatePath, DotnetBuildEnvironmentManager.CaptureStorageRoot()).BuildRootTrigger);
+            GetOwnedRootSweepState(workspace.SqliteStatePath, storage).BuildRootTrigger);
 
         TerminalGoalSweepResult Sweep(SweepReceiptDigestMetrics? earlierDigests = null) =>
             ConductorTickStepLedger.Measure("terminal-sweep-run", () => Run(

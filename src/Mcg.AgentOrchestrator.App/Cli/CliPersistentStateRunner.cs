@@ -231,7 +231,7 @@ internal static partial class CliPersistentStateRunner
         }
         if (IsCancelDispatchCommand(args))
             return ExecuteCommandWithoutTransaction(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal);
-        if (CliGoalPriorityCommand.IsCommand(args) || CliGoalIsolationCommand.IsCommand(args) || CliProviderResetCommand.IsCommand(args))
+        if (CliGoalPriorityCommand.IsCommand(args) || CliGoalIsolationCommand.IsCommand(args) || CliProviderResetCommand.IsCommand(args) || CliMainFixCommand.IsCommand(args))
         {
             CliCommandHelp.ThrowIfInvalidFlags(args);
             return ExecuteCommandWithoutTransaction(args, stateRepository, workspace, ref agents, providers, ref workerProfiles, ref currentGoal);

@@ -10,6 +10,7 @@ internal sealed class DispatchWorktreeCommitter
 {
     private readonly Func<string, string[], GitCli.GitResult> _runGit;
     private readonly bool _useInProcessStatus;
+    private readonly bool _useFramedDispatchLog;
     private readonly Func<string, string, string?>? _resolveRevision;
     private readonly Func<string, bool> _directoryExists;
     private readonly Func<string, bool> _fileExists;
@@ -21,10 +22,13 @@ internal sealed class DispatchWorktreeCommitter
         Func<string, bool>? directoryExists = null,
         Func<string, bool>? fileExists = null,
         Action? beforeWorktreeInspection = null,
-        Func<string, string, string?>? resolveRevision = null)
+        Func<string, string, string?>? resolveRevision = null,
+        bool? framedDispatchLog = null)
     {
         _runGit = runGit ?? GitCli.Run;
         _useInProcessStatus = runGit is null;
+        // Injected runners can opt in once they support the framed log command.
+        _useFramedDispatchLog = framedDispatchLog ?? (runGit is null);
         _resolveRevision = runGit is null ? resolveRevision ??
             ((directory, revision) => GitRevisionReader.Shared.TryResolve(directory, revision, out var id) ? id : null) : null;
         _directoryExists = directoryExists ?? Directory.Exists;
@@ -62,9 +66,7 @@ internal sealed class DispatchWorktreeCommitter
                 return CommitWorktreeEditsResult.Failed("Orchestrator commit-on-behalf skipped: no commit-worthy dirty paths.");
             }
 
-            var addArgs = new List<string>(dirtyPaths.Count + 3) { "add", "-A", "--" };
-            addArgs.AddRange(dirtyPaths);
-            var add = _runGit(workingDirectory, addArgs.ToArray());
+            var (add, _) = StageFromPathspecFile(workingDirectory, dirtyPaths);
             if (!add.Succeeded || !add.ProcessStarted)
             {
                 var fallback = TryStageUnstagedDirtyPaths(workingDirectory, dirtyPaths);
@@ -100,13 +102,28 @@ internal sealed class DispatchWorktreeCommitter
                     substantive);
             }
 
-            var commitArgs = string.IsNullOrWhiteSpace(body)
-                ? new[] { "commit", "-m", subject }
-                : new[] { "commit", "-m", subject, "-m", body };
-            var commit = _runGit(workingDirectory, commitArgs);
-            return commit.Succeeded
-                ? CommitWorktreeEditsResult.Success
-                : CommitWorktreeEditsResult.FromGitFailure("commit", commitArgs, commit);
+            var messageFile = Path.Combine(GetCommitTempDirectory(workingDirectory), $"commit-message-{Guid.NewGuid():N}.txt");
+            try
+            {
+                var message = string.IsNullOrWhiteSpace(body) ? subject : $"{subject}\n\n{body}";
+                File.WriteAllText(messageFile, message, new UTF8Encoding(false));
+                string[] commitArgs = ["commit", "-F", messageFile];
+                var commit = _runGit(workingDirectory, commitArgs);
+                return commit.Succeeded
+                    ? CommitWorktreeEditsResult.Success
+                    : CommitWorktreeEditsResult.FromGitFailure("commit", commitArgs, commit);
+            }
+            finally
+            {
+                try
+                {
+                    File.Delete(messageFile);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Preserve the commit result or the original write failure.
+                }
+            }
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
         {
@@ -132,6 +149,31 @@ internal sealed class DispatchWorktreeCommitter
             return CommitWorktreeEditsResult.Success;
         }
 
+        var (add, addArgs) = StageFromPathspecFile(workingDirectory, paths);
+        return add.Succeeded && add.ProcessStarted && !add.DrainTimedOut
+            ? CommitWorktreeEditsResult.Success
+            : CommitWorktreeEditsResult.FromGitFailure("add", addArgs, add);
+    }
+
+    private (GitCli.GitResult Result, string[] Arguments) StageFromPathspecFile(
+        string workingDirectory,
+        IReadOnlyList<string> paths)
+    {
+        var pathspecFile = Path.Combine(GetCommitTempDirectory(workingDirectory), $"pathspec-{Guid.NewGuid():N}.nul");
+        try
+        {
+            File.WriteAllText(pathspecFile, string.Join('\0', paths) + '\0', new UTF8Encoding(false));
+            string[] addArgs = ["add", "-A", $"--pathspec-from-file={pathspecFile}", "--pathspec-file-nul"];
+            return (_runGit(workingDirectory, addArgs), addArgs);
+        }
+        finally
+        {
+            File.Delete(pathspecFile);
+        }
+    }
+
+    private static string GetCommitTempDirectory(string workingDirectory)
+    {
         var tempDirectory = OrchestratorTempRoot.GetPurposeDirectory("commit-pathspecs");
         var relativeTemp = Path.GetRelativePath(Path.GetFullPath(workingDirectory), tempDirectory);
         if (!Path.IsPathRooted(relativeTemp) && relativeTemp != ".." &&
@@ -140,20 +182,7 @@ internal sealed class DispatchWorktreeCommitter
             throw new InvalidOperationException("The system temp directory must be outside the worktree.");
         }
 
-        var pathspecFile = Path.Combine(tempDirectory, $"pathspec-{Guid.NewGuid():N}.nul");
-        try
-        {
-            File.WriteAllText(pathspecFile, string.Join('\0', paths) + '\0', new UTF8Encoding(false));
-            string[] addArgs = ["add", "-A", $"--pathspec-from-file={pathspecFile}", "--pathspec-file-nul"];
-            var add = _runGit(workingDirectory, addArgs);
-            return add.Succeeded && add.ProcessStarted && !add.DrainTimedOut
-                ? CommitWorktreeEditsResult.Success
-                : CommitWorktreeEditsResult.FromGitFailure("add", addArgs, add);
-        }
-        finally
-        {
-            File.Delete(pathspecFile);
-        }
+        return tempDirectory;
     }
 
     private static IReadOnlyList<string> ParseUnstagedDirtyPaths(
@@ -337,26 +366,33 @@ internal sealed class DispatchWorktreeCommitter
 
             status = _runGit(workingDirectory, ["status", "--short", "--untracked-files=all"]);
         }
-        var dispatch = _runGit(workingDirectory, ["log", "--format=%H", $"--since={dispatchedAt:O}"]);
-        var changedPaths = _runGit(workingDirectory, ["log", "--name-only", "--format=", $"--since={dispatchedAt:O}"]);
+        var log = _useFramedDispatchLog ? DispatchWorktreeLogReader.TryRead(_runGit, workingDirectory, dispatchedAt) : null;
+        GitCli.GitResult? dispatch = null;
+        GitCli.GitResult? changedPaths = null;
+        if (log is null)
+        {
+            dispatch = _runGit(workingDirectory, ["log", "--format=%H", $"--since={dispatchedAt:O}"]);
+            changedPaths = _runGit(workingDirectory, ["log", "--name-only", "--format=", $"--since={dispatchedAt:O}"]);
+        }
+
         var failedGitOperation = new[]
         {
-            (Name: "head", Result: head),
-            (Name: "status", Result: status),
+            (Name: "head", Result: (GitCli.GitResult?)head),
+            (Name: "status", Result: (GitCli.GitResult?)status),
             (Name: "dispatch-log", Result: dispatch),
             (Name: "changed-paths", Result: changedPaths)
-        }.FirstOrDefault(item => !item.Result.Succeeded || item.Result.DrainTimedOut);
-        if (failedGitOperation.Name is not null)
+        }.FirstOrDefault(item => item.Result is { } result && (!result.Succeeded || result.DrainTimedOut));
+        if (failedGitOperation.Result is { } failure)
         {
             return GoalWorktreeInspectionResult.Unavailable(
                 "git-inspection-failed",
-                BuildGitInspectionReceipt(failedGitOperation.Name, failedGitOperation.Result));
+                BuildGitInspectionReceipt(failedGitOperation.Name, failure));
         }
 
-        var commitsAfterDispatch = dispatch.Output
+        var commitsAfterDispatch = log?.CommitCount ?? dispatch!.Value.Output
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
             .Length;
-        var pathsChangedAfterDispatch = changedPaths.Output
+        var pathsChangedAfterDispatch = (log?.PathText ?? changedPaths!.Value.Output)
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Order(StringComparer.OrdinalIgnoreCase)

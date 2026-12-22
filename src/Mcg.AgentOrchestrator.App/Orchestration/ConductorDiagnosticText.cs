@@ -8,19 +8,42 @@ internal static class ConductorDiagnosticText
 {
     internal static string Sanitize(string value)
     {
-        var s = value.Replace(' ', '_').Replace('\t', '_').Replace('\n', '_').Replace('\r', '_');
+        var s = SanitizeField(value);
         return s.Length > 40 ? s[..40] : s;
     }
 
     internal static string SanitizeReason(string value)
     {
         const int maxReasonLength = 512;
-        var sanitized = value.Replace(' ', '_').Replace('\t', '_').Replace('\n', '_').Replace('\r', '_');
+        var sanitized = SanitizeField(value);
         return sanitized.Length > maxReasonLength ? sanitized[..maxReasonLength] : sanitized;
     }
 
     internal static string BoundSingleLine(string value) =>
         OneLineText.Flatten(value, new(CollapseCrLf: false, ReplaceTab: true, ReplaceNel: false, MaxLength: 512));
+
+    internal static string SanitizeField(string value) =>
+        OneLineText.Flatten(value, new(CollapseCrLf: false, ReplaceTab: true, ReplaceNel: false)).Replace(' ', '_');
+
+    internal static (string EventLine, string ConsoleLine) FormatHandoff(
+        int tick, ConductorLoopHandoffResult handoff, string? goalId)
+    {
+        if (handoff.Started)
+        {
+            var goal = goalId is null ? string.Empty : $" goal={goalId}";
+            return ($"LOOP_HANDOFF tick={tick}{goal} pid={handoff.ProcessId} stdout={SanitizeField(handoff.StdoutPath ?? "")} stderr={SanitizeField(handoff.StderrPath ?? "")} verification={SanitizeField(handoff.VerificationOutcome ?? "unknown")}",
+                $"[conduct --loop] Handoff started successor pid={handoff.ProcessId} log={handoff.StdoutPath}");
+        }
+
+        if (handoff.Failed)
+        {
+            return ($"LOOP_HANDOFF_FAILED tick={tick} reason={SanitizeField(handoff.Reason ?? "unknown")} stdout={SanitizeField(handoff.StdoutPath ?? "")} stderr={SanitizeField(handoff.StderrPath ?? "")} verification={SanitizeField(handoff.VerificationOutcome ?? "unknown")}",
+                $"[conduct --loop] Handoff failed: {handoff.Reason ?? "unknown"}");
+        }
+
+        return ($"LOOP_HANDOFF_SKIPPED tick={tick} reason={SanitizeReason(handoff.Reason ?? "not-started")}",
+            $"[conduct --loop] Handoff skipped: {handoff.Reason ?? "not-started"}");
+    }
 
     internal static string FormatBuildLockBlocked(BuildLockAttribution attribution)
     {

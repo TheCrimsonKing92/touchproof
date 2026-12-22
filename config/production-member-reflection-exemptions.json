@@ -104,6 +104,14 @@
     "Reason": "Pins the kill boundary parameter metadata to ProcessInspectionRecord; executing a kill would not prove this contract."
   },
   {
+    "Path": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/LaunchBenchmarkHelper/Program.cs",
+    "Callable": "Program.Main(string[])",
+    "Api": "GetMethod",
+    "Member": "WriteReceipt",
+    "Receiver": "benchmark",
+    "Reason": "The standalone measure command calls LaunchStrategyBenchmark.WriteReceipt(string, string) in the verified Infrastructure.Tests assembly. Infrastructure.Tests builds this fixture, so a direct project reference from the fixture would create a cycle."
+  },
+  {
     "Path": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Fixtures/SupervisorLaunchProbe/AcceptanceCustodyProbe.cs",
     "Callable": "AcceptanceCustodyProbe.Run(string,string)",
     "Api": "GetMethod",

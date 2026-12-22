@@ -1,0 +1,1 @@
+Fixture marker for the captured record kind.

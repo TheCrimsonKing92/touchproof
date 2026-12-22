@@ -1,0 +1,80 @@
+{
+  "goalId": "293185a770b640fe991026f5e3a94896",
+  "defaultLast": 10,
+  "captureCommand": "robocopy .orchestrator\\acceptance-gate-attempts\\293185a770b640fe991026f5e3a94896 <isolated-fixture-staging> /E /XF *.bin",
+  "recordKinds": [
+    "attempt.json",
+    "attempt.json.holder-settled.json",
+    "attempt.json.holder.json",
+    "attempt.json.holder.json.lock",
+    "err.log",
+    "exit.txt",
+    "finished-attempt-evidence-summary.json",
+    "gate-heartbeat.json",
+    "heartbeat.json",
+    "lane-plan.json",
+    "launch-lock-summary.txt",
+    "out.log",
+    "phase.log",
+    "result.json",
+    "slot-timing.jsonl",
+    "trx",
+    "trx.test-identities.json"
+  ],
+  "files": {
+    "01.attempt.json": { "name": "293185a7-0-20261206232557392-72013e10a46e4c7aaf44e3c82a0a4fe8.attempt.json", "kind": "attempt.json" },
+    "01.result.json": { "name": "293185a7-0-20261206232557392-72013e10a46e4c7aaf44e3c82a0a4fe8.result.json", "kind": "result.json" },
+    "01.trx": { "name": "293185a7-0-20261206232557392-72013e10a46e4c7aaf44e3c82a0a4fe8.reviewer-focused-evidence-tests-mcg-conductorheapownerreport-tests-mcg-conductorheapownerreport-tests-csproj-fullyqua-49ef3760084475b9.trx", "kind": "trx" },
+    "02.attempt.json": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.attempt.json", "kind": "attempt.json" },
+    "02.attempt.json.holder-settled.json": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.attempt.json.holder-settled.json", "kind": "attempt.json.holder-settled.json" },
+    "02.attempt.json.holder.json": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.attempt.json.holder.json", "kind": "attempt.json.holder.json" },
+    "02.attempt.json.holder.json.lock": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.attempt.json.holder.json.lock", "kind": "attempt.json.holder.json.lock" },
+    "02.launch-lock-summary.txt": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.cli-tests.launch-lock-summary.txt", "kind": "launch-lock-summary.txt" },
+    "02.err.log.fixture": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.err.log", "kind": "err.log" },
+    "02.exit.txt": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.exit.txt", "kind": "exit.txt" },
+    "02.finished-attempt-evidence-summary.json": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.finished-attempt-evidence-summary.json", "kind": "finished-attempt-evidence-summary.json" },
+    "02.gate-heartbeat.json": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.git-diff-whitespace-3f9e8609677969a7.gate-heartbeat.json", "kind": "gate-heartbeat.json" },
+    "02.heartbeat.json": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.heartbeat.json", "kind": "heartbeat.json" },
+    "02.slot-timing.jsonl": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.infrastructure-tests-process-spawning.slot-timing.jsonl", "kind": "slot-timing.jsonl" },
+    "02.lane-plan.json": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.lane-plan.json", "kind": "lane-plan.json" },
+    "02.out.log.fixture": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.out.log", "kind": "out.log" },
+    "02.phase.log.fixture": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.phase.log", "kind": "phase.log" },
+    "02.trx.test-identities.json": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.real-process-shard-probe-tests.trx.test-identities.json", "kind": "trx.test-identities.json" },
+    "02.result.json": { "name": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.result.json", "kind": "result.json" }
+  },
+  "attempts": [
+    {
+      "id": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34",
+      "decision": "summary",
+      "lane": "storage-retention-tests",
+      "seconds": 31.9201459
+    },
+    {
+      "id": "293185a7-0-20261206232557392-72013e10a46e4c7aaf44e3c82a0a4fe8",
+      "decision": "trx",
+      "lane": "reviewer-focused-evidence-tests-mcg-conductorheapownerreport-tests-mcg-conductorheapownerreport-tests-csproj-fullyqua-49ef3760084475b9",
+      "seconds": 3.0529875
+    }
+  ],
+  "variants": [
+    {
+      "decision": "missing",
+      "edit": "Remove the captured summary in a separate temporary goal directory."
+    },
+    {
+      "decision": "malformed",
+      "edit": "Replace the captured summary with an opening JSON brace in a separate temporary goal directory."
+    },
+    {
+      "decision": "mismatched",
+      "edit": "Replace only the top-level attemptId string with the other captured attempt ID in a separate temporary goal directory."
+    }
+  ],
+  "selection": "Top-level files belonging to the two attempts discoverable in this goal by the default classes window. The fixture keeps the TRX and the summary-only attempt body, portable receipt variants for both attempts, and one representative for each other observed record kind. Duplicate records, earlier or unassociated files, and *.bin are excluded.",
+  "sanitization": [
+    "The summary-only body is the captured file. Gate-stats compares retained executed seconds by class and counts skipped-only or incomplete duration entries as skips. Impact replay recovers retained Failed-row identities and reports a Failed lane with a warning and no class identity when only a fatal counter survives.",
+    "The TRX retains all counters, durations, identities, XML structure and original byte length. TestRun name, runDeploymentRoot, computerName, storage and codeBase use fixed fixture placeholders padded with x to the original length.",
+    "The attempt and result receipts are deterministic portable variants retaining the attempt identity, time, commit IDs and kind. Stored TRX paths are selected goal-relative evidence paths. The captured focused TRX was present in the goal but absent from the original attempt receipt.",
+    "The ancillary JSON and JSONL samples project the smallest captured record of each kind to public fields. The lane-plan representative keeps its attempt ID and schema version with empty scheduled and skipped arrays. The log and launch-lock samples use a fixed marker in place of opaque host output. Repository filenames use short aliases for Windows checkout. The files map restores every original filename during materialization. Log aliases retain the .fixture suffix so they are tracked. The empty file lock and exit code retain captured bytes."
+  ]
+}

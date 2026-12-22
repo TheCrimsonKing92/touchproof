@@ -24,13 +24,14 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         var lines = Lines(Dispatch());
         Assert.Equal(new[]
         {
-            "attemptId=g2\toutcome=cancelled\tsampleCount=12\tlaunchesPerSecond=1.25\tcommittedBytes.peak=200\tcommittedBytes.p95=175\tfutureCounter.peak=18446744073709551615\tfutureCounter.p95=9007199254740993\tpeakJobBytes.peak=40\tpeakJobBytes.p95=35\tkernelCoreSeconds=-",
-            "attemptId=g1\toutcome=completed\tsampleCount=1\tlaunchesPerSecond=-\tbusyMillicores.peak=1250\tbusyMillicores.p95=1250\tcommitLimitBytes.peak=1000\tcommitLimitBytes.p95=1000\tcommittedBytes.peak=150\tcommittedBytes.p95=150\tkernelCoreSeconds=-",
+            "attemptId=g2\toutcome=cancelled\tsampleCount=12\tlaunchesPerSecond=1.25\tcommittedBytes.peak=200\tcommittedBytes.p95=175\tfutureCounter.peak=18446744073709551615\tfutureCounter.p95=9007199254740993\tpeakJobBytes.peak=40\tpeakJobBytes.p95=35\tkernelCoreSeconds=-\twide-cpu-read-window-count=unavailable",
+            "attemptId=g1\toutcome=completed\tsampleCount=1\tlaunchesPerSecond=-\tbusyMillicores.peak=1250\tbusyMillicores.p95=1250\tcommitLimitBytes.peak=1000\tcommitLimitBytes.p95=1000\tcommittedBytes.peak=150\tcommittedBytes.p95=150\tkernelCoreSeconds=-\twide-cpu-read-window-count=0",
             "resource=busyCores\tstatus=unavailable",
             "resource=committedBytes\tstatus=available\tB=160\tD=40\tC=1000\tlimit=800\tpredictedUsage=240\theadroom=560",
             "resource=spawnLatency\tstatus=unavailable",
             "binding=committedBytes",
-            "skipped=1"
+            "skipped=1",
+            "total-wide-cpu-read-window-count=0"
         }, lines);
 
         using var json = JsonDocument.Parse(Dispatch("--json"));
@@ -43,6 +44,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 ("busyMillicores", 1250, 1250), ("commitLimitBytes", 1000, 1000), ("committedBytes", 150, 150)));
         Assert.All(report.GetProperty("gates").EnumerateArray(),
             gate => Assert.Equal(JsonValueKind.Null, gate.GetProperty("kernelCoreSeconds").ValueKind));
+        Assert.Equal(0, report.GetProperty("gates")[1].GetProperty("wideCpuReadWindowCount").GetInt32());
+        Assert.Equal(0, report.GetProperty("totalWideCpuReadWindowCount").GetInt64());
         var headroom = report.GetProperty("headroom");
         AssertUnavailable(headroom.GetProperty("busyCores"));
         AssertPrediction(headroom.GetProperty("committedBytes"), 160, 40, 1000, 800, 240, 560);
@@ -68,7 +71,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         cumulative[0] = 0;
         for (var depth = 0; depth <= 20; depth++)
             cumulative[depth + 1] = cumulative[depth] + (ulong)(depth * SampleClock.IntervalTicks);
-        var native = new FakeDiskNative(cumulative);
+        var native = new FakeDiskNative(clock, cumulative);
         var sampler = new GateHostSampler(clock, native);
         var ledger = new GateHostSampleLedger(StorePath, clock);
         var gate = ledger.BeginGate("disk-gate");
@@ -95,7 +98,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     public void DiskQueue_UnavailableReaderFlagsSamplesAndKeepsCpuAndCommit(bool counterDecreases)
     {
         var clock = new SampleClock();
-        var native = new FakeDiskNative(counterDecreases ? [300, 200, 100] : [null, null, null]);
+        var native = new FakeDiskNative(clock, counterDecreases ? [300, 200, 100] : [null, null, null]);
         var sampler = new GateHostSampler(clock, native);
         var ledger = new GateHostSampleLedger(StorePath, clock);
         var gate = ledger.BeginGate("disk-gap");
@@ -126,7 +129,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     public void DiskQueue_ResumesFromFreshBaselineAfterUnavailableRead()
     {
         var clock = new SampleClock();
-        var native = new FakeDiskNative([0, null, 100_000_000, 175_000_000]);
+        var native = new FakeDiskNative(clock, [0, null, 100_000_000, 175_000_000]);
         var sampler = new GateHostSampler(clock, native);
         using var capture = LaunchLockTelemetry.BeginCapture();
         using var observation = sampler.BeginObservation("disk-recovery", capture, clock.GetTimestamp());
@@ -156,7 +159,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
             "\twaitP95Ticks.peak=7500\twaitP95Ticks.p95=125" +
             "\tcreateP50Ms.peak=2.5\tcreateP50Ms.p95=1.2345" +
             "\tcreateP95Ms.peak=5\tcreateP95Ms.p95=3.75\twaitP95Ms.peak=0.75\twaitP95Ms.p95=0.0125" +
-            "\tkernelCoreSeconds=-",
+            "\tkernelCoreSeconds=-\twide-cpu-read-window-count=unavailable",
             Lines(Dispatch())[0]);
 
         using var json = JsonDocument.Parse(Dispatch("--json"));
@@ -217,7 +220,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     [Fact]
     public void Headroom_UsesTheWorstCompleteGateForEachResource()
     {
-        WriteStore(
+        WriteStore([
+            .. MinuteSamples("g1"),
             Summary("g1", """
                 "busyMillicores":{"peak":4500,"p95":3000},
                 "userTimeTicks":{"peak":1200000000,"p95":1000000000},
@@ -226,6 +230,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 "peakJobBytes":{"peak":1000000000,"p95":800000000},
                 "commitLimitBytes":{"peak":9000000000,"p95":8000000000}
                 """),
+            .. MinuteSamples("g2"),
             Summary("g2", """
                 "busyMillicores":{"peak":5000,"p95":4500},
                 "userTimeTicks":{"peak":600000000,"p95":500000000},
@@ -233,7 +238,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 "committedBytes":{"peak":6000000000,"p95":5000000000},
                 "peakJobBytes":{"peak":500000000,"p95":400000000},
                 "commitLimitBytes":{"peak":10000000000,"p95":9000000000}
-                """));
+                """)]);
 
         Assert.Equal(new[]
         {
@@ -241,7 +246,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
             "resource=committedBytes\tstatus=available\tB=5500000000\tD=500000000\tC=10000000000\tlimit=8000000000\tpredictedUsage=6500000000\theadroom=1500000000",
             "resource=spawnLatency\tstatus=unavailable",
             "binding=busyCores",
-            "skipped=0"
+            "skipped=0",
+            "total-wide-cpu-read-window-count=unavailable"
         }, Lines(Report(10))[2..]);
 
         using var json = JsonDocument.Parse(Report(10, "--json"));
@@ -254,6 +260,136 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         using var newest = JsonDocument.Parse(Report(10, "--last", "1", "--json"));
         AssertPrediction(newest.RootElement.GetProperty("headroom").GetProperty("busyCores"), 4, 1, 10, 8, 6, 2);
         Assert.Equal("committedBytes", newest.RootElement.GetProperty("binding").GetString());
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(0)]
+    public void Headroom_CpuDemandUsesMeasuredSampleSpan(int summarySampleCount)
+    {
+        WriteStore(
+            Sample("key-measured", "2026-01-01T00:01:00Z"),
+            Sample("key-unrelated", "2026-01-01T12:00:00Z"),
+            Sample("key-measured", "2026-01-01T00:01:30Z"),
+            Summary("measured", """
+                "busyMillicores":{"peak":4000,"p95":3000},
+                "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+                "kernelTimeTicks":{"peak":600000000,"p95":500000000}
+                """, sampleCount: summarySampleCount),
+            Sample("key-measured", "2026-01-01T02:00:00+02:00"),
+            Sample("key-measured", "2026-01-01T00:00:30Z"));
+
+        Assert.Contains(
+            "resource=busyCores\tstatus=available\tB=2\tD=2\tC=10\tlimit=8\tpredictedUsage=6\theadroom=2",
+            Lines(Report(10)));
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        AssertPrediction(json.RootElement.GetProperty("headroom").GetProperty("busyCores"), 2, 2, 10, 8, 6, 2);
+    }
+
+    [Theory]
+    [InlineData(12000000000L, true)]
+    [InlineData(6000000000L, false)]
+    public void Headroom_DemandAboveProcessorCountIsRejectedAndNamed(long cpuTicks, bool rejected)
+    {
+        WriteStore([
+            .. MinuteSamples("valid"),
+            Summary("valid", """
+                "busyMillicores":{"peak":4500,"p95":3000},
+                "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+                "kernelTimeTicks":{"peak":600000000,"p95":500000000}
+                """),
+            .. MinuteSamples("runaway"),
+            Summary("runaway", FormattableString.Invariant($$"""
+                "busyMillicores":{"peak":8000,"p95":8000},
+                "userTimeTicks":{"peak":{{cpuTicks}},"p95":{{cpuTicks}}},
+                "kernelTimeTicks":{"peak":0,"p95":0},
+                "committedBytes":{"peak":200,"p95":175},
+                "peakJobBytes":{"peak":40,"p95":35},
+                "commitLimitBytes":{"peak":1000,"p95":1000}
+                """))]);
+
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        var report = json.RootElement;
+        var headroom = report.GetProperty("headroom");
+        AssertPrediction(headroom.GetProperty("committedBytes"), 160, 40, 1000, 800, 240, 560);
+        var cpu = headroom.GetProperty("busyCores");
+        var rejections = report.GetProperty("rejectedCpuDemands");
+        var text = Lines(Report(10));
+        if (rejected)
+        {
+            AssertPrediction(cpu, 1.5, 3, 10, 8, 7.5, 0.5);
+            var rejection = Assert.Single(rejections.EnumerateArray());
+            Assert.Equal("runaway", rejection.GetProperty("attemptId").GetString());
+            Assert.Equal("key-runaway", rejection.GetProperty("attemptKey").GetString());
+            Assert.Equal(20, rejection.GetProperty("demand").GetDouble());
+            Assert.Contains("rejectedCpuDemand\tattemptId=runaway\tattemptKey=key-runaway\tdemand=20\tC=10", text);
+        }
+        else
+        {
+            AssertPrediction(cpu, 0, 10, 10, 8, 20, -12);
+            Assert.Empty(rejections.EnumerateArray());
+            Assert.DoesNotContain(text, line => line.StartsWith("rejectedCpuDemand\t", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData(12_000, true)]
+    [InlineData(10_000, false)]
+    public void Headroom_BusyPeakAboveProcessorCountIsRejectedWithReason(int busyMillicores, bool rejected)
+    {
+        WriteBusyPeakStore(busyMillicores);
+
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        var report = json.RootElement;
+        var headroom = report.GetProperty("headroom");
+        var cpu = headroom.GetProperty("busyCores");
+        var rejections = report.GetProperty("rejectedBusyPeaks");
+        var text = Lines(Report(10));
+        Assert.Empty(report.GetProperty("rejectedCpuDemands").EnumerateArray());
+        AssertPrediction(headroom.GetProperty("committedBytes"), 160, 40, 1000, 800, 240, 560);
+        if (rejected)
+        {
+            AssertPrediction(cpu, 1.5, 3, 10, 8, 7.5, 0.5);
+            var rejection = Assert.Single(rejections.EnumerateArray());
+            Assert.Equal("high-busy", rejection.GetProperty("attemptId").GetString());
+            Assert.Equal("key-high-busy", rejection.GetProperty("attemptKey").GetString());
+            Assert.Equal(12, rejection.GetProperty("busyCores").GetDouble());
+            var reason = rejection.GetProperty("reason").GetString()!;
+            Assert.Contains("12 cores", reason, StringComparison.Ordinal);
+            Assert.Contains("exceeds processor capacity of 10", reason, StringComparison.Ordinal);
+            Assert.Contains($"rejectedBusyPeak\tattemptId=high-busy\tattemptKey=key-high-busy\tbusyCores=12\tC=10\treason={reason}", text);
+            using var newest = JsonDocument.Parse(Report(10, "--json", "--last", "1"));
+            AssertUnavailable(newest.RootElement.GetProperty("headroom").GetProperty("busyCores"));
+        }
+        else
+        {
+            AssertPrediction(cpu, 9, 1, 10, 8, 11, -3);
+            Assert.Empty(rejections.EnumerateArray());
+            Assert.DoesNotContain(text, line => line.StartsWith("rejectedBusyPeak\t", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Headroom_MissingOrZeroSampleSpanYieldsNoCpuDemand(int timestampedSampleCount)
+    {
+        WriteStore([
+            .. Enumerable.Repeat(Sample("key-no-span", "2026-01-01T00:01:00Z"), timestampedSampleCount),
+            Sample("key-no-span", "not-a-timestamp"),
+            Summary("no-span", """
+                "busyMillicores":{"peak":4000,"p95":3000},
+                "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+                "kernelTimeTicks":{"peak":600000000,"p95":500000000}
+                """)]);
+
+        Assert.Equal(EmptyReport, Lines(Report(10))[1..]);
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        var report = json.RootElement;
+        Assert.Equal("no-span", Assert.Single(Attempts(report)));
+        AssertUnavailable(report.GetProperty("headroom").GetProperty("busyCores"));
+        Assert.Empty(report.GetProperty("rejectedCpuDemands").EnumerateArray());
     }
 
     [Fact]
@@ -296,6 +432,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     public void Binding_WithSpawnLatencyUsesSmallestHeadroomFraction(int worstTicks, int jobBytes, string expected)
     {
         var report = GateHostHeadroomReport.Parse([
+            .. MinuteSamples("solo"),
             Summary("solo", """
                 "createP95Ticks":{"peak":20000,"p95":5000},
                 "busyMillicores":{"peak":4500,"p95":3000},
@@ -357,7 +494,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     [Fact]
     public void HostReport_PrintsKernelPeakCoreSecondsInTextAndJson()
     {
-        WriteStore(
+        WriteStore([
+            .. MinuteSamples("capacity"),
             Summary("capacity", """
                 "busyMillicores":{"peak":4500,"p95":3000},
                 "userTimeTicks":{"peak":1200000000,"p95":1000000000},
@@ -368,11 +506,11 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 """),
             Summary("fractional", """
                 "kernelTimeTicks":{"peak":12345678,"p95":10000000}
-                """));
+                """)]);
 
         var lines = Lines(Report(10));
-        Assert.EndsWith("\tkernelCoreSeconds=1.2345678", lines[0], StringComparison.Ordinal);
-        Assert.EndsWith("\tkernelCoreSeconds=60", lines[1], StringComparison.Ordinal);
+        Assert.Contains("\tkernelCoreSeconds=1.2345678\t", lines[0], StringComparison.Ordinal);
+        Assert.Contains("\tkernelCoreSeconds=60\t", lines[1], StringComparison.Ordinal);
 
         using var json = JsonDocument.Parse(Report(10, "--json"));
         var report = json.RootElement;
@@ -389,6 +527,72 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     }
 
     [Fact]
+    public void HostReport_PrintsWideCpuReadWindowCountPerGateAndTotalInTextAndJson()
+    {
+        WriteStore(Summary("measured", "", wideCount: "3"), Summary("legacy", ""));
+
+        var lines = Lines(Dispatch());
+        Assert.StartsWith("attemptId=legacy\t", lines[0], StringComparison.Ordinal);
+        Assert.EndsWith("\twide-cpu-read-window-count=unavailable", lines[0], StringComparison.Ordinal);
+        Assert.StartsWith("attemptId=measured\t", lines[1], StringComparison.Ordinal);
+        Assert.EndsWith("\twide-cpu-read-window-count=3", lines[1], StringComparison.Ordinal);
+        Assert.Contains("total-wide-cpu-read-window-count=3", lines);
+
+        using var json = JsonDocument.Parse(Dispatch("--json"));
+        var report = json.RootElement;
+        Assert.Equal(new[] { "legacy", "measured" }, Attempts(report));
+        Assert.Collection(report.GetProperty("gates").EnumerateArray(),
+            gate => Assert.Equal(JsonValueKind.Null, gate.GetProperty("wideCpuReadWindowCount").ValueKind),
+            gate => Assert.Equal(3, gate.GetProperty("wideCpuReadWindowCount").GetInt32()));
+        Assert.Equal(3, report.GetProperty("totalWideCpuReadWindowCount").GetInt64());
+    }
+
+    [Fact]
+    public void HostReport_LegacySummariesReportTotalWideCpuReadWindowCountUnavailable()
+    {
+        WriteBusyPeakStore(12000);
+        const string reason = "Busy peak of 12 cores exceeds processor capacity of 10.";
+
+        var lines = Lines(Report(10));
+        Assert.Contains("total-wide-cpu-read-window-count=unavailable", lines);
+        Assert.Contains("resource=busyCores\tstatus=available\tB=1.5\tD=3\tC=10\tlimit=8\tpredictedUsage=7.5\theadroom=0.5", lines);
+        Assert.Contains($"rejectedBusyPeak\tattemptId=high-busy\tattemptKey=key-high-busy\tbusyCores=12\tC=10\treason={reason}", lines);
+
+        using var json = JsonDocument.Parse(Report(10, "--json"));
+        var report = json.RootElement;
+        Assert.Equal(JsonValueKind.Null, report.GetProperty("totalWideCpuReadWindowCount").ValueKind);
+        AssertPrediction(report.GetProperty("headroom").GetProperty("busyCores"), 1.5, 3, 10, 8, 7.5, 0.5);
+        var rejection = Assert.Single(report.GetProperty("rejectedBusyPeaks").EnumerateArray());
+        Assert.Equal("high-busy", rejection.GetProperty("attemptId").GetString());
+        Assert.Equal("key-high-busy", rejection.GetProperty("attemptKey").GetString());
+        Assert.Equal(12, rejection.GetProperty("busyCores").GetDouble());
+        Assert.Equal(reason, rejection.GetProperty("reason").GetString());
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("\"2\"")]
+    [InlineData("null")]
+    [InlineData("2147483648")]
+    public void HostReport_MalformedWideCpuReadWindowCountIsUnavailableAndKeepsGate(string wideCount)
+    {
+        WriteStore(Summary("malformed", "", wideCount: wideCount), Summary("measured", "", wideCount: "4"));
+
+        var lines = Lines(Dispatch());
+        Assert.StartsWith("attemptId=malformed\t", lines[1], StringComparison.Ordinal);
+        Assert.EndsWith("\twide-cpu-read-window-count=unavailable", lines[1], StringComparison.Ordinal);
+        Assert.Contains("total-wide-cpu-read-window-count=4", lines);
+
+        using var json = JsonDocument.Parse(Dispatch("--json"));
+        var report = json.RootElement;
+        Assert.Equal(new[] { "measured", "malformed" }, Attempts(report));
+        Assert.Equal(0, report.GetProperty("skipped").GetInt32());
+        Assert.Equal(JsonValueKind.Null, report.GetProperty("gates")[1].GetProperty("wideCpuReadWindowCount").ValueKind);
+        Assert.Equal(4, report.GetProperty("totalWideCpuReadWindowCount").GetInt64());
+    }
+
+    [Fact]
     public void Headroom_DiskAndLatencyEntriesLeavePredictionsAndBindingUnchanged()
     {
         const string predictionResources = """
@@ -399,15 +603,15 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
             "peakJobBytes":{"peak":1000000000,"p95":800000000},
             "commitLimitBytes":{"peak":9000000000,"p95":8000000000}
             """;
-        WriteStore(Summary("g1", predictionResources));
+        WriteStore([.. MinuteSamples("g1"), Summary("g1", predictionResources)]);
         using var before = JsonDocument.Parse(Report(10, "--json"));
 
-        WriteStore(Summary("g1", predictionResources + """
+        WriteStore([.. MinuteSamples("g1"), Summary("g1", predictionResources + """
             ,"diskQueueDepthMilli":{"peak":1000000,"p95":900000},
             "createP50Ticks":{"peak":5000000,"p95":4000000},
             "createP95Ticks":{"peak":10000000,"p95":9000000},
             "waitP95Ticks":{"peak":20000000,"p95":19000000}
-            """));
+            """)]);
         using var after = JsonDocument.Parse(Report(10, "--json"));
         var gate = Assert.Single(after.RootElement.GetProperty("gates").EnumerateArray());
         Assert.Equal(1000000ul, gate.GetProperty("resources").GetProperty("diskQueueDepthMilli").GetProperty("peak").GetUInt64());
@@ -425,7 +629,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     [Fact]
     public void Headroom_TiedPredictionsUseNewestAndClampBaseline()
     {
-        WriteStore(
+        WriteStore([
+            .. MinuteSamples("older"),
             Summary("older", """
                 "busyMillicores":{"peak":3000,"p95":3000},
                 "userTimeTicks":{"peak":600000000,"p95":600000000},
@@ -433,6 +638,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 "committedBytes":{"peak":300,"p95":300},
                 "peakJobBytes":{"peak":100,"p95":100}
                 """),
+            .. MinuteSamples("newer"),
             Summary("newer", """
                 "busyMillicores":{"peak":1000,"p95":1000},
                 "userTimeTicks":{"peak":1200000000,"p95":1200000000},
@@ -443,7 +649,7 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
                 """),
             Summary("capacity-only", """
                 "commitLimitBytes":{"peak":500,"p95":500}
-                """));
+                """)]);
 
         var lines = Lines(Report(5));
         Assert.Equal(new[]
@@ -452,7 +658,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
             "resource=committedBytes\tstatus=available\tB=0\tD=200\tC=500\tlimit=400\tpredictedUsage=400\theadroom=0",
             "resource=spawnLatency\tstatus=unavailable",
             "binding=busyCores",
-            "skipped=0"
+            "skipped=0",
+            "total-wide-cpu-read-window-count=unavailable"
         }, lines[3..]);
     }
 
@@ -495,7 +702,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
             "resource=committedBytes\tstatus=available\tB=500\tD=0\tC=500\tlimit=400\tpredictedUsage=500\theadroom=-100",
             "resource=spawnLatency\tstatus=unavailable",
             "binding=committedBytes",
-            "skipped=0"
+            "skipped=0",
+            "total-wide-cpu-read-window-count=unavailable"
         }, Lines(Report(10))[1..]);
     }
 
@@ -521,7 +729,12 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     public void LastWindow_CountsStoreErrorsAndUsesReverseAppendOrder()
     {
         var summaries = Enumerable.Range(1, 12).Select(index =>
-            Summary($"g{index}", "", observedDay: 13 - index));
+            Summary($"g{index}", "", observedDay: 13 - index, wideCount: index switch
+            {
+                11 or 12 => "2147483647",
+                9 => "1",
+                _ => null
+            }));
         WriteStore([
             "[]", .. summaries, Summary("future", "", version: 2),
             """{"kind":"unknown"}""",
@@ -532,11 +745,13 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         using var limited = JsonDocument.Parse(Dispatch("--json", "--last", "3"));
         Assert.Equal(new[] { "g12", "g11", "g10" }, Attempts(limited.RootElement));
         Assert.Equal(4, limited.RootElement.GetProperty("skipped").GetInt32());
+        Assert.Equal(4294967294L, limited.RootElement.GetProperty("totalWideCpuReadWindowCount").GetInt64());
 
         using var defaults = JsonDocument.Parse(Dispatch("--json"));
         Assert.Equal(new[] { "g12", "g11", "g10", "g9", "g8", "g7", "g6", "g5", "g4", "g3" },
             Attempts(defaults.RootElement));
         Assert.Equal(4, defaults.RootElement.GetProperty("skipped").GetInt32());
+        Assert.Equal(4294967295L, defaults.RootElement.GetProperty("totalWideCpuReadWindowCount").GetInt64());
     }
 
     [Fact]
@@ -606,12 +821,16 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(_timestamp);
     }
 
-    private sealed class FakeDiskNative(ulong?[] cumulative) : GateHostSampler.INativeReader
+    private sealed class FakeDiskNative(SampleClock clock, ulong?[] cumulative) : GateHostSampler.INativeReader
     {
         private int _read;
 
-        public GateHostSampler.HostReading ReadHost() =>
-            new((ulong)(_read * 2 * SampleClock.IntervalTicks), true, 150, 1000, cumulative[_read++]);
+        public GateHostSampler.HostReading ReadHost()
+        {
+            var timestamp = clock.GetTimestamp();
+            return new((ulong)(_read * 2 * SampleClock.IntervalTicks), true, 150, 1000, cumulative[_read++],
+                CpuReadStartedTimestamp: timestamp, CpuReadEndedTimestamp: timestamp);
+        }
 
         public GateHostSampler.IJobReader OpenJob(string? name) => new FakeJob();
 
@@ -637,10 +856,39 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
     }
 
     private static string Summary(string attempt, string resources, string outcome = "completed",
-        int sampleCount = 12, string launchRate = "null", int observedDay = 1, int version = 1) =>
-        FormattableString.Invariant($$"""
-            {"kind":"summary","version":{{version}},"attemptKey":"distinct-key","gateAttemptId":"{{attempt}}","observedAt":"2026-01-{{observedDay:00}}T00:00:00Z","outcome":"{{outcome}}","sampleCount":{{sampleCount}},"launchesPerSecond":{{launchRate}},"resources":{ {{resources}} } }
+        int sampleCount = 12, string launchRate = "null", int observedDay = 1, int version = 1, string? wideCount = null)
+    {
+        var wideCountProperty = wideCount is null ? "" : $",\"wideCpuReadWindowCount\":{wideCount}";
+        return FormattableString.Invariant($$"""
+            {"kind":"summary","version":{{version}},"attemptKey":"key-{{attempt}}","gateAttemptId":"{{attempt}}","observedAt":"2026-01-{{observedDay:00}}T00:00:00Z","outcome":"{{outcome}}","sampleCount":{{sampleCount}},"launchesPerSecond":{{launchRate}},"resources":{ {{resources}} }{{wideCountProperty}} }
             """).ReplaceLineEndings("");
+    }
+
+    private void WriteBusyPeakStore(int busyMillicores) => WriteStore([
+        .. MinuteSamples("valid"),
+        Summary("valid", """
+            "busyMillicores":{"peak":4500,"p95":3000},
+            "userTimeTicks":{"peak":1200000000,"p95":1000000000},
+            "kernelTimeTicks":{"peak":600000000,"p95":500000000}
+            """),
+        .. MinuteSamples("high-busy"),
+        Summary("high-busy", FormattableString.Invariant($$"""
+            "busyMillicores":{"peak":{{busyMillicores}},"p95":8000},
+            "userTimeTicks":{"peak":600000000,"p95":600000000},
+            "kernelTimeTicks":{"peak":0,"p95":0},
+            "committedBytes":{"peak":200,"p95":175},
+            "peakJobBytes":{"peak":40,"p95":35},
+            "commitLimitBytes":{"peak":1000,"p95":1000}
+            """))]);
+
+    private static string Sample(string attemptKey, string observedAt) =>
+        $$"""{"kind":"sample","version":1,"attemptKey":"{{attemptKey}}","observedAt":"{{observedAt}}"}""";
+
+    private static string[] MinuteSamples(string attempt) =>
+    [
+        Sample($"key-{attempt}", "2025-12-31T23:58:00Z"),
+        Sample($"key-{attempt}", "2025-12-31T23:59:00Z")
+    ];
 
     private void WriteStore(params string[] lines)
     {
@@ -708,7 +956,8 @@ public sealed class GateStatsHostTests : CliTaskQueryTestSupport, IDisposable
         "resource=committedBytes\tstatus=unavailable",
         "resource=spawnLatency\tstatus=unavailable",
         "binding=none",
-        "skipped=0"
+        "skipped=0",
+        "total-wide-cpu-read-window-count=unavailable"
     ];
 
     public void Dispose()

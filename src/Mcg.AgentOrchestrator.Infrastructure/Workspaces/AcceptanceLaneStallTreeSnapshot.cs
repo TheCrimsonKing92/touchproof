@@ -180,7 +180,7 @@ internal sealed record AcceptanceLaneStallTreeSnapshot(
         }
     }
 
-    private static IReadOnlyList<ProcessInspectionRecord> Walk(int rootPid)
+    internal static IReadOnlyList<ProcessInspectionRecord> Walk(int rootPid)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("not-windows");
         var tree = ProcessCommandLines.Snapshot(new ProcessInspectionQuery(

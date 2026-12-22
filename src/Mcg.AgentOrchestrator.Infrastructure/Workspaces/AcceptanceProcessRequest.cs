@@ -6,6 +6,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal sealed record AcceptanceProcessRequest
 {
     public Action<AcceptanceProcessCleanupObservation>? CleanupObserver { get; init; } = null;
+    internal Action<Func<TimeSpan, bool>>? CompleteOwnedInvocation { get; init; }
     public Action<SpawnProcessIdentity>? CommandIdentityObserver { get; init; } = null;
     public GateHeartbeatContext? HeartbeatContext { get; init; } = null;
     public Action<AcceptanceGateProgress>? ProgressSink { get; init; } = null;
@@ -25,6 +26,8 @@ internal sealed record AcceptanceProcessRequest
     internal IReadOnlyDictionary<string, string?>? ChildEnvironmentOverrides { get; init; }
     internal JunitCommandEnvironmentInputs? CommandEnvironment { get; init; }
     internal bool SuppressDiagnosticCaptures { get; init; }
+    internal bool CaptureTestHostStacks { get; init; }
+    internal TimeProvider ElapsedClock { get; init; } = TimeProvider.System;
 
     internal Action? ObserveCaptureLimit(string stdoutPath, string stderrPath, Action? onLimitReached)
     {

@@ -8,23 +8,54 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed class MainFullVerificationRunner(
     OrchestratorWorkspace workspace, IGoalAcceptanceVerifier verifier, ConductorParallelAcceptanceAttemptCoordinator acceptance,
     SelectedExecutionBackstopStore landings, EscapedFailureLedger escapedFailures, Action<string>? error = null,
-    Func<string, IEnumerable<MainFullVerificationReuseSource>>? readTrainSources = null)
+    Func<string, IEnumerable<MainFullVerificationReuseSource>>? readTrainSources = null,
+    Func<MainVerificationRemoteShardRunner?>? remoteShards = null,
+    DotnetBuildStorageRoot? confirmationStorageRoot = null, Action<TimeSpan>? confirmationSleep = null,
+    Action<CancellationToken>? waitForFallbackSlotRetry = null)
 {
     internal const string EscapedFailureRecordingFailedEvent = "MainFullVerificationEscapedFailureRecordingFailed";
     private static readonly JsonSerializerOptions AttemptJson = new(JsonSerializerDefaults.Web);
+
+    internal MainFullVerificationRun? TryReserveOwnedAdmission(string commit, CancellationToken cancellationToken, bool rollingShard)
+    {
+        if (rollingShard && ResolveRemoteShards() is not null)
+        {
+            // The owned child claims the remote executor or acquires the local slot for its pinned shard.
+            return new((_, _) => throw new InvalidOperationException("A remote-capable shard admission requires owned execution."));
+        }
+
+        return TryReserve(commit, cancellationToken);
+    }
+
+    private MainVerificationRemoteShardRunner? ResolveRemoteShards() =>
+        remoteShards is null ? MainVerificationRemoteShardRunner.CreateDefault(workspace) : remoteShards();
 
     internal MainFullVerificationRun? TryReserve(string commit, CancellationToken cancellationToken,
         IReadOnlyList<MainVerificationShard>? plan = null)
     {
         var shards = plan?.Select(shard => shard with { Classes = shard.Classes.ToArray() }).ToArray();
-        var runId = RunId(commit);
+        if (shards is { Length: > 0 } && ResolveRemoteShards() is { } remote)
+        {
+            if (remote.TryClaim(commit, cancellationToken, out var reason) is { } claim)
+                return new((_, _) => throw new InvalidOperationException("A remote shard reservation requires a shard execution."),
+                    claim, shards.Select((shard, index) => ReserveShardExecution(shard, index == 0 ? claim : null)).ToArray());
+
+            ReportRemoteNotRun(commit, reason);
+
+            Func<string?, CancellationToken, MainFullVerificationResult> ReserveShardExecution(
+                MainVerificationShard shard, MainVerificationRemoteShardRunner.Claim? reserved) =>
+                (previous, token) =>
+                {
+                    var laterClaimReason = "";
+                    using var claimed = reserved ?? remote.TryClaim(commit, token, out laterClaimReason);
+                    if (claimed is null) ReportRemoteNotRun(commit, laterClaimReason);
+                    return Execute(commit, previous, null, token, shard, remote, claimed);
+                };
+        }
+
         try
         {
-            var lease = acceptance.AcquireCohortStableSlotLease(runId, cancellationToken,
-                timeout: TimeSpan.Zero, holderLabel: $"main-full-verification:{commit[..Math.Min(12, commit.Length)]}",
-                requesterKind: BuildSlotRequesterKind.MainFullVerification, treeReference: commit);
-            // Keep the reserved slot through verification and confirmation.
-            lease.RetainExecutionLockDuringVerification = true;
+            var lease = AcquireLocalLease(commit, cancellationToken, TimeSpan.Zero);
             if (shards is not { Length: > 0 })
                 return new((previous, token) => Execute(commit, previous, lease, token), lease);
 
@@ -34,6 +65,34 @@ internal sealed class MainFullVerificationRunner(
         }
         catch (DotnetBuildSlotsBusyException) { return null; }
     }
+
+    private DotnetBuildEnvironmentLease AcquireLocalLease(string commit, CancellationToken token, TimeSpan? timeout)
+    {
+        var lease = acceptance.AcquireCohortStableSlotLease(RunId(commit), token,
+            timeout: timeout, holderLabel: $"main-full-verification:{commit[..Math.Min(12, commit.Length)]}",
+            requesterKind: BuildSlotRequesterKind.MainFullVerification, treeReference: commit);
+        // Keep the reserved slot through verification and confirmation.
+        lease.RetainExecutionLockDuringVerification = true;
+        return lease;
+    }
+
+    private DotnetBuildEnvironmentLease? TryAcquireFallbackLease(string commit, CancellationToken token)
+    {
+        // Retry local capacity for the life of the child attempt without resubmitting the remote shard.
+        while (!token.IsCancellationRequested)
+        {
+            try { return AcquireLocalLease(commit, token, TimeSpan.Zero); }
+            catch (DotnetBuildSlotsBusyException) { }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+
+            (waitForFallbackSlotRetry ?? MainFullVerificationAttemptCoordinator.WaitForLocalSlotRetry)(token);
+        }
+
+        return null;
+    }
+
+    private void ReportRemoteNotRun(string commit, string reason) =>
+        (error ?? Console.Error.WriteLine)($"MAIN_VERIFICATION_REMOTE_SHARD_NOT_RUN commit={commit} reason={reason}");
 
     internal static string RunId(string commit) => $"main-full-verification-{commit}";
 
@@ -275,8 +334,9 @@ internal sealed class MainFullVerificationRunner(
 
     private static bool IsObjectId(string? revision) => revision is { Length: 40 } && revision.All(Uri.IsHexDigit);
 
-    private MainFullVerificationResult Execute(string commit, string? lastPassed, DotnetBuildEnvironmentLease lease,
-        CancellationToken cancellationToken, MainVerificationShard? shard = null)
+    private MainFullVerificationResult Execute(string commit, string? lastPassed, DotnetBuildEnvironmentLease? lease,
+        CancellationToken cancellationToken, MainVerificationShard? shard = null,
+        MainVerificationRemoteShardRunner? remote = null, MainVerificationRemoteShardRunner.Claim? claim = null)
     {
         var root = workspace.ExecutionDirectory;
         var checkout = Path.Combine(
@@ -302,24 +362,59 @@ internal sealed class MainFullVerificationRunner(
             if (!string.Equals(GoalWorktrees.ResolveRequiredRef(checkout, "HEAD"), commit, StringComparison.OrdinalIgnoreCase))
                 return new("incomplete", "checkout-revision-mismatch");
 
-            var slotRoot = DotnetBuildEnvironmentManager.StorageRootForExecutionLock(lease.Environment);
             var events = new ConductEventLogWriter(workspace.ConductEventsLogPath);
-            MainFullVerificationResult ConcludeAttempt(AcceptanceVerificationResult verification) =>
+            MainFullVerificationResult ConcludeAttempt(AcceptanceVerificationResult verification,
+                DotnetBuildEnvironmentLease? attemptLease) =>
                 ConcludeAndRecord(verification, tests => Attribute(landings, tests, checkout, commit, lastPassed),
-                    failures => MainFullVerificationConfirmation.RunWithSlot(lease, $"confirmation-rerun:{RunId(commit)}",
-                        slotRoot, failures, (rerunLease, tests, token) => MainFullVerificationConfirmation.RunFocused(
+                    failures => MainFullVerificationConfirmation.RunWithSlot(attemptLease, $"confirmation-rerun:{RunId(commit)}",
+                        attemptLease is null ? confirmationStorageRoot ?? DotnetBuildEnvironmentManager.CaptureStorageRoot() :
+                            DotnetBuildEnvironmentManager.StorageRootForExecutionLock(attemptLease.Environment),
+                        failures, (rerunLease, tests, token) => MainFullVerificationConfirmation.RunFocused(
                             verifier, checkout, rerunLease, workspace, verification.Checks ?? [], tests, token),
-                        cancellationToken, events),
+                        cancellationToken, events, attemptLease is null ? remote?.Clock : null,
+                        attemptLease is null ? confirmationSleep : null),
                     commit, landings, escapedFailures, () => DateTimeOffset.UtcNow, error ?? Console.Error.WriteLine);
 
             if (shard is not null)
-                return ExecuteShard(shard, classes => RunAttempt(verifier, checkout, commit, lease, cancellationToken,
-                    workspace, shardClasses: classes), ConcludeAttempt);
+            {
+                if (lease is not null) return ExecuteLocalShard(lease);
+
+                if (claim is not null)
+                {
+                    MainVerificationRemoteShardRunner.Outcome outcome;
+                    using (claim)
+                        outcome = remote!.Run(claim, shard, checkout, cancellationToken);
+                    if (outcome.Verification is { } verification)
+                    {
+                        var conclusiveExecution = false;
+                        var result = ExecuteShard(shard, _ => verification, accepted =>
+                        {
+                            conclusiveExecution = true;
+                            return ConcludeAttempt(accepted, null);
+                        });
+                        if (conclusiveExecution) return result;
+                        ReportRemoteNotRun(commit, result.Detail!);
+                    }
+                    else
+                    {
+                        ReportRemoteNotRun(commit, outcome.Reason!);
+                    }
+                }
+
+                using var fallback = TryAcquireFallbackLease(commit, cancellationToken);
+                return fallback is null
+                    ? new("incomplete", MainFullVerificationAttemptCoordinator.SlotUnavailable, FromRunException: true)
+                    : ExecuteLocalShard(fallback);
+
+                MainFullVerificationResult ExecuteLocalShard(DotnetBuildEnvironmentLease localLease) =>
+                    ExecuteShard(shard, classes => RunAttempt(verifier, checkout, commit, localLease, cancellationToken,
+                        workspace, shardClasses: classes), verification => ConcludeAttempt(verification, localLease));
+            }
 
             var reuse = PlanTreeReuse(checkout, commit, Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts"),
                 readTrainSources, error ?? Console.Error.WriteLine);
             return ExecutePlan(reuse, exclusions => RunAttempt(verifier, checkout, commit, lease, cancellationToken,
-                workspace, exclusions), ConcludeAttempt);
+                workspace, exclusions), verification => ConcludeAttempt(verification, lease));
         }
         finally
         {
@@ -370,6 +465,8 @@ internal sealed class MainFullVerificationRunner(
         };
     }
 
+    private const int DiagnosticClassCap = 100;
+
     internal static MainFullVerificationResult ExecuteShard(MainVerificationShard shard,
         Func<IReadOnlySet<string>, AcceptanceVerificationResult> execute,
         Func<AcceptanceVerificationResult, MainFullVerificationResult> conclude)
@@ -389,10 +486,26 @@ internal sealed class MainFullVerificationRunner(
             result = new("incomplete", "verification-skipped");
         else
             result = new("incomplete", executed?.IsSubsetOf(planned) == false ? "shard-scope-exceeded" : "shard-execution-unproven");
-        return result with
+        result = result with
         {
             ExecutedClassCount = executed?.Count,
             ExecutedClasses = executed?.Order(StringComparer.Ordinal).ToArray()
+        };
+
+        if (result.Outcome != "incomplete" || executed is null)
+            return result;
+
+        var missing = planned.Except(executed, StringComparer.Ordinal).ToArray();
+        var unexpected = executed.Except(planned, StringComparer.Ordinal).ToArray();
+        return result with
+        {
+            MissingClasses = missing.Length == 0 ? null :
+                missing.Order(StringComparer.Ordinal).Take(DiagnosticClassCap).ToArray(),
+            MissingClassCount = missing.Length,
+            UnexpectedClasses = unexpected.Length == 0 ? null :
+                unexpected.Order(StringComparer.Ordinal).Take(DiagnosticClassCap).ToArray(),
+            UnexpectedClassCount = unexpected.Length,
+            FullyPassingClasses = ReadFullyPassingClasses(verification, planned, executed)
         };
     }
 
@@ -410,6 +523,31 @@ internal sealed class MainFullVerificationRunner(
                  string.Equals(row.Outcome, "Inconclusive", StringComparison.OrdinalIgnoreCase))).Select(row => row.ClassName));
         }
         return paths.Count > 0 || verification.Passed && !verification.Skipped ? classes : null;
+    }
+
+    private static string[]? ReadFullyPassingClasses(AcceptanceVerificationResult verification,
+        HashSet<string> planned, HashSet<string> executed)
+    {
+        var passing = new HashSet<string>(StringComparer.Ordinal);
+        var nonPassing = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in verification.TestResultPaths ?? [])
+        {
+            var read = AcceptanceTrxFailureReader.ReadClassOutcomes(path);
+            if (read.Status != AcceptanceTrxReadStatus.Readable) return null;
+
+            foreach (var row in read.Rows)
+            {
+                if (string.Equals(row.Outcome, "Passed", StringComparison.OrdinalIgnoreCase))
+                    passing.Add(row.ClassName);
+                else
+                    nonPassing.Add(row.ClassName);
+            }
+        }
+
+        passing.IntersectWith(planned);
+        passing.IntersectWith(executed);
+        passing.ExceptWith(nonPassing);
+        return passing.Count == 0 ? null : passing.Order(StringComparer.Ordinal).ToArray();
     }
 
     internal static MainFullVerificationResult ConcludeAndRecord(AcceptanceVerificationResult verification,

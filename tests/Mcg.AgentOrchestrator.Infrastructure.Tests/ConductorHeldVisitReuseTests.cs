@@ -302,6 +302,312 @@ public sealed class ConductorHeldVisitReuseTests(ITestOutputHelper output) : Con
         finally { TryDeleteDirectory(root); }
     }
 
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public async Task PendingLaunchCaptureHoldReusesVisitWithoutCandidateReads()
+    {
+        using var fixture = new PendingLaunchFixture();
+        var first = fixture.Tick();
+        AssertFullHold(first);
+        Assert.Contains(first.ProgressLines!, line => line.Contains(
+            FocusedEvidenceDeadlineCapturePendingException.ReasonCode, StringComparison.Ordinal));
+        await TestHangGuard.WaitAsync(fixture.CaptureEntered.Task, "focused evidence capture entered");
+        var firstReads = fixture.CandidateContextReads;
+        Assert.True(firstReads > 0);
+
+        fixture.Now += FocusedEvidenceDeadlineCaptureStep.PendingBound - TimeSpan.FromSeconds(1);
+        AssertReusedWithoutCandidateReads(fixture.Tick(), fixture.Steps);
+        Assert.Equal(firstReads, fixture.CandidateContextReads);
+        Assert.Empty(fixture.Launches);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public async Task CompletedLaunchCaptureRequiresAnotherFullWalk()
+    {
+        using var fixture = new PendingLaunchFixture();
+        AssertFullHold(fixture.Tick());
+        await TestHangGuard.WaitAsync(fixture.CaptureEntered.Task, "focused evidence capture entered");
+        fixture.Now += TimeSpan.FromSeconds(1);
+        AssertReusedWithoutCandidateReads(fixture.Tick(), fixture.Steps);
+        var fingerprint = GoalProjectionCache.BuildFingerprint(fixture.Goal);
+        var reads = fixture.CandidateContextReads;
+
+        await fixture.CompleteCapture();
+        Assert.Equal(fingerprint, GoalProjectionCache.BuildFingerprint(fixture.Goal));
+        AssertFullHold(fixture.Tick());
+        Assert.True(fixture.CandidateContextReads > reads);
+        Assert.Single(fixture.Launches);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public async Task PendingLaunchCaptureAtBoundLaunchesWithDeclaredMaximum()
+    {
+        using var fixture = new PendingLaunchFixture();
+        var first = fixture.Tick();
+        AssertFullHold(first);
+        Assert.Contains(first.ProgressLines!, line => line.Contains(
+            FocusedEvidenceDeadlineCapturePendingException.ReasonCode, StringComparison.Ordinal));
+        await TestHangGuard.WaitAsync(fixture.CaptureEntered.Task, "focused evidence capture entered");
+        var fingerprint = GoalProjectionCache.BuildFingerprint(fixture.Goal);
+
+        fixture.Now += FocusedEvidenceDeadlineCaptureStep.PendingBound;
+        Assert.Equal(fingerprint, GoalProjectionCache.BuildFingerprint(fixture.Goal));
+        AssertFullHold(fixture.Tick());
+        Assert.Contains("walk-candidate-context", fixture.Steps);
+        var launch = Assert.Single(fixture.Launches);
+        Assert.Equal(TimeSpan.FromMinutes(PendingLaunchFixture.DeclaredMaximumMinutes).TotalSeconds,
+            launch.FocusedEvidenceDeadlineCheckTimeoutSeconds);
+        Assert.Equal((double)FocusedEvidenceAttemptDeadline.DefaultGraceSeconds, launch.FocusedEvidenceDeadlineGraceSeconds);
+        Assert.Equal(RemoteFirstFocusedEvidence.PhaseCleanupMargin.TotalSeconds, launch.FocusedEvidenceDeadlineCleanupMarginSeconds);
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "CrossTick")]
+    public void RunningWorkerHoldReusesVisitWithoutCandidateReads(bool watch)
+    {
+        var fixture = new RunningWorkerFixture(watch);
+        using var reader = fixture.UseProcessIdentityReader();
+        AssertFullHold(fixture.Tick());
+        var factsReads = fixture.FactsReads;
+        Assert.True(factsReads > 0);
+        var refreshes = fixture.Refreshes;
+
+        fixture.Now += TimeSpan.FromSeconds(61);
+        AssertReusedWithoutCandidateReads(fixture.Tick(), fixture.Steps);
+        Assert.Equal(factsReads, fixture.FactsReads);
+        Assert.Equal(refreshes + 1, fixture.Refreshes);
+        Assert.Equal(watch ? 1 : 0, fixture.Steps.Count(step => step == "walk-running-glance"));
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "CrossTick")]
+    public void ExitedWorkerRequiresFullWalkWithUnchangedFingerprint(bool recycledPid)
+    {
+        var fixture = new RunningWorkerFixture();
+        using var reader = fixture.UseProcessIdentityReader();
+        AssertFullHold(fixture.Tick());
+        AssertReusedWithoutCandidateReads(fixture.Tick(), fixture.Steps);
+        var fingerprint = GoalProjectionCache.BuildFingerprint(fixture.Goal);
+        var factsReads = fixture.FactsReads;
+        var refreshes = fixture.Refreshes;
+
+        fixture.LiveIdentity = recycledPid
+            ? fixture.LiveIdentity! with { StartedAt = fixture.LiveIdentity!.StartedAt.AddSeconds(1) }
+            : null;
+        Assert.Equal(fingerprint, GoalProjectionCache.BuildFingerprint(fixture.Goal));
+        AssertFullHold(fixture.Tick());
+        Assert.True(fixture.FactsReads > factsReads);
+        Assert.Equal(refreshes + 1, fixture.Refreshes);
+    }
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData("fingerprint")]
+    [InlineData("policy")]
+    [InlineData("retry")]
+    [InlineData("regate")]
+    [Trait("Category", "CrossTick")]
+    public void ChangedInputsRequireFullWalkWhileWakeConditionUnmet(string input)
+    {
+        var fixture = new RunningWorkerFixture();
+        using var reader = fixture.UseProcessIdentityReader();
+        AssertFullHold(fixture.Tick());
+        AssertReusedWithoutCandidateReads(fixture.Tick(), fixture.Steps);
+        var factsReads = fixture.FactsReads;
+        var fingerprint = GoalProjectionCache.BuildFingerprint(fixture.Goal);
+        var policy = ConductorAutonomyPolicy.Conservative;
+        switch (input)
+        {
+            case "fingerprint":
+                fixture.Kernel.RecordGoalPolicyDecision(fixture.Goal.Id, "Change the walk inputs.");
+                break;
+            case "policy":
+                policy = policy with { Name = "Renamed policy" };
+                break;
+            case "retry":
+                fixture.Goal.RestoreAcceptanceRetryCounts(1, 0);
+                break;
+            case "regate":
+                fixture.Goal.RestoreAcceptanceRetryCounts(0, 1);
+                break;
+        }
+
+        Assert.Equal(input != "fingerprint", fingerprint == GoalProjectionCache.BuildFingerprint(fixture.Goal));
+        AssertFullHold(fixture.Tick(policy));
+        Assert.True(fixture.FactsReads > factsReads);
+    }
+
+    private static void AssertReusedWithoutCandidateReads(BatchTickSummary tick, IReadOnlyList<string> steps)
+    {
+        Assert.Equal(1, tick.Held);
+        var phase = WalkPhase(tick);
+        Assert.Contains(":held-reused", phase, StringComparison.Ordinal);
+        Assert.DoesNotContain("walk-advance", steps);
+        Assert.DoesNotContain("walk-candidate-context", steps);
+        Assert.DoesNotContain("walk-recovery-observe-finding", steps);
+        Assert.DoesNotContain("candidate-identity:", phase, StringComparison.Ordinal);
+        Assert.DoesNotContain("candidate-finding-continuation:", phase, StringComparison.Ordinal);
+    }
+
+    private sealed class PendingLaunchFixture : IDisposable
+    {
+        internal const int DeclaredMaximumMinutes = 90;
+        private static readonly DateTimeOffset StartedAt = new(2026, 12, 12, 0, 0, 0, TimeSpan.Zero);
+        private static readonly SpawnProcessIdentity Holder = new(7103, StartedAt, @"C:\fixture\dotnet.exe");
+        private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+        private readonly AgentOrchestratorKernel _kernel;
+        private readonly ConductorDriver _driver;
+        private readonly ConductorBatchLoop _loop;
+        private readonly FocusedEvidenceDeadlineCaptureStep _capture;
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal DateTimeOffset Now { get; set; } = StartedAt;
+        internal Goal Goal { get; }
+        internal TaskCompletionSource CaptureEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal List<ConductorParallelAcceptanceAttempt> Launches { get; } = [];
+        internal int CandidateContextReads { get; private set; }
+        internal List<string> Steps { get; } = [];
+
+        internal PendingLaunchFixture()
+        {
+            (_kernel, Goal) = ConductorDriverTests.SoftwareGoal("Hold on a pending launch deadline capture");
+            foreach (var task in Goal.Tasks.TakeWhile(task => task.RequiredRole != AgentRole.Reviewer))
+                ConductorDriverTests.PassVerification(_kernel, Goal, task);
+            _capture = new((_, token) =>
+            {
+                CaptureEntered.TrySetResult();
+                _release.Task.WaitAsync(token).GetAwaiter().GetResult();
+                return new(4321, 77, 19);
+            }, utcNow: () => Now);
+            var lease = new AcceptanceHolderLease(
+                utcNow: () => StartedAt, classify: _ => SpawnTrackedProcessStatus.LiveMatch,
+                job: (_, _, _, _) => new(true, false, "fixture-job"), attach: _ => new WriterLease());
+            var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
+                Path.Combine(_root, "attempts"), TrunkBranchName.Default, utcNow: () => StartedAt,
+                holderLease: lease, isProcessAlive: pid => pid == Holder.ProcessId,
+                launchOwnedProcess: launch =>
+                {
+                    Launches.Add(launch.Attempt);
+                    return new(Holder.ProcessId, Holder.StartedAt, Holder.ImagePath);
+                },
+                readPreReviewEvidenceCapacity: _ => new(1, 1, 0, true))
+            {
+                DeadlineCapture = _capture
+            };
+            var settings = AcceptanceGateEngineSettings.Parse($$"""
+                {
+                  "checks": [
+                    {
+                      "type": "dotnet-test",
+                      "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj",
+                      "timeoutMinutes": 20
+                    },
+                    {
+                      "type": "dotnet-test",
+                      "project": "tests/Mcg.AgentOrchestrator.Core.Tests/Mcg.AgentOrchestrator.Core.Tests.csproj",
+                      "timeoutMinutes": {{DeclaredMaximumMinutes}}
+                    }
+                  ]
+                }
+                """);
+            _driver = ConductorDriverTests.MakeDriver(
+                getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+                getPreReviewEvidenceContext: _ => ConductorTickStepLedger.MeasureWithinWalk("walk-candidate-context", () =>
+                {
+                    CandidateContextReads++;
+                    return ConductorDriverTests.FocusedPreReviewContext(new string('b', 40));
+                }),
+                getFindingEvidenceEngineSettings: _ => settings,
+                focusedEvidenceAttemptCoordinator: coordinator,
+                runFocusedEvidence: (_, _) => throw new InvalidOperationException("The fake holder owns execution."),
+                dispatchAndStart: _ => throw new InvalidOperationException("Evidence must hold task dispatch."));
+            _loop = new ConductorBatchLoop(utcNow: () => Now).WithStepProbe(Steps.Add);
+        }
+
+        internal BatchTickSummary Tick()
+        {
+            Steps.Clear();
+            return ConductorBatchLoopTestsStepLedger.OneTick(_loop, _kernel, _driver);
+        }
+
+        internal async Task CompleteCapture()
+        {
+            var capture = _capture.CaptureForTests(Goal.Id);
+            _release.TrySetResult();
+            await TestHangGuard.WaitAsync(capture, "focused evidence capture completed");
+        }
+
+        public void Dispose()
+        {
+            _release.TrySetResult();
+            TryDeleteDirectory(_root);
+        }
+
+        private sealed class WriterLease : IDisposable
+        {
+            public void Dispose() { }
+        }
+    }
+
+    private sealed class RunningWorkerFixture
+    {
+        private static readonly DateTimeOffset StartedAt = new(2026, 12, 12, 0, 0, 0, TimeSpan.Zero);
+        private static readonly SpawnProcessIdentity Worker = new(424242, StartedAt, @"C:\fixture\worker.exe");
+        private readonly ConductorBatchLoop _loop;
+        private readonly ConductorDriver _driver;
+
+        internal AgentOrchestratorKernel Kernel { get; }
+        internal Goal Goal { get; }
+        internal DateTimeOffset Now { get; set; } = StartedAt;
+        internal SpawnProcessIdentity? LiveIdentity { get; set; } = Worker;
+        internal int FactsReads { get; private set; }
+        internal int Refreshes { get; private set; }
+        internal List<string> Steps { get; } = [];
+        private readonly TimeSpan? _watchInterval;
+
+        internal RunningWorkerFixture(bool watch = false)
+        {
+            _watchInterval = watch ? TimeSpan.FromSeconds(1) : null;
+            (Kernel, Goal) = SimpleGoal("Hold on a running worker");
+            var task = Goal.Tasks[0];
+            ConductorDriverTests.DispatchTask(Kernel, Goal, task);
+            var dispatch = task.LastDispatch!;
+            Kernel.RecordTaskProcessStarted(Goal.Id, task.Id, new(
+                Worker.ProcessId, dispatch.Command, dispatch.WorkingDirectory, "worker.stdout", "worker.stderr",
+                "worker.exit", StartedAt, null, null, ProcessIdentityStartedAt: StartedAt, ProcessIdentityImagePath: Worker.ImagePath));
+            _driver = MakeDriver(getFacts: _ =>
+            {
+                FactsReads++;
+                return new GoalLifecycleFacts(WorkspaceExists: true);
+            });
+            var glances = watch
+                ? ProgressiveReviewGlanceTests.NewCoordinator(new(), new(), utcNow: () => Now)
+                : null;
+            _loop = new ConductorBatchLoop(utcNow: () => Now, refreshGoalDispatchesBeforeAdvance: (_, _) =>
+            {
+                Refreshes++;
+                return null;
+            }, progressiveReviewGlances: glances).WithStepProbe(Steps.Add);
+        }
+
+        internal IDisposable UseProcessIdentityReader() =>
+            ConductorHeldVisitMemo.UseProcessIdentityReader(pid => pid == Worker.ProcessId ? LiveIdentity : null);
+
+        internal BatchTickSummary Tick(ConductorAutonomyPolicy? policy = null)
+        {
+            Steps.Clear();
+            BatchTickSummary? captured = null;
+            _loop.Run(Kernel, _driver, policy ?? ConductorAutonomyPolicy.Conservative, NoStopPath(),
+                watchInterval: _watchInterval, maxIterations: 1, sleepFunc: _ => false, onTick: tick => captured = tick);
+            return Assert.IsType<BatchTickSummary>(captured);
+        }
+    }
+
     private static void AssertFullHold(BatchTickSummary tick)
     {
         Assert.Equal(1, tick.Held);

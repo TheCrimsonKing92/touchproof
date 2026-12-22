@@ -2430,6 +2430,9 @@ public sealed class MtpTestRunnerScriptTests
         string? nextStdoutGate = null,
         string? nextReleasePath = null)
     {
+        // Allow wrapper startup, the 15-second cancellation grace period, and the
+        // wrapper's separate process-exit and stream-drain waits before failing the fixture.
+        var hangGuard = TimeSpan.FromMinutes(2);
         using var process = new Process { StartInfo = startInfo };
         var stdout = new StringBuilder();
         var stderr = new StringBuilder();
@@ -2444,9 +2447,6 @@ public sealed class MtpTestRunnerScriptTests
             lock (outputGate)
             {
                 stdout.AppendLine(args.Data);
-            }
-            lock (outputGate)
-            {
                 if (!firstGateReached && args.Data.Contains(stdoutGate, StringComparison.Ordinal))
                 {
                     File.WriteAllText(releasePath, "release");
@@ -2476,13 +2476,34 @@ public sealed class MtpTestRunnerScriptTests
         }
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
-        if (!process.WaitForExit(30_000))
+        using var deadline = new CancellationTokenSource(hangGuard);
+        try
         {
-            process.Kill(entireProcessTree: true);
-            process.WaitForExit(10_000);
-            throw new TimeoutException($"{startInfo.FileName} did not exit within 30 seconds.");
+            process.WaitForExitAsync(deadline.Token).GetAwaiter().GetResult();
         }
-        process.WaitForExit();
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            if (!process.HasExited)
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch (InvalidOperationException) when (process.HasExited)
+                {
+                    // The wrapper exited while cleanup was starting.
+                }
+                process.WaitForExit(10_000);
+            }
+            lock (outputGate)
+            {
+                var nextGateReached = nextReleasePath is not null && File.Exists(nextReleasePath);
+                throw new TimeoutException(
+                    $"{startInfo.FileName} did not exit and drain output within {hangGuard.TotalSeconds:0} seconds. " +
+                    $"Readiness signaled={firstGateReached}, root released={nextGateReached}.{Environment.NewLine}" +
+                    $"stdout:{Environment.NewLine}{stdout}{Environment.NewLine}stderr:{Environment.NewLine}{stderr}");
+            }
+        }
         lock (outputGate)
         {
             return new ProcessResult(process.ExitCode, stdout.ToString(), stderr.ToString());
@@ -2918,7 +2939,7 @@ public sealed class MtpTestRunnerScriptTests
                 startInfo,
                 "hang descendant ready",
                 signalPath,
-                releaseAfterTimeout ? "TEST HOST TIMEOUT - owned PID" : null,
+                releaseAfterTimeout ? "timeout signaled by test seam" : null,
                 releaseAfterTimeout ? ReleasePath : null);
         }
 
@@ -3481,6 +3502,11 @@ file static class MtpTestRunnerScriptTestSupport
                 "minimal",
                 $"-bl:{Path.Combine(diagnostics.DirectoryPath, "build.binlog")};ProjectImports=None"
             })
+            {
+                buildStartInfo.ArgumentList.Add(argument);
+            }
+
+            foreach (var argument in BuildAnalyzerArguments.Off)
             {
                 buildStartInfo.ArgumentList.Add(argument);
             }

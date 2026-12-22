@@ -60,7 +60,7 @@ public sealed class OperatorIntentBatchSnapshotTests
         Assert.Equal(OperatorIntentStatus.Claimed, (await fixture.Store.GetAsync(intent.Id))!.Status);
         var restored = AgentOrchestratorKernel.FromSnapshot(fixture.Kernel.ExportSnapshot());
         var goal = restored.GetGoal(fixture.Goal.Id);
-        var second = new OperatorIntentCoordinator(fixture.Store, utcNow: () => fixture.Now.AddMinutes(6));
+        var second = new OperatorIntentCoordinator(fixture.Store, utcNow: () => fixture.Now.AddMinutes(61));
 
         var replay = second.ExecutePending(restored, goal,
             second.CaptureGoalBatch().Select(item => item.Id).ToFrozenSet(StringComparer.Ordinal));
@@ -93,7 +93,7 @@ public sealed class OperatorIntentBatchSnapshotTests
         };
         await fixture.Store.EnqueueAsync(intent);
         var coordinator = new OperatorIntentCoordinator(fixture.Store,
-            utcNow: () => kind == "expired" ? fixture.Now.AddMinutes(6) : fixture.Now);
+            utcNow: () => kind == "expired" ? fixture.Now.AddMinutes(61) : fixture.Now);
         var result = coordinator.ExecutePending(fixture.Kernel, fixture.Goal,
             coordinator.CaptureGoalBatch().Select(item => item.Id).ToFrozenSet(StringComparer.Ordinal));
         Assert.False(result.MutatedGoalState);

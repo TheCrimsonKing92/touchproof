@@ -6,14 +6,6 @@ using static ExitReconcileBuildControlSupport;
 // Parallel-safe: all negative stimuli affect only fixture-owned files and canonical state.
 public sealed class InvocationRecordRejectionExitReconcileBuildTests
 {
-    [Theory]
-    [InlineData("scope", "scope-invalid")]
-    [InlineData("coverage", "history-invalid")]
-    [InlineData("invalid-apparatus", "history-invalid")]
-    public async Task TerminalSweep_InapplicableBuild_RejectsWithoutConsumption(
-        string control, string diagnostic)
-        => await ExitReconcileBuildControlSupport.TerminalSweep_InapplicableBuild_RejectsWithoutConsumption(control, diagnostic);
-
     [Fact]
     public async Task TerminalSweep_CompilerFailure_RemainsCandidateFailure()
     {

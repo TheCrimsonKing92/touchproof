@@ -175,32 +175,46 @@ internal sealed class GoalWalkPass(int tick, TerminalGoalSweepResult? sweepResul
         return snapshot;
     }
 
+    internal ConductorHeldVisitWakeProbe CreateHeldVisitWakeProbe(
+        AgentOrchestratorKernel kernel, Goal goal, FocusedEvidenceDeadlineCaptureStep? deadlineCapture,
+        Func<ProcessBatchExecutionResult?> refreshRunningDispatches, TimeSpan? watchInterval,
+        ProgressiveReviewGlanceCoordinator? glances, ProgressiveReviewSteeringCoordinator? steering)
+    {
+        // Reused worker visits and full walks share a single glance observation per visit.
+        var runningGlances = !IsRelaunchDrain && watchInterval is not null && glances is not null
+            ? new Lazy<bool>(() => ObserveProgressiveReviewGlances(goal, kernel, glances))
+            : null;
+        return new(deadlineCapture, refreshRunningDispatches, ChangedGoalIds, runningGlances,
+            watchInterval is not null && steering is not null ? () => steering.HasPendingIntent(goal) : null);
+    }
+
+    private bool ObserveProgressiveReviewGlances(
+        Goal goal, AgentOrchestratorKernel kernel, ProgressiveReviewGlanceCoordinator glances)
+    {
+        var glanceResult = ConductorTickStepLedger.Measure("walk-running-glance", () => glances.Observe(
+            kernel, [goal], GlanceDurationStats, LiveChangesFor));
+        foreach (var line in glanceResult.ProgressLines)
+        {
+            ConductorBatchLoop.EmitProgress(line, Lines);
+        }
+
+        if (glanceResult.MutatedTaskState)
+        {
+            ChangedGoalIds.Add(goal.Id);
+        }
+
+        return glanceResult.MutatedTaskState;
+    }
+
     internal bool TryApplyProgressiveReview(
         Goal goal, AgentOrchestratorKernel kernel, ConductorDriver driver, ConductorAutonomyPolicy policy,
-        TimeSpan? watchInterval, ProgressiveReviewGlanceCoordinator? glances, ProgressiveReviewSteeringCoordinator? steering,
+        TimeSpan? watchInterval, ConductorHeldVisitWakeProbe wakeProbe, ProgressiveReviewSteeringCoordinator? steering,
         GoalProjectionCache projectionCache, Action<string> finishGoalWalk, out ConductorAdvanceResult? result)
     {
         result = null;
         if (IsRelaunchDrain) return false;
 
-        if (glances is not null && watchInterval is not null)
-        {
-            var glanceResult = ConductorTickStepLedger.Measure("walk-running-glance", () => glances.Observe(
-                kernel,
-                [goal],
-                GlanceDurationStats,
-                LiveChangesFor));
-            foreach (var line in glanceResult.ProgressLines)
-            {
-                ConductorBatchLoop.EmitProgress(line, Lines);
-            }
-
-            if (glanceResult.MutatedTaskState)
-            {
-                ChangedGoalIds.Add(goal.Id);
-            }
-        }
-
+        _ = wakeProbe.RunningGlances?.Value;
         if (steering?.CanExecutePending(goal, driver, watchInterval) == true)
         {
             if (driver.EnvironmentGate?.Check(goal, policy, GoalLifecycleState.Running) is { } environmentHold)

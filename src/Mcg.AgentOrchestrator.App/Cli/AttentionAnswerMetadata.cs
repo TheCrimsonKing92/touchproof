@@ -79,7 +79,7 @@ internal static class AttentionAnswerMetadata
 
     private static bool IsAnswerMetadataValueFlag(string part) =>
         part is "--operator-actor" or "--actor-kind" or "--evidence" or "--precedent" or
-            "--idempotency-key" or "--route" or "--cause" or "--amendment" or "--verdict";
+            "--idempotency-key" or "--route" or "--cause" or PlannerBriefAmendmentWaitSpec.AmendmentFlag or "--verdict";
 
     internal static string ResolveClarificationTarget(
         CollaborationItem clarification, string answer, bool routed, OperatorEvidenceVerdict? verdict)
@@ -133,6 +133,16 @@ internal static class AttentionAnswerMetadata
         {
             throw new ArgumentException(ex.Message, ex);
         }
+    }
+
+    internal static void RequireAmendmentAdmission(CliExecutionContext context, Goal goal,
+        HumanInputRequest? request, PlannerBriefAmendmentDisposition? disposition, bool hasScopeGrant)
+    {
+        var hold = request is { IsCompleted: true } && PlannerBriefAmendmentWaitSpec.IsAmendmentWait(request)
+            ? context.Kernel.GetPlannerBriefAmendmentRevisionPending(request.GoalId)
+            : null;
+        if (PlannerBriefAmendmentWaitSpec.AdmissionRejection(request, goal, hold, disposition, hasScopeGrant) is { } rejection)
+            throw new ArgumentException(rejection);
     }
 
     internal static (string? Route, string? Cause) GetAnswerRoute(IReadOnlyList<string> parts)

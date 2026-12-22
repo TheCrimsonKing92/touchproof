@@ -87,7 +87,10 @@ internal sealed class PreTesterResolverReplayArm : IDisposable
     internal ReplayDecision Evaluate(ReplayCase row)
     {
         var invocation = row.Invocation;
-        if (!invocation.Project.Equals(_project, StringComparison.Ordinal))
+        var supportsProjectOwnership = _complete.GetParameters().Any(parameter =>
+            parameter.Name == "classesByProject" &&
+            parameter.ParameterType == typeof(IReadOnlyDictionary<string, IReadOnlyList<string>>));
+        if (!supportsProjectOwnership && !invocation.Project.Equals(_project, StringComparison.Ordinal))
             throw new InvalidDataException($"Unexpected replay project {invocation.Project}.");
         var inventory = Array.CreateInstance(_descriptor, row.Inventory.Length);
         for (var index = 0; index < row.Inventory.Length; index++)
@@ -102,8 +105,12 @@ internal sealed class PreTesterResolverReplayArm : IDisposable
         var readCost = Expression.Lambda(_costReaderType, Expression.Constant(typedCost, _costType),
             Expression.Parameter(typeof(IReadOnlyList<string>))).Compile(preferInterpretation: true);
         var diagnostics = new List<string>();
-        var selected = (ITuple)_complete.Invoke(null,
-            [invocation.Names, unresolved, invocation.Paths, (Action<string>)diagnostics.Add, readCost, null])!;
+        object?[] selectionArgs = [invocation.Names, unresolved, invocation.Paths,
+            (Action<string>)diagnostics.Add, readCost, null];
+        if (supportsProjectOwnership)
+            selectionArgs = [.. selectionArgs,
+                new Dictionary<string, IReadOnlyList<string>> { [invocation.Project] = invocation.Names }];
+        var selected = (ITuple)_complete.Invoke(null, selectionArgs)!;
         return new(unresolved,
             JsonSerializer.SerializeToElement(selected[0]).Deserialize<FindingEvidenceSelection[]>()!,
             JsonSerializer.SerializeToElement(selected[1]).Deserialize<Provenance[]>()!, diagnostics.ToArray());

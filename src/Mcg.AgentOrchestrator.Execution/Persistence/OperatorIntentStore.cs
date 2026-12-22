@@ -44,7 +44,10 @@ public sealed record OperatorIntentRecord(
     string? Outcome = null,
     OperatorActorKind ActorKind = OperatorActorKind.Human,
     DateTimeOffset? AdmissionExpiresAt = null,
-    string? DriverSessionId = null);
+    string? DriverSessionId = null,
+    string? SubmittedTaskStatus = null,
+    string? SubmittedTaskAttempt = null,
+    int TicksExamined = 0);
 
 public sealed record ActionableOperatorIntentSummary(
     string GoalId,
@@ -110,6 +113,10 @@ public interface IOperatorIntentStore
         int limit = 20,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<OperatorIntentRecord>> ListUnfinishedByVerbAsync(
+        string goalId, string verb, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This store does not support unfinished intent queries by verb.");
+
     Task<IReadOnlyList<OperatorIntentRecord>> ListForGoalByIdempotencyPrefixAsync(
         string goalId, string prefix, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This store does not support idempotency-prefix intent queries.");
@@ -137,6 +144,7 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
 
     internal Action<string> RemoveWakeFile { get; init; } = File.Delete;
     internal Action<string> EmitDiagnostic { get; init; } = Console.Error.WriteLine;
+    internal Func<string, string, (string Status, string? Attempt)?> ReadTaskSnapshot { get; init; }
 
     public SqliteOperatorIntentStore(string dbPath, string wakeDirectory, bool readOnly = false,
         Func<DateTimeOffset>? utcNow = null)
@@ -149,6 +157,7 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
         _wakeDirectory = Path.GetFullPath(wakeDirectory);
         _readOnly = readOnly;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        ReadTaskSnapshot = ReadPersistedTaskSnapshot;
         if (!readOnly && initialize)
         {
             Setup(_dbPath);
@@ -218,8 +227,18 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
     {
         EnsureWritable();
         ValidateNewIntent(intent);
-        intent = intent with { AdmissionExpiresAt = HasTaskTarget(intent) || intent.Verb == Mcg.AgentOrchestrator.Core.OperatorIntentVerbs.TaskGraphRepair
-            ? _utcNow().AddMinutes(5) : null };
+        var hasTaskTarget = HasTaskTarget(intent);
+        intent = intent with
+        {
+            AdmissionExpiresAt = hasTaskTarget || intent.Verb == OperatorIntentVerbs.TaskGraphRepair
+                ? _utcNow().Add(TaskIntentAdmissionLimits.WallCeiling) : null,
+            TicksExamined = 0
+        };
+        if (hasTaskTarget && intent.SubmittedTaskStatus is null &&
+            ReadTaskSnapshot(intent.GoalId, intent.TaskId!) is { } snapshot)
+        {
+            intent = intent with { SubmittedTaskStatus = snapshot.Status, SubmittedTaskAttempt = snapshot.Attempt };
+        }
         await using var conn = OpenConnection();
         await using var tx = conn.BeginTransaction();
         await using (var cmd = conn.CreateCommand())
@@ -230,18 +249,20 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
                     id, idempotency_key, verb, goal_id, task_id, payload_json,
                     payload_file_references_json, actor, channel, authentication_assurance,
                     created_at, status, claim_owner, claimed_at, completed_at, outcome, actor_kind, admission_expires_at,
-                    driver_session_id
+                    driver_session_id, submitted_task_status, submitted_task_attempt
                 )
                 VALUES (
                     $id, $idempotency_key, $verb, $goal_id, $task_id, $payload_json,
                     $payload_file_references_json, $actor, $channel, $authentication_assurance,
                     $created_at, $status, $claim_owner, $claimed_at, $completed_at, $outcome, $actor_kind, $admission_expires_at,
-                    $driver_session_id
+                    $driver_session_id, $submitted_task_status, $submitted_task_attempt
                 )
                 """;
             BindIntent(cmd, intent);
             cmd.Parameters.AddWithValue("$driver_session_id", (object?)intent.DriverSessionId ?? DBNull.Value);
-            if (await cmd.ExecuteNonQueryAsync(cancellationToken) == 1 && HasTaskTarget(intent))
+            cmd.Parameters.AddWithValue("$submitted_task_status", (object?)intent.SubmittedTaskStatus ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$submitted_task_attempt", (object?)intent.SubmittedTaskAttempt ?? DBNull.Value);
+            if (await cmd.ExecuteNonQueryAsync(cancellationToken) == 1 && hasTaskTarget)
                 AdvanceAdmissionRevision(conn, tx, intent);
         }
 
@@ -251,6 +272,26 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
         await tx.CommitAsync(cancellationToken);
         TouchWakeFile(persisted.Id);
         return persisted;
+    }
+
+    private (string Status, string? Attempt)? ReadPersistedTaskSnapshot(string goalId, string taskId)
+    {
+        var statePath = Path.Combine(Path.GetDirectoryName(_dbPath)!, "state.db");
+        if (!File.Exists(statePath))
+            return null;
+        try
+        {
+            var goal = SqliteOrchestratorStateRepository.OpenReadOnly(statePath)
+                .LoadGoalAsync(new GoalId(goalId)).GetAwaiter().GetResult();
+            return goal?.Tasks.FirstOrDefault(task => task.Id == taskId) is { } task
+                ? (task.Status.ToString(), TaskIntentAdmissionLimits.AttemptKey(task.LastDispatch?.DispatchedAt))
+                : null;
+        }
+        catch (Exception)
+        {
+            // An unavailable snapshot must not prevent durable operator intake.
+            return null;
+        }
     }
 
     public async Task<OperatorIntentRecord?> ClaimNextAsync(
@@ -323,10 +364,18 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
             ?? throw new InvalidOperationException($"Claimed operator intent '{intent.Id}' disappeared.");
     }
 
-    public async Task RecordWaitAsync(
+    public Task RecordWaitAsync(
         string intentId,
         string claimOwner,
         string waitNote,
+        CancellationToken cancellationToken = default) =>
+        RecordWaitAsync(intentId, claimOwner, waitNote, snapshot: null, cancellationToken);
+
+    internal async Task RecordWaitAsync(
+        string intentId,
+        string claimOwner,
+        string waitNote,
+        (string Status, string? Attempt)? snapshot,
         CancellationToken cancellationToken = default)
     {
         EnsureWritable();
@@ -337,10 +386,14 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             UPDATE operator_intents
-            SET outcome = $outcome
+            SET outcome = $outcome,
+                submitted_task_status = COALESCE($task_status, submitted_task_status),
+                submitted_task_attempt = CASE WHEN $task_status IS NULL THEN submitted_task_attempt ELSE $task_attempt END
             WHERE id = $id AND status = $claimed AND claim_owner = $claim_owner
             """;
         cmd.Parameters.AddWithValue("$outcome", waitNote.Trim());
+        cmd.Parameters.AddWithValue("$task_status", (object?)snapshot?.Status ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$task_attempt", (object?)snapshot?.Attempt ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$id", intentId);
         cmd.Parameters.AddWithValue("$claimed", OperatorIntentStatus.Claimed.ToString());
         cmd.Parameters.AddWithValue("$claim_owner", claimOwner);
@@ -350,6 +403,40 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
             throw new InvalidOperationException(
                 $"Operator intent '{intentId}' wait note expected one claimed row for owner '{claimOwner}', updated rows={updated}.");
         }
+    }
+
+    internal async Task RecordExaminationAsync(string intentId, string claimOwner)
+    {
+        EnsureWritable();
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE operator_intents SET ticks_examined = ticks_examined + 1
+            WHERE id = $id AND status = $claimed AND claim_owner = $claim_owner
+            """;
+        cmd.Parameters.AddWithValue("$id", intentId);
+        cmd.Parameters.AddWithValue("$claimed", OperatorIntentStatus.Claimed.ToString());
+        cmd.Parameters.AddWithValue("$claim_owner", claimOwner);
+        if (await cmd.ExecuteNonQueryAsync() != 1)
+            throw new InvalidOperationException($"Operator intent '{intentId}' examination requires a claim by '{claimOwner}'.");
+    }
+
+    internal async Task CaptureMissingSubmissionSnapshotAsync(string intentId, string claimOwner,
+        (string Status, string? Attempt) snapshot)
+    {
+        EnsureWritable();
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE operator_intents SET submitted_task_status = $task_status, submitted_task_attempt = $task_attempt
+            WHERE id = $id AND status = $claimed AND claim_owner = $claim_owner AND submitted_task_status IS NULL
+            """;
+        cmd.Parameters.AddWithValue("$id", intentId);
+        cmd.Parameters.AddWithValue("$claimed", OperatorIntentStatus.Claimed.ToString());
+        cmd.Parameters.AddWithValue("$claim_owner", claimOwner);
+        cmd.Parameters.AddWithValue("$task_status", snapshot.Status);
+        cmd.Parameters.AddWithValue("$task_attempt", (object?)snapshot.Attempt ?? DBNull.Value);
+        await cmd.ExecuteNonQueryAsync();
     }
 
     public async Task CompleteAsync(
@@ -424,6 +511,30 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
         cmd.CommandText = $"{SelectColumns} WHERE goal_id = $goal_id ORDER BY created_at DESC, id DESC LIMIT $limit";
         cmd.Parameters.AddWithValue("$goal_id", goalId);
         cmd.Parameters.AddWithValue("$limit", limit);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        var intents = new List<OperatorIntentRecord>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            intents.Add(ReadIntent(reader));
+        }
+
+        return intents;
+    }
+
+    public async Task<IReadOnlyList<OperatorIntentRecord>> ListUnfinishedByVerbAsync(
+        string goalId, string verb, CancellationToken cancellationToken = default)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            {SelectColumns} WHERE goal_id = $goal_id AND verb = $verb
+            AND status IN ($pending, $claimed)
+            ORDER BY created_at, id
+            """;
+        cmd.Parameters.AddWithValue("$goal_id", goalId);
+        cmd.Parameters.AddWithValue("$verb", verb);
+        cmd.Parameters.AddWithValue("$pending", OperatorIntentStatus.Pending.ToString());
+        cmd.Parameters.AddWithValue("$claimed", OperatorIntentStatus.Claimed.ToString());
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         var intents = new List<OperatorIntentRecord>();
         while (await reader.ReadAsync(cancellationToken))
@@ -572,6 +683,14 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
         RunNonQuery(conn, "BEGIN IMMEDIATE");
         try
         {
+            // Setup may have finished in another process while this connection waited for the write lock.
+            if (StoreSchemaVersions.Verify(conn, StoreSchemaRegistry.OperatorIntents) is
+                StoreSchemaState.Current or StoreSchemaState.Newer)
+            {
+                RunNonQuery(conn, "COMMIT");
+                return;
+            }
+
             RunNonQuery(conn, """
             CREATE TABLE IF NOT EXISTS operator_intents (
                 id                            TEXT PRIMARY KEY,
@@ -596,7 +715,11 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
             AddColumnIfMissing(conn, "operator_intents", "actor_kind", "TEXT");
             AddColumnIfMissing(conn, "operator_intents", "admission_expires_at", "TEXT");
             AddColumnIfMissing(conn, "operator_intents", "driver_session_id", "TEXT");
+            AddColumnIfMissing(conn, "operator_intents", "submitted_task_status", "TEXT");
+            AddColumnIfMissing(conn, "operator_intents", "submitted_task_attempt", "TEXT");
+            AddColumnIfMissing(conn, "operator_intents", "ticks_examined", "INTEGER NOT NULL DEFAULT 0");
             SetupTaskAdmission(conn);
+            UpgradeAdmissionCeilings(conn);
             AddColumnIfMissing(conn, "task_intent_launches", "dispatched_at", "TEXT");
             AddColumnIfMissing(conn, "task_intent_preparations", "graph_identity", "TEXT");
             AddColumnIfMissing(conn, "task_intent_preparations", "state_path", "TEXT");
@@ -608,6 +731,39 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
         {
             try { RunNonQuery(conn, "ROLLBACK"); } catch { }
             throw;
+        }
+    }
+
+    private static void UpgradeAdmissionCeilings(SqliteConnection conn)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, created_at FROM operator_intents
+            WHERE status IN ('Pending', 'Claimed') AND goal_id <> $workspace AND
+                ((task_id IS NOT NULL AND trim(task_id) <> '') OR verb = $repair)
+            """;
+        cmd.Parameters.AddWithValue("$workspace", OperatorIntentScopes.Workspace);
+        cmd.Parameters.AddWithValue("$repair", OperatorIntentVerbs.TaskGraphRepair);
+        var ceilings = new List<(string Id, DateTimeOffset Ceiling)>();
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                var createdAt = DateTimeOffset.Parse(reader.GetString(1), System.Globalization.CultureInfo.InvariantCulture);
+                ceilings.Add((reader.GetString(0), createdAt.Add(TaskIntentAdmissionLimits.WallCeiling)));
+            }
+        }
+
+        // Preserve the stored timestamp's precision and offset through migration.
+        cmd.Parameters.Clear();
+        cmd.CommandText = "UPDATE operator_intents SET admission_expires_at = $ceiling WHERE id = $id";
+        var ceiling = cmd.Parameters.Add("$ceiling", SqliteType.Text);
+        var id = cmd.Parameters.Add("$id", SqliteType.Text);
+        foreach (var row in ceilings)
+        {
+            ceiling.Value = row.Ceiling.ToString("O");
+            id.Value = row.Id;
+            cmd.ExecuteNonQuery();
         }
     }
 
@@ -749,13 +905,16 @@ public sealed partial class SqliteOperatorIntentStore : IOperatorIntentStore
                 ? OperatorActorKind.Human
                 : Enum.Parse<OperatorActorKind>(reader.GetString(16), ignoreCase: true),
             AdmissionExpiresAt: reader.IsDBNull(17) ? null : DateTimeOffset.Parse(reader.GetString(17)),
-            DriverSessionId: reader.IsDBNull(18) ? null : reader.GetString(18));
+            DriverSessionId: reader.IsDBNull(18) ? null : reader.GetString(18),
+            SubmittedTaskStatus: reader.IsDBNull(19) ? null : reader.GetString(19),
+            SubmittedTaskAttempt: reader.IsDBNull(20) ? null : reader.GetString(20),
+            TicksExamined: reader.GetInt32(21));
 
     private const string SelectColumns = """
         SELECT id, idempotency_key, verb, goal_id, task_id, payload_json,
                payload_file_references_json, actor, channel, authentication_assurance,
                created_at, status, claim_owner, claimed_at, completed_at, outcome, actor_kind, admission_expires_at,
-               driver_session_id
+               driver_session_id, submitted_task_status, submitted_task_attempt, ticks_examined
         FROM operator_intents
         """;
 

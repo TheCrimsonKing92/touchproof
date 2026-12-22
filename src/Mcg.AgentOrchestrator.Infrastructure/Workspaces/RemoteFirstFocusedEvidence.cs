@@ -10,7 +10,12 @@ internal static class RemoteFirstFocusedEvidence
     internal static readonly TimeSpan PhaseCleanupMargin = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaximumTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 2);
 
-    internal sealed record Outcome(IReadOnlyList<AcceptanceCheckResult> Results);
+    internal const string ArmReceiptFileName = "arm-receipt.json";
+
+    internal sealed record ArmReceipt(string ReceiptId, string RunId, string Arm, string CommitSha, string TreeSha,
+        string ResultFolder);
+
+    internal sealed record Outcome(IReadOnlyList<AcceptanceCheckResult> Results, ArmReceipt? Receipt = null);
 
     internal static async Task<Outcome> RunAsync(GoalAcceptanceVerifierTestOverrides overrides,
         TimeProvider fallbackClock, string worktreePath, IReadOnlyList<Check> checks, GoalId? goalId,
@@ -66,6 +71,7 @@ internal static class RemoteFirstFocusedEvidence
         var interval = overrides.RemoteLanePollInterval is { } value && value > TimeSpan.Zero ? value : TimeSpan.FromSeconds(1);
         Run? takingOver = null;
         Task? localWork = null;
+        ArmReceipt? armReceipt = null;
         if (candidates.Length > 0)
         {
             var remoteWork = RunRemotePhaseAsync();
@@ -132,7 +138,7 @@ internal static class RemoteFirstFocusedEvidence
             merged.Add(result);
             if (!continueAfterFailure && !result.Passed) break;
         }
-        return new(merged);
+        return new(merged, Volatile.Read(ref armReceipt));
 
         async Task ExecuteLocalAsync(Run run, RemoteLaneTakeover takeover)
         {
@@ -218,14 +224,9 @@ internal static class RemoteFirstFocusedEvidence
             {
                 RemoteLaneCoordinator? coordinator = null;
                 FocusedEvidenceExecutorWaitQueue? waitQueue = null;
+                string prefix;
+                IRemoteLaneExecutor executor;
                 var releasingLocalPermit = false;
-                var prefix = Path.Combine(Path.GetDirectoryName(owner.ResultsPrefix)!, "remote-first", GoalAcceptanceVerifier.ShortHash(owner.RunId), "lane");
-                var executor = overrides.RemoteLaneExecutorForTests ??
-                    (configuration.Executors.Any(entry => entry.Transport == "ssh")
-                        ? new SshRemoteLaneExecutor(configuration, worktreePath, prefix, clock,
-                            overrides.RemoteLaneTransportRunnerForTests ?? GoalAcceptanceVerifier.RunRemoteLaneTransportAsync,
-                            overrides.RemoteLaneGitRunnerForTests ?? GitCli.Run)
-                        : UnavailableRemoteLaneExecutor.Instance);
                 try
                 {
                     phaseToken.ThrowIfCancellationRequested();
@@ -242,7 +243,27 @@ internal static class RemoteFirstFocusedEvidence
                         return;
                     }
                     phaseToken.ThrowIfCancellationRequested();
-                    var identity = new RemoteLaneCandidateIdentity(owner.RunId, goalId.Value, head, tree, main, "");
+                    var arm = owner.EvidenceKind == "baseline" ? "baseline" : "candidate";
+                    var armKey = GoalAcceptanceVerifier.ShortHash($"{owner.RunId}\n{head}\n{arm}");
+                    // Keep the prefix short enough for the SSH staging and poll subdirectories.
+                    var resultFolder = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(owner.ResultsPrefix)!,
+                        "remote-first", $"{arm}-{armKey}"));
+                    var receiptId = "remote-first-" + armKey;
+                    var receipt = new ArmReceipt(receiptId, owner.RunId, arm, head, tree, resultFolder);
+                    AtomicFile.Write(Path.Combine(resultFolder, ArmReceiptFileName), stream => JsonSerializer.Serialize(stream, receipt));
+                    phaseToken.ThrowIfCancellationRequested();
+                    Volatile.Write(ref armReceipt, receipt);
+
+                    prefix = Path.Combine(resultFolder, "lane");
+                    executor = overrides.RemoteLaneExecutorForTests ??
+                        (configuration.Executors.Any(entry => entry.Transport == "ssh")
+                            ? new SshRemoteLaneExecutor(configuration, worktreePath, prefix, clock,
+                                overrides.RemoteLaneTransportRunnerForTests ?? GoalAcceptanceVerifier.RunRemoteLaneTransportAsync,
+                                overrides.RemoteLaneGitRunnerForTests ?? GitCli.Run)
+                            : UnavailableRemoteLaneExecutor.Instance);
+                    // SSH uses the attempt id in its queue and result filenames.
+                    var attemptId = executor is SshRemoteLaneExecutor ? receiptId : owner.RunId;
+                    var identity = new RemoteLaneCandidateIdentity(attemptId, goalId.Value, head, tree, main, "");
                     coordinator = new(configuration, identity, worktreePath, prefix, executor, clock, interval, null,
                         claimClass: RemoteExecutorClaimClass.FocusedEvidence)
                     {

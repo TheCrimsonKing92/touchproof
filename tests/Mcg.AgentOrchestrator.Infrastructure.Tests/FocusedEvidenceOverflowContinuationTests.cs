@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceLaneScheduling)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class FocusedEvidenceOverflowContinuationTests : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

@@ -1,0 +1,31 @@
+{
+  "policyVersion": 1,
+  "goalId": "293185a770b640fe991026f5e3a94896",
+  "attemptId": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34",
+  "source": "293185a7-0-20261206233226715-5ab28d188ac7449cb7ed9e5eea988b34.real-process-shard-probe-tests.trx",
+  "trxBytes": 5538,
+  "total": "3",
+  "executed": "3",
+  "passed": "3",
+  "failed": "0",
+  "testIdentities": [
+    {
+      "name": "ShardProbeAlphaTests.SynchronizesWithBetaShard",
+      "outcome": "Passed",
+      "failureMessage": null,
+      "topStackFrame": null
+    },
+    {
+      "name": "ShardProbeBetaTests.SynchronizesWithAlphaShard",
+      "outcome": "Passed",
+      "failureMessage": null,
+      "topStackFrame": null
+    },
+    {
+      "name": "Utf8DiscoveryProbeTests.PreservesParameterizedUnicodeIdentity(content: \"non-ASCII caf\u00e9 \u6f22\u5b57 e\u0301\\0delimiter\\r\\n\")",
+      "outcome": "Passed",
+      "failureMessage": null,
+      "topStackFrame": null
+    }
+  ]
+}

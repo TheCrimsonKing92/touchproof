@@ -14,6 +14,11 @@ public static partial class WorkerProcessJobs
             return false;
         if (candidatePid == protectedIdentity.ProcessId)
             return candidateStartTicks == protectedIdentity.StartTimeUtcTicks;
+
+        // The ancestry walk only credits parents that started strictly before their children.
+        if (candidateStartTicks > protectedIdentity.StartTimeUtcTicks)
+            return false;
+
         return IsProtectedProcessOrAncestor(candidatePid, protectedIdentity.ProcessId, readAncestryFacts);
     }
 

@@ -87,25 +87,29 @@ public sealed class PortfolioStore
     private const int MaxBusyRetries = 6;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string _dbPath;
-    private readonly bool _readOnly;
+    private readonly SqliteOpenMode _mode;
 
-    public PortfolioStore(string dbPath) : this(dbPath, readOnly: false)
+    public PortfolioStore(string dbPath) : this(dbPath, SqliteOpenMode.ReadWriteCreate)
     {
         Setup(dbPath);
     }
 
-    private PortfolioStore(string dbPath, bool readOnly)
+    private PortfolioStore(string dbPath, SqliteOpenMode mode)
     {
         _dbPath = dbPath;
-        _readOnly = readOnly;
+        _mode = mode;
     }
+
+    // Assignment can inspect older stores without running setup before validation.
+    internal static PortfolioStore OpenForMembershipAssignment(string dbPath, bool readOnly) =>
+        new(dbPath, readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWrite);
 
     public static PortfolioStore OpenReadOnly(string dbPath)
     {
         if (!File.Exists(dbPath))
             throw SchemaSetupRequired(dbPath, StoreSchemaState.Missing);
 
-        var store = new PortfolioStore(dbPath, readOnly: true);
+        var store = new PortfolioStore(dbPath, SqliteOpenMode.ReadOnly);
         using var conn = store.OpenConnection();
         var state = StoreSchemaVersions.Verify(conn, StoreSchemaRegistry.Portfolio);
         if (state != StoreSchemaState.Current)
@@ -141,13 +145,11 @@ public sealed class PortfolioStore
     private static InvalidOperationException SchemaSetupRequired(string dbPath, StoreSchemaState state) =>
         new($"Portfolio store '{dbPath}' schema is {state} (expected version {StoreSchemaRegistry.Portfolio.CurrentVersion}); run setup.");
 
-    private string ConnectionString => CreateConnectionString(_dbPath, _readOnly);
-
-    private static string CreateConnectionString(string dbPath, bool readOnly) =>
+    private static string CreateConnectionString(string dbPath, SqliteOpenMode mode) =>
         new SqliteConnectionStringBuilder
         {
             DataSource = dbPath,
-            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
+            Mode = mode,
             Pooling = false
         }.ToString();
 
@@ -339,8 +341,9 @@ public sealed class PortfolioStore
                 throw new InvalidOperationException($"EPIC_ASSIGN_FAILED goal {goalId} epic={epicId} reason=membership-not-inserted");
         });
 
-    public Task AssignBacklogItemToEpicAsync(string backlogItemId, string epicId, string actor = "operator", CancellationToken cancellationToken = default) =>
-        AssignMemberAsync("backlog_epic_memberships", "backlog_item_id", backlogItemId, epicId, actor, cancellationToken);
+    public Task AssignBacklogItemToEpicAsync(string backlogItemId, string epicId, string actor = "operator",
+        CancellationToken cancellationToken = default, int? planAt = null) =>
+        AssignMemberAsync("backlog_epic_memberships", "backlog_item_id", backlogItemId, epicId, actor, cancellationToken, planAt);
 
     public async Task<IReadOnlyList<PortfolioProject>> ListProjectsAsync(CancellationToken cancellationToken = default)
     {
@@ -395,6 +398,13 @@ public sealed class PortfolioStore
     {
         await using var conn = OpenConnection();
         return await ResolveEpicAsync(conn, idOrTitle, cancellationToken);
+    }
+
+    internal async Task<string?> ResolveMembershipEpicIdAsync(string reference, CancellationToken cancellationToken = default)
+    {
+        await using var conn = OpenConnection(SqliteOpenMode.ReadOnly);
+        var epic = await ResolveEpicAsync(conn, reference, cancellationToken, includeDescription: false);
+        return epic?.Id;
     }
 
     public async Task<PortfolioProject?> ResolveProjectAsync(string idOrTitle, CancellationToken cancellationToken = default)
@@ -520,13 +530,17 @@ public sealed class PortfolioStore
         ArgumentNullException.ThrowIfNull(members);
         return await WithBusyRetryAsync(async () =>
         {
-            await using var conn = OpenConnection();
-            await BeginImmediateAsync(conn, cancellationToken);
+            await using var conn = OpenConnection(dryRun ? SqliteOpenMode.ReadOnly : _mode);
+            if (dryRun)
+                await RunNonQueryAsync(conn, "BEGIN", cancellationToken);
+            else
+                await BeginImmediateAsync(conn, cancellationToken);
             try
             {
                 await RequireEpicAsync(conn, epicId, cancellationToken);
                 var results = new List<PortfolioAssignmentResult>(members.Count);
                 var resolved = new Dictionary<(PortfolioMemberKind, string), PortfolioAssignmentResult>();
+                var schemaReady = false;
                 foreach (var member in members)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -555,30 +569,25 @@ public sealed class PortfolioStore
                         : PortfolioAssignmentOutcome.MovedFrom;
                     if (outcome != PortfolioAssignmentOutcome.AlreadyMember)
                     {
-                        await using var cmd = conn.CreateCommand();
-                        cmd.CommandText = $"""
-                            INSERT INTO {table} ({column}, epic_id, created_at, created_by)
-                            VALUES ($member_id, $epic_id, $created_at, $created_by)
-                            ON CONFLICT({column}) DO UPDATE SET
-                                epic_id = excluded.epic_id,
-                                created_at = excluded.created_at,
-                                created_by = excluded.created_by
-                            """;
-                        cmd.Parameters.AddWithValue("$member_id", memberId);
-                        cmd.Parameters.AddWithValue("$epic_id", epicId);
-                        cmd.Parameters.AddWithValue("$created_at", DateTimeOffset.UtcNow.ToString("O"));
-                        cmd.Parameters.AddWithValue("$created_by", RequireText(actor, nameof(actor)));
-                        await cmd.ExecuteNonQueryAsync(cancellationToken);
+                        var assignedBy = RequireText(actor, nameof(actor));
+                        if (!dryRun)
+                        {
+                            if (!schemaReady)
+                            {
+                                EnsureMembershipSchema(conn);
+                                schemaReady = true;
+                            }
+                            await UpsertMembershipAsync(conn, table, column, memberId, epicId, assignedBy, cancellationToken);
+                            if (member.Kind == PortfolioMemberKind.BacklogItem && membership is not null)
+                                EpicMembershipPlanReconciler.Reconcile(conn, memberId, membership.EpicId, epicId, null, assignedBy);
+                        }
                     }
                     var result = new PortfolioAssignmentResult(member, outcome,
                         outcome == PortfolioAssignmentOutcome.MovedFrom ? membership!.EpicId : null);
                     results.Add(result);
                     resolved.Add(key, result);
                 }
-                if (dryRun)
-                    await RunNonQueryAsync(conn, "ROLLBACK", cancellationToken);
-                else
-                    await CommitAsync(conn, cancellationToken);
+                await CommitAsync(conn, cancellationToken);
                 return (IReadOnlyList<PortfolioAssignmentResult>)results;
             }
             catch
@@ -595,7 +604,8 @@ public sealed class PortfolioStore
         string memberId,
         string epicId,
         string actor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? planAt = null)
     {
         await WithBusyRetryAsync(async () =>
         {
@@ -604,29 +614,57 @@ public sealed class PortfolioStore
             try
             {
                 await RequireEpicAsync(conn, epicId, cancellationToken);
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText = $"""
-                    INSERT INTO {table} ({idColumn}, epic_id, created_at, created_by)
-                    VALUES ($member_id, $epic_id, $created_at, $created_by)
-                    ON CONFLICT({idColumn}) DO UPDATE SET
-                        epic_id = excluded.epic_id,
-                        created_at = excluded.created_at,
-                        created_by = excluded.created_by
-                    """;
-                cmd.Parameters.AddWithValue("$member_id", RequireText(memberId, nameof(memberId)));
-                cmd.Parameters.AddWithValue("$epic_id", epicId);
-                cmd.Parameters.AddWithValue("$created_at", DateTimeOffset.UtcNow.ToString("O"));
-                cmd.Parameters.AddWithValue("$created_by", RequireText(actor, nameof(actor)));
-                await cmd.ExecuteNonQueryAsync(cancellationToken);
+                var id = RequireText(memberId, nameof(memberId));
+                var assignedBy = RequireText(actor, nameof(actor));
+                var membership = await GetMembershipAsync(conn, table, idColumn, id, cancellationToken);
+                var isSameEpic = membership?.EpicId == epicId;
+                if (planAt is int position)
+                    EpicMembershipPlanReconciler.ValidateDestination(conn, id, epicId, position, isSameEpic);
+
+                if (!isSameEpic)
+                {
+                    EnsureMembershipSchema(conn);
+                    await UpsertMembershipAsync(conn, table, idColumn, id, epicId, assignedBy, cancellationToken);
+                    if (table == "backlog_epic_memberships")
+                        EpicMembershipPlanReconciler.Reconcile(conn, id, membership?.EpicId, epicId, planAt, assignedBy);
+                }
                 await CommitAsync(conn, cancellationToken);
                 return true;
             }
             catch
             {
-                await RollbackQuietlyAsync(conn, cancellationToken);
+                await RollbackQuietlyAsync(conn, CancellationToken.None);
                 throw;
             }
         }, cancellationToken);
+    }
+
+    private static async Task UpsertMembershipAsync(SqliteConnection conn, string table, string idColumn,
+        string memberId, string epicId, string actor, CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            INSERT INTO {table} ({idColumn}, epic_id, created_at, created_by)
+            VALUES ($member_id, $epic_id, $created_at, $created_by)
+            ON CONFLICT({idColumn}) DO UPDATE SET
+                epic_id = excluded.epic_id,
+                created_at = excluded.created_at,
+                created_by = excluded.created_by
+            """;
+        cmd.Parameters.AddWithValue("$member_id", memberId);
+        cmd.Parameters.AddWithValue("$epic_id", epicId);
+        cmd.Parameters.AddWithValue("$created_at", DateTimeOffset.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$created_by", actor);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private void EnsureMembershipSchema(SqliteConnection conn)
+    {
+        var state = StoreSchemaVersions.Verify(conn, StoreSchemaRegistry.Portfolio);
+        if (state == StoreSchemaState.Newer)
+            throw SchemaSetupRequired(_dbPath, state);
+        if (state != StoreSchemaState.Current)
+            ApplySchema(conn);
     }
 
     public static void Setup(string dbPath)
@@ -635,11 +673,26 @@ public sealed class PortfolioStore
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        using var conn = new SqliteConnection(CreateConnectionString(dbPath, readOnly: false));
+        using var conn = new SqliteConnection(CreateConnectionString(dbPath, SqliteOpenMode.ReadWriteCreate));
         conn.Open();
         RunNonQuery(conn, "PRAGMA journal_mode=WAL");
         RunNonQuery(conn, "PRAGMA busy_timeout=30000");
         RunNonQuery(conn, "PRAGMA foreign_keys=ON");
+        RunNonQuery(conn, "BEGIN IMMEDIATE");
+        try
+        {
+            ApplySchema(conn);
+            RunNonQuery(conn, "COMMIT");
+        }
+        catch
+        {
+            RunNonQuery(conn, "ROLLBACK");
+            throw;
+        }
+    }
+
+    private static void ApplySchema(SqliteConnection conn)
+    {
         RunNonQuery(conn, """
             CREATE TABLE IF NOT EXISTS projects (
                 id                TEXT PRIMARY KEY,
@@ -700,79 +753,71 @@ public sealed class PortfolioStore
             )
             """);
         RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS idx_cluster_suggestions_signal ON cluster_suggestions(signal, created_at)");
-        RunNonQuery(conn, "BEGIN IMMEDIATE");
-        try
+        RunNonQuery(conn, """
+            CREATE TABLE IF NOT EXISTS epic_plan_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                epic_id TEXT NOT NULL REFERENCES epics(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL CHECK(position > 0),
+                kind TEXT NOT NULL CHECK(kind IN ('slice', 'step')),
+                backlog_item_id TEXT NULL,
+                text TEXT NULL,
+                done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0, 1)),
+                created_at TEXT NOT NULL,
+                created_by TEXT NOT NULL,
+                CHECK((kind = 'slice' AND backlog_item_id IS NOT NULL AND text IS NULL AND done = 0)
+                   OR (kind = 'step' AND backlog_item_id IS NULL AND text IS NOT NULL))
+            )
+            """);
+        RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS idx_epic_plan_items_epic ON epic_plan_items(epic_id, position)");
+        RunNonQuery(conn, "CREATE UNIQUE INDEX IF NOT EXISTS ux_epic_plan_items_slice ON epic_plan_items(epic_id, backlog_item_id) WHERE backlog_item_id IS NOT NULL");
+        RunNonQuery(conn, """
+            CREATE TABLE IF NOT EXISTS epic_decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                epic_id TEXT NOT NULL REFERENCES epics(id) ON DELETE CASCADE,
+                decided_at TEXT NOT NULL,
+                text TEXT NOT NULL,
+                decided_by TEXT NULL
+            )
+            """);
+        RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS idx_epic_decisions_epic ON epic_decisions(epic_id)");
+        var hasDescription = false;
+        var hasBar = false;
+        using (var cmd = conn.CreateCommand())
         {
-            RunNonQuery(conn, """
-                CREATE TABLE IF NOT EXISTS epic_plan_items (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    epic_id TEXT NOT NULL REFERENCES epics(id) ON DELETE CASCADE,
-                    position INTEGER NOT NULL CHECK(position > 0),
-                    kind TEXT NOT NULL CHECK(kind IN ('slice', 'step')),
-                    backlog_item_id TEXT NULL,
-                    text TEXT NULL,
-                    done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0, 1)),
-                    created_at TEXT NOT NULL,
-                    created_by TEXT NOT NULL,
-                    CHECK((kind = 'slice' AND backlog_item_id IS NOT NULL AND text IS NULL AND done = 0)
-                       OR (kind = 'step' AND backlog_item_id IS NULL AND text IS NOT NULL))
-                )
-                """);
-            RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS idx_epic_plan_items_epic ON epic_plan_items(epic_id, position)");
-            RunNonQuery(conn, "CREATE UNIQUE INDEX IF NOT EXISTS ux_epic_plan_items_slice ON epic_plan_items(epic_id, backlog_item_id) WHERE backlog_item_id IS NOT NULL");
-            RunNonQuery(conn, """
-                CREATE TABLE IF NOT EXISTS epic_decisions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    epic_id TEXT NOT NULL REFERENCES epics(id) ON DELETE CASCADE,
-                    decided_at TEXT NOT NULL,
-                    text TEXT NOT NULL,
-                    decided_by TEXT NULL
-                )
-                """);
-            RunNonQuery(conn, "CREATE INDEX IF NOT EXISTS idx_epic_decisions_epic ON epic_decisions(epic_id)");
-            var hasDescription = false;
-            var hasBar = false;
-            using (var cmd = conn.CreateCommand())
+            cmd.CommandText = "PRAGMA table_info(epics)";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
             {
-                cmd.CommandText = "PRAGMA table_info(epics)";
-                using var reader = cmd.ExecuteReader();
-                while (reader.Read())
-                {
-                    hasDescription |= reader.GetString(1).Equals("description", StringComparison.OrdinalIgnoreCase);
-                    hasBar |= reader.GetString(1).Equals("bar", StringComparison.OrdinalIgnoreCase);
-                }
+                hasDescription |= reader.GetString(1).Equals("description", StringComparison.OrdinalIgnoreCase);
+                hasBar |= reader.GetString(1).Equals("bar", StringComparison.OrdinalIgnoreCase);
             }
-            if (!hasDescription)
-                RunNonQuery(conn, "ALTER TABLE epics ADD COLUMN description TEXT NULL");
-            if (!hasBar)
-                RunNonQuery(conn, "ALTER TABLE epics ADD COLUMN bar TEXT NULL");
-            RunNonQuery(conn, """
-                CREATE TABLE IF NOT EXISTS epic_outcome_revisions (
-                    epic_id TEXT NOT NULL REFERENCES epics(id), version INTEGER NOT NULL CHECK(version > 0),
-                    payload_json TEXT NOT NULL, PRIMARY KEY(epic_id, version));
-                CREATE TABLE IF NOT EXISTS epic_outcome_observations (
-                    epic_id TEXT NOT NULL, bar_version INTEGER NOT NULL, requirement_id TEXT NOT NULL,
-                    sequence INTEGER NOT NULL CHECK(sequence > 0), receipt_id TEXT NOT NULL UNIQUE,
-                    payload_json TEXT NOT NULL,
-                    PRIMARY KEY(epic_id, bar_version, requirement_id, sequence),
-                    FOREIGN KEY(epic_id, bar_version) REFERENCES epic_outcome_revisions(epic_id, version));
-                CREATE TABLE IF NOT EXISTS epic_outcome_applied_requests (
-                    request_id TEXT PRIMARY KEY, epic_id TEXT NOT NULL REFERENCES epics(id),
-                    request_hash TEXT NOT NULL);
-                """);
-            StoreSchemaVersions.UpgradeToCurrent(conn, StoreSchemaRegistry.Portfolio);
-            RunNonQuery(conn, "COMMIT");
         }
-        catch
-        {
-            RunNonQuery(conn, "ROLLBACK");
-            throw;
-        }
+        if (!hasDescription)
+            RunNonQuery(conn, "ALTER TABLE epics ADD COLUMN description TEXT NULL");
+        if (!hasBar)
+            RunNonQuery(conn, "ALTER TABLE epics ADD COLUMN bar TEXT NULL");
+        RunNonQuery(conn, """
+            CREATE TABLE IF NOT EXISTS epic_outcome_revisions (
+                epic_id TEXT NOT NULL REFERENCES epics(id), version INTEGER NOT NULL CHECK(version > 0),
+                payload_json TEXT NOT NULL, PRIMARY KEY(epic_id, version));
+            CREATE TABLE IF NOT EXISTS epic_outcome_observations (
+                epic_id TEXT NOT NULL, bar_version INTEGER NOT NULL, requirement_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL CHECK(sequence > 0), receipt_id TEXT NOT NULL UNIQUE,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY(epic_id, bar_version, requirement_id, sequence),
+                FOREIGN KEY(epic_id, bar_version) REFERENCES epic_outcome_revisions(epic_id, version));
+            CREATE TABLE IF NOT EXISTS epic_outcome_applied_requests (
+                request_id TEXT PRIMARY KEY, epic_id TEXT NOT NULL REFERENCES epics(id),
+                request_hash TEXT NOT NULL);
+            """);
+        StoreSchemaVersions.UpgradeToCurrent(conn, StoreSchemaRegistry.Portfolio);
     }
 
-    private SqliteConnection OpenConnection()
+    private SqliteConnection OpenConnection() => OpenConnection(_mode);
+
+    private SqliteConnection OpenConnection(SqliteOpenMode mode)
     {
-        var conn = new SqliteConnection(ConnectionString);
+        var conn = new SqliteConnection(CreateConnectionString(_dbPath, mode));
         conn.Open();
         RunNonQuery(conn, "PRAGMA busy_timeout=30000");
         RunNonQuery(conn, "PRAGMA foreign_keys=ON");
@@ -877,12 +922,15 @@ public sealed class PortfolioStore
         return epics;
     }
 
-    private static async Task<PortfolioEpic?> ResolveEpicAsync(SqliteConnection conn, string idOrTitle, CancellationToken cancellationToken)
+    private static async Task<PortfolioEpic?> ResolveEpicAsync(SqliteConnection conn, string idOrTitle,
+        CancellationToken cancellationToken, bool includeDescription = true)
     {
         var matches = new List<PortfolioEpic>();
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT id, title, project_id, created_at, created_by, updated_at, updated_by, description
+        // Membership lookup also works on older stores that predate the description column.
+        var description = includeDescription ? "description" : "NULL";
+        cmd.CommandText = $"""
+            SELECT id, title, project_id, created_at, created_by, updated_at, updated_by, {description}
             FROM epics
             WHERE id LIKE $prefix OR title = $title COLLATE NOCASE
             ORDER BY CASE WHEN title = $title COLLATE NOCASE THEN 0 ELSE 1 END, title COLLATE NOCASE
@@ -931,7 +979,7 @@ public sealed class PortfolioStore
 
     private static async Task RequireEpicAsync(SqliteConnection conn, string epicId, CancellationToken cancellationToken)
     {
-        if (await ResolveEpicAsync(conn, epicId, cancellationToken) is null)
+        if (await ResolveEpicAsync(conn, epicId, cancellationToken, includeDescription: false) is null)
             throw new InvalidOperationException($"Epic '{epicId}' was not found.");
     }
 

@@ -116,6 +116,25 @@ public static class GateHeartbeatArtifacts
         return Path.Combine(directory, $"{fileName}-{hash}{extension}");
     }
 
+    // Key each mirror by its primary heartbeat so terminal updates cannot overwrite a sibling run.
+    internal static string? ResolveStableSlotHeartbeatMirrorPath(
+        DotnetBuildEnvironment? environment,
+        string primaryHeartbeatPath,
+        DotnetBuildStorageRoot storageRoot)
+    {
+        if (environment?.BuildPermitIndex is not { } slotIndex ||
+            slotIndex < 0 ||
+            slotIndex >= DotnetBuildEnvironmentManager.StableSlotCount)
+        {
+            return null;
+        }
+
+        var stableSlotPath = GetStableSlotPath(slotIndex, storageRoot);
+        return primaryHeartbeatPath.Equals(stableSlotPath, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : GetRunScopedStableSlotPath(slotIndex, primaryHeartbeatPath, storageRoot);
+    }
+
     public static string GetManualPath(string worktreePath) =>
         Path.Combine(worktreePath, ".orchestrator", FileName);
 

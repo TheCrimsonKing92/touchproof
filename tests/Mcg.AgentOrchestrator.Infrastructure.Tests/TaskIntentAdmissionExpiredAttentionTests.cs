@@ -27,7 +27,7 @@ public sealed class TaskIntentAdmissionExpiredAttentionTests
         Assert.Equal(f.Goal.Id.Value, item.GoalId);
         Assert.Equal("task-intent-admission-expired:" + intent.Id, item.CorrelationKey);
         Assert.Contains(intent.Verb, item.Subject);
-        Assert.Contains("task-intent-admission-expired", item.Subject);
+        Assert.Contains("task-intent-admission-expired (wall-ceiling)", item.Subject);
         Assert.Contains(intent.Id, item.Body);
         Assert.Contains("Task 1 (" + f.Goal.Tasks.Single().Id.Value + ")", item.Body);
 
@@ -45,8 +45,8 @@ public sealed class TaskIntentAdmissionExpiredAttentionTests
         var original = Assert.Single(await f.Attention.GetAttentionQueueAsync());
         var rejected = (await f.Store.GetAsync(intent.Id))!;
 
-        var first = TaskIntentAdmissionExpiredAttention.Raise(f.Attention, f.Goal, rejected);
-        var second = TaskIntentAdmissionExpiredAttention.Raise(f.Attention, f.Goal, rejected);
+        var first = TaskIntentAdmissionExpiredAttention.Raise(f.Attention, f.Goal, rejected, TaskIntentAdmissionBound.WallCeiling);
+        var second = TaskIntentAdmissionExpiredAttention.Raise(f.Attention, f.Goal, rejected, TaskIntentAdmissionBound.WallCeiling);
 
         Assert.Equal(original.Id, first.Id);
         Assert.Equal(first.Id, second.Id);
@@ -183,8 +183,8 @@ public sealed class TaskIntentAdmissionExpiredAttentionTests
         var completed = await f.Store.GetAsync(intent.Id);
         Assert.NotNull(completed);
         Assert.Equal(OperatorIntentStatus.Rejected, completed.Status);
-        Assert.Equal("Rejected: task-intent-admission-expired.", completed.Outcome);
-        Assert.Equal($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} goal={f.Goal.Id.Value[..8]} result=rejected reason=task-intent-admission-expired",
+        Assert.Equal("Rejected: task-intent-admission-expired bound=wall-ceiling.", completed.Outcome);
+        Assert.Equal($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} goal={f.Goal.Id.Value[..8]} result=rejected reason=task-intent-admission-expired bound=wall-ceiling",
             Assert.Single(result.ProgressLines));
     }
 

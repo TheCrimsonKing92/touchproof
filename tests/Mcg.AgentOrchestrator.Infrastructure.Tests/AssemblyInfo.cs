@@ -57,10 +57,34 @@ public sealed class CliProcessEnvironmentCollection;
 [ProcessLocalTestCollection("The isolated build root and its leases are process-local; IsolatedDotnetRootFixture claims a separate root per test process.")]
 public sealed class IsolatedDotnetRootCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
 
-// Job Object accounting tests use process-wide worker job registries, real fake worker processes,
-// and slot-pinned gate processes; keep them serial and isolated from the host slot lanes.
+// Worker job registries, child-process lifetime and accounting, and slot-pinned gate processes.
 [Xunit.CollectionDefinition(TestCollections.JobAccounting, DisableParallelization = true)]
 public sealed class JobAccountingCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
+
+// Remote slot claims, executor health and offer ledgers, and remote transport scenarios.
+[Xunit.CollectionDefinition(TestCollections.GoalAcceptanceRemoteExecutorSlots, DisableParallelization = true)]
+public sealed class GoalAcceptanceRemoteExecutorSlotsCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
+
+// Candidate and baseline worktrees, baseline discovery, and their build and verdict caches.
+[Xunit.CollectionDefinition(TestCollections.GoalAcceptanceBaselineWorktrees, DisableParallelization = true)]
+public sealed class GoalAcceptanceBaselineWorktreesCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
+
+// Gate lane admission, permits, and scheduling evidence produced under the isolated build root.
+[Xunit.CollectionDefinition(TestCollections.GoalAcceptanceLaneScheduling, DisableParallelization = true)]
+public sealed class GoalAcceptanceLaneSchedulingCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
+
+internal static class JobAccountingCollectionFamily
+{
+    internal static IReadOnlySet<string> Members { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        TestCollections.JobAccounting,
+        TestCollections.GoalAcceptanceRemoteExecutorSlots,
+        TestCollections.GoalAcceptanceBaselineWorktrees,
+        TestCollections.GoalAcceptanceLaneScheduling
+    };
+
+    internal static bool Contains(string? collection) => collection is not null && Members.Contains(collection);
+}
 
 // The canary's capture-file handles are duplicated as inheritable across CreateProcessW, so concurrent
 // redirecting Process.Start calls can hold its log; see OwnedProcessGroup.cs lines 726-731.

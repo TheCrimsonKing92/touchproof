@@ -48,6 +48,8 @@ internal sealed partial class ConductorDriver
         var batchIdentity = new FindingEvidenceBatchIdentity(requestingTask.Id, telemetryCandidateSha,
             findingRoundFingerprint, batchBasisIdentity);
         FindingRoundBatchCoordinator.ResumeTerminalRefusals(this, goal, requestingTask, batchIdentity, execution, requestingFindings);
+        var nonExecutableIds = FindingRoundBatchCoordinator.ReadRequestSettlements(
+            goal, requestingTask, requestingFindings, execution, batchIdentity, out reusedRedDecision);
         var continuationFindingIds = new HashSet<string>(StringComparer.Ordinal);
         if (UsesQualifiedReviewerContinuation(goal, requestingTask) &&
             FindingEvidenceContinuationCoordinator.TrySelectFindingEvidenceContinuation(this, goal, requestingTask, out var continuation, out _))
@@ -80,7 +82,7 @@ internal sealed partial class ConductorDriver
         if (hasReviewerDecision && (!FindingRoundBatchAccounting.HasOpenBatch(goal, batchIdentity) ||
             FindingRoundBatchAccounting.Summarize(goal, requestingTask, batchIdentity, "reviewer-delivery").IsSettled))
         {
-            decision = reviewerDecision;
+            decision = reusedRedDecision ?? reviewerDecision;
             return true;
         }
 
@@ -91,14 +93,12 @@ internal sealed partial class ConductorDriver
                 requestingFindings, candidateSha,
                 new(requestingTask.Id, telemetryCandidateSha, findingRoundFingerprint, batchBasisIdentity),
                 _recordFindingEvidenceRequestDispositions, _recordFindingEvidenceSuppressed);
-            if (requestingFindings.Length == 0) return false;
+            if (requestingFindings.Length == 0 && reusedRedDecision is null) return false;
         }
 
         var preTesterCoverage = PreTesterCoverageComposition.ReadCoverage(this, goal, telemetryCandidateSha, executionBasisIdentity);
         var groups = new List<FindingEvidenceRequestGroup>();
         var repositoryTargets = new Dictionary<string, KeyedRepositoryEvidenceTarget>(StringComparer.Ordinal);
-        var nonExecutableIds = FindingRoundBatchAccounting.NonExecutableFindingIds(goal,
-            new(requestingTask.Id, telemetryCandidateSha, findingRoundFingerprint, batchBasisIdentity));
         var normalizationRefused = false;
         var reusedGreenReceipt = false;
         var reattachedReceiptIds = new List<string>();
@@ -630,6 +630,6 @@ internal sealed partial class ConductorDriver
             Owner = decision.HoldOwner == ConductorHoldOwner.None &&
                 kind == ConductorParallelAcceptanceAttemptDecisionKind.Running
                 ? ConductorHoldOwner.BackgroundAttempt
-                : decision.HoldOwner
+                : decision.HoldOwner, WakeCondition = decision.WakeCondition
         };
 }

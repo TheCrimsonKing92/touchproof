@@ -167,10 +167,108 @@ public sealed class GateHostSamplerAttributionTests : IDisposable
     }
 
     [Fact]
+    public void PairedReadTimestampsDivideBusyDeltaByCounterInterval()
+    {
+        const int callbackSeconds = 5;
+        var clock = new ManualClock();
+        var processorCount = (ulong)Environment.ProcessorCount;
+        // The baseline midpoint is at 20 ms and the delayed counter's midpoint is at 15001.5 ms.
+        var busyDelta = processorCount * (ulong)TimeSpan.FromMilliseconds(14_981.5).Ticks;
+        var window = TimeSpan.FromMilliseconds(3);
+        var reads = new Queue<Func<GateHostSampler.HostReading>>([
+            () => ReadCpu(clock, 0, TimeSpan.FromMilliseconds(40)),
+            () => ReadCpu(clock, busyDelta, window, TimeSpan.FromSeconds(10)),
+            () => ReadCpu(clock, busyDelta, TimeSpan.Zero)
+        ]);
+        var native = new FakeNative(clock, () => reads.Dequeue()());
+        var sampler = new GateHostSampler(clock, native, (_, _) => { });
+        using var probe = QuietHostHealthProbe();
+        using var accountant = AcceptanceGatePhaseAccountant.Start(clock, null, _ => { });
+        using var capture = LaunchLockTelemetry.BeginCapture();
+        var gate = sampler.Register("samples.jsonl", "paired", accountant, capture);
+        clock.Advance(callbackSeconds);
+        sampler.Complete(gate, "completed");
+
+        var sample = Assert.Single(gate.Samples.Rows);
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddSeconds(callbackSeconds), sample.ObservedAt);
+        Assert.True(busyDelta / (double)TimeSpan.FromSeconds(callbackSeconds).Ticks > processorCount);
+        Assert.False(sample.Flags.HasFlag(GateHostSampleFlags.CpuUnavailable));
+        Assert.Equal(processorCount * 1000, sample.BusyMillicores);
+        Assert.Equal(window, sample.CpuReadWindow);
+        using var json = JsonDocument.Parse(sample.Serialize());
+        Assert.Equal("0000000000000003.0000", json.RootElement.GetProperty("cpuReadWindowMs").GetString());
+    }
+
+    [Fact]
+    public void WideReadWindowAndOverCapacityBusyAreFlaggedAndExcludedFromPercentiles()
+    {
+        var clock = new ManualClock();
+        var keptWindow = TimeSpan.FromMilliseconds(50) - TimeSpan.FromTicks(1);
+        var wideWindow = TimeSpan.FromMilliseconds(50) + TimeSpan.FromTicks(1);
+        const ulong interval = TimeSpan.TicksPerSecond;
+        var excessiveCores = (ulong)Environment.ProcessorCount + 2;
+        var busyTicks = 0ul;
+        var readWindow = keptWindow;
+        var native = new FakeNative(clock, () => ReadCpu(clock, busyTicks, readWindow));
+        var sampler = new GateHostSampler(clock, native);
+        var lines = new List<string>();
+        var ledger = new GateHostSampleLedger("samples.jsonl", clock, (_, batch) => lines.AddRange(batch));
+        var gate = ledger.BeginGate("exclusions");
+        using var capture = LaunchLockTelemetry.BeginCapture();
+        using var observation = sampler.BeginObservation(gate.AttemptKey, capture, clock.GetTimestamp());
+
+        // With 19 eligible rows, nearest-rank p95 selects the 750 millicore peak.
+        // Including the zero-valued wide row makes it select 500 millicores instead.
+        const int additionalKeptSamples = 15;
+        for (var i = 0; i < additionalKeptSamples; i++)
+            gate.Rows.Add(Sample(interval / 2, keptWindow));
+
+        var kept = Sample(interval / 2, keptWindow);
+        var excessive = Sample(excessiveCores * interval, keptWindow);
+        var afterExcessive = Sample(interval / 4, keptWindow);
+        var wide = Sample(interval, wideWindow);
+        var reprime = Sample(interval, keptWindow);
+        var recovered = Sample(interval * 3 / 4, keptWindow);
+        var atBound = Sample(0, TimeSpan.FromMilliseconds(50));
+
+        Assert.False(kept.Flags.HasFlag(GateHostSampleFlags.CpuUnavailable));
+        Assert.Equal(keptWindow, kept.CpuReadWindow);
+        Assert.Equal(500ul, kept.BusyMillicores);
+        Assert.True(excessive.Flags.HasFlag(GateHostSampleFlags.CpuUnavailable));
+        Assert.Equal(keptWindow, excessive.CpuReadWindow);
+        Assert.Equal(excessiveCores * 1000, excessive.BusyMillicores);
+        Assert.False(afterExcessive.Flags.HasFlag(GateHostSampleFlags.CpuUnavailable));
+        Assert.True(wide.Flags.HasFlag(GateHostSampleFlags.CpuUnavailable));
+        Assert.Equal(wideWindow, wide.CpuReadWindow);
+        Assert.True(reprime.Flags.HasFlag(GateHostSampleFlags.CpuUnavailable));
+        Assert.False(recovered.Flags.HasFlag(GateHostSampleFlags.CpuUnavailable));
+        Assert.Equal(750ul, recovered.BusyMillicores);
+        Assert.False(atBound.Flags.HasFlag(GateHostSampleFlags.CpuUnavailable));
+
+        gate.Rows.AddRange([kept, excessive, afterExcessive, wide, reprime, recovered]);
+        ledger.Complete(gate, atBound, "completed", observation.InitialProcessCount,
+            TimeSpan.FromSeconds(additionalKeptSamples + 7));
+        using var summary = JsonDocument.Parse(lines[^1]);
+        var busy = summary.RootElement.GetProperty("resources").GetProperty("busyMillicores");
+        Assert.Equal(750ul, busy.GetProperty("peak").GetUInt64());
+        Assert.Equal(750ul, busy.GetProperty("p95").GetUInt64());
+
+        GateHostSampleRow Sample(ulong busyDelta, TimeSpan window)
+        {
+            clock.AdvanceWithoutTimers(TimeSpan.FromSeconds(1) - readWindow);
+            busyTicks += busyDelta;
+            readWindow = window;
+            var now = clock.GetTimestamp();
+            var observedAt = clock.GetUtcNow();
+            return observation.TakeSample(clock, native.ReadHost(), now, observedAt, null, false);
+        }
+    }
+
+    [Fact]
     public void FailedLedgerAppendStillPublishesGateOutcomeAndDisposesTimer()
     {
         var clock = new ManualClock();
-        var native = new FakeNative();
+        var native = new FakeNative(clock);
         var writes = 0;
         var sampler = new GateHostSampler(clock, native, (_, _) =>
         {
@@ -202,7 +300,7 @@ public sealed class GateHostSamplerAttributionTests : IDisposable
         GateHostSampler Sampler) CreateSampler()
     {
         var clock = new ManualClock();
-        var native = new FakeNative();
+        var native = new FakeNative(clock);
         var lines = new List<(string Path, string Line)>();
         var sampler = new GateHostSampler(clock, native, (path, batch) =>
             lines.AddRange(batch.Select(line => (path, line))));
@@ -228,14 +326,28 @@ public sealed class GateHostSamplerAttributionTests : IDisposable
         return samples.ToArray();
     }
 
-    private sealed class FakeNative : GateHostSampler.INativeReader
+    private static GateHostSampler.HostReading ReadCpu(ManualClock clock, ulong busyTicks, TimeSpan window,
+        TimeSpan delay = default)
+    {
+        clock.AdvanceWithoutTimers(delay);
+        var start = clock.GetTimestamp();
+        clock.AdvanceWithoutTimers(window);
+        return new(busyTicks, true, 10, 20, CpuReadStartedTimestamp: start, CpuReadEndedTimestamp: clock.GetTimestamp());
+    }
+
+    private sealed class FakeNative(ManualClock clock, Func<GateHostSampler.HostReading>? readHost = null)
+        : GateHostSampler.INativeReader
     {
         public int JobsOpened { get; private set; }
         public int JobsDisposed { get; private set; }
         public int HostReads { get; private set; }
         public int JobReads { get; private set; }
 
-        public GateHostSampler.HostReading ReadHost() => new((ulong)++HostReads, true, 10, 20);
+        public GateHostSampler.HostReading ReadHost()
+        {
+            HostReads++;
+            return readHost?.Invoke() ?? ReadCpu(clock, (ulong)HostReads, TimeSpan.Zero);
+        }
 
         public GateHostSampler.IJobReader OpenJob(string? name)
         {
@@ -285,8 +397,10 @@ public sealed class GateHostSamplerAttributionTests : IDisposable
                 timer.Due = null;
                 timer.Fire();
             }
-            _now = target;
+            _now = Math.Max(_now, target);
         }
+
+        internal void AdvanceWithoutTimers(TimeSpan duration) => _now += duration.Ticks;
 
         internal sealed class Timer(ManualClock owner, TimerCallback callback, object? state) : ITimer
         {

@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection(TestCollections.JobAccounting)]
+[Collection(TestCollections.GoalAcceptanceLaneScheduling)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class AcceptanceOverlappedCheckSchedulingTests
     : GoalAcceptanceVerifierDotnetBuildSlotTests

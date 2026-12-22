@@ -29,6 +29,8 @@ internal sealed partial class OperatorIntentCoordinator
     internal Func<Goal, GoalLifecycleState>? ResolveLifecycleState { get; init; }
     internal Func<GoalId, GoalPromotionFact?>? ReadPromotionFact { get; init; }
     private readonly Func<DateTimeOffset> _utcNow;
+    private readonly int _ticksExaminedLimit;
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, HashSet<string>> _tickExaminations = new();
     private readonly Func<GoalId, string?>? _goalHeadResolver;
     private readonly Func<GoalId, string, string?>? _policyChangeFingerprintResolver;
     private readonly OperatorIntentAdjudication? _adjudication;
@@ -62,8 +64,11 @@ internal sealed partial class OperatorIntentCoordinator
         Func<GoalId, bool>? hasLiveAcceptanceAttempt = null,
         Func<Goal, PassedGateHold?>? passedGateHold = null,
         Func<Goal, PassedGateHold, string, bool>? requestPassedGateRegate = null,
-        string? orchestratorDirectory = null)
+        string? orchestratorDirectory = null,
+        int ticksExaminedLimit = TaskIntentAdmissionLimits.DefaultTicksExaminedLimit)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ticksExaminedLimit);
+        _ticksExaminedLimit = ticksExaminedLimit;
         _store = store;
         _orchestratorDirectory = orchestratorDirectory;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
@@ -146,6 +151,7 @@ internal sealed partial class OperatorIntentCoordinator
                 workspace.IntegrationBranch, (g, t, n, k, c) => throw new InvalidOperationException("Intent application cannot retry integration."),
                 _ => throw new InvalidOperationException("Intent application cannot dispatch integration."), statePath: workspace.SqliteStatePath),
             GateCancellation = new(solo, grouped, events),
+            MainFix = new([solo, OwnedChildAttemptCoordinatorFactory.CreateFocusedEvidence(workspace, null)], grouped, workspace),
             AttributionResolution = new(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName),
                 goal => ConductorGitRevisionReader.TryReadGoalPair(workspace.ExecutionDirectory, workspace.IntegrationBranch, goal.Id)),
             LandingRepair = new(workspace, OrchestratorProjectRegistry.CreateDefault()),
@@ -209,8 +215,12 @@ internal sealed partial class OperatorIntentCoordinator
         _pendingCompletions.Count > 0 || ListActionableGoalIds().Count > 0 ||
         _store.ListActionableSummariesAsync([OperatorIntentScopes.Workspace]).GetAwaiter().GetResult().Count > 0;
 
-    public IReadOnlyList<OperatorIntentRecord> CaptureGoalBatch() =>
-        _store.CaptureGoalBatchAsync(ClaimOwner).GetAwaiter().GetResult();
+    public IReadOnlyList<OperatorIntentRecord> CaptureGoalBatch()
+    {
+        if (_store is SqliteOperatorIntentStore sqlite)
+            sqlite.ReplaySuppressionWithdrawals();
+        return _store.CaptureGoalBatchAsync(ClaimOwner).GetAwaiter().GetResult();
+    }
 
     internal bool HasPendingCompletion(string goalId) =>
         _pendingCompletions.TryGetValue(goalId, out var pending) && pending.Count > 0;
@@ -267,7 +277,10 @@ internal sealed partial class OperatorIntentCoordinator
         var rejectedAdjudication = false;
         var lines = new List<string>();
         var appliedVerbs = new List<string>();
-        (string IntentId, string Note)? pendingWait = null;
+        var tickIdentity = ConductorTickStepLedger.CurrentTickIdentity;
+        var examinedThisTick = tickIdentity is null ? null : _tickExaminations.GetOrCreateValue(tickIdentity);
+        (string IntentId, string Note, (string Status, string? Attempt)? Snapshot)? pendingWait = null;
+        OperatorIntentRecord? unapplied = null;
         for (var count = 0; count < MaxIntentsPerGoalPerTick; count++)
         {
             var intent = (intentIds is not null
@@ -315,19 +328,27 @@ internal sealed partial class OperatorIntentCoordinator
             // Reconcile persisted effects before expiry: a crash after goal persistence is Applied,
             // even when its original admission deadline has passed. Only this goal-state owner expires
             // requests; dispatch never drops protection while an applier could still mutate the goal.
-            if (intent.AdmissionExpiresAt is { } deadline && deadline <= _utcNow())
+            var taskSnapshot = ReadTaskSnapshot(goal, intent);
+            var now = _utcNow();
+            if (EvaluateAdmissionBound(kernel, goal, intent, taskSnapshot, examinedThisTick, now) is { } bound)
             {
+                var token = bound.Token();
                 _store.CompleteAsync(intent.Id, ClaimOwner, OperatorIntentStatus.Rejected,
-                    "Rejected: task-intent-admission-expired.", _utcNow()).GetAwaiter().GetResult();
+                    $"Rejected: task-intent-admission-expired bound={token}.", now).GetAwaiter().GetResult();
                 if (_decisions is not null)
-                    TaskIntentAdmissionExpiredAttention.Raise(_decisions, goal, intent);
-                lines.Add($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} goal={goal.Id.Value[..8]} result=rejected reason=task-intent-admission-expired");
+                    TaskIntentAdmissionExpiredAttention.Raise(_decisions, goal, intent, bound);
+                lines.Add($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} goal={goal.Id.Value[..8]} result=rejected reason=task-intent-admission-expired bound={token}");
                 continue;
             }
+
+            if (intent.AdmissionExpiresAt.HasValue && intent.SubmittedTaskStatus is null &&
+                taskSnapshot is { } snapshot && _store is SqliteOperatorIntentStore sqliteStore)
+                sqliteStore.CaptureMissingSubmissionSnapshotAsync(intent.Id, ClaimOwner, snapshot).GetAwaiter().GetResult();
 
             if (!OperatorIntentBatchPolicy.CanJoinPass(appliedVerbs, intent))
             {
                 // Keep the claim for the next tick, after this batch is durable.
+                unapplied = intent;
                 break;
             }
 
@@ -345,6 +366,7 @@ internal sealed partial class OperatorIntentCoordinator
                     {
                         // Keep the claim retryable when only the lifecycle rule is unresolved.
                         lines.Add($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} goal={goal.Id.Value[..8]} result=retryable reason=lifecycle-read-failed detail={Sanitize(ex.Message)}");
+                        unapplied = intent;
                         break;
                     }
                 }
@@ -354,8 +376,12 @@ internal sealed partial class OperatorIntentCoordinator
                 if (retryClarification is RetryClarificationHandling.AwaitingExistingAnswer or
                     RetryClarificationHandling.AwaitingNewAnswer or RetryClarificationHandling.AwaitingOtherHumanInput)
                 {
-                    pendingWait = (intent.Id, BuildRetryWaitNote(retryClarification, blockers));
-                    if (TryApplyQueuedAnswer(kernel, goal, lines, out var answerMutated, retryAnswerIds ?? intentIds))
+                    var answered = TryApplyQueuedAnswer(kernel, goal, lines, out var answerMutated, retryAnswerIds ?? intentIds);
+                    var afterWait = ReadTaskSnapshot(kernel.GetGoal(goal.Id), intent);
+                    pendingWait = (intent.Id, BuildRetryWaitNote(retryClarification, blockers),
+                        afterWait != taskSnapshot ? afterWait : null);
+                    unapplied = intent;
+                    if (answered)
                     {
                         mutated |= answerMutated || retryClarification == RetryClarificationHandling.AwaitingNewAnswer;
                         break;
@@ -419,6 +445,7 @@ internal sealed partial class OperatorIntentCoordinator
                 preserveHold = (appliedVerbs.Count == 0 || preserveHold) &&
                     OwnerQuestionAnswerHoldPreservation.ShouldPreserve(goal.CurrentHold, intent);
                 lines.Add($"OPERATOR_INTENT id={intent.Id} verb=answer goal={goal.Id.Value[..8]} result=retryable reason={Sanitize(ex.Message)}");
+                unapplied = intent;
                 break;
             }
             catch (Exception ex)
@@ -443,7 +470,18 @@ internal sealed partial class OperatorIntentCoordinator
 
         // A failed note write must propagate, rather than reject the held retry.
         if (pendingWait is { } wait)
-            _store.RecordWaitAsync(wait.IntentId, ClaimOwner, wait.Note).GetAwaiter().GetResult();
+        {
+            if (wait.Snapshot is { } snapshot && _store is SqliteOperatorIntentStore sqliteStore)
+                sqliteStore.RecordWaitAsync(wait.IntentId, ClaimOwner, wait.Note, snapshot).GetAwaiter().GetResult();
+            else
+                _store.RecordWaitAsync(wait.IntentId, ClaimOwner, wait.Note).GetAwaiter().GetResult();
+        }
+        if (unapplied is { AdmissionExpiresAt: not null } && examinedThisTick is not null &&
+            !examinedThisTick.Contains(unapplied.Id) && _store is SqliteOperatorIntentStore examinationStore)
+        {
+            examinationStore.RecordExaminationAsync(unapplied.Id, ClaimOwner).GetAwaiter().GetResult();
+            examinedThisTick.Add(unapplied.Id);
+        }
 
         return new OperatorIntentExecutionResult(mutated, lines)
         {
@@ -451,6 +489,57 @@ internal sealed partial class OperatorIntentCoordinator
             PreserveGoalHold = appliedVerbs.Contains(OperatorIntentVerbs.TaskGraphRepair) || preserveHold,
             OnlyDismissedHumanInput = appliedVerbs is [OperatorIntentVerbs.HumanInputDismiss]
         };
+    }
+
+    private static (string Status, string? Attempt)? ReadTaskSnapshot(Goal goal, OperatorIntentRecord intent) =>
+        intent.TaskId is { } taskId && goal.Tasks.FirstOrDefault(task => task.Id.Value == taskId) is { } task
+            ? (task.Status.ToString(), TaskIntentAdmissionLimits.AttemptKey(task.LastDispatch?.DispatchedAt))
+            : null;
+
+    private TaskIntentAdmissionBound? EvaluateAdmissionBound(AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent,
+        (string Status, string? Attempt)? snapshot, HashSet<string>? examinedThisTick, DateTimeOffset now)
+    {
+        if (intent.SubmittedTaskStatus is { } submittedStatus &&
+            snapshot != (submittedStatus, intent.SubmittedTaskAttempt) &&
+            !WasRestoredAfterRetryClarification(kernel, goal, intent, snapshot))
+            return TaskIntentAdmissionBound.TaskChanged;
+        // Charge only a tick that left the intent unapplied. A repeat visit in that tick
+        // can still apply it, even when that tick consumed the last examination.
+        if (intent.TicksExamined >= _ticksExaminedLimit && examinedThisTick?.Contains(intent.Id) != true)
+            return TaskIntentAdmissionBound.TicksExamined;
+        return intent.AdmissionExpiresAt is { } ceiling && ceiling <= now ? TaskIntentAdmissionBound.WallCeiling : null;
+    }
+
+    private static bool WasRestoredAfterRetryClarification(AgentOrchestratorKernel kernel, Goal goal,
+        OperatorIntentRecord intent, (string Status, string? Attempt)? snapshot)
+    {
+        if (intent.Verb != OperatorIntentVerbs.Retry || intent.TaskId is null ||
+            intent.SubmittedTaskStatus != nameof(WorkTaskStatus.WaitingForHuman) ||
+            snapshot is not { } current || current.Attempt != intent.SubmittedTaskAttempt)
+            return false;
+
+        var taskId = new TaskId(intent.TaskId);
+        var clarification = FindRetryCauseClarification(kernel, goal.Id, taskId, RetryCauseFingerprint(intent));
+        if (clarification?.AuthoritativeAnswer is not { } answer)
+            return false;
+
+        // The last blocking answer can restore the same attempt after the retry's own
+        // question was answered. Require the restoration to still be the latest task change.
+        var lastChange = goal.Timeline.LastOrDefault(item => item.TaskId == taskId && item.Kind is
+            ProgressKind.TaskUpdated or ProgressKind.TaskStarted or ProgressKind.TaskCompleted or ProgressKind.TaskFailed or
+            ProgressKind.TaskDispatchRecorded or ProgressKind.TaskProcessStarted or ProgressKind.TaskRetried or
+            ProgressKind.TaskCancelled or ProgressKind.TaskDelegated or ProgressKind.TaskRedelegated or
+            ProgressKind.TaskSubscriptionLimitReviewAcknowledged);
+        if (lastChange is not { Kind: ProgressKind.TaskUpdated } || lastChange.OccurredAt < answer.AnsweredAt)
+            return false;
+        if (lastChange.Message == $"Human input resolved; restored task status to {current.Status}.")
+            return true;
+
+        // Redispatch restoration names the refused dispatch in the timeline event.
+        return current.Status == nameof(WorkTaskStatus.Assigned) &&
+            goal.FindTask(taskId).RetryAdmissionHistory.Any(receipt =>
+                receipt.Decision == RetryAdmissionDecision.Prevented &&
+                lastChange.Message == $"Human input resolved; returned task to Assigned for redispatch; abandoned unstarted dispatch {receipt.LinkedDispatchAt:O} whose start retry admission refused.");
     }
 
     private static bool ShouldPreserveRecoveryHold(GoalHoldState? hold, OperatorIntentRecord intent) =>
@@ -800,7 +889,7 @@ internal sealed partial class OperatorIntentCoordinator
             throw new InvalidOperationException("Operator retry intent is missing its task identity.");
 
         var taskId = new TaskId(intent.TaskId);
-        var blockerFingerprint = $"operator-retry-cause:{intent.Id}";
+        var blockerFingerprint = RetryCauseFingerprint(intent);
         var clarification = FindRetryCauseClarification(kernel, goal.Id, taskId, blockerFingerprint);
         if (clarification is null)
         {
@@ -885,6 +974,8 @@ internal sealed partial class OperatorIntentCoordinator
         });
         return $"Held: {reason}; {string.Join("; ", requests)}.";
     }
+
+    private static string RetryCauseFingerprint(OperatorIntentRecord intent) => $"operator-retry-cause:{intent.Id}";
 
     private static HumanInputRequest? FindRetryCauseClarification(
         AgentOrchestratorKernel kernel,

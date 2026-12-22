@@ -106,28 +106,28 @@ internal static class GoalAcceptanceVerifierCaptureCustody
             cancellationToken, capturePublicationInterval).ConfigureAwait(false);
     }
 
-    internal static async Task<IReadOnlyList<CaptureLimitResult>> CompleteCaptureDrainsAsync(
+    internal static Task<AcceptanceCaptureDrainCompletion> CompleteCaptureDrainsAsync(
         RegisteredOwnedProcess process,
         Task<CaptureLimitResult>[] captureDrains,
         CancellationTokenSource captureDrainCts,
-        IReadOnlyList<Stream> captureSources)
-    {
-        try
-        {
-            return await Task.WhenAll(captureDrains)
-                .WaitAsync(GoalAcceptanceVerifier.CaptureDrainTimeout)
-                .ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            await captureDrainCts.CancelAsync().ConfigureAwait(false);
-            try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
-            DisposeCaptureSources(captureSources);
-            return await Task.WhenAll(captureDrains)
-                .WaitAsync(GoalAcceptanceVerifier.CaptureDrainTimeout)
-                .ConfigureAwait(false);
-        }
-    }
+        IReadOnlyList<Stream> captureSources,
+        string? commandLine,
+        string[] capturePaths) =>
+        CompleteCaptureDrainsAsync(
+            captureDrains, captureDrainCts, captureSources, commandLine, capturePaths,
+            () => process.Kill(entireProcessTree: true), GoalAcceptanceVerifier.CaptureDrainTimeout, Console.Out);
+
+    internal static Task<AcceptanceCaptureDrainCompletion> CompleteCaptureDrainsAsync(
+        Task<CaptureLimitResult>[] captureDrains,
+        CancellationTokenSource captureDrainCts,
+        IReadOnlyList<Stream> captureSources,
+        string? commandLine,
+        string[] capturePaths,
+        Action killProcessTree,
+        TimeSpan drainTimeout,
+        TextWriter diagnostics) =>
+        AcceptanceCaptureDrainCompletion.CompleteAsync(
+            captureDrains, captureDrainCts, captureSources, commandLine, capturePaths, killProcessTree, drainTimeout, diagnostics);
 
     internal static async Task CancelCaptureDrainsAsync(
         CancellationTokenSource captureDrainCts,

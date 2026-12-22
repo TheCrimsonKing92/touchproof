@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static GoalAcceptanceVerifierDotnetBuildSlotTestsTrustedBaselineDiscovery;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceLaneScheduling)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class StructuralCoverageVerifierPermitWaitTests : GoalAcceptanceVerifierTestBase
 {
@@ -21,6 +21,9 @@ public sealed class StructuralCoverageVerifierPermitWaitTests : GoalAcceptanceVe
         TestOverrides.ResolveMainWorktreePathForTests = _ => mainRoot;
         TestOverrides.ResolveDeletedTestFilesForTests = _ => [];
         TestOverrides.StructuralCoveragePermitWaitBound = TimeSpan.FromSeconds(1);
+        var permitClock = new RecordingTimeProvider();
+        TestOverrides.StructuralCoveragePermitWaitClockForTests = permitClock;
+        TestOverrides.StructuralCoveragePermitWaitSleepForTests = permitClock.Advance;
         TestOverrides.OnBuildArtifactIoRetryLeaseReleasedForTests = () =>
             holder = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
                 observedEnvironment = DotnetBuildEnvironmentManager.ResolveGoalEnvironment(goalId, storage));
@@ -85,6 +88,9 @@ public sealed class StructuralCoverageVerifierPermitWaitTests : GoalAcceptanceVe
         TestOverrides.ResolveMainWorktreePathForTests = _ => mainRoot;
         TestOverrides.ResolveDeletedTestFilesForTests = _ => [];
         TestOverrides.StructuralCoveragePermitWaitBound = TimeSpan.FromSeconds(1);
+        var permitClock = new RecordingTimeProvider();
+        TestOverrides.StructuralCoveragePermitWaitClockForTests = permitClock;
+        TestOverrides.StructuralCoveragePermitWaitSleepForTests = permitClock.Advance;
         TestOverrides.OnTrustedMainBaselineBuildStartingForTests = _ =>
             holder = DotnetBuildEnvironmentManager.AcquireLeaseExecutionPermit(
                 observedEnvironment = DotnetBuildEnvironmentManager.ResolveGoalEnvironment(goalId, storage));

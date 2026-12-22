@@ -254,7 +254,17 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
                 CompleteAttempt(scenario, coordinator, attempt);
             else if (state == "reconciled")
             {
-                coordinator.MarkReconciled(attempt);
+                Assert.Equal(attempt.AttemptId,
+                    coordinator.ReadLiveFocusedReceiptAttempt(scenario.Goal.Id, attempt.FocusedEvidenceReceiptId!, candidateSha)?.AttemptId);
+                var candidate = ConductorParallelAcceptanceCandidate.Create(scenario.Goal, 0, [], branchHeadSha: candidateSha);
+                coordinator.RunAttemptForTests(attempt, candidate, ConductorAutonomyPolicy.Conservative,
+                    (_, _, _, _, _) => throw new OperationCanceledException("Attempt cancelled before publishing evidence."));
+                var cancelled = Assert.IsType<ConductorParallelAcceptanceAttempt>(coordinator.TryReadLatest(scenario.Goal.Id.Value));
+                Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Cancelled, cancelled.Outcome);
+                Assert.NotNull(cancelled.CompletedAt);
+                Assert.Null(cancelled.ReconciledAt);
+                Assert.False(File.Exists(cancelled.ResultPath));
+                coordinator.MarkReconciled(cancelled);
                 Assert.NotNull(coordinator.TryReadLatest(scenario.Goal.Id.Value)!.ReconciledAt);
             }
             else if (state == "build-slot-blocked")

@@ -19,11 +19,17 @@ internal static class AcceptanceLaneSortEstimate
     internal static double Resolve(
         double? currentHashMedian,
         IReadOnlyList<double> nameSamples,
-        double manifestEstimate)
+        double manifestEstimate,
+        double? packerWallSeconds = null)
     {
         if (currentHashMedian is { } observed && double.IsFinite(observed) && observed > 0)
         {
             return observed;
+        }
+
+        if (packerWallSeconds is { } wall && double.IsFinite(wall) && wall > 0)
+        {
+            return wall;
         }
 
         Span<double> validSamples = stackalloc double[nameSamples.Count];

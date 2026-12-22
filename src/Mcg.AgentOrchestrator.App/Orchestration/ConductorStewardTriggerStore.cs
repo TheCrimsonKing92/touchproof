@@ -20,6 +20,8 @@ internal sealed record ConductorStewardReadyRound(
 
 internal sealed class ConductorStewardTriggerStore
 {
+    internal const string SupersededOutcome = "trigger-superseded";
+
     private readonly string _connectionString;
 
     public ConductorStewardTriggerStore(string path)
@@ -46,29 +48,55 @@ internal sealed class ConductorStewardTriggerStore
         command.Parameters.AddWithValue("$key", key);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return true;
-        return !reader.IsDBNull(0) && reader.GetString(0) == "route-applied" && reader.GetInt64(1) == 0;
+        if (reader.IsDBNull(0)) return false;
+        var outcome = reader.GetString(0);
+        return outcome == SupersededOutcome || (outcome == "route-applied" && reader.GetInt64(1) == 0);
     }
 
     internal ConductorStewardStoredTrigger Observe(ConductorStewardTrigger trigger)
     {
+        var key = KeyFor(trigger);
+        var json = JsonSerializer.Serialize(trigger);
+        var occurred = trigger.OccurredAt.ToString("O");
         using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
         using (var insert = connection.CreateCommand())
         {
+            insert.Transaction = transaction;
             insert.CommandText = """
                 INSERT OR IGNORE INTO steward_triggers
                 (key, goal_id, task_id, candidate_sha, kind, trigger_json, first_occurrence, status)
                 VALUES ($key, $goal, $task, $sha, $kind, $json, $occurred, 'pending')
                 """;
-            insert.Parameters.AddWithValue("$key", KeyFor(trigger));
+            insert.Parameters.AddWithValue("$key", key);
             insert.Parameters.AddWithValue("$goal", trigger.GoalId);
             insert.Parameters.AddWithValue("$task", trigger.TaskId);
             insert.Parameters.AddWithValue("$sha", trigger.CandidateSha);
             insert.Parameters.AddWithValue("$kind", trigger.Kind.ToString());
-            insert.Parameters.AddWithValue("$json", JsonSerializer.Serialize(trigger));
-            insert.Parameters.AddWithValue("$occurred", trigger.OccurredAt.ToString("O"));
+            insert.Parameters.AddWithValue("$json", json);
+            insert.Parameters.AddWithValue("$occurred", occurred);
             insert.ExecuteNonQuery();
         }
-        return Get(connection, KeyFor(trigger))!;
+        var stored = Get(connection, key, transaction)!;
+        if (stored is { Status: "serviced", Outcome: SupersededOutcome } &&
+            trigger.OccurredAt > stored.FirstOccurrence)
+        {
+            using var update = connection.CreateCommand();
+            update.Transaction = transaction;
+            update.CommandText = """
+                UPDATE steward_triggers
+                SET status = 'pending', outcome = NULL, intent_id = NULL, claimed_at = NULL,
+                    first_occurrence = $occurred, trigger_json = $json
+                WHERE key = $key
+                """;
+            update.Parameters.AddWithValue("$key", key);
+            update.Parameters.AddWithValue("$occurred", occurred);
+            update.Parameters.AddWithValue("$json", json);
+            update.ExecuteNonQuery();
+            stored = Get(connection, key, transaction)!;
+        }
+        transaction.Commit();
+        return stored;
     }
 
     internal ConductorStewardStoredTrigger? ClaimNext(DateTimeOffset now, IReadOnlySet<string> eligibleGoalIds)

@@ -24,7 +24,7 @@ public sealed class SlotFixtureCollectionGuardTests
         };
 
     [Xunit.Fact]
-    public void Live_users_have_job_accounting_or_current_named_exceptions()
+    public void Live_users_have_job_accounting_family_or_current_named_exceptions()
     {
         var repository = VerifiedRepositoryRoot.Find();
         // The guard and its private controls only inspect metadata; they never instantiate a slot fixture.
@@ -60,25 +60,35 @@ public sealed class SlotFixtureCollectionGuardTests
                      Assert.Single(candidates, type => type.Name == name))))
             Assert.Contains(expected, users);
         Assert.Empty(StaleExceptions(CollectionExceptions, candidates, users));
-        Assert.Empty(users.Where(type => DeclaredCollection(type) != TestCollections.JobAccounting &&
+        Assert.Empty(users.Where(type => !JobAccountingCollectionFamily.Contains(DeclaredCollection(type)) &&
             !CollectionExceptions.ContainsKey(type.Name)));
         var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(AcceptanceGateEngineSettings.Load(repository), repository).Lanes;
-        foreach (var user in users.Where(type => DeclaredCollection(type) == TestCollections.JobAccounting))
+        foreach (var user in users.Where(type => JobAccountingCollectionFamily.Contains(DeclaredCollection(type))))
             Assert.Contains(AcceptanceLaneMembership.LanesIncluding(lanes, user.FullName!),
                 lane => lane.Name.StartsWith("GoalAcceptanceVerifier ", StringComparison.Ordinal));
     }
 
     [Xunit.Fact]
-    public void Scenario_users_declare_job_accounting_and_use_build_slot_lane()
+    public void Remote_scenario_users_declare_remote_executor_slots_and_use_build_slot_lane()
     {
         var repository = VerifiedRepositoryRoot.Find();
         var lanes = AcceptanceInfrastructureLaneResolver.ResolveIdentity(AcceptanceGateEngineSettings.Load(repository), repository).Lanes;
         foreach (var type in ScenarioUsers)
         {
-            Assert.Equal(TestCollections.JobAccounting, DeclaredCollection(type));
+            Assert.Equal(TestCollections.GoalAcceptanceRemoteExecutorSlots, DeclaredCollection(type));
             Assert.StartsWith("GoalAcceptanceVerifier ", Assert.Single(
                 AcceptanceLaneMembership.LanesIncluding(lanes, type.FullName!)).Name);
         }
+    }
+
+    [Xunit.Fact]
+    public void Controls_reject_isolated_slot_user_outside_job_accounting_family()
+    {
+        var violations = FindViolations(
+            [typeof(Controls.OutsideFamilySlotUser), typeof(Controls.GoalAcceptanceVerifierDotnetBuildSlotTestsAttributedSlotUser),
+                .. ScenarioUsers], typeof(GoalAcceptanceVerifierDotnetBuildSlotTests), _ => null);
+        Assert.Equal(new[] { typeof(Controls.OutsideFamilySlotUser) }, violations);
+        Assert.False(JobAccountingCollectionFamily.Contains("JobAccountingRemote"));
     }
 
     [Xunit.Fact]
@@ -143,7 +153,7 @@ public sealed class SlotFixtureCollectionGuardTests
     // Pure detection: visibility is deliberately left to the live caller so hidden controls exercise it too.
     private static Type[] FindViolations(IReadOnlyList<Type> candidates, Type fixtureBase, Func<Type, string?> source) =>
         SlotFixtureUsers(candidates, fixtureBase, source)
-            .Where(type => !string.Equals(DeclaredCollection(type), TestCollections.JobAccounting, StringComparison.Ordinal))
+            .Where(type => !JobAccountingCollectionFamily.Contains(DeclaredCollection(type)))
             .OrderBy(type => type.Name, StringComparer.Ordinal).ToArray();
 
     private static Type[] SlotFixtureUsers(IReadOnlyList<Type> candidates, Type fixtureBase, Func<Type, string?> source)
@@ -196,7 +206,7 @@ public sealed class SlotFixtureCollectionGuardTests
         {
             var matches = candidates.Where(type => type.Name == entry.Key).ToArray();
             return matches.Length != 1 || !users.Contains(matches[0]) ||
-                DeclaredCollection(matches[0]) == TestCollections.JobAccounting ||
+                JobAccountingCollectionFamily.Contains(DeclaredCollection(matches[0])) ||
                 (DeclaredCollection(matches[0]) ?? "") != entry.Value.Collection || string.IsNullOrWhiteSpace(entry.Value.Reason);
         }).Select(entry => entry.Key).Order(StringComparer.Ordinal).ToArray();
 
@@ -216,6 +226,10 @@ public sealed class SlotFixtureCollectionGuardTests
         {
             [Xunit.Fact] public void Sample() { }
         }
+
+        [Xunit.Collection(TestCollections.GoalAcceptanceVerifier)]
+        [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
+        public sealed class OutsideFamilySlotUser : SyntheticSlotFixture;
 
         public sealed class NestedSlotUser
         {

@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverTests;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceBaselineWorktrees)]
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFindingBaselineRouting
 {
@@ -27,9 +27,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFindingBaselineRou
     {
         var outcome = await RunFindingAsync(zeroBaselineTests: true);
 
-        Assert.Null(outcome.RetriedId);
-        Assert.Contains("Baseline execution failure", outcome.Escalation, StringComparison.Ordinal);
-        Assert.Contains("No worker was dispatched", outcome.Escalation, StringComparison.Ordinal);
+        Assert.Equal(outcome.DeveloperId, outcome.RetriedId);
+        Assert.Null(outcome.Escalation);
         Assert.Single(outcome.Timeline.Where(message =>
             message.Contains("disposition=baseline-arm-absent", StringComparison.Ordinal)));
         Assert.Single(outcome.Timeline.Where(message =>

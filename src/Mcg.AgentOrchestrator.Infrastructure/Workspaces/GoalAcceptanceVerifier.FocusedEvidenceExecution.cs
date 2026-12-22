@@ -514,6 +514,29 @@ internal static class FocusedEvidenceExecution
             return InconclusiveBaseline("baseline merge-base could not be resolved");
         }
 
+        var requestedBaseline = baselineSha.Trim();
+        var candidateHeadRead = GitCli.Run(candidateWorktreePath, GitCli.DefaultTimeoutMilliseconds,
+            "rev-parse", "--verify", "HEAD");
+        var candidateHead = candidateHeadRead.Output.Trim();
+        if (!candidateHeadRead.Succeeded || candidateHeadRead.DrainTimedOut || candidateHead.Length == 0)
+        {
+            return InconclusiveBaseline(
+                $"candidate worktree HEAD could not be resolved for comparison with baseline commit {requestedBaseline}",
+                requestedBaseline);
+        }
+
+        var baselineRead = GitCli.Run(candidateWorktreePath, GitCli.DefaultTimeoutMilliseconds,
+            "rev-parse", "--verify", "--quiet", "--end-of-options", $"{requestedBaseline}^{{commit}}");
+        var baselineIdentity = baselineRead.Succeeded && !baselineRead.DrainTimedOut
+            ? baselineRead.Output.Trim()
+            : requestedBaseline;
+        if (string.Equals(baselineIdentity, candidateHead, StringComparison.OrdinalIgnoreCase))
+        {
+            return InconclusiveBaseline(
+                $"requested baseline {requestedBaseline} resolves to the candidate commit {candidateHead}",
+                candidateHead);
+        }
+
         var baselineRoot = getFocusedEvidenceBaselineRoot();
         Directory.CreateDirectory(baselineRoot);
         var baselinePath = Path.Combine(
@@ -539,8 +562,17 @@ internal static class FocusedEvidenceExecution
                 return InconclusiveBaseline(integrityFailure, baselineSha);
             }
 
+            var executedSha = GoalAcceptanceVerifier.ResolveGitScalar(baselinePath, "rev-parse", "HEAD");
+            if (string.IsNullOrWhiteSpace(executedSha) ||
+                !string.Equals(executedSha, requestedBaseline, StringComparison.OrdinalIgnoreCase))
+            {
+                return InconclusiveBaseline(
+                    $"baseline worktree HEAD {executedSha ?? "unavailable"} does not match requested commit {baselineSha}",
+                    executedSha ?? "unavailable");
+            }
+
             var sourcePlan = selectBaselineFocusedChecks(
-                focusedChecks, baselineSha, baselinePath,
+                focusedChecks, executedSha, baselinePath,
                 classifyMissingSelectionsAsAbsent, partitionCandidateOnlySelections);
 
             // The baseline owns a fresh artifact environment. Sharing candidate artifacts could make
@@ -550,7 +582,7 @@ internal static class FocusedEvidenceExecution
             {
                 executedArm = new FocusedEvidenceArmRunResult(
                     FindingEvidenceArm.Baseline,
-                    baselineSha,
+                    executedSha,
                     FindingEvidenceArmDisposition.Inconclusive,
                     Accepted: true,
                     Passed: false,
@@ -562,10 +594,10 @@ internal static class FocusedEvidenceExecution
                 baselineEnvironmentId = GoalId.New();
                 baselineEnvironment = DotnetBuildEnvironmentManager.CreateAttempt(
                     baselineEnvironmentId,
-                    $"focused-evidence-baseline-{baselineSha[..Math.Min(8, baselineSha.Length)]}", storageRoot: storageRoot);
+                    $"focused-evidence-baseline-{executedSha[..Math.Min(8, executedSha.Length)]}", storageRoot: storageRoot);
                 executedArm = await runFocusedEvidenceArm(
                     FindingEvidenceArm.Baseline,
-                    baselineSha,
+                    executedSha,
                     baselinePath,
                     // The verifier binds the owning goal for remote routing. Keep the build goal id
                     // null so the baseline uses its invocation-local artifacts.
@@ -642,7 +674,7 @@ internal static class FocusedEvidenceExecution
         return batch.Results;
     }
 
-    // Both the remote job name and the retained receipt directory use the run id.
+    // Keep separate remote routing run ids for the candidate and baseline.
     private sealed class FocusedBaselineRemoteExecutionContext(IAcceptanceRunExecutionContext owner)
         : IAcceptanceRunExecutionContext
     {

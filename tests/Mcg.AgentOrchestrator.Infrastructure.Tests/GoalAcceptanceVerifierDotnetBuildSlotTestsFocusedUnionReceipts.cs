@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static FocusedEvidenceUnionPlanningSupport;
 using static Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier;
 
-[Xunit.Collection(TestCollections.JobAccounting)]
+[Xunit.Collection(TestCollections.GoalAcceptanceLaneScheduling)] // Focused lane selection and execution receipts.
 [Xunit.Trait("Isolation", "GoalAcceptanceVerifier")]
 public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedUnionReceipts : GoalAcceptanceVerifierDotnetBuildSlotTests
 {

@@ -65,62 +65,26 @@ public sealed record RepositoryTestImpactPlan(
 
 public static partial class RepositoryTestImpactPlanner
 {
-    internal const string FocusedReverseDependentInfrastructureCheckName = "focused reverse-dependent infrastructure tests";
+    private const string FocusedReverseDependentCheckPrefix = "focused reverse-dependent ";
+    internal const string FocusedReverseDependentInfrastructureCheckName = FocusedReverseDependentCheckPrefix +
+        DeclaredTestProjectCatalog.InfrastructureCheck;
+
+    internal static bool IsFocusedReverseDependentCheck(RepositoryTestImpactCheck check) =>
+        check.Name.StartsWith(FocusedReverseDependentCheckPrefix, StringComparison.Ordinal);
 
     internal sealed record TestClassFilterBuildResult(
         string? Filter,
         string? AbandonReason,
         IReadOnlyList<string> TestClasses);
 
-    private static readonly string[] CoreTests =
-    [
-        "dotnet",
-        "test",
-        "--project",
-        "tests/Mcg.AgentOrchestrator.Core.Tests/Mcg.AgentOrchestrator.Core.Tests.csproj",
-        "--verbosity",
-        "minimal"
-    ];
-
-    private static readonly string[] InfrastructureTests =
-    [
-        "dotnet",
-        "test",
-        "--project",
-        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj",
-        "--verbosity",
-        "minimal"
-    ];
-
-    private static readonly string[] AcceptanceTests =
-    [
-        "dotnet",
-        "test",
-        "--project",
-        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Acceptance/Mcg.AgentOrchestrator.Infrastructure.Acceptance.Tests.csproj",
-        "--verbosity",
-        "minimal"
-    ];
-
-    private static readonly string[] ProviderEnvironmentTests =
-    [
-        "dotnet",
-        "test",
-        "--project",
-        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProviderEnvironment/Mcg.AgentOrchestrator.Infrastructure.ProviderEnvironment.Tests.csproj",
-        "--verbosity",
-        "minimal"
-    ];
-
-    private static readonly string[] CliTests =
-    [
-        "dotnet",
-        "test",
-        "--project",
-        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/Mcg.AgentOrchestrator.Infrastructure.Cli.Tests.csproj",
-        "--verbosity",
-        "minimal"
-    ];
+    private static readonly DeclaredTestProjectCatalog.Project CoreTests =
+        DeclaredTestProjectCatalog.Default.ForImpact(RepositoryTestProject.Core);
+    private static readonly DeclaredTestProjectCatalog.Project InfrastructureTests =
+        DeclaredTestProjectCatalog.Default.ForImpact(RepositoryTestProject.Infrastructure);
+    private static readonly DeclaredTestProjectCatalog.Project AcceptanceTests =
+        DeclaredTestProjectCatalog.Default.ForImpact(RepositoryTestProject.Acceptance);
+    private static readonly DeclaredTestProjectCatalog.Project CliTests =
+        DeclaredTestProjectCatalog.Default.ForImpact(RepositoryTestProject.Cli);
 
     private static readonly string[] CliInfrastructureClasses =
         ["CliCommandTests", "CliHelpTests"];
@@ -148,7 +112,8 @@ public static partial class RepositoryTestImpactPlanner
         => Plan(summary, repositoryRoot, null);
 
     internal static RepositoryTestImpactPlan Plan(
-        RepositoryChangeSummary summary, string repositoryRoot, SelectionSourceTexts? sourceTexts)
+        RepositoryChangeSummary summary, string repositoryRoot, SelectionSourceTexts? sourceTexts,
+        DeclaredTestProjectCatalog? catalog = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
         if (!Path.IsPathFullyQualified(repositoryRoot))
@@ -161,8 +126,8 @@ public static partial class RepositoryTestImpactPlanner
         ITestClassDeclarationReader declarationReader = ReverseDependencyTestImpactReader
             .IsDeliberatelyPartialRepositoryRoot(repositoryRoot)
                 ? UnavailableTestClassDeclarationReader.Instance
-                : new FileSystemTestClassDeclarationReader(repositoryRoot, sourceTexts: sourceTexts);
-        return Plan(summary, declarationReader, CandidateTreeProbe.ForRepositoryRoot(repositoryRoot));
+                : new FileSystemTestClassDeclarationReader(repositoryRoot, sourceTexts: sourceTexts, catalog: catalog);
+        return Plan(summary, declarationReader, CandidateTreeProbe.ForRepositoryRoot(repositoryRoot), catalog);
     }
 
     internal static RepositoryTestImpactPlan Plan(
@@ -172,7 +137,8 @@ public static partial class RepositoryTestImpactPlanner
 
     private static RepositoryTestImpactPlan PlanPresentPaths(
         RepositoryChangeSummary summary,
-        ITestClassDeclarationReader declarationReader)
+        ITestClassDeclarationReader declarationReader,
+        DeclaredTestProjectCatalog catalog)
     {
         if (summary.Files.Count == 0)
         {
@@ -202,9 +168,9 @@ public static partial class RepositoryTestImpactPlanner
         var checks = new List<RepositoryTestImpactCheck>();
         RepositoryTestImpactDegradation? reverseDependencyDegradation = null;
         var touchesCore = summary.Files.Any(file => StartsWith(file.Path, "src/Mcg.AgentOrchestrator.Core/") ||
-            StartsWith(file.Path, "tests/Mcg.AgentOrchestrator.Core.Tests/"));
-        const string acceptanceTestsPrefix = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Acceptance/";
-        const string cliTestsPrefix = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/";
+            StartsWith(file.Path, CoreTests.Prefix));
+        var acceptanceTestsPrefix = AcceptanceTests.Prefix;
+        var cliTestsPrefix = CliTests.Prefix;
         var (nonCliSummary, cliTestSources, nestedTestSources) = PartitionTestSources(summary);
         var touchesAcceptanceTests = summary.Files.Any(file => StartsWith(file.Path, acceptanceTestsPrefix));
         var touchesInfrastructure = nonCliSummary.Files.Any(file =>
@@ -212,15 +178,15 @@ public static partial class RepositoryTestImpactPlanner
             StartsWith(file.Path, "src/Mcg.AgentOrchestrator.Execution/") ||
             StartsWith(file.Path, "src/Mcg.AgentOrchestrator.Infrastructure.Providers/") ||
             StartsWith(file.Path, "src/Mcg.AgentOrchestrator.Infrastructure.OperatorComms/") ||
-            StartsWith(file.Path, "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/") &&
+            StartsWith(file.Path, InfrastructureTests.Prefix) &&
             !StartsWith(file.Path, acceptanceTestsPrefix));
         var coreTestFilter = BuildChangedTestClassFilter(
             summary,
-            "tests/Mcg.AgentOrchestrator.Core.Tests/",
+            CoreTests.Prefix,
             declarationReader);
         var infrastructureTestFilter = BuildChangedTestClassFilter(
             nonCliSummary,
-            "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/",
+            InfrastructureTests.Prefix,
             declarationReader,
             acceptanceTestsPrefix);
         var acceptanceTestFilter = BuildChangedTestClassFilter(
@@ -253,8 +219,8 @@ public static partial class RepositoryTestImpactPlanner
                 !summary.Files.Any(file => StartsWith(file.Path, "src/Mcg.AgentOrchestrator.Core/")))
             {
                 checks.Add(new RepositoryTestImpactCheck(
-                    "focused changed core tests",
-                    [.. CoreTests, "--filter", coreTestFilter.Filter],
+                    CoreTests.FocusedImpactCheck!,
+                    [.. CoreTests.TestCommand, "--filter", coreTestFilter.Filter],
                     "Only Core test files changed; run the touched test classes.",
                     RepositoryTestProject.Core,
                     coreTestFilter.TestClasses));
@@ -262,8 +228,8 @@ public static partial class RepositoryTestImpactPlanner
             else
             {
                 checks.Add(new RepositoryTestImpactCheck(
-                    "core tests",
-                    CoreTests,
+                    CoreTests.ImpactCheck!,
+                    CoreTests.TestCommand,
                     coreTestFilter.AbandonReason ?? "Core contracts changed or core tests changed.",
                     RepositoryTestProject.Core)
                 {
@@ -275,18 +241,23 @@ public static partial class RepositoryTestImpactPlanner
         if (reverseDependencySelection is { Outcome: ReverseDependencySelectionOutcome.Resolved } resolved &&
             resolved.TestClassNames.Count > 0)
         {
-            checks.Add(new RepositoryTestImpactCheck(
-                FocusedReverseDependentInfrastructureCheckName,
-                [
-                    .. InfrastructureTests,
-                    "--filter",
-                    JoinFilterUnion(resolved.TestClassNames.Select(name => $"FullyQualifiedName~{name}"))
-                ],
-                AppendReverseDependencyCacheReceipt(
-                    "Core production behavior changed; run integration tests that reference its bounded two-hop consumers.",
-                    resolved.CacheReceipt, resolved.Headroom),
-                RepositoryTestProject.Infrastructure,
-                resolved.TestClassNames));
+            foreach (var project in catalog.InfrastructureFallbackProjects)
+            {
+                var isUmbrella = project.Path == DeclaredTestProjectCatalog.InfrastructurePath;
+                var classes = resolved.TestClassesByProject is { } byProject
+                    ? byProject.GetValueOrDefault(project.Path)
+                    : isUmbrella ? resolved.TestClassNames : null;
+                if (classes is not { Count: > 0 })
+                    continue;
+
+                checks.Add(new RepositoryTestImpactCheck(
+                    FocusedReverseDependentCheckPrefix + project.ImpactCheck,
+                    [.. project.TestCommand, "--filter", JoinFilterUnion(classes.Select(name => $"FullyQualifiedName~{name}"))],
+                    AppendReverseDependencyCacheReceipt(
+                        "Core production behavior changed; run integration tests that reference its bounded two-hop consumers.",
+                        resolved.CacheReceipt, resolved.Headroom),
+                    project.ImpactIdentity, classes));
+            }
         }
         else if (reverseDependencySelection is
             { Outcome: ReverseDependencySelectionOutcome.Unreadable or ReverseDependencySelectionOutcome.Abandoned } degraded)
@@ -295,8 +266,8 @@ public static partial class RepositoryTestImpactPlanner
                 degraded.DegradationKind ?? throw new InvalidOperationException("Degraded selection has no reason kind."),
                 degraded.Reason ?? throw new InvalidOperationException("Degraded selection has no reason text."));
             checks.Add(new RepositoryTestImpactCheck(
-                "infrastructure tests",
-                InfrastructureTests,
+                InfrastructureTests.ImpactCheck!,
+                InfrastructureTests.TestCommand,
                 AppendReverseDependencyCacheReceipt(
                     degraded.Reason ?? "Reverse-dependency evidence was unavailable; run the full Infrastructure test suite.",
                     degraded.CacheReceipt, degraded.Headroom),
@@ -306,10 +277,10 @@ public static partial class RepositoryTestImpactPlanner
         if (touchesAcceptanceTests)
         {
             checks.Add(new RepositoryTestImpactCheck(
-                acceptanceTestFilter.Filter is null ? "acceptance execution owner tests" : "focused acceptance execution owner tests",
+                acceptanceTestFilter.Filter is null ? AcceptanceTests.ImpactCheck! : AcceptanceTests.FocusedImpactCheck!,
                 acceptanceTestFilter.Filter is null
-                    ? AcceptanceTests
-                    : [.. AcceptanceTests, "--filter", acceptanceTestFilter.Filter],
+                    ? AcceptanceTests.TestCommand
+                    : [.. AcceptanceTests.TestCommand, "--filter", acceptanceTestFilter.Filter],
                 acceptanceTestFilter.AbandonReason ?? "Acceptance execution-owner tests changed; run their independently owned project.",
                 RepositoryTestProject.Acceptance,
                 acceptanceTestFilter.Filter is null ? null : acceptanceTestFilter.TestClasses));
@@ -324,7 +295,7 @@ public static partial class RepositoryTestImpactPlanner
                 .ToArray();
             checks.Add(new RepositoryTestImpactCheck(
                 focusedInfrastructureFilter.Value.Name,
-                [.. InfrastructureTests, "--filter", filter],
+                [.. InfrastructureTests.TestCommand, "--filter", filter],
                 focusedInfrastructureFilter.Value.Reason,
                 RepositoryTestProject.Infrastructure,
                 selectedClasses));
@@ -337,8 +308,8 @@ public static partial class RepositoryTestImpactPlanner
             !touchesScriptsOrConfig)
         {
             checks.Add(new RepositoryTestImpactCheck(
-                "focused changed infrastructure tests",
-                [.. InfrastructureTests, "--filter", infrastructureTestFilter.Filter],
+                InfrastructureTests.FocusedImpactCheck!,
+                [.. InfrastructureTests.TestCommand, "--filter", infrastructureTestFilter.Filter],
                 "Only Infrastructure test files changed; run the touched test classes.",
                 RepositoryTestProject.Infrastructure,
                 infrastructureTestFilter.TestClasses));
@@ -346,8 +317,8 @@ public static partial class RepositoryTestImpactPlanner
         else if (touchesInfrastructure || touchesApp || touchesScriptsOrConfig)
         {
             checks.Add(new RepositoryTestImpactCheck(
-                "infrastructure tests",
-                InfrastructureTests,
+                InfrastructureTests.ImpactCheck!,
+                InfrastructureTests.TestCommand,
                 infrastructureTestFilter.AbandonReason ??
                 (touchesApp && appSubsystems.Length > 1
                     ? "Multiple App subsystems changed; run the full Infrastructure test suite."
@@ -364,8 +335,8 @@ public static partial class RepositoryTestImpactPlanner
         {
             var cliTestFilter = BuildChangedTestClassFilter(summary, cliTestsPrefix, declarationReader);
             checks.Add(new RepositoryTestImpactCheck(
-                "focused changed cli tests",
-                cliTestFilter.Filter is null ? CliTests : [.. CliTests, "--filter", cliTestFilter.Filter],
+                CliTests.FocusedImpactCheck!,
+                cliTestFilter.Filter is null ? CliTests.TestCommand : [.. CliTests.TestCommand, "--filter", cliTestFilter.Filter],
                 cliTestFilter.AbandonReason ?? "Cli test files changed; run the touched test classes.",
                 RepositoryTestProject.Cli,
                 cliTestFilter.Filter is null ? null : cliTestFilter.TestClasses));
@@ -444,36 +415,10 @@ public static partial class RepositoryTestImpactPlanner
             RequiresBuild: true,
             RequiresBroadVerification: true,
             Summary: summary,
-            Checks:
-            [
-                new RepositoryTestImpactCheck(
-                    "core tests",
-                    CoreTests,
-                    summary,
-                    RepositoryTestProject.Core),
-                new RepositoryTestImpactCheck(
-                    "infrastructure tests",
-                    InfrastructureTests,
-                    summary,
-                    RepositoryTestProject.Infrastructure),
-                new RepositoryTestImpactCheck(
-                    "acceptance execution owner tests",
-                    AcceptanceTests,
-                    summary,
-                    RepositoryTestProject.Acceptance),
-                new RepositoryTestImpactCheck(
-                    "provider environment tests",
-                    ProviderEnvironmentTests,
-                    summary,
-                    RepositoryTestProject.ProviderEnvironment),
-                new RepositoryTestImpactCheck(
-                    "cli tests",
-                    CliTests,
-                    summary,
-                    RepositoryTestProject.Cli),
-                .. RepositoryTestImpactPlannerNestedProjects.Routes.Select(route =>
-                    new RepositoryTestImpactCheck(route.CheckName, route.Command, summary, route.TestProject))
-            ]);
+            Checks: DeclaredTestProjectCatalog.Default.Projects
+                .Where(project => project.ImpactIdentity is not null)
+                .Select(project => new RepositoryTestImpactCheck(project.ImpactCheck!, project.TestCommand,
+                    summary, project.ImpactIdentity)).ToArray());
 
     private static bool StartsWith(string path, string prefix) =>
         path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
@@ -482,16 +427,16 @@ public static partial class RepositoryTestImpactPlanner
         IEnumerable<string> changedPaths, string repositoryRoot)
     {
         var (summary, _, _) = PartitionTestSources(RepositoryChangeClassifier.Classify(changedPaths));
-        return BuildChangedTestClassFilter(summary, "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/",
+        return BuildChangedTestClassFilter(summary, InfrastructureTests.Prefix,
             new FileSystemTestClassDeclarationReader(repositoryRoot),
-            "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Acceptance/");
+            AcceptanceTests.Prefix);
     }
 
     private static (RepositoryChangeSummary Infrastructure, RepositoryChangedFile[] Cli,
         RepositoryChangedFile[] Nested) PartitionTestSources(RepositoryChangeSummary summary)
     {
         var cli = summary.Files.Where(file =>
-            StartsWith(file.Path, "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/") &&
+            StartsWith(file.Path, CliTests.Prefix) &&
             file.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToArray();
         var nested = summary.Files.Where(file =>
             RepositoryTestImpactPlannerNestedProjects.Routes.Any(route => StartsWith(file.Path, route.Prefix))).ToArray();
@@ -666,7 +611,7 @@ public static partial class RepositoryTestImpactPlanner
                     return null;
 
                 var projectDeclarations = declarationReader.ReadProject(
-                    "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/");
+                    InfrastructureTests.Prefix);
                 if (projectDeclarations.Outcome is not (
                     TestClassDeclarationOutcome.Resolved or
                     TestClassDeclarationOutcome.Unavailable))
@@ -733,7 +678,7 @@ public static partial class RepositoryTestImpactPlanner
             summary.Files.Any(file =>
                 file.Categories.Contains(RepositoryChangeCategory.Source) &&
                 !StartsWith(file.Path, "src/Mcg.AgentOrchestrator.Core/") &&
-                !StartsWith(file.Path, "tests/Mcg.AgentOrchestrator.Core.Tests/")))
+                !StartsWith(file.Path, CoreTests.Prefix)))
         {
             return null;
         }

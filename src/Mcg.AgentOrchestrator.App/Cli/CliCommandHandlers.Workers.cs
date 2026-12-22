@@ -386,8 +386,8 @@ private static bool? TryExecuteWorkerCommand(string command, IReadOnlyList<strin
 
         case "goal-isolation": return CliGoalIsolationCommand.Execute(parts, context);
         case "provider-reset": return CliProviderResetCommand.Execute(parts, context);
-        case "goal-priority":
-            return CliGoalPriorityCommand.Execute(parts, context);
+        case "goal-priority": return CliGoalPriorityCommand.Execute(parts, context);
+        case OperatorIntentVerbs.MainFix: return CliMainFixCommand.Execute(parts, context);
         case "cancel-dispatch":
             return ExecuteCancelDispatch(parts, context);
 

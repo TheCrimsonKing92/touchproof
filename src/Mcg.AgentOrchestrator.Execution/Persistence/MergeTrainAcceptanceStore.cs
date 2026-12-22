@@ -1068,7 +1068,28 @@ public sealed class MergeTrainAcceptanceStore
             receipt.FailedCheckEvidence
         }, JsonOptions));
         artifacts.Add(Artifact("gate-verdict", verdictPath));
-        return receipt with { GateTestResultPaths = trxPaths.ToArray(), GateEvidenceArtifacts = artifacts.ToArray() };
+        for (var index = 0; index < receipt.HungLaneEvidencePayloads.Count; index++)
+        {
+            var target = Path.Combine(evidenceDirectory, $"hung-lane-{index:D4}.json");
+            try
+            {
+                File.WriteAllText(target, receipt.HungLaneEvidencePayloads[index]);
+                artifacts.Add(Artifact(MergeTrainReceipt.HungLaneArtifactKind, target));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A second write failure propagates through the normal receipt save path.
+                File.WriteAllText(target, JsonSerializer.Serialize(new
+                {
+                    version = 1, retentionUnavailableReason = "artifact-write-failed", detail = ex.GetType().Name
+                }));
+                artifacts.Add(Artifact(MergeTrainReceipt.HungLaneArtifactKind, target));
+            }
+        }
+        return receipt with
+        {
+            GateTestResultPaths = trxPaths.ToArray(), GateEvidenceArtifacts = artifacts.ToArray(), HungLaneEvidencePayloads = []
+        };
     }
 
     private static AcceptanceCohortEvidenceArtifact Artifact(string kind, string path)

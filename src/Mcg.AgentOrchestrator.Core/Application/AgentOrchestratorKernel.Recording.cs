@@ -155,19 +155,12 @@ public sealed partial class AgentOrchestratorKernel
         if (incomingPlannerBatch is not null)
             verification = verification with { PlannerEvidenceBatch = incomingPlannerBatch };
 
-        // An old process may finish after a retry with the identical command and directory.
-        // Reject it before assigning current candidate context, recording findings or verdicts.
-        if (task.RequiredRole is AgentRole.Reviewer or AgentRole.Tester &&
-            (task.LastDispatch.FindingContractVersion is not null || SubscriptionLimitEvidence.IsSubscriptionProviderCliDispatch(task)) &&
-            ((verification.DispatchAttemptAt is { } attemptAt && attemptAt != task.LastDispatch.DispatchedAt) ||
-             (verification.DispatchStartedAt is { } startedAt && startedAt < task.LastDispatch.DispatchedAt) ||
-             (task.LastProcess is { } currentProcess && verification.StandardOutputPath is not null &&
-              (verification.DispatchStartedAt != currentProcess.StartedAt ||
-               !string.Equals(verification.StandardOutputPath, currentProcess.StandardOutputPath, StringComparison.OrdinalIgnoreCase)))))
+        if (PassingVerificationCompletion.GetStaleDispatchEntryNote(task, verification, task.LastDispatch) is { } staleDispatchNote)
         {
-            Append(goal, taskId, ProgressKind.TaskNote, "Ignored stale verification-role dispatch completion; current attempt is unchanged.");
+            Append(goal, taskId, ProgressKind.TaskNote, staleDispatchNote);
             return;
         }
+
         var capturedPlannerArtifact = verification.PendingPlannerArtifact;
         verification = verification with
         {
@@ -222,6 +215,9 @@ public sealed partial class AgentOrchestratorKernel
                 AgentOutputDirectives.ParseHumanInputRequest(verification.StandardOutput).Directives.Count == 0 &&
                 terminalOutcome.Kind == DispatchOutcomeKind.VerifiedSuccess)
             {
+                if (PassingVerificationCompletion.RejectStaleDispatchCompletion(
+                        verification, task.LastDispatch, note => Append(goal, taskId, ProgressKind.TaskNote, note)))
+                    return;
                 task.RecordCompletionVerdict(true, TaskOutcomeClassifier.TryExtractRule(terminalOutcome.ClassifierReceipt));
                 if (task.RequiredRole == AgentRole.Developer)
                     DeveloperReachCheck.Record(task, verification, note => Append(goal, taskId, ProgressKind.TaskNote, note));
@@ -550,6 +546,10 @@ public sealed partial class AgentOrchestratorKernel
                 $"Dispatch exited 0 with no output; verification cannot be confirmed: {task.LastDispatch.Command}");
             return;
         }
+
+        if (outcome.Kind == DispatchOutcomeKind.VerifiedSuccess && PassingVerificationCompletion.RejectStaleDispatchCompletion(
+                verification, task.LastDispatch, note => Append(goal, taskId, ProgressKind.TaskNote, note)))
+            return;
 
         if (!verification.Succeeded &&
             outcome.Kind == DispatchOutcomeKind.VerifiedSuccess)

@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 
@@ -7,6 +8,28 @@ internal static class AcceptanceLaneMembership
 {
     private const string EmptyOwnedCollectionFilter =
         "FullyQualifiedName=Mcg.NoOwnedCollectionClasses&FullyQualifiedName!=Mcg.NoOwnedCollectionClasses";
+
+    internal static Check BuildInfrastructureShardCheck(Check check, AcceptanceTestLane lane) =>
+        new()
+        {
+            Name = $"{check.Name}: {lane.Name}",
+            Type = check.Type,
+            Command = check.Command,
+            Project = check.Project,
+            Arguments = [.. check.Arguments, "--filter", lane.Filter],
+            Pattern = check.Pattern,
+            FilePath = check.FilePath,
+            TimeoutMinutes = check.TimeoutMinutes,
+            Advisory = check.Advisory,
+            Runner = check.Runner,
+            EstimatedSerialSeconds = lane.EstimatedSerialSeconds,
+            ExclusiveResourceKeys = lane.ExclusiveResourceKeys,
+            RequiresBuildSystemChange = lane.RequiresBuildSystemChange,
+            IsResolvedInfrastructureLane = true,
+            AllowsEmptySelection = lane.AllowsEmptySelection,
+            SelectedCosts = lane.SelectedCosts,
+            PackerWallSeconds = lane.PackerWallSeconds
+        };
 
     internal static bool TryGetPartitionId(Check check, out string partitionId, out string filter)
     {
@@ -22,7 +45,7 @@ internal static class AcceptanceLaneMembership
 
         var prefix = check.IsResolvedInfrastructureLane &&
                      check.Name.StartsWith(FocusedReverseDependentLaneSplitter.ShardNamePrefix, StringComparison.OrdinalIgnoreCase)
-            ? FocusedReverseDependentLaneSplitter.ShardNamePrefix : "infrastructure tests: ";
+            ? FocusedReverseDependentLaneSplitter.ShardNamePrefix : DeclaredTestProjectCatalog.InfrastructureCheck + ": ";
         if (!check.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrWhiteSpace(check.Name[prefix.Length..]))
         {

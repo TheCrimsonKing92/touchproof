@@ -173,7 +173,7 @@ public static void PrintRefreshDispatchResult(
     }
 }
 
-public static void PrintPendingHumanInput(AgentOrchestratorKernel kernel, bool reopen = false)
+public static void PrintPendingHumanInput(AgentOrchestratorKernel kernel, bool reopen = false, bool routeDeveloper = false)
 {
     var pending = kernel.HumanInputRequests.Where(request => !request.IsCompleted).OrderBy(request => request.RequestedAt).ToList();
     if (pending.Count == 0)
@@ -182,12 +182,13 @@ public static void PrintPendingHumanInput(AgentOrchestratorKernel kernel, bool r
         return;
     }
 
+    var answerCommand = "answer" + (reopen ? " --reopen" : "") +
+        (routeDeveloper ? " " + CliArgumentParser.AnswerRouteDeveloperFlag : "");
     foreach (var request in pending)
     {
         var task = request.TaskId is null ? "goal" : request.TaskId.Value[..8];
         var counts = kernel.GetHumanInputRequestCounts(request.GoalId, request.TaskId);
-        var answerCommand = reopen ? "answer --reopen" : "answer";
-        var prediction = DescribePendingAnswer(kernel, request, reopen);
+        var prediction = DescribePendingAnswer(kernel, request, reopen, routeDeveloper);
         Console.WriteLine(
             $"{request.Id.Value[..8]} goal={request.GoalId.Value[..8]} task={task} " +
             $"requests={counts.Open} open / {counts.Total} total: {OutputTextPreview.CreateSummary(request.Question).Text} " +
@@ -195,20 +196,23 @@ public static void PrintPendingHumanInput(AgentOrchestratorKernel kernel, bool r
     }
 }
 
-private static string DescribePendingAnswer(AgentOrchestratorKernel kernel, HumanInputRequest request, bool reopen)
+private static string DescribePendingAnswer(
+    AgentOrchestratorKernel kernel, HumanInputRequest request, bool reopen, bool routeDeveloper)
 {
     try
     {
-        var outcome = kernel.PredictHumanInputAnswerOutcome(request.Id, reopen);
+        var outcome = kernel.PredictHumanInputAnswerOutcome(request.Id, reopen, routeDeveloper);
         return outcome.Effect switch
         {
             HumanInputAnswerEffect.CompletesTask => "completes the task",
             HumanInputAnswerEffect.ReturnsTaskForAnotherRound => "returns the task for another round",
             HumanInputAnswerEffect.NoTaskEffect => "no task effect",
+            HumanInputAnswerEffect.RoutesOwningDeveloper =>
+                $"routes Developer task {CliIdentifierText.ShortId(outcome.RoutedTaskId!.Value)} to {outcome.ResultingStatus}",
             _ => $"task status {outcome.ResultingStatus}"
         };
     }
-    catch (InvalidOperationException error) when (reopen)
+    catch (InvalidOperationException error) when (reopen || routeDeveloper)
     {
         return $"refused - {error.Message}";
     }
@@ -236,15 +240,28 @@ private static string DescribePendingAnswer(AgentOrchestratorKernel kernel, Huma
 
 internal static class AnswerHumanInputCommand
 {
-    internal const string Usage = "answer <request-id> <answer> [--reopen] [--gate-deliverable <id>...] | answer <request-id> --text-file <path> [--reopen] [--gate-deliverable <id>...]. Without --reopen, the answer may complete the asking task.";
+    internal const string Usage =
+        "answer <request-id> <answer> [--reopen | --route-developer] [--gate-deliverable <id>...] | " +
+        "answer <request-id> --text-file <path> [--reopen | --route-developer] [--gate-deliverable <id>...]. " +
+        "Use --route-developer to answer a Reviewer and retry the owning Developer.";
 
     internal static void SubmitAndPrint(CliExecutionContext context, HumanInputRequest request,
-        string answer, IReadOnlyList<string>? gateDeliverableIds, bool reopen = false)
+        string answer, IReadOnlyList<string>? gateDeliverableIds, bool reopen = false, bool routeDeveloper = false)
     {
         var taskId = request.TaskId;
         var beforeStatus = taskId is null ? (WorkTaskStatus?)null : context.Kernel.GetTask(request.GoalId, taskId).Status;
-        var reopenOutcome = reopen ? context.Kernel.PredictHumanInputAnswerOutcome(request.Id, reopen) : null;
-        context.Kernel.SubmitHumanInput(request.Id, answer, gateDeliverableIds, reopen: reopen);
+        HumanInputAnswerOutcome? outcome;
+        if (routeDeveloper)
+        {
+            outcome = context.Kernel.SubmitHumanInputCore(request.Id, answer, gateDeliverableIds,
+                HumanInputAnswerOrigin.Operator, supersedeSiblings: true, isAutoDefaulted: false,
+                reopen: reopen, routeDeveloper: true);
+        }
+        else
+        {
+            outcome = reopen ? context.Kernel.PredictHumanInputAnswerOutcome(request.Id, reopen) : null;
+            context.Kernel.SubmitHumanInput(request.Id, answer, gateDeliverableIds, reopen: reopen);
+        }
         var goal = context.Kernel.GetGoal(request.GoalId);
         context.CurrentGoal = goal;
         if (taskId is not null)
@@ -252,8 +269,10 @@ internal static class AnswerHumanInputCommand
             var resultingStatus = goal.FindTask(taskId).Status;
             Console.WriteLine($"Task {CliIdentifierText.ShortId(taskId.Value)} after answer: {resultingStatus} (was {beforeStatus})");
         }
-        if (reopenOutcome is not null)
-            Console.WriteLine($"Answer outcome: {reopenOutcome.Effect}");
+        if (outcome?.RoutedTaskId is { } developerId)
+            Console.WriteLine($"Answer outcome: {outcome.Effect} developer={CliIdentifierText.ShortId(developerId.Value)} status={outcome.ResultingStatus}");
+        else if (outcome is not null)
+            Console.WriteLine($"Answer outcome: {outcome.Effect}");
         GoalTextView.PrintGoal(goal);
     }
 }

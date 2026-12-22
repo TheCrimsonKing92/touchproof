@@ -36,11 +36,11 @@ public sealed class WorkerBuildChannelQosOptOutTests
         Assert.Single(recorded.Where(call => call.Pid == child.Pid));
         Assert.All(recorded, call => Assert.Equal((1u, 0u), (call.Control, call.State)));
         Assert.Equal(recorded.Length, recorded.Select(call => call.Pid).Distinct().Count());
-        using var line = JsonDocument.Parse(Assert.Single(File.ReadAllLines(LogPath(fixture))));
-        Assert.Equal("build-qos", line.RootElement.GetProperty("eventKind").GetString());
-        Assert.Equal(fixture.GoalId.Value, line.RootElement.GetProperty("goalId").GetString());
+        var line = Assert.Single(BuildQosLines(LogPath(fixture)));
+        Assert.Equal("build-qos", line.GetProperty("eventKind").GetString());
+        Assert.Equal(fixture.GoalId.Value, line.GetProperty("goalId").GetString());
         Assert.Equal($"BUILD_QOS kind=worker-build opted_out={recorded.Length} tried={recorded.Length}",
-            line.RootElement.GetProperty("detail").GetString());
+            line.GetProperty("detail").GetString());
     }
 
     [Fact]
@@ -58,12 +58,85 @@ public sealed class WorkerBuildChannelQosOptOutTests
 
         Assert.Equal(WorkerBuildOutcome.Success, response.Outcome);
         Assert.Equal(0, setters);
-        Assert.False(File.Exists(LogPath(fixture)));
+        Assert.Empty(BuildQosLines(LogPath(fixture)));
         fixture.ApplyJournals();
         var invocation = Assert.Single(fixture.Operations.Load(fixture.GoalId.Value)
             .GetTask(fixture.GoalId, fixture.TaskId).WorkerBuildInvocations);
         Assert.Single(invocation.Children!);
         fixture.AssertCompilerImages(invocation);
+    }
+
+    [Fact]
+    public void BuildQosLines_ExcludesBuildSlotWaitLine()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var path = Path.Combine(directory, ConductEventLogWriter.CurrentFileName);
+            File.WriteAllLines(path,
+            [
+                """{"eventKind":"build-slot-wait","detail":"kind=worker-build waitMs=5"}""",
+                """{"eventKind":"build-qos","detail":"BUILD_QOS kind=worker-build opted_out=1 tried=1"}"""
+            ]);
+
+            var line = Assert.Single(BuildQosLines(path));
+            Assert.Equal("BUILD_QOS kind=worker-build opted_out=1 tried=1", line.GetProperty("detail").GetString());
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public void BuildQosLines_KeepsDuplicateBuildQosLines()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var path = Path.Combine(directory, ConductEventLogWriter.CurrentFileName);
+            const string line = """{"eventKind":"build-qos","detail":"BUILD_QOS kind=worker-build opted_out=1 tried=1"}""";
+            File.WriteAllLines(path, [line, line]);
+
+            Assert.Equal(2, BuildQosLines(path).Length);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(directory);
+        }
+    }
+
+    private static JsonElement[] BuildQosLines(string path)
+    {
+        string[] lines;
+        try
+        {
+            lines = File.ReadAllLines(path);
+        }
+        catch (FileNotFoundException)
+        {
+            return [];
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return [];
+        }
+
+        var entries = new List<JsonElement>();
+        foreach (var line in lines)
+        {
+            using var document = JsonDocument.Parse(line);
+            var entry = document.RootElement;
+            if (entry.ValueKind == JsonValueKind.Object
+                && entry.TryGetProperty("eventKind", out var kind)
+                && kind.ValueKind == JsonValueKind.String
+                && string.Equals(kind.GetString(), "build-qos", StringComparison.Ordinal))
+            {
+                entries.Add(entry.Clone());
+            }
+        }
+
+        return entries.ToArray();
     }
 
     private static string LogPath(WorkerBuildRequestFixture fixture) =>

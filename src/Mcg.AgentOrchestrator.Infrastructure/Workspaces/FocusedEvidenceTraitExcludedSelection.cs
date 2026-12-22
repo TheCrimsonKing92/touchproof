@@ -1,20 +1,32 @@
+using System.Text.Json.Serialization;
 using Mcg.AgentOrchestrator.Core;
 using static Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 public sealed record FocusedEvidenceDroppedSelection(
-    string Target, string Project, string Selection, IReadOnlyList<string> Reasons);
+    string Target, string Project, string Selection, IReadOnlyList<string> Reasons,
+    IReadOnlyList<string>? OwningClasses = null)
+{
+    private readonly IReadOnlyList<string>? _owningClasses = OwningClasses;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? OwningClasses
+    {
+        get => _owningClasses is { Count: > 0 } ? _owningClasses : null;
+        init => _owningClasses = value;
+    }
+}
 
 // A drop is a planning decision backed by positive discovery, never an inference from empty TRX.
 internal static class FocusedEvidenceTraitExcludedSelection
 {
-    internal static List<(string Target, string Project, FocusedEvidenceFilter? Filter)> Apply(
+    internal static TraitFilteredSelections Apply(
         string worktreePath, AcceptanceGateEngineSettings settings,
         IReadOnlyList<(string Target, string Project, FocusedEvidenceFilter? Filter)> validated,
         out IReadOnlyList<FocusedEvidenceDroppedSelection> dropped)
     {
-        var result = new List<(string Target, string Project, FocusedEvidenceFilter? Filter)>();
+        var result = new TraitFilteredSelections();
         var omissions = new List<FocusedEvidenceDroppedSelection>();
         var discoveries = new Dictionary<string, FocusedEvidenceTraitExclusionDiscovery?>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in validated)
@@ -52,24 +64,49 @@ internal static class FocusedEvidenceTraitExcludedSelection
 
             if (!discoveries.TryGetValue(item.Project, out var discovery))
                 discoveries[item.Project] = discovery = FocusedEvidenceTraitExclusionDiscovery.Read(worktreePath, item.Project);
+            if (discovery is null)
+            {
+                result.Add(item);
+                continue;
+            }
+
+            IReadOnlyList<string>? ProveExcluded(string selector) =>
+                discovery.ProveExcluded(selector, filter.Tokens, exclusions);
+
             var retained = new List<FocusedEvidenceFilterToken>();
             foreach (var token in filter.Tokens)
             {
                 var reasons = token.Kind == FocusedEvidenceTokenKind.Class
-                    ? discovery?.ProveExcluded(token.Value, filter.Tokens, exclusions) : null;
+                    ? ProveExcluded(token.Value) : null;
                 if (reasons is not { Count: > 0 })
                     retained.Add(token);
                 else
                     omissions.Add(new(item.Target, item.Project, token.Value, reasons));
             }
             if (retained.Count == filter.Tokens.Count)
-                result.Add(item);
+                result.AddWithProof(item.Target, item.Project, filter, ProveExcluded);
             else if (retained.Any(token => token.Kind == FocusedEvidenceTokenKind.Class))
-                result.Add((item.Target, item.Project, filter with { Tokens = retained,
-                    CanonicalText = FocusedEvidenceRequestResolver.CanonicalLaunchFilter(retained) }));
+                result.AddWithProof(item.Target, item.Project, filter with { Tokens = retained,
+                    CanonicalText = FocusedEvidenceRequestResolver.CanonicalLaunchFilter(retained) }, ProveExcluded);
         }
         dropped = omissions;
         return result;
+    }
+
+    // Carry the trait proof with each retained filter for the selector expansion that follows.
+    internal sealed class TraitFilteredSelections : List<(string Target, string Project, FocusedEvidenceFilter? Filter)>
+    {
+        private readonly Dictionary<(string Project, FocusedEvidenceFilter Filter), Func<string, IReadOnlyList<string>?>> _proofs = [];
+
+        internal void AddWithProof(string target, string project, FocusedEvidenceFilter filter,
+            Func<string, IReadOnlyList<string>?> proveExcluded)
+        {
+            Add((target, project, filter));
+            _proofs[(project, filter)] = proveExcluded;
+        }
+
+        internal IReadOnlyList<string>? ProveExcluded(string project, FocusedEvidenceFilter filter, string selector) =>
+            _proofs.TryGetValue((project, filter), out var proveExcluded) ? proveExcluded(selector) : null;
     }
 
     internal static FocusedEvidenceCoverage CreateCoverage(
@@ -92,5 +129,6 @@ internal static class FocusedEvidenceTraitExcludedSelection
     internal static string FormatDropped(FocusedEvidenceCoverage coverage) =>
         coverage.DroppedSelections is not { Count: > 0 } dropped ? string.Empty :
             "; dropped: " + string.Join("; ", dropped.Select(item =>
-                $"{item.Project}:{item.Selection} ({string.Join(',', item.Reasons)})"));
+                $"{item.Project}:{item.Selection} ({string.Join(',', item.Reasons)})" +
+                (item.OwningClasses is { } owners ? $" mapped to: {string.Join(", ", owners)}" : string.Empty)));
 }

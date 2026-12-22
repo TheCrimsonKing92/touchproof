@@ -186,6 +186,14 @@ internal static class PlannerBriefAmendmentAnswer
         $"remaining: {PlannerBriefAmendmentBriefEditor.DescribePaths(
             listed.Except(granted, PlannerBriefAmendmentBriefEditor.ScopePathComparer).ToArray())}";
 
+    internal static bool HasRemainingScopeGrants(Goal goal, HumanInputRequest request)
+    {
+        if (PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(request.Amendment!) is not { } listed)
+            return false;
+        var granted = ReadGrantedPaths(goal, request, listed);
+        return granted.Length > 0 && granted.Length < listed.Length;
+    }
+
     private static string[] ReadGrantedPaths(Goal goal, HumanInputRequest request, string[] listed)
     {
         var granted = new List<string>();

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Threading.Channels;
 using Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -172,6 +173,80 @@ public sealed class ProjectFleetRollingRestartTests
         Assert.Empty(harness.Host.Inner.Requests);
         Assert.All(new[] { home, stopped, disabled }, project =>
             Assert.False(File.Exists(project.ResolveWorkspace().ConductorStopFilePath)));
+    }
+
+    [Fact]
+    public async Task Restart_IdleStoppedProject_SkipsWithoutProbingOrStarting()
+    {
+        using var harness = new Harness();
+        var project = harness.Project("idle") with { Enabled = false, IdleStopped = true };
+        harness.WriteLive(project, 1, () => throw new InvalidOperationException("Idle-stopped project must not be probed."));
+
+        var result = await Reported(harness.Coordinator().RunAsync([project], "build-commit", default));
+
+        Assert.Equal("skipped-idle-stopped", Assert.Single(result.BuildRows()).State);
+        Assert.Empty(harness.Probe.Identities);
+        Assert.Empty(harness.Host.Inner.Requests);
+        Assert.False(File.Exists(project.ResolveWorkspace().ConductorStopFilePath));
+    }
+
+    [Fact]
+    public async Task Restart_ProjectMarksIdleWhileExiting_SkipsReplacement()
+    {
+        using var harness = new Harness();
+        var project = harness.Project("idle");
+        var stopPath = project.ResolveWorkspace().ConductorStopFilePath;
+        bool marked = false;
+        harness.WriteLive(project, 1, () => !(marked = File.Exists(stopPath)));
+
+        var result = await Reported(harness.Coordinator(isIdleStopped: _ => marked)
+            .RunAsync([project], "build-commit", default));
+
+        Assert.True(marked);
+        Assert.Equal("skipped-idle-stopped", Assert.Single(result.Projects).State);
+        Assert.Empty(harness.Host.Inner.Requests);
+        Assert.False(File.Exists(stopPath));
+    }
+
+    [Fact]
+    public void Registry_IdleStopIsDistinctFromOwnerDisableAndCanBeCleared()
+    {
+        using var harness = new Harness();
+        var project = harness.Project("idle");
+        var registry = new OrchestratorProjectRegistry(Path.Combine(project.RootDirectory, "registry"), project.DataRootDirectory);
+        registry.CreateProject(project.Name, project.RootDirectory);
+        Assert.False(registry.GetRequiredProject(project.Name).IdleStopped);
+        registry.SetFleetEnabled(project.Name, true);
+        registry.SetToolRequirements(project.Name, project.ToolRequirements);
+
+        Assert.True(registry.MarkIdleStopped(project.Name));
+        var stopped = registry.GetRequiredProject(project.Name);
+        Assert.True(stopped.IdleStopped);
+        Assert.False(stopped.Enabled);
+        Assert.Equal(project.ToolRequirements, stopped.ToolRequirements);
+        using (var file = JsonDocument.Parse(File.ReadAllText(registry.RegistryPath)))
+        {
+            var entry = file.RootElement.GetProperty("Projects")[0];
+            Assert.True(entry.GetProperty("IdleStopped").GetBoolean());
+            Assert.False(entry.GetProperty("Enabled").GetBoolean());
+        }
+        Assert.True(registry.MarkIdleStopped(project.Name));
+        registry.ClearIdleStop(project.Name);
+        Assert.False(registry.GetRequiredProject(project.Name).IdleStopped);
+        Assert.False(registry.GetRequiredProject(project.Name).Enabled);
+
+        foreach (var enable in new[] { true, false })
+        {
+            registry.SetFleetEnabled(project.Name, true);
+            Assert.True(registry.MarkIdleStopped(project.Name));
+            registry.SetFleetEnabled(project.Name, enable);
+            var ownerChoice = registry.GetRequiredProject(project.Name);
+            Assert.False(ownerChoice.IdleStopped);
+            Assert.Equal(enable, ownerChoice.Enabled);
+        }
+
+        Assert.False(registry.MarkIdleStopped(project.Name));
+        Assert.False(registry.GetRequiredProject(project.Name).IdleStopped);
     }
 
     [Fact]
@@ -390,12 +465,14 @@ public sealed class ProjectFleetRollingRestartTests
                 return !exited;
             });
         }
-        internal ProjectFleetRollingRestart Coordinator(string? homeRoot = null, TimeSpan? stopTimeout = null) =>
+        internal ProjectFleetRollingRestart Coordinator(string? homeRoot = null, TimeSpan? stopTimeout = null,
+            Func<OrchestratorProject, bool>? isIdleStopped = null) =>
             new(new ProjectFleetSupervisor(Host,
                     new ProjectEnvironmentResolver(() => new Dictionary<string, string> { ["JAVA_HOME"] = "fake-jdk" },
                         () => new Dictionary<string, string>()), Probe, () => "build-commit", homeRoot),
                 project => "old-" + project.Name, Clock, Probe, homeRoot, stopTimeout,
-                delay: (duration, token) => Delay is null ? Clock.Delay(duration, token) : Delay(duration, token));
+                delay: (duration, token) => Delay is null ? Clock.Delay(duration, token) : Delay(duration, token),
+                isIdleStopped: isIdleStopped);
         public void Dispose() => Fixture.Dispose();
     }
 

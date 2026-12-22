@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -9,6 +10,142 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
     private const string Reason = "declares-no-tests";
     private const string TestedSource = "public class AlphaTests { [Xunit.Fact] public void Runs() {} }";
     private const string SupportSource = "public static class SupportHelper { private struct Attributes { internal int Size; } }";
+    private const string DerivedSource = "public class HelperBase { public void Help() {} } public class DerivedHelper : HelperBase {}";
+
+    [Theory]
+    [InlineData("SupportHelper")]
+    [InlineData(@"Support\u0048elper")]
+    public void HelperCaller_ReceivesTheLaunchSelection(string identifier)
+    {
+        using var fixture = new Fixture();
+        fixture.Write("""
+            public static class SupportHelper { public static int Value() => 1; }
+            public partial class CallerTests { [Xunit.Fact] public void Uses() => Read(); }
+            public class TextOnlyTests
+            {
+                // SupportHelper
+                [Xunit.Fact] public void Runs() => _ = "SupportHelper";
+                private int SupportHelperSuffix;
+            }
+            """);
+        fixture.Write($$"""
+            public partial class CallerTests { private static int Read() => {{identifier}}.Value(); }
+            """, "Caller.cs");
+
+        var check = Assert.Single(fixture.Plan("SupportHelper", out var coverage));
+
+        AssertDrop(coverage);
+        Assert.Equal(["CallerTests"], Assert.Single(coverage.DroppedSelections!).OwningClasses);
+        Assert.Equal("CallerTests", Assert.Single(check.FocusedEvidenceTokens).Value);
+        Assert.Contains("FullyQualifiedName~CallerTests", check.Arguments);
+        Assert.DoesNotContain(check.Arguments, argument => argument.Contains("SupportHelper", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NestedProjectDeclarations_DoNotContributeOwners(bool includeLocalCaller)
+    {
+        using var fixture = new Fixture();
+        fixture.Write("""
+            public abstract class SupportHelper { public static int Value() => 1; }
+            public partial class ParentTests { [Xunit.Fact] public void Runs() {} }
+            public partial class NestedTests { private int Read() => SupportHelper.Value(); }
+            public partial class Bridge {}
+            public class IndirectTests : Bridge { [Xunit.Fact] public void Runs() {} }
+            """);
+        var nestedDirectory = Path.Combine(fixture.Root, Path.GetDirectoryName(Project)!, "Fixtures", "NestedProject");
+        Directory.CreateDirectory(Path.Combine(nestedDirectory, "Sources"));
+        File.WriteAllText(Path.Combine(nestedDirectory, "NestedProject.csproj"), "<Project />");
+        fixture.Write("""
+            public class NestedCallerTests : SupportHelper { [Xunit.Fact] public void Uses() => SupportHelper.Value(); }
+            public partial class ParentTests { private int Read() => SupportHelper.Value(); }
+            public partial class NestedTests { [Xunit.Fact] public void Runs() {} }
+            public partial class Bridge : SupportHelper {}
+            """, "Fixtures/NestedProject/Sources/Nested.cs");
+        if (includeLocalCaller)
+            fixture.Write("""
+                public class LocalTests { [Xunit.Fact] public void Uses() => SupportHelper.Value(); }
+                """, "Fixtures/Local.cs");
+
+        var checks = fixture.Plan("SupportHelper", out var coverage);
+
+        var helperDrop = Assert.Single(coverage.DroppedSelections!, drop => drop.Selection == "SupportHelper");
+        string[] expectedOwners = includeLocalCaller ? ["LocalTests"] : [];
+        Assert.Equal(expectedOwners, helperDrop.OwningClasses ?? []);
+        AssertDrop(coverage);
+        Assert.Equal(expectedOwners, checks.SelectMany(check => check.FocusedEvidenceTokens).Select(token => token.Value));
+    }
+
+    [Theory]
+    [InlineData("HelperBase")]
+    [InlineData("HelperBase|FirstTests")]
+    public void AbstractBase_MapsToBothSubclassesOnce(string request)
+    {
+        using var fixture = new Fixture();
+        fixture.Write("""
+            public abstract class HelperBase {}
+            public abstract class Intermediate : HelperBase {}
+            public class SecondTests : Intermediate { [Xunit.Fact] public void Runs() {} }
+            public class FirstTests : HelperBase { [Xunit.Fact] public void Runs() {} }
+            """);
+
+        var check = Assert.Single(fixture.Plan(request, out var coverage));
+
+        AssertDrop(coverage, "HelperBase");
+        Assert.Equal(["FirstTests", "SecondTests"], Assert.Single(coverage.DroppedSelections!).OwningClasses);
+        Assert.Equal(["FirstTests", "SecondTests"], check.FocusedEvidenceTokens.Select(token => token.Value));
+    }
+
+    [Fact]
+    public void OwnerlessTestedAndMisspelledSelectors_KeepTheirExistingOutcomes()
+    {
+        using var fixture = new Fixture();
+        fixture.Write(SupportSource);
+
+        Assert.Empty(fixture.Plan("SupportHelper", out var ownerlessCoverage));
+        AssertDrop(ownerlessCoverage);
+        Assert.Empty(Assert.Single(ownerlessCoverage.DroppedSelections!).OwningClasses ?? []);
+
+        var mixed = Assert.Single(fixture.Plan("AlphaTests|SupportHelper", out var mixedCoverage));
+        Assert.Equal("AlphaTests", Assert.Single(mixed.FocusedEvidenceTokens).Value);
+        AssertDrop(mixedCoverage);
+        AssertRetained(fixture, "AlphaTests");
+
+        Assert.False(TryBuildFocusedEvidenceChecks("Infrastructure.Tests: SupportHelpr",
+            new AcceptanceGateEngineSettings(), fixture.Root, out _, out var rejectedCoverage, out var rejection));
+        Assert.Equal(FocusedEvidenceRejectionCode.UnresolvableSelection, rejection.Code);
+        Assert.Null(rejectedCoverage.DroppedSelections);
+    }
+
+    [Fact]
+    public void Receipt_OnlyIncludesOwnersWhenAMappingExists()
+    {
+        using var fixture = new Fixture();
+        fixture.Write("public static class SupportHelper { public static int Value() => 1; }");
+        fixture.Plan("SupportHelper", out var unmapped);
+        fixture.Write("""
+            public class ZebraTests { [Xunit.Fact] public void Uses() => SupportHelper.Value(); }
+            public class CallerTests { [Xunit.Fact] public void Uses() => SupportHelper.Value(); }
+            """, "Callers.cs");
+        fixture.Plan("SupportHelper", out var mapped);
+
+        var originalText = $"; dropped: {Project}:SupportHelper (declares-no-tests)";
+        Assert.Equal(originalText, FocusedEvidenceTraitExcludedSelection.FormatDropped(unmapped));
+        Assert.Equal(originalText + " mapped to: CallerTests, ZebraTests",
+            FocusedEvidenceTraitExcludedSelection.FormatDropped(mapped));
+
+        var unmappedDrop = Assert.Single(unmapped.DroppedSelections!);
+        var legacyJson = JsonSerializer.SerializeToElement(unmappedDrop);
+        Assert.False(legacyJson.TryGetProperty("OwningClasses", out _));
+        Assert.Empty(legacyJson.Deserialize<FocusedEvidenceDroppedSelection>()!.OwningClasses ?? []);
+        Assert.False(JsonSerializer.SerializeToElement(unmappedDrop with { OwningClasses = [] })
+            .TryGetProperty("OwningClasses", out _));
+
+        var mappedJson = JsonSerializer.SerializeToElement(Assert.Single(mapped.DroppedSelections!));
+        Assert.Equal(["CallerTests", "ZebraTests"],
+            mappedJson.GetProperty("OwningClasses").EnumerateArray().Select(owner => owner.GetString()));
+    }
 
     [Fact]
     public void MixedPlan_SelectsOnlyTestedClassAndRecordsDrop()
@@ -39,6 +176,233 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
         var call = Assert.Single(fixture.Calls.Where(args => args.Contains("--filter-class")));
         Assert.Equal("*AlphaTests*", call[Array.IndexOf(call, "--filter-class") + 1]);
         Assert.DoesNotContain(call, argument => argument.Contains("SupportHelper", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void BaseListedHelpers_DropWithRealSelectorRetainedAndMisspellingRejected()
+    {
+        using var fixture = new Fixture();
+        fixture.Write("""
+            global using System;
+            namespace Sample
+            {
+                public class RootHelper {}
+                public partial class HelperBase : RootHelper {}
+                public class PlainHelper {}
+                public class DerivedHelper : HelperBase {}
+                public class QualifiedHelper : Sample.QualifiedBase {}
+                public class QualifiedBase {}
+            }
+            namespace Other
+            {
+                public class QualifiedBase { [Xunit.Fact] public void Runs() {} }
+            }
+            """);
+        fixture.Write("namespace Sample { public partial class HelperBase : RootHelper { public void Help() {} } }", "Other.cs");
+        fixture.Write("using System; using HelperBase = System.Exception;", "Unrelated.cs");
+
+        var checks = fixture.Plan("AlphaTests|PlainHelper|DerivedHelper|QualifiedHelper", out var coverage);
+
+        Assert.Equal("AlphaTests", Assert.Single(Assert.Single(checks).FocusedEvidenceTokens).Value);
+        var drops = coverage.DroppedSelections;
+        Assert.NotNull(drops);
+        Assert.Equal(new[] { "DerivedHelper", "PlainHelper", "QualifiedHelper" },
+            drops.Select(drop => drop.Selection).Order(StringComparer.Ordinal));
+        Assert.All(drops, drop => Assert.Equal(Reason, Assert.Single(drop.Reasons)));
+
+        Assert.False(TryBuildFocusedEvidenceChecks("Infrastructure.Tests: DerivedHelpr",
+            new AcceptanceGateEngineSettings(), fixture.Root, out _, out _, out var rejection));
+        Assert.Equal(FocusedEvidenceRejectionCode.UnresolvableSelection, rejection.Code);
+    }
+
+    [Theory]
+    [InlineData("public class HelperBase { [Xunit.Fact] public void Runs() {} } public class DerivedHelper : HelperBase {}", "")]
+    [InlineData("public class DerivedHelper : System.Exception {}", "")]
+    [InlineData("""
+        using System;
+        namespace Unrelated { public class Exception {} }
+        public class DerivedHelper : Exception {}
+        """, "")]
+    [InlineData("""
+        namespace Unrelated { public class Exception {} }
+        public class DerivedHelper : Exception {}
+        """, "global using System;")]
+    [InlineData("public class HelperBase { [CustomFact] public void Runs() {} } public class DerivedHelper : HelperBase {}", "")]
+    [InlineData("public class DerivedHelper : HelperBase {} public class HelperBase : DerivedHelper {}", "")]
+    [InlineData("public class RootHelper { [Xunit.Fact] public void Runs() {} } public class HelperBase : RootHelper {} public class DerivedHelper : HelperBase {}", "")]
+    [InlineData("namespace A { public class HelperBase {} } namespace B { public class HelperBase {} } public class DerivedHelper : HelperBase {}", "")]
+    [InlineData("namespace Outer.Other { public class HelperBase {} } public class DerivedHelper : Other.HelperBase {}", "")]
+    [InlineData("public interface IHelper {} public class DerivedHelper : IHelper {}", "")]
+    [InlineData("public partial class HelperBase {} public class DerivedHelper : HelperBase {}",
+        "public partial class HelperBase { [CustomTheory] public void Runs() {} }")]
+    [InlineData("public partial class HelperBase {} public class DerivedHelper : HelperBase {}",
+        "public partial class HelperBase : System.Exception {}")]
+    [InlineData("public partial class HelperBase {} public class DerivedHelper : HelperBase {}",
+        "#if HIDDEN\npublic partial class HelperBase { [Xunit.Fact] public void Runs() {} }\n#endif")]
+    [InlineData("""
+        using HelperBase = TestedParent;
+        public class TestedParent { [Xunit.Fact] public void Runs() {} }
+        namespace Other { public class HelperBase {} }
+        public class DerivedHelper : HelperBase {}
+        """, "")]
+    [InlineData("""
+        public class TestedParent { [Xunit.Fact] public void Runs() {} }
+        namespace Other { public class HelperBase {} }
+        public class DerivedHelper : HelperBase {}
+        """, "global using HelperBase = TestedParent;")]
+    [InlineData("""
+        public class DerivedHelper : Client.IntermediateHelper {}
+        namespace Bases { public class HelperBase {} }
+        namespace Tested { public class HelperBase { [Xunit.Fact] public void Runs() {} } }
+        """, "namespace Client { using Bases = Tested; public class IntermediateHelper : Bases.HelperBase {} }")]
+    [InlineData("public class DerivedHelper : HelperBase {}", """
+        using Check = Xunit.FactAttribute;
+        public class HelperBase { [Check] public void Runs() {} }
+        """)]
+    [InlineData("""
+        namespace Bases { public class HelperBase {} }
+        namespace Outer
+        {
+            public class DerivedHelper : Bases.HelperBase {}
+            namespace Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } }
+        }
+        """, "")]
+    [InlineData("""
+        public class DerivedHelper : Outer.Inner.IntermediateHelper {}
+        namespace Bases { public class HelperBase {} }
+        namespace Outer
+        {
+            namespace Inner { public class IntermediateHelper : Bases.HelperBase {} }
+            namespace Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } }
+        }
+        """, "")]
+    [InlineData("""
+        namespace Parents { public class HelperBase {} }
+        namespace Client
+        {
+            public class ParentRoot { public class HelperBase { [Xunit.Fact] public void Runs() {} } }
+            public class Parents : ParentRoot {}
+            public class DerivedHelper : Parents.HelperBase {}
+        }
+        """, "")]
+    [InlineData("""
+        namespace Shared.Parents { public class HelperBase {} }
+        namespace Client.Shared
+        {
+            public class ParentRoot { public class HelperBase { [Xunit.Fact] public void Runs() {} } }
+            public class Parents : ParentRoot {}
+        }
+        namespace Client { public class DerivedHelper : Shared.Parents.HelperBase {} }
+        """, "")]
+    [InlineData("""
+        namespace Parents { public class HelperBase {} }
+        public class ParentRoot
+        {
+            public class Parents { public class HelperBase { [Xunit.Fact] public void Runs() {} } }
+        }
+        public class Container : ParentRoot
+        {
+            public class DerivedHelper : Parents.HelperBase {}
+        }
+        """, "")]
+    [InlineData("""
+        namespace Bases { public class HelperBase {} }
+        namespace Tested { public class Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } } }
+        namespace Client
+        {
+            using Tested;
+            public class DerivedHelper : Bases.HelperBase {}
+        }
+        """, "")]
+    [InlineData("""
+        namespace Bases { public class HelperBase {} }
+        public static class Tested { public class Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } } }
+        namespace Client
+        {
+            using static Tested;
+            public class DerivedHelper : Bases.HelperBase {}
+        }
+        """, "")]
+    [InlineData("""
+        namespace Bases { public class HelperBase {} }
+        namespace Tested { public class Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } } }
+        namespace Client
+        {
+            using Tested;
+            namespace Nested { public class DerivedHelper : Bases.HelperBase {} }
+        }
+        """, "")]
+    [InlineData("""
+        namespace Client;
+        using Tested;
+        public class DerivedHelper : Bases.HelperBase {}
+        """, """
+        namespace Bases { public class HelperBase {} }
+        namespace Tested { public class Bases { public class HelperBase { [Xunit.Fact] public void Runs() {} } } }
+        """)]
+    [InlineData("""
+        namespace Bases { public class HelperBase {} }
+        namespace Client
+        {
+            using SomeLib;
+            public class DerivedHelper : Bases.HelperBase {}
+        }
+        """, "")]
+    public void UnprovenBaseChain_RemainsSelected(string source, string otherPart)
+    {
+        using var fixture = new Fixture();
+        fixture.Write(DerivedSource);
+        Assert.Empty(fixture.Plan("DerivedHelper", out var coverage));
+        AssertDrop(coverage, "DerivedHelper");
+
+        fixture.Write(source);
+        if (otherPart.Length > 0) fixture.Write(otherPart, "Other.cs");
+
+        AssertRetained(fixture, "DerivedHelper");
+    }
+
+    [Fact]
+    public async Task MixedRun_BaseListedHelperDropKeepsRealSelectorVerdict()
+    {
+        using var fixture = new Fixture();
+        fixture.Write(DerivedSource);
+
+        var checks = fixture.Plan("AlphaTests|DerivedHelper", out var coverage);
+
+        Assert.Equal("AlphaTests", Assert.Single(Assert.Single(checks).FocusedEvidenceTokens).Value);
+        Assert.Single(coverage.TargetToChecks);
+        AssertDrop(coverage, "DerivedHelper");
+
+        var result = await fixture.Run("AlphaTests;DerivedHelper");
+
+        Assert.True(result.Passed, result.Summary);
+        Assert.True(result.IsValidEvidence);
+        AssertDrop(result.Coverage!, "DerivedHelper");
+        Assert.Contains("DerivedHelper (declares-no-tests)", result.Summary);
+        var call = Assert.Single(fixture.Calls.Where(args => args.Contains("--filter-class")));
+        Assert.Equal("*AlphaTests*", call[Array.IndexOf(call, "--filter-class") + 1]);
+    }
+
+    [Fact]
+    public async Task BaseListedHelperOnly_PlansAndLaunchesNoCheck()
+    {
+        using var fixture = new Fixture();
+        fixture.Write(DerivedSource);
+
+        var checks = fixture.Plan("AlphaTests|DerivedHelper", out var mixedCoverage);
+        Assert.NotEmpty(checks);
+        Assert.DoesNotContain(checks.SelectMany(check => check.Arguments),
+            argument => argument.Contains("DerivedHelper", StringComparison.Ordinal));
+        AssertDrop(mixedCoverage, "DerivedHelper");
+        Assert.Empty(fixture.Plan("DerivedHelper", out var coverage));
+        AssertDrop(coverage, "DerivedHelper");
+
+        var result = await fixture.Run("DerivedHelper");
+
+        Assert.True(result.Accepted, result.Summary);
+        Assert.Empty(result.Checks);
+        Assert.Empty(fixture.Calls);
+        Assert.Equal("no-runnable-selection", result.Coverage!.ExecutionMode);
     }
 
     [Fact]
@@ -200,6 +564,45 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
         Assert.Equal(new[] { "HostTests", "SupportHelper" }, coverage.DroppedSelections!.Select(drop => drop.Selection));
         Assert.Equal(new[] { "excluded-by-trait:Category=HostIntegration", Reason },
             coverage.DroppedSelections.Select(drop => Assert.Single(drop.Reasons)));
+    }
+
+    [Theory]
+    [InlineData("HostIntegration", "")]
+    [InlineData("Local", "&Category!=Local")]
+    public void MappedOwners_HonorTheSameTraitExclusionsAsDirectSelectors(string category, string constraint)
+    {
+        using var fixture = new Fixture();
+        fixture.Write($$"""
+            public static class SupportHelper { public static int Value() => 1; }
+            public class HostTests
+            {
+                [Xunit.Fact, Xunit.Trait("Category", "{{category}}")]
+                public void Uses() => SupportHelper.Value();
+            }
+            """);
+
+        Assert.Empty(fixture.Plan("HostTests" + constraint, out var direct));
+        var traitReason = $"excluded-by-trait:Category={category}";
+        Assert.Equal(traitReason, Assert.Single(Assert.Single(direct.DroppedSelections!).Reasons));
+
+        Assert.Empty(fixture.Plan("SupportHelper" + constraint, out var allExcluded));
+        var helperDrop = Assert.Single(allExcluded.DroppedSelections!, drop => drop.Selection == "SupportHelper");
+        Assert.Equal(Reason, Assert.Single(helperDrop.Reasons));
+        Assert.Equal(["HostTests"], helperDrop.OwningClasses);
+        var ownerDrop = Assert.Single(allExcluded.DroppedSelections!, drop => drop.Selection == "HostTests");
+        Assert.Equal(traitReason, Assert.Single(ownerDrop.Reasons));
+
+        Assert.Empty(fixture.Plan("(SupportHelper|HostTests)" + constraint, out var alsoDirect));
+        Assert.Equal(["HostTests", "SupportHelper"], alsoDirect.DroppedSelections!.Select(drop => drop.Selection));
+
+        fixture.Write("""
+            public class CallerTests { [Xunit.Fact] public void Uses() => SupportHelper.Value(); }
+            """, "Caller.cs");
+        var check = Assert.Single(fixture.Plan("SupportHelper" + constraint, out var mixed));
+        Assert.Equal("CallerTests", Assert.Single(check.FocusedEvidenceTokens,
+            token => token.Kind == FocusedEvidenceTokenKind.Class).Value);
+        Assert.Equal(["CallerTests", "HostTests"],
+            Assert.Single(mixed.DroppedSelections!, drop => drop.Selection == "SupportHelper").OwningClasses);
     }
 
     [Fact]
@@ -367,11 +770,11 @@ public sealed class FocusedEvidenceTestlessClassSelectionTests : RemoteFirstFocu
         Assert.Null(coverage.DroppedSelections);
     }
 
-    private static void AssertDrop(FocusedEvidenceCoverage coverage)
+    private static void AssertDrop(FocusedEvidenceCoverage coverage, string selector = "SupportHelper")
     {
         var drop = Assert.Single(coverage.DroppedSelections!);
         Assert.Equal(Project, drop.Project);
-        Assert.Equal("SupportHelper", drop.Selection);
+        Assert.Equal(selector, drop.Selection);
         Assert.Equal(Reason, Assert.Single(drop.Reasons));
     }
     private sealed class Fixture : IDisposable

@@ -28,7 +28,45 @@ public sealed class ProjectConductorPolicySeederTests
         Assert.Equal(2, policy.MaxCriterionRetries);
         Assert.Equal(1, policy.PlannerSampleCount);
         Assert.Equal(ChangeRiskTier.Broad, policy.AutoPromoteRiskThreshold);
+        Assert.Equal(TimeSpan.FromMinutes(30), policy.ProjectIdleStopWindow);
         Assert.Equal([fixture.PolicyPath], Directory.GetFileSystemEntries(fixture.Destination));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("1e999")]
+    [InlineData("1e-20")]
+    [InlineData("\"15.25\"")]
+    public void Seed_InvalidIdleStopWindow_RejectsTemplate(string value)
+    {
+        using var fixture = new Fixture();
+        var template = JsonNode.Parse(File.ReadAllText(fixture.Template))!.AsObject();
+        template["projectIdleStopMinutes"] = JsonNode.Parse(value);
+        File.WriteAllText(fixture.Template, template.ToJsonString());
+
+        var result = ProjectConductorPolicySeeder.Seed(fixture.Template, fixture.Destination);
+
+        Assert.Equal(ProjectConductorPolicySeeder.Outcome.TemplateInvalid, result.Outcome);
+        Assert.Contains("projectIdleStopMinutes", result.Detail, StringComparison.Ordinal);
+        Assert.False(File.Exists(fixture.PolicyPath));
+    }
+
+    [Fact]
+    public void Seed_ConfiguredIdleStopWindow_SurvivesSeedingAndPolicySerialization()
+    {
+        using var fixture = new Fixture();
+        var template = JsonNode.Parse(File.ReadAllText(fixture.Template))!.AsObject();
+        template["projectIdleStopMinutes"] = 15.25;
+        File.WriteAllText(fixture.Template, template.ToJsonString());
+
+        var result = ProjectConductorPolicySeeder.Seed(fixture.Template, fixture.Destination);
+        var policy = ConductorAutonomyPolicy.LoadFromOrchestratorDirectory(new DirectoryInfo(fixture.Destination));
+
+        Assert.Equal(ProjectConductorPolicySeeder.Outcome.Seeded, result.Outcome);
+        Assert.Empty(result.DroppedKeys);
+        Assert.Equal(TimeSpan.FromMinutes(15.25), policy.ProjectIdleStopWindow);
+        Assert.Equal(policy.ProjectIdleStopWindow, ConductorAutonomyPolicy.ParseJson(policy.ToJson()).ProjectIdleStopWindow);
     }
 
     [Theory]

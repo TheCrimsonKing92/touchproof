@@ -147,6 +147,7 @@ internal sealed partial class ConductorDriver
     private Action<ConductorLandingReceipt>? _successfulLandingSink;
     internal bool _buildServerShutdownRanThisTick;
     private bool _isConductorTick;
+    private Func<Goal, bool>? _isFallbackAcceptanceWaiterEligible;
     private readonly SoloRepairTickRevisionMemo _soloRepairTickRevisions = new();
     internal AgentOrchestratorKernel? _conductorTickKernel;
     internal int _conductorTick;
@@ -1142,15 +1143,9 @@ internal sealed partial class ConductorDriver
             runAcceptanceVerificationWithSlot is not null ||
             runAcceptanceVerificationWithLease is not null;
         _parallelAcceptanceAttemptCoordinator = parallelAcceptanceAttemptCoordinator
-            ?? new ConductorParallelAcceptanceAttemptCoordinator(
-                Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("conductor-acceptance-attempts"), Guid.NewGuid().ToString("N")), _integrationBranch,
-                runInline: true,
-                acquireStableSlotLease: (_, _) => null);
+            ?? OwnedChildAttemptCoordinatorFactory.CreateInline("conductor-acceptance-attempts", _integrationBranch);
         _focusedEvidenceAttemptCoordinator = focusedEvidenceAttemptCoordinator
-            ?? new ConductorParallelAcceptanceAttemptCoordinator(
-                Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("conductor-focused-evidence-attempts"), Guid.NewGuid().ToString("N")), _integrationBranch,
-                runInline: true,
-                acquireStableSlotLease: (_, _) => null);
+            ?? OwnedChildAttemptCoordinatorFactory.CreateInline("conductor-focused-evidence-attempts", _integrationBranch);
     }
 
     internal ConductorParallelAcceptanceAttemptCoordinator ParallelAcceptanceAttemptCoordinator =>
@@ -1162,9 +1157,11 @@ internal sealed partial class ConductorDriver
 
     internal int GetAcceptanceSlotCount(Goal goal) => _getAcceptanceSlotCount(goal);
 
-    internal void BeginTick(AgentOrchestratorKernel? kernel = null, int tick = 0, ISet<GoalId>? changedGoalIds = null)
+    internal void BeginTick(AgentOrchestratorKernel? kernel = null, int tick = 0, ISet<GoalId>? changedGoalIds = null,
+        Func<Goal, bool>? isFallbackAcceptanceWaiterEligible = null)
     {
         (_isConductorTick, _conductorTickKernel, _conductorTick, _changedGoalIdsThisTick) = (true, kernel, tick, changedGoalIds);
+        _isFallbackAcceptanceWaiterEligible = isFallbackAcceptanceWaiterEligible;
         _soloRepairTickRevisions.BeginTick(tick);
         if (kernel is not null)
             _recoveryFailureSourceChangedPaths.RetainLiveGoals(kernel.Goals);
@@ -1263,7 +1260,7 @@ internal sealed partial class ConductorDriver
             GoalLifecycleState.WorkspaceReady => ExecuteDispatchAndStart(goal, goalPrefix, policy, GoalLifecycleState.WorkspaceReady),
             GoalLifecycleState.Dispatched => ExecuteDispatchAndStart(goal, goalPrefix, policy, GoalLifecycleState.Dispatched),
             GoalLifecycleState.Running => ConductorTickStepLedger.MeasureWithinWalk("walk-running-hold-reason", () =>
-                MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, SandboxPreparationStartStatus.HoldReason(goal, runningHoldReason)))),
+                MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, SandboxPreparationStartStatus.HoldReason(goal, runningHoldReason)) { WakeCondition = ConductorHeldVisitMemo.RunningWorkerWakeCondition(goal, runningHoldReason) })),
             GoalLifecycleState.AwaitingVerification => ConductorTickStepLedger.MeasureWithinWalk("walk-hold-entry-holds", () =>
                 MakeResult(goalId, goalPrefix, policy, new ConductorAdvanceOutcome.Held(state, AwaitingVerificationHoldReasonBuilder.Build(goal)))),
             GoalLifecycleState.Verifying => ConductorTickStepLedger.MeasureWalkSubstep("hold-verifying", () => ExecuteVerifying(goal, goalPrefix, policy)),

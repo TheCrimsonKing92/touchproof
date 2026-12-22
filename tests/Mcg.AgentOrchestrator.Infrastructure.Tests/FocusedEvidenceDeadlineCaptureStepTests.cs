@@ -9,6 +9,7 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
 {
     private const string CandidateSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     private static readonly FocusedEvidenceDeadlineCaptureStep.Values Deadline = new(4321, 77, 19);
+    private static readonly FocusedEvidenceDeadlineCaptureStep.Values Declared = new(5400, 77, 19);
     private static readonly DateTimeOffset StartedAt = new(2026, 12, 12, 0, 0, 0, TimeSpan.Zero);
 
     [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -65,6 +66,59 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
         Assert.Single(fixture.Launches);
         Assert.Equal(1, fixture.CaptureCount);
     }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    public async Task TryTake_KeysDifferingOnlyInInputsComputeIgnores_ReuseOneCapture()
+    {
+        var computed = 0;
+        var step = new FocusedEvidenceDeadlineCaptureStep((_, _) => { Interlocked.Increment(ref computed); return Deadline; });
+        var goal = GoalId.New();
+        var first = CaptureRequest(goal, batchId: "batch-1", findingRound: "round-1", superseded: null, briefVersion: 1);
+        var second = CaptureRequest(goal, batchId: "batch-2", findingRound: "round-2", superseded: "attempt-9", briefVersion: 2);
+
+        Assert.Null(step.TryTake(first));
+        await TestHangGuard.WaitAsync(step.CaptureForTests(goal), "capture completed");
+
+        Assert.Equal(Deadline, step.TryTake(second));
+        Assert.Equal(1, computed);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    public void TryTake_CapturePendingPastBound_ReturnsDeclaredMaximumWithoutPlanningChecks()
+    {
+        var now = StartedAt;
+        var release = new ManualResetEventSlim();
+        var started = new ManualResetEventSlim();
+        var computed = 0;
+        var step = new FocusedEvidenceDeadlineCaptureStep((_, token) =>
+        {
+            if (Interlocked.Increment(ref computed) == 1)
+            {
+                started.Set();
+                release.Wait(token);
+            }
+            return Deadline;
+        }, () => now, _ => Declared);
+        var goal = GoalId.New();
+        var request = CaptureRequest(goal, "batch-1", "round-1", null, 1);
+        try
+        {
+            Assert.Null(step.TryTake(request));
+            Assert.True(started.Wait(TestHangGuard.HangSafetyBound), "Background capture did not start.");
+            now +=FocusedEvidenceDeadlineCaptureStep.PendingBound - TimeSpan.FromSeconds(1);
+            Assert.Null(step.TryTake(request));
+
+            now += TimeSpan.FromSeconds(1);
+            Assert.Equal(Declared, step.TryTake(request));
+            Assert.Equal(1, computed);
+        }
+        finally { release.Set(); }
+    }
+
+    private static FocusedEvidenceDeadlineCaptureStep.Request CaptureRequest(GoalId goal, string batchId,
+        string findingRound, string? superseded, int briefVersion) =>
+        new(new(goal, CandidateSha, briefVersion, "Infrastructure.Tests:FullyQualifiedName~SampleTests", findingRound,
+            batchId, superseded, null, null, null, null), null);
 
     [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task EvidenceLaunchWalk_RecordsEveryLaunchSubstepName()
@@ -139,7 +193,7 @@ public sealed class FocusedEvidenceDeadlineCaptureStepTests(ITestOutputHelper ou
                 Entered.TrySetResult();
                 Release.Task.WaitAsync(cancellation).GetAwaiter().GetResult();
                 return Deadline;
-            });
+            }, utcNow: () => StartedAt);
             Coordinator = new(Path.Combine(Root, "attempts"), TrunkBranchName.Default, utcNow: () => StartedAt,
                 holderLease: _lease, isProcessAlive: processId => processId == Holder.ProcessId,
                 launchOwnedProcess: launch =>

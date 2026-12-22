@@ -20,7 +20,7 @@ internal static class ImpactReplayClassLevelSavings
     internal static ImpactReplayClassLevelEstimate Measure(IReadOnlyList<ImpactReplayLaneOutcome> laneOutcomes,
         IReadOnlyList<ImpactReplayLaneOutcome> balancedLaneOutcomes, IReadOnlyList<string> floorLanes,
         IReadOnlySet<string> retained, IReadOnlyList<AcceptanceTestClassDescriptor> classes,
-        bool resolved, bool abandoned, bool durationComplete)
+        bool resolved, bool abandoned, bool durationComplete, ImpactReplaySummaryDurations? summary = null)
     {
         const string incomplete = "incomplete TRX duration or class evidence";
         var lanes = laneOutcomes.Concat(balancedLaneOutcomes).ToArray();
@@ -35,15 +35,28 @@ internal static class ImpactReplayClassLevelSavings
             // Identical receipt copies are the same executions, even under different filenames.
             var artifacts = paths.Select(group =>
             {
-                using var stream = File.OpenRead(group.Key);
-                return (Path: group.Key, Floor: group.Any(item => item.Floor),
-                    Hash: Convert.ToHexString(SHA256.HashData(stream)));
-            }).GroupBy(item => item.Hash, StringComparer.Ordinal);
+                (IReadOnlyList<(string? ClassName, double? Seconds)> Results, bool Complete)? recovered = null;
+                string executionKey;
+                try
+                {
+                    using var stream = File.OpenRead(group.Key);
+                    executionKey = Convert.ToHexString(SHA256.HashData(stream));
+                }
+                catch (Exception ex) when (summary is not null && (ex is FileNotFoundException or DirectoryNotFoundException))
+                {
+                    recovered = summary.ReadMissingTrx(group.Key);
+                    if (recovered is null) throw;
+                    // A reclaimed execution is identified by its path within this attempt.
+                    executionKey = "summary:" + group.Key;
+                }
+                return (Path: group.Key, Floor: group.Any(item => item.Floor), ExecutionKey: executionKey, Recovered: recovered);
+            }).GroupBy(item => item.ExecutionKey, StringComparer.Ordinal);
             var results = new List<(string? ClassName, double? Seconds)>();
             foreach (var artifact in artifacts)
             {
                 if (artifact.Any(item => item.Floor)) continue;
-                var read = ImpactReplayTrxDurations.Read(artifact.First().Path, classes);
+                var execution = artifact.First();
+                var read = execution.Recovered ?? ImpactReplayTrxDurations.Read(execution.Path, classes, summary);
                 if (!read.Complete || read.Results.Any(result => string.IsNullOrWhiteSpace(result.ClassName)))
                     return new(null, null, incomplete);
                 results.AddRange(read.Results);

@@ -111,9 +111,13 @@ public sealed class PreTesterResolverCorpusTests(ITestOutputHelper output)
             var actualRevision = Git(checkout, "rev-parse", "HEAD");
             Assert.Equal(revision, actualRevision);
             Assert.Empty(Git(checkout, "status", "--porcelain", "--untracked-files=all"));
-            Dotnet(checkout, root, "build", AppProject, "--output", stage, "--verbosity", "quiet",
+            Dotnet(checkout, root,
+            [
+                "build", AppProject, "--output", stage, "--verbosity", "quiet",
                 "--disable-build-servers", "-p:UseAppHost=false", "-p:IncludeSourceRevisionInInformationalVersion=true",
-                "-p:DebugType=embedded", "-p:ChecksumAlgorithm=SHA256");
+                "-p:DebugType=embedded", "-p:ChecksumAlgorithm=SHA256",
+                .. BuildAnalyzerArguments.Off
+            ]);
             Assert.Empty(Git(checkout, "status", "--porcelain", "--untracked-files=all"));
 
             var app = Path.Combine(stage, "Mcg.AgentOrchestrator.App.dll");

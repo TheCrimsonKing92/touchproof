@@ -198,6 +198,14 @@ internal sealed class RegisteredOwnedProcess : IDisposable
         }
     }
 
+    internal bool WaitForOwnedTreeExit(TimeSpan timeout)
+    {
+        if (!OwnsRegisteredJob)
+            throw new InvalidOperationException("Cannot wait for an owned tree after its registration was released.");
+
+        return _registration.Group.WaitForExit(timeout);
+    }
+
     internal void Kill(bool entireProcessTree)
     {
         if (Volatile.Read(ref _registrationReleased) == 0)
@@ -302,9 +310,12 @@ internal sealed class RegisteredOwnedProcess : IDisposable
         }
     }
 
-    internal bool Release(out WorkerProcessJobAccounting? accounting)
+    internal bool Release(out WorkerProcessJobAccounting? accounting) => Release(out accounting, out _);
+
+    internal bool Release(out WorkerProcessJobAccounting? accounting, out bool jobExitConfirmed)
     {
         accounting = null;
+        jobExitConfirmed = false;
         if (Interlocked.Exchange(ref _registrationReleased, 1) != 0)
         {
             return false;
@@ -314,7 +325,8 @@ internal sealed class RegisteredOwnedProcess : IDisposable
             _processId,
             _registration,
             _lifecycleAuthority,
-            out accounting);
+            out accounting,
+            out jobExitConfirmed);
         return true;
     }
 
@@ -613,7 +625,7 @@ public static partial class WorkerProcessJobs
     private static string SanitizeDiagnostic(string value) =>
         OneLineText.Flatten(value).Trim();
 
-    private static bool TryKillMatchedProcess(Process? process)
+    private static bool TryKillMatchedProcess(Process? process, bool allowExitedRoot = false)
     {
         if (process is null)
         {
@@ -622,7 +634,7 @@ public static partial class WorkerProcessJobs
 
         try
         {
-            if (process.HasExited)
+            if (!allowExitedRoot && process.HasExited)
             {
                 return false;
             }
@@ -1759,9 +1771,11 @@ public static partial class WorkerProcessJobs
         int processId,
         RegisteredJob registration,
         object lifecycleAuthority,
-        out WorkerProcessJobAccounting? accounting)
+        out WorkerProcessJobAccounting? accounting,
+        out bool jobExitConfirmed)
     {
         accounting = null;
+        jobExitConfirmed = false;
         if (!registration.IsAuthorizedBy(lifecycleAuthority))
         {
             throw new InvalidOperationException(
@@ -1785,7 +1799,8 @@ public static partial class WorkerProcessJobs
                 kill: true,
                 captureAccounting: true,
                 preferDuplicate: false,
-                out accounting);
+                out accounting,
+                out jobExitConfirmed);
         }
     }
 
@@ -2516,7 +2531,9 @@ public static partial class WorkerProcessJobs
         // Pin the original process before taskkill so a failed attempt cannot redirect the
         // in-process fallback to a recycled PID.
         using var target = TryRetainProcessForExitWait(processId);
-        return tryTaskkillProcessTree(processId) || TryKillMatchedProcess(target);
+        // A failed taskkill can leave children running after the root exits. The retained
+        // handle still lets the managed tree kill find those children.
+        return tryTaskkillProcessTree(processId) || TryKillMatchedProcess(target, allowExitedRoot: true);
     }
 
     private static bool TryTaskkillProcessTree(int processId)
@@ -2549,7 +2566,7 @@ public static partial class WorkerProcessJobs
                 return false;
             }
 
-            return process.ExitCode == 0 || !IsProcessRunning(processId);
+            return process.ExitCode == 0;
         }
         catch
         {
@@ -2557,8 +2574,8 @@ public static partial class WorkerProcessJobs
         }
     }
 
-    // Parent pid plus start time for one process. Windows keeps a dead parent's pid in its children's
-    // Toolhelp32 records and recycles pids, so a parent pid alone does not establish ancestry.
+    // Windows retains the parent pid after the parent exits and may reuse that pid for another process.
+    // The start time lets the walk reject a parent that started after the child.
     internal readonly record struct ProcessAncestryFacts(int ParentProcessId, DateTime StartTimeUtc);
 
     internal delegate bool ProcessAncestryLookup(int processId, out ProcessAncestryFacts facts);
@@ -2657,7 +2674,7 @@ public static partial class WorkerProcessJobs
         return false;
     }
 
-    // The production lookup: Toolhelp32 for the parent pid, Process.StartTime for liveness plus ordering.
+    // Expose the live per-process lookup for ancestry tests.
     internal static ProcessAncestryLookup ReadProcessAncestryFactsForTests => ReadProcessAncestryFacts;
 
     private static bool ReadProcessAncestryFacts(int processId, out ProcessAncestryFacts facts)
@@ -2703,64 +2720,61 @@ public static partial class WorkerProcessJobs
 
     private static bool TryGetParentProcessId(int processId, out int parentProcessId)
     {
+        const int ProcessQueryLimitedInformation = 0x1000;
+        const int ProcessBasicInformation = 0;
         parentProcessId = 0;
-        var snapshot = CreateToolhelp32Snapshot(0x00000002, 0);
-        if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1))
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+        if (handle == IntPtr.Zero)
         {
             return false;
         }
 
         try
         {
-            var entry = new PROCESSENTRY32 { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32>() };
-            if (!Process32First(snapshot, ref entry))
+            var status = NtQueryInformationProcess(handle, ProcessBasicInformation, out var basic,
+                Marshal.SizeOf<PROCESS_BASIC_INFORMATION>(), out _);
+            if (status != 0)
             {
                 return false;
             }
 
-            do
+            var parentPid = basic.InheritedFromUniqueProcessId.ToInt64();
+            if (parentPid is <= 0 or > int.MaxValue)
             {
-                if (entry.th32ProcessID == (uint)processId)
-                {
-                    parentProcessId = (int)entry.th32ParentProcessID;
-                    return parentProcessId > 0;
-                }
+                return false;
             }
-            while (Process32Next(snapshot, ref entry));
+
+            parentProcessId = (int)parentPid;
+            return true;
         }
         finally
         {
-            CloseHandle(snapshot);
+            CloseHandle(handle);
         }
-
-        return false;
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr OpenProcess(int desiredAccess, bool inheritHandle, int processId);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        out PROCESS_BASIC_INFORMATION processInformation,
+        int processInformationLength,
+        out int returnLength);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct PROCESSENTRY32
+    private struct PROCESS_BASIC_INFORMATION
     {
-        public uint dwSize;
-        public uint cntUsage;
-        public uint th32ProcessID;
-        public IntPtr th32DefaultHeapID;
-        public uint th32ModuleID;
-        public uint cntThreads;
-        public uint th32ParentProcessID;
-        public int pcPriClassBase;
-        public uint dwFlags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
-        public string szExeFile;
+        public IntPtr Reserved1;
+        public IntPtr PebBaseAddress;
+        public IntPtr Reserved2_0;
+        public IntPtr Reserved2_1;
+        public IntPtr UniqueProcessId;
+        public IntPtr InheritedFromUniqueProcessId;
     }
 }

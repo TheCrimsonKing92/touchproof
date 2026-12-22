@@ -38,6 +38,7 @@ internal static class CliGateStatsHostCommand
         }
 
         var report = GateHostHeadroomReport.Read(storePath, last ?? 10, processorCount);
+        var totalWideCpuReadWindowCount = GateHostHeadroomReport.TotalWideCpuReadWindowCount(report.Gates);
         if (json)
         {
             output.WriteLine(JsonSerializer.Serialize(new
@@ -51,7 +52,10 @@ internal static class CliGateStatsHostCommand
                 },
                 report.Binding,
                 report.Skipped,
-                report.Owners
+                report.RejectedCpuDemands,
+                report.RejectedBusyPeaks,
+                report.Owners,
+                totalWideCpuReadWindowCount
             }, JsonOptions));
             return;
         }
@@ -63,6 +67,11 @@ internal static class CliGateStatsHostCommand
         PrintSpawnLatency(output, report.SpawnLatency);
         output.WriteLine($"binding={report.Binding}");
         output.WriteLine(FormattableString.Invariant($"skipped={report.Skipped}"));
+        output.WriteLine($"total-wide-cpu-read-window-count={totalWideCpuReadWindowCount?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"}");
+        foreach (var rejection in report.RejectedCpuDemands)
+            output.WriteLine(FormattableString.Invariant($"rejectedCpuDemand\tattemptId={Cell(rejection.AttemptId)}\tattemptKey={Cell(rejection.AttemptKey)}\tdemand={rejection.Demand:R}\tC={processorCount}"));
+        foreach (var rejection in report.RejectedBusyPeaks)
+            output.WriteLine(FormattableString.Invariant($"rejectedBusyPeak\tattemptId={Cell(rejection.AttemptId)}\tattemptKey={Cell(rejection.AttemptKey ?? "-")}\tbusyCores={rejection.BusyCores:R}\tC={processorCount}\treason={Cell(rejection.Reason)}"));
         foreach (var window in report.Owners)
             PrintOwnerWindow(output, window);
     }
@@ -136,6 +145,7 @@ internal static class CliGateStatsHostCommand
         }
         var kernelCoreSeconds = GateHostHeadroomReport.KernelCoreSeconds(gate);
         cells.Add($"kernelCoreSeconds={kernelCoreSeconds?.ToString("R", CultureInfo.InvariantCulture) ?? "-"}");
+        cells.Add($"wide-cpu-read-window-count={gate.WideCpuReadWindowCount?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"}");
         output.WriteLine(string.Join('\t', cells));
     }
 
@@ -152,6 +162,7 @@ internal static class CliGateStatsHostCommand
         };
         foreach (var (name, peak, p95) in LatencyMilliseconds(gate))
             result.Add(name, new { peak, p95 });
+        result.Add("wideCpuReadWindowCount", gate.WideCpuReadWindowCount);
         return result;
     }
 

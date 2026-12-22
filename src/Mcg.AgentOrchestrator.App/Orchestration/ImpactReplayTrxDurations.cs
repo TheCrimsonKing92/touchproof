@@ -9,11 +9,15 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class ImpactReplayTrxDurations
 {
     internal static (IReadOnlyList<(string? ClassName, double? Seconds)> Results, bool Complete) Read(
-        string path, IReadOnlyList<AcceptanceTestClassDescriptor> classes)
+        string path, IReadOnlyList<AcceptanceTestClassDescriptor> classes, ImpactReplaySummaryDurations? summary = null)
     {
         try
         {
             return ReadDocument(XDocument.Load(path), classes);
+        }
+        catch (Exception ex) when (summary is not null && (ex is FileNotFoundException or DirectoryNotFoundException))
+        {
+            return summary.ReadMissingTrx(path) ?? ([], false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
         { return ([], false); }

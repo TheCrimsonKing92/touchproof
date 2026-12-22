@@ -1,0 +1,7 @@
+{
+  "kind": "gate",
+  "state": "exiting",
+  "stdoutBytes": 127269,
+  "stderrBytes": 3365,
+  "exitFileExists": true
+}

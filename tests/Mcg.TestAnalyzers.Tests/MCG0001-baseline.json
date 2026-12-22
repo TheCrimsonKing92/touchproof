@@ -336,6 +336,12 @@
     "count": 2
   },
   {
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DispatchProcessHostIntentAdmissionTests.cs",
+    "member": "Mcg.AgentOrchestrator.Infrastructure.Tests.DispatchProcessHostIntentAdmissionTests.ReleasedGate_LateEnqueue_SuppressesActualChildLaunch()",
+    "id": "MCG0001",
+    "count": 1
+  },
+  {
     "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DispatchProcessHostTests.cs",
     "member": "DispatchProcessHostTests.DispatchProcessHostRecordsSelectedChildExitSeparately()",
     "id": "MCG0001",
@@ -440,12 +446,6 @@
   {
     "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTestsStableSlotArtifacts.cs",
     "member": "DotnetBuildEnvironmentManagerTestsStableSlotArtifacts.DotnetBuildEnvironmentManagerKilledHolderReleasesHandleBackedExecutionLease()",
-    "id": "MCG0001",
-    "count": 1
-  },
-  {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Execution/DispatchProcessHostIntentAdmissionTests.cs",
-    "member": "DispatchProcessHostIntentAdmissionTests.ReleasedGate_LateEnqueue_SuppressesActualChildLaunch()",
     "id": "MCG0001",
     "count": 1
   },
