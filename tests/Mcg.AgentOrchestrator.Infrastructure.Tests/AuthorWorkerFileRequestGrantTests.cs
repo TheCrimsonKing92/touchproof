@@ -74,15 +74,6 @@ public sealed class AuthorWorkerFileRequestGrantTests
         internal const string Denied = "src/Mcg.AgentOrchestrator.Core/Application/LandingPolicy.cs";
         internal const string ScopePrefix = "- `";
         internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-        private const string Brief = """
-            Update the input handling.
-
-            ## Acceptance Criteria
-            1. Existing input behavior remains stable.
-
-            ## Scope
-            - `src/Example/EntryPoint.cs`
-            """;
         private readonly GoalRepositoryWorktreeProvisionerFixture _repository = new();
         private readonly OrchestratorWorkspace _workspace;
         private readonly CollaborationItemStore _collaboration;
@@ -91,12 +82,22 @@ public sealed class AuthorWorkerFileRequestGrantTests
         internal Goal Goal { get; }
         internal string Checkout => _repository.CheckoutPath;
 
-        internal Fixture(AgentRole role = AgentRole.Developer)
+        internal Fixture(AgentRole role = AgentRole.Developer,
+            string criterion = "Existing input behavior remains stable.")
         {
+            var brief = $"""
+                Update the input handling.
+
+                ## Acceptance Criteria
+                1. {criterion}
+
+                ## Scope
+                - `src/Example/EntryPoint.cs`
+                """;
             _workspace = OrchestratorWorkspace.ForDirectory(_repository.Root, Checkout);
             _collaboration = CollaborationItemStore.ForDirectory(_workspace.OrchestratorDirectory);
             _intents = SqliteOperatorIntentStore.ForDirectories(_workspace.OrchestratorDirectory, _workspace.LogDirectory);
-            Goal = Kernel.CreateGoal(Brief.ReplaceLineEndings("\r\n"),
+            Goal = Kernel.CreateGoal(brief.ReplaceLineEndings("\r\n"),
                 [new TaskSpec(TaskId.New(), "Handle the input change.", role)]);
             Assert.Equal(Checkout, _workspace.ResolveExecutionDirectory(Goal.Id));
             Kernel.ActivateGoal(Goal.Id, AgentCatalog.Default().Agents);

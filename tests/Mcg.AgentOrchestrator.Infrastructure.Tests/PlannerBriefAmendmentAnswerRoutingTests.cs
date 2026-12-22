@@ -245,7 +245,7 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
     }
 
     private const string UnpunctuatedProposedCriterion = "Preserve the existing behavior for every caller";
-    private const string ProposedCriterion = UnpunctuatedProposedCriterion + ".";
+    private const string ProposedCriterion = UnpunctuatedProposedCriterion + ". " + ExistingOwnership;
     private const string OriginalCriterion = "Allow the existing behavior to change.\n   Keep the supporting check.";
     private const string ExistingOwnership = "Developer owns; Acceptance executes. TEST-VERIFIABLE.";
     private const string DeclaredCriteriaObjective = "Implement the current brief.\r\n\r\n## Acceptance criteria\r\n" +
@@ -279,36 +279,31 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
     }
 
     [Theory]
-    [InlineData("", ".")]
-    [InlineData(".", ".")]
-    [InlineData("!", "!")]
-    [InlineData("?", "?")]
-    [InlineData("  ", ".")]
-    public void TypedAccept_ProposedTextWithoutOwnershipSuffixKeepsExistingSuffix(
-        string proposedEnding, string expectedEnding)
+    [InlineData("")]
+    [InlineData(".")]
+    [InlineData("!")]
+    [InlineData("?")]
+    [InlineData("  ")]
+    [InlineData(". TEST-VERIFIABLE.")]
+    public void TypedAccept_ProposedTextWithoutOwnerSentenceIsRejectedUnanswered(string proposedEnding)
     {
         using var f = new Fixture(objective: OwnedCriterionObjective,
             proposedText: UnpunctuatedProposedCriterion + proposedEnding);
 
-        f.Kernel.SubmitHumanInput(f.Request.Id, "Apply the proposed criterion.",
-            amendmentDisposition: PlannerBriefAmendmentDisposition.Accept);
-
         var brief = f.Goal.AuthoritativeBrief;
-        Assert.Equal(2, brief.Version);
-        var criterion = AcceptanceCriteriaParser.ParseDeclared(brief.Text)[0];
-        Assert.Equal(UnpunctuatedProposedCriterion + expectedEnding + " " + ExistingOwnership, criterion);
-        var ownership = AcceptanceCriterionOwnershipMarker.Classify(criterion);
-        Assert.Equal(ExistingOwnership, ownership.TrailingRegion);
-        Assert.Equal(AcceptanceCriterionOwnershipClassification.NotOperatorOwned, ownership.Classification);
-        Assert.Equal("Developer", ownership.ConflictingDeclaredOwner);
+        var error = Assert.Throws<PlannerBriefAmendmentAcceptRejectedException>(() =>
+            f.Kernel.SubmitHumanInput(f.Request.Id, "Apply the proposed criterion.",
+                amendmentDisposition: PlannerBriefAmendmentDisposition.Accept));
+
+        Assert.Contains("has no owner sentence", error.Message, StringComparison.Ordinal);
+        AssertAmendmentUnanswered(f, brief);
     }
 
     [Theory]
     [InlineData("Reviewer owns; Reviewer executes.  TEST-VERIFIABLE.")]
-    [InlineData("TEST-VERIFIABLE.")]
     public void TypedAccept_ProposedTextWithOwnOwnershipSuffixIsAppliedAsWritten(string ownership)
     {
-        var proposed = ProposedCriterion + " " + ownership;
+        var proposed = UnpunctuatedProposedCriterion + ". " + ownership;
         using var f = new Fixture(objective: OwnedCriterionObjective, proposedText: proposed);
 
         f.Kernel.SubmitHumanInput(f.Request.Id, "Apply the proposed criterion.",
@@ -322,7 +317,7 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
     }
 
     [Theory]
-    [InlineData("...")]
+    [InlineData("... " + ExistingOwnership)]
     [InlineData("  .... " + ProposedCriterion)]
     [InlineData("\u2026 " + ProposedCriterion)]
     [InlineData("[...] " + ProposedCriterion)]

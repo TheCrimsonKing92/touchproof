@@ -53,16 +53,8 @@ internal static class PlannerBriefAmendmentBriefEditor
         var existingOwnership = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(existing);
         var proposedOwnership = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(proposed);
         if (PlannerBriefAmendmentCriterionText.GetIncompleteReason(
-                proposed, proposedOwnership, existing, existingOwnership) is { } reason)
+                proposed, proposedOwnership, existing, existingOwnership, index) is { } reason)
             throw new PlannerBriefAmendmentAcceptRejectedException(reason);
-
-        var replacement = proposed;
-        if (proposedOwnership.Length == 0 && existingOwnership.Length > 0)
-        {
-            var body = proposed.TrimEnd();
-            var separator = body[^1] is '.' or '!' or '?' ? " " : ". ";
-            replacement = body + separator + existingOwnership;
-        }
 
         // Parse progressively to locate the criterion and its continuation lines
         // with the same rules used to count and read declared criteria.
@@ -83,7 +75,7 @@ internal static class PlannerBriefAmendmentBriefEditor
             if (previous is null)
             {
                 var originalLine = parts[partIndex].TrimEnd();
-                parts[partIndex] = originalLine[..^current.Length] + replacement;
+                parts[partIndex] = originalLine[..^current.Length] + proposed;
             }
             else
             {
@@ -94,7 +86,7 @@ internal static class PlannerBriefAmendmentBriefEditor
         }
 
         var revised = string.Concat(parts);
-        expected[index - 1] = replacement.Trim();
+        expected[index - 1] = proposed.Trim();
         if (!AcceptanceCriteriaParser.ParseDeclared(revised).SequenceEqual(expected, StringComparer.Ordinal))
             throw new PlannerBriefAmendmentAcceptRejectedException("The proposed text cannot be applied as a single declared criterion.");
         if (string.Equals(revised, brief.Text, StringComparison.Ordinal))

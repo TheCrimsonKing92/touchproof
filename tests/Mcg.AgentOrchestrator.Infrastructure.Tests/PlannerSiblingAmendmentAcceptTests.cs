@@ -10,8 +10,9 @@ public sealed class PlannerSiblingAmendmentAcceptTests : CliCommandTestBase
     private const string OriginalFirst = "Allow the original answer to be replaced.";
     private const string OriginalSecond = "Allow the original scope to be replaced.";
     private const string OriginalThird = "Keep unrelated operator decisions.";
-    private const string ProposedFirst = "Preserve the original answer when applying a sibling amendment.";
-    private const string ProposedSecond = "Preserve the original scope when applying a sibling amendment.";
+    private const string Ownership = "Developer owns; Acceptance executes. TEST-VERIFIABLE.";
+    private const string ProposedFirst = "Preserve the original answer when applying a sibling amendment. " + Ownership;
+    private const string ProposedSecond = "Preserve the original scope when applying a sibling amendment. " + Ownership;
     private const string FirstPath = "tests/FirstSibling.cs";
     private const string SecondPath = "tests/SecondSibling.cs";
     private const string RemainingPath = "tests/RemainingSibling.cs";
@@ -56,7 +57,8 @@ public sealed class PlannerSiblingAmendmentAcceptTests : CliCommandTestBase
         var sibling = fixture.Kernel.RequestHumanInputDeduplicated(
             fixture.Goal.Id, fixture.Planner.Id, "Apply a different proposal to criterion 1.",
             HumanWaitKind.PlannerBriefAmendment, questionFingerprint: "different-criterion-one-proposal",
-            amendmentCriterionIndex: 1, amendmentProposedText: "Retain the operator's original recorded answer.").Request;
+            amendmentCriterionIndex: 1,
+            amendmentProposedText: "Retain the operator's original recorded answer. " + Ownership).Request;
         Assert.Equal(1, sibling.Amendment!.RequestedBriefVersion);
         Assert.NotEqual(fixture.Request.Id, sibling.Id);
         fixture.Kernel.SubmitHumanInput(fixture.Request.Id, "Accept the first proposal.",

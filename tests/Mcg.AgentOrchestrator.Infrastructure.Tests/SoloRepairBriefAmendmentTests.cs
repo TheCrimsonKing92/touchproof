@@ -42,7 +42,7 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
     }
 
     [Fact]
-    public void TypedAccept_RevisesOnlyCriterionThreeAndKeepsItsOwner()
+    public void TypedAccept_CriterionThreeWithoutOwnerSentenceIsRejected()
     {
         const string proposed = "Preserve every original assertion in the failing case, including the expected values and the scope of the test, " +
             "unless the brief documents a deliberate contract change and describes what the replacement assertions must prove.";
@@ -65,14 +65,15 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
             Assert.Equal(3, request.Amendment!.CriterionIndex);
             Assert.Equal(proposed, request.Amendment.ProposedText);
 
-            kernel.SubmitHumanInput(request.Id, note, amendmentDisposition: PlannerBriefAmendmentDisposition.Accept);
+            var error = Assert.Throws<PlannerBriefAmendmentAcceptRejectedException>(() =>
+                kernel.SubmitHumanInput(request.Id, note, amendmentDisposition: PlannerBriefAmendmentDisposition.Accept));
 
+            Assert.Contains("has no owner sentence", error.Message, StringComparison.Ordinal);
+            Assert.Contains("Criterion 3 unchanged; Scope adds `path`", error.Message, StringComparison.Ordinal);
             var brief = kernel.GetGoal(goal.Id).AuthoritativeBrief;
-            Assert.Equal(2, brief.Version);
-            Assert.Equal(note, brief.Reason);
-            Assert.True(request.IsCompleted);
-            string[] expected = [original[0], original[1], proposed + " " + ReviewerOwnership, original[3]];
-            Assert.Equal(expected, AcceptanceCriteriaParser.ParseDeclared(brief.Text));
+            Assert.Equal(1, brief.Version);
+            Assert.Equal(objective, brief.Text);
+            Assert.False(request.IsCompleted);
         }
         finally
         {
