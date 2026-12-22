@@ -1,6 +1,7 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 using Scenario = ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.Scenario;
 
@@ -40,6 +41,46 @@ public sealed class PreTesterPredictedOverBoundExitTests
         var note = Assert.Single(scenario.ExitNotes());
         Assert.Contains("exit=predicted-over-bound", note, StringComparison.Ordinal);
         Assert.Contains("predicted_seconds=110 bound_seconds=100", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PredictionBetweenSelectedAndUnselectedBoundsSkipsLaunch()
+    {
+        using var scenario = CreateScenario();
+        var settings = AcceptanceGateEngineSettings.Parse("""
+            {
+              "checks": [
+                { "name": "selected", "type": "dotnet-test", "runner": "vstest",
+                  "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj",
+                  "timeoutMinutes": 10 },
+                { "name": "unselected", "type": "dotnet-test", "runner": "vstest",
+                  "project": "tests/Mcg.AgentOrchestrator.Core.Tests/Mcg.AgentOrchestrator.Core.Tests.csproj",
+                  "timeoutMinutes": 30 }
+              ]
+            }
+            """);
+        Assert.Collection(settings.DeclaredDotnetTestChecks,
+            check => Assert.Equal(10, check.TimeoutMinutes),
+            check => Assert.Equal(30, check.TimeoutMinutes));
+        const string attempt = "duration-history";
+        Assert.Null(AcceptanceClassDurationHistoryStore.RecordAttempt(scenario.Worktree, attempt,
+            [new(attempt, "selected", "DeferredAlphaTests", 1000),
+             new(attempt, "selected", "DeferredBetaTests", 1000)],
+            window: 1, completed: true, passed: true));
+        var roles = new List<AgentRole>();
+        var launchRequests = new List<string>();
+        var driver = scenario.Driver(_ => throw new Xunit.Sdk.XunitException("Over-bound evidence must not run."),
+            roles.Add, settings);
+        driver.PreTesterLaunchRequestProbe = (request, _) => launchRequests.Add(request);
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        Assert.Equal([AgentRole.Tester], roles);
+        Assert.Empty(launchRequests);
+        Assert.Null(driver.FocusedEvidenceAttemptCoordinator.TryReadLatest(scenario.Goal.Id.Value));
+        var note = Assert.Single(scenario.ExitNotes());
+        Assert.Contains("exit=predicted-over-bound", note, StringComparison.Ordinal);
+        Assert.Contains("predicted_seconds=2000 bound_seconds=1505", note, StringComparison.Ordinal);
     }
 
     [Theory]

@@ -51,10 +51,10 @@ internal sealed class PreTesterSerialEvidenceLaunch(
 
         var inputs = readCost?.Invoke(worktreePath, settings) ??
             PreTesterSerialEvidenceCostGuard.Read(worktreePath, settings, () =>
-                FocusedEvidenceDeadlineCaptureStep.ComputeDeclaredOnly(new(
+                FocusedEvidenceDeadlineCaptureStep.Compute(new(
                     new(goal.Id, "", goal.AuthoritativeBrief.Version, selection.Request, "pre-tester-deferred",
                         null, null, null, worktreePath, null, null),
-                    settings)));
+                    settings), CancellationToken.None));
         var cost = PreTesterSerialEvidenceCostGuard.Evaluate(selection.Distinct, inputs);
         if (!cost.Run)
             return (PreTesterDeferredEvidenceExit.PredictedOverBound, FormattableString.Invariant(
