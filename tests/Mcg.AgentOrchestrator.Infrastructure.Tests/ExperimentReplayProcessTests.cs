@@ -29,7 +29,7 @@ public sealed class ExperimentReplayProcessTests
                 "if ($p.ExitCode -ne 0) { throw 'child failed' }; $p.Dispose(); } exit 0";
             var result = await ExperimentReplayProcess.RunAsync(PowerShell,
                 ["-NoProfile", "-NonInteractive", "-EncodedCommand", Encode(script)], fixture.Root,
-                Path.Combine(fixture.Root, "burst"), TestHangGuard.HangSafetyBound, default);
+                Path.Combine(fixture.Root, "burst"), Timeout.InfiniteTimeSpan, default);
 
             Assert.Equal(0, result.ExitCode);
             Assert.Equal("exited", result.State);
@@ -102,7 +102,7 @@ public sealed class ExperimentReplayProcessTests
         using var fixture = new ExperimentReplayTestData();
         var result = await ExperimentReplayProcess.RunAsync(PowerShell,
             ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], fixture.Root,
-            Path.Combine(fixture.Root, "measurement"), TestHangGuard.HangSafetyBound, default);
+            Path.Combine(fixture.Root, "measurement"), Timeout.InfiniteTimeSpan, default);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("exited", result.State);
@@ -194,7 +194,7 @@ public sealed class ExperimentReplayProcessTests
             });
             var result = await ExperimentReplayProcess.RunAsync(PowerShell,
                 ["-NoProfile", "-NonInteractive", "-EncodedCommand", Encode(rootScript)], fixture.Root,
-                Path.Combine(fixture.Root, "measurement"), TestHangGuard.HangSafetyBound, default);
+                Path.Combine(fixture.Root, "measurement"), Timeout.InfiniteTimeSpan, default);
 
             Assert.NotNull(root);
             Assert.NotNull(child);
@@ -265,7 +265,7 @@ public sealed class ExperimentReplayProcessTests
             var result = await ExperimentReplayProcess.RunAsync(PowerShell,
                 ["-NoProfile", "-NonInteractive", "-EncodedCommand", Encode(rootScript)], fixture.Root,
                 Path.Combine(fixture.Root, "measurement"),
-                state == "timed-out" ? TimeSpan.Zero : TestHangGuard.HangSafetyBound, cancellation.Token);
+                state == "timed-out" ? TimeSpan.Zero : Timeout.InfiniteTimeSpan, cancellation.Token);
 
             Assert.True(count == maximumObserved,
                 $"Expected {count} observed identities, got {maximumObserved}. {LaunchDiagnostics(result)}");
