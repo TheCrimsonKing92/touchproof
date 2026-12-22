@@ -1,24 +1,18 @@
 namespace Mcg.AgentOrchestrator.Core;
 
-public sealed partial class AgentOrchestratorKernel
+internal static class KernelGoalMonitoring
 {
-    public GoalMonitor BuildMonitor(GoalId goalId)
+    internal static GoalMonitor BuildMonitor(
+        AgentOrchestratorKernel kernel, Goal goal, Func<Goal, TaskSpec, TaskVerificationGate> buildTaskGate)
     {
-        var goal = GetGoal(goalId);
-        var pendingHumanInput = GetPendingHumanInput(goalId);
-        var attention = new List<TaskAttentionItem>();
-
-        foreach (var request in pendingHumanInput)
-        {
-            attention.Add(new TaskAttentionItem(
-                TaskAttentionKind.PendingHumanInput,
-                request.TaskId,
-                request.Question));
-        }
+        var pendingHumanInput = kernel.GetPendingHumanInput(goal.Id);
+        var attention = pendingHumanInput.Select(request => new TaskAttentionItem(
+            TaskAttentionKind.PendingHumanInput, request.TaskId, request.Question)).ToList();
+        AddPlannerEvidenceOwnerMismatchAttention(kernel, goal, attention);
 
         foreach (var task in goal.Tasks)
         {
-            var gate = BuildTaskVerificationGate(goal, task);
+            var gate = buildTaskGate(goal, task);
             if (task.Status == WorkTaskStatus.Failed)
             {
                 attention.Add(new TaskAttentionItem(
@@ -84,12 +78,12 @@ public sealed partial class AgentOrchestratorKernel
             : gate.Message;
     }
 
-    public GoalNextActions BuildNextActions(GoalId goalId)
+    internal static GoalNextActions BuildNextActions(
+        AgentOrchestratorKernel kernel, Goal goal, IClock clock, bool terminal, Func<Goal, TaskSpec, TaskVerificationGate> buildTaskGate)
     {
-        var goal = GetGoal(goalId);
         var items = new List<NextActionItem>();
 
-        if (IsTerminalGoalStatus(goal.Status))
+        if (terminal)
         {
             items.Add(new NextActionItem(
                 NextActionKind.MonitorGoal,
@@ -99,21 +93,21 @@ public sealed partial class AgentOrchestratorKernel
             return new GoalNextActions(goal.Id, goal.Objective, goal.Status, items);
         }
 
-        foreach (var request in GetPendingHumanInput(goalId).OrderBy(request => request.RequestedAt))
+        foreach (var request in kernel.GetPendingHumanInput(goal.Id).OrderBy(request => request.RequestedAt))
         {
-            var counts = GetHumanInputRequestCounts(goalId, request.TaskId);
+            var counts = kernel.GetHumanInputRequestCounts(goal.Id, request.TaskId);
             items.Add(new NextActionItem(
                 NextActionKind.AnswerHumanInput,
                 request.TaskId,
                 request.Id,
-                $"{request.Kind} wait age={FormatAge(_clock.UtcNow - request.CreatedAt)}: {request.Question}. " +
+                $"{request.Kind} wait age={FormatAge(clock.UtcNow - request.CreatedAt)}: {request.Question}. " +
                 $"Requests: {counts.Open} open / {counts.Total} total. Resume: {request.ResumeCommand}",
                 request.ResumeCommand));
         }
 
         foreach (var task in goal.Tasks)
         {
-            var gate = BuildTaskVerificationGate(goal, task);
+            var gate = buildTaskGate(goal, task);
             if (task.Status == WorkTaskStatus.Failed)
             {
                 var message = DirtyDispatchEvidence.TryBuildDirtyDispatchRecovery(task, out var recovery)
@@ -198,7 +192,7 @@ public sealed partial class AgentOrchestratorKernel
         return new GoalNextActions(goal.Id, goal.Objective, goal.Status, items);
     }
 
-    private static string BuildDirtyDispatchRecoveryMessage(DirtyDispatchRecovery recovery)
+    internal static string BuildDirtyDispatchRecoveryMessage(DirtyDispatchRecovery recovery)
     {
         var changed = string.Join(", ", recovery.ChangedFiles);
         var evidence = recovery.HasUsefulVerification
@@ -216,5 +210,31 @@ public sealed partial class AgentOrchestratorKernel
         if (age.TotalMinutes >= 1)
             return $"{(int)age.TotalMinutes}m";
         return $"{Math.Max(0, (int)age.TotalSeconds)}s";
+    }
+
+    private static void AddPlannerEvidenceOwnerMismatchAttention(
+        AgentOrchestratorKernel kernel, Goal goal, List<TaskAttentionItem> attention)
+    {
+        lock (kernel.PlannerEvidenceRequestLock)
+        {
+            if (kernel.GetPlannerOperatorEvidenceConsistencyHold(goal.Id) is not { } hold)
+                return;
+
+            foreach (var discrepancy in hold.Discrepancies.DistinctBy(item => (item.Source, item.CriterionVersion)))
+            {
+                if (!PlannerEvidenceOwnerMismatchHistory.HasRepeated(goal, discrepancy) ||
+                    AcceptanceCriterionOwnershipMarker.ResolveDeclaredEvidenceOwner(discrepancy.Criterion).Kind ==
+                        DeclaredEvidenceOwnerKind.None)
+                    continue;
+
+                var plannerId = new TaskId(discrepancy.Source.RequestingTaskId);
+                var taskNumber = TaskDisplayNumber.Resolve(goal, plannerId);
+                attention.Add(new TaskAttentionItem(TaskAttentionKind.PendingHumanInput, plannerId,
+                    $"Planner evidence owner mismatch persists for criterion {discrepancy.Source.CriterionIndex} " +
+                    $"(v{discrepancy.CriterionVersion}), key={discrepancy.Source.EvidenceKey}. " +
+                    $"Use adjudicate --goal {goal.Id.Value[..8]} {taskNumber} route --cause {RetryCause.CriterionEvidenceOwnerMismatch} " +
+                    "--text-file <explanation> --evidence <ref>."));
+            }
+        }
     }
 }

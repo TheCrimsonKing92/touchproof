@@ -99,6 +99,65 @@ public sealed class OwnerConsoleBoardStatusColumnTests
     }
 
     [Fact]
+    public async Task AcceptanceQueueHold_NamesSingleOccupant()
+    {
+        var clock = new OwnerConsoleTestClock();
+        var gate = LiveGate(clock, ["10286051"], elapsedMinutes: 9, remainingSeconds: 300);
+
+        var stage = await AcceptanceQueueStageAsync(clock, gate);
+
+        Assert.Equal("waiting for gate (1st in queue), 1h23m behind 10286051, 9m in, ~5m left", stage);
+    }
+
+    [Fact]
+    public async Task AcceptanceQueueHold_NamesTrainAndItsTiming()
+    {
+        var clock = new OwnerConsoleTestClock();
+        var gate = LiveGate(clock, ["16ddd104", "1a0c5926", "c9a8cc11"], elapsedMinutes: 31.75, remainingSeconds: 900);
+
+        var stage = await AcceptanceQueueStageAsync(clock, gate);
+
+        Assert.Equal("waiting for gate (1st in queue), 1h23m behind train 16ddd104+2 (3 members), 31m in, ~15m left", stage);
+    }
+
+    [Fact]
+    public async Task AcceptanceQueueHold_GateWithoutEstimate_ShowsEtaUnknown()
+    {
+        var clock = new OwnerConsoleTestClock();
+        var gate = LiveGate(clock, ["10286051"], elapsedMinutes: 9, remainingSeconds: 300, etaAvailable: false);
+
+        var stage = await AcceptanceQueueStageAsync(clock, gate);
+
+        Assert.Equal("waiting for gate (1st in queue), 1h23m behind 10286051, 9m in, ETA unknown", stage);
+    }
+
+    [Fact]
+    public async Task AcceptanceQueueHold_TwoLiveGates_NamesEachInSnapshotOrder()
+    {
+        var clock = new OwnerConsoleTestClock();
+        var other = LiveGate(clock, ["3bbdaf2d", "107344dc"], elapsedMinutes: 2, remainingSeconds: 840);
+        var gate = LiveGate(clock, ["16ddd104"], elapsedMinutes: 5, remainingSeconds: 600) with { OtherLiveGates = [other] };
+
+        var stage = await AcceptanceQueueStageAsync(clock, gate);
+
+        Assert.Equal("waiting for gate (1st in queue), 1h23m behind 16ddd104, 5m in, ~10m left; " +
+            "behind train 3bbdaf2d+1 (2 members), 2m in, ~14m left", stage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AcceptanceQueueHold_NoLiveGate_KeepsExistingLabel(bool hasIdleSnapshot)
+    {
+        var clock = new OwnerConsoleTestClock();
+        var gate = hasIdleSnapshot ? OwnerConsoleGateProgress.Idle() : null;
+
+        var stage = await AcceptanceQueueStageAsync(clock, gate);
+
+        Assert.Equal("waiting for gate (1st in queue), 1h23m", stage);
+    }
+
+    [Fact]
     public void Board_RecentCompletedRow_RendersLandedReasonThroughDescriber()
     {
         var clock = new OwnerConsoleTestClock();
@@ -195,6 +254,34 @@ public sealed class OwnerConsoleBoardStatusColumnTests
             .Where(index => view.BoardPane.Style.GetOrCreateColumnStyle(index).Visible).ToArray();
         Assert.Equal(120, columns.Sum(index => view.BoardPane.Style.GetOrCreateColumnStyle(index).MaxWidth)
             + columns.Length + 1);
+    }
+
+    private static async Task<string> AcceptanceQueueStageAsync(OwnerConsoleTestClock clock, OwnerConsoleGateProgress? gate)
+    {
+        var harness = new OwnerConsoleHarness(clock);
+        harness.AddGoal("11111111111111111111111111111111", "Queued goal", AgentRole.Developer);
+        var snapshot = harness.Kernel.ExportSnapshot();
+        var goal = Assert.Single(snapshot.Goals);
+        harness.Kernel.ReplaceWithSnapshot(snapshot with
+        {
+            Goals = [goal with
+            {
+                Status = GoalStatus.Verified,
+                Tasks = goal.Tasks.Select(task => task with { Status = WorkTaskStatus.Completed }).ToArray(),
+                LandingBlocker = new("untyped/AcceptanceQueue", "queue", "queue", clock.Now.AddMinutes(-83), "unmapped", "unmapped")
+            }]
+        });
+        var model = await Builder(harness, clock, gate).BuildBoardAsync();
+        return Assert.Single(model.Board).Stage;
+    }
+
+    private static OwnerConsoleGateProgress LiveGate(OwnerConsoleTestClock clock, string[] memberPrefixes,
+        double elapsedMinutes, int remainingSeconds, bool etaAvailable = true)
+    {
+        var members = memberPrefixes.Select(prefix => new OwnerConsoleGateMember(prefix.PadRight(32, '0'), prefix)).ToArray();
+        var elapsed = TimeSpan.FromMinutes(elapsedMinutes);
+        return new(true, members.Length == 1 ? "solo" : "train", members, clock.Now - elapsed,
+            elapsed, [], .5, remainingSeconds, 1, 2, EtaAvailable: etaAvailable);
     }
 
     private static OwnerConsoleHarness Fixture(OwnerConsoleTestClock clock, GoalStatus[] statuses)

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
@@ -48,7 +49,15 @@ internal static class OwnerConsoleStageDescriber
                 }
                 catch { /* Unavailable acceptance evidence keeps the existing blocker phrase. */ }
             }
-            if (held is not null) return held;
+            if (held is not null)
+            {
+                if (goal.Status == GoalStatus.Verified &&
+                    goal.LandingBlocker?.Kind == "untyped/" + nameof(ConductorHoldOwner.AcceptanceQueue) &&
+                    GateOccupants(gate) is { } occupants)
+                    return held + " " + occupants;
+
+                return held;
+            }
         }
         switch (key.Rank)
         {
@@ -79,6 +88,30 @@ internal static class OwnerConsoleStageDescriber
             case OwnerConsoleAttention.Other: return Labelled(goal, OwnerConsoleGoalDetail.Stage(goal));
             default: throw new ArgumentOutOfRangeException(nameof(key), key.Rank, "Unknown board attention rank.");
         }
+    }
+
+    private static string? GateOccupants(OwnerConsoleGateProgress? gate)
+    {
+        if (gate is null) return null;
+
+        var live = (gate.OtherLiveGates ?? []).Prepend(gate)
+            .Where(snapshot => snapshot.Live)
+            .Distinct<OwnerConsoleGateProgress>(ReferenceEqualityComparer.Instance);
+        var occupants = string.Join("; ", live.Select(DescribeGateOccupant));
+        return occupants.Length == 0 ? null : occupants;
+    }
+
+    private static string DescribeGateOccupant(OwnerConsoleGateProgress gate)
+    {
+        var count = gate.Members.Count;
+        var occupant = count switch
+        {
+            0 => "gate",
+            1 => OwnerConsoleGateProgress.Prefix(gate.Members[0].Id),
+            _ => $"train {OwnerConsoleGateProgress.Prefix(gate.Members[0].Id)}+{count - 1} ({count} members)"
+        };
+        var elapsedMinutes = Math.Max(0, (int)gate.Elapsed.TotalMinutes);
+        return $"behind {occupant}, {elapsedMinutes}m in, {OwnerConsoleGateFormatter.TimeText(gate)}";
     }
 
     internal static void ResolveDependencyStages(ImmutableArray<OwnerConsoleBoardRow>.Builder board,

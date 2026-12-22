@@ -634,17 +634,23 @@ public sealed partial class AgentOrchestratorKernel
         if (IsReopenProtectedGoalStatus(goal.Status) ||
             IsTerminalGoalStatus(goal.LifecycleStatus) && PlannerOwnership.HasRecordedExecutionRequests(goal))
             return false;
-        var amendmentRouted = false;
+        var plannerStateReconciled = false;
         lock (_humanInputRequestLock)
+        {
             foreach (var planner in goal.Tasks.Where(task => task.RequiredRole == AgentRole.Planner))
-                amendmentRouted |= RouteAnsweredPlannerBriefAmendment(goal, planner, out _);
+            {
+                plannerStateReconciled |= RouteAnsweredPlannerBriefAmendment(goal, planner, out _);
+                plannerStateReconciled |= PlannerEvidenceWaitWithdrawal.Reconcile(this, goal, planner, _clock, _eventWriter);
+            }
+        }
         var operatorConsistency = this.GetPlannerOperatorEvidenceConsistencyHold(goalId);
         var ownershipReconciled = PlannerOwnership.Reconcile(goal, (ownerGoal, reviewer) =>
             operatorConsistency is null &&
             !TryFailWorkerResultBlocker(ownerGoal.Id, reviewer, reviewer.LastVerification!, enforceFailureEvidenceRule: true) &&
             TryCompleteTaskWithPassingVerification(ownerGoal, reviewer,
                 "Reconciled passing source review after accepted Planner execution ownership projection; full acceptance evidence remains pending."));
-        var reconciled = ReconcileSupersededFailedDownstreamTasks(goal, _clock.UtcNow) || ownershipReconciled || amendmentRouted;
+        var reconciled = ReconcileSupersededFailedDownstreamTasks(goal, _clock.UtcNow) ||
+            ownershipReconciled || plannerStateReconciled;
 
         if (reconciled)
         {
@@ -2597,5 +2603,135 @@ public sealed partial class AgentOrchestratorKernel
             .Where(request => request.GoalId == goalId && request.TaskId == taskId)
             .ToList();
         return new HumanInputRequestCounts(requests.Count, requests.Count(request => !request.IsCompleted));
+    }
+
+    public GoalMonitor BuildMonitor(GoalId goalId) =>
+        KernelGoalMonitoring.BuildMonitor(this, GetGoal(goalId), BuildTaskVerificationGate);
+
+    public GoalNextActions BuildNextActions(GoalId goalId)
+    {
+        var goal = GetGoal(goalId);
+        return KernelGoalMonitoring.BuildNextActions(this, goal, _clock, IsTerminalGoalStatus(goal.Status), BuildTaskVerificationGate);
+    }
+
+    private static string BuildDirtyDispatchRecoveryMessage(DirtyDispatchRecovery recovery) =>
+        KernelGoalMonitoring.BuildDirtyDispatchRecoveryMessage(recovery);
+}
+
+public static class PlannerEvidenceOwnerMismatchHistory
+{
+    public static bool RecordObservation(
+        AgentOrchestratorKernel kernel, GoalId goalId, PlannerOperatorEvidenceDiscrepancy discrepancy, string message)
+    {
+        var goal = kernel.GetGoal(goalId);
+        var plannerId = new TaskId(discrepancy.Source.RequestingTaskId);
+        lock (kernel.PlannerEvidenceRequestLock)
+        {
+            if (ContainsNote(goal, discrepancy, repeated: false))
+            {
+                if (ContainsNote(goal, discrepancy, repeated: true))
+                    return false;
+                kernel.RecordTaskNote(goalId, plannerId, CreateNote(discrepancy, repeated: true), CriteriaCorrectionSource.Escalation);
+                return true;
+            }
+
+            // Both mutations are captured by the same goal snapshot. Rejected retries
+            // leave the identity available to a later conductor tick.
+            kernel.RetryTaskAutomatically(goalId, plannerId, message, RetryCause.CriterionEvidenceOwnerMismatch);
+            kernel.RecordTaskNote(goalId, plannerId, CreateNote(discrepancy, repeated: false), CriteriaCorrectionSource.Escalation);
+            return true;
+        }
+    }
+
+    private static bool ContainsNote(
+        Goal goal, PlannerOperatorEvidenceDiscrepancy discrepancy, bool repeated)
+    {
+        var plannerId = new TaskId(discrepancy.Source.RequestingTaskId);
+        var note = CreateNote(discrepancy, repeated);
+        return goal.Timeline.Any(item =>
+            item.TaskId == plannerId && item.Kind == ProgressKind.TaskNote && item.Message == note);
+    }
+
+    private static string CreateNote(PlannerOperatorEvidenceDiscrepancy discrepancy, bool repeated) =>
+        $"planner-evidence-owner-mismatch-{(repeated ? "repeat" : "routed")} " +
+        $"source={discrepancy.Source.StableId} version=v{discrepancy.CriterionVersion}";
+
+    internal static bool HasRepeated(Goal goal, PlannerOperatorEvidenceDiscrepancy discrepancy) =>
+        ContainsNote(goal, discrepancy, repeated: true);
+}
+
+internal static class PlannerEvidenceWaitWithdrawal
+{
+    internal static bool Reconcile(
+        AgentOrchestratorKernel kernel, Goal goal, TaskSpec planner, IClock clock, IGoalLifecycleEventWriter eventWriter)
+    {
+        if (!PlannerEvidenceCompletion.TryGetCurrentAcceptedBatch(goal, planner, out var batch, out var brief, out var acceptedAt) ||
+            batch is not { IsMalformed: false } || brief is null)
+            return false;
+
+        var acceptedStart = planner.LastDispatch?.DispatchedAt ?? acceptedAt;
+        var pending = kernel.HumanInputRequests.Where(request =>
+            request.GoalId == goal.Id && request.TaskId == planner.Id && !request.IsCompleted &&
+            request.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence &&
+            string.Equals(request.EvidenceOwner, "operator", StringComparison.OrdinalIgnoreCase) &&
+            request.PlannerIdentity is { } identity && identity.GoalId == goal.Id.Value &&
+            identity.RequestingTaskId == planner.Id.Value && identity.BriefVersion == brief &&
+            request.RequestedAt < acceptedStart).ToArray();
+        if (pending.Length == 0)
+            return false;
+
+        var dispatches = planner.DispatchHistory.Where(dispatch =>
+            dispatch.BriefSnapshot is not null && dispatch.BriefVersion == brief && dispatch.DispatchedAt < acceptedStart)
+            .OrderBy(dispatch => dispatch.DispatchedAt).ToArray();
+        if (dispatches.Length == 0)
+            return false;
+
+        var previousEvidence = planner.VerificationHistory.Where(verification =>
+            verification is { Succeeded: true, CompletionVerdictVerifiedSuccess: true, PlannerEvidenceBatch.IsMalformed: false })
+            .ToLookup(verification => verification.DispatchAttemptAt);
+        var retained = batch.Directives.Where(directive => directive.PlannerEvidence is not null)
+            .ToLookup(directive => (directive.PlannerEvidence!.CriterionIndex, directive.PlannerEvidence!.EvidenceKey));
+        var acceptedCriterionVersion = goal.RefinedSpecVersions.LastOrDefault(version => version.RecordedAt <= acceptedStart)?.Version;
+        var changed = false;
+        foreach (var request in pending)
+        {
+            var identity = request.PlannerIdentity!;
+            var key = (identity.CriterionIndex, identity.EvidenceKey);
+            var replacement = retained[key].FirstOrDefault();
+            var origin = dispatches.LastOrDefault(dispatch => dispatch.DispatchedAt <= request.RequestedAt);
+            if (origin is null || !previousEvidence[origin.DispatchedAt].Any(verification =>
+                    verification.PlannerEvidenceBatch!.Directives.Any(directive =>
+                        directive.Kind == request.Kind && request.PlannerEvidence?.SemanticallyEquals(directive.PlannerEvidence) == true)))
+                continue;
+
+            // The stored source identity binds the brief. The originating and accepted
+            // dispatch timestamps bind their respective criterion versions.
+            var originVersion = goal.RefinedSpecVersions.LastOrDefault(version => version.RecordedAt <= origin.DispatchedAt)?.Version;
+            if (replacement is not null &&
+                (originVersion is null || acceptedCriterionVersion is null || originVersion == acceptedCriterionVersion))
+                continue;
+
+            var reason = $"withdrawn by accepted Planner re-plan task={planner.Id.Value} accepted={acceptedAt:O}: " +
+                $"source={identity.StableId} criterion={identity.CriterionIndex} key={identity.EvidenceKey} " +
+                "omitted from the accepted batch";
+            var now = clock.UtcNow;
+            request.CompleteAsBriefSuperseded(brief.Value, reason, now);
+            var progress = new ProgressEvent(goal.Id, planner.Id, ProgressKind.HumanInputSuperseded,
+                $"request={request.Id.Value} {reason}", now, HumanInputSuperseded: new HumanInputSupersededPayload([]));
+            goal.Append(progress);
+            eventWriter.AppendTimelineEvent(progress);
+            changed = true;
+
+            if (replacement is not null)
+            {
+                // A reused source key on a new criterion version still needs its own wait.
+                kernel.RequestHumanInputDeduplicated(goal.Id, planner.Id, replacement.Question, kind: replacement.Kind,
+                    questionFingerprint: replacement.QuestionFingerprint, blockerFingerprint: replacement.BlockerFingerprint,
+                    recordDuplicateSuppression: false, evidenceOwner: replacement.EvidenceOwner,
+                    storeReference: replacement.StoreReference, testNames: replacement.TestNames,
+                    plannerIdentity: identity, plannerEvidence: replacement.PlannerEvidence);
+            }
+        }
+        return changed;
     }
 }
