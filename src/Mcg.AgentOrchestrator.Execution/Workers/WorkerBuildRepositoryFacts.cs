@@ -11,14 +11,20 @@ internal static class WorkerBuildRepositoryFacts
 
     internal static Identity ReadIdentity(string root, bool includeTopLevel = false)
     {
-        if (!includeTopLevel &&
+        string? topLevel = null;
+        if ((!includeTopLevel ||
+                GitMetadataLookup.TryAnswer(root, ["rev-parse", "--path-format=absolute", "--show-toplevel"],
+                    Environment.GetEnvironmentVariable, out topLevel)) &&
             GitMetadataLookup.TryAnswer(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"],
                 Environment.GetEnvironmentVariable, out var common) &&
+            // A newline inside a path would make the combined process output malformed.
+            (topLevel is null || topLevel.IndexOf('\n') == topLevel.Length - 1 &&
+                common.IndexOf('\n') == common.Length - 1) &&
             GitRefFileResolver.TryResolve(root, "HEAD", out var head) &&
             GitRevisionReader.TryReadCurrentBranch(root, out var currentBranch) &&
             (currentBranch is null || currentBranch.All(char.IsAscii) &&
                 GitRefFileResolver.TryResolve(root, currentBranch, out var branchHead) && branchHead == head))
-            return new(null, common.Trim(), head, currentBranch);
+            return new(topLevel?.Trim(), common.Trim(), head, currentBranch);
 
         var arguments = new List<string> { "rev-parse" };
         if (includeTopLevel) arguments.Add("--show-toplevel");

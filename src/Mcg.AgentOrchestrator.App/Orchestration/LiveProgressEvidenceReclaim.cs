@@ -80,19 +80,22 @@ internal static class LiveProgressEvidenceReclaim
             return Decision(EvidenceRetentionAction.RetainedUndecidable, UnavailableReason);
         }
 
+        var running = outcome == ConductorParallelAcceptanceAttemptOutcome.Running;
+        if (running && !stale)
+            return Decision(EvidenceRetentionAction.Preserved, LiveReason);
+
         var observation = (readHolders ?? FileHandleHolders.Read)(path);
         if (observation.Failure is not null)
             return Decision(EvidenceRetentionAction.RetainedUndecidable, UnavailableReason);
 
-        var held = observation.Holders.Count > 0;
-        if (outcome == ConductorParallelAcceptanceAttemptOutcome.Running && (!stale || held))
+        if (observation.Holders.Count > 0)
         {
-            var reason = held ? $"{LiveReason}; {HeldReason}:{observation.Format()}" : LiveReason;
-            return Decision(EvidenceRetentionAction.DeferredLive, reason);
+            var reason = $"{HeldReason}:{observation.Format()}";
+            return running
+                ? Decision(EvidenceRetentionAction.Preserved, $"{LiveReason}; {reason}")
+                : Decision(EvidenceRetentionAction.DeferredLocked, reason);
         }
-        if (held)
-            return Decision(EvidenceRetentionAction.DeferredLocked, $"{HeldReason}:{observation.Format()}");
-        if (outcome is not null && outcome != ConductorParallelAcceptanceAttemptOutcome.Running)
+        if (outcome is not null && !running)
             return Decision(EvidenceRetentionAction.Deleted, ReconciledReason, length);
         if (stale)
             return Decision(EvidenceRetentionAction.Deleted, StaleReason, length);

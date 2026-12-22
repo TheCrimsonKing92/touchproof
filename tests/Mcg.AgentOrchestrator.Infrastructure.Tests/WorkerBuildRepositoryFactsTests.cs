@@ -197,7 +197,7 @@ public sealed class WorkerBuildRepositoryFactsTests
         var launches = capture.Snapshot().ByEntry[(int)LaunchLockEntryPoint.GitCli];
         Assert.NotEmpty(result.Projects);
         Assert.InRange(statusLaunches, 0, 1);
-        Assert.Equal((state == "distinct-head" ? 4L : 2L) + statusLaunches, launches);
+        Assert.Equal((state == "distinct-head" ? 3L : 1L) + statusLaunches, launches);
     }
 
     private static void AdvanceDispatch(Fixture fixture)
