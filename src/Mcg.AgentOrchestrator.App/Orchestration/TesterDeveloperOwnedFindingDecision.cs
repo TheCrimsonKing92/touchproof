@@ -25,9 +25,10 @@ internal static class TesterDeveloperOwnedFindingDecision
         if (TryObserveRepeat(driver, goal, trigger, out observation)) return true;
         if (trigger.TargetTask is null)
         {
+            var diagnosis = TesterFindingTargetDiagnosis.Diagnose(goal, task, driver.ExecutionDirectory);
             observation = FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingRouteUnavailable,
                 "Tester blocker could not be routed to an upstream Developer task; operator action required. " +
-                $"Findings: {trigger.Finding}");
+                $"{diagnosis.Describe()} Findings: {trigger.Finding}");
             return true;
         }
 
@@ -61,7 +62,8 @@ internal static class TesterDeveloperOwnedFindingDecision
                 developer.Id, ConductorDriver.BuildFailedGoalAttemptIdentity(developer), note, warningMessage: null,
                 observedCause: RetryCause.NewSourceFinding)
             : FailedGoalFindingObservation.Observed(FailedGoalFindingObservationKind.FindingRouteUnavailable,
-                $"{evidence} No unique upstream Developer owns the reviewed commit. Operator decision required.");
+                $"{evidence} {TesterFindingTargetDiagnosis.Diagnose(goal, tester, driver.ExecutionDirectory).Describe()} " +
+                "Operator decision required.");
         observation = FindingRoundBatchCoordinator.AttachDeferredClosure(driver, goal, tester, decision);
         return true;
     }

@@ -10,6 +10,21 @@ internal static class TesterFindingDeveloperTargetPolicy
     public static TaskSpec? Select(Goal goal, TaskSpec verifyingTask, string? repositoryPath = null)
     {
         var reviewedCommit = verifyingTask.LastVerification?.ReviewedCommit;
+        var outputCommit = ResolveOutputCommit(reviewedCommit, repositoryPath);
+        var upstreamDevelopers = UpstreamDevelopers(goal, verifyingTask)
+            .Where(candidate => HasCandidateOutput(goal, candidate, verifyingTask, reviewedCommit, outputCommit))
+            .Take(2)
+            .ToArray();
+        return upstreamDevelopers.Length == 1 ? upstreamDevelopers[0] : null;
+    }
+
+    internal static IEnumerable<TaskSpec> UpstreamDevelopers(Goal goal, TaskSpec verifyingTask) =>
+        goal.Tasks
+            .TakeWhile(candidate => candidate.Id != verifyingTask.Id)
+            .Where(candidate => candidate.RequiredRole == AgentRole.Developer);
+
+    internal static string? ResolveOutputCommit(string? reviewedCommit, string? repositoryPath)
+    {
         // Resolve immutable Git objects in the explicitly supplied repository. Integration merges
         // preserve the Developer output on their first-parent spine; an older ordinary commit
         // (or a commit brought in from main) does not establish ownership of this candidate.
@@ -21,17 +36,10 @@ internal static class TesterFindingDeveloperTargetPolicy
             if (result.Succeeded && result.ProcessStarted && !result.DrainTimedOut)
                 outputCommit = result.Output.Trim();
         }
-        var upstreamDevelopers = goal.Tasks
-            .TakeWhile(candidate => candidate.Id != verifyingTask.Id)
-            .Where(candidate =>
-                candidate.RequiredRole == AgentRole.Developer &&
-                HasCandidateOutput(goal, candidate, verifyingTask, reviewedCommit, outputCommit))
-            .Take(2)
-            .ToArray();
-        return upstreamDevelopers.Length == 1 ? upstreamDevelopers[0] : null;
+        return outputCommit;
     }
 
-    private static bool HasCandidateOutput(
+    internal static bool HasCandidateOutput(
         Goal goal, TaskSpec task, TaskSpec verifyingTask, string? reviewedCommit, string? outputCommit)
     {
         // Preserve the existing legacy, candidate-less finding contract. Once a reviewed SHA is
