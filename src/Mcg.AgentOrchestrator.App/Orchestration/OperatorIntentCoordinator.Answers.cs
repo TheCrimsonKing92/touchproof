@@ -34,6 +34,8 @@ internal sealed partial class OperatorIntentCoordinator
             throw new InvalidOperationException("Answer target belongs to a different goal.");
         if (payload.ActorKind != intent.ActorKind)
             throw new InvalidOperationException("Answer actor kind does not match intent actor kind.");
+        var allListed = payload.ScopeGrantAllListed;
+        var hasScopeGrant = payload.ScopeGrant is not null || allListed is not null;
         CriterionEvidenceObligation? verdictObligation = null;
         if (payload.Verdict is { } verdict)
         {
@@ -42,8 +44,15 @@ internal sealed partial class OperatorIntentCoordinator
                 : null;
             verdictObligation = OperatorEvidenceWaitAnswerOutcome.RequireVerdictObligation(goal, request, verdict);
             if (payload.RouteRole is not null || payload.AmendmentDisposition is not null ||
-                payload.ScopeGrant is not null || payload.CriterionOwnerMapping is not null || payload.AdditionalScopeGrants is not null)
+                hasScopeGrant || payload.CriterionOwnerMapping is not null || payload.AdditionalScopeGrants is not null)
                 throw new InvalidOperationException(OperatorEvidenceWaitAnswerOutcome.VerdictCombinedEditError);
+        }
+        if (allListed is not null)
+        {
+            if (intent.Channel == "conductor-author")
+                throw new InvalidOperationException("Only operator answers can grant all listed paths.");
+            if (payload.ScopeGrant is not null || payload.AdditionalScopeGrants is not null)
+                throw new InvalidOperationException("grant-conflict: an all-listed grant cannot carry individual grants.");
         }
         if (payload.ActorKind == OperatorActorKind.Agent && intent.Channel == "conductor-author" &&
             (payload.ScopeGrant is not null || payload.AdditionalScopeGrants is not null ||
@@ -83,13 +92,14 @@ internal sealed partial class OperatorIntentCoordinator
             : null;
         if (payload.TargetKind == OperatorAnswerTargetKind.HumanInput && targetRequest is null)
             throw new KeyNotFoundException($"Human-input request '{payload.TargetId}' was not found for goal '{goal.Id.Value}'.");
+        var allListedPaths = allListed is null ? null : RequireAllListedPaths(goal, targetRequest, payload.AmendmentDisposition);
         if (priorDecision?.Receipt is null)
         {
             var hold = targetRequest is { IsCompleted: true } && PlannerBriefAmendmentWaitSpec.IsAmendmentWait(targetRequest)
                 ? kernel.GetPlannerBriefAmendmentRevisionPending(goal.Id)
                 : null;
             if (PlannerBriefAmendmentWaitSpec.AdmissionRejection(
-                targetRequest, goal, hold, payload.AmendmentDisposition, payload.ScopeGrant is not null) is { } reason &&
+                targetRequest, goal, hold, payload.AmendmentDisposition, hasScopeGrant) is { } reason &&
                 !IsRecoveringRecordedAmendmentAnswer(targetRequest, intent, payload))
                 throw new InvalidOperationException(reason);
         }
@@ -131,7 +141,7 @@ internal sealed partial class OperatorIntentCoordinator
                     payload.AmendmentDisposition == PlannerBriefAmendmentDisposition.Accept)
                     ReconcileExitedPlannerAmendmentRound(kernel, goal, replayRequest, payload.AmendmentDisposition);
                 var scopeOnlyApplied = TryApplyScopeOnlyAmendment(kernel, goal, replayRequest, payload, intent.Id,
-                    isDecisionReplay: true, preparedEdit: replayScopeEdit);
+                    isDecisionReplay: true, preparedEdit: replayScopeEdit, allListedPaths: allListedPaths);
                 if (!scopeOnlyApplied && replayRequest is { IsCompleted: false })
                     kernel.SubmitHumanInput(replayRequest.Id, payload.Text,
                         amendmentDisposition: payload.AmendmentDisposition, scopeGrantEdit: replayScopeEdit);
@@ -230,7 +240,7 @@ internal sealed partial class OperatorIntentCoordinator
                 ReconcileExitedPlannerAmendmentRound(kernel, goal, request, payload.AmendmentDisposition);
                 if (!request.IsCompleted && request.TaskId is { } requestTaskId && !goal.Tasks.Any(task => task.Id == requestTaskId))
                     throw new InvalidOperationException($"Human-input request '{payload.TargetId}' no longer has a waiting task.");
-                if (TryApplyScopeOnlyAmendment(kernel, goal, request, payload, intent.Id))
+                if (TryApplyScopeOnlyAmendment(kernel, goal, request, payload, intent.Id, allListedPaths: allListedPaths))
                     break;
                 if (request.IsCompleted)
                 {
@@ -239,7 +249,7 @@ internal sealed partial class OperatorIntentCoordinator
                     if (payload.AmendmentDisposition == PlannerBriefAmendmentDisposition.Accept &&
                         request.AuthoritativeAnswer?.AmendmentDisposition != PlannerBriefAmendmentDisposition.Accept)
                         throw new PlannerBriefAmendmentAcceptRejectedException($"Human-input request '{payload.TargetId}' is already answered.");
-                    if (route is not null && payload.ScopeGrant is null)
+                    if (route is not null && !hasScopeGrant)
                     {
                         routeOnly = true;
                         break;
@@ -497,7 +507,9 @@ internal sealed partial class OperatorIntentCoordinator
             PlannerBriefAmendmentWaitState.Accepted or PlannerBriefAmendmentWaitState.Declined &&
         intent.ClaimedAt is { } claimedAt && answer.AnsweredAt >= claimedAt &&
         answer.AmendmentDisposition == payload.AmendmentDisposition &&
-        string.Equals(answer.Text, payload.Text.Trim(), StringComparison.Ordinal);
+        (payload.ScopeGrantAllListed is not null
+            ? PlannerBriefAmendmentAnswer.HasScopeGrantAnswer(request, intent.Id)
+            : string.Equals(answer.Text, payload.Text.Trim(), StringComparison.Ordinal));
 
     internal static void RequireScopeGrantCategory(
         AgentOrchestratorKernel kernel, Goal goal, OperatorAnswerTargetKind kind, string targetId,
@@ -516,6 +528,19 @@ internal sealed partial class OperatorIntentCoordinator
             ? request?.Kind == HumanWaitKind.PlannerBriefAmendment ? "Planner amendment" : "human-input"
             : kind.ToString();
         throw new InvalidOperationException($"grant-category-unsupported: {category} answers cannot grant scope.");
+    }
+
+    internal static string[] RequireAllListedPaths(Goal goal, HumanInputRequest? request,
+        PlannerBriefAmendmentDisposition? disposition)
+    {
+        if (request is not { Kind: HumanWaitKind.PlannerBriefAmendment, Amendment: { } amendment } ||
+            disposition != PlannerBriefAmendmentDisposition.Accept)
+            throw new InvalidOperationException("grant-all-listed-ineligible: --grant-all-listed requires a Planner amendment accepted with --amendment accept.");
+        if (PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(amendment) is not { Length: > 0 } paths)
+            throw new InvalidOperationException("grant-all-listed-ineligible: the amendment lists no Scope-only additions.");
+        if (PlannerBriefAmendmentAnswer.HasRemainingScopeGrants(goal, request))
+            throw new InvalidOperationException("grant-all-listed-ineligible: the amendment has already been partly granted.");
+        return paths;
     }
 
     private static CollaborationItem ResolveAnswerClarification(ICollaborationItemStore decisions, Goal goal, string targetId)
@@ -563,15 +588,43 @@ internal sealed partial class OperatorIntentCoordinator
         return BriefScopeGrantEditor.PrepareEdit(goal, grant, checkout);
     }
 
+    internal static OperatorScopeGrantBriefEdit PrepareAllListedEdit(Goal goal, PlannerBriefAmendmentPayload amendment,
+        OperatorScopeGrantAllListed allListed, string checkout)
+    {
+        var edits = PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(amendment)!
+            .Select(path => BriefScopeGrantEditor.PrepareEdit(goal, new OperatorScopeGrant(path, allListed.Purpose, IsNew: false), checkout))
+            .ToArray();
+        return brief =>
+        {
+            var revised = brief;
+            foreach (var edit in edits)
+                revised = edit(revised) ?? revised;
+            return revised == brief ? null : revised;
+        };
+    }
+
     private bool TryApplyScopeOnlyAmendment(AgentOrchestratorKernel kernel, Goal goal, HumanInputRequest? request,
         AnswerOperatorIntentPayload payload, string intentId, bool isDecisionReplay = false,
-        OperatorScopeGrantBriefEdit? preparedEdit = null)
+        OperatorScopeGrantBriefEdit? preparedEdit = null, string[]? allListedPaths = null)
     {
-        if (request?.Amendment is null ||
-            payload is not { AmendmentDisposition: PlannerBriefAmendmentDisposition.Accept, ScopeGrant: { } grant })
+        if (request?.Amendment is null || payload.AmendmentDisposition != PlannerBriefAmendmentDisposition.Accept)
             return false;
         try
         {
+            if (payload.ScopeGrantAllListed is { } allListed)
+            {
+                var paths = allListedPaths ?? throw new PlannerBriefAmendmentAcceptRejectedException(
+                    "The all-listed grant has no validated amendment paths.");
+                var first = new OperatorScopeGrant(paths[0], allListed.Purpose, IsNew: false);
+                if (!PlannerBriefAmendmentAnswer.TryApplyScopeOnlyAnswer(kernel, goal, request, payload.Text, intentId, first,
+                    () => PrepareAllListedEdit(goal, request.Amendment, allListed, ScopeGrantCheckout?.Invoke(goal)
+                        ?? throw new InvalidOperationException("grant-checkout-unavailable: the goal checkout is not configured.")),
+                    isDecisionReplay, validatedAdditions: paths, bindBriefToIntent: true))
+                    throw new PlannerBriefAmendmentAcceptRejectedException($"Human-input request '{payload.TargetId}' is already answered.");
+                return true;
+            }
+            if (payload.ScopeGrant is not { } grant)
+                return false;
             return PlannerBriefAmendmentAnswer.TryApplyScopeOnlyAnswer(kernel, goal, request, payload.Text, intentId, grant,
                 () => preparedEdit ?? PrepareScopeGrantEdit(goal, grant)!, isDecisionReplay);
         }

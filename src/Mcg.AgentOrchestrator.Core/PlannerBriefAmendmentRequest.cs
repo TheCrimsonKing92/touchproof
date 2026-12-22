@@ -69,6 +69,12 @@ internal sealed record PlannerBriefAmendmentRequest(
                         return Malformed("kind must be \"criterion_replacement\" or \"scope_grant\" when present");
                 }
             }
+            var scopeEntries = PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(new(index, 0, proposed, kind));
+            var bareEntries = scopeEntries?.Where(entry => entry.IndexOfAny(['/', '\\']) < 0).ToArray() ?? [];
+            if (bareEntries.Length > 0)
+                return Malformed($"proposed_text lists Scope entries without a directory ({string.Join(", ", bareEntries)}); " +
+                    "restate each as a full repository-relative path or prefix a root-level file with ./");
+
             criterionIndex = index;
             return new PlannerBriefAmendmentRequest(index, defect, evidence, proposed, fallback, kind).ToDirective();
         }
