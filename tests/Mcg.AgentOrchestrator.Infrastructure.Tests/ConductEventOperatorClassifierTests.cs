@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
@@ -121,6 +122,58 @@ public sealed class ConductEventOperatorClassifierTests
     public void Classify_CapturedConductLogLine_ReturnsOperatorClass(string kind, string detail, string expected)
     {
         Assert.Equal(expected, ConductEventOperatorClassifier.Classify(kind, detail));
+    }
+
+    [Theory]
+    [InlineData("goal", GoalLifecycleState.Created, null)]
+    [InlineData("goal", GoalLifecycleState.WorkspaceReady, null)]
+    [InlineData("goal", GoalLifecycleState.Dispatched, null)]
+    [InlineData("goal-landing", GoalLifecycleState.Verified, 0)]
+    public void Classify_RenderedPlannerOperatorEvidenceHold_IsDecision(
+        string eventKind, GoalLifecycleState state, int? slotIndex)
+    {
+        var goal = new GoalId("a8b7b6d4");
+        var source = new PlannerEvidenceIdentity(goal.Value, "planner-task", 1, 1, "report");
+        var hold = new PlannerOperatorEvidenceConsistencyHold(goal, 1,
+        [
+            new(source, null, 1, "Verify the report.", PlannerOperatorEvidenceProblem.ConflictingOwnership,
+                "The criterion declares owner=Reviewer.")
+        ]);
+        var line = ConductorBatchLoop.FormatGoalProgressLine(goal.Value, hold.ToOutcome(state), slotIndex);
+
+        Assert.Equal("decision", ConductEventOperatorClassifier.Classify(eventKind, line));
+    }
+
+    [Theory]
+    [InlineData("goal", "held", "owner=Operator reason=x owner=Reviewer", "decision")]
+    [InlineData("goal-landing", "held", "slot=slot-0 owner=Operator reason=x", "decision")]
+    [InlineData("goal", "held", "owner=BackgroundAttempt reason=x", null)]
+    [InlineData("goal", "held", "owner=AcceptanceQueue reason=x", null)]
+    [InlineData("goal", "held", "owner=DurableOutbox reason=x", null)]
+    [InlineData("goal", "held", "owner=WorkerCapacity reason=x", null)]
+    [InlineData("goal", "held", "owner=BuildCapacity reason=x", null)]
+    [InlineData("goal-landing", "held", "slot=slot-0 owner=WorkerCapacity reason=x", null)]
+    [InlineData("goal", "held", "owner=Environment reason=x", null)]
+    [InlineData("goal", "held", "reason=x", null)]
+    [InlineData("goal", "held", "owner=Operator owner=Operator reason=x", null)]
+    [InlineData("goal", "held", "owner=Operator owner=Reviewer reason=x", null)]
+    [InlineData("goal", "held", "owner= owner=Operator reason=x", null)]
+    [InlineData("goal", "held", "owner= reason=x", null)]
+    [InlineData("goal", "held", "owner=operator reason=x", null)]
+    [InlineData("goal", "held", "owner=Operator/X reason=x", null)]
+    [InlineData("goal", "held", "reason=x owner=Operator", null)]
+    [InlineData("goal", "held", "reason=x_owner=Operator", null)]
+    [InlineData("goal", "held", "decision=stage/1/x owner=Operator", null)]
+    [InlineData("goal", "escalated", "owner=Operator reason=x", null)]
+    [InlineData("goal", "executed", "owner=Operator", null)]
+    [InlineData("goal", "done", "owner=Operator", null)]
+    [InlineData("acceptance", "held", "owner=Operator reason=x", null)]
+    public void Classify_NonFailedHeldGoal_TagsOnlySingleStructuredOperatorOwner(
+        string eventKind, string result, string fields, string? expected)
+    {
+        var detail = $"GOAL goal=a8b7b6d4 result={result} state=WorkspaceReady {fields}";
+
+        Assert.Equal(expected, ConductEventOperatorClassifier.Classify(eventKind, detail));
     }
 
     [Theory]
