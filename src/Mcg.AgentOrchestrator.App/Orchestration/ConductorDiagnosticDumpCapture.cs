@@ -12,6 +12,10 @@ internal interface IConductorDiagnosticDumpCapture
 internal sealed record ConductorDumpCaptureResult(bool Captured, string? DumpPath, string Reason)
 {
     internal static ConductorDumpCaptureResult NotCaptured(string reason) => new(false, null, reason);
+
+    internal string FormatEventField() => Captured
+        ? $"dump=captured path={DumpPath}"
+        : $"dump=not-captured reason={Reason}";
 }
 
 internal sealed class DotnetDumpConductorDiagnosticDumpCapture(

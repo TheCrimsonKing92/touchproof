@@ -266,7 +266,8 @@ internal sealed partial class ConductorContinuitySupervisor
         ConductorSupervisorProcessResult? ProcessResult,
         bool TerminationConfirmed,
         bool DeliberateStop = false,
-        string? ProbeSkippedReason = null);
+        string? ProbeSkippedReason = null,
+        ConductorDumpCaptureResult? Dump = null);
 
     private static bool HasDeliberateStopArtifact(string artifactPath)
     {
@@ -282,6 +283,8 @@ internal sealed partial class ConductorContinuitySupervisor
         Task<ConductorSupervisorProcessResult> runTask,
         ActivationMonitor monitor,
         string artifactPath,
+        Func<int> processIdSource,
+        string outputDirectory,
         CancellationTokenSource processCts,
         TimeSpan tickGapTimeout,
         bool checkAdmissionHealth,
@@ -316,7 +319,7 @@ internal sealed partial class ConductorContinuitySupervisor
                 var probeStopped = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);
                 return new(false, probe.Reason, Detail(probe.Detail), probeStopped, probeStopped?.TerminationConfirmed == true);
             }
-            if (snapshot.FirstTick is { Expired: not FirstTickLimit.None } expired)
+            if (snapshot.FirstTick is { Expired: not FirstTickLimit.None } expired && !runTask.IsCompleted)
                 return await StopForFirstTickStallAsync(expired.Expired).ConfigureAwait(false);
 
             if (snapshot.Ticks >= _activationHealthyTicks &&
@@ -414,6 +417,9 @@ internal sealed partial class ConductorContinuitySupervisor
                     continue;
                 }
             }
+            var dump = snapshot.Started
+                ? await CaptureStallDumpAsync(processIdSource(), outputDirectory, cancellationToken).ConfigureAwait(false)
+                : null;
             processCts.Cancel();
             var stopped = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);
             return new(false,
@@ -422,16 +428,18 @@ internal sealed partial class ConductorContinuitySupervisor
                 Detail(snapshot.Started ? $"lastHealthyTick={snapshot.Ticks}" : ceilingReached
                     ? $"LOOP_START missing ceiling={(int)ConductorStartupProgressDeadline.Ceiling.TotalSeconds}"
                     : "LOOP_START missing"),
-                stopped, stopped?.TerminationConfirmed == true);
+                stopped, stopped?.TerminationConfirmed == true, Dump: dump);
         }
 
         async Task<ActivationWindowResult> StopForFirstTickStallAsync(FirstTickLimit expired)
         {
+            var dump = await CaptureStallDumpAsync(processIdSource(), outputDirectory, cancellationToken)
+                .ConfigureAwait(false);
             processCts.Cancel();
             var stopped = await ObserveStoppedSuccessor(runTask).ConfigureAwait(false);
             return new(false, ConductorActivationRevertReason.TickStall,
                 DescribeFirstTick("lastHealthyTick=0", monitor.SilenceWindow, started: true, expired: expired),
-                stopped, stopped?.TerminationConfirmed == true);
+                stopped, stopped?.TerminationConfirmed == true, Dump: dump);
         }
     }
 
@@ -570,15 +578,17 @@ internal sealed partial class ConductorContinuitySupervisor
         ConductorActivationBuild? secondaryBuild,
         ConductorActivationRevertReason? reason,
         string detail,
-        ConductorActivationSilenceWindow? silenceWindow = null)
+        ConductorActivationSilenceWindow? silenceWindow = null,
+        ConductorDumpCaptureResult? dump = null)
     {
         var (primaryRole, secondaryRole) = status == "superseded"
             ? ("superseded", "successor") : ActivationBuildRoles(status);
         var derivation = silenceWindow is null ? "" : silenceWindow.Describe() + " ";
+        var dumpField = dump is null ? "" : dump.FormatEventField() + " ";
         var line = $"ACTIVATION_{status.ToUpperInvariant().Replace('-', '_')} " +
             $"{primaryRole}Commit={primaryBuild.CommitSha} {primaryRole}Build={primaryBuild.StagedBuildId} " +
             $"{secondaryRole}Commit={secondaryBuild?.CommitSha ?? "none"} {secondaryRole}Build={secondaryBuild?.StagedBuildId ?? "none"} " +
-            $"{derivation}reason={reason?.ToString() ?? "none"} detail={Sanitize(detail)}";
+            $"{derivation}{dumpField}reason={reason?.ToString() ?? "none"} detail={Sanitize(detail)}";
         TryAppendConductEvent(line);
         var now = _timeProvider.GetUtcNow();
         eventStore.AppendAsync(new RunEventAppend(
