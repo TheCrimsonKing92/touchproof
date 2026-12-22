@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -77,7 +78,8 @@ internal sealed class RemoteExecutorDiagnosticTools(
             try
             {
                 result = transport([SshRemoteLaneExecutor.SshPath, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", entry.AdminAlias!,
-                    "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+                    "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+                    Convert.ToBase64String(Encoding.Unicode.GetBytes(script))],
                     workingDirectory, bound, stop).GetAwaiter().GetResult();
             }
             catch (TimeoutException) when (!stop.IsCancellationRequested) { return (null, "timed-out"); }
