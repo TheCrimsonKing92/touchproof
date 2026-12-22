@@ -168,10 +168,11 @@ public sealed class AgentTaskRunner
                 humanInputQuestion += $"{Environment.NewLine}Accompanying WORKER_RESULT blocker evidence: {accompanyingBlocker}";
             }
 
-            var requestResult = _kernel.RequestHumanInputDeduplicated(
-                goal.Id,
+            var requestResult = _kernel.CreateHumanInputRegistrar().Request(
+                goal,
                 task.Id,
                 humanInputQuestion,
+                isAnswerRequired: true,
                 kind: humanInputDirective.Directive!.Kind,
                 questionFingerprint: humanInputDirective.Directive.QuestionFingerprint,
                 blockerFingerprint: humanInputDirective.Directive.BlockerFingerprint ??
@@ -184,7 +185,8 @@ public sealed class AgentTaskRunner
                 workerResultLogReference: workerResultReference,
                 recordDuplicateSuppression: hasCompleteWorkerResult,
                 amendmentCriterionIndex: humanInputDirective.Directive.AmendmentCriterionIndex,
-                amendmentProposedText: humanInputDirective.Directive.AmendmentProposedText);
+                amendmentProposedText: humanInputDirective.Directive.AmendmentProposedText,
+                amendmentKind: humanInputDirective.Directive.AmendmentKind);
             if (hasCompleteWorkerResult &&
                 requestResult.WasSuppressedByAnswer &&
                 WorkerResultBlockers.TryGetBlockersStatus(output, out var blockersStatus) &&

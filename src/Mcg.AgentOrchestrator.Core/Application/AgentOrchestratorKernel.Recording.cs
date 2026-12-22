@@ -287,10 +287,11 @@ public sealed partial class AgentOrchestratorKernel
                 HumanInputRequestCreationResult requestResult;
                 lock (_humanInputRequestLock)
                 {
-                    requestResult = RequestHumanInputDeduplicated(
-                        goal.Id,
+                    requestResult = CreateHumanInputRegistrar().Request(
+                        goal,
                         task.Id,
                         humanInputQuestion,
+                        isAnswerRequired: true,
                         kind: kind,
                         questionFingerprint: fingerprint,
                         blockerFingerprint: verification.HumanInputBlockerFingerprint
@@ -306,7 +307,8 @@ public sealed partial class AgentOrchestratorKernel
                         evidenceOwner: owner,
                         storeReference: verification.HumanInputStoreReference ?? parsedHumanInput.Directive?.StoreReference,
                         testNames: testNames, amendmentCriterionIndex: parsedHumanInput.Directive?.AmendmentCriterionIndex,
-                        amendmentProposedText: parsedHumanInput.Directive?.AmendmentProposedText);
+                        amendmentProposedText: parsedHumanInput.Directive?.AmendmentProposedText,
+                        amendmentKind: parsedHumanInput.Directive?.AmendmentKind ?? PlannerBriefAmendmentKind.CriterionReplacement);
                     capturedPlannerArtifact?.Bind(goal, task, verification, [requestResult.Request]);
                 }
                 if (verification.WorkerResultPresent &&
