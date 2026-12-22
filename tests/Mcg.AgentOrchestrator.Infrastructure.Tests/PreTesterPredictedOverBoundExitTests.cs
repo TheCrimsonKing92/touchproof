@@ -83,6 +83,49 @@ public sealed class PreTesterPredictedOverBoundExitTests
         Assert.Contains("predicted_seconds=2000 bound_seconds=1505", note, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ShortMtpSelectionUsesPlannedBoundAndSkipsLaunch()
+    {
+        using var scenario = CreateScenario();
+        var settings = AcceptanceGateEngineSettings.Parse("""
+            {
+              "engine": {
+                "timeouts": { "defaultMinutes": 40 },
+                "mtpInvocations": [
+                  { "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj",
+                    "executablePathTemplate": "bin/{projectName}{executableExtension}",
+                    "arguments": ["{executable}", "--no-ansi"] }
+                ]
+              }
+            }
+            """);
+        const string request = Project + ":DeferredAlphaTests; " + Project + ":DeferredBetaTests";
+        Assert.True(GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(
+            request, settings, scenario.Worktree, out var checks, out _, out var rejection), rejection.Detail);
+        Assert.All(checks, check => Assert.Equal("mtp", check.Runner));
+        Assert.Equal(TimeSpan.FromMinutes(10), checks.Max(check => settings.ResolveCheckTimeout(check.TimeoutMinutes)));
+        Assert.Equal(TimeSpan.FromMinutes(40), settings.ResolveCheckTimeout(null));
+
+        const string attempt = "duration-history";
+        Assert.Null(AcceptanceClassDurationHistoryStore.RecordAttempt(scenario.Worktree, attempt,
+            [new(attempt, "selected", "DeferredAlphaTests", 1000),
+             new(attempt, "selected", "DeferredBetaTests", 1000)],
+            window: 1, completed: true, passed: true));
+        var roles = new List<AgentRole>();
+        var driver = scenario.Driver(_ => throw new Xunit.Sdk.XunitException("Over-bound MTP evidence must not run."),
+            roles.Add, settings);
+        driver.PreTesterLaunchRequestProbe = (_, _) => throw new Xunit.Sdk.XunitException("Launch probe must not run.");
+
+        var result = driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(result.Outcome);
+        Assert.Equal([AgentRole.Tester], roles);
+        Assert.Null(driver.FocusedEvidenceAttemptCoordinator.TryReadLatest(scenario.Goal.Id.Value));
+        var note = Assert.Single(scenario.ExitNotes());
+        Assert.Contains("exit=predicted-over-bound", note, StringComparison.Ordinal);
+        Assert.Contains("predicted_seconds=2000 bound_seconds=1505", note, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(40, 50)] // Under the bound.
     [InlineData(50, 50)] // Equal to the bound.

@@ -69,15 +69,22 @@ internal sealed class PreTesterSerialEvidenceLaunch(
                 null, null, null, worktreePath, null, null),
             settings));
 
-        // The tick can resolve declared VSTest timeouts without planning the focused checks.
+        // Use the selected projects and targets already available on the tick.
         double? selectedTimeoutSeconds = null;
         foreach (var testProject in selection.Distinct.Select(item => item.TestProject).Distinct(StringComparer.Ordinal))
         {
-            if (!FocusedEvidenceProjectResolver.TryResolve(testProject, settings, out var project) ||
-                !VstestFocusedEvidenceCheckShape.TryResolve(project, settings, out var check))
+            if (!FocusedEvidenceProjectResolver.TryResolve(testProject, settings, out var project))
                 return declared;
 
-            var timeoutSeconds = settings.ResolveCheckTimeout(check.TimeoutMinutes).TotalSeconds;
+            int? timeoutMinutes;
+            if (VstestFocusedEvidenceCheckShape.TryResolve(project, settings, out var check))
+                timeoutMinutes = check.TimeoutMinutes;
+            else if (settings.HasMtpInvocation(project))
+                timeoutMinutes = FocusedEvidenceManifestChecks.DefaultTimeoutMinutes(selection.Distinct.Length);
+            else
+                return declared;
+
+            var timeoutSeconds = settings.ResolveCheckTimeout(timeoutMinutes).TotalSeconds;
             selectedTimeoutSeconds = Math.Max(selectedTimeoutSeconds ?? 0, timeoutSeconds);
         }
 
