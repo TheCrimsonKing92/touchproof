@@ -14,9 +14,8 @@ using Mcg.AgentOrchestrator.Infrastructure;
 /// The August stall shape, where the gate goal is itself set aside or excluded by
 /// ConductorBatchLoop.cs:873-874, remains outside these scenarios.
 /// </summary>
-// The isolated build-root override is process-wide and acceptance admission keeps shared fairness state.
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
+// The isolated build-root override is process-wide.
+[Xunit.Collection(TestCollections.IsolatedDotnetRoot)]
 public sealed class ConductorBatchLoopTestsBlockedRecheckGateDispatch(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

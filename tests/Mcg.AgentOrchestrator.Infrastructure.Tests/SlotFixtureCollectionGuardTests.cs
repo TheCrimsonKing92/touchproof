@@ -20,7 +20,7 @@ public sealed class SlotFixtureCollectionGuardTests
             [nameof(GoalAcceptanceLaneIsolatedRootGuardTests)] =
                 ("IsolatedProcessSpawning", "This collection also supplies IsolatedDotnetRootFixture."),
             [nameof(GoalWorktreeAcceptanceContentionTestsScenarioHostRootIsolation)] =
-                (TestCollections.DotnetBuildSlots, "Its build-slot lane intentionally exercises the shared pool.")
+                (TestCollections.IsolatedDotnetRoot, "This collection supplies IsolatedDotnetRootFixture.")
         };
 
     [Xunit.Fact]

@@ -4,8 +4,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Fixture = ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied.Fixture;
 
 // Each case owns its SQLite stores; no processes or shared state are exercised.
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

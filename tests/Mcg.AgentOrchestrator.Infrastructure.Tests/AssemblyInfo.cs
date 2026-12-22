@@ -1,3 +1,11 @@
+using System.Reflection;
+using Mcg.AgentOrchestrator.Infrastructure;
+using Mcg.AgentOrchestrator.TestSupport;
+using Xunit.v3;
+
+[assembly: Xunit.AssemblyFixture(typeof(DotnetBuildLeaseCensusFixture))]
+[assembly: DotnetBuildLeaseCensusTestActivity]
+
 // Process-wide environment/current-directory mutation tests share this collection.
 [Xunit.CollectionDefinition(TestCollections.EnvMutation, DisableParallelization = true)]
 public sealed class EnvMutationCollection;
@@ -15,6 +23,54 @@ public sealed class ChaosGateGitCollection;
 // Dotnet build-slot tests share a run-scoped isolated root so they never touch the host slot lanes.
 [Xunit.CollectionDefinition(TestCollections.DotnetBuildSlots, DisableParallelization = true)]
 public sealed class DotnetBuildSlotsCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
+
+internal sealed class DotnetBuildLeaseCensusFixture : IDisposable
+{
+    private readonly string? resultsDirectory;
+    private readonly string? captureHead;
+    private readonly DotnetBuildServerRecovery.ExecutionLeaseObservation? observation;
+    internal static DotnetBuildLeaseCensusRecorder? ActiveRecorder { get; private set; }
+
+    public DotnetBuildLeaseCensusFixture()
+    {
+        resultsDirectory = DotnetBuildLeaseCensusRecorder.CaptureDirectory(Environment.GetCommandLineArgs());
+        if (resultsDirectory is null)
+            return;
+
+        captureHead = InfrastructureTestSupport.TryGetGitHead(InfrastructureTestSupport.FindRepositoryRoot());
+        var recorder = new DotnetBuildLeaseCensusRecorder(
+            DotnetBuildLeaseCensusRecorder.DiscoverClasses(typeof(DotnetBuildSlotsCollection).Assembly, TestCollections.DotnetBuildSlots));
+        observation = ObserveLeases(recorder.RecordLease);
+        ActiveRecorder = recorder;
+    }
+
+    internal static DotnetBuildServerRecovery.ExecutionLeaseObservation ObserveLeases(
+        Action<string?, bool, int> observer) =>
+        // xUnit's class context flows through Task.Run and Thread.Start and covers class fixtures.
+        DotnetBuildServerRecovery.ObserveExecutionLeases(
+            static () => Xunit.TestContext.Current.TestClass?.TestClassName, observer);
+
+    public void Dispose()
+    {
+        if (observation is null)
+            return;
+
+        observation.Dispose();
+        var recorder = ActiveRecorder!;
+        ActiveRecorder = null;
+        if (!recorder.WriteCapture(resultsDirectory!, captureHead, observation.Failures))
+        {
+            var censusPath = Path.Combine(resultsDirectory!, DotnetBuildLeaseCensusRecorder.FileName);
+            throw new InvalidOperationException($"Dotnet build lease census capture is incomplete. See {censusPath}.");
+        }
+    }
+}
+
+internal sealed class DotnetBuildLeaseCensusTestActivity : BeforeAfterTestAttribute
+{
+    public override void Before(MethodInfo methodUnderTest, IXunitTest test) =>
+        DotnetBuildLeaseCensusFixture.ActiveRecorder?.MarkExecuted(Xunit.TestContext.Current.TestClass?.TestClassName);
+}
 
 [Xunit.CollectionDefinition("DotnetBuildSlotsHostOnly", DisableParallelization = true)]
 public sealed class DotnetBuildSlotsHostOnlyCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;

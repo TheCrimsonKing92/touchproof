@@ -4,8 +4,6 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DependencyOrderingRegressionTests
 {
     [Xunit.Fact(DisplayName = "Persistent_runner_dependency_backlog_commands_hydrate_goal_state")]

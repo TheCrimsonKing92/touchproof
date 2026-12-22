@@ -1,8 +1,7 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
-// Private roots and process-wide override mutations run in the serial build-slot collection.
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
+// Private roots and process-wide override mutations require a serial collection.
+[Xunit.Collection(TestCollections.IsolatedDotnetRoot)]
 public sealed class DotnetBuildEnvironmentManagerTestsBaselineAdoption(IsolatedDotnetRootFixture fixture)
 {
     [Xunit.Fact]

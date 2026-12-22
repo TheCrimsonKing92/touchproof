@@ -4,8 +4,6 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsTrainStartWidthOccupancy : AcceptanceCohortWorkflowTests
 {
     [Fact]
@@ -21,7 +19,6 @@ public sealed class ConductorBatchLoopTestsTrainStartWidthOccupancy : Acceptance
         var repo = CreateReducedAcceptanceCohortRepository();
         try
         {
-            ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             AddAcceptanceManifest(repo);
             var kernel = new AgentOrchestratorKernel();
             var goals = CreateReadyGoals(kernel, repo, goalCount);
@@ -96,7 +93,6 @@ public sealed class ConductorBatchLoopTestsTrainStartWidthOccupancy : Acceptance
         }
         finally
         {
-            ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             DeleteDirectory(repo);
         }
     }

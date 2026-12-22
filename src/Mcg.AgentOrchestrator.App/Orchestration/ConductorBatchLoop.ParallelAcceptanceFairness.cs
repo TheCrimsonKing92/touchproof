@@ -5,75 +5,64 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorBatchLoop
 {
-    private static readonly object FairnessGate = new();
-    private static string? s_fairnessHead;
-    private static int s_consecutiveOvertakes;
-    private static string? s_observedWaiter;
-    private static int s_consecutiveObservedTicks;
+    private readonly object _fairnessGate = new();
+    private string? _fairnessHead;
+    private int _consecutiveOvertakes;
+    private string? _observedWaiter;
+    private int _consecutiveObservedTicks;
 
     internal SoloRepairBypassSeniority BypassSeniority { get; init; } = new();
 
-    internal static ParallelAcceptanceOldestWaiterObservation ObserveOldestParallelAcceptanceWaiter(Goal? waiter)
+    internal ParallelAcceptanceOldestWaiterObservation ObserveOldestParallelAcceptanceWaiter(Goal? waiter)
     {
-        lock (FairnessGate)
+        lock (_fairnessGate)
         {
             if (waiter is null)
             {
-                s_observedWaiter = null;
-                s_consecutiveObservedTicks = 0;
+                _observedWaiter = null;
+                _consecutiveObservedTicks = 0;
             }
-            else if (!string.Equals(s_observedWaiter, waiter.Id.Value, StringComparison.Ordinal))
+            else if (!string.Equals(_observedWaiter, waiter.Id.Value, StringComparison.Ordinal))
             {
-                s_observedWaiter = waiter.Id.Value;
-                s_consecutiveObservedTicks = 1;
+                _observedWaiter = waiter.Id.Value;
+                _consecutiveObservedTicks = 1;
             }
-            else if (s_consecutiveObservedTicks < int.MaxValue)
+            else if (_consecutiveObservedTicks < int.MaxValue)
             {
-                s_consecutiveObservedTicks++;
+                _consecutiveObservedTicks++;
             }
 
-            return new(waiter, s_consecutiveObservedTicks);
+            return new(waiter, _consecutiveObservedTicks);
         }
     }
 
-    internal static bool ShouldDeferForParallelAcceptanceFairness(string oldestGoalId)
+    internal bool ShouldDeferForParallelAcceptanceFairness(string oldestGoalId)
     {
-        lock (FairnessGate)
+        lock (_fairnessGate)
         {
             SelectFairnessHead(oldestGoalId);
-            return s_consecutiveOvertakes >= ParallelAcceptanceBoundedOvertakeLimit;
+            return _consecutiveOvertakes >= ParallelAcceptanceBoundedOvertakeLimit;
         }
     }
 
-    internal static void ResetParallelAcceptanceFairnessForTests()
-    {
-        lock (FairnessGate)
-        {
-            s_fairnessHead = null;
-            s_consecutiveOvertakes = 0;
-            s_observedWaiter = null;
-            s_consecutiveObservedTicks = 0;
-        }
-    }
-
-    private static void RecordParallelAcceptanceFairnessGrant(string goalId, string? oldestGoalId)
+    private void RecordParallelAcceptanceFairnessGrant(string goalId, string? oldestGoalId)
     {
         if (string.IsNullOrWhiteSpace(oldestGoalId)) return;
-        lock (FairnessGate)
+        lock (_fairnessGate)
         {
             SelectFairnessHead(oldestGoalId);
             if (string.Equals(goalId, oldestGoalId, StringComparison.Ordinal))
-                s_consecutiveOvertakes = 0;
+                _consecutiveOvertakes = 0;
             else
-                s_consecutiveOvertakes++;
+                _consecutiveOvertakes++;
         }
     }
 
-    private static void SelectFairnessHead(string oldestGoalId)
+    private void SelectFairnessHead(string oldestGoalId)
     {
-        if (string.Equals(s_fairnessHead, oldestGoalId, StringComparison.Ordinal)) return;
-        s_fairnessHead = oldestGoalId;
-        s_consecutiveOvertakes = 0;
+        if (string.Equals(_fairnessHead, oldestGoalId, StringComparison.Ordinal)) return;
+        _fairnessHead = oldestGoalId;
+        _consecutiveOvertakes = 0;
     }
 
     private void RecordParallelAcceptanceFairnessAdmission(
@@ -92,11 +81,11 @@ internal sealed partial class ConductorBatchLoop
             return;
         }
 
-        lock (FairnessGate)
+        lock (_fairnessGate)
         {
             if (oldestWaiter is not null && goal.Id != oldestWaiter.Id &&
-                string.Equals(s_fairnessHead, oldestWaiter.Id.Value, StringComparison.Ordinal) &&
-                s_consecutiveOvertakes >= ParallelAcceptanceBoundedOvertakeLimit)
+                string.Equals(_fairnessHead, oldestWaiter.Id.Value, StringComparison.Ordinal) &&
+                _consecutiveOvertakes >= ParallelAcceptanceBoundedOvertakeLimit)
             {
                 RecordParallelAcceptanceProgress(
                     $"ADMISSION tick={tick} result=cap-reached reason=parallel-acceptance-fairness goal={goal.Id.Value[..8]} oldest={oldestWaiter.Id.Value[..8]} limit={ParallelAcceptanceBoundedOvertakeLimit}",
@@ -127,7 +116,7 @@ internal sealed partial class ConductorBatchLoop
             ObserveCurrentOldestWaiter(state, driver));
     }
 
-    private static ParallelAcceptanceOldestWaiterObservation ObserveCurrentOldestWaiter(
+    private ParallelAcceptanceOldestWaiterObservation ObserveCurrentOldestWaiter(
         ParallelAcceptanceBatchState state, ConductorDriver driver) =>
         ObserveOldestParallelAcceptanceWaiter(
             ParallelAcceptanceWaiterSelection.SelectForAdmission(state.OrderedEligible, state.LiveAttemptGoalIds, driver));

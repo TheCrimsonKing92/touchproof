@@ -5,8 +5,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json;
 
 // The existing collection owns batch fairness statics; all I/O remains test-local and injected.
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsExplicitParkReconciliation : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsExplicitParkReconciliation(ITestOutputHelper output) : base(output) { }

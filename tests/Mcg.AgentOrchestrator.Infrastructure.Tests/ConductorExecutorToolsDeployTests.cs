@@ -267,6 +267,14 @@ public sealed class ConductorExecutorToolsDeployTests
 
     internal sealed class Fixture : IDisposable
     {
+        // The diagnostic-tool helper sends its script as -EncodedCommand, like the cleanup call; tell them apart by content.
+        internal static string? DiagnosticScript(string[] args)
+        {
+            if (args.Length < 2 || args[^2] != "-EncodedCommand") return null;
+            var script = Encoding.Unicode.GetString(Convert.FromBase64String(args[^1]));
+            return script.StartsWith("try { dotnet tool ", StringComparison.Ordinal) ? script : null;
+        }
+
         internal static readonly string A = new('a', 64);
         internal static readonly string B = new('b', 64);
         internal static readonly string S = new('1', 40);
@@ -311,7 +319,7 @@ public sealed class ConductorExecutorToolsDeployTests
             }
             else
             {
-                var toolList = args[^2] == "-Command" && args[^1].Contains("dotnet tool list --global;", StringComparison.Ordinal);
+                var toolList = DiagnosticScript(args)?.Contains("dotnet tool list --global;", StringComparison.Ordinal) == true;
                 Assert.Equal(toolList || args.Contains("-EncodedCommand") ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(2), bound);
                 Assert.True(RemoteExecutorOccupancy.IsOccupied(Root, "one"));
                 for (var slot = 0; slot < 2; slot++)

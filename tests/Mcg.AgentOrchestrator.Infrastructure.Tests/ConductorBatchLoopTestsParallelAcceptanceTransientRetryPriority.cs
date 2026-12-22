@@ -141,6 +141,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
         private readonly Dictionary<GoalId, IReadOnlyList<string>> _paths = new();
         private readonly Action _waitForAttempts;
         private readonly ConductorDriver _driver;
+        private readonly ConductorBatchLoop _loop = new();
         private readonly bool _live;
         internal AgentOrchestratorKernel Kernel { get; } = new();
         internal ConcurrentQueue<GoalId> SoloGoals { get; } = new();
@@ -153,7 +154,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
         internal AdmissionFixture(bool live = false, bool mergeTrainsEnabled = true)
         {
             _live = live;
-            ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             ConductorParallelAcceptanceAttemptCoordinator coordinator;
             if (live)
             {
@@ -232,7 +232,7 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
         internal BatchTickSummary RunTick()
         {
             BatchTickSummary? tick = null;
-            new ConductorBatchLoop().Run(Kernel, _driver,
+            _loop.Run(Kernel, _driver,
                 ConductorAutonomyPolicy.Permissive with { AcceptanceWidth = 1 }, NoStopPath(),
                 maxIterations: 1, onTick: observed => tick = observed);
             return Assert.IsType<BatchTickSummary>(tick);
@@ -265,7 +265,6 @@ public sealed class ConductorBatchLoopTestsParallelAcceptanceTransientRetryPrior
                 Release.Dispose();
                 TryDeleteDirectory(_attemptRoot);
                 _isolatedRoot.Dispose();
-                ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             }
         }
     }

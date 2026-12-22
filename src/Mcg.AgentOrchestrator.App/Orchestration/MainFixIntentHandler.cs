@@ -27,10 +27,22 @@ internal sealed class MainFixIntentHandler(
             ?? throw new InvalidOperationException($"main-fix-branch-unresolvable branch={branch}");
         if (target == tip)
             throw new InvalidOperationException($"main-fix-target-already-main target={target}");
+
+        var effectiveTarget = target;
         if (!IsAncestor(root, tip, target))
         {
-            var reason = IsAncestor(root, target, tip) ? "main-fix-target-behind-main" : "main-fix-not-fast-forward";
-            throw new InvalidOperationException($"{reason} main={tip} target={target}");
+            if (IsAncestor(root, target, tip))
+                throw new InvalidOperationException($"main-fix-target-behind-main main={tip} target={target}");
+
+            effectiveTarget = MainFixReplay.Run(root, tip, target) switch
+            {
+                MainFixReplay.Result.Clean clean => clean.Commit,
+                MainFixReplay.Result.NotSingleParent =>
+                    throw new InvalidOperationException($"main-fix-not-fast-forward main={tip} target={target}"),
+                MainFixReplay.Result.Conflict conflict =>
+                    throw new InvalidOperationException($"main-fix-replay-conflict: {string.Join(", ", conflict.Paths)}"),
+                _ => throw new InvalidOperationException("main-fix-replay-unavailable unexpected replay result")
+            };
         }
 
         // The tick may have loaded a subset of the workspace's goals.
@@ -45,15 +57,16 @@ internal sealed class MainFixIntentHandler(
             throw new GoalCreationIntentDeferredException(
                 new InvalidOperationException($"main-fix-waiting live-attempts={string.Join(',', blocking)}"));
 
-        var advance = PullRequestTrunkFastForward.Advance(root, branch, target);
+        var advance = PullRequestTrunkFastForward.Advance(root, branch, effectiveTarget);
         if ((advance.Reconcile ?? advance.Unavailable) is { } failure)
             throw new InvalidOperationException($"main-fix-advance-failed: {failure}");
-        if (advance.LocalTip == target)
-            throw new InvalidOperationException($"main-fix-target-already-main target={target}");
-        if (LandingExecutor.TryResolveBranch(root, branch) != target)
-            throw new InvalidOperationException($"main-fix-superseded target={target}");
+        if (advance.LocalTip == effectiveTarget)
+            throw new InvalidOperationException($"main-fix-target-already-main target={effectiveTarget}");
+        if (LandingExecutor.TryResolveBranch(root, branch) != effectiveTarget)
+            throw new InvalidOperationException($"main-fix-superseded target={effectiveTarget}");
 
-        summary = $"main={advance.LocalTip}..{target} note-chars={payload.Note.Length}";
+        var replaySummary = effectiveTarget == target ? "" : $" submitted={target} replay-commit={effectiveTarget}";
+        summary = $"main={advance.LocalTip}..{effectiveTarget}{replaySummary} note-chars={payload.Note.Length}";
         return false;
     }
 

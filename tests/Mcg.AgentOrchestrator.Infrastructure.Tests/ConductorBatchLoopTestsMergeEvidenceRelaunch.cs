@@ -5,8 +5,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Isolated repositories/stores; the existing loop collection owns build-slot environment state.
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsMergeEvidenceRelaunch(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {

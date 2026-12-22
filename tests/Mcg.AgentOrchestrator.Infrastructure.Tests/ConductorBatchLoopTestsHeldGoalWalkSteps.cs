@@ -2,8 +2,6 @@ using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsHeldGoalWalkSteps(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     [Fact]
