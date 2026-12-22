@@ -184,15 +184,15 @@ internal static partial class StorageRetentionMaintenance
         PrepareFinishedAttemptSummaries(
             string root, string directory, EvidenceArtifactFamily family, StorageRetentionGoal goal,
             IReadOnlyCollection<RetentionAttemptIdentity> attempts, IReadOnlySet<string> protectedAttemptIds,
-            IReadOnlySet<string> retainedMtpAttemptOwnerKeys, bool pastTerminalWindow,
+            IReadOnlySet<string> retainedMtpAttemptOwnerKeys, bool pastTerminalWindow, bool pastUnfinishedLimit,
             AcceptanceArtifactOwnerRecord.ReadScope ownerRecords, AttemptRetentionDecisions decisions)
     {
         var isPreReview = family == EvidenceArtifactFamily.PreReviewEvidenceAttempts;
         var eligibleAttempts = attempts.Where(attempt =>
             !retainedMtpAttemptOwnerKeys.Contains(AttemptOwnerKey(goal.GoalId, attempt.AttemptId)) &&
-            (!isPreReview || !protectedAttemptIds.Contains(attempt.AttemptId)) &&
+            (pastUnfinishedLimit || !isPreReview || !protectedAttemptIds.Contains(attempt.AttemptId)) &&
             (!pastTerminalWindow || protectedAttemptIds.Contains(attempt.AttemptId))).ToArray();
-        if (isPreReview && eligibleAttempts.Length == 0)
+        if ((isPreReview || pastUnfinishedLimit) && eligibleAttempts.Length == 0)
             return null;
 
         var reductions = new Dictionary<string, IReadOnlyDictionary<string, FinishedAttemptEvidenceSummary.FileStamp>?>(
@@ -201,12 +201,18 @@ internal static partial class StorageRetentionMaintenance
             .Select(path => (Path: path, Owner: ResolveFinishedAttemptOwner(root, goal.GoalId, attempts, path, ownerRecords)))
             .Where(item => item.Owner.Attempt is not null)
             .ToLookup(item => item.Owner.Attempt!.AttemptId, StringComparer.OrdinalIgnoreCase);
+        // An existing summary can authorize a retry after the original TRX was removed.
+        if (pastUnfinishedLimit && !eligibleAttempts.Any(attempt =>
+            inventory[attempt.AttemptId].Any(item => FinishedAttemptEvidenceSummary.IsTrx(item.Path)) ||
+            File.Exists(Path.Combine(directory, attempt.AttemptId + FinishedAttemptEvidenceSummary.ArtifactSuffix))))
+            return null;
+
         foreach (var attempt in eligibleAttempts)
         {
             var attemptId = attempt.AttemptId;
             var artifacts = inventory[attemptId];
             var reclaimablePaths = artifacts.Select(item => item.Path).Where(path =>
-                IsFinishedAttemptPayload(attemptId, path));
+                IsFinishedAttemptPayload(attemptId, path, pastUnfinishedLimit));
             var coverage = FinishedAttemptEvidenceSummary.TryEnsure(directory, attemptId, reclaimablePaths,
                 out var failureExceptionType);
             reductions.Add(attemptId, coverage);
@@ -216,7 +222,8 @@ internal static partial class StorageRetentionMaintenance
             foreach (var item in artifacts)
             {
                 decisions.AddFile(new EvidenceRetentionDecision(family, EvidenceRetentionAction.Preserved,
-                    item.Path, goal.GoalId, EvidenceOwnerResolution.UniqueTerminal,
+                    item.Path, goal.GoalId,
+                    goal.IsTerminal ? EvidenceOwnerResolution.UniqueTerminal : EvidenceOwnerResolution.NonTerminal,
                     FinishedAttemptEvidenceSummary.FailureReason, attemptId, attempt.Ordinal,
                     FailureExceptionType: failureExceptionType, OwnershipSource: item.Owner.Source));
             }
@@ -253,9 +260,13 @@ internal static partial class StorageRetentionMaintenance
         return owner;
     }
 
-    private static bool IsFinishedAttemptPayload(string attemptId, string path)
+    private static bool IsFinishedAttemptPayload(string attemptId, string path, bool pastUnfinishedLimit)
     {
         var fileName = Path.GetFileName(path);
+        if (pastUnfinishedLimit && (fileName.Equals("receipt.json", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("gate-verdict.json", StringComparison.OrdinalIgnoreCase)))
+            return false;
+
         return !ProtectedAttemptEvidenceKeepSet.Contains(attemptId, fileName) &&
             !AcceptanceArtifactOwnerRecord.IsCommittedPath(path) && !IsAcceptanceSequenceIndex(path) &&
             !(fileName.StartsWith(attemptId + FinishedAttemptEvidenceSummary.ArtifactSuffix + ".", StringComparison.OrdinalIgnoreCase) &&

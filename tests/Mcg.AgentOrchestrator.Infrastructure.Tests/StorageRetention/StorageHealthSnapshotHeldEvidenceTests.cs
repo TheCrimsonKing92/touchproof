@@ -85,7 +85,7 @@ public sealed class StorageHealthSnapshotHeldEvidenceTests
             row.Reason == "storage-health-snapshot-failed");
         var decision = Assert.Single(result.Decisions, row => row.Family == EvidenceArtifactFamily.AcceptanceGateAttempts);
         Assert.Equal(EvidenceRetentionAction.Preserved, decision.Action);
-        Assert.Equal("non-terminal-evidence-unbounded-by-policy", decision.Reason);
+        Assert.Equal("unfinished-goal-evidence-unreducible-past-age-limit", decision.Reason);
         Assert.Equal(goalDirectory, decision.Path);
         var snapshot = StorageHealthSnapshot.Parse(File.ReadAllBytes(SnapshotPath(fixture)));
         Assert.NotNull(snapshot);

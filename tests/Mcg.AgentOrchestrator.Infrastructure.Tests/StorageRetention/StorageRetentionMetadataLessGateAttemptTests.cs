@@ -99,7 +99,7 @@ public sealed class StorageRetentionMetadataLessGateAttemptTests
         var result = fixture.Run(null, goal);
 
         AssertDirectoryRetained(result, directory, trx, EvidenceRetentionAction.Preserved,
-            EvidenceOwnerResolution.NonTerminal, "non-terminal-evidence-unbounded-by-policy");
+            EvidenceOwnerResolution.NonTerminal, "unfinished-goal-evidence-unreducible-past-age-limit");
 
         var finished = goal with { Status = GoalStatus.Completed, TerminalAt = RetentionReclaimFixture.Now.AddDays(-30) };
         Assert.Equal(EvidenceRetentionAction.Deleted, DecisionFor(fixture.Run(null, finished), trx).Action);
