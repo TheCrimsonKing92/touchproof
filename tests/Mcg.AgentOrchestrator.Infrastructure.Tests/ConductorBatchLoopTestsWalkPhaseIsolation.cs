@@ -4,8 +4,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Isolated kernel and injected CPU; no shared processes or machine observations.
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsWalkPhaseIsolation(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     [Fact]

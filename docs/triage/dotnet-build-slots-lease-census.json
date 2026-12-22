@@ -1,0 +1,825 @@
+{
+  "metadata": {
+    "source": "DotnetBuildLeaseCensusRecorder",
+    "status": "complete",
+    "capturedAtUtc": "2026-12-21T23:31:47.5211463+00:00",
+    "captureFilter": "Isolation=DotnetBuildSlots",
+    "captureHead": "b3c7c0d200b6091c594ade641e838d3cb16d120a",
+    "unattributedLeaseEvents": 0,
+    "observerFailures": 0,
+    "outstandingLeases": 0,
+    "unexecutedClasses": []
+  },
+  "classes": [
+    {
+      "className": "ConductorBatchLoopTestsAcceptanceAcknowledgementReadmit",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsAcceptanceRebindReplay",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsActivationAdmissionHealthLine",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsActivationAdmissionPermitHolders",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsActivationAdmissionProbeLine",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsAdjudicationContract",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsAdmissionCpuWindow",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsBeginTick",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsBlockedRecheckGateDispatch",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsBoardFillLoadCounters",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsBoardFillOffTick",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsCancelDispatchRecoveryHint",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsCohortGatherWindow",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsConductEvents",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsDependencyCompletion",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsDeterministicStewardRoute",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsDrainStop",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsEvidencePermitQueueScenario",
+      "tookLease": true,
+      "peakHeldLeases": 3
+    },
+    {
+      "className": "ConductorBatchLoopTestsExplicitParkReconciliation",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsFailedRoundCheckpointCancelExclusion",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsFallbackAcceptance",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsFallbackAcceptanceWidthAdmission",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsFaultIsolationEligibility",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsFindingEvidenceReload",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsGatePermitQueueScenario",
+      "tookLease": true,
+      "peakHeldLeases": 3
+    },
+    {
+      "className": "ConductorBatchLoopTestsGoalIsolation",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsGoalLeftMidTick",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsGoalPriorityAdmission",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsGoalStallExit",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsGroupedGateSelfRelaunch",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsHeldGoalWalkSteps",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsHeldKernelWrite",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsInvalidatedAttemptGraceStop",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsJanitorial",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsJudgePanelIncrementalLedger",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsJudgePanelOffTick",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsLandedGoalCount",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsLandingBlockerScenario",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsLandingHeldAdmission",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsLandingHeldReceiptRelease",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsLandingRelaunchCheckpointInvariants",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsLandingTickDurability",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsLegacyHolderAdmission",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsLiveAcceptanceAdmission",
+      "tookLease": true,
+      "peakHeldLeases": 2
+    },
+    {
+      "className": "ConductorBatchLoopTestsLiveAcceptanceRunClass",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsLiveAcceptanceRunIdentity",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsLoopSchedulingPolicy",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsMaxDurationDeferral",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsMergeEvidenceDecisionPersistence",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsMergeEvidenceRelaunch",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsMergeTrainLandingBlockerClear",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsOperatorCancelDispatchIntent",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsOperatorCancelDispatchPreservation",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsOperatorIntentBatch",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsOperatorIntentBoundary",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsOperatorIntents",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsOperatorIntentsAdjudicatePrecondition",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsOperatorLessonIntents",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsParallelAcceptance",
+      "tookLease": true,
+      "peakHeldLeases": 3
+    },
+    {
+      "className": "ConductorBatchLoopTestsParallelAcceptanceCohorts",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsParallelAcceptanceNonGateEvidence",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsParallelAcceptanceStaleIdentity",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsParallelAcceptanceStaleIdentityDisposition",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsParallelAcceptanceStrandedReopen",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsParallelAcceptanceTransientRetryPriority",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsParallelLandingAcceptanceEscalationDecisionTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsPassedGateHoldFaultIsolation",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsPassedGateHoldWorkflow",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsPassedReceiptAdmissionOrder",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsPersistenceFailure",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsPlainStopNegativeControl",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsPrelandedRelaunchCheckpoint",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsPriorityScheduling",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsReadmissionDecisionPersistence",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsReapFault",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsReapingDetach",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsRefusedCarryRelaunch",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsRelaunchDecision",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsRelaunchGateAdmission",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsReloadedSweepPersistence",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsResolvedOwnerQuestionHold",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsRetryRecovery",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsRunningWorkerOutputReads",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsSelfHandoffDrainCap",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsSelfRelaunchDefaultEnablement",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsSetAsideReadmit",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsSetAsideRecovery",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsSettledAttemptCensus",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsSlotContentionHold",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsSlowGoalVisitRecord",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsSpecRefinementTransientRetry",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsSpeculativeCohortPlanReceipt",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStartupBuildLag",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStateLogDivergenceDecisionPersistenceTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStepLedger",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStepLedgerFormatParity",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStewardDispatchBounds",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStewardHarvestEscalation",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStewardHarvestSuperseded",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStewardHarvestVersion",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStewardHoldResume",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStewardNoCommitRejection",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStewardOwnerQuestion",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStewardRoute",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStewardSafety",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsStewardStopRelease",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsSupersededGateStop",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsTickCpuAccounting",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsTickCpuLedger",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsTickCpuLedgerWriterFailure",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsTickGitCensus",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsTrainAdmissionAfterBackstopStart",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsTrainInFlightSoloLandingHold",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsTrainReceiptPreAdmissionLanding",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsTrainReceiptRevalidation",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "ConductorBatchLoopTestsTrainStartWidthOccupancy",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsTrxVerdictStore",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsUnintendedExitDiagnostic",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsUntilGoalLessons",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsUpgradeDrain",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsVerifyingStageDecision",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsWalkCandidateHoldReuse",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsWalkPhaseIsolation",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsWalkStepLedger",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsWalkSubstepTiming",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsWatchProgress",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorBatchLoopTestsWatchProgressFailure",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorCrossTickTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorHeldVisitReuseTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "ConductorHeldVisitSkipPathServiceTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DependencyOrderingRegressionTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsAnalyzerAuthority",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsBaselineAdoption",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsEvidenceTicketQueue",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsFocusedChildFailures",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsFocusedCompactReceipt",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsFocusedCompactReceipt\u002BDotnetBuildEnvironmentManagerTestsReceiptFixture",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsIsolatedDotnetScript",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsIsolatedRootReclaim",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsIsolatedSlotGridNegativeControl",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsPermitWaitQueue",
+      "tookLease": true,
+      "peakHeldLeases": 3
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsSharedIsolatedRoot",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsSqliteResolution",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "DotnetBuildEnvironmentManagerTestsWorkerHolderAttribution",
+      "tookLease": true,
+      "peakHeldLeases": 3
+    },
+    {
+      "className": "DotnetBuildLeaseSerializationNegativeControlTests",
+      "tookLease": true,
+      "peakHeldLeases": 2
+    },
+    {
+      "className": "DotnetBuildLeaseSerializationNegativeControlTests\u002BDotnetBuildSlotsPeerProbe",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "GoalWorktreeAcceptanceContentionTests",
+      "tookLease": true,
+      "peakHeldLeases": 4
+    },
+    {
+      "className": "GoalWorktreeAcceptanceContentionTestsScenarioHostRootIsolation",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "LocalProcessVerifierDotnetBuildSlotTests",
+      "tookLease": true,
+      "peakHeldLeases": 1
+    },
+    {
+      "className": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorCrossTickTests.SoloRepairBypassSeniorityCrossTickTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorCrossTickTests.SoloRepairHighPriorityReservationCrossTickTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorCrossTickTests.SoloRepairSupersededFindingAdmissionCrossTickTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "OperatorHeldOldestWaiterFairnessTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "OperatorIntentAdjudicationTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "OperatorIntentAdjudicationTestsCancelledRouteHint",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "OperatorIntentAdjudicationTestsVerifyingReopen",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "PassedReceiptReplayVerdictTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "UnsupervisedSelfRelaunchGuardTestsConductorBatchLoopTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    },
+    {
+      "className": "WorkerDispatchAcceptanceAdmissionTests",
+      "tookLease": false,
+      "peakHeldLeases": 0
+    }
+  ]
+}

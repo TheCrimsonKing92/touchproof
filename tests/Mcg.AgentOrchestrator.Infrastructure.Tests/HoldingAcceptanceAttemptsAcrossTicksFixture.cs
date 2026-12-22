@@ -32,6 +32,7 @@ internal sealed class HoldingAcceptanceAttemptsAcrossTicksFixture : IAsyncDispos
     private readonly HashSet<string> _exitedHolders = new(StringComparer.Ordinal);
     private readonly string _attemptRoot;
     private readonly string _stopFilePath;
+    private ConductorBatchLoop _loop;
     private bool _disposed;
     private int _processSpawnCount;
 
@@ -40,13 +41,13 @@ internal sealed class HoldingAcceptanceAttemptsAcrossTicksFixture : IAsyncDispos
         AcceptanceVerificationSummary? completionSummary = null)
     {
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _loop = new(utcNow: _timeProvider.GetUtcNow);
         _attemptRoot = Path.Combine(
             Path.GetTempPath(),
             "mcg-conductor-cross-tick",
             Guid.NewGuid().ToString("N"));
         _stopFilePath = Path.Combine(_attemptRoot, "stop.txt");
         Directory.CreateDirectory(_attemptRoot);
-        ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
 
         AttemptCoordinator = new ConductorParallelAcceptanceAttemptCoordinator(
             _attemptRoot, Mcg.AgentOrchestrator.Infrastructure.TrunkBranchName.Default,
@@ -85,7 +86,7 @@ internal sealed class HoldingAcceptanceAttemptsAcrossTicksFixture : IAsyncDispos
         AgentOrchestratorKernel kernel,
         ConductorDriver driver,
         Action<BatchTickSummary>? afterTick = null) =>
-        CreateLoop().Run(
+        _loop.Run(
             kernel,
             driver,
             ConductorAutonomyPolicy.Conservative,
@@ -96,7 +97,7 @@ internal sealed class HoldingAcceptanceAttemptsAcrossTicksFixture : IAsyncDispos
     internal BatchLoopSummary StopLoopForTests(AgentOrchestratorKernel kernel, ConductorDriver driver)
     {
         File.WriteAllText(_stopFilePath, "stop");
-        return CreateLoop().Run(
+        return _loop.Run(
             kernel,
             driver,
             ConductorAutonomyPolicy.Conservative,
@@ -110,6 +111,7 @@ internal sealed class HoldingAcceptanceAttemptsAcrossTicksFixture : IAsyncDispos
         Action<BatchTickSummary>? afterTick = null)
     {
         File.Delete(_stopFilePath);
+        _loop = new(utcNow: _timeProvider.GetUtcNow);
         return RunTickForTests(kernel, driver, afterTick);
     }
 
@@ -126,7 +128,6 @@ internal sealed class HoldingAcceptanceAttemptsAcrossTicksFixture : IAsyncDispos
         }
         finally
         {
-            ConductorBatchLoop.ResetParallelAcceptanceFairnessForTests();
             if (Directory.Exists(_attemptRoot))
             {
                 Directory.Delete(_attemptRoot, recursive: true);
@@ -137,6 +138,4 @@ internal sealed class HoldingAcceptanceAttemptsAcrossTicksFixture : IAsyncDispos
 
         return ValueTask.CompletedTask;
     }
-
-    private ConductorBatchLoop CreateLoop() => new(utcNow: _timeProvider.GetUtcNow);
 }

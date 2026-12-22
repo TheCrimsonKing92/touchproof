@@ -4,8 +4,6 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 [Xunit.Trait("Category", "CrossTick")]
 public sealed class ConductorHeldVisitSkipPathServiceTests(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {

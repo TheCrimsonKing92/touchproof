@@ -5,8 +5,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Matches the loop harness's shared infrastructure isolation; census hooks are never installed here.
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsTickGitCensus(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     [Theory]

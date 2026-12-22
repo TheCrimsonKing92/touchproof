@@ -2,8 +2,6 @@ using System.Diagnostics;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class DotnetBuildEnvironmentManagerTestsSqliteResolution
 {
     private const string GoalId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

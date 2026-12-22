@@ -4,8 +4,6 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Shares the conductor fixture's build-slot collection; all contention is injected.
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsSlotContentionHold : ConductorBatchLoopTests
 {
     public ConductorBatchLoopTestsSlotContentionHold(ITestOutputHelper output) : base(output) { }

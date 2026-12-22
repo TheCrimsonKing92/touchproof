@@ -5,8 +5,6 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
 // Isolated kernels, fake clocks and CPU sources; no machine-wide observations.
-[Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsWalkStepLedger(ITestOutputHelper output) : ConductorBatchLoopTests(output)
 {
     [Fact]
