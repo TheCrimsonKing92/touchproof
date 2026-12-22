@@ -41,17 +41,76 @@ public sealed class WorkerBuildRepositoryFactsInProcessIdentityTests
     [Theory]
     [InlineData("unsupported-config")]
     [InlineData("shadow-tag")]
-    [InlineData("top-level")]
-    public void AnyMissOrTopLevel_UsesOriginalCombinedProcess(string shape)
+    public void AnyMiss_UsesOriginalCombinedProcess(string shape)
     {
         using var fixture = new InProcessGitFixture();
         if (shape == "unsupported-config") fixture.Git("config", "core.hooksPath", "unused-hooks");
         if (shape == "shadow-tag") fixture.Git("tag", "trunk");
-        var includeTopLevel = shape == "top-level";
-        var expected = LegacyIdentity(fixture.Worktree, includeTopLevel);
+        var expected = LegacyIdentity(fixture.Worktree);
         var launches = new LaunchRecording();
-        Assert.Equal(expected, WorkerBuildRepositoryFacts.ReadIdentity(fixture.Worktree, includeTopLevel));
+        Assert.Equal(expected, WorkerBuildRepositoryFacts.ReadIdentity(fixture.Worktree));
         launches.AssertRevParseCount(1);
+    }
+
+    [Theory]
+    [InlineData("loose")]
+    [InlineData("packed")]
+    [InlineData("linked")]
+    public void TopLevelIdentity_MatchesCombinedGitWithoutRevParse(string layout)
+    {
+        using var fixture = new InProcessGitFixture(layout);
+        var expected = LegacyIdentity(fixture.Worktree, includeTopLevel: true);
+        var launches = new LaunchRecording();
+        var actual = WorkerBuildRepositoryFacts.ReadIdentity(fixture.Worktree, includeTopLevel: true);
+        launches.AssertRevParseCount(0);
+        Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData("unsupported-config")]
+    [InlineData("shadow-tag")]
+    [InlineData("detached-unsupported-config")]
+    public void TopLevelForcedDecline_ReturnsCombinedProcessIdentity(string shape)
+    {
+        using var fixture = new InProcessGitFixture();
+        var beforeDecline = new LaunchRecording();
+        WorkerBuildRepositoryFacts.ReadIdentity(fixture.Worktree, includeTopLevel: true);
+        beforeDecline.AssertRevParseCount(0);
+
+        var detached = shape == "detached-unsupported-config";
+        if (detached) fixture.Git("checkout", "--detach", "HEAD");
+        if (shape is "unsupported-config" or "detached-unsupported-config")
+            fixture.Git("config", "core.hooksPath", "unused-hooks");
+        if (shape == "shadow-tag") fixture.Git("tag", "trunk");
+
+        var expected = LegacyIdentity(fixture.Worktree, includeTopLevel: true);
+        var launches = new LaunchRecording();
+        var actual = WorkerBuildRepositoryFacts.ReadIdentity(fixture.Worktree, includeTopLevel: true);
+        launches.AssertRevParseCount(1);
+        Assert.Equal(expected, actual);
+        if (detached)
+        {
+            Assert.Null(actual.Branch);
+            var error = Assert.Throws<IOException>(() => actual.RequireBranch());
+            Assert.Equal("Worker build scope Git symbolic-ref failed: HEAD is detached; worker build scope requires a checked-out branch.",
+                error.Message);
+        }
+    }
+
+    [Fact]
+    public void TopLevelIdentity_LaunchesNoGit()
+    {
+        using var fixture = new InProcessGitFixture();
+        var expected = LegacyIdentity(fixture.Worktree, includeTopLevel: true);
+        var identity = HostCapacitySlotTimingWriter.CurrentTestName();
+        Assert.NotEqual("<unknown>", identity);
+        HostCapacitySlotGitCensus.EnsureInstalled(nameof(InProcessGitFixture));
+        var window = Assert.IsType<HostCapacitySlotGitCensus.Window>(HostCapacitySlotGitCensus.Shared.Open(identity));
+        var actual = WorkerBuildRepositoryFacts.ReadIdentity(fixture.Worktree, includeTopLevel: true);
+        var delta = Assert.IsType<HostCapacitySlotGitCensus.GitLaunchDelta>(window.Close());
+        Assert.Equal(0, delta.Subcommands.GetValueOrDefault("rev-parse"));
+        Assert.Equal(0, delta.Launches);
+        Assert.Equal(expected, actual);
     }
 
     [Fact]
