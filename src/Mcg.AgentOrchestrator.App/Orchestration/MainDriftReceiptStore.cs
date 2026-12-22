@@ -24,25 +24,8 @@ internal sealed class MainDriftReceiptStore(string orchestratorDirectory)
         if (!HasValidData(stored))
             throw new ArgumentException("Invalid main drift receipt data.", nameof(receipt));
 
-        Directory.CreateDirectory(_directory);
-        var temporaryPath = Path.Combine(_directory, $"{Guid.NewGuid():N}.tmp");
-        var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write);
-        try
-        {
-            using (stream)
-            {
-                JsonSerializer.Serialize(stream, stored, JsonOptions);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temporaryPath, destination, overwrite: true);
-        }
-        catch
-        {
-            try { File.Delete(temporaryPath); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            throw;
-        }
+        AtomicFile.WriteAllBytes(destination, JsonSerializer.SerializeToUtf8Bytes(stored, JsonOptions),
+            flushToDisk: true);
     }
 
     internal MainDriftReceipt? Read(GoalId goalId)
