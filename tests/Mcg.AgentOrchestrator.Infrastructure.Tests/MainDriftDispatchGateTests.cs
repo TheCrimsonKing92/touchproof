@@ -115,7 +115,7 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
             var (_, receipt, store) = WriteMatchingCollision(repo, goal.Id);
             var startedTasks = new List<TaskId>();
             var driver = CreateDriver(candidate => startedTasks.AddRange(
-                DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(candidate, agents).TaskIds));
+                DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(candidate, agents).TaskIds), dispatchAgents: agents);
             driver.ReadMainDriftObservation = candidate =>
                 ConductorDriver.ObserveMainDrift(store, repo, TrunkBranchName.Default, candidate.Id);
             var expected = MainDriftDispatchGate.Evaluate(receipt, receipt.MainRevision, receipt.GoalRevision, AgentRole.Reviewer);
@@ -147,6 +147,33 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
         {
             DeleteDirectory(repo);
         }
+    }
+
+    [Fact]
+    public void SameProviderReviewerCollision_StartsOnlyIdeationWithoutReadingDrift()
+    {
+        var agents = AgentCatalog.Default().Agents;
+        var goal = CreateAssignedGoal(agents, AgentRole.Ideation, AgentRole.Reviewer);
+        var ideation = goal.Tasks[0];
+        var batch = DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(goal, agents);
+        Assert.Equal(ideation.Id, Assert.Single(batch.TaskIds));
+
+        var receipt = new MainDriftReceipt(goal.Id, MainRevision, GoalRevision, "base", [], [Collision]);
+        var reads = 0;
+        var startedTasks = new List<TaskId>();
+        var driver = CreateDriver(candidate => startedTasks.AddRange(
+            DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(candidate, agents).TaskIds), dispatchAgents: agents);
+        driver.ReadMainDriftObservation = _ =>
+        {
+            reads++;
+            return (receipt, MainRevision, GoalRevision);
+        };
+
+        var advance = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+
+        Assert.Equal(0, reads);
+        Assert.IsType<ConductorAdvanceOutcome.Executed>(advance.Outcome);
+        Assert.Equal(ideation.Id, Assert.Single(startedTasks));
     }
 
     [Fact]
@@ -217,7 +244,8 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
     }
 
     private static ConductorDriver CreateDriver(
-        Action<Goal> start, Func<Goal, DeveloperBranchIntegrationResult>? integrateDeveloper = null) => new(
+        Action<Goal> start, Func<Goal, DeveloperBranchIntegrationResult>? integrateDeveloper = null,
+        IReadOnlyList<AgentDefinition>? dispatchAgents = null) => new(
         getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
         getRunningPaidWorkerCount: () => 0,
         createWorkspace: _ => throw new InvalidOperationException("Unexpected workspace creation."),
@@ -241,5 +269,8 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
         cleanup: _ => throw new InvalidOperationException("Unexpected cleanup."),
         writeEscalation: (_, _, reason) => throw new InvalidOperationException($"Unexpected escalation: {reason}"),
         classifyChangeRisk: _ => null,
-        integrateMainBeforeDeveloperDispatch: integrateDeveloper);
+        integrateMainBeforeDeveloperDispatch: integrateDeveloper)
+        {
+            MainDriftDispatchAgents = dispatchAgents ?? AgentCatalog.Default().Agents
+        };
 }
