@@ -8,7 +8,6 @@ public sealed class StorageRetentionProtectedAttemptKeepControlTests
 
     [Xunit.Theory]
     [Xunit.InlineData("within-window", GoalStatus.Completed, 2, "final-attempt")]
-    [Xunit.InlineData("non-terminal", GoalStatus.Active, 20, "non-terminal-evidence-unbounded-by-policy")]
     [Xunit.InlineData("unreconciled", GoalStatus.Completed, 20, "attempt-is-unreconciled")]
     [Xunit.InlineData("operator", GoalStatus.Completed, 20, "within-grace-period")]
     public void KeepsAttemptFilesWhenProtectedAgingDoesNotApply(

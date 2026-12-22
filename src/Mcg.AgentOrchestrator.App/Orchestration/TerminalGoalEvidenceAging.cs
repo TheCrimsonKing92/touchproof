@@ -6,6 +6,20 @@ internal static class TerminalGoalEvidenceAging
 {
     internal static readonly TimeSpan FinishedGoalVerboseEvidenceWindow = TimeSpan.FromDays(3);
 
+    internal static bool IsUnfinished(StorageRetentionGoal goal) =>
+        !goal.IsTerminal || goal.Status == GoalStatus.Failed;
+
+    internal static DateTimeOffset? ResolveUnfinishedAnchor(
+        IReadOnlyCollection<RetentionAttemptIdentity> attempts, string goalDirectory) =>
+        attempts.Count > 0
+            ? attempts.Max(attempt => attempt.StartedAt)
+            : StorageRetentionMaintenance.EnumerateRetentionFiles(new DirectoryInfo(goalDirectory))
+                .Select(file => (DateTimeOffset?)file.LastWriteTimeUtc).Max();
+
+    internal static bool IsPastUnfinishedLimit(
+        DateTimeOffset? anchor, DateTimeOffset now, StorageRetentionReclaimOptions options) =>
+        anchor is { } timestamp && now - timestamp > options.UnfinishedGoalAttemptMaxAge;
+
     internal static DateTimeOffset? ResolveTerminalAt(
         GoalStatus status, IEnumerable<DateTimeOffset> eventTimes, DateTimeOffset? recordedTerminalAt = null) =>
         StorageRetentionMaintenance.IsReclaimableTerminalStatus(status)

@@ -84,7 +84,7 @@ public sealed class LiveProgressEvidenceReclaimTests
         Assert.DoesNotContain(result.Decisions, item => item.Path == path);
         var decision = Assert.Single(result.Decisions, item => item.Path == directory);
         Assert.Equal(EvidenceRetentionAction.Preserved, decision.Action);
-        Assert.Equal("non-terminal-evidence-unbounded-by-policy", decision.Reason);
+        Assert.Equal("unfinished-goal-evidence-unreducible-past-age-limit", decision.Reason);
         Assert.Equal(0L, result.Decisions.Sum(item => item.BytesReclaimed));
     }
 

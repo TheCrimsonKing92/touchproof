@@ -80,7 +80,7 @@ public sealed class WorkerDispatchReclaimResidueTests
 
         Assert.False(result.Failed);
         Assert.All(residue, path => AssertDecision(result, path, EvidenceRetentionAction.Preserved,
-            "non-terminal-evidence-unbounded-by-policy", exists: true));
+            "unfinished-goal-evidence-past-age-limit", exists: true));
     }
 
     [Xunit.Fact]
