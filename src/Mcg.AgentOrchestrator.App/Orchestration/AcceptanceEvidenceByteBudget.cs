@@ -150,7 +150,10 @@ internal sealed class AcceptanceEvidenceByteBudget(long limit)
             "terminal-attempt-unit-retained" or "retained-test-artifact-owner-metadata" or "retained-attempt-owner-metadata" or
             "trx-identities-preserved" or "trx-is-unreadable-or-has-no-test-identities" or
             "finished-attempt-keep-set" or "authoritative-ownership-index" or
-            "acceptance-holder-unsettled" or "non-terminal-evidence-unbounded-by-policy" } => Category.Protected,
+            "acceptance-holder-unsettled" or StorageRetentionMaintenance.UnfinishedEvidenceWithinAgeLimit or
+            StorageRetentionMaintenance.UnfinishedEvidencePastAgeLimit or StorageRetentionMaintenance.UnfinishedEvidenceUnreducible or
+            StorageRetentionMaintenance.UnfinishedAttemptUnreconciled or StorageRetentionMaintenance.UnfinishedEvidenceNotSummarized or
+            FinishedAttemptEvidenceSummary.FailureReason } => Category.Protected,
         null when AcceptanceArtifactOwnerRecord.IsCommittedPath(path) ||
             StorageRetentionMaintenance.IsAcceptanceSequenceIndex(path) ||
             path.EndsWith(".test-identities.json", StringComparison.OrdinalIgnoreCase) => Category.Protected,

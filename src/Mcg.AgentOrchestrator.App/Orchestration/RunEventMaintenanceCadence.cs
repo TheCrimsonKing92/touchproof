@@ -415,8 +415,9 @@ internal static class RunEventMaintenanceCadence
             decision.Action == EvidenceRetentionAction.RetainedUndecidable);
         var retainedUndecidable = result.Decisions.Count(decision =>
             decision.Action == EvidenceRetentionAction.RetainedUndecidable);
-        var nonTerminalUnbounded = result.Decisions.Count(decision =>
-            decision.Reason == "non-terminal-evidence-unbounded-by-policy");
+        var unfinishedGoalBounded = CountUnfinishedGoalDecisions(result);
+        var escalated = result.Escalations.Count;
+        var escalatedBytes = result.Escalations.Sum(item => item.Bytes);
         var deferred = result.Decisions.Count(decision => decision.Action is
             EvidenceRetentionAction.DeferredLease or
             EvidenceRetentionAction.DeferredLive or
@@ -427,7 +428,7 @@ internal static class RunEventMaintenanceCadence
         var retainedBytesByReason = string.Join(",", result.RetainedBytesByReason
             .OrderBy(total => total.Key, StringComparer.Ordinal)
             .Select(total => $"{total.Key}:{total.Value.ToString(CultureInfo.InvariantCulture)}"));
-        return $"STORAGE_RETENTION policyVersion={EvidenceRetentionPolicy.Version} sweepId={result.SweepId} status={status} durationMs={result.Duration.TotalMilliseconds:F0} decisions={result.Decisions.Count} reclaimedBytes={reclaimedBytes} retainedUndecidable={retainedUndecidable} nonTerminalUnbounded={nonTerminalUnbounded} mtpUnreclaimableDirectoriesUnmeasured={mtpUnreclaimableDirectoriesUnmeasured} mtpUnattributedExamined={mtpUnattributed.Examined} mtpUnattributedReclaimed={mtpUnattributed.Reclaimed} mtpUnattributedRetainedLive={mtpUnattributed.RetainedLive} mtpUnattributedRetainedYoung={mtpUnattributed.RetainedYoung} mtpUnattributedBytesReclaimed={mtpUnattributed.BytesReclaimed} deferred={deferred} actions={actions} reasons={reasons} retainedBytesByReason={retainedBytesByReason}";
+        return $"STORAGE_RETENTION policyVersion={EvidenceRetentionPolicy.Version} sweepId={result.SweepId} status={status} durationMs={result.Duration.TotalMilliseconds:F0} decisions={result.Decisions.Count} reclaimedBytes={reclaimedBytes} retainedUndecidable={retainedUndecidable} unfinishedGoalBounded={unfinishedGoalBounded} escalated={escalated} escalatedBytes={escalatedBytes} mtpUnreclaimableDirectoriesUnmeasured={mtpUnreclaimableDirectoriesUnmeasured} mtpUnattributedExamined={mtpUnattributed.Examined} mtpUnattributedReclaimed={mtpUnattributed.Reclaimed} mtpUnattributedRetainedLive={mtpUnattributed.RetainedLive} mtpUnattributedRetainedYoung={mtpUnattributed.RetainedYoung} mtpUnattributedBytesReclaimed={mtpUnattributed.BytesReclaimed} deferred={deferred} actions={actions} reasons={reasons} retainedBytesByReason={retainedBytesByReason}";
     }
 
     internal static void AppendArtifactRetentionReceipt(
@@ -461,8 +462,7 @@ internal static class RunEventMaintenanceCadence
             decision.Action == EvidenceRetentionAction.RetainedUndecidable);
         var retainedUndecidable = result.Decisions.Count(decision =>
             decision.Action == EvidenceRetentionAction.RetainedUndecidable);
-        var nonTerminalUnbounded = result.Decisions.Count(decision =>
-            decision.Reason == "non-terminal-evidence-unbounded-by-policy");
+        var unfinishedGoalBounded = CountUnfinishedGoalDecisions(result);
         var status = ArtifactRetentionStatus(result, reclaimedBytes, deferred ? 1 : 0, retainedUndecidable);
         store.AppendAsync(new RunEventAppend(
             RunEventTypes.EvidenceRetention,
@@ -488,7 +488,14 @@ internal static class RunEventMaintenanceCadence
                 result.GoalJournalsArchived,
                 reclaimedBytes,
                 retainedUndecidable,
-                nonTerminalUnbounded,
+                unfinishedGoalBounded,
+                escalated = result.Escalations.Count,
+                escalatedBytes = result.Escalations.Sum(item => item.Bytes),
+                escalations = result.Escalations.Take(decisionLimit).Select(item => new
+                {
+                    family = item.Family.ToString(), reason = item.Reason, path = item.Path,
+                    bytes = item.Bytes, goalId = item.GoalId
+                }).ToArray(),
                 mtpUnreclaimableDirectoriesUnmeasured,
                 mtpUnattributedExamined = mtpUnattributed.Examined,
                 mtpUnattributedReclaimed = mtpUnattributed.Reclaimed,
@@ -506,6 +513,9 @@ internal static class RunEventMaintenanceCadence
             .GetAwaiter()
             .GetResult();
     }
+
+    private static int CountUnfinishedGoalDecisions(StorageRetentionResult result) =>
+        result.Decisions.Count(decision => decision.Reason.StartsWith("unfinished-goal-", StringComparison.Ordinal));
 
     private static (
         int Examined,
