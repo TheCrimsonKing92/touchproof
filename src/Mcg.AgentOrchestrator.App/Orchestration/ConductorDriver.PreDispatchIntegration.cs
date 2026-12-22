@@ -265,10 +265,12 @@ internal sealed partial class ConductorDriver
         result = default!;
         if (ReadMainDriftObservation is not { } observe) return false;
 
-        var task = goal.Tasks.FirstOrDefault(task => task.Status == WorkTaskStatus.Assigned &&
+        // A dispatch batch can include a stage-ready Tester or Reviewer after another role.
+        var task = goal.Tasks.FirstOrDefault(task => MainDriftDispatchGate.IsTargetRole(task.RequiredRole) &&
+            task.Status == WorkTaskStatus.Assigned &&
             !goal.Tasks.Any(candidate => candidate.Status != WorkTaskStatus.Completed &&
                 DispatchReadinessRules.IsEarlierSdlcStageOf(candidate.RequiredRole, task.RequiredRole)));
-        if (task is null || !MainDriftDispatchGate.IsTargetRole(task.RequiredRole)) return false;
+        if (task is null) return false;
 
         var (receipt, main, head) = observe(goal);
         var decision = MainDriftDispatchGate.Evaluate(receipt, main, head, task.RequiredRole);

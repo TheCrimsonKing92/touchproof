@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Application;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -92,16 +93,29 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
         Assert.Equal(expectedReads, reads);
     }
 
-    [Fact]
-    public void ReviewerCollision_HoldsAndRecordsGateReason()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReviewerCollision_HoldsAndRecordsGateReason(bool ideationFirst)
     {
-        var goal = CreateAssignedGoal(AgentRole.Reviewer);
+        AgentDefinition[] agents =
+        [
+            AgentCatalog.AnthropicDefault().GetRequired(AgentRole.Ideation),
+            AgentCatalog.Default().GetRequired(AgentRole.Reviewer)
+        ];
+        var goal = ideationFirst
+            ? CreateAssignedGoal(agents, AgentRole.Ideation, AgentRole.Reviewer)
+            : CreateAssignedGoal(agents, AgentRole.Reviewer);
+        var batch = DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(goal, agents);
+        Assert.All(goal.Tasks, task => Assert.Contains(task.Id, batch.TaskIds));
+
         var repo = CreateAcceptanceCohortRepository();
         try
         {
             var (_, receipt, store) = WriteMatchingCollision(repo, goal.Id);
-            var dispatches = 0;
-            var driver = CreateDriver(_ => dispatches++);
+            var startedTasks = new List<TaskId>();
+            var driver = CreateDriver(candidate => startedTasks.AddRange(
+                DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(candidate, agents).TaskIds));
             driver.ReadMainDriftObservation = candidate =>
                 ConductorDriver.ObserveMainDrift(store, repo, TrunkBranchName.Default, candidate.Id);
             var expected = MainDriftDispatchGate.Evaluate(receipt, receipt.MainRevision, receipt.GoalRevision, AgentRole.Reviewer);
@@ -117,7 +131,7 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
             Assert.Equal(expected.Reason, decision.Reason);
             Assert.Equal(expected.Reason,
                 Assert.Single(decision.Facts, fact => fact.Name == "readOnlyIntegrationHoldReason").Value);
-            Assert.Equal(0, dispatches);
+            Assert.Empty(startedTasks);
 
             string[] factNames =
             [
@@ -171,12 +185,15 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
         }
     }
 
-    private static Goal CreateAssignedGoal(params AgentRole[] roles)
+    private static Goal CreateAssignedGoal(params AgentRole[] roles) =>
+        CreateAssignedGoal(AgentCatalog.Default().Agents, roles);
+
+    private static Goal CreateAssignedGoal(IReadOnlyList<AgentDefinition> agents, params AgentRole[] roles)
     {
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("Dispatch with a stored main drift receipt",
             roles.Select(role => new TaskSpec(TaskId.New(), $"Assigned {role} work", role)).ToArray());
-        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        kernel.ActivateGoal(goal.Id, agents);
         Assert.Equal(roles, goal.Tasks.Select(task => task.RequiredRole));
         Assert.All(goal.Tasks, task => Assert.Equal(WorkTaskStatus.Assigned, task.Status));
         return goal;
