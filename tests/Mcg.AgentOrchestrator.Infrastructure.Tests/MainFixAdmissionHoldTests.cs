@@ -132,6 +132,38 @@ public sealed class MainFixAdmissionHoldTests(ITestOutputHelper output) : Conduc
         Assert.Equal(0, fixture.GroupedLaunches);
     }
 
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public async Task Tick_MainAdvancesWhileDeferred_HoldsUntilReplayedFixApplies()
+    {
+        using var fixture = new Fixture();
+        var settle = fixture.ReserveSolo();
+        var intent = await fixture.Submit(fixture.Target);
+
+        var first = fixture.Tick();
+        AssertHeld(first, 1);
+        Assert.Contains("result=deferred reason=main-fix-waiting", Assert.Single(first.IntentLines));
+        Assert.Equal(OperatorIntentStatus.Claimed, (await fixture.Read(intent)).Status);
+
+        var intervening = fixture.LandOnMain("intervening.txt");
+        var second = fixture.Tick();
+        AssertHeld(second, 2);
+        Assert.Contains("result=deferred reason=main-fix-waiting", Assert.Single(second.IntentLines));
+        Assert.Equal(OperatorIntentStatus.Claimed, (await fixture.Read(intent)).Status);
+        Assert.Equal(intervening, fixture.Main());
+
+        var latest = fixture.LandOnMain("later.txt");
+        settle();
+        var applied = fixture.Tick();
+
+        AssertHeld(applied, 3);
+        Assert.EndsWith("result=applied", Assert.Single(applied.IntentLines));
+        Assert.Equal(OperatorIntentStatus.Applied, (await fixture.Read(intent)).Status);
+        var replayed = fixture.Main();
+        Assert.NotEqual(fixture.Target, replayed);
+        Assert.Equal(latest, fixture.ParentOf(replayed));
+    }
+
     [Fact]
     public async Task Tick_PastGateDuration_AdmitsAndLeavesIntentQueuedToApplyLater()
     {
@@ -170,7 +202,7 @@ public sealed class MainFixAdmissionHoldTests(ITestOutputHelper output) : Conduc
     {
         using var fixture = new Fixture();
         if (reserveSolo) _ = fixture.ReserveSolo();
-        var intent = await fixture.Submit(behind ? fixture.Parent : fixture.DivergentTarget());
+        var intent = await fixture.Submit(behind ? fixture.Parent : fixture.DivergentMergeTarget());
 
         AssertHeld(fixture.Tick(serviceIntents: false), 1);
         Assert.Equal(OperatorIntentStatus.Pending, (await fixture.Read(intent)).Status);
@@ -374,6 +406,26 @@ public sealed class MainFixAdmissionHoldTests(ITestOutputHelper output) : Conduc
             git.Git("switch", "main");
             return target;
         }
+
+        internal string DivergentMergeTarget()
+        {
+            var side = DivergentTarget();
+            var tree = git.Git("rev-parse", $"{Parent}^{{tree}}");
+            var target = git.Git("commit-tree", tree, "-p", Parent, "-p", side, "-m", "Divergent merge fix");
+            Assert.Equal($"{target} {Parent} {side}", git.Git("rev-list", "--parents", "-n", "1", target));
+            Assert.Equal(Parent, git.Git("merge-base", OriginalMain, target));
+            return target;
+        }
+
+        internal string LandOnMain(string path)
+        {
+            File.WriteAllText(Path.Combine(git.Repository, path), "intervening landing\n");
+            git.Git("add", path);
+            git.Git("commit", "-m", "Intervening landing");
+            return Main();
+        }
+
+        internal string ParentOf(string commit) => git.Git("rev-parse", $"{commit}^");
 
         internal string Main() => git.Git("rev-parse", "refs/heads/main");
 
