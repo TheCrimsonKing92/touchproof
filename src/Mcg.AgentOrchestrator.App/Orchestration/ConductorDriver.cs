@@ -841,9 +841,7 @@ internal sealed partial class ConductorDriver
         (_getLandingFileScopes, _prepareRecoveryFailureSourceChangedPaths) =
             LandingFileScopeLoaders.Create(dir, workspace.IntegrationBranch, InferRecordedFileScopes);
         EnvironmentGate = EnvironmentContractGate.ForWorkspace(kernel, workspace, agents, profiles);
-        MainDriftDispatchAgents = agents;
-        ReadMainDriftObservation = goal => ObserveMainDrift(
-            new MainDriftReceiptStore(workspace.OrchestratorDirectory), dir, workspace.IntegrationBranch, goal.Id);
+        MainDriftDispatchIntegration.Configure(this, kernel, workspace, agents, profiles, _utcNow, providerStatusAdapters);
         FailureDiagnosis = AttributedFailureDiagnosisCoordinator.ForWorkspace(kernel, workspace, agents);
         SliceBatchAdmissionEvaluator = new SliceBatchAdmissionEvaluator(
             () => kernel.Goals,

@@ -117,7 +117,7 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
             var driver = CreateDriver(candidate => startedTasks.AddRange(
                 DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(candidate, agents).TaskIds), dispatchAgents: agents);
             driver.ReadMainDriftObservation = candidate =>
-                ConductorDriver.ObserveMainDrift(store, repo, TrunkBranchName.Default, candidate.Id);
+                MainDriftDispatchIntegration.ObserveMainDrift(store, repo, TrunkBranchName.Default, candidate.Id);
             var expected = MainDriftDispatchGate.Evaluate(receipt, receipt.MainRevision, receipt.GoalRevision, AgentRole.Reviewer);
 
             var advance = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
@@ -149,31 +149,73 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
         }
     }
 
-    [Fact]
-    public void SameProviderReviewerCollision_StartsOnlyIdeationWithoutReadingDrift()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SameProviderReviewerCollision_RespectsPendingIdeationIntent(bool ideationHeld)
     {
         var agents = AgentCatalog.Default().Agents;
-        var goal = CreateAssignedGoal(agents, AgentRole.Ideation, AgentRole.Reviewer);
+        var kernel = new AgentOrchestratorKernel();
+        var goal = CreateAssignedGoal(kernel, agents, AgentRole.Ideation, AgentRole.Reviewer);
         var ideation = goal.Tasks[0];
-        var batch = DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(goal, agents);
-        Assert.Equal(ideation.Id, Assert.Single(batch.TaskIds));
+        var reviewer = goal.Tasks[1];
+        Assert.Equal(ideation.Id, Assert.Single(DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(goal, agents).TaskIds));
 
-        var receipt = new MainDriftReceipt(goal.Id, MainRevision, GoalRevision, "base", [], [Collision]);
-        var reads = 0;
-        var startedTasks = new List<TaskId>();
-        var driver = CreateDriver(candidate => startedTasks.AddRange(
-            DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(candidate, agents).TaskIds), dispatchAgents: agents);
-        driver.ReadMainDriftObservation = _ =>
+        var repo = CreateAcceptanceCohortRepository();
+        try
         {
-            reads++;
-            return (receipt, MainRevision, GoalRevision);
-        };
+            var workspace = OrchestratorWorkspace.ForDirectory(repo);
+            var profiles = WorkerProfileCatalog.Default();
+            var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+            if (ideationHeld)
+            {
+                var intent = await intents.EnqueueAsync(new OperatorIntentRecord(
+                    Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"), OperatorIntentVerbs.Retry,
+                    goal.Id.Value, ideation.Id.Value, "{}", [], "operator", "cli", "local-process", DateTimeOffset.UtcNow));
+                Assert.Equal(OperatorIntentStatus.Pending, intent.Status);
+                Assert.Contains(ideation.Id.Value, intents.ListHeldTaskIds(goal.Id.Value));
+            }
 
-        var advance = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+            var selectedTask = ideationHeld ? reviewer : ideation;
+            var policy = ConductorAutonomyPolicy.Permissive;
+            IReadOnlySet<TaskId> Preview(Goal candidate) => GoalDispatchOperations.PreviewSubscriptionStartTaskIds(
+                kernel, workspace, candidate, agents, profiles, policy.AllowsAutonomousHighRiskOwnership, DateTimeOffset.UtcNow, null);
+            Assert.Equal(selectedTask.Id, Assert.Single(Preview(goal)));
 
-        Assert.Equal(0, reads);
-        Assert.IsType<ConductorAdvanceOutcome.Executed>(advance.Outcome);
-        Assert.Equal(ideation.Id, Assert.Single(startedTasks));
+            var (_, receipt, _) = WriteMatchingCollision(repo, goal.Id);
+            var startedTasks = new List<TaskId>();
+            var driver = CreateDriver(candidate => startedTasks.AddRange(Preview(candidate)));
+            MainDriftDispatchIntegration.Configure(driver, kernel, workspace, agents, profiles, () => DateTimeOffset.UtcNow);
+            var observe = driver.ReadMainDriftObservation!;
+            var reads = 0;
+            driver.ReadMainDriftObservation = candidate =>
+            {
+                reads++;
+                return observe(candidate);
+            };
+
+            var advance = driver.AdvanceOnce(goal, policy);
+
+            if (ideationHeld)
+            {
+                var held = Assert.IsType<ConductorAdvanceOutcome.Held>(advance.Outcome);
+                var expected = MainDriftDispatchGate.Evaluate(receipt, receipt.MainRevision, receipt.GoalRevision, AgentRole.Reviewer);
+                Assert.Equal(expected.Reason, held.Reason);
+                Assert.Equal(expected.Reason, Assert.IsType<PolicyDecisionRecord>(held.Decision).Reason);
+                Assert.Empty(startedTasks);
+                Assert.Equal(1, reads);
+            }
+            else
+            {
+                Assert.IsType<ConductorAdvanceOutcome.Executed>(advance.Outcome);
+                Assert.Equal(ideation.Id, Assert.Single(startedTasks));
+                Assert.Equal(0, reads);
+            }
+        }
+        finally
+        {
+            DeleteDirectory(repo);
+        }
     }
 
     [Fact]
@@ -193,7 +235,7 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
             driver.ReadMainDriftObservation = candidate =>
             {
                 reads++;
-                return ConductorDriver.ObserveMainDrift(store, repo, TrunkBranchName.Default, candidate.Id);
+                return MainDriftDispatchIntegration.ObserveMainDrift(store, repo, TrunkBranchName.Default, candidate.Id);
             };
 
             var advance = driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
@@ -215,9 +257,11 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
     private static Goal CreateAssignedGoal(params AgentRole[] roles) =>
         CreateAssignedGoal(AgentCatalog.Default().Agents, roles);
 
-    private static Goal CreateAssignedGoal(IReadOnlyList<AgentDefinition> agents, params AgentRole[] roles)
+    private static Goal CreateAssignedGoal(IReadOnlyList<AgentDefinition> agents, params AgentRole[] roles) =>
+        CreateAssignedGoal(new AgentOrchestratorKernel(), agents, roles);
+
+    private static Goal CreateAssignedGoal(AgentOrchestratorKernel kernel, IReadOnlyList<AgentDefinition> agents, params AgentRole[] roles)
     {
-        var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("Dispatch with a stored main drift receipt",
             roles.Select(role => new TaskSpec(TaskId.New(), $"Assigned {role} work", role)).ToArray());
         kernel.ActivateGoal(goal.Id, agents);
@@ -271,6 +315,7 @@ public sealed class MainDriftDispatchGateTests : AcceptanceCohortWorkflowTests
         classifyChangeRisk: _ => null,
         integrateMainBeforeDeveloperDispatch: integrateDeveloper)
         {
-            MainDriftDispatchAgents = dispatchAgents ?? AgentCatalog.Default().Agents
+            SelectMainDriftDispatchTaskIds = (goal, policy) => DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(
+                goal, dispatchAgents ?? AgentCatalog.Default().Agents, policy.AllowsAutonomousHighRiskOwnership).TaskIds
         };
 }

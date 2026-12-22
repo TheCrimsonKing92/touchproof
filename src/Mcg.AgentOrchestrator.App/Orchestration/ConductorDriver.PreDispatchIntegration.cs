@@ -244,34 +244,26 @@ internal sealed partial class ConductorDriver
         }
     }
 
-    internal IReadOnlyList<AgentDefinition> MainDriftDispatchAgents { get; set; } = [];
+    internal Func<Goal, ConductorAutonomyPolicy, IReadOnlySet<TaskId>>? SelectMainDriftDispatchTaskIds { get; set; }
 
     internal Func<Goal, (MainDriftReceipt? Receipt, string? MainRevision, string? GoalRevision)>?
         ReadMainDriftObservation { get; set; }
-
-    internal static (MainDriftReceipt? Receipt, string? MainRevision, string? GoalRevision) ObserveMainDrift(
-        MainDriftReceiptStore store, string executionDirectory, string integrationBranch, GoalId goalId)
-    {
-        var receipt = store.Read(goalId);
-        if (receipt is null) return default;
-
-        var mainResolved = GitRefFileResolver.TryResolve(executionDirectory, $"refs/heads/{integrationBranch}", out var main);
-        var goalResolved = GitRefFileResolver.TryResolve(executionDirectory, $"refs/heads/{GoalWorktrees.BranchName(goalId)}", out var head);
-        return (receipt, mainResolved ? main : null, goalResolved ? head : null);
-    }
 
     private bool TryHoldForMainDrift(
         Goal goal, string goalPrefix, ConductorAutonomyPolicy policy, GoalLifecycleState fromState,
         DispatchStartFacts startFacts, out ConductorAdvanceResult result)
     {
         result = default!;
-        if (ReadMainDriftObservation is not { } observe) return false;
-        var role = MainDriftDispatchGate.SelectTargetRole(
-            goal, MainDriftDispatchAgents, policy.AllowsAutonomousHighRiskOwnership, now: _utcNow());
-        if (role is null) return false;
+        if (ReadMainDriftObservation is not { } observe || SelectMainDriftDispatchTaskIds is not { } selectTaskIds ||
+            !goal.Tasks.Any(task => task.Status == WorkTaskStatus.Assigned && MainDriftDispatchGate.IsTargetRole(task.RequiredRole)))
+            return false;
+
+        var selected = selectTaskIds(goal, policy);
+        var task = goal.Tasks.FirstOrDefault(task => selected.Contains(task.Id) && MainDriftDispatchGate.IsTargetRole(task.RequiredRole));
+        if (task is null) return false;
 
         var (receipt, main, head) = observe(goal);
-        var decision = MainDriftDispatchGate.Evaluate(receipt, main, head, role.Value);
+        var decision = MainDriftDispatchGate.Evaluate(receipt, main, head, task.RequiredRole);
         if (!decision.Hold) return false;
 
         result = DispatchStartResult(goal, goalPrefix, policy, fromState,
