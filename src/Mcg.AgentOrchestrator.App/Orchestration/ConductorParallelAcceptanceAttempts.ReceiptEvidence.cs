@@ -356,6 +356,49 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         return null;
     }
 
+    internal int CountOverdueFocusedReceiptAttempts(GoalId goalId, string receiptId, string candidateSha) =>
+        PreTesterOverdueAttemptCount.Count(ReadFocusedReceiptAttempts(goalId, receiptId, candidateSha));
+
+    internal ConductorParallelAcceptanceAttempt? ReadUnreconciledFocusedReceiptResult(
+        GoalId goalId, string receiptId, string candidateSha) =>
+        ReadFocusedReceiptAttempts(goalId, receiptId, candidateSha)
+            .Where(attempt => !IsReconciled(attempt) && !IsTerminalWithoutRunOutcome(attempt.Outcome) &&
+                File.Exists(attempt.ResultPath))
+            .OrderByDescending(attempt => attempt.StartedAt)
+            .FirstOrDefault();
+
+    private IEnumerable<ConductorParallelAcceptanceAttempt> ReadFocusedReceiptAttempts(
+        GoalId goalId, string receiptId, string candidateSha)
+    {
+        var directory = Path.Combine(_rootDirectory, goalId.Value);
+        string[] paths;
+        try
+        {
+            paths = Directory.GetFiles(directory, "*.attempt.json");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            yield break;
+        }
+
+        foreach (var path in paths)
+        {
+            ConductorParallelAcceptanceAttempt attempt;
+            try
+            {
+                attempt = ReadCanonicalAttempt(path, goalId.Value);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            {
+                continue;
+            }
+
+            if (attempt.FocusedEvidenceReceiptId == receiptId &&
+                string.Equals(attempt.BranchHeadSha, candidateSha, StringComparison.OrdinalIgnoreCase))
+                yield return attempt;
+        }
+    }
+
     internal ConductorParallelAcceptanceAttempt? ReadLiveFindingBaselineAttempt(
         GoalId goalId, string candidateSha, string findingRound, string policyName)
     {

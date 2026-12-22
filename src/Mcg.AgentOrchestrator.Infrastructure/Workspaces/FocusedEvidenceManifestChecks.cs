@@ -58,9 +58,12 @@ internal sealed class FocusedEvidenceManifestChecks(AcceptanceGateEngineSettings
             EstimatedSerialSeconds = ResolveManifestEstimate(item, matchedClasses),
             TimeoutMinutes = usesDeclaredVstestCheck
                 ? declaringCheck.TimeoutMinutes
-                : targetCount <= GoalAcceptanceVerifier.FocusedEvidenceShortTimeoutTargetLimit ? 10 : null
+                : DefaultTimeoutMinutes(targetCount)
         };
     }
+
+    internal static int? DefaultTimeoutMinutes(int targetCount) =>
+        targetCount <= GoalAcceptanceVerifier.FocusedEvidenceShortTimeoutTargetLimit ? 10 : null;
 
     private double ResolveManifestEstimate(FocusedEvidencePlannedCheck item,
         IReadOnlyList<FocusedEvidenceMatchedClassSelection> matchedClasses)
