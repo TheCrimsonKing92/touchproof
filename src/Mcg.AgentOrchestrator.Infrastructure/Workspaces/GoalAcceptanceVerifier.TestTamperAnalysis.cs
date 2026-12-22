@@ -476,20 +476,71 @@ internal static class TestTamperAnalysis
                 paths.Add(path);
         }
 
+        return await ReadBaseBlobsAsync(runGit, revision, paths).ConfigureAwait(false);
+    }
+
+    internal static async Task<Dictionary<string, string>?> ReadBaseBlobsAsync(
+        Func<string[], Task<GoalAcceptanceVerifier.CommandResult>> runGit,
+        string revision,
+        IReadOnlySet<string> paths)
+    {
         var sources = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var path in paths.Order(StringComparer.Ordinal))
+        if (paths.Count == 0)
+            return sources;
+
+        var orderedPaths = paths.Order(StringComparer.Ordinal).ToArray();
+        var emptyTree = revision.Length == 40
+            ? "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+            : "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+        // Git writes blobs verbatim and prints an empty tree as a header and a blank line.
+        // The second header verifies the leading newline Git adds before every later tree.
+        string[] args = orderedPaths.Length == 1
+            ? ["git", "show", $"{revision}:{orderedPaths[0]}"]
+            : ["git", "show", "--no-color", emptyTree, emptyTree,
+                .. orderedPaths.SelectMany(path => new[] { $"{revision}:{path}", emptyTree }), "--"];
+
+        // Leave room for the executable and count the worst-case quoting added on Windows.
+        const int MaxArgumentCharacters = 30_000;
+        if (args.Sum(arg => arg.Length + (long)arg.Count(c => c is '\\' or '"') + 3) > MaxArgumentCharacters)
+            return null;
+
+        var result = await runGit(args).ConfigureAwait(false);
+        if (!Succeeded(result) || result.CaptureIncomplete)
+            return null;
+
+        var output = GitOutput(result);
+        if (orderedPaths.Length == 1)
         {
-            var source = await runGit(["git", "show", $"{revision}:{path}"]).ConfigureAwait(false);
-            if (!Succeeded(source))
-                return null;
-            sources.Add(path, GitOutput(source));
+            sources.Add(orderedPaths[0], output);
+            return sources;
         }
 
-        return sources;
+        // The stream starts with ASCII framing, so the runner leaves each blob's BOM in place.
+        var treeHeader = $"tree {emptyTree}\n\n";
+        var prefix = treeHeader + "\n" + treeHeader;
+        if (!output.StartsWith(prefix, StringComparison.Ordinal) ||
+            Encoding.UTF8.GetByteCount(output) != result.StdoutBytes)
+            return null;
 
-        static bool Succeeded(GoalAcceptanceVerifier.CommandResult result) =>
-            result.ExitCode == 0 && !result.CaptureLimited && !result.TimedOut;
+        var start = prefix.Length;
+        foreach (var path in orderedPaths)
+        {
+            var end = output.IndexOf(treeHeader, start, StringComparison.Ordinal);
+            if (end <= start || output[end - 1] != '\n')
+                return null;
+
+            var source = output.AsSpan(start, end - start - 1);
+            if (source.StartsWith("\uFEFF", StringComparison.Ordinal))
+                source = source[1..]; // Match the runner's BOM handling for an individual blob.
+            sources.Add(path, source.ToString());
+            start = end + treeHeader.Length;
+        }
+
+        return start == output.Length ? sources : null;
     }
+
+    private static bool Succeeded(GoalAcceptanceVerifier.CommandResult result) =>
+        result.ExitCode == 0 && !result.CaptureLimited && !result.TimedOut;
 
     private static string GitOutput(GoalAcceptanceVerifier.CommandResult result) => result.StandardOutput ?? result.Output;
 

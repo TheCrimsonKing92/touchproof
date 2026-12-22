@@ -674,6 +674,206 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsTestTamperGuard : 
         DeleteDirectoryWithRetry(root);
     }
 
+    [Fact]
+    public async Task TestTamperGuard_BaseSourceRead_LaunchCountIsConstantForFiveAndFiftyMatchedFiles()
+    {
+        foreach (var pathCount in new[] { 5, 50 })
+        {
+            var paths = BatchSourcePaths(pathCount);
+            var (result, calls) = await RunBatchTamperGuardAsync(paths, FramedBaseSourceResult(paths));
+
+            Assert.True(result.Passed, result.OutputTail);
+            Assert.StartsWith("helper-credit: ", result.OutputTail, StringComparison.Ordinal);
+            Assert.Equal(5, calls.Count);
+            var show = Assert.Single(calls, args => args[0] == "git" && args[1] == "show");
+            Assert.Equal(paths.Select(path => $"{BatchRevision}:{path}"),
+                show.Where(arg => arg.StartsWith(BatchRevision + ":", StringComparison.Ordinal)));
+        }
+    }
+
+    [Fact]
+    public async Task TestTamperGuard_BaseSourceRead_PreservesBomCarriageReturnAndMissingTrailingNewline()
+    {
+        await AssertBatchSourceFidelityAsync("00 BOM.cs");
+        await AssertBatchSourceFidelityAsync("20 BOM.cs");
+    }
+
+    private static async Task AssertBatchSourceFidelityAsync(string bomPath)
+    {
+        var root = Directory.CreateTempSubdirectory("mcg-tamper-git-").FullName;
+        try
+        {
+            var expected = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [bomPath] = "// café\n",
+                ["10 CRLF.cs"] = "// first\r\n// second\r\n",
+                ["30 Empty.cs"] = "",
+                ["40 No newline.cs"] = "// last"
+            };
+
+            Task<GoalAcceptanceVerifier.CommandResult> Git(params string[] args) => RunBatchFixtureGitAsync(root, args);
+            await Git("git", "init", "--quiet", "--template=", "--object-format=sha1");
+            foreach (var (path, text) in expected)
+            {
+                var content = path == bomPath ? "\uFEFF" + text : text;
+                File.WriteAllBytes(Path.Combine(root, path), Encoding.UTF8.GetBytes(content));
+            }
+
+            await Git(["git", "-c", "core.autocrlf=false", "add", "--", .. expected.Keys]);
+            var revision = (await Git("git", "write-tree")).StandardOutput!.TrimEnd('\r', '\n');
+
+            var calls = new List<string[]>();
+            var sources = await TestTamperAnalysis.ReadBaseBlobsAsync(args =>
+            {
+                calls.Add(args);
+                return Git(args);
+            }, revision, expected.Keys.ToHashSet(StringComparer.Ordinal));
+
+            Assert.Single(calls);
+            Assert.NotNull(sources);
+            Assert.Equal(expected.Count, sources.Count);
+            foreach (var (path, text) in expected)
+            {
+                var perPath = await Git("git", "show", $"{revision}:{path}");
+                Assert.Equal(text, perPath.StandardOutput);
+                Assert.Equal(perPath.StandardOutput, sources[path]);
+            }
+        }
+        finally
+        {
+            DeleteDirectoryWithRetry(root);
+        }
+    }
+
+    [Fact]
+    public async Task TestTamperGuard_BaseSourceRead_UnattributableBatchFallsBackToNullSources()
+    {
+        var paths = BatchSourcePaths(2);
+        var valid = FramedBaseSourceResult(paths);
+        GoalAcceptanceVerifier.CommandResult[] invalidBatches =
+        [
+            valid with { ExitCode = 1 },
+            valid with { TimedOut = true },
+            valid with { CaptureLimited = true },
+            valid with { CaptureIncomplete = true },
+            // Keep the patched file so accepting a partial map would still give credit.
+            FramedBaseSourceResult([paths[0]]),
+            FramedBaseSourceResult([.. paths, paths[1]]),
+            CapturedBaseSourceResult(valid.StandardOutput![1..]),
+            CapturedBaseSourceResult(valid.StandardOutput! + "unexpected"),
+            valid with { StdoutBytes = valid.StdoutBytes + 1 },
+        ];
+        var (credited, _) = await RunBatchTamperGuardAsync(paths, valid);
+        Assert.StartsWith("helper-credit: ", credited.OutputTail, StringComparison.Ordinal);
+        var (fallback, _) = await RunBatchTamperGuardAsync(paths, null);
+
+        foreach (var invalid in invalidBatches)
+        {
+            var (actual, calls) = await RunBatchTamperGuardAsync(paths, invalid);
+
+            Assert.Single(calls, args => args[0] == "git" && args[1] == "show");
+            Assert.Equal(fallback.Passed, actual.Passed);
+            Assert.Equal(fallback.ExitCode, actual.ExitCode);
+            Assert.Equal(fallback.OutputTail, actual.OutputTail);
+            Assert.Equal(fallback.ResultSummary, actual.ResultSummary);
+            Assert.DoesNotContain("helper-credit:", actual.OutputTail ?? "", StringComparison.Ordinal);
+        }
+    }
+
+    private const string BatchRevision = "0123456789abcdef0123456789abcdef01234567";
+    private const string BatchSourcePath = "tests/BatchTests.cs";
+    private const string BatchSource = """
+        class BatchTests
+        {
+            [Fact]
+            public void Removed()
+            {
+                VerifyRemoved();
+            }
+            private void VerifyRemoved()
+            {
+                Assert.NotNull(new object());
+            }
+        }
+        """;
+
+    private static string[] BatchSourcePaths(int count) =>
+        [BatchSourcePath, .. Enumerable.Range(1, count - 1).Select(index => $"tests/Match{index:D2}Tests.cs")];
+
+    private static string BatchSourceText(string path) =>
+        path == BatchSourcePath ? BatchSource.ReplaceLineEndings("\n") : "// VerifyRemoved\n";
+
+    private static GoalAcceptanceVerifier.CommandResult FramedBaseSourceResult(IEnumerable<string> paths)
+    {
+        const string Header = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\n";
+        const string Separator = "\n" + Header;
+        return CapturedBaseSourceResult(Header + Separator +
+            string.Concat(paths.Select(path => BatchSourceText(path) + Separator)));
+    }
+
+    private static GoalAcceptanceVerifier.CommandResult CapturedBaseSourceResult(string output) =>
+        new(0, output, StdoutBytes: Encoding.UTF8.GetByteCount(output)) { StandardOutput = output };
+
+    private static async Task<(AcceptanceCheckResult Result, List<string[]> Calls)> RunBatchTamperGuardAsync(
+        string[] paths, GoalAcceptanceVerifier.CommandResult? batch)
+    {
+        var removed = BatchSourceText(BatchSourcePath).Split('\n').Skip(2).SkipLast(1);
+        var diff = $"diff --git a/{BatchSourcePath} b/{BatchSourcePath}\n" +
+            $"--- a/{BatchSourcePath}\n+++ b/{BatchSourcePath}\n@@ -3,9 +2,0 @@\n" +
+            string.Join('\n', removed.Select(line => "-" + line));
+        var calls = new List<string[]>();
+        var result = await TestTamperAnalysis.RunTestTamperCheckAsync((args, _, _, _) =>
+        {
+            calls.Add(args);
+            var response = args switch
+            {
+                ["git", "diff", "--unified=0", "main...HEAD"] => CapturedBaseSourceResult(diff),
+                ["git", "merge-base", "main", "HEAD"] => CapturedBaseSourceResult(BatchRevision + "\n"),
+                ["git", "diff", "--unified=0", BatchRevision, "HEAD"] => CapturedBaseSourceResult(diff),
+                ["git", "grep", .., BatchRevision, "--", ":(icase,glob)**/*.cs"] => batch is null
+                    ? new GoalAcceptanceVerifier.CommandResult(2, "")
+                    : CapturedBaseSourceResult(string.Concat(paths.Select(path => $"{BatchRevision}:{path}\0"))),
+                ["git", "show", var blob] => CapturedBaseSourceResult(BatchSourceText(blob[(BatchRevision.Length + 1)..])),
+                ["git", "show", "--no-color", ..] when batch is not null => batch,
+                _ => throw new InvalidOperationException(string.Join(' ', args))
+            };
+            return Task.FromResult(response);
+        }, new AcceptanceGateEngineSettings(), "worktree", "main", ["BatchTests.Removed"], CancellationToken.None);
+        return (result, calls);
+    }
+
+    private static async Task<GoalAcceptanceVerifier.CommandResult> RunBatchFixtureGitAsync(
+        string root, string[] args)
+    {
+        var start = new ProcessStartInfo(args[0])
+        {
+            WorkingDirectory = root,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var arg in args.Skip(1))
+            start.ArgumentList.Add(arg);
+        start.Environment.Clear();
+        foreach (var variable in new[] { "PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR" })
+        {
+            if (Environment.GetEnvironmentVariable(variable) is { } value)
+                start.Environment[variable] = value;
+        }
+        start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+        start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(root, "empty.gitconfig");
+        start.Environment["GIT_ATTR_NOSYSTEM"] = "1";
+
+        using var git = Process.Start(start)!;
+        using var stdout = new MemoryStream();
+        var stderr = git.StandardError.ReadToEndAsync();
+        await Task.WhenAll(git.StandardOutput.BaseStream.CopyToAsync(stdout), git.WaitForExitAsync(), stderr);
+        Assert.True(git.ExitCode == 0, $"{string.Join(' ', args)} failed: {await stderr}");
+        var output = GoalAcceptanceVerifierCaptureCustody.DecodeCapturedOutput(stdout.ToArray());
+        return new(0, output, StdoutBytes: stdout.Length) { StandardOutput = output };
+    }
+
     private static string CreateManifestWorkspace(string manifest)
     {
         var root = Path.Combine(Path.GetTempPath(), "mcg-acceptance-tests", Guid.NewGuid().ToString("N"));
