@@ -5,6 +5,9 @@ namespace Mcg.AgentOrchestrator.Core;
 internal static class PlannerBriefAmendmentCriterionText
 {
     private const string Ellipsis = @"(?:\.{3,}|\u2026)";
+    private static readonly Regex MetaPhraseOpener = new(
+        @"\A\s*(?<phrase>unchanged\s+criterion\s+text|criterion\s+text\s+unchanged|same\s+as\s+before)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex LeadingEllipsis = new(
         $@"^\s*(?:{Ellipsis}|\[\s*{Ellipsis}\s*\]|\(\s*{Ellipsis}\s*\))",
         RegexOptions.CultureInvariant);
@@ -16,6 +19,12 @@ internal static class PlannerBriefAmendmentCriterionText
     internal static string? GetIncompleteReason(
         string proposed, string proposedOwnership, string existing, string existingOwnership, int criterionIndex)
     {
+        var opener = MetaPhraseOpener.Match(proposed);
+        if (opener.Success)
+            return $"The proposed text opens with the meta phrase '{opener.Groups["phrase"].Value}'. " +
+                "Supply the complete criterion ending with its owner sentence and verifiability tag, " +
+                "or file a ScopeGrant amendment (kind scope_grant) listing the Scope paths.";
+
         if (LeadingEllipsis.IsMatch(proposed))
             return "The proposed text is elided. Supply the complete criterion.";
 
