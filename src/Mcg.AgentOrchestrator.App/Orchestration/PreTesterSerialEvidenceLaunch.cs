@@ -51,10 +51,7 @@ internal sealed class PreTesterSerialEvidenceLaunch(
 
         var inputs = readCost?.Invoke(worktreePath, settings) ??
             PreTesterSerialEvidenceCostGuard.Read(worktreePath, settings, () =>
-                FocusedEvidenceDeadlineCaptureStep.Compute(new(
-                    new(goal.Id, "", goal.AuthoritativeBrief.Version, selection.Request, "pre-tester-deferred",
-                        null, null, null, worktreePath, null, null),
-                    settings), CancellationToken.None));
+                ReadSelectionDeadline(goal, worktreePath, settings, selection));
         var cost = PreTesterSerialEvidenceCostGuard.Evaluate(selection.Distinct, inputs);
         if (!cost.Run)
             return (PreTesterDeferredEvidenceExit.PredictedOverBound, FormattableString.Invariant(
@@ -62,5 +59,28 @@ internal sealed class PreTesterSerialEvidenceLaunch(
         if (cost.Reason is { } reason)
             recordNote(PreTesterDeferredEvidenceExitNote.FormatCostUnavailable(reason));
         return (null, null);
+    }
+
+    private static FocusedEvidenceDeadlineCaptureStep.Values ReadSelectionDeadline(
+        Goal goal, string worktreePath, AcceptanceGateEngineSettings settings, PreTesterSelectionMemo.Entry selection)
+    {
+        var declared = FocusedEvidenceDeadlineCaptureStep.ComputeDeclaredOnly(new(
+            new(goal.Id, "", goal.AuthoritativeBrief.Version, selection.Request, "pre-tester-deferred",
+                null, null, null, worktreePath, null, null),
+            settings));
+
+        // The tick can resolve declared VSTest timeouts without planning the focused checks.
+        double? selectedTimeoutSeconds = null;
+        foreach (var testProject in selection.Distinct.Select(item => item.TestProject).Distinct(StringComparer.Ordinal))
+        {
+            if (!FocusedEvidenceProjectResolver.TryResolve(testProject, settings, out var project) ||
+                !VstestFocusedEvidenceCheckShape.TryResolve(project, settings, out var check))
+                return declared;
+
+            var timeoutSeconds = settings.ResolveCheckTimeout(check.TimeoutMinutes).TotalSeconds;
+            selectedTimeoutSeconds = Math.Max(selectedTimeoutSeconds ?? 0, timeoutSeconds);
+        }
+
+        return declared with { CheckTimeoutSeconds = selectedTimeoutSeconds ?? declared.CheckTimeoutSeconds };
     }
 }
