@@ -43,8 +43,11 @@ internal static class PreTesterDeferredEvidenceExitNote
     private static string RequireDetail(string? detail) =>
         detail ?? throw new InvalidDataException("A pre-Tester serial evidence exit requires numeric detail.");
 
-    internal static string FormatCostUnavailable(string reason) =>
-        $"pre-tester-deferred-evidence cost-unavailable: route=serial-launch reason={reason.Replace('\r', ' ').Replace('\n', ' ')}";
+    internal static string FormatCostUnavailable(string reason)
+    {
+        var oneLineReason = OneLineText.Flatten(reason, new(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false));
+        return $"pre-tester-deferred-evidence cost-unavailable: route=serial-launch reason={oneLineReason}";
+    }
 
     public static string FormatSelected(PreTesterEvidenceEntry entry) =>
         $"pre-tester-deferred-evidence selected: diff={FormatOrigins(entry.DiffSelections)} " +
