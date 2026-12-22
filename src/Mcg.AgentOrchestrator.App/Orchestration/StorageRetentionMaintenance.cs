@@ -446,7 +446,11 @@ internal static partial class StorageRetentionMaintenance
         };
 
     internal static IReadOnlyDictionary<string, long> SumRetainedAttemptBytes(
-        IEnumerable<(EvidenceRetentionDecision Decision, long Bytes)> observations)
+        IEnumerable<(EvidenceRetentionDecision Decision, long Bytes)> observations) =>
+        SumRetainedAttemptBytes(observations.Select(observation => (observation.Decision, observation.Bytes, (string?)null)));
+
+    private static IReadOnlyDictionary<string, long> SumRetainedAttemptBytes(
+        IEnumerable<(EvidenceRetentionDecision Decision, long Bytes, string? ByteReason)> observations)
     {
         var totals = new Dictionary<string, long>(StringComparer.Ordinal)
         {
@@ -456,11 +460,11 @@ internal static partial class StorageRetentionMaintenance
             ["owner-unresolved-or-ambiguous"] = 0,
             ["sweep-incomplete"] = 0
         };
-        foreach (var (decision, bytes) in observations)
+        foreach (var (decision, bytes, byteReason) in observations)
         {
             if (decision.Action == EvidenceRetentionAction.Deleted ||
                 (bytes == 0 && !EvidenceRetentionPolicy.IsOwnerRecordFaultReason(decision.Reason))) continue;
-            var group = RetainedByteGroup(decision);
+            var group = byteReason ?? RetainedByteGroup(decision);
             totals[group] = totals.GetValueOrDefault(group) + bytes;
         }
         return new System.Collections.ObjectModel.ReadOnlyDictionary<string, long>(totals);
@@ -469,6 +473,8 @@ internal static partial class StorageRetentionMaintenance
     private static string RetainedByteGroup(EvidenceRetentionDecision decision) => decision switch
     {
         { Reason: FinishedAttemptEvidenceSummary.FailureReason } => FinishedAttemptEvidenceSummary.FailureReason,
+        { Reason: TerminalGoalMetadataLessAttemptReclaim.NoAttemptMetadataReason or
+            TerminalGoalMetadataLessAttemptReclaim.SummarizedReason } => decision.Reason,
         { Reason: FinishedSummarySourceChangedReason } => "sweep-incomplete",
         _ when EvidenceRetentionPolicy.IsOwnerRecordFaultReason(decision.Reason) => decision.Reason,
         { Reason: "artifact-owner-unresolved" or "artifact-owner-ambiguous" or
@@ -488,7 +494,7 @@ internal static partial class StorageRetentionMaintenance
 
     private sealed class AttemptRetentionDecisions(List<EvidenceRetentionDecision> decisions)
     {
-        private readonly Dictionary<string, (EvidenceRetentionDecision Decision, long Bytes)> _observations =
+        private readonly Dictionary<string, (EvidenceRetentionDecision Decision, long Bytes, string? ByteReason)> _observations =
             new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, AcceptanceArtifactOwnerBackfill.Outcome> _ownerBackfills =
             new(StringComparer.OrdinalIgnoreCase);
@@ -524,10 +530,11 @@ internal static partial class StorageRetentionMaintenance
         internal void AddFile(EvidenceRetentionDecision decision) =>
             AddEntry(decision, new FileInfo(decision.Path));
 
-        internal void AddDirectory(EvidenceRetentionDecision decision) =>
-            AddEntry(decision, new DirectoryInfo(decision.Path));
+        internal void AddDirectory(EvidenceRetentionDecision decision, string? byteReason = null) =>
+            AddEntry(decision, new DirectoryInfo(decision.Path), byteReason: byteReason);
 
-        internal void AddEntry(EvidenceRetentionDecision decision, FileSystemInfo entry, long? observedBytes = null)
+        internal void AddEntry(EvidenceRetentionDecision decision, FileSystemInfo entry, long? observedBytes = null,
+            string? byteReason = null)
         {
             // The last decision owns the entry's bytes. A deletion also supersedes an earlier observation.
             var bytes = decision.Action == EvidenceRetentionAction.Deleted
@@ -536,7 +543,7 @@ internal static partial class StorageRetentionMaintenance
                     ? MeasureRetainedDirectoryBytes(directory)
                     : TryMeasureEntry(entry).Bytes);
             decisions.Add(decision);
-            _observations[entry.FullName] = (decision, bytes);
+            _observations[entry.FullName] = (decision, bytes, byteReason);
         }
 
         private static long MeasureRetainedDirectoryBytes(DirectoryInfo directory)
@@ -574,7 +581,7 @@ internal static partial class StorageRetentionMaintenance
         {
             decisions.Add(decision);
             foreach (var (path, bytes) in discoveredFiles)
-                _observations.TryAdd(path, (decision, bytes));
+                _observations.TryAdd(path, (decision, bytes, null));
         }
     }
 
@@ -1006,7 +1013,7 @@ internal static partial class StorageRetentionMaintenance
                 return;
             }
             var attemptRecords = new AttemptRecordPassCache(goalDirectory, goalId, attemptRecordParseObserver);
-            if (attemptRecords.HolderDirectoryPreventsRetention(out var holderMetadataInvalidReason))
+            if (attemptRecords.HolderDirectoryPreventsRetention(out var holderMetadataInvalidReason, out var hasNoAttemptRecords))
             {
                 attemptDecisions.AddDirectory(new EvidenceRetentionDecision(family,
                     holderMetadataInvalidReason is null ? EvidenceRetentionAction.Preserved : EvidenceRetentionAction.RetainedUndecidable,
@@ -1048,12 +1055,30 @@ internal static partial class StorageRetentionMaintenance
                     goalDirectory,
                     goal.GoalId,
                     EvidenceOwnerResolution.NonTerminal,
-                    "non-terminal-evidence-unbounded-by-policy"));
+                    "non-terminal-evidence-unbounded-by-policy"),
+                    hasNoAttemptRecords ? TerminalGoalMetadataLessAttemptReclaim.NonTerminalByteKey : null);
                 return;
             }
 
             if (!attemptRecords.TryRead(out var attempts, out var invalidReason))
             {
+                if (invalidReason == TerminalGoalMetadataLessAttemptReclaim.NoAttemptMetadataReason &&
+                    TerminalGoalMetadataLessAttemptReclaim.IsEligible(goal, family, now, reclaim))
+                {
+                    if (budget.ContainsReparsePoints(goalDirectory))
+                    {
+                        attemptDecisions.AddDirectory(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
+                            goalDirectory, goal.GoalId, EvidenceOwnerResolution.UniqueTerminal, "attempt-evidence-reparse-point"));
+                        return;
+                    }
+
+                    var reduction = TerminalGoalMetadataLessAttemptReclaim.Reclaim(
+                        goalDirectory, goal.GoalId, sweepId, now, attemptDecisions.AddFile);
+                    deleted += reduction.Deleted;
+                    receipts += reduction.Receipts;
+                    return;
+                }
+
                 attemptDecisions.AddDirectory(new EvidenceRetentionDecision(
                     family,
                     EvidenceRetentionAction.RetainedUndecidable,
@@ -2497,7 +2522,7 @@ internal static partial class StorageRetentionMaintenance
                 if (result.Count == 0)
                 {
                     attempts = [];
-                    reason = "goal-directory-has-no-attempt-metadata";
+                    reason = TerminalGoalMetadataLessAttemptReclaim.NoAttemptMetadataReason;
                     return false;
                 }
 
@@ -2513,13 +2538,15 @@ internal static partial class StorageRetentionMaintenance
             }
         }
 
-        internal bool HolderDirectoryPreventsRetention(out string? invalidReason)
+        internal bool HolderDirectoryPreventsRetention(out string? invalidReason, out bool hasNoAttemptRecords)
         {
             invalidReason = null;
+            hasNoAttemptRecords = true;
             try
             {
                 foreach (var file in ReadFileStamps())
                 {
+                    hasNoAttemptRecords = false;
                     var bytes = File.ReadAllBytes(file.Path);
                     // Both readers skip a UTF-8 BOM. Keep text decoding for other encodings
                     // and malformed UTF-8, where the holder and identity readers can differ.
@@ -2541,6 +2568,7 @@ internal static partial class StorageRetentionMaintenance
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
                 InvalidDataException or InvalidOperationException or FormatException)
             {
+                hasNoAttemptRecords = false;
                 invalidReason = $"attempt-metadata-unreadable:{ex.GetType().Name}";
                 return true;
             }
@@ -2718,17 +2746,18 @@ internal static partial class StorageRetentionMaintenance
         }
     }
 
-    private static bool TryWriteTrxReceipt(
+    internal static bool TryWriteTrxReceipt(
         string trxPath,
         string sweepId,
         string goalId,
         string attemptId,
         DateTimeOffset recordedAt,
-        out bool receiptInapplicable)
+        out bool receiptInapplicable,
+        bool refreshExisting = false)
     {
         receiptInapplicable = false;
         var receiptPath = trxPath + ".test-identities.json";
-        if (File.Exists(receiptPath))
+        if (!refreshExisting && File.Exists(receiptPath))
         {
             try
             {
@@ -2805,7 +2834,7 @@ internal static partial class StorageRetentionMaintenance
                 testIdentities = identities
             };
             File.WriteAllText(temporaryPath, JsonSerializer.Serialize(receipt));
-            File.Move(temporaryPath, receiptPath, overwrite: false);
+            File.Move(temporaryPath, receiptPath, overwrite: refreshExisting);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or JsonException)
