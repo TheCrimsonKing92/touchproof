@@ -244,6 +244,41 @@ internal sealed partial class ConductorDriver
         }
     }
 
+    internal Func<Goal, (MainDriftReceipt? Receipt, string? MainRevision, string? GoalRevision)>?
+        ReadMainDriftObservation { get; set; }
+
+    internal static (MainDriftReceipt? Receipt, string? MainRevision, string? GoalRevision) ObserveMainDrift(
+        MainDriftReceiptStore store, string executionDirectory, string integrationBranch, GoalId goalId)
+    {
+        var receipt = store.Read(goalId);
+        if (receipt is null) return default;
+
+        var mainResolved = GitRefFileResolver.TryResolve(executionDirectory, $"refs/heads/{integrationBranch}", out var main);
+        var goalResolved = GitRefFileResolver.TryResolve(executionDirectory, $"refs/heads/{GoalWorktrees.BranchName(goalId)}", out var head);
+        return (receipt, mainResolved ? main : null, goalResolved ? head : null);
+    }
+
+    private bool TryHoldForMainDrift(
+        Goal goal, string goalPrefix, ConductorAutonomyPolicy policy, GoalLifecycleState fromState,
+        DispatchStartFacts startFacts, out ConductorAdvanceResult result)
+    {
+        result = default!;
+        if (ReadMainDriftObservation is not { } observe) return false;
+
+        var task = goal.Tasks.FirstOrDefault(task => task.Status == WorkTaskStatus.Assigned &&
+            !goal.Tasks.Any(candidate => candidate.Status != WorkTaskStatus.Completed &&
+                DispatchReadinessRules.IsEarlierSdlcStageOf(candidate.RequiredRole, task.RequiredRole)));
+        if (task is null || !MainDriftDispatchGate.IsTargetRole(task.RequiredRole)) return false;
+
+        var (receipt, main, head) = observe(goal);
+        var decision = MainDriftDispatchGate.Evaluate(receipt, main, head, task.RequiredRole);
+        if (!decision.Hold) return false;
+
+        result = DispatchStartResult(goal, goalPrefix, policy, fromState,
+            startFacts with { ReadOnlyIntegrationHoldReason = decision.Reason });
+        return true;
+    }
+
     private ConductorAdvanceResult DispatchStartResult(
         Goal goal, string goalPrefix, ConductorAutonomyPolicy policy,
         GoalLifecycleState fromState, DispatchStartFacts facts)
