@@ -9,20 +9,36 @@ internal static class PlannerBriefAmendmentCriterionText
         $@"^\s*(?:{Ellipsis}|\[\s*{Ellipsis}\s*\]|\(\s*{Ellipsis}\s*\))",
         RegexOptions.CultureInvariant);
     private static readonly Regex SentenceEnd = new(@"[.!?](?=\s|$)", RegexOptions.CultureInvariant);
+    private static readonly Regex TrailingVerifiabilityTag = new(
+        @"(?:\A|\s)(?:TEST-VERIFIABLE|REAL-WORLD-DEPENDENT)\.?\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static string? GetIncompleteReason(
-        string proposed, string proposedOwnership, string existing, string existingOwnership)
+        string proposed, string proposedOwnership, string existing, string existingOwnership, int criterionIndex)
     {
         if (LeadingEllipsis.IsMatch(proposed))
             return "The proposed text is elided. Supply the complete criterion.";
+
+        var executor = AcceptanceCriterionOwnershipMarker.ReadExecutor(proposed);
+        if (executor == "missing")
+            return "The proposed text has no owner sentence, so it is a note and not a criterion. " +
+                "Supply the complete criterion ending with its owner sentence and verifiability tag, " +
+                $"or request a Scope addition using 'Criterion {criterionIndex} unchanged; Scope adds `path`'.";
+
+        if (executor is "ambiguous" or "other-role")
+            return "The proposed text must end with exactly one owner sentence using supported roles, followed by its verifiability tag.";
 
         var existingBody = WithoutOwnership(existing, existingOwnership);
         var firstSentenceEnd = SentenceEnd.Match(existingBody);
         var firstSentenceLength = firstSentenceEnd.Success ? firstSentenceEnd.Index + 1 : existingBody.Length;
         var proposedLength = WithoutOwnership(proposed, proposedOwnership).Length;
-        return proposedLength < firstSentenceLength
-            ? $"The proposed text is incomplete. Its body has {proposedLength} characters and the current criterion's first sentence has {firstSentenceLength}."
-            : null;
+        if (proposedLength < firstSentenceLength)
+            return $"The proposed text is incomplete. Its body has {proposedLength} characters and the current criterion's first sentence has {firstSentenceLength}.";
+
+        if (!TrailingVerifiabilityTag.IsMatch(proposedOwnership))
+            return "The proposed text has no verifiability tag. Supply the complete criterion ending with its owner sentence and verifiability tag.";
+
+        return null;
     }
 
     private static string WithoutOwnership(string criterion, string ownership)

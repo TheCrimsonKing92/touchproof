@@ -16,7 +16,8 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
     private const string AmendmentBrief = "# Goal\nPreserve existing behavior.\n\n## Acceptance Criteria\n" +
         "1. Preserve the legacy behavior.\n2. Verify the focused behavior.\n\n## Scope\n" +
         "- `src/Existing.cs`\n\n## Verification\nRun the focused checks.";
-    private const string ProposedCriterion = "Preserve the existing behavior for every caller.";
+    private const string ProposedCriterion =
+        "Preserve the existing behavior for every caller. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
     private const string AmendmentNote = "Apply the proposed criterion with this focused coverage.";
 
     [Theory]

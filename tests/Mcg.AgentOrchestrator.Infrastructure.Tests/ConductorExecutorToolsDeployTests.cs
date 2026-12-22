@@ -11,15 +11,15 @@ public sealed class ConductorExecutorToolsDeployTests
         using var fixture = new Fixture();
         var conductor = fixture.Create();
         await Run(conductor);
-        string[] expectedCalls = ["read", "copy", "script", "swap", "cleanup", "keepalive-script", "keepalive-run"];
+        string[] expectedCalls = ["read", "copy", "script", "swap", "cleanup", "keepalive-script", "keepalive-run", "tool-list"];
         Assert.Equal(expectedCalls, fixture.Calls);
-        Assert.Equal(new[] { $"EXECUTOR_TOOLS_DEPLOY executor=one outcome=deployed old={Fixture.A} new={Fixture.B} main={Fixture.S[..12]} backup=tools.bak-20261006T000000Z sshd_keepalive=applied" }, fixture.Events());
+        Assert.Equal(new[] { $"EXECUTOR_TOOLS_DEPLOY executor=one outcome=deployed old={Fixture.A} new={Fixture.B} main={Fixture.S[..12]} backup=tools.bak-20261006T000000Z sshd_keepalive=applied diagnostic_tools=none" }, fixture.Events());
         var script = Assert.IsType<string>(fixture.Script);
         foreach (var text in new[] { "Get-ExecutorToolsDigest.ps1", "runner-state.json", "tools.bak-20261006T000000Z" }) Assert.Contains(text, script);
         fixture.AssertFree();
         fixture.Clock.Advance(TimeSpan.FromMinutes(2));
         await Run(conductor);
-        Assert.Equal(expectedCalls, fixture.Calls);
+        Assert.Equal(expectedCalls.Append("tool-list"), fixture.Calls);
         Assert.Single(fixture.Events());
     }
 
@@ -28,28 +28,37 @@ public sealed class ConductorExecutorToolsDeployTests
     {
         using var fixture = new Fixture { KeepAliveFailure = "validation_failed" };
         await Run(fixture.Create());
-        Assert.Equal(new[] { "read", "copy", "script", "swap", "cleanup", "keepalive-script", "keepalive-run" }, fixture.Calls);
-        Assert.Equal($"EXECUTOR_TOOLS_DEPLOY executor=one outcome=deployed old={Fixture.A} new={Fixture.B} main={Fixture.S[..12]} backup=tools.bak-20261006T000000Z sshd_keepalive=failed sshd_keepalive_reason=validation_failed",
+        Assert.Equal(new[] { "read", "copy", "script", "swap", "cleanup", "keepalive-script", "keepalive-run", "tool-list" }, fixture.Calls);
+        Assert.Equal($"EXECUTOR_TOOLS_DEPLOY executor=one outcome=deployed old={Fixture.A} new={Fixture.B} main={Fixture.S[..12]} backup=tools.bak-20261006T000000Z sshd_keepalive=failed sshd_keepalive_reason=validation_failed diagnostic_tools=none",
             Assert.Single(fixture.Events()));
         fixture.AssertFree();
     }
 
     [Fact]
-    public async Task EqualDigestReadsOnlyOnceWithNoEvent()
+    public async Task EqualDigestChecksDiagnosticToolsWithNoEventWhenCompliant()
     {
         using var fixture = new Fixture { Deployed = Fixture.B };
         await Run(fixture.Create());
-        Assert.Equal(new[] { "read" }, fixture.Calls);
+        Assert.Equal(new[] { "read", "tool-list" }, fixture.Calls);
         Assert.Equal(Array.Empty<string>(), fixture.Events());
     }
 
-    [Theory]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    public async Task IneligibleConfigurationEqualsEmptyBaseline(bool check, bool admin)
+    [Fact]
+    public async Task DisabledDigestCheckOnlyListsDiagnosticTools()
     {
         using var fixture = new Fixture();
-        fixture.Configure(check, admin);
+        fixture.Configure(check: false, admin: true);
+        await Run(fixture.Create());
+        Assert.Equal("tool-list", Assert.Single(fixture.Calls));
+        Assert.Empty(fixture.Events());
+        Assert.Equal(0, fixture.SourceReads);
+    }
+
+    [Fact]
+    public async Task MissingAdminAliasSkipsToolsDeployAndDiagnostics()
+    {
+        using var fixture = new Fixture();
+        fixture.Configure(check: true, admin: false);
         await Run(fixture.Create());
         Assert.Equal(Array.Empty<string>(), fixture.Calls);
         Assert.Equal(Array.Empty<string>(), fixture.Events());
@@ -111,7 +120,7 @@ public sealed class ConductorExecutorToolsDeployTests
             Assert.False(run!.IsCompleted);
             release.TrySetResult();
             await Event(run, "manifest run completed");
-            Assert.Equal(new[] { "read" }, fixture.Calls);
+            Assert.Equal(new[] { "read", "tool-list" }, fixture.Calls);
             Assert.Equal(Array.Empty<string>(), fixture.Events());
         }
         finally
@@ -134,10 +143,10 @@ public sealed class ConductorExecutorToolsDeployTests
         fixture.Clock.Advance(TimeSpan.FromSeconds(1));
         await Run(conductor);
         Assert.NotSame(first, conductor.CurrentRun);
-        Assert.Equal(new[] { "read" }, fixture.Calls);
+        Assert.Equal(new[] { "read", "tool-list", "tool-list" }, fixture.Calls);
         fixture.Clock.Advance(TimeSpan.FromMinutes(8));
         await Run(conductor);
-        Assert.Equal(new[] { "read", "read" }, fixture.Calls);
+        Assert.Equal(new[] { "read", "tool-list", "tool-list", "read", "tool-list" }, fixture.Calls);
         Assert.Equal(Array.Empty<string>(), fixture.Events());
     }
 
@@ -150,7 +159,7 @@ public sealed class ConductorExecutorToolsDeployTests
         fixture.Source = fixture.Source! with { MainSha = new string('d', 40) };
         fixture.Clock.Advance(TimeSpan.FromMinutes(2));
         await Run(conductor);
-        Assert.Equal(new[] { "read", "read" }, fixture.Calls);
+        Assert.Equal(new[] { "read", "tool-list", "read", "tool-list" }, fixture.Calls);
         Assert.Equal(Array.Empty<string>(), fixture.Events());
     }
 
@@ -176,17 +185,18 @@ public sealed class ConductorExecutorToolsDeployTests
         string ExpectedEvent() =>
             $"EXECUTOR_TOOLS_DEPLOY executor=one outcome=failed reason={reason} old={Fixture.A} new={Fixture.B} main={Fixture.S[..12]}" +
             (reason == "readback-mismatch" ? " backup=" + JsonSerializer.Serialize("tools.bak-" +
-                fixture.Clock.GetUtcNow().ToString("yyyyMMddTHHmmssZ", System.Globalization.CultureInfo.InvariantCulture)) : "");
+                fixture.Clock.GetUtcNow().ToString("yyyyMMddTHHmmssZ", System.Globalization.CultureInfo.InvariantCulture)) : "") +
+            " diagnostic_tools=none";
         var expected = ExpectedEvent();
         await Run(conductor);
         Assert.Equal(new[] { expected }, fixture.Events());
-        Assert.Equal(new[] { "read", "copy", "script", "swap", "cleanup" }, fixture.Calls);
+        string[] firstPass = ["read", "copy", "script", "swap", "cleanup", "tool-list"];
+        Assert.Equal(firstPass, fixture.Calls);
         fixture.AssertFree();
         fixture.Clock.Advance(TimeSpan.FromSeconds(elapsed));
         var retryExpected = ExpectedEvent();
         await Run(conductor);
-        Assert.Equal(elapsed == 599 ? new[] { "read", "copy", "script", "swap", "cleanup" } :
-            new[] { "read", "copy", "script", "swap", "cleanup", "read", "copy", "script", "swap", "cleanup" }, fixture.Calls);
+        Assert.Equal(elapsed == 599 ? firstPass.Append("tool-list") : firstPass.Concat(firstPass), fixture.Calls);
         Assert.Equal(elapsed == 599 ? new[] { expected } : new[] { expected, retryExpected }, fixture.Events());
         fixture.AssertFree();
     }
@@ -202,7 +212,7 @@ public sealed class ConductorExecutorToolsDeployTests
             fixture.Clock.Advance(TimeSpan.FromMinutes(2));
         }
         Assert.Equal(new[] { "EXECUTOR_TOOLS_DEPLOY outcome=failed reason=main-tools-unavailable main=none" }, fixture.Events());
-        Assert.Equal(Array.Empty<string>(), fixture.Calls);
+        Assert.Equal(new[] { "tool-list", "tool-list", "tool-list" }, fixture.Calls);
         Assert.Equal(3, fixture.SourceReads);
     }
 
@@ -244,7 +254,7 @@ public sealed class ConductorExecutorToolsDeployTests
         Assert.All(fixture.Events(), item => Assert.Contains("old=" + Fixture.A, item));
     }
 
-    private static async Task Run(ConductorExecutorToolsDeploy conductor)
+    internal static async Task Run(ConductorExecutorToolsDeploy conductor)
     {
         conductor.Evaluate();
         await Event(Assert.IsAssignableFrom<Task>(conductor.CurrentRun), "tools deploy run completed");
@@ -255,7 +265,7 @@ public sealed class ConductorExecutorToolsDeployTests
         catch (TimeoutException) { throw new TimeoutException("Missing event: " + name); }
     }
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         internal static readonly string A = new('a', 64);
         internal static readonly string B = new('b', 64);
@@ -266,6 +276,8 @@ public sealed class ConductorExecutorToolsDeployTests
         internal string? Script { get; private set; }
         internal string? Failure { get; init; }
         internal string? KeepAliveFailure { get; init; }
+        internal string DiagnosticInventory { get; set; } = "Package Id  Version  Commands\n------------------------------\n" +
+            string.Join('\n', ExecutorDiagnosticToolPins.All.Select(pin => $"{pin.PackageId} {pin.Version} {pin.ExecutableName}"));
         private string? KeepAliveScriptName { get; set; }
         internal string? Deployed { get; init; } = A;
         internal ExecutorToolsSource? Source { get; set; }
@@ -299,12 +311,18 @@ public sealed class ConductorExecutorToolsDeployTests
             }
             else
             {
-                Assert.Equal(args.Contains("-EncodedCommand") ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(2), bound);
+                var toolList = args[^2] == "-Command" && args[^1].Contains("dotnet tool list --global;", StringComparison.Ordinal);
+                Assert.Equal(toolList || args.Contains("-EncodedCommand") ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(2), bound);
                 Assert.True(RemoteExecutorOccupancy.IsOccupied(Root, "one"));
                 for (var slot = 0; slot < 2; slot++)
                 {
                     using var claim = RemoteExecutorOccupancy.TryClaimExclusive(Root, "one", slot);
                     Assert.Null(claim);
+                }
+                if (toolList)
+                {
+                    Calls.Add("tool-list");
+                    return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, DiagnosticInventory));
                 }
                 if (args[0] == SshRemoteLaneExecutor.ScpPath)
                 {

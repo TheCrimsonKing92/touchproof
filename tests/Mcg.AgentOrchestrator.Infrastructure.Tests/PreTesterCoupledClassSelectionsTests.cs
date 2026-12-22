@@ -299,6 +299,13 @@ public sealed class PreTesterCoupledClassSelectionsTests
         // Nested projects (such as Infrastructure.Tests/StorageRetention) own the sources under their directory.
         var projectFiles = Directory.EnumerateFiles(Path.Combine(root, "tests"), "*.csproj", SearchOption.AllDirectories).ToArray();
         var projectDirectories = projectFiles.Select(path => Path.GetDirectoryName(path)! + Path.DirectorySeparatorChar).ToArray();
+        // A project nested under this one (StorageRetention) runs its own parity test over its own assembly, so this
+        // project needs no build reference to it and stays out of its impact closure.
+        var ownDirectory = projectFiles.Where(path => Path.GetFileNameWithoutExtension(path) == current.GetName().Name)
+            .Select(path => Path.GetDirectoryName(path)! + Path.DirectorySeparatorChar).Single();
+        var nestedOwners = projectFiles.Where(path => Path.GetDirectoryName(path)!.Length + 1 > ownDirectory.Length &&
+                Path.GetDirectoryName(path)!.StartsWith(ownDirectory, StringComparison.OrdinalIgnoreCase))
+            .Select(path => Path.GetFileNameWithoutExtension(path)).ToHashSet(StringComparer.Ordinal);
         foreach (var project in projectFiles)
         {
             var directory = Path.GetDirectoryName(project)!;
@@ -308,6 +315,7 @@ public sealed class PreTesterCoupledClassSelectionsTests
                     .Where(path => !nested.Any(other => path.StartsWith(other, StringComparison.OrdinalIgnoreCase)))
                     .Any(path => File.ReadAllText(path).Contains("LiveTreeStructural", StringComparison.Ordinal))) continue;
             var name = Path.GetFileNameWithoutExtension(project);
+            if (nestedOwners.Contains(name)) continue;
             var assembly = current;
             if (name != current.GetName().Name)
             {
@@ -322,6 +330,7 @@ public sealed class PreTesterCoupledClassSelectionsTests
         Assert.NotEmpty(reflected);
         Assert.Equal(reflected.Select(ConductorDriver.FormatFindingEvidenceSelection).Order().ToArray(),
             PreTesterLiveTreeStructuralSelections.DiscoverMarkedClasses(root)
+                .Where(item => !nestedOwners.Contains(item.TestProject))
                 .Select(ConductorDriver.FormatFindingEvidenceSelection).Order().ToArray());
     }
 

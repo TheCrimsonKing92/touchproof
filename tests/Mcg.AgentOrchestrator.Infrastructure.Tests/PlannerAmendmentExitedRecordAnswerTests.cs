@@ -9,7 +9,8 @@ public sealed class PlannerAmendmentExitedRecordAnswerTests
 {
     private const string Objective = "Implement the current brief.\r\n\r\n## Acceptance criteria\r\n" +
         "1. Allow the existing behavior to change.\r\n\r\n## Scope\r\nPreserve the rest of the brief.";
-    private const string ProposedCriterion = "Preserve the existing behavior for every caller.";
+    private const string ProposedCriterion =
+        "Preserve the existing behavior for every caller. Developer owns; Acceptance executes. TEST-VERIFIABLE.";
     private const string Answer = "Apply the proposed criterion.";
 
     [Fact]
