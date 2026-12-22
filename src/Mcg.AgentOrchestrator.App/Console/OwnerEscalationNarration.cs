@@ -6,7 +6,8 @@ using static Mcg.AgentOrchestrator.App.OwnerConsole.OwnerActivityLinePresentatio
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
 internal sealed class OwnerEscalationNarration(IReadOnlyList<OwnerConductEvent> ordered,
-    OwnerQuestionRoutes routes, IReadOnlyList<OwnerAttentionObservation>? attention, Func<string?, string> title)
+    OwnerQuestionRoutes routes, IReadOnlyList<OwnerAttentionObservation>? attention, Func<string?, string> title,
+    OwnerOperatorEscalationRouting? operatorRouting = null)
 {
     internal sealed record Narrated(string Sentence, string Why, string Next,
         string Act = "No. You can let the conductor continue.", OwnerConsoleLineSpans? Spans = null,
@@ -44,6 +45,12 @@ internal sealed class OwnerEscalationNarration(IReadOnlyList<OwnerConductEvent> 
             var text = question is null ? "about " + name : Words(question, "");
             return new(lead + text, text, "The conductor or operator will handle the next step.",
                 Spans: question is null ? SingleTitle(name, lead.Length + "about ".Length) : null);
+        }
+        if (!authorQuestion && operatorRouting is not null)
+        {
+            var handled = prefix.Length > 0 && ordered.Skip(index + 1).Any(value => value.Timestamp > item.Timestamp &&
+                Prefix(value.GoalId).Equals(prefix, StringComparison.OrdinalIgnoreCase) && ClearsHold(value));
+            if (!operatorRouting.Shows(item.Timestamp, handled)) return null;
         }
         var subject = OwnerLifecycleStageNarration.FailureReason(item) is { } plan ? "plan rejected: " + plan :
             question is not null ? Words(question, "") : head == "owner-review-hold" ? "approval of the completed work" :
