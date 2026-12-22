@@ -103,19 +103,8 @@ public sealed class OwnerConsoleOwnerAttentionTests
         await scene.View.HandleKeyAsync(Key.Tab);
         await scene.View.HandleKeyAsync(Key.Tab);
         var items = scene.Controller.Model!.Activity;
-        scene.View.ActivityPane.SelectedItem = Array.FindIndex(items.ToArray(), item => item.Kind == "goal-escalation");
-        await scene.View.HandleKeyAsync(Key.Enter);
-        var retried = scene.Dialogs.Messages[^1].Text;
-        Assert.Contains("Search", retried);
-        Assert.Contains(reason, retried);
-        Assert.Contains($"retried automatically at {time.AddSeconds(-2).ToLocalTime():HH:mm:ss}", retried);
-        Assert.Contains("Owner action: No.", retried);
-        // The narrative names the goal once; Diagnostics separately preserves its exact identity.
-        var retriedSections = retried.Split("\n\nDiagnostics\n", StringSplitOptions.None);
-        Assert.Equal(2, retriedSections.Length);
-        Assert.Equal(1, retriedSections[0].Split("11111111", StringSplitOptions.None).Length - 1);
-        Assert.Equal("Goal ID: 11111111", Assert.Single(retriedSections[1].Split('\n'),
-            line => line.StartsWith("Goal ID: ", StringComparison.Ordinal)));
+        Assert.DoesNotContain(items, item => item.Kind == "goal-escalation" && item.GoalPrefix == "11111111");
+        Assert.DoesNotContain(scene.View.ActivityLines, line => line.Contains("11111111 escalated:", StringComparison.Ordinal));
 
         scene.View.ActivityPane.SelectedItem = Array.FindIndex(items.ToArray(), item => item.OwnerQuestionId == "q2");
         await scene.View.HandleKeyAsync(Key.Enter);
