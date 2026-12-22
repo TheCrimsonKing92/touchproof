@@ -48,12 +48,18 @@ internal sealed class GitMetadataLookupFixture : IDisposable
         IReadOnlyDictionary<string, string>? environment = null, bool checkHelper = false)
     {
         var expected = GitCli.RunDirect(directory, null, environment, arguments);
-        using var recording = new GitWorkspaceLaunchFixture.Recording();
-        var actual = environment is null ? GitCli.Run(directory, arguments)
-            : GitCli.RunWithEnvironment(directory, environment, arguments);
+        var launched = new List<string[]>();
+        GitCli.GitResult actual;
+        // Observe this synchronous call on its own thread, even when another test owns LaunchObserver.
+        using (FixtureGitLaunchBudget.ObserveThreadStarts(start =>
+            launched.Add(start.ArgumentList.Skip(GitCli.HardeningArguments.Count).ToArray())))
+        {
+            actual = environment is null ? GitCli.Run(directory, arguments)
+                : GitCli.RunWithEnvironment(directory, environment, arguments);
+        }
         EqualBytes(expected, actual);
         Assert.True(actual.ProcessStarted);
-        Assert.Equal(1, recording.Close(arguments[0]));
+        Assert.Equal(arguments, Assert.Single(launched));
         if (checkHelper)
         {
             using var launches = InfrastructureTestSupport.CountGitProbeLaunches();

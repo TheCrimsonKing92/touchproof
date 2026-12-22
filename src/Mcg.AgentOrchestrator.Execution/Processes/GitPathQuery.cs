@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Core;
+
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // Answers only checkout-root path queries whose layout and local configuration are proved.
@@ -48,7 +50,8 @@ internal static class GitPathQuery
         => TryQuery(directory, arguments, environment, out output, out fallbackReason, out _);
 
     internal static bool TryQuery(string directory, IReadOnlyList<string> arguments,
-        Func<string, string?> environment, out string output, out string? fallbackReason, out string commonDirectory)
+        Func<string, string?> environment, out string output, out string? fallbackReason, out string commonDirectory,
+        GitConfigProofRelaxation configRelaxation = default)
     {
         output = "";
         commonDirectory = "";
@@ -71,7 +74,8 @@ internal static class GitPathQuery
                     return false;
                 }
             if (!GitRevisionReader.TryLocateRefStore(directory, environment,
-                out var gitDirectory, out commonDirectory, allowIdentityConfiguration: true)) return false;
+                out var gitDirectory, out commonDirectory, allowIdentityConfiguration: true,
+                configRelaxation: configRelaxation)) return false;
             if (!File.Exists(Path.Combine(commonDirectory, "HEAD")) ||
                 !Directory.Exists(Path.Combine(commonDirectory, "objects")) ||
                 !Directory.Exists(Path.Combine(commonDirectory, "refs"))) return false;
