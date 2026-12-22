@@ -734,7 +734,8 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
         internal int Dispatches { get; private set; }
         internal int Escalations { get; private set; }
 
-        internal Fixture(bool blocker = false, string? objective = null, string proposedText = ProposedCriterion)
+        internal Fixture(bool blocker = false, string? objective = null, string proposedText = ProposedCriterion,
+            string? kind = null)
         {
             var planner = new TaskSpec(TaskId.New(), "Plan the implementation.", AgentRole.Planner);
             plannerId = planner.Id;
@@ -749,13 +750,16 @@ public sealed class PlannerBriefAmendmentAnswerRoutingTests : WorkerDispatchTest
             var exit = Path.Combine(Root, "planner.exit.txt");
             var plan = PlannerContractPlanFixture().Replace(PlannerContractAcceptanceMappingBody,
                 "1. disposition=planned; plan=obtain a ruling before implementation", StringComparison.Ordinal);
-            var amendment = JsonSerializer.Serialize(new
+            var amendmentFields = new Dictionary<string, object>
             {
-                criterion_index = 1,
-                defect = "Contradicts the regression.",
-                evidence = "seed.txt:1",
-                proposed_text = proposedText
-            });
+                ["criterion_index"] = 1,
+                ["defect"] = "Contradicts the regression.",
+                ["evidence"] = "seed.txt:1",
+                ["proposed_text"] = proposedText
+            };
+            if (kind is not null)
+                amendmentFields["kind"] = kind;
+            var amendment = JsonSerializer.Serialize(amendmentFields);
             File.WriteAllText(stdout, plan + Environment.NewLine +
                 $"PLANNER_BRIEF_AMENDMENT: {amendment}" + Environment.NewLine +
                 WorkerResultBlock("none", "source inspection", "not-run - Planner role", commit: "none",

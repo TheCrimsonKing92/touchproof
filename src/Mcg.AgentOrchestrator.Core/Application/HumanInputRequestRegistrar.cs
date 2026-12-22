@@ -8,7 +8,6 @@ internal sealed class HumanInputRequestRegistrar(
     Action<GoalId, TaskId?, HumanInputRequestId?> resetStreaks,
     Action<Goal, TaskId?, HumanInputRequest, bool, int?, string?> appendDuplicate,
     Action<Goal, TaskId?, HumanInputRequest, int?, string?> restoreSuppressed,
-    Action<Goal, HumanInputRequest> appendAdvisory,
     Action<Goal, TaskId?, ProgressKind, string> append)
 {
     internal HumanInputRequestCreationResult Request(
@@ -19,6 +18,32 @@ internal sealed class HumanInputRequestRegistrar(
         bool? isAutoDefaultable = null,
         bool? isDismissible = null,
         bool isAnswerRequired = true,
+        bool? isExternallyBlocked = null,
+        string? suggestedDefaultAnswer = null,
+        string? resumeCommand = null,
+        string? questionFingerprint = null,
+        string? blockerFingerprint = null,
+        int? completedRound = null,
+        string? workerResultLogReference = null,
+        bool recordDuplicateSuppression = true,
+        string? evidenceOwner = null,
+        PlannerEvidenceStoreReference? storeReference = null,
+        IReadOnlyList<string>? testNames = null, PlannerEvidenceIdentity? plannerIdentity = null, PlannerEvidencePayload? plannerEvidence = null,
+        int? amendmentCriterionIndex = null, string? amendmentProposedText = null) =>
+        Request(goal, taskId, question, PlannerBriefAmendmentKind.CriterionReplacement, isAnswerRequired,
+            kind, isAutoDefaultable, isDismissible, isExternallyBlocked, suggestedDefaultAnswer, resumeCommand,
+            questionFingerprint, blockerFingerprint, completedRound, workerResultLogReference, recordDuplicateSuppression,
+            evidenceOwner, storeReference, testNames, plannerIdentity, plannerEvidence, amendmentCriterionIndex, amendmentProposedText);
+
+    internal HumanInputRequestCreationResult Request(
+        Goal goal,
+        TaskId? taskId,
+        string question,
+        PlannerBriefAmendmentKind amendmentKind,
+        bool isAnswerRequired,
+        HumanWaitKind kind = HumanWaitKind.SpecClarification,
+        bool? isAutoDefaultable = null,
+        bool? isDismissible = null,
         bool? isExternallyBlocked = null,
         string? suggestedDefaultAnswer = null,
         string? resumeCommand = null,
@@ -151,13 +176,14 @@ internal sealed class HumanInputRequestRegistrar(
                 storeReference: storeReference,
                 testNames: testNames, plannerIdentity: plannerIdentity, plannerEvidence: plannerEvidence,
                 amendment: kind == HumanWaitKind.PlannerBriefAmendment
-                    ? new PlannerBriefAmendmentPayload(amendmentCriterionIndex!.Value, goal.AuthoritativeBrief.Version, amendmentProposedText)
+                    ? new PlannerBriefAmendmentPayload(
+                        amendmentCriterionIndex!.Value, goal.AuthoritativeBrief.Version, amendmentProposedText, amendmentKind)
                     : null);
             requests.Add(request.Id, request);
 
             holdTask(goal, taskId, request.Kind);
             append(goal, taskId, ProgressKind.HumanInputRequested, question);
-            appendAdvisory(goal, request);
+            HumanInputSuppression.AppendContradictoryRecordAdvisoryIfNeeded(goal, request, requests.Values, append);
             return new HumanInputRequestCreationResult(request, WasReused: false, WasSuppressedByAnswer: false);
         }
     }

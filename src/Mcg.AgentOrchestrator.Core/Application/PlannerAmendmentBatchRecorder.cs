@@ -28,14 +28,15 @@ internal static class PlannerAmendmentBatchRecorder
             var question = directive.Question;
             if (workerResultPresent && hasBlocker)
                 question += $"{Environment.NewLine}Accompanying WORKER_RESULT blocker evidence: {blocker}";
-            var result = kernel.RequestHumanInputDeduplicated(goal.Id, task.Id, question,
+            var result = kernel.CreateHumanInputRegistrar().Request(goal, task.Id, question, isAnswerRequired: true,
                 kind: directive.Kind, questionFingerprint: directive.QuestionFingerprint,
                 blockerFingerprint: directive.BlockerFingerprint,
                 completedRound: workerResultPresent ? completedRound : null,
                 workerResultLogReference: workerResultReference,
                 recordDuplicateSuppression: workerResultPresent,
                 amendmentCriterionIndex: directive.AmendmentCriterionIndex,
-                amendmentProposedText: directive.AmendmentProposedText);
+                amendmentProposedText: directive.AmendmentProposedText,
+                amendmentKind: directive.AmendmentKind);
             if (workerResultPresent && result.WasSuppressedByAnswer &&
                 WorkerResultBlockers.TryGetBlockersStatus(output, out var status) &&
                 status == WorkerResultBlockers.BlockersStatus.None)
