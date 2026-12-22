@@ -458,7 +458,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                             return 1;
                         }
                         var restore = await ObserveActivationAsync(
-                            restoreTask, activationMonitor, artifactPath, restoreCts,
+                            restoreTask, activationMonitor, artifactPath,
+                            () => Volatile.Read(ref liveProcessId), outputDirectory, restoreCts,
                             activationTickGapTimeout, checkAdmissionHealth: false, cancellationToken)
                             .ConfigureAwait(false);
                         if (!restore.Adopted && !restore.DeliberateStop)
@@ -466,14 +467,15 @@ internal sealed partial class ConductorContinuitySupervisor(
                             if (!restore.TerminationConfirmed)
                             {
                                 RecordActivation("failed-both", attempt, failedActivationBuild!, currentBuild,
-                                    restore.Reason, restore.Detail + " terminationConfirmed=false", silenceWindow);
+                                    restore.Reason, restore.Detail + " terminationConfirmed=false", silenceWindow,
+                                    dump: restore.Dump);
                                 RaiseFailedBothAttention(workingDirectory, failedActivationBuild!, currentBuild,
                                     restore.Detail + " terminationConfirmed=false");
                                 return 1;
                             }
 
                             RecordActivation("failed-both", attempt, failedActivationBuild!, currentBuild,
-                                restore.Reason, restore.Detail, silenceWindow);
+                                restore.Reason, restore.Detail, silenceWindow, dump: restore.Dump);
                             RaiseFailedBothAttention(workingDirectory, failedActivationBuild!, currentBuild,
                                 restore.Detail);
                             Record("restart", "escalated", attempt, "activation-failed-both", 0, stdoutPath, stderrPath);
@@ -574,7 +576,8 @@ internal sealed partial class ConductorContinuitySupervisor(
                             stdoutPath,
                             stderrPath);
                         var activation = await ObserveActivationAsync(
-                            runTask, activationMonitor, artifactPath, processCts,
+                            runTask, activationMonitor, artifactPath,
+                            () => Volatile.Read(ref liveProcessId), outputDirectory, processCts,
                             activationTickGapTimeout, checkAdmissionHealth: true, cancellationToken)
                             .ConfigureAwait(false);
                         var candidateBuild = ConductorActivationBuild.FromSuccessor(successor, _dotnetPath);
@@ -602,7 +605,7 @@ internal sealed partial class ConductorContinuitySupervisor(
                             restoring = true;
                             candidateBuild.Lease?.Dispose();
                             RecordActivation("reverted", attempt, candidateBuild, currentBuild,
-                                activation.Reason, activation.Detail, silenceWindow);
+                                activation.Reason, activation.Detail, silenceWindow, dump: activation.Dump);
                             TryDeleteArtifact(artifactPath);
                             if (activation.ProcessResult is { } terminated) ConductorGenerationTerminationRecorder.Record(eventStore, _timeProvider, terminated, "activation-reverted", activation.Reason.ToString(), candidateBuild.CommitSha);
                             continue;

@@ -90,20 +90,8 @@ internal sealed partial class ConductorContinuitySupervisor
 
             var trigger = silenceFirst ? "output-silence" : "tick-end";
             var processId = processIdSource();
-            ConductorDumpCaptureResult dump;
-            try
-            {
-                dump = await _dumpCapture.CaptureAsync(processId > 0 ? processId : null,
-                    outputDirectory, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                dump = ConductorDumpCaptureResult.NotCaptured($"error={ex.GetType().Name}");
-            }
+            var dump = await CaptureStallDumpAsync(processId, outputDirectory, cancellationToken)
+                .ConfigureAwait(false);
 
             var failure = $"tick-stall lastTick={currentEnd.Tick?.ToString(CultureInfo.InvariantCulture) ?? "none"}";
             if (silenceFirst) failure += " trigger=output-silence";
@@ -124,6 +112,24 @@ internal sealed partial class ConductorContinuitySupervisor
         }
     }
 
+    private async Task<ConductorDumpCaptureResult> CaptureStallDumpAsync(
+        int processId, string outputDirectory, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _dumpCapture.CaptureAsync(processId > 0 ? processId : null,
+                outputDirectory, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return ConductorDumpCaptureResult.NotCaptured($"error={ex.GetType().Name}");
+        }
+    }
+
     private void RecordTickStall(
         string status,
         int attempt,
@@ -140,8 +146,7 @@ internal sealed partial class ConductorContinuitySupervisor
             $"budgetSeconds={_tickStallBudget.TotalSeconds.ToString(CultureInfo.InvariantCulture)} " +
             $"commit={build.CommitSha} build={build.StagedBuildId} " +
             $"pid={(processId > 0 ? processId.ToString(CultureInfo.InvariantCulture) : "unknown")} " +
-            (dump.Captured ? $"dump=captured path={dump.DumpPath}" :
-                $"dump=not-captured reason={dump.Reason}") +
+            dump.FormatEventField() +
             $" trigger={trigger} lastLineAt={lastLineAt.ToString("O", CultureInfo.InvariantCulture)} " +
             $"outputSilenceBudgetMinutes={_outputSilenceBudget.TotalMinutes.ToString(CultureInfo.InvariantCulture)}";
         TryAppendConductEvent(line);
