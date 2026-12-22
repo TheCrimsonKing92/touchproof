@@ -71,6 +71,7 @@ internal sealed class PreTesterSerialEvidenceLaunch(
 
         // Use the selected projects and targets already available on the tick.
         double? selectedTimeoutSeconds = null;
+        int? targetCount = null;
         foreach (var testProject in selection.Distinct.Select(item => item.TestProject).Distinct(StringComparer.Ordinal))
         {
             if (!FocusedEvidenceProjectResolver.TryResolve(testProject, settings, out var project))
@@ -80,7 +81,11 @@ internal sealed class PreTesterSerialEvidenceLaunch(
             if (VstestFocusedEvidenceCheckShape.TryResolve(project, settings, out var check))
                 timeoutMinutes = check.TimeoutMinutes;
             else if (settings.HasMtpInvocation(project))
-                timeoutMinutes = FocusedEvidenceManifestChecks.DefaultTimeoutMinutes(selection.Distinct.Length);
+            {
+                // The planner's timeout applies to the whole request's positive operands.
+                targetCount ??= selection.Distinct.Sum(item => CountPositiveTargets(item.TestClass));
+                timeoutMinutes = FocusedEvidenceManifestChecks.DefaultTimeoutMinutes(targetCount.Value);
+            }
             else
                 return declared;
 
@@ -90,4 +95,7 @@ internal sealed class PreTesterSerialEvidenceLaunch(
 
         return declared with { CheckTimeoutSeconds = selectedTimeoutSeconds ?? declared.CheckTimeoutSeconds };
     }
+
+    private static int CountPositiveTargets(string filter) => filter.Split('&', '|').Count(operand =>
+        FindingEvidenceFilterSyntax.TryGetExpandableClass(operand.Trim().Trim('(', ')').Trim(), out _, out _));
 }

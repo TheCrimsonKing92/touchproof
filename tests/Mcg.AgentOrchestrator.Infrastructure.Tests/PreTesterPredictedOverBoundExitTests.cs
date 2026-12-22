@@ -87,18 +87,7 @@ public sealed class PreTesterPredictedOverBoundExitTests
     public void ShortMtpSelectionUsesPlannedBoundAndSkipsLaunch()
     {
         using var scenario = CreateScenario();
-        var settings = AcceptanceGateEngineSettings.Parse("""
-            {
-              "engine": {
-                "timeouts": { "defaultMinutes": 40 },
-                "mtpInvocations": [
-                  { "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj",
-                    "executablePathTemplate": "bin/{projectName}{executableExtension}",
-                    "arguments": ["{executable}", "--no-ansi"] }
-                ]
-              }
-            }
-            """);
+        var settings = MtpSettings();
         const string request = Project + ":DeferredAlphaTests; " + Project + ":DeferredBetaTests";
         Assert.True(GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(
             request, settings, scenario.Worktree, out var checks, out _, out var rejection), rejection.Detail);
@@ -124,6 +113,59 @@ public sealed class PreTesterPredictedOverBoundExitTests
         var note = Assert.Single(scenario.ExitNotes());
         Assert.Contains("exit=predicted-over-bound", note, StringComparison.Ordinal);
         Assert.Contains("predicted_seconds=2000 bound_seconds=1505", note, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(4, 10)]
+    [InlineData(5, 40)]
+    public void MtpBooleanFilterUsesPositiveTermCountForLaunch(int positiveTerms, int timeoutMinutes)
+    {
+        var names = Enumerable.Range(1, positiveTerms).Select(index => $"DeferredMtp{index}Tests").ToArray();
+        using var scenario = new Scenario(null, Project, names[0]);
+        foreach (var name in names.Skip(1))
+            File.WriteAllText(Path.Combine(scenario.Worktree, "tests", Project, name + ".cs"),
+                $"public class {name} {{ [Xunit.Fact] public void Runs() {{}} }}");
+
+        var positives = string.Join('|', names.Select(name => "FullyQualifiedName~" + name));
+        var filter = $"({positives})&Category!=Slow";
+        var settings = MtpSettings();
+        Assert.True(GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(
+            Project + ":" + filter, settings, scenario.Worktree, out var checks, out _, out var rejection), rejection.Detail);
+        var check = Assert.Single(checks);
+        Assert.Equal("mtp", check.Runner);
+        Assert.Equal(TimeSpan.FromMinutes(timeoutMinutes), settings.ResolveCheckTimeout(check.TimeoutMinutes));
+
+        const string attempt = "duration-history";
+        // The existing estimator uses the history median as fallback for this composite selector.
+        Assert.Null(AcceptanceClassDurationHistoryStore.RecordAttempt(scenario.Worktree, attempt,
+            [new(attempt, "selected", names[0], 2000)], window: 1, completed: true, passed: true));
+        var launchRequests = new List<string>();
+        var executedRequests = new List<string>();
+        var driver = scenario.Driver(request =>
+        {
+            executedRequests.Add(request);
+            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                scenario.Root, request, scenario.Candidate, names);
+        }, _ => { }, settings);
+        driver.PreTesterDiffSelection = (_, _, _) => [new(Project, filter)];
+        driver.PreTesterLaunchRequestProbe = (request, _) => launchRequests.Add(request);
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        if (positiveTerms == 4)
+        {
+            Assert.Empty(launchRequests);
+            Assert.Empty(executedRequests);
+            Assert.Contains("predicted_seconds=2000 bound_seconds=1505", Assert.Single(scenario.ExitNotes()),
+                StringComparison.Ordinal);
+            return;
+        }
+
+        var launched = Assert.Single(launchRequests);
+        Assert.Equal(launched, Assert.Single(executedRequests));
+        Assert.EndsWith(":" + filter, launched, StringComparison.Ordinal);
+        Assert.DoesNotContain(";", launched, StringComparison.Ordinal);
+        Assert.Empty(scenario.ExitNotes());
     }
 
     [Theory]
@@ -159,13 +201,15 @@ public sealed class PreTesterPredictedOverBoundExitTests
         var order = new List<string>();
         var launchRequests = new List<string>();
         const string failure = "class-history-read:JsonException";
+        var historyPath = AcceptanceClassDurationHistoryStore.ResolveStorePath(scenario.Worktree);
+        Directory.CreateDirectory(Path.GetDirectoryName(historyPath)!);
+        File.WriteAllText(historyPath, "{broken");
         var driver = scenario.Driver(request =>
         {
             order.Add("focused");
             return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(scenario.Root, request, scenario.Candidate);
         }, role => order.Add(role.ToString()));
         driver.PreTesterLaunchRequestProbe = (request, _) => launchRequests.Add(request);
-        driver.PreTesterSerialCostInputs = (_, _) => CostInputs(60, 50) with { Deadline = null, Failure = failure };
 
         driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
 
@@ -177,6 +221,19 @@ public sealed class PreTesterPredictedOverBoundExitTests
             item.Message.StartsWith("pre-tester-deferred-evidence cost-unavailable:", StringComparison.Ordinal));
         Assert.Contains($"route=serial-launch reason={failure}", note.Message, StringComparison.Ordinal);
     }
+
+    private static AcceptanceGateEngineSettings MtpSettings() => AcceptanceGateEngineSettings.Parse("""
+        {
+          "engine": {
+            "timeouts": { "defaultMinutes": 40 },
+            "mtpInvocations": [
+              { "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj",
+                "executablePathTemplate": "bin/{projectName}{executableExtension}",
+                "arguments": ["{executable}", "--no-ansi"] }
+            ]
+          }
+        }
+        """);
 
     private static Scenario CreateScenario()
     {
