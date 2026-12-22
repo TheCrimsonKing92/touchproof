@@ -16,18 +16,26 @@ internal sealed record ReverseDependencyEvidenceCostInputs(
         IReadOnlyDictionary<string, double> medians, double defaultSeconds,
         IEnumerable<Attempt> attempts, DateTimeOffset now)
     {
-        if (!double.IsFinite(defaultSeconds) || defaultSeconds <= 0 ||
-            medians.Values.Any(value => !double.IsFinite(value) || value < 0))
+        var predict = CreateSerialDurationEstimator(medians, defaultSeconds);
+        if (predict is null)
             return Unavailable("invalid duration input");
-        var fallback = medians.Count == 0 ? defaultSeconds : AcceptanceBalancedLanePacker.Median(medians.Values);
-        var history = new AcceptanceClassDurationHistoryAdapter(medians);
-        double Cost(IReadOnlyList<string> classes) => classes.Distinct(StringComparer.Ordinal)
-            .Sum(name => history.PredictSeconds("Infrastructure.Tests:" + name) ?? fallback);
         var completed = attempts.Where(item => item.Metadata.Kind == "gate" &&
                 item.Metadata.CompletedAt is { } time && time >= now.AddDays(-14) && time <= now)
             .DistinctBy(item => item.Metadata.AttemptId).ToArray();
-        return new(Cost(selectionClasses), Cost(gateClasses), completed.Length < MinimumCompletedGateAttempts ? null :
+        return new(predict(selectionClasses), predict(gateClasses), completed.Length < MinimumCompletedGateAttempts ? null :
             (double)completed.Count(CandidateCausedFailure) / completed.Length);
+    }
+
+    internal static Func<IEnumerable<string>, double>? CreateSerialDurationEstimator(
+        IReadOnlyDictionary<string, double> medians, double defaultSeconds)
+    {
+        if (!double.IsFinite(defaultSeconds) || defaultSeconds <= 0 ||
+            medians.Values.Any(value => !double.IsFinite(value) || value < 0))
+            return null;
+        var fallback = medians.Count == 0 ? defaultSeconds : AcceptanceBalancedLanePacker.Median(medians.Values);
+        var history = new AcceptanceClassDurationHistoryAdapter(medians);
+        return classes => classes.Distinct(StringComparer.Ordinal)
+            .Sum(name => history.PredictSeconds("Infrastructure.Tests:" + name) ?? fallback);
     }
 
     private static bool CandidateCausedFailure(Attempt attempt)
