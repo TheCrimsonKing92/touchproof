@@ -14,14 +14,15 @@ internal static class OwnerActivityNarrator
 
     internal static IReadOnlyList<OwnerConsoleActivityItem> Narrate(IEnumerable<OwnerConductEvent> events,
         Func<string?, string> title, Func<OwnerConductEvent, OwnerActivityTestEvidence?>? evidence = null,
-        IReadOnlyList<OwnerAttentionObservation>? attention = null, Func<OwnerConductEvent, string?>? finding = null) =>
-        Narrate(events, title, out _, evidence, attention, finding);
+        IReadOnlyList<OwnerAttentionObservation>? attention = null, Func<OwnerConductEvent, string?>? finding = null,
+        OwnerOperatorEscalationRouting? routing = null) =>
+        Narrate(events, title, out _, evidence, attention, finding, routing: routing);
 
     internal static IReadOnlyList<OwnerConsoleActivityItem> Narrate(IEnumerable<OwnerConductEvent> events,
         Func<string?, string> title, out OwnerRestartState? restart,
         Func<OwnerConductEvent, OwnerActivityTestEvidence?>? evidence = null,
         IReadOnlyList<OwnerAttentionObservation>? attention = null, Func<OwnerConductEvent, string?>? finding = null,
-        IReadOnlyList<OwnerConductEvent>? restartContext = null)
+        IReadOnlyList<OwnerConductEvent>? restartContext = null, OwnerOperatorEscalationRouting? routing = null)
     {
         var ordered = events.Where(Maps).Distinct().OrderBy(item => item.Timestamp).ToArray();
         var result = new List<OwnerConsoleActivityItem>();
@@ -31,7 +32,7 @@ internal static class OwnerActivityNarrator
             restartContext.Concat(ordered).Distinct().OrderBy(item => item.Timestamp).ToArray());
         restart = windows.Current;
         var lifecycle = new OwnerConductorLifecycleNarration();
-        var escalations = new OwnerEscalationNarration(ordered, new OwnerQuestionRoutes(ordered), attention, Name);
+        var escalations = new OwnerEscalationNarration(ordered, new OwnerQuestionRoutes(ordered), attention, Name, routing);
         for (var index = 0; index < ordered.Length; index++)
         {
             var item = ordered[index];
@@ -84,7 +85,7 @@ internal static class OwnerActivityNarrator
             fullName, sentence, why, next, act, why, Resolution: OwnerActivityProgress.RetryAfter(source, ordered),
             Spans: spans, GoalPrefixes: goalPrefixes, GoalId: source.GoalId, Evidence: [source]);
 
-    private static bool ClearsHold(OwnerConductEvent item) => item.EventKind is "owner-hold-cleared" or "train-receipt-released" ||
+    internal static bool ClearsHold(OwnerConductEvent item) => item.EventKind is "owner-hold-cleared" or "train-receipt-released" ||
         item.EventKind == "goal-lifecycle" && Head(item) is "TaskDispatched" or "TaskCompleted" || OwnerLandingNarration.IsLanding(item);
     internal static string Role(OwnerConductEvent item) => Field(item, "role") is "Author" or "Planner" or "Researcher" or "Developer" or "Tester" or "Reviewer"
         ? Field(item, "role")! : "Worker";

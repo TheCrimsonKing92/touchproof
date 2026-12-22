@@ -14,7 +14,7 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
     OwnerConsoleRefreshGoalSnapshots? snapshots = null,
     Func<Goal, (string? Candidate, IReadOnlyList<GoalOperationJournalEntry> Attempts)?>? candidateGate = null,
     Func<string?>? decisionsMarker = null, Func<string?>? boardMarker = null,
-    Func<string?>? epicMarker = null, OwnerConsoleRefreshPolicy? policy = null)
+    Func<string?>? epicMarker = null, OwnerConsoleRefreshPolicy? policy = null, OwnerConsoleLoopOptions? options = null)
 {
     internal const int MaxActivityItems = 100;
     internal const int RecentTerminalTitleRows = 200;
@@ -194,6 +194,8 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
         OwnerConductEvent[] observed;
         OwnerAttentionObservation[] attention;
         lock (_observationGate) { observed = _observed.ToArray(); attention = _attention.Snapshot(); }
+        var routing = new OwnerOperatorEscalationRouting(clock.GetUtcNow(),
+            (options ?? OwnerConsoleLoopOptions.Default).OperatorEscalationBound, liveness.IsRunning() == ConductorLiveness.NotRunning);
         var activity = OwnerActivityNarrator.Narrate(inputs.RecentEvents.Concat(observed)
             .Select(item => OwnerGoalLifecycleEvent.WithRole(item, _roles)), Title, out var restart,
             evidence is null ? null : item => evidence.GetValueOrDefault(item), attention, item =>
@@ -201,7 +203,7 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
                 var matches = _goals.Values.Where(goal => item.GoalId is not null &&
                     goal.Id.Value.StartsWith(item.GoalId, StringComparison.OrdinalIgnoreCase)).ToArray();
                 return matches.Length == 1 ? OwnerConsoleGoalDetailFormatter.Finding(matches[0], item) : null;
-            }, inputs.RestartContext).ToImmutableArray();
+            }, inputs.RestartContext, routing).ToImmutableArray();
         return model with { Activity = activity,
             Board = model.Board.Select(row => !row.IsForeign && !row.IsDiagnostic && _goals.TryGetValue(row.GoalId, out var goal)
                 ? row with { Priority = OwnerConsolePriorityText.Column(goal),
