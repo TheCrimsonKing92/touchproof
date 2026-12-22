@@ -118,6 +118,22 @@ public sealed class TestTamperGitReadBoundTests
     }
 
     [Fact]
+    public async Task GitDiffCompletingAfterLimitBeforeTimerDeliveryIsAnApparatusFault()
+    {
+        var clock = new GitReadClock();
+        var fault = await Assert.ThrowsAsync<TimeoutException>(() => RunCheckAsync((_, _, limit, _) =>
+        {
+            // Advance elapsed time without firing the deadline callback.
+            clock.AdvanceTimestamp(limit + TimeSpan.FromSeconds(1));
+            return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(2, ""));
+        }, clock));
+
+        Assert.Equal(
+            $"test tamper git read timed out: elapsed=121.0s; limit=120.0s; command={Commands[0]}",
+            fault.Message);
+    }
+
+    [Fact]
     public async Task CallerCancellationRemainsCancellation()
     {
         using var caller = new CancellationTokenSource();

@@ -45,8 +45,8 @@ internal sealed class TestTamperGitReadRunner(
 
             cancellationToken.ThrowIfCancellationRequested();
             var elapsed = _clock.GetElapsedTime(startedAt);
-            // An early TimedOut result retains the existing fallback. At the limit it is a read fault.
-            if (result.TimedOut && elapsed >= Limit)
+            // The runner can complete after the limit while the deadline callback is still pending.
+            if (elapsed >= Limit)
                 throw CreateTimeout(args, elapsed);
 
             return result;
