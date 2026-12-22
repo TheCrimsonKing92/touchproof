@@ -101,10 +101,35 @@ public sealed class LiveProgressEvidenceReclaimTests
 
         Assert.True(File.Exists(path));
         var decision = Assert.Single(result.Decisions, item => item.Path == path);
-        Assert.Equal(EvidenceRetentionAction.DeferredLive, decision.Action);
+        Assert.Equal(EvidenceRetentionAction.Preserved, decision.Action);
         Assert.Equal("live-progress-invocation-live", decision.Reason);
         Assert.Equal(AttemptId, decision.AttemptId);
         Assert.Equal(0L, decision.BytesReclaimed);
+    }
+
+    [Fact]
+    public void SweepWithOnlyRunningAttemptLiveProgressReportsCompleted()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var goalId = RetentionReclaimFixture.ActiveId;
+        var directory = Path.Combine(fixture.AttemptRoot(), goalId);
+        WriteAttempt(directory, goalId, running: true);
+        var stream = WriteProgress(directory, $"{AttemptId}.receipts/mtp/{Stream}", TimeSpan.Zero);
+        var heartbeat = WriteProgress(directory, AttemptId + ".heartbeat.json", StaleAge);
+        using var held = new FileStream(heartbeat, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+        var result = fixture.Run(goals: fixture.Goal(goalId, GoalStatus.Active));
+
+        Assert.Contains(" status=completed ", RunEventMaintenanceCadence.FormatArtifactRetentionReceipt(result),
+            StringComparison.Ordinal);
+        Assert.True(File.Exists(stream));
+        Assert.True(File.Exists(heartbeat));
+        var freshDecision = Assert.Single(result.Decisions, item => item.Path == stream);
+        var heldDecision = Assert.Single(result.Decisions, item => item.Path == heartbeat);
+        Assert.Equal(EvidenceRetentionAction.Preserved, freshDecision.Action);
+        Assert.Equal(EvidenceRetentionAction.Preserved, heldDecision.Action);
+        Assert.StartsWith("live-progress-invocation-live; live-progress-held-by:", heldDecision.Reason);
+        Assert.Contains($"{Environment.ProcessId}:", heldDecision.Reason);
     }
 
     [Fact]
@@ -148,14 +173,37 @@ public sealed class LiveProgressEvidenceReclaimTests
             goalId, Now.AddSeconds(1), timeout, _ => FileHandleHolderObservation.Failed("fixture-unavailable"));
 
         Assert.NotNull(unheld);
-        Assert.Equal(EvidenceRetentionAction.DeferredLive, unheld.Action);
+        Assert.Equal(EvidenceRetentionAction.Preserved, unheld.Action);
         Assert.Equal("live-progress-invocation-live", unheld.Reason);
         Assert.NotNull(held);
-        Assert.Equal(EvidenceRetentionAction.DeferredLive, held.Action);
+        Assert.Equal(EvidenceRetentionAction.Preserved, held.Action);
         Assert.Contains("123:fixture", held.Reason);
         Assert.NotNull(unavailable);
         Assert.Equal(EvidenceRetentionAction.RetainedUndecidable, unavailable.Action);
         Assert.Equal("live-progress-liveness-evidence-unavailable", unavailable.Reason);
+    }
+
+    [Fact]
+    public void EvaluatePreservesFreshRunningProgressWithoutProbingHolders()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var goalId = RetentionReclaimFixture.ActiveId;
+        var directory = Path.Combine(fixture.AttemptRoot(), goalId);
+        WriteAttempt(directory, goalId, running: true);
+        var path = WriteProgress(directory, AttemptId + ".heartbeat.json", TimeSpan.Zero);
+        var probed = false;
+
+        var decision = LiveProgressEvidenceReclaim.Evaluate(path, directory, EvidenceArtifactFamily.AcceptanceGateAttempts,
+            goalId, Now, AcceptanceCheckTimeouts.DefaultTimeout, _ =>
+            {
+                probed = true;
+                return FileHandleHolderObservation.Failed("fixture-unavailable");
+            });
+
+        Assert.NotNull(decision);
+        Assert.Equal(EvidenceRetentionAction.Preserved, decision.Action);
+        Assert.Equal("live-progress-invocation-live", decision.Reason);
+        Assert.False(probed);
     }
 
     private static void WriteAttempt(string directory, string goalId, bool running, string attemptId = AttemptId)
