@@ -983,9 +983,9 @@ public sealed class StorageRetentionMaintenanceTests
         Assert.Contains(result.Decisions, decision =>
             decision.Path == goalDirectory &&
             decision.Action == EvidenceRetentionAction.Preserved &&
-            decision.Reason == "non-terminal-evidence-unbounded-by-policy");
+            decision.Reason == "unfinished-goal-evidence-within-age-limit");
         Assert.Contains(
-            "nonTerminalUnbounded=1",
+            "unfinishedGoalBounded=1",
             RunEventMaintenanceCadence.FormatArtifactRetentionReceipt(result),
             StringComparison.Ordinal);
     }
