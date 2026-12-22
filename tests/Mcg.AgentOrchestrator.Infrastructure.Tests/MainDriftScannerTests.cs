@@ -351,8 +351,7 @@ public sealed class MainDriftScannerTests
             {
                 scannerThread = Environment.CurrentManagedThreadId;
                 scannerEntered.Set();
-                if (!releaseScanner.Wait(ScanWatchdog))
-                    throw new TimeoutException("The test did not release the first drift scan.");
+                Assert.True(releaseScanner.Wait(ScanWatchdog), "The test did not release the first drift scan.");
             }
             return NewReceipt(id, main, goal);
         });
@@ -375,6 +374,7 @@ public sealed class MainDriftScannerTests
             await first.WaitAsync(ScanWatchdog);
         }
 
+        Assert.Equal(MainRevision, fixture.Read(TestGoalId).MainRevision);
         Assert.Null(service.TryStart(MainRevision, [TestGoalId], fixture.Drain));
         await fixture.Start(service, NextMainRevision, [TestGoalId]).WaitAsync(ScanWatchdog);
 
