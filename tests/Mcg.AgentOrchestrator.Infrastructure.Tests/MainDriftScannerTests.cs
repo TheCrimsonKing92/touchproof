@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -6,6 +7,10 @@ using Xunit;
 public sealed class MainDriftScannerTests
 {
     private static readonly GoalId TestGoalId = new("main-drift");
+    private static readonly TimeSpan ScanWatchdog = TimeSpan.FromSeconds(30);
+    private const string MainRevision = "1111111111111111111111111111111111111111";
+    private const string NextMainRevision = "2222222222222222222222222222222222222222";
+    private const string GoalRevision = "3333333333333333333333333333333333333333";
 
     [Theory]
     [InlineData("unqualified")]
@@ -208,12 +213,273 @@ public sealed class MainDriftScannerTests
         Assert.False(receipt.HasDrift);
     }
 
+    [Fact]
+    public void ReceiptStoreRoundTripsConflictPathsAndCollisions()
+    {
+        using var fixture = new ReceiptFixture();
+        var expected = NewReceipt(TestGoalId, MainRevision, GoalRevision) with
+        {
+            ConflictPaths = ["src/Z.cs", "other/Quoted name.cs"],
+            Collisions =
+            [
+                new("MovedHelper", "src/Z.cs", MainRevision, "src/Caller.cs"),
+                new("OtherHelper", "src/A.cs", NextMainRevision, "src/OtherCaller.cs")
+            ]
+        };
+
+        fixture.Store.Write(expected);
+
+        var actual = fixture.Read(TestGoalId);
+        Assert.Equal(expected.GoalId, actual.GoalId);
+        Assert.Equal(expected.MainRevision, actual.MainRevision);
+        Assert.Equal(expected.GoalRevision, actual.GoalRevision);
+        Assert.Equal(expected.MergeBase, actual.MergeBase);
+        Assert.Equal<string>(expected.ConflictPaths, actual.ConflictPaths);
+        Assert.Equal<MainDriftSymbolCollision>(expected.Collisions, actual.Collisions);
+        Assert.True(actual.HasDrift);
+        using var json = JsonDocument.Parse(File.ReadAllText(fixture.ReceiptPath(TestGoalId)));
+        Assert.Equal(TestGoalId.Value, json.RootElement.GetProperty("goalId").GetString());
+    }
+
+    [Fact]
+    public void ReceiptStoreKeepsOneFilePerGoalAcrossRewrites()
+    {
+        using var fixture = new ReceiptFixture();
+        fixture.Store.Write(NewReceipt(TestGoalId, MainRevision, GoalRevision));
+        fixture.Store.Write(NewReceipt(TestGoalId, NextMainRevision, GoalRevision));
+
+        Assert.Equal(fixture.ReceiptPath(TestGoalId), Assert.Single(Directory.GetFiles(fixture.ReceiptDirectory)));
+        Assert.Equal(NextMainRevision, fixture.Read(TestGoalId).MainRevision);
+    }
+
+    [Fact]
+    public void ReceiptStoreReturnsNothingForUnknownOrCorruptReceipt()
+    {
+        using var fixture = new ReceiptFixture();
+        Assert.Null(fixture.Store.Read(TestGoalId));
+        fixture.Store.Write(NewReceipt(TestGoalId, MainRevision, GoalRevision));
+        Assert.Null(fixture.Store.Read(new GoalId("unknown")));
+
+        var path = fixture.ReceiptPath(TestGoalId);
+        var valid = File.ReadAllText(path);
+        File.WriteAllText(path, "{");
+        Assert.Null(fixture.Store.Read(TestGoalId));
+
+        File.WriteAllText(path, valid.Replace("\"conflictPaths\":[]", "\"conflictPaths\":null", StringComparison.Ordinal));
+        Assert.Null(fixture.Store.Read(TestGoalId));
+
+        File.WriteAllText(path, valid.Replace("\"main-drift\"", "\"different-goal\"", StringComparison.Ordinal));
+        Assert.Null(fixture.Store.Read(TestGoalId));
+    }
+
+    [Fact]
+    public async Task ScanServiceStoresOneReceiptPerInFlightGoalWithWorktree()
+    {
+        using var fixture = new ReceiptFixture();
+        var other = new GoalId("other-goal");
+        var noWorktree = new GoalId("no-worktree");
+        var scanned = new List<GoalId>();
+        var service = fixture.CreateService(id => id == noWorktree ? null : id.Value, (id, _, main, goal) =>
+        {
+            scanned.Add(id);
+            return NewReceipt(id, main, goal);
+        });
+
+        await fixture.Start(service, MainRevision, [TestGoalId, noWorktree, other]).WaitAsync(ScanWatchdog);
+
+        Assert.Equal(new[] { TestGoalId, other }, scanned);
+        Assert.Equal(MainRevision, fixture.Read(TestGoalId).MainRevision);
+        Assert.Equal(GoalRevision, fixture.Read(other).GoalRevision);
+        Assert.Null(fixture.Store.Read(noWorktree));
+        Assert.Equal(2, Directory.GetFiles(fixture.ReceiptDirectory).Length);
+    }
+
+    [Fact]
+    public async Task ScanServiceSkipsScannerWhenStoredReceiptMatchesBothRevisions()
+    {
+        using var fixture = new ReceiptFixture();
+        fixture.Store.Write(NewReceipt(TestGoalId, MainRevision, GoalRevision));
+        var calls = 0;
+        MainDriftReceipt Scan(GoalId id, string worktree, string main, string goal)
+        {
+            calls++;
+            return NewReceipt(id, main, goal);
+        }
+
+        var matching = fixture.CreateService(id => id.Value, Scan);
+        await fixture.Start(matching, MainRevision, [TestGoalId]).WaitAsync(ScanWatchdog);
+        Assert.Equal(0, calls);
+
+        // A fresh service can schedule the same main revision against persisted receipts.
+        const string advancedGoal = "4444444444444444444444444444444444444444";
+        var changedGoal = fixture.CreateService(id => id.Value, Scan, (_, _) => advancedGoal);
+        await fixture.Start(changedGoal, MainRevision, [TestGoalId]).WaitAsync(ScanWatchdog);
+        Assert.Equal(1, calls);
+        Assert.Equal(advancedGoal, fixture.Read(TestGoalId).GoalRevision);
+    }
+
+    [Fact]
+    public async Task ScanServiceRemovesReceiptsForTerminalOrWorktreeLessGoals()
+    {
+        using var fixture = new ReceiptFixture();
+        var terminal = new GoalId("terminal-goal");
+        var lostWorktree = new GoalId("lost-worktree");
+        foreach (var id in new[] { terminal, lostWorktree, TestGoalId })
+            fixture.Store.Write(NewReceipt(id, MainRevision, GoalRevision));
+
+        var service = fixture.CreateService(id => id == lostWorktree ? null : id.Value,
+            (id, _, main, goal) => NewReceipt(id, main, goal));
+        await fixture.Start(service, NextMainRevision, [lostWorktree, TestGoalId]).WaitAsync(ScanWatchdog);
+
+        Assert.Null(fixture.Store.Read(terminal));
+        Assert.Null(fixture.Store.Read(lostWorktree));
+        Assert.Equal(fixture.ReceiptPath(TestGoalId), Assert.Single(Directory.GetFiles(fixture.ReceiptDirectory)));
+        Assert.Equal(NextMainRevision, fixture.Read(TestGoalId).MainRevision);
+    }
+
+    [Fact]
+    public async Task ScanServiceStartsOffTickOnlyForNewMainRevisionAfterPreviousScanFinishes()
+    {
+        using var fixture = new ReceiptFixture();
+        using var scannerEntered = new ManualResetEventSlim();
+        using var releaseScanner = new ManualResetEventSlim();
+        var scannerThread = 0;
+        var calls = 0;
+        var service = fixture.CreateService(id => id.Value, (id, _, main, goal) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                scannerThread = Environment.CurrentManagedThreadId;
+                scannerEntered.Set();
+                Assert.True(releaseScanner.Wait(ScanWatchdog), "The test did not release the first drift scan.");
+            }
+            return NewReceipt(id, main, goal);
+        });
+
+        var callerThread = Environment.CurrentManagedThreadId;
+        var first = fixture.Start(service, MainRevision, [TestGoalId]);
+        try
+        {
+            Assert.True(scannerEntered.Wait(ScanWatchdog), "The first drift scan did not enter the scanner.");
+            Assert.NotEqual(callerThread, scannerThread);
+            Assert.False(first.IsCompleted);
+            Assert.Same(first, Assert.Single(fixture.Drain.Tasks));
+            Assert.Null(service.TryStart(MainRevision, [TestGoalId], fixture.Drain));
+            Assert.Null(service.TryStart(NextMainRevision, [TestGoalId], fixture.Drain));
+            Assert.Equal(1, Volatile.Read(ref calls));
+        }
+        finally
+        {
+            releaseScanner.Set();
+            await first.WaitAsync(ScanWatchdog);
+        }
+
+        Assert.Equal(MainRevision, fixture.Read(TestGoalId).MainRevision);
+        Assert.Null(service.TryStart(MainRevision, [TestGoalId], fixture.Drain));
+        await fixture.Start(service, NextMainRevision, [TestGoalId]).WaitAsync(ScanWatchdog);
+
+        Assert.Equal(2, calls);
+        Assert.Equal(NextMainRevision, fixture.Read(TestGoalId).MainRevision);
+    }
+
+    [Fact]
+    public async Task ScanServiceIsolatesOneGoalScannerFailureAndLogsOneLine()
+    {
+        using var fixture = new ReceiptFixture();
+        var broken = new GoalId("broken-goal");
+        var next = new GoalId("next-goal");
+        fixture.Store.Write(NewReceipt(broken, MainRevision, GoalRevision));
+        var original = File.ReadAllText(fixture.ReceiptPath(broken));
+        var service = fixture.CreateService(id => id.Value, (id, _, main, goal) => id == broken
+            ? throw new InvalidOperationException("Scanner failed for this goal.")
+            : NewReceipt(id, main, goal));
+
+        var scan = fixture.Start(service, NextMainRevision, [TestGoalId, broken, next]);
+        Assert.Equal(PostLandingCanaryDisposition.NotTriggered, await scan.WaitAsync(ScanWatchdog));
+
+        Assert.Equal(original, File.ReadAllText(fixture.ReceiptPath(broken)));
+        Assert.Equal(NextMainRevision, fixture.Read(TestGoalId).MainRevision);
+        Assert.Equal(NextMainRevision, fixture.Read(next).MainRevision);
+        using var entry = JsonDocument.Parse(Assert.Single(File.ReadAllLines(fixture.LogPath)));
+        Assert.Equal("main-drift-scan", entry.RootElement.GetProperty("eventKind").GetString());
+        Assert.Equal(broken.Value, entry.RootElement.GetProperty("goalId").GetString());
+        Assert.Contains("Scanner failed for this goal.", entry.RootElement.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task ScanServiceStoresNoDriftReceiptWhenMainHasNoCommitsBeyondMergeBase()
+    {
+        using var fixture = new ReceiptFixture();
+        using var repo = new Repository();
+        repo.Write("Original.cs", "class Original { }\n");
+        var main = repo.Commit("Branch point");
+        var worktree = GoalWorktrees.WorktreePath(repo.Root, TestGoalId);
+        Directory.CreateDirectory(Path.GetDirectoryName(worktree)!);
+        repo.Git("worktree", "add", "-b", GoalWorktrees.BranchName(TestGoalId), worktree, main);
+        File.WriteAllText(Path.Combine(worktree, "Goal.cs"), "class GoalChange { }\n");
+        repo.Git("-C", worktree, "add", "Goal.cs");
+        repo.Git("-C", worktree, "commit", "-m", "Advance goal only");
+        var goal = repo.Git("-C", worktree, "rev-parse", "HEAD");
+        Assert.NotEqual(main, goal);
+        Assert.Equal(worktree, GoalWorktrees.TryResolve(repo.Root, TestGoalId));
+
+        var workspace = OrchestratorWorkspace.ForDirectory(repo.Root) with
+        {
+            OrchestratorDirectory = fixture.Root,
+            LogDirectory = fixture.Root,
+            IntegrationBranch = "main"
+        };
+        var service = MainDriftScanService.ForWorkspace(workspace);
+        await fixture.Start(service, main, [TestGoalId]).WaitAsync(ScanWatchdog);
+
+        var receipt = fixture.Read(TestGoalId);
+        Assert.Equal(main, receipt.MainRevision);
+        Assert.Equal(goal, receipt.GoalRevision);
+        Assert.Equal(main, receipt.MergeBase);
+        Assert.False(receipt.HasDrift);
+        Assert.Empty(receipt.ConflictPaths);
+        Assert.Empty(receipt.Collisions);
+    }
+
+    private static MainDriftReceipt NewReceipt(GoalId id, string main, string goal) =>
+        new(id, main, goal, "5555555555555555555555555555555555555555", [], []);
+
+    private sealed class ReceiptFixture : IDisposable
+    {
+        public string Root { get; } = InfrastructureTestSupport.CreateTempDirectory();
+        public MainDriftReceiptStore Store { get; }
+        public CanaryLoopDrain Drain { get; } = new(null, ScanWatchdog, TimeSpan.Zero, TimeProvider.System, _ => { });
+        public string ReceiptDirectory => Path.Combine(Root, "main-drift-receipts");
+        public string LogPath => Path.Combine(Root, "conduct-events.log");
+
+        public ReceiptFixture() => Store = new MainDriftReceiptStore(Root);
+
+        public string ReceiptPath(GoalId id) => Path.Combine(ReceiptDirectory, id.Value + ".json");
+
+        public MainDriftReceipt Read(GoalId id) => Assert.IsType<MainDriftReceipt>(Store.Read(id));
+
+        public MainDriftScanService CreateService(Func<GoalId, string?> worktree,
+            Func<GoalId, string, string, string, MainDriftReceipt> scan,
+            Func<GoalId, string, string>? revision = null) =>
+            new(Store, LogPath, worktree, revision ?? ((_, _) => GoalRevision), scan);
+
+        public Task<PostLandingCanaryDisposition> Start(MainDriftScanService service, string main, GoalId[] goals)
+        {
+            var scan = service.TryStart(main, goals, Drain);
+            Assert.NotNull(scan);
+            return scan;
+        }
+
+        public void Dispose() => RecursiveDirectoryRemoval.Delete(Root);
+    }
+
     private sealed record Incident(
         string OldOwner, string NewOwner, string Members, string OldUse, string NewUse, string[] Identifiers);
 
     private sealed class Repository : IDisposable
     {
         private readonly string root = InfrastructureTestSupport.CreateTempDirectory();
+        public string Root => root;
 
         public Repository()
         {
