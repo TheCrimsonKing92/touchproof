@@ -1,0 +1,103 @@
+Landing-repair warm-seed Git launch census
+
+Candidate base: 357a9a617e008b43ca8695eda84110682a157247, with the census instrumentation in this change.
+Worker build invocation: 78422dc95c7641c8bd8f48a78cce6974
+Replay: MultiRepositoryLandingRepairLaunchBudgetTests.LandingRepairCases_WarmSeed_ReportsRealGitLaunches
+Managed runner: one passed test. TRX SHA-256: 70ae10b5d9c47d59333cc1544f3064073e1be2593b89f43f8003c1a449c131e1
+All 18 pinned cases were discovered among 19 replayed cases.
+The replay launched Git 1017 times, including 87 rev-parse launches. Reduction from baseline: 335 launches.
+
+GitLaunches MultiRepositoryLandingRepairTests.Run_CandidateMovesBeforePublication_RestartsWithItsNewWork = 55
+  rev-parse --absolute-git-dir = 1
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_CompensatedTuple_RebuildsCandidateAndRequiresRegating = 81
+  rev-parse --show-toplevel = 2
+  rev-parse --verify --quiet HEAD^{commit} = 1
+  rev-parse --verify HEAD^{commit} = 1
+  rev-parse --verify main = 1
+  rev-parse refs/heads/main = 4
+GitLaunches MultiRepositoryLandingRepairTests.Run_ConflictCleanupFails_RetainsNamedReasonAndCanRetry = 36
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_EmptyCompensation_ClearsRecoveryWithoutGitMutation = 36
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_InterruptedPreparation_RestartsFromUntouchedCandidate = 37
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_LaterRepositoryFails_RetainsEarlierRebuildForResume = 164
+  rev-parse --is-inside-work-tree = 1
+  rev-parse --verify --quiet HEAD^{commit} = 1
+  rev-parse --verify --quiet refs/heads/goal/0123f5ab = 1
+  rev-parse --verify --quiet refs/heads/integration = 1
+  rev-parse --verify HEAD = 1
+  rev-parse --verify HEAD^{commit} = 1
+  rev-parse --verify refs/heads/goal/0123f5ab = 1
+  rev-parse HEAD = 4
+  rev-parse goal/0123f5ab = 2
+  rev-parse main = 1
+  rev-parse refs/heads/goal/0123f5ab = 2
+  rev-parse refs/heads/goal/0123f5ab--repo-r-63726f737377616c6b = 2
+  rev-parse refs/heads/main = 9
+GitLaunches MultiRepositoryLandingRepairTests.Run_MandatoryRefusal_LeavesRefsWorktreesAndRecordsUnchanged(false, "no-failure-record") = 38
+  rev-parse --verify --quiet HEAD^{commit} = 1
+  rev-parse refs/heads/main = 2
+GitLaunches MultiRepositoryLandingRepairTests.Run_MandatoryRefusal_LeavesRefsWorktreesAndRecordsUnchanged(true, "manual-repair-required") = 38
+  rev-parse --verify --quiet HEAD^{commit} = 1
+  rev-parse refs/heads/main = 2
+GitLaunches MultiRepositoryLandingRepairTests.Run_MultipleCompensations_UndoesThemInReverseApplicationOrder = 44
+  rev-parse --verify --quiet HEAD^{commit} = 1
+  rev-parse --verify HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_PublicationInterrupted_ResumesWithoutDoubleRevert(false, false) = 37
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_PublicationInterrupted_ResumesWithoutDoubleRevert(false, true) = 38
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_PublicationInterrupted_ResumesWithoutDoubleRevert(true, false) = 34
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_PublicationInterrupted_ResumesWithoutDoubleRevert(true, true) = 35
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_RevertConflict_PreservesCandidateAndCanRetry = 39
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_RevertConflict_ResolvedCandidateCanRetry = 40
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_UnsafeInputs_RefusesBeforeMutation("branch", "repository-unavailable") = 42
+  rev-parse --verify --quiet HEAD^{commit} = 1
+  rev-parse --verify refs/heads/goal/e5c84904--repo-r-63726f737377616c6b = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_UnsafeInputs_RefusesBeforeMutation("commit", "repository-unavailable") = 39
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Run_UnsafeInputs_RefusesBeforeMutation("dirty", "workspace-dirty") = 42
+  rev-parse --verify --quiet HEAD^{commit} = 1
+GitLaunches MultiRepositoryLandingRepairTests.Setup_CompensatedTuple_MatchesConductorFailure = 142
+  rev-parse --show-toplevel = 2
+  rev-parse --verify --quiet HEAD^{commit} = 2
+  rev-parse --verify HEAD^{commit} = 1
+  rev-parse --verify main = 1
+  rev-parse <object-id>^{tree} = 2
+  rev-parse HEAD = 2
+  rev-parse main^ = 2
+  rev-parse main^{tree} = 4
+  rev-parse refs/heads/goal/1ac32251 = 2
+  rev-parse refs/heads/goal/1ac32251--repo-r-63726f737377616c6b = 2
+  rev-parse refs/heads/main = 8
+GitLaunches MultiRepositoryLandingRepairTests total = 1017; cases = 19
+rev-parse totals by form
+  rev-parse --absolute-git-dir = 1
+  rev-parse --is-inside-work-tree = 1
+  rev-parse --show-toplevel = 4
+  rev-parse --verify --quiet HEAD^{commit} = 20
+  rev-parse --verify --quiet refs/heads/goal/0123f5ab = 1
+  rev-parse --verify --quiet refs/heads/integration = 1
+  rev-parse --verify HEAD = 1
+  rev-parse --verify HEAD^{commit} = 4
+  rev-parse --verify main = 2
+  rev-parse --verify refs/heads/goal/0123f5ab = 1
+  rev-parse --verify refs/heads/goal/e5c84904--repo-r-63726f737377616c6b = 1
+  rev-parse <object-id>^{tree} = 2
+  rev-parse HEAD = 6
+  rev-parse goal/0123f5ab = 2
+  rev-parse main = 1
+  rev-parse main^ = 2
+  rev-parse main^{tree} = 4
+  rev-parse refs/heads/goal/0123f5ab = 2
+  rev-parse refs/heads/goal/0123f5ab--repo-r-63726f737377616c6b = 2
+  rev-parse refs/heads/goal/1ac32251 = 2
+  rev-parse refs/heads/goal/1ac32251--repo-r-63726f737377616c6b = 2
+  rev-parse refs/heads/main = 25
+Baseline 2baa20854: 1,352 real git launches

@@ -85,7 +85,8 @@ internal sealed class GitRevisionReader : IDisposable
 
     private static bool TryConfirmWorkTree(string directory, Func<string, string?> environment,
         GitLookupDirectoryProbe probe, out string confirmedRoot, out string confirmedGitDirectory,
-        out string confirmedCommonDirectory, bool allowIdentityConfiguration)
+        out string confirmedCommonDirectory, bool allowIdentityConfiguration,
+        GitConfigProofRelaxation configRelaxation = default)
     {
         confirmedRoot = confirmedGitDirectory = confirmedCommonDirectory = string.Empty;
         ArgumentNullException.ThrowIfNull(environment);
@@ -133,7 +134,9 @@ internal sealed class GitRevisionReader : IDisposable
                         !Directory.Exists(Path.Combine(commonDirectory, "objects")) ||
                         !Directory.Exists(Path.Combine(commonDirectory, "refs")) ||
                         !HasConclusiveWorkTreeConfig(Path.Combine(commonDirectory, "config"), out _,
-                            allowIdentityConfiguration, Path.Combine(gitDirectory, "config.worktree"))) return false;
+                            allowIdentityConfiguration, Path.Combine(gitDirectory, "config.worktree"),
+                            ConfirmConfigRelaxation(current.FullName, gitDirectory, commonDirectory, configRelaxation)))
+                        return false;
 
                     if (OperatingSystem.IsWindows())
                     {
@@ -306,16 +309,19 @@ internal sealed class GitRevisionReader : IDisposable
 
     // Shared layout policy for both positive ref reads and the absence proof.
     internal static bool TryLocateRefStore(string directory, Func<string, string?> environment,
-        out string gitDirectory, out string commonDirectory, bool allowIdentityConfiguration = true)
-        => TryLocateRefStore(directory, environment, new GitLookupDirectoryProbe(), out gitDirectory, out commonDirectory, allowIdentityConfiguration);
+        out string gitDirectory, out string commonDirectory, bool allowIdentityConfiguration = true,
+        GitConfigProofRelaxation configRelaxation = default)
+        => TryLocateRefStore(directory, environment, new GitLookupDirectoryProbe(), out gitDirectory,
+            out commonDirectory, allowIdentityConfiguration, configRelaxation);
 
     // Test seam: the caller supplies a fresh probe owned by this invocation only.
     internal static bool TryLocateRefStore(string directory, Func<string, string?> environment,
-        GitLookupDirectoryProbe probe, out string gitDirectory, out string commonDirectory, bool allowIdentityConfiguration = true)
+        GitLookupDirectoryProbe probe, out string gitDirectory, out string commonDirectory,
+        bool allowIdentityConfiguration = true, GitConfigProofRelaxation configRelaxation = default)
     {
         gitDirectory = commonDirectory = string.Empty;
         if (!TryConfirmWorkTree(directory, environment, probe, out var root, out var confirmedGit,
-            out var confirmedCommon, allowIdentityConfiguration)) return false;
+            out var confirmedCommon, allowIdentityConfiguration, configRelaxation)) return false;
         // Worktree confirmation permits nested directories; this proof requires the root entry.
         if (!string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)),
             Path.TrimEndingDirectorySeparator(root), StringComparison.Ordinal)) return false;
@@ -357,8 +363,22 @@ internal sealed class GitRevisionReader : IDisposable
     private static bool HasConclusiveWorkTreeConfig(string path) => HasConclusiveWorkTreeConfig(path, out _);
 
     internal static bool HasConclusiveWorkTreeConfig(string path, out int objectIdLength,
-        bool allowIdentityConfiguration = true, string? worktreeConfigPath = null)
-        => GitRefStoreReader.HasConclusiveWorkTreeConfig(path, out objectIdLength, allowIdentityConfiguration, worktreeConfigPath);
+        bool allowIdentityConfiguration = true, string? worktreeConfigPath = null,
+        GitConfigProofRelaxation configRelaxation = default)
+        => GitRefStoreReader.HasConclusiveWorkTreeConfig(path, out objectIdLength, allowIdentityConfiguration,
+            worktreeConfigPath, configRelaxation: configRelaxation);
+
+    internal static GitConfigProofRelaxation ConfirmConfigRelaxation(string root, string gitDirectory,
+        string commonDirectory, GitConfigProofRelaxation configRelaxation)
+    {
+        if (!configRelaxation.AcceptBareForLinkedWorktree) return configRelaxation;
+        var entry = Path.Combine(root, ".git");
+        var linked = gitDirectory != commonDirectory && File.Exists(entry) &&
+            Directory.GetParent(gitDirectory)?.Parent?.FullName == commonDirectory &&
+            ReadBranchMetadataLine(Path.Combine(gitDirectory, "gitdir")) is { } back &&
+            Path.GetFullPath(back, gitDirectory) == entry;
+        return configRelaxation with { AcceptBareForLinkedWorktree = linked };
+    }
 
     internal static string? ReadBranchMetadataLine(string path) => GitRefStoreReader.ReadBranchMetadataLine(path);
 

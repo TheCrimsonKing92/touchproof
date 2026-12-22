@@ -126,6 +126,7 @@ public sealed class GuardShapedTestClassificationArchitectureTests
         new("MergeTrainReceiptTransitionModelTests", "Replays the documented merge-train receipt state model."),
         new("MergeTrainReceiptTransitionOwnershipTests", "Checks update ownership in the named receipt transition source."),
         new("MtpTestRunnerBuildOverlapTests", "Checks node reuse and server options in the test runner scripts."),
+        new(nameof(MultiRepositoryLandingRepairLaunchBudgetTests), "Validates the checked-in landing-repair census alongside the scoped launch-budget replay."),
         new("MultiRepositoryRunbookContractTests", "Checks the repair contract in the multi-repository runbook section."),
         new("NextActionCommandAdviceCharacterizationTests", "Pins the next-action advice extraction to its owner and former caller."),
         new("OperatorInboxTextViewCharacterizationTests", "Pins the operator inbox view extraction to its owner and former caller."),
