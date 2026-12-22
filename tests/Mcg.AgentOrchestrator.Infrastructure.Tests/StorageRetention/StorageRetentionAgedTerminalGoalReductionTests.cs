@@ -130,6 +130,38 @@ public sealed class StorageRetentionAgedTerminalGoalReductionTests
     }
 
     [Xunit.Theory]
+    [Xunit.InlineData(GateStore, true)]
+    [Xunit.InlineData(ReviewStore, true)]
+    [Xunit.InlineData(GateStore, false)]
+    [Xunit.InlineData(ReviewStore, false)]
+    public void FailedGoalPastUnfinishedLimitStillReclaimsOlderUnprotectedAttempt(string store, bool finalHasTrx)
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var older = WriteAttempt(fixture, store, "older", 1, startedDays: 30);
+        var final = WriteAttempt(fixture, store, "final", 2, declareTrx: finalHasTrx);
+        if (!finalHasTrx)
+            File.Delete(final.Trx);
+        File.SetLastWriteTimeUtc(older.Result, Now.AddDays(-30).UtcDateTime);
+        var directory = Path.Combine(fixture.AttemptRoot(store), GoalId);
+        var unattributed = fixture.WriteAgedFile(Path.Combine(directory, "unattributed.log"), 30);
+
+        var result = fixture.Run(null, fixture.Goal(GoalId, GoalStatus.Failed));
+
+        Assert.False(File.Exists(older.Trx));
+        Assert.True(File.Exists(older.Trx + ".test-identities.json"));
+        Assert.Null(FinishedAttemptSummaryReader.TryRead(directory, older.Id));
+        Assert.False(File.Exists(older.Result));
+        Assert.Contains(result.Decisions, decision => decision.Path == older.Result &&
+            decision.Action == EvidenceRetentionAction.Deleted && decision.Reason == "past-age-bound" &&
+            decision.AttemptId == older.Id);
+        Assert.False(File.Exists(unattributed));
+        Assert.Contains(result.Decisions, decision => decision.Path == unattributed &&
+            decision.Action == EvidenceRetentionAction.Deleted && decision.Reason == "past-age-bound");
+        if (finalHasTrx)
+            AssertReduced(result, directory, final, "Example.Passes");
+    }
+
+    [Xunit.Theory]
     [Xunit.InlineData(GoalStatus.Active)]
     [Xunit.InlineData(GoalStatus.Failed)]
     public void UnfinishedGoalInsideLimitKeepsEveryFile(GoalStatus status)

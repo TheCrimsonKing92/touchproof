@@ -1312,11 +1312,12 @@ internal static partial class StorageRetentionMaintenance
             }
 
             var protectedAttemptIds = EvidenceRetentionPolicy.ProtectedAttemptIds(attempts);
+            var requiresSummaryForReclaim = !goal.IsTerminal && pastUnfinishedLimit;
             var finishedReductions = pastVerboseWindow || pastUnfinishedLimit
                 ? PrepareFinishedAttemptSummaries(root, goalDirectory, family, goal, attempts, protectedAttemptIds,
                     retainedMtpAttemptOwnerKeys, pastTerminalWindow, pastUnfinishedLimit, ownerRecords, attemptDecisions)
                 : null;
-            if (pastUnfinishedLimit && finishedReductions is null)
+            if (requiresSummaryForReclaim && finishedReductions is null)
             {
                 PreserveUnfinishedDirectory(UnfinishedEvidenceUnreducible);
                 return;
@@ -1401,7 +1402,7 @@ internal static partial class StorageRetentionMaintenance
                     continue;
                 }
 
-                if (pastUnfinishedLimit && summaryStamp is null)
+                if (requiresSummaryForReclaim && summaryStamp is null)
                 {
                     PreserveUnsummarizedFile(trxPath, owner);
                     continue;
@@ -1560,7 +1561,7 @@ internal static partial class StorageRetentionMaintenance
                     continue;
                 }
 
-                if (pastUnfinishedLimit && summaryStamp is null)
+                if (requiresSummaryForReclaim && summaryStamp is null)
                 {
                     // TRX has its own verdict above, including missing or ambiguous ownership.
                     if (!FinishedAttemptEvidenceSummary.IsTrx(path))

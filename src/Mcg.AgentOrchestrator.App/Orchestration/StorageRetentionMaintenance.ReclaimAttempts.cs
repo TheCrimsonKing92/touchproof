@@ -189,9 +189,12 @@ internal static partial class StorageRetentionMaintenance
     {
         var isPreReview = family == EvidenceArtifactFamily.PreReviewEvidenceAttempts;
         var eligibleAttempts = attempts.Where(attempt =>
-            !retainedMtpAttemptOwnerKeys.Contains(AttemptOwnerKey(goal.GoalId, attempt.AttemptId)) &&
-            (pastUnfinishedLimit || !isPreReview || !protectedAttemptIds.Contains(attempt.AttemptId)) &&
-            (!pastTerminalWindow || protectedAttemptIds.Contains(attempt.AttemptId))).ToArray();
+        {
+            var isProtected = protectedAttemptIds.Contains(attempt.AttemptId);
+            return !retainedMtpAttemptOwnerKeys.Contains(AttemptOwnerKey(goal.GoalId, attempt.AttemptId)) &&
+                (pastUnfinishedLimit ? !goal.IsTerminal || isProtected : !isPreReview || !isProtected) &&
+                (!pastTerminalWindow || isProtected);
+        }).ToArray();
         if ((isPreReview || pastUnfinishedLimit) && eligibleAttempts.Length == 0)
             return null;
 
