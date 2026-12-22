@@ -514,6 +514,29 @@ internal static class FocusedEvidenceExecution
             return InconclusiveBaseline("baseline merge-base could not be resolved");
         }
 
+        var requestedBaseline = baselineSha.Trim();
+        var candidateHeadRead = GitCli.Run(candidateWorktreePath, GitCli.DefaultTimeoutMilliseconds,
+            "rev-parse", "--verify", "HEAD");
+        var candidateHead = candidateHeadRead.Output.Trim();
+        if (!candidateHeadRead.Succeeded || candidateHeadRead.DrainTimedOut || candidateHead.Length == 0)
+        {
+            return InconclusiveBaseline(
+                $"candidate worktree HEAD could not be resolved for comparison with baseline commit {requestedBaseline}",
+                requestedBaseline);
+        }
+
+        var baselineRead = GitCli.Run(candidateWorktreePath, GitCli.DefaultTimeoutMilliseconds,
+            "rev-parse", "--verify", "--quiet", "--end-of-options", $"{requestedBaseline}^{{commit}}");
+        var baselineIdentity = baselineRead.Succeeded && !baselineRead.DrainTimedOut
+            ? baselineRead.Output.Trim()
+            : requestedBaseline;
+        if (string.Equals(baselineIdentity, candidateHead, StringComparison.OrdinalIgnoreCase))
+        {
+            return InconclusiveBaseline(
+                $"requested baseline {requestedBaseline} resolves to the candidate commit {candidateHead}",
+                candidateHead);
+        }
+
         var baselineRoot = getFocusedEvidenceBaselineRoot();
         Directory.CreateDirectory(baselineRoot);
         var baselinePath = Path.Combine(
@@ -541,7 +564,7 @@ internal static class FocusedEvidenceExecution
 
             var executedSha = GoalAcceptanceVerifier.ResolveGitScalar(baselinePath, "rev-parse", "HEAD");
             if (string.IsNullOrWhiteSpace(executedSha) ||
-                !string.Equals(executedSha, baselineSha.Trim(), StringComparison.OrdinalIgnoreCase))
+                !string.Equals(executedSha, requestedBaseline, StringComparison.OrdinalIgnoreCase))
             {
                 return InconclusiveBaseline(
                     $"baseline worktree HEAD {executedSha ?? "unavailable"} does not match requested commit {baselineSha}",

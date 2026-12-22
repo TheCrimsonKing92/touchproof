@@ -505,6 +505,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedEvidence : 
             AssertGitSucceeded(root, "config", "user.name", "Attribution Cap Fixture");
             AssertGitSucceeded(root, "add", ".");
             AssertGitSucceeded(root, "commit", "-m", "baseline");
+            AssertGitSucceeded(root, "checkout", "-b", "goal/attribution-cap");
+            AssertGitSucceeded(root, "commit", "--allow-empty", "-m", "candidate");
             var verifier = new GoalAcceptanceVerifier((args, _, _, _) =>
             {
                 if (IsMtpExecutableCall(args, "Mcg.AgentOrchestrator.Infrastructure.Tests"))
@@ -612,6 +614,8 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsFocusedEvidence : 
             AssertGitSucceeded(root, "config", "user.name", "Gate Cap Fixture");
             AssertGitSucceeded(root, "add", ".");
             AssertGitSucceeded(root, "commit", "-m", "baseline");
+            AssertGitSucceeded(root, "checkout", "-b", "goal/attribution-cap");
+            AssertGitSucceeded(root, "commit", "--allow-empty", "-m", "candidate");
             var verifier = new GoalAcceptanceVerifier((args, workingDirectory, _, _) =>
             {
                 if (args is ["dotnet", "build", ..] &&
