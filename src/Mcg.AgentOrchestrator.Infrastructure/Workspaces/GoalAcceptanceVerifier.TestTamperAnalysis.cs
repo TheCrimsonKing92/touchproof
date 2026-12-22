@@ -38,17 +38,13 @@ internal static class TestTamperAnalysis
         string worktreePath,
         string integrationBranch,
         IReadOnlyList<string> sanctionedRemovedTests,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeProvider? timeProvider = null)
     {
         const string CheckName = "test tamper guard";
 
-        string[] diffArgs = [.. DiffBaseArgs(integrationBranch)];
-
-        var result = await runner(
-            diffArgs,
-            worktreePath,
-            engineSettings.ResolveCheckTimeout(null),
-            cancellationToken).ConfigureAwait(false);
+        var git = new TestTamperGitReadRunner(runner, worktreePath, engineSettings, cancellationToken, timeProvider);
+        var result = await git.RunAsync(DiffBaseArgs(integrationBranch)).ConfigureAwait(false);
 
         if (result.ExitCode != 0)
             return new AcceptanceCheckResult(CheckName, true, 0, null, Advisory: true, ResultSummary: "diff unavailable");
@@ -59,8 +55,7 @@ internal static class TestTamperAnalysis
         var names = PossibleHelperNames(patches, lines);
         var sources = names.Count == 0 || result.CaptureLimited
             ? null
-            : await ReadBaseTestSourcesAsync(args => runner(
-                args, worktreePath, engineSettings.ResolveCheckTimeout(null), cancellationToken),
+            : await ReadBaseTestSourcesAsync(git.RunAsync,
                 integrationBranch, diff, patches, names, lines).ConfigureAwait(false);
         var analysis = AnalyzeTestFileDiff(lines, sanctionedRemovedTests, patches, names, sources);
         var degradationCount = analysis.Degradations.Count;
