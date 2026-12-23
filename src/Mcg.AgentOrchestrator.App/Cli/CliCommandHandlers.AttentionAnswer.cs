@@ -13,7 +13,7 @@ internal static partial class CliCommandHandlers
     internal static bool HandleAttentionAnswer(IReadOnlyList<string> parts, CollaborationItemStore store,
         Func<string, CollaborationItem?, CliExecutionContext> loadContext)
     {
-        parts = AttentionAnswerMetadata.StripBriefEdits(parts, out var scopeGrant, out var criterionOwnerMapping);
+        parts = AttentionAnswerMetadata.StripBriefEdits(parts, out var scopeGrant, out var allListed, out var criterionOwnerMapping);
         parts = OperatorIntentSubmissionOutput.StripJsonFlag(parts, out var emitAgentReadEnvelope);
         parts = OperatorIntentSubmissionWait.Strip(parts, out var waitSeconds);
         if (waitSeconds.HasValue && emitAgentReadEnvelope)
@@ -87,15 +87,15 @@ internal static partial class CliCommandHandlers
         }
 
     Submit:
-        AttentionAnswerMetadata.ValidateAnswerMetadata(context, goal!, target, scopeGrant, amendmentDisposition,
+        AttentionAnswerMetadata.ValidateAnswerMetadata(context, goal!, target, scopeGrant, allListed, humanRequest, amendmentDisposition,
             clarification, criterionOwnerMapping, verdict, route, answer);
-        AttentionAnswerMetadata.RequireAmendmentAdmission(context, goal!, humanRequest, amendmentDisposition, scopeGrant is not null);
+        AttentionAnswerMetadata.RequireAmendmentAdmission(context, goal!, humanRequest, amendmentDisposition, scopeGrant is not null || allListed is not null);
         var attribution = CliPersistentStateRunner.ResolveOperatorIntentAttribution(
             parts, CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli);
         var intentId = Guid.NewGuid().ToString("N");
         var payload = new AnswerOperatorIntentPayload(target.Kind, target.Id, goal!.Id.Value, answer,
             attribution.ActorKind, AttentionAnswerMetadata.GetAnswerEvidence(parts), GetFlagValue(parts, "--precedent"),
-            route, cause, amendmentDisposition, scopeGrant, criterionOwnerMapping, Verdict: verdict);
+            route, cause, amendmentDisposition, scopeGrant, criterionOwnerMapping, Verdict: verdict, ScopeGrantAllListed: allListed);
         var intent = new OperatorIntentRecord(
             intentId, GetFlagValue(parts, "--idempotency-key") ?? intentId,
             OperatorIntentVerbs.Answer, goal.Id.Value, TaskId: null,

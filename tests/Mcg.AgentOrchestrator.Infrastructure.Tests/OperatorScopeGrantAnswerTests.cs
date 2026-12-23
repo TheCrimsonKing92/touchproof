@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -416,6 +417,196 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
         Assert.StartsWith("grant-category-unsupported: Planner amendment", error.Message);
         Assert.Empty(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
         Assert.Equal(originalBrief, fixture.Goal.AuthoritativeBrief);
+        Assert.False(fixture.Request.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Accept_with_all_listed_grants_fifteen_paths_in_one_revision()
+    {
+        var paths = Enumerable.Range(1, 15).Select(index => $"tests/Focused{index}.cs").ToArray();
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: ScopeList(paths), kind: "scope_grant");
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateListedFiles(workspace, paths);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var before = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(paths, PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(fixture.Request.Amendment!));
+
+        SubmitAllListed(fixture, workspace);
+
+        var pending = Assert.Single(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(OperatorIntentStatus.Pending, pending.Status);
+        Assert.Equal(before, fixture.Goal.AuthoritativeBrief);
+        var coordinator = OperatorIntentCoordinator.CreateDefault(workspace);
+        Assert.True(coordinator.ExecutePending(fixture.Kernel, fixture.Goal).MutatedGoalState);
+        coordinator.CompletePersisted([fixture.Goal.Id]);
+
+        var brief = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(OperatorIntentStatus.Applied, (await intents.GetAsync(pending.Id))!.Status);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, fixture.Request.AuthoritativeAnswer!.AmendmentDisposition);
+        Assert.Equal(before.Version + 1, brief.Version);
+        Assert.Single(fixture.Goal.Timeline, entry => entry.Kind == ProgressKind.GoalBriefRevised);
+        var scopeLines = string.Join('\n', paths.Select(path => $"- `{path}` — {Purpose}"));
+        Assert.Equal(before.Text.Replace("\n\n## Verification", $"\n{scopeLines}\n\n## Verification", StringComparison.Ordinal), brief.Text);
+        Assert.True(PlannerBriefAmendmentBriefEditor.HasSameDeclaredSection(before.Text, brief.Text));
+    }
+
+    [Theory]
+    [InlineData("grant-conflict", "--amendment", "accept", "--grant-purpose", Purpose, "--grant-file", PathInScope)]
+    [InlineData("grant-conflict", "--amendment", "accept", "--grant-purpose", Purpose, "--grant-new")]
+    [InlineData("grant-incomplete", "--amendment", "accept")]
+    [InlineData("empty-purpose", "--amendment", "accept", "--grant-purpose", "  ")]
+    [InlineData("grant-repeated", "--amendment", "accept", "--grant-purpose", Purpose, "--grant-purpose", Purpose)]
+    [InlineData("grant-repeated", "--amendment", "accept", "--grant-purpose", Purpose, "--grant-all-listed")]
+    [InlineData("grant-all-listed-ineligible", "--amendment", "decline", "--grant-purpose", Purpose)]
+    [InlineData("grant-all-listed-ineligible", "--grant-purpose", Purpose)]
+    public async Task Invalid_all_listed_options_leave_answer_unqueued(string reason, params string[] options)
+    {
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: ScopeList([PathInScope]), kind: "scope_grant");
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateAmendmentGrantFile(workspace);
+
+        await AssertAllListedRefused(fixture, workspace, reason, options);
+    }
+
+    [Theory]
+    [InlineData("scope_grant", "Add the focused tests to Scope.")]
+    [InlineData("criterion_replacement", "Replace criterion 1 and add `tests/ScopedAnswer.cs` to Scope.")]
+    public async Task All_listed_requires_nonempty_scope_only_additions(string kind, string proposal)
+    {
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: proposal, kind: kind);
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateAmendmentGrantFile(workspace);
+
+        await AssertAllListedRefused(fixture, workspace, "grant-all-listed-ineligible",
+            ["--amendment", "accept", "--grant-purpose", Purpose]);
+    }
+
+    [Fact]
+    public async Task All_listed_requires_a_planner_amendment_target()
+    {
+        var scenario = await CreateScenario();
+        var request = scenario.Kernel.RequestHumanInput(scenario.Goal.Id, null, "Answer an ordinary request", HumanWaitKind.Other);
+        var before = scenario.Goal.AuthoritativeBrief;
+
+        var error = Assert.Throws<ArgumentException>(() => ExecuteCliAndCapture(
+            ["attention", "answer", request.Id.Value, Answer, "--amendment", "accept", "--grant-all-listed", "--grant-purpose", Purpose],
+            scenario.Kernel, scenario.Workspace));
+
+        Assert.StartsWith("grant-all-listed-ineligible:", error.Message);
+        Assert.Empty(await scenario.Intents.ListForGoalAsync(scenario.Goal.Id.Value));
+        Assert.Equal(before, scenario.Goal.AuthoritativeBrief);
+        Assert.False(request.IsCompleted);
+    }
+
+    [Fact]
+    public async Task All_listed_with_a_missing_path_leaves_scope_unchanged_and_answer_unqueued()
+    {
+        const string missingPath = "tests/MissingAnswer.cs";
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief,
+            proposedText: ScopeList([PathInScope, missingPath]), kind: "scope_grant");
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateAmendmentGrantFile(workspace);
+        Assert.False(File.Exists(Path.Combine(workspace.ExecutionDirectory, missingPath)));
+
+        await AssertAllListedRefused(fixture, workspace, "missing-not-new", ["--amendment", "accept", "--grant-purpose", Purpose]);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task All_listed_replay_keeps_brief_version_and_scope(bool briefPersisted, bool answerPersisted)
+    {
+        string[] paths = ["src/Existing.cs", PathInScope, "tests/OtherAnswer.cs"];
+        var proposal = $"Criterion 1 unchanged. Scope adds {ScopeList([.. paths, "./" + PathInScope])}.";
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: proposal);
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateListedFiles(workspace, paths);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var collaboration = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
+        SubmitAllListed(fixture, workspace);
+        var pending = Assert.Single(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        var before = fixture.Kernel.ExportSnapshot();
+        Assert.True(OperatorIntentCoordinator.CreateDefault(workspace).ExecutePending(fixture.Kernel, fixture.Goal).MutatedGoalState);
+        var applied = fixture.Kernel.ExportSnapshot();
+        var appliedBrief = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(2, appliedBrief.Version);
+        Assert.Equal(OperatorIntentStatus.Claimed, (await intents.GetAsync(pending.Id))!.Status);
+        Assert.NotNull((await collaboration.GetDecisionStateAsync($"answer-{pending.Id}"))?.Receipt);
+
+        var storedGoal = Assert.Single(answerPersisted ? applied.Goals : before.Goals);
+        if (briefPersisted)
+        {
+            var revisedGoal = Assert.Single(applied.Goals);
+            storedGoal = storedGoal with
+            {
+                Objective = revisedGoal.Objective,
+                BriefVersions = revisedGoal.BriefVersions,
+                Timeline = answerPersisted
+                    ? revisedGoal.Timeline.Where(entry => entry.OperatorIntentApplied?.IntentId != pending.Id).ToArray()
+                    : [.. storedGoal.Timeline, Assert.Single(revisedGoal.Timeline, entry => entry.Kind == ProgressKind.GoalBriefRevised)]
+            };
+        }
+        fixture.Kernel = AgentOrchestratorKernel.FromSnapshot(before with
+        {
+            Goals = [storedGoal],
+            HumanInputRequests = answerPersisted ? applied.HumanInputRequests : before.HumanInputRequests
+        });
+        Assert.Equal(briefPersisted ? 2 : 1, fixture.Goal.AuthoritativeBrief.Version);
+        Assert.Equal(answerPersisted, fixture.Request.IsCompleted);
+
+        var coordinator = OperatorIntentCoordinator.CreateDefault(workspace);
+        Assert.True(coordinator.ExecutePending(fixture.Kernel, fixture.Goal).MutatedGoalState);
+        coordinator.CompletePersisted([fixture.Goal.Id]);
+
+        var recovered = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(appliedBrief.Version, recovered.Version);
+        Assert.Equal(appliedBrief.Reason, recovered.Reason);
+        Assert.Equal(appliedBrief.Text, recovered.Text);
+        if (briefPersisted) Assert.Equal(appliedBrief.RecordedAt, recovered.RecordedAt);
+        var scopeLines = recovered.Text.Split('\n').Where(line => line.StartsWith("- `", StringComparison.Ordinal));
+        Assert.Equal(["- `src/Existing.cs`", ScopeLine, $"- `tests/OtherAnswer.cs` — {Purpose}"], scopeLines);
+        Assert.Single(fixture.Goal.Timeline, entry => entry.Kind == ProgressKind.GoalBriefRevised);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, fixture.Request.AuthoritativeAnswer!.AmendmentDisposition);
+        Assert.Equal(OperatorIntentStatus.Applied, (await intents.GetAsync(pending.Id))!.Status);
+    }
+
+    [Fact]
+    public void Attention_answer_help_lists_all_listed_grant()
+    {
+        var output = CaptureConsole(() => Assert.True(CliCommandHelp.TryPrintStartupHelp(["attention", "answer", "--help"])));
+
+        Assert.Contains("--grant-all-listed --grant-purpose <text>", CliCommandHelp.AttentionUsage, StringComparison.Ordinal);
+        Assert.Contains("--grant-all-listed --grant-purpose <text>", output, StringComparison.Ordinal);
+    }
+
+    private static string ScopeList(IEnumerable<string> paths) => string.Join(", ", paths.Select(path => $"`{path}`"));
+
+    private static void CreateListedFiles(OrchestratorWorkspace workspace, IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            var target = Path.Combine(workspace.ExecutionDirectory, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, "// focused test");
+        }
+    }
+
+    private static void SubmitAllListed(AmendmentFixture fixture, OrchestratorWorkspace workspace) =>
+        PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(fixture, workspace,
+            [AmendmentNote, "--amendment", "accept", "--grant-all-listed", "--grant-purpose", Purpose]);
+
+    private static async Task AssertAllListedRefused(AmendmentFixture fixture, OrchestratorWorkspace workspace,
+        string reason, string[] options)
+    {
+        var before = fixture.Goal.AuthoritativeBrief;
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var error = Assert.Throws<ArgumentException>(() => PlannerBriefAmendmentAnswerRoutingTests.ExecuteAttentionAnswer(
+            fixture, workspace, [AmendmentNote, "--grant-all-listed", .. options]));
+
+        Assert.StartsWith(reason + ":", error.Message);
+        Assert.Empty(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(before, fixture.Goal.AuthoritativeBrief);
         Assert.False(fixture.Request.IsCompleted);
     }
 
