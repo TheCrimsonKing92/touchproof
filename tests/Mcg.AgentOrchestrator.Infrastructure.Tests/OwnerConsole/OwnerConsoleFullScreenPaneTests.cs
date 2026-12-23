@@ -443,7 +443,7 @@ public sealed class OwnerConsoleFullScreenPaneTests
         view.RenderOverflow();
         view.ShowNotice("render coordinator notice", OwnerConsoleNoticeSeverity.Failure, OwnerConsoleNoticeSource.Refresh);
 
-        Assert.Equal("conductor: running | active: 20 | decisions: 20 | last event: unknown | landed today: 0 | bell: on | refreshed 00:05:00", view.StatusText);
+        Assert.Equal("conductor: running | active: 20 | decisions: 20 | landed today: 0", view.StatusText);
         Assert.Equal("00:05:00 render coordinator notice", view.NoticeText);
         Assert.Equal("DECISIONS · 15 below", view.PaneTitle(OwnerConsolePane.Decisions));
         Assert.Equal("BOARD · 15 below", view.PaneTitle(OwnerConsolePane.Board));
