@@ -12,39 +12,19 @@ The retained `Invoke-TestSummary.ps1` receipt `summary-20261223T190531699-f8c2fb
 
 The durations below sum `UnitTestResult.duration` values by the class in each result's TRX test definition. They describe the target cases in that broader run. The TRX is named in the receipt and has SHA-256 `1eb9390a533cc8365e43b295f2d7c8c19de90b444041f6f79586c7f613ffcb14`.
 
-| Test class | Cases passed | Sum of case durations |
-| --- | ---: | ---: |
-| `MergeTrainInconclusiveCulpritIsolationTests` | 22 | `00:03:14.4127884` |
-| `AcceptanceCohortWorkflowTestsMergeTrain` | 20 | `00:02:27.8630710` |
-| `MergeTrainFlakeLandingTests` | 32 | `00:02:53.9238070` |
+| Test class | Cases passed | Sum of case durations | Seeded preparations (source) |
+| --- | ---: | ---: | ---: |
+| `MergeTrainInconclusiveCulpritIsolationTests` | 22 | `00:03:14.4127884` | 6 |
+| `AcceptanceCohortWorkflowTestsMergeTrain` | 20 | `00:02:27.8630710` | 10 |
+| `MergeTrainFlakeLandingTests` | 32 | `00:02:53.9238070` | 35 |
 
-The same answer supplies these per-class medians from the last ten gates that ran each class. The operator read the `LAUNCH_LOCK_CPU_BY_CLASS` entries in `.orchestrator/acceptance-gate-attempts/*/*.launch-lock-summary.txt` at 13:06 CST on December 23, 2026. These gate measurements represent a separate sample from the local run.
-
-| Test class | Child CPU (s) | Apportioned in-process CPU (s) |
-| --- | ---: | ---: |
-| `MergeTrainInconclusiveCulpritIsolationTests` | 28.3 | 114.0 |
-| `AcceptanceCohortWorkflowTestsMergeTrain` | 21.2 | 73.4 |
-| `MergeTrainFlakeLandingTests` | 23.9 | 62.1 |
-
-## Gate launch profile
-
-The operator's retry evidence from 13:47 CST on December 23, 2026 identified merge-train workspace construction and the surrounding Git reads as frequent launch sites. It reported the following launches across the last ten gates.
-
-| Test class | Git starts | All starts |
-| --- | ---: | ---: |
-| `MergeTrainInconclusiveCulpritIsolationTests` | 3,380 | 3,811 |
-| `AcceptanceCohortWorkflowTestsMergeTrain` | 3,222 | 3,371 |
-| `MergeTrainFlakeLandingTests` | 3,732 | 3,744 |
-
-Five of those gates ran culprit isolation. They recorded 175 worktree adds and 175 worktree removals at the merge-train workspace sites, plus 520 rebases. The read sites recorded 510 `LineHistory.TryCreate` rev-list calls, 505 merge-tree calls, 505 diff calls, 325 merge-base calls and 325 other rev-list calls. The named sites account for 608 launches per gate running the class, including 35 train worktree add launches per gate.
-
-The gate ledger measures child CPU and apportions test-host CPU by active class. Launch counts report how often Git started. They cannot rank fixture construction, in-process Git funnel reads and the remaining code under test by test-host CPU. No exclusive three-bucket CPU measurement was collected, so the largest bucket remains undetermined.
+Under operator ruling `7746871212684cac98530867ac1022fb`, the dominant cost is the unit that accounts for the largest measured share of combined case duration. The retained same-filter runs provide whole-case durations. They lack per-class instrumented template-copy, Git-start and Git funnel-read counts and elapsed attribution for fixture construction, Git funnel reads and the remaining code under test. Those measurements are needed to rank the costs.
 
 ## Fixture preparation comparison
 
-Operator adjudication `2757327bc249479abfbcfb0c5d2fa8bd` approved seeded fixture repository preparations as the unit for the after/before comparison. A preparation creates a seeded fixture and applies its recipe. This count measures fixture setup before the train runs. The production train workspace adds and Git launches in the gate profile use separate units.
+Operator adjudication `2757327bc249479abfbcfb0c5d2fa8bd` approved the seeded fixture repository preparation counts. Under ruling `7746871212684cac98530867ac1022fb`, their ratio applies to criterion 3 if fixture construction is established as the dominant cost. A preparation creates a seeded fixture and applies its recipe before the train runs.
 
-A scenario receives an independent copy of its recipe. Flake landing prepares all candidate worktrees once for each of its three repository shapes. Cohort workflow shares its prepared three-member train and manifest seeds. Culprit isolation already prepared each recipe once. The copies still use the file-by-file approach used in `f88c7e54`. On Windows, skipping timestamp restoration for `.git` metadata and `.orchestrator` files saves two timestamp reads and two timestamp writes per excluded file. The paired runs did not isolate the CPU cost of that work.
+A scenario receives an independent copy of its recipe. Flake landing prepares all candidate worktrees once for each of its three repository shapes. Cohort workflow shares its prepared three-member train and manifest seeds. Culprit isolation already prepared each recipe once. The retired `f88c7e54` change (`ab26764ec`) used `CohortCandidateTemplate.Copy` with timestamp restoration for every file. The current merge-train fixture uses the same file copy and restores timestamps only for checkout files. On Windows, each excluded `.git` or `.orchestrator` file avoids two timestamp reads and two timestamp writes. The retained runs time the full cases, so the duration saved by skipping those operations remains unmeasured.
 
 Culprit isolation has six seeded recipes. Cohort workflow used one prepared exact-train recipe, four full repository setups and five reduced repository setups. It now uses four recipes: the complete exact train, the full seed, the full seed with manifest and the reduced seed with manifest. Flake landing had 32 cases and three additional control setups. It now has the default, changed-test-path and changed-type recipes. Count one preparation each time a test or class fixture seeds a repository and applies its recipe. Per-test copies, production train worktree adds and the standalone culprit reach fixture are outside this count.
 
