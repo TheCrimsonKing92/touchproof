@@ -1,9 +1,3 @@
-using System.Collections.Concurrent;
-using System.Collections.Immutable;
-using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.SubscriptionPlanning;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -26,15 +20,21 @@ internal sealed partial class ConductorDriver
             revisions.Fingerprint);
     }
 
-    private string? TryResolveAcceptanceBranchHead(Goal goal)
+    private string? TryResolveAcceptanceBranchHead(Goal goal) =>
+        _executionDirectory is not null && GoalWorktrees.TryResolve(_executionDirectory, goal.Id) is { } worktreePath
+            ? TryResolveGitHead(worktreePath) : null;
+
+    internal string? TryResolveGoalBranchHead(Goal goal)
     {
-        if (_executionDirectory is null)
+        try
+        {
+            var head = _resolveAcceptanceHeads(goal).BranchHeadSha?.Trim();
+            return string.IsNullOrEmpty(head) ? null : head;
+        }
+        catch
         {
             return null;
         }
-
-        var worktreePath = GoalWorktrees.TryResolve(_executionDirectory, goal.Id);
-        return worktreePath is null ? null : TryResolveGitHead(worktreePath);
     }
 
     private static string FormatAcceptanceCandidate(string? branchHeadSha, string? mainHeadSha) =>

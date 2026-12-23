@@ -47,7 +47,7 @@ internal sealed partial class ConductorBatchLoop
         setAsideGoals[goal.Id.Value] = new BatchSetAsideEntry(
             goal.Id.Value,
             condition,
-            SetAsideGoalReadmission.BuildEscalatedGoalStateFingerprint(goal),
+            SetAsideGoalReadmission.BuildEscalatedGoalStateFingerprint(goal, driver.TryResolveGoalBranchHead(goal)),
             lastSelfClearEvidenceFingerprint,
             sweepBlocker?.Kind,
             sweepBlocker is null
