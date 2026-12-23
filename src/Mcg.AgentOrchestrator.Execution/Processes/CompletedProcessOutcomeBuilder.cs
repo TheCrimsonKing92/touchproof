@@ -134,7 +134,11 @@ internal sealed class CompletedProcessOutcomeBuilder
         var wrapperExitReconciled = false;
         var resourceAccounting = capturedResourceAccounting;
         var goal = kernel.GetGoal(goalId);
-        var humanInputDirective = PlannerOutputContract.ParseEvidenceRequests(authoritativeStandardOutput, task.RequiredRole, fullStandardOutput.Content is not null);
+        var humanInputDirective = PlannerOutputContract.ParseEvidenceRequests(
+            authoritativeStandardOutput, task.RequiredRole, fullStandardOutput.Content is not null,
+            task.RequiredRole == AgentRole.Planner
+                ? PlannerOutputContract.CreateTrackedFileLookup(processRecord.WorkingDirectory)
+                : null);
         var hasRoleCapability = DispatchRoleOutputCapabilities.TryGet(task.RequiredRole, out var dispatchRoleCapability);
         var requiresTerminalContract = task.RequiredRole is AgentRole.Reviewer or AgentRole.Tester &&
             SubscriptionLimitEvidence.IsSubscriptionProviderCliDispatch(task);
