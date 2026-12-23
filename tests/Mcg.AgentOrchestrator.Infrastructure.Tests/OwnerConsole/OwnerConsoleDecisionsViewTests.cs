@@ -16,6 +16,7 @@ public sealed class OwnerConsoleDecisionsViewTests
     private const int Width = 160, Height = 40;
     private const string FirstGoal = "11111111-first", SecondGoal = "22222222-second";
     private const string BaselineFile = "decisions-view-before-frame.txt";
+    private const string EscalationLine = "11111111 operator escalation unhandled 42m";
 
     [Fact]
     public async Task MainViewHasNoDecisionsFrameAndBoardGainsItsRows()
@@ -176,6 +177,118 @@ public sealed class OwnerConsoleDecisionsViewTests
     }
 
     [Fact]
+    public async Task EscalationRowFlagsHeaderWithoutMovingFocusOrBoardSelection()
+    {
+        using var scene = new Scene();
+        using var screen = new Screen(scene);
+        await scene.RenderAsync();
+        Assert.Equal("decisions: 0", DecisionSegment(scene.View));
+        var header = screen.Lines()[1];
+        var plainColumn = header.IndexOf("decisions: 0", StringComparison.Ordinal);
+        Assert.True(plainColumn >= 0);
+        var plain = screen.AttributeAt(1, plainColumn);
+        Assert.NotNull(plain);
+
+        await scene.PressAsync(Key.CursorDown);
+        Assert.Equal(SecondGoal, scene.View.SelectedGoalId);
+        Assert.Equal(1, scene.View.BoardPane.Value!.SelectedCell.Y);
+        Assert.Equal(OwnerConsolePane.Board, scene.View.FocusedPane);
+        await scene.RenderAsync([PastBoundEscalation(scene)]);
+
+        const string flagged = "! decisions: 1";
+        Assert.Equal(flagged, DecisionSegment(scene.View));
+        header = screen.Lines()[1];
+        var flagColumn = header.IndexOf(flagged, StringComparison.Ordinal);
+        Assert.True(flagColumn >= 0);
+        for (var x = flagColumn; x < flagColumn + flagged.Length; x++)
+        {
+            var attribute = screen.AttributeAt(1, x);
+            Assert.NotNull(attribute);
+            Assert.NotEqual(plain!.Value.Foreground, attribute.Value.Foreground);
+        }
+        Assert.Equal(OwnerConsolePane.Board, scene.View.FocusedPane);
+        Assert.Equal(SecondGoal, scene.View.SelectedGoalId);
+        Assert.Equal(1, scene.View.BoardPane.Value!.SelectedCell.Y);
+        Assert.Empty(scene.Bells.Tiers);
+
+        var beforeOpen = scene.Reads();
+        await scene.PressAsync(new Key('d'));
+        Assert.Equal(OwnerConsolePane.Decisions, scene.View.FocusedPane);
+        Assert.Equal(EscalationLine, Assert.Single(scene.View.DecisionLines));
+        Assert.Equal(beforeOpen, scene.Reads());
+        await scene.PressAsync(Key.CursorDown);
+        await scene.PressAsync(Key.Enter);
+        await scene.PressAsync(new Key('a'));
+        Assert.Null(scene.Controller.SelectedDecisionId);
+        Assert.Null(scene.View.DecisionsPane.SelectedItem);
+        Assert.Empty(scene.Dialog.Texts);
+        Assert.Empty(scene.Dialog.Confirmations);
+        Assert.Empty(scene.Harness.Answers.Calls);
+        await scene.PressAsync(Key.Esc);
+        Assert.Equal(OwnerConsolePane.Board, scene.View.FocusedPane);
+        Assert.Equal(SecondGoal, scene.View.SelectedGoalId);
+    }
+
+    [Theory]
+    [InlineData(true, null, "loading...")]
+    [InlineData(false, "question failed", "DECISIONS unavailable: question failed")]
+    public async Task EscalationRowKeepsInitialQuestionReadStatusVisible(bool loading, string? error, string status)
+    {
+        using var scene = new Scene();
+        using var screen = new Screen(scene);
+        var model = await scene.RenderAsync([PastBoundEscalation(scene)], new(loading, error));
+        await scene.PressAsync(new Key('d'));
+
+        Assert.Equal([status, EscalationLine], scene.View.DecisionLines);
+        var lines = screen.Lines();
+        var title = TitleRow(lines, "DECISIONS");
+        Assert.True(title >= 0);
+        Assert.StartsWith("││" + status, lines[title + 1]);
+        Assert.StartsWith("││" + EscalationLine, lines[title + 2]);
+
+        scene.View.Render(model with { DecisionsState = null }, refreshPreview: false);
+        Assert.Equal(EscalationLine, Assert.Single(scene.View.DecisionLines));
+        Assert.StartsWith("││" + EscalationLine, screen.Lines()[title + 1]);
+    }
+
+    [Fact]
+    public async Task PastBoundEscalationFramesMatchRecordedAfterFrames()
+    {
+        using var scene = new Scene();
+        using var screen = new Screen(scene);
+        await scene.RenderAsync();
+        _ = screen.Lines();
+        var escalation = PastBoundEscalation(scene);
+        await scene.RenderAsync([escalation]);
+
+        var main = screen.Lines();
+        var activityRow = TitleRow(main, "ACTIVITY") + 1;
+        Assert.True(activityRow > 0);
+        var localTime = escalation.Timestamp.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.CurrentCulture);
+        Assert.StartsWith("││" + localTime + " 11111111 escalated: needs a rebase.", main[activityRow]);
+        main[activityRow] = "││--:--:--" + main[activityRow][(2 + localTime.Length)..];
+        var beforeMain = EscalationFrame("main-view-before-escalation-frame.txt");
+        Assert.Equal(EscalationFrame("main-view-after-frame.txt"), main);
+        Assert.Equal(beforeMain[1].Replace("decisions: 0", "! decisions: 1", StringComparison.Ordinal).TrimEnd('│', ' ')
+            .PadRight(Width - 1) + "│", main[1]);
+        Assert.True(beforeMain.Where((line, index) => index != 1).SequenceEqual(main.Where((line, index) => index != 1)),
+            "Main view changes one line. The header answers \"does anything need me?\" and ACTIVITY still answers \"what happened?\".");
+
+        await scene.PressAsync(new Key('d'));
+        var decisions = screen.Lines();
+        var beforeDecisions = EscalationFrame("decisions-view-before-escalation-frame.txt");
+        var decisionRow = TitleRow(decisions, "DECISIONS") + 1;
+        Assert.True(decisionRow > 0);
+        Assert.Equal(EscalationFrame("decisions-view-after-frame.txt"), decisions);
+        Assert.Equal(main[1], decisions[1]);
+        Assert.Contains("Nothing needs you right now.", beforeDecisions[decisionRow]);
+        Assert.StartsWith("││" + EscalationLine, decisions[decisionRow]);
+        Assert.True(beforeDecisions.Where((line, index) => index != 1 && index != decisionRow)
+            .SequenceEqual(decisions.Where((line, index) => index != 1 && index != decisionRow)),
+            "Decisions changes two lines. The header flags the count and the row answers \"which goal and for how long?\".");
+    }
+
+    [Fact]
     public async Task OpeningAndClosingTheDecisionsViewStartNoSourceReads()
     {
         using var scene = new Scene();
@@ -249,6 +362,18 @@ public sealed class OwnerConsoleDecisionsViewTests
     private static string DecisionSegment(OwnerConsoleFullScreenView view) =>
         Assert.Single(view.StatusText.Split(" | "), part => part.Contains("decisions:", StringComparison.Ordinal));
 
+    private static OwnerConductEvent PastBoundEscalation(Scene scene) =>
+        new(scene.Harness.Clock.GetUtcNow().AddMinutes(-42), "goal-escalation", FirstGoal, "reason=needs_a_rebase");
+
+    private static string[] EscalationFrame(string filename)
+    {
+        var lines = File.ReadAllLines(Path.Combine(VerifiedRepositoryRoot.Find(),
+            "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "OwnerConsole", filename));
+        Assert.StartsWith($"size={Width}x{Height} state=three-goals-one-past-bound-escalation source=", lines[0]);
+        Assert.Equal(Height + 1, lines.Length);
+        return lines[1..];
+    }
+
     private sealed class Scene : IDisposable
     {
         internal readonly IApplication App = Application.Create();
@@ -281,10 +406,12 @@ public sealed class OwnerConsoleDecisionsViewTests
             Harness.Questions.Items.Add(new("second-question", SecondGoal, OwnerQuestionKind.HumanInput, "Retry second?"));
         }
 
-        internal async Task<OwnerConsoleViewModel> RenderAsync()
+        internal async Task<OwnerConsoleViewModel> RenderAsync(IReadOnlyList<OwnerConductEvent>? events = null,
+            OwnerConsolePaneState? decisionsState = null)
         {
             var model = await new OwnerConsoleViewModelBuilder(Harness.State, _questions, Harness.Liveness, new Epics(), Harness.Clock)
-                .BuildAsync(new(Harness.Clock.GetUtcNow(), null, [], 0));
+                .BuildAsync(new(Harness.Clock.GetUtcNow(), null, events ?? [], 0));
+            model = model with { DecisionsState = decisionsState };
             View.Render(model, refreshPreview: false);
             return model;
         }
