@@ -23,7 +23,8 @@ internal sealed partial class ConductorConflictIntegration(
     private sealed record Round(string OriginalHead, string MainSha, string[] ConflictPaths,
         string DeveloperTaskId, string[] LandingGoalPrefixes, DateTimeOffset? RetryAt = null, bool Admitted = false,
         string? BuildCheck = null, string? RoundId = null, ScopeDecision[]? ScopeDecisions = null,
-        bool ScopeRequired = false, AdmissionScope? Admission = null, bool QueuedDispatch = false);
+        bool ScopeRequired = false, AdmissionScope? Admission = null, bool QueuedDispatch = false,
+        string? DriftNote = null, DateTimeOffset? DriftNoteRetryAt = null);
     private sealed record RoundNotes(string MergeBase, string Diff);
     private sealed record BlockerRetryClaim(string DeveloperTaskId, DateTimeOffset? RetryAt = null,
         DateTimeOffset? OriginalRetryAt = null, AdmissionScope? Admission = null);
@@ -78,7 +79,10 @@ internal sealed partial class ConductorConflictIntegration(
         return (true, "conductor integration recorded; Developer retried for " + string.Join(", ", paths));
     }
 
-    internal DeveloperBranchIntegrationResult IntegrateMainBeforeDeveloperDispatch(Goal goal)
+    internal DeveloperBranchIntegrationResult IntegrateMainBeforeDeveloperDispatch(Goal goal) =>
+        IntegrateMainBeforeDeveloperDispatch(goal, receipt: null);
+
+    internal DeveloperBranchIntegrationResult IntegrateMainBeforeDeveloperDispatch(Goal goal, MainDriftReceipt? receipt)
     {
         ReconcileScopeRequirements(goal);
         var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
@@ -101,6 +105,8 @@ internal sealed partial class ConductorConflictIntegration(
                 RecordAdmittedScopeNote(goal, task, round, resumed.Admission!);
                 ReconcileBriefScopeInstruction(goal, task, round, resumed.Admission!);
             }
+            if (resumed.DriftNote is null)
+                RecordAdmittedDriftNote(goal, task, AdmittedDriftNote(goal, resumed, receipt));
             return AdmittedResult(round, resumed.Admission!);
         }
         if (round is not null && worktree is not null) round = RetireStaleRound(goal, worktree, "dispatch", round);
@@ -124,18 +130,18 @@ internal sealed partial class ConductorConflictIntegration(
         {
             if (worktree is not null) RetireStaleRound(goal, worktree, "dispatch");
             var guarded = inner(goal);
-            if (task is null || worktree is null || TryRecordQueued(goal, task, worktree, guarded) is not { } queued)
+            if (task is null || worktree is null || TryRecordQueued(goal, task, worktree, guarded, receipt) is not { } queued)
                 return guarded;
             if (NeedsScopeDecision(goal, queued.Round, task))
                 return RequireScope(goal, queued.Round);
-            return StartAdmissionMerge(goal, task, worktree, queued.Round, guarded, queued.Notes);
+            return StartAdmissionMerge(goal, task, worktree, queued.Round, guarded, receipt, queued.Notes);
         }
         if (ReadRef(worktree, "MERGE_HEAD") == round.MainSha)
-            return Admit(goal, task, worktree, round);
+            return Admit(goal, task, worktree, round, receipt);
         var result = inner(goal);
         if (result.Status != DeveloperBranchIntegrationStatus.Conflict || !SamePaths(result.ConflictPaths, round.ConflictPaths))
             return result;
-        return StartAdmissionMerge(goal, task, worktree, round, result);
+        return StartAdmissionMerge(goal, task, worktree, round, result, receipt);
     }
 
     internal void ReconcileOpenRound(Goal goal)
@@ -166,6 +172,8 @@ internal sealed partial class ConductorConflictIntegration(
             var instruction = RenderConflictRoundInstruction(worktree, round.ConflictPaths, round.OriginalHead,
                 round.MainSha, mergeBase, CaptureBriefScope(goal, developer));
             var note = instruction + "\nThe previous result wrongly reported this round's own merge markers as pre-existing: " + blocker;
+            if (round.DriftNote is { } driftNote)
+                note += "\n\n" + driftNote;
             var claim = new BlockerRetryClaim(developer.Id.Value, OriginalRetryAt: developer.LatestRetryAt);
             if (!TryClaimBlockerRetry(goal, roundId, claim)) return false;
 
@@ -250,10 +258,10 @@ internal sealed partial class ConductorConflictIntegration(
             ? CurrentBlockerRetryAdmission(round, task, FindBlockerRetry(goal, roundId)) ?? round
             : round;
 
-    private (Round Round, RoundNotes Notes)? TryRecordQueued(Goal goal, TaskSpec task, string worktree, DeveloperBranchIntegrationResult result)
+    private (Round Round, RoundNotes Notes)? TryRecordQueued(Goal goal, TaskSpec task, string worktree,
+        DeveloperBranchIntegrationResult result, MainDriftReceipt? receipt)
     {
-        if (task.PendingRetryCause == RetryCause.MainDriftConflict ||
-            result.Status != DeveloperBranchIntegrationStatus.Conflict || result.ConflictPaths.Count == 0)
+        if (result.Status != DeveloperBranchIntegrationStatus.Conflict || result.ConflictPaths.Count == 0)
             return null;
 
         // The pre-Tester structural check validates the Developer's resolution commit.
@@ -268,9 +276,28 @@ internal sealed partial class ConductorConflictIntegration(
             return null;
         var original = ReadRef(worktree, "HEAD");
         var main = ReadRef(worktree, integrationBranch);
-        if (original is null || main is null || GoalOperationJournal.Read(executionDirectory, goal.Id).Entries
-            .Any(entry => entry.Operation == OperationName && ReadRound(entry).OriginalHead == original))
+        if (original is null || main is null)
             return null;
+
+        // The retry cause alone does not authorize a queued admission.
+        if (task.PendingRetryCause == RetryCause.MainDriftConflict &&
+            (receipt is not { HasDrift: true } || !MainDriftDeveloperRoute.IsCurrent(receipt, goal.Id, main, original)))
+            return null;
+
+        var journal = GoalOperationJournal.Read(executionDirectory, goal.Id);
+        foreach (var recorded in journal.Entries.Where(entry => entry.Operation == OperationName).Select(ReadRound))
+        {
+            if (recorded.OriginalHead == original)
+                return null;
+
+            // A journaled conflict retry belongs to its recorded round, even after retirement.
+            if (task.PendingRetryCause == RetryCause.MainDriftConflict && task.LatestRetryAt is { } retryAt &&
+                recorded.DeveloperTaskId == task.Id.Value &&
+                (recorded.RetryAt == retryAt || (recorded.RoundId is { } roundId &&
+                    FindBlockerRetry(journal, roundId) is { } claim && claim.DeveloperTaskId == task.Id.Value &&
+                    claim.RetryAt == retryAt)))
+                return null;
+        }
 
         // The guard result carries paths without a completeness flag. Check them against the candidate merge tree.
         ReviewerMergeTreeStatus tree;
@@ -288,7 +315,8 @@ internal sealed partial class ConductorConflictIntegration(
     }
 
     private DeveloperBranchIntegrationResult StartAdmissionMerge(
-        Goal goal, TaskSpec task, string worktree, Round round, DeveloperBranchIntegrationResult result, RoundNotes? queuedNotes = null)
+        Goal goal, TaskSpec task, string worktree, Round round, DeveloperBranchIntegrationResult result,
+        MainDriftReceipt? receipt, RoundNotes? queuedNotes = null)
     {
         // Recheck after the inner guard: an inner integration or a moved ref cannot authorize this merge.
         if (ReadRef(worktree, "HEAD") != round.OriginalHead || ReadRef(worktree, integrationBranch) != round.MainSha || GitCli.IsWorktreeDirty(worktree))
@@ -317,7 +345,7 @@ internal sealed partial class ConductorConflictIntegration(
                 throw new InvalidOperationException("Conductor integration admission failed to restore the candidate.");
             return result;
         }
-        return Admit(goal, task, worktree, round, queuedNotes);
+        return Admit(goal, task, worktree, round, receipt, queuedNotes);
     }
 
     internal string? Validate(Goal goal)
@@ -400,10 +428,18 @@ internal sealed partial class ConductorConflictIntegration(
         return ReadRef(worktree, "HEAD") == head ? null : "candidate moved during build check";
     }
 
-    private DeveloperBranchIntegrationResult Admit(Goal goal, TaskSpec task, string worktree, Round round, RoundNotes? queuedNotes = null)
+    private DeveloperBranchIntegrationResult Admit(Goal goal, TaskSpec task, string worktree, Round round,
+        MainDriftReceipt? receipt, RoundNotes? queuedNotes = null)
     {
+        var driftNote = round.DriftNote ?? AdmittedDriftNote(goal, round, receipt);
+        if (round.QueuedDispatch && task.PendingRetryCause != RetryCause.MainDriftConflict && driftNote is not null)
+        {
+            var feedback = task.AcceptedRetryFeedback is { } prior ? driftNote + "\n\n" + prior.Message : driftNote;
+            task = retry(goal.Id, task.Id, feedback, RetryRoundKind.Standard, RetryCause.MainDriftConflict);
+            round = round with { RetryAt = task.LatestRetryAt, DriftNoteRetryAt = task.LatestRetryAt };
+        }
         var admission = IsCurrentAdmission(round, task) ? round.Admission! : CaptureAdmissionScope(goal, task, round);
-        round = round with { Admitted = true, Admission = admission };
+        round = round with { Admitted = true, Admission = admission, DriftNote = driftNote };
         Save(goal, round, GoalOperationStatus.Begin);
         RecordAdmittedScopeNote(goal, task, round, admission);
         ConductorConflictIntegrationMarker.Write(task, worktree, round.OriginalHead, round.MainSha);
@@ -423,7 +459,24 @@ internal sealed partial class ConductorConflictIntegration(
         {
             ReconcileBriefScopeInstruction(goal, task, round, admission);
         }
+        if (round.DriftNoteRetryAt is null || round.DriftNoteRetryAt != task.LatestRetryAt)
+            RecordAdmittedDriftNote(goal, task, driftNote);
         return AdmittedResult(round, admission);
+    }
+
+    private static string? AdmittedDriftNote(Goal goal, Round round, MainDriftReceipt? receipt) =>
+        receipt is { HasDrift: true } && MainDriftDeveloperRoute.IsCurrent(receipt, goal.Id, round.MainSha, round.OriginalHead)
+            ? MainDriftDeveloperRoute.RenderNote(receipt) : null;
+
+    private void RecordAdmittedDriftNote(Goal goal, TaskSpec task, string? driftNote)
+    {
+        if (driftNote is null)
+            return;
+
+        var instruction = MainDriftDeveloperRoute.ConflictInstruction(driftNote);
+        if (!goal.Timeline.Any(evt => evt.TaskId == task.Id && evt.OccurredAt >= task.LatestRetryAt &&
+                evt.Kind == ProgressKind.TaskNote && evt.Message == instruction))
+            kernel.RecordTaskNote(goal.Id, task.Id, instruction);
     }
 
     private void RecordAdmittedScopeNote(Goal goal, TaskSpec task, Round round, AdmissionScope admission)
@@ -440,7 +493,7 @@ internal sealed partial class ConductorConflictIntegration(
         var prefix = $"Integration brief scope at admission for round {round.RoundId}.";
         var latestInstruction = goal.Timeline.LastOrDefault(evt => evt.TaskId == task.Id &&
             evt.Kind == ProgressKind.TaskNote &&
-            (evt.Message.StartsWith(PromptContextFormatter.ConflictRoundInstructionPrefix, StringComparison.Ordinal) ||
+            (evt.Message.StartsWith(PromptContextFormatter.ConflictRoundInstructionPrefix + " ", StringComparison.Ordinal) ||
              evt.Message.StartsWith(prefix, StringComparison.Ordinal)))?.Message;
         var briefScope = admission.BriefScope ?? [];
         if (briefScope.Length == 0 && latestInstruction?.Contains(BriefScopePermission, StringComparison.Ordinal) != true)

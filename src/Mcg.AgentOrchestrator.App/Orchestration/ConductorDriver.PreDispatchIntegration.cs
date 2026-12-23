@@ -77,7 +77,7 @@ internal sealed partial class ConductorDriver
         {
             return new DeveloperBranchIntegrationResult(
                 DeveloperBranchIntegrationStatus.Conflict,
-                BuildDeveloperIntegrationConflictMessage(branch, mergeTree.ConflictPaths, role, integrationBranch),
+                MainDriftDispatchIntegration.ConflictMessage(branch, mergeTree.ConflictPaths, role, integrationBranch),
                 mergeTree.ConflictPaths);
         }
 
@@ -97,7 +97,7 @@ internal sealed partial class ConductorDriver
             {
                 return new DeveloperBranchIntegrationResult(
                     DeveloperBranchIntegrationStatus.Conflict,
-                    BuildDeveloperIntegrationConflictMessage(branch, conflictPaths, role, integrationBranch),
+                    MainDriftDispatchIntegration.ConflictMessage(branch, conflictPaths, role, integrationBranch),
                     conflictPaths);
             }
 
@@ -136,14 +136,6 @@ internal sealed partial class ConductorDriver
 
     private static DeveloperBranchIntegrationResult DeveloperIntegrationFailure(string message) =>
         new(DeveloperBranchIntegrationStatus.Failed, message, []);
-
-    private static string BuildDeveloperIntegrationConflictMessage(
-        string branch,
-        IReadOnlyList<string> conflictPaths,
-        AgentRole role, string integrationBranch) =>
-        $"{role} dispatch blocked: {integrationBranch} conflicts with {branch} in {string.Join(", ", conflictPaths)}. " +
-        "Conflict resolution requires semantic ownership and must be performed by the conductor or operator; " +
-        "do not instruct a worker to rebase or resolve the branch integration.";
 
     private static string[] ReadUnmergedPaths(string worktreePath)
     {
@@ -248,26 +240,34 @@ internal sealed partial class ConductorDriver
 
     internal Func<Goal, (MainDriftReceipt? Receipt, string? MainRevision, string? GoalRevision)>?
         ReadMainDriftObservation { get; set; }
+    private Action<Goal, MainDriftReceipt>? _routeHeldMainDrift;
+
+    internal void ConfigureMainDriftBuildProof(MainDriftBuildProof proof,
+        Func<Goal, (MainDriftReceipt? Receipt, string? MainRevision, string? GoalRevision)> observe,
+        Func<GoalId, TaskId, string, RetryRoundKind?, RetryCause, RetryCorrectionObligation?, TaskSpec> retry)
+    {
+        ReadMainDriftObservation = observe;
+        var integrate = _integrateMainBeforeDeveloperDispatch;
+        _integrateMainBeforeDeveloperDispatch = goal =>
+        {
+            var observation = observe(goal);
+            return proof.Integrate(goal, candidate => _conflictIntegration is { } conflicts
+                ? conflicts.IntegrateMainBeforeDeveloperDispatch(candidate, observation.Receipt)
+                : integrate(candidate), observation, retry);
+        };
+        _routeHeldMainDrift = (goal, receipt) => MainDriftDeveloperRoute.RouteHeld(
+            goal, receipt, _conflictIntegration, retry, _recordTaskNote);
+    }
 
     private bool TryHoldForMainDrift(
         Goal goal, string goalPrefix, ConductorAutonomyPolicy policy, GoalLifecycleState fromState,
         DispatchStartFacts startFacts, out ConductorAdvanceResult result)
     {
         result = default!;
-        if (ReadMainDriftObservation is not { } observe || SelectMainDriftDispatchTaskIds is not { } selectTaskIds ||
-            !goal.Tasks.Any(task => task.Status == WorkTaskStatus.Assigned && MainDriftDispatchGate.IsTargetRole(task.RequiredRole)))
-            return false;
-
-        var selected = selectTaskIds(goal, policy);
-        var task = goal.Tasks.FirstOrDefault(task => selected.Contains(task.Id) && MainDriftDispatchGate.IsTargetRole(task.RequiredRole));
-        if (task is null) return false;
-
-        var (receipt, main, head) = observe(goal);
-        var decision = MainDriftDispatchGate.Evaluate(receipt, main, head, task.RequiredRole);
-        if (!decision.Hold) return false;
-
+        if (MainDriftDispatchIntegration.HoldReason(goal, policy, SelectMainDriftDispatchTaskIds,
+                ReadMainDriftObservation, _routeHeldMainDrift) is not { } reason) return false;
         result = DispatchStartResult(goal, goalPrefix, policy, fromState,
-            startFacts with { ReadOnlyIntegrationHoldReason = decision.Reason });
+            startFacts with { ReadOnlyIntegrationHoldReason = reason });
         return true;
     }
 
