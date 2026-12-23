@@ -246,8 +246,8 @@ public sealed partial class AgentOrchestratorKernel
 
         var parsedHumanInput = verification.PlannerEvidenceBatch ?? AgentOutputDirectives.ParseHumanInputRequest(
             verification.AuthoritativeStandardOutput ?? verification.StandardOutput, task.RequiredRole);
-        if (PlannerAmendmentBatchRecorder.TryHandleDispatch(this, goal, task,
-            parsedHumanInput, verification, completedRound))
+        if (PlannerAmendmentBatchRecorder.TryHandleDispatch(this, goal, task, parsedHumanInput, verification, completedRound) ||
+            PlannerAmendmentBatchRecorder.TryRejectDispatch(this, goal, task, verification, PlannerScopeGrantRecordCheck.Check(goal.AuthoritativeBrief, parsedHumanInput.Directive)))
             return;
         if (parsedHumanInput.Directives.Any(item => item.PlannerEvidence is not null))
         {
