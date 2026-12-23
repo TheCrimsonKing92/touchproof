@@ -11,7 +11,6 @@ public sealed class StorageRetentionMetadataLessGateAttemptTests
     private const string GateId = "11111111-gate-20260821120000000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string OtherGateId = "11111111-gate-20260821130000000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     private const string NoMetadata = "goal-directory-has-no-attempt-metadata";
-    private const string Summarized = "metadata-less-gate-attempt-summarized";
     private const string SummaryFailed = "finished-attempt-evidence-summary-failed";
 
     [Xunit.Fact]
@@ -143,7 +142,8 @@ public sealed class StorageRetentionMetadataLessGateAttemptTests
             if (path == trx)
                 Assert.Equal(EvidenceRetentionAction.Deleted, decision.Action);
             else
-                Assert.Equal(Summarized, decision.Reason);
+                Assert.Equal(path == resultFile ? "metadata-less-gate-attempt-uncovered-sibling"
+                    : "metadata-less-gate-attempt-no-trx", decision.Reason);
         });
         Assert.DoesNotContain(result.Decisions, decision => decision.Reason == "artifact-owner-unresolved");
     }
