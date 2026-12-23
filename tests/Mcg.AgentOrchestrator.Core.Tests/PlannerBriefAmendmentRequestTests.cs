@@ -54,16 +54,94 @@ public sealed class PlannerBriefAmendmentRequestTests
         Xunit.Assert.Equal(malformed, result.IsMalformed);
         if (malformed)
         {
-            Xunit.Assert.Contains("full repository-relative path", result.Diagnostic);
-            Xunit.Assert.Contains("BareTests.cs", result.Diagnostic);
-            Xunit.Assert.Contains("OtherTests.cs", result.Diagnostic);
+            Xunit.Assert.Equal("Malformed PLANNER_BRIEF_AMENDMENT: proposed_text lists Scope entries without a directory " +
+                "(BareTests.cs, OtherTests.cs); restate each as a full repository-relative path or prefix a root-level file with ./.",
+                result.Diagnostic);
             Xunit.Assert.Null(result.Directive);
             Xunit.Assert.Empty(result.Directives);
         }
         else
         {
-            Xunit.Assert.Equal(proposal, Xunit.Assert.Single(result.Directives).AmendmentProposedText);
+            var directive = Xunit.Assert.Single(result.Directives);
+            Xunit.Assert.Equal(proposal, directive.AmendmentProposedText);
+            Xunit.Assert.DoesNotContain(" resolved to ", directive.Question);
         }
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("scope_grant", "Add OtherTests.cs and `OtherTests.cs` to Scope.",
+        "Add tests/Unit/OtherTests.cs and `tests/Unit/OtherTests.cs` to Scope.")]
+    [Xunit.InlineData("criterion_replacement", "Criterion 1 unchanged. Scope adds `OtherTests.cs`.",
+        "Criterion 1 unchanged. Scope adds `tests/Unit/OtherTests.cs`.")]
+    public void Parse_bare_scope_entry_with_one_tracked_match_resolves_to_full_path(
+        string kind, string proposal, string rewritten)
+    {
+        const string path = "tests/Unit/OtherTests.cs";
+        var payload = ValidPayload();
+        payload["kind"] = kind;
+        payload["proposed_text"] = proposal;
+        var names = new List<string>();
+        var result = AgentOutputDirectives.ParseHumanInputRequest(Prefix + JsonSerializer.Serialize(payload), AgentRole.Planner,
+            filename =>
+            {
+                names.Add(filename);
+                return [path];
+            });
+
+        Xunit.Assert.False(result.IsMalformed, result.Diagnostic);
+        var directive = Xunit.Assert.Single(result.Directives);
+        Xunit.Assert.Equal(rewritten, directive.AmendmentProposedText);
+        Xunit.Assert.Equal("OtherTests.cs", Xunit.Assert.Single(names));
+        var questionLines = directive.Question.Split(Environment.NewLine);
+        Xunit.Assert.Contains($"Proposed text: {rewritten}", questionLines);
+        Xunit.Assert.Equal("Scope entry OtherTests.cs resolved to " + path,
+            Xunit.Assert.Single(questionLines, line => line.StartsWith("Scope entry ", StringComparison.Ordinal)));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("scope_grant", "Add tests/OtherTests.cs for View.FocusDecisions and Scene.CreateAsync.",
+        PlannerBriefAmendmentKind.ScopeGrant)]
+    [Xunit.InlineData("criterion_replacement", "Criterion 1 unchanged. Scope adds View.FocusDecisions, Scene.CreateAsync, and tests/OtherTests.cs.",
+        PlannerBriefAmendmentKind.CriterionReplacement)]
+    public void Parse_code_symbols_in_prose_are_not_scope_entries(
+        string kind, string proposal, PlannerBriefAmendmentKind amendmentKind)
+    {
+        var payload = ValidPayload();
+        payload["kind"] = kind;
+        payload["proposed_text"] = proposal;
+        var result = AgentOutputDirectives.ParseHumanInputRequest(Prefix + JsonSerializer.Serialize(payload), AgentRole.Planner);
+
+        Xunit.Assert.False(result.IsMalformed, result.Diagnostic);
+        var directive = Xunit.Assert.Single(result.Directives);
+        Xunit.Assert.Equal(proposal, directive.AmendmentProposedText);
+        var entries = PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(new(1, 0, directive.AmendmentProposedText, amendmentKind));
+        Xunit.Assert.NotNull(entries);
+        Xunit.Assert.Equal("tests/OtherTests.cs", Xunit.Assert.Single(entries));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("MissingTests.cs", "no tracked paths matched", new string[0])]
+    [Xunit.InlineData("OtherTests.cs", "matches tests/OtherTests.cs, tests/Unit/OtherTests.cs",
+        new[] { "tests/Unit/OtherTests.cs", "tests/OtherTests.cs" })]
+    [Xunit.InlineData("UnavailableTests.cs", "tracked-file listing unavailable", null)]
+    public void Parse_bare_scope_entry_with_zero_or_several_tracked_matches_stays_malformed(
+        string filename, string diagnostic, string[]? paths)
+    {
+        var payload = ValidPayload();
+        payload["kind"] = "scope_grant";
+        payload["proposed_text"] = $"Add {filename} to Scope.";
+
+        var result = AgentOutputDirectives.ParseHumanInputRequest(Prefix + JsonSerializer.Serialize(payload), AgentRole.Planner,
+            entry =>
+            {
+                Xunit.Assert.Equal(filename, entry);
+                return paths;
+            });
+
+        Xunit.Assert.True(result.IsMalformed);
+        Xunit.Assert.Contains($"{filename}: {diagnostic}", result.Diagnostic);
+        Xunit.Assert.Null(result.Directive);
+        Xunit.Assert.Empty(result.Directives);
     }
 
     public static IEnumerable<object?[]> InvalidFields()

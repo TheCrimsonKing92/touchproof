@@ -38,7 +38,7 @@ public sealed class ConductorConflictIntegrationValidateTests
     }
 
     [Theory]
-    [InlineData("outside", "src/Other.cs", 0)]
+    [InlineData("outside", "src/Other.cs", 1)]
     [InlineData("marker", "conflict marker", 0)]
     [InlineData("build", "CS0103", 1)]
     [InlineData("uncommitted", "merge still in progress", 0)]
@@ -53,8 +53,163 @@ public sealed class ConductorConflictIntegrationValidateTests
         Assert.Contains(detail, reason);
         fixture.GitFixture.AssertRestored();
         Assert.Equal(builds, fixture.BuildCalls);
-        Assert.Equal(GoalOperationStatus.Failed, fixture.Entry.Status);
+        Assert.Equal(kind == "outside" ? GoalOperationStatus.Begin : GoalOperationStatus.Failed, fixture.Entry.Status);
         Assert.False(File.Exists(MarkerPath(fixture.GitFixture.Worktree)));
+    }
+
+    [Theory]
+    [InlineData(false, "src/Other.cs", "outside")]
+    [InlineData(true, FindingTest, "inside")]
+    public void Validate_ScopeOnlyCandidate_RaisesOneScopeWaitAndPreservesCandidate(
+        bool inBriefScope, string path, string membership)
+    {
+        using var fixture = new Fixture();
+        var goal = fixture.Goal;
+        if (inBriefScope)
+        {
+            goal = RecordBriefScopeRound(fixture, findingState: null);
+            Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted,
+                fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(goal).Status);
+        }
+        else fixture.Admit();
+        var candidate = inBriefScope ? ResolveWithBriefScopeChanges(fixture, path) : fixture.Resolve(outside: true);
+        var reference = ExpectedPreservationRef(fixture, candidate);
+
+        var reason = fixture.Coordinator.Validate(goal);
+        Assert.Equal(reason, fixture.Coordinator.Validate(goal));
+
+        var wait = Assert.Single(fixture.Kernel.HumanInputRequests.Where(ConductorConflictIntegration.IsScopeRequirement));
+        Assert.Equal(goal.Id, wait.GoalId);
+        Assert.Equal(HumanWaitKind.Other, wait.Kind);
+        Assert.False(wait.IsCompleted);
+        Assert.Equal($"- {path} | +1 -0 vs original merge tree | brief scope: {membership}",
+            Assert.Single(wait.Question.ReplaceLineEndings("\n").Split('\n').Where(line => line.StartsWith("- ", StringComparison.Ordinal))));
+        Assert.Contains($"approve --path '{path}'", wait.Question);
+        Assert.Contains($"candidate {candidate} preserved at {reference}", wait.Question);
+        Assert.Equal(candidate, Git(fixture.GitFixture.Repository, "rev-parse", "--verify", reference).Trim());
+        fixture.GitFixture.AssertRestored();
+        Assert.Equal(1, fixture.BuildCalls);
+        Assert.Equal(GoalOperationStatus.Begin, fixture.Entry.Status);
+    }
+
+    [Fact]
+    public void Validate_ScopeOnlyCandidate_ExactApprovalAdoptsPreservedCandidate()
+    {
+        using var scope = new IntegrationScopeFixture();
+        var fixture = scope.Base;
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted,
+            fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(scope.Goal).Status);
+        var candidate = fixture.Resolve(outside: true);
+        var reference = ExpectedPreservationRef(fixture, candidate);
+        Assert.NotNull(fixture.Coordinator.Validate(scope.Goal));
+        fixture.GitFixture.AssertRestored();
+        var retryCalls = fixture.RetryCalls;
+        var dispatches = fixture.Developer.DispatchHistory.Count;
+        var approval = scope.Intent(paths: ["src/Other.cs"]);
+
+        scope.Reload().ApplyScope(scope.Goal, approval);
+        scope.Reload().ApplyScope(scope.Goal, approval);
+
+        var git = fixture.GitFixture;
+        var branch = "refs/heads/" + GoalWorktrees.BranchName(scope.Goal.Id);
+        Assert.Equal(candidate, Git(git.Repository, "rev-parse", "--verify", branch).Trim());
+        Assert.Equal(candidate, Git(git.Worktree, "rev-parse", "HEAD").Trim());
+        Assert.Equal(candidate, Git(git.Repository, "rev-parse", "--verify", reference).Trim());
+        Assert.Equal("", Git(git.Worktree, "status", "--porcelain"));
+        Assert.Equal(GoalOperationStatus.Completed, fixture.Entry.Status);
+        Assert.Equal(retryCalls, fixture.RetryCalls);
+        Assert.Equal(dispatches, fixture.Developer.DispatchHistory.Count);
+        Assert.Equal(1, fixture.BuildCalls);
+        Assert.True(Assert.Single(scope.Kernel.HumanInputRequests.Where(ConductorConflictIntegration.IsScopeRequirement)).IsCompleted);
+    }
+
+    [Fact]
+    public void Validate_ScopeOnlyCandidate_OriginalOnlyKeepsOriginalHeadAndPreservedRef()
+    {
+        using var scope = new IntegrationScopeFixture();
+        var fixture = scope.Base;
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted,
+            fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(scope.Goal).Status);
+        var candidate = fixture.Resolve(outside: true);
+        var reference = ExpectedPreservationRef(fixture, candidate);
+        Assert.NotNull(fixture.Coordinator.Validate(scope.Goal));
+        var wait = Assert.Single(scope.Kernel.HumanInputRequests.Where(ConductorConflictIntegration.IsScopeRequirement));
+
+        scope.Owner.ApplyScope(scope.Goal, scope.Intent(IntegrationScopeAction.OriginalOnly));
+
+        fixture.GitFixture.AssertRestored();
+        Assert.Equal(candidate, Git(fixture.GitFixture.Repository, "rev-parse", "--verify", reference).Trim());
+        Assert.Equal(GoalOperationStatus.Failed, fixture.Entry.Status);
+        Assert.True(wait.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData("different")]
+    [InlineData("superset")]
+    [InlineData("subset")]
+    public void Validate_ScopeOnlyCandidate_MismatchedApprovalDoesNotAdopt(string mismatch)
+    {
+        using var scope = new IntegrationScopeFixture();
+        var fixture = scope.Base;
+        Assert.Equal(DeveloperBranchIntegrationStatus.ConflictAdmitted,
+            fixture.Coordinator.IntegrateMainBeforeDeveloperDispatch(scope.Goal).Status);
+        var candidate = mismatch == "subset"
+            ? ResolveWithBriefScopeChanges(fixture, "src/Other.cs", "src/Second.cs")
+            : fixture.Resolve(outside: true);
+        var reference = ExpectedPreservationRef(fixture, candidate);
+        Assert.NotNull(fixture.Coordinator.Validate(scope.Goal));
+        var wait = Assert.Single(scope.Kernel.HumanInputRequests.Where(ConductorConflictIntegration.IsScopeRequirement));
+        string[] paths = mismatch switch
+        {
+            "different" => ["src/Unused.cs"],
+            "superset" => ["src/Other.cs", "src/Unused.cs"],
+            _ => ["src/Other.cs"]
+        };
+
+        scope.Owner.ApplyScope(scope.Goal, scope.Intent(paths: paths));
+
+        fixture.GitFixture.AssertRestored();
+        Assert.Equal(candidate, Git(fixture.GitFixture.Repository, "rev-parse", "--verify", reference).Trim());
+        Assert.Equal(GoalOperationStatus.Failed, fixture.Entry.Status);
+        Assert.True(wait.IsCompleted);
+    }
+
+    [Fact]
+    public void Validate_OutsidePathWithFailingBuild_RestoresWithoutScopeWait()
+    {
+        using var fixture = new Fixture(failBuild: true);
+        fixture.Admit();
+        fixture.Resolve(outside: true);
+
+        var reason = fixture.Coordinator.Validate(fixture.Goal);
+
+        Assert.Contains("scope check: changed outside recorded paths: src/Other.cs", reason);
+        Assert.Contains("build check: error CS0103", reason);
+        fixture.GitFixture.AssertRestored();
+        Assert.Equal(1, fixture.BuildCalls);
+        Assert.Equal(GoalOperationStatus.Failed, fixture.Entry.Status);
+        Assert.Empty(fixture.Kernel.HumanInputRequests.Where(ConductorConflictIntegration.IsScopeRequirement));
+    }
+
+    [Fact]
+    public void Validate_OutsidePathWrongParent_KeepsStaleHeadWithoutScopeWait()
+    {
+        using var fixture = new Fixture();
+        fixture.Admit();
+        var git = fixture.GitFixture;
+        Git(git.Worktree, "merge", "--abort");
+        File.WriteAllText(Path.Combine(git.Worktree, "src/Other.cs"), "outside\n");
+        Commit(git.Worktree, "Wrong-parent resolution");
+        var candidate = Git(git.Worktree, "rev-parse", "HEAD").Trim();
+
+        var reason = fixture.Coordinator.Validate(fixture.Goal);
+
+        Assert.Contains("merge parent check", reason);
+        Assert.Contains("branch preserved at " + candidate, reason);
+        Assert.Equal(candidate, Git(git.Repository, "rev-parse", GoalWorktrees.BranchName(fixture.Goal.Id)).Trim());
+        Assert.Contains(fixture.Goal.Timeline, entry => entry.Message.Contains("conflict-round-stale", StringComparison.Ordinal));
+        Assert.Equal(0, fixture.BuildCalls);
+        Assert.Empty(fixture.Kernel.HumanInputRequests.Where(ConductorConflictIntegration.IsScopeRequirement));
     }
 
     [Fact]
@@ -164,7 +319,7 @@ public sealed class ConductorConflictIntegrationValidateTests
         Assert.DoesNotContain(VerificationPlanFile, reason);
         Assert.Equal(candidate, Git(fixture.GitFixture.Repository, "rev-parse", "--verify", reference).Trim());
         fixture.GitFixture.AssertRestored();
-        Assert.Equal(0, fixture.BuildCalls);
+        Assert.Equal(1, fixture.BuildCalls);
     }
 
     [Theory]
@@ -186,7 +341,7 @@ public sealed class ConductorConflictIntegrationValidateTests
         Assert.Contains($"scope check: changed outside recorded paths: {FindingTest};", reason);
         Assert.Equal(candidate, Git(fixture.GitFixture.Repository, "rev-parse", "--verify", reference).Trim());
         fixture.GitFixture.AssertRestored();
-        Assert.Equal(0, fixture.BuildCalls);
+        Assert.Equal(1, fixture.BuildCalls);
     }
 
     [Fact]

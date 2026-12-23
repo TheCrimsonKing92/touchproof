@@ -54,6 +54,12 @@ internal sealed partial class ConductorConflictIntegration
                 prior.Actor != intent.Actor || prior.Channel != intent.Channel || prior.IdempotencyKey != intent.IdempotencyKey ||
                 prior.AuthenticationAssurance != intent.AuthenticationAssurance)
                 throw new InvalidOperationException("Integration scope replay does not match its durable provenance.");
+            if (OpenRound(goal) is { Adoption: not null } pending && pending.ScopeDecisions?.LastOrDefault()?.IntentId == prior.IntentId)
+            {
+                var pendingWorktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id)
+                    ?? throw new InvalidOperationException("Integration worktree missing.");
+                SettlePendingAdoption(goal, pendingWorktree, pending, prior, replay: true);
+            }
             ResolveScopeRequirement(goal, request.RoundId);
             return;
         }
@@ -75,19 +81,99 @@ internal sealed partial class ConductorConflictIntegration
         var decision = new ScopeDecision(intent.Id, intent.IdempotencyKey, intent.PayloadJson, request with { Paths = paths }, intent.Actor,
             intent.Channel, intent.AuthenticationAssurance, intent.CreatedAt, DateTimeOffset.UtcNow);
         var task = goal.Tasks.Single(item => item.Id.Value == round.DeveloperTaskId);
-        Save(goal, round with
+        round = round with
         {
             ScopeDecisions = [.. round.ScopeDecisions ?? [], decision],
-            ScopeRequired = request.Action == IntegrationScopeAction.Revoke,
-            RetryAt = task.LatestRetryAt
-        }, GoalOperationStatus.Begin);
-        if (request.Action != IntegrationScopeAction.Revoke) ResolveScopeRequirement(goal, request.RoundId);
+            ScopeRequired = round.Adoption is not null || request.Action == IntegrationScopeAction.Revoke,
+            RetryAt = round.Adoption is null ? task.LatestRetryAt : round.RetryAt
+        };
+        Save(goal, round, GoalOperationStatus.Begin);
+        if (round.Adoption is not null) SettlePendingAdoption(goal, worktree, round, decision);
+        else if (request.Action != IntegrationScopeAction.Revoke) ResolveScopeRequirement(goal, request.RoundId);
+    }
+
+    private void SettlePendingAdoption(Goal goal, string worktree, Round round, ScopeDecision decision, bool replay = false)
+    {
+        var adoption = round.Adoption!;
+        if (decision.Request.Action == IntegrationScopeAction.Revoke) return;
+        if (ReadRef(worktree, integrationBranch) != round.MainSha)
+            throw new InvalidOperationException("Integration scope identity mismatch; inspect the current open round.");
+
+        var adopted = false;
+        if (decision.Request.Action == IntegrationScopeAction.Approve)
+        {
+            var scope = ReadCandidateScope(worktree, goal.Id.Value, round, adoption.CandidateSha)
+                ?? throw new InvalidOperationException("Scope check could not read the original merge tree for adoption.");
+            var outside = scope.Outside.Select(path => path.Path).ToArray();
+            // Captured grants already contribute to the baseline. Only the remaining active grants
+            // can authorize the outside paths, and the operator's current approval must name them all.
+            var capturedIds = ValidatedAdmissionScope(goal.Id.Value, round)?.ApprovalIds ?? [];
+            var approved = ActiveApprovals(round)
+                .Where(item => item.Request.GoalId == goal.Id.Value && !capturedIds.Contains(item.IntentId, StringComparer.Ordinal))
+                .SelectMany(item => item.Request.Paths).Distinct(StringComparer.Ordinal);
+            if (outside.Length > 0 && SamePaths(outside, adoption.OutsidePaths) &&
+                SamePaths(outside, approved) && SamePaths(outside, decision.Request.Paths))
+            {
+                AdoptPreservedCandidate(goal, worktree, round, adoption, replay);
+                adopted = true;
+            }
+        }
+
+        Save(goal, round with { ScopeRequired = false }, adopted ? GoalOperationStatus.Completed : GoalOperationStatus.Failed);
+        CompleteScopeRequirement(goal, round.RoundId!, adopted
+            ? "Preserved candidate adopted by the typed integration-scope decision."
+            : "Typed integration-scope decision declined adoption; candidate ref retained.");
+    }
+
+    private void AdoptPreservedCandidate(Goal goal, string worktree, Round round, PendingAdoption adoption, bool replay)
+    {
+        var candidate = adoption.CandidateSha;
+        if (ReadRef(worktree, adoption.PreservedRef) != candidate || candidate == round.OriginalHead ||
+            !OwnsHead(worktree, round, candidate))
+            throw new InvalidOperationException("Integration scope adoption could not verify the preserved candidate.");
+        var branch = "refs/heads/" + GoalWorktrees.BranchName(goal.Id);
+        var attached = GitCli.Run(worktree, "symbolic-ref", "--quiet", "HEAD");
+        if (!attached.Succeeded || attached.DrainTimedOut || attached.Output.Trim() != branch ||
+            ReadRef(worktree, "MERGE_HEAD") is not null)
+            throw new InvalidOperationException("Integration scope adoption requires a clean, attached goal worktree.");
+
+        var alreadySwapped = replay && ReadRef(worktree, branch) == candidate;
+        var dirty = GitCli.IsWorktreeDirty(worktree);
+        if (alreadySwapped && !dirty) return;
+        // After an interrupted swap the index can still match the original tree. Resume
+        // its checkout only if the index and tracked worktree files have no other edits.
+        if (dirty && (!alreadySwapped ||
+            GitCli.Run(worktree, "diff-index", "--cached", "--quiet", round.OriginalHead) is not { Succeeded: true, DrainTimedOut: false } ||
+            GitCli.Run(worktree, "diff-files", "--quiet") is not { Succeeded: true, DrainTimedOut: false }))
+            throw new InvalidOperationException("Integration scope adoption requires a clean, attached goal worktree.");
+
+        if (!alreadySwapped)
+        {
+            var swap = RestoreGit(worktree, "update-ref", "-m", "conductor integration adopt preserved candidate",
+                branch, candidate, round.OriginalHead);
+            if (!swap.Succeeded || swap.DrainTimedOut || ReadRef(worktree, branch) != candidate)
+                throw new InvalidOperationException("Integration scope adoption compare-and-swap failed; candidate ref retained.");
+        }
+
+        // The two-tree checkout protects tracked changes that appear after the clean check.
+        if (ReadRef(worktree, branch) != candidate)
+            throw new InvalidOperationException("Integration scope adoption branch moved before checkout; candidate ref retained.");
+        var checkout = RestoreGit(worktree, "read-tree", "-m", "-u", round.OriginalHead, candidate);
+        if (!checkout.Succeeded || checkout.DrainTimedOut)
+        {
+            var rollback = RestoreGit(worktree, "update-ref", branch, round.OriginalHead, candidate);
+            var detail = rollback.Succeeded && !rollback.DrainTimedOut ? "" : "; could not confirm branch rollback: " + rollback.Error;
+            throw new InvalidOperationException("Integration scope adoption checkout failed: " + checkout.Error + detail);
+        }
+        if (ReadRef(worktree, "HEAD") != candidate || GitCli.IsWorktreeDirty(worktree) ||
+            ReadRef(worktree, "MERGE_HEAD") is not null || ReadRef(worktree, branch) != candidate)
+            throw new InvalidOperationException("Integration scope adoption could not verify the checked-out candidate.");
     }
 
     internal void RequireScopeAfterAnswer(Goal goal, string? taskId)
     {
         var round = OpenRound(goal);
-        if (round is null || taskId != round.DeveloperTaskId) return;
+        if (round is null || round.Adoption is not null || taskId != round.DeveloperTaskId) return;
         var task = goal.Tasks.Single(item => item.Id.Value == taskId);
         Save(goal, round with { ScopeRequired = !HasScopeDecision(round), RetryAt = task.LatestRetryAt }, GoalOperationStatus.Begin);
     }
@@ -135,7 +221,11 @@ internal sealed partial class ConductorConflictIntegration
         if (ReviewFindings.GetEffectiveOpenFindings(findings, goal.EffectiveAcceptanceCriteriaCorrections).Count == 0)
             return [];
 
-        return GoalFileScopeInference.FromTextParts(
+        return BriefScopeEntries(task);
+    }
+
+    private static string[] BriefScopeEntries(TaskSpec task) =>
+        GoalFileScopeInference.FromTextParts(
                 string.IsNullOrWhiteSpace(task.VerificationPlan)
                     ? [task.Description]
                     : [task.Description, task.VerificationPlan!],
@@ -147,7 +237,6 @@ internal sealed partial class ConductorConflictIntegration
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
-    }
 
     private static bool IsWithinBriefScope(string path, IReadOnlyList<string> briefScope)
     {
@@ -162,12 +251,18 @@ internal sealed partial class ConductorConflictIntegration
         round = round with { RoundId = round.RoundId ?? Guid.NewGuid().ToString("N"), ScopeRequired = true };
         if (save) Save(goal, round, GoalOperationStatus.Begin);
         var question = ScopeQuestion(goal, round);
+        RaiseScopeWait(goal, round, question);
+        return new(DeveloperBranchIntegrationStatus.Failed, question, round.ConflictPaths);
+    }
+
+    private void RaiseScopeWait(Goal goal, Round round, string question)
+    {
         kernel.RequestHumanInputDeduplicated(goal.Id, null, question, kind: HumanWaitKind.Other,
             isAutoDefaultable: false, isDismissible: false,
             questionFingerprint: ScopeRequirementPrefix + round.RoundId,
             blockerFingerprint: ScopeRequirementPrefix + round.RoundId + ":" +
-                (round.ScopeDecisions?.LastOrDefault()?.IntentId ?? "initial"), recordDuplicateSuppression: false);
-        return new(DeveloperBranchIntegrationStatus.Failed, question, round.ConflictPaths);
+                (round.Adoption is { } adoption ? "adopt:" + adoption.CandidateSha :
+                    round.ScopeDecisions?.LastOrDefault()?.IntentId ?? "initial"), recordDuplicateSuppression: false);
     }
 
     private static string ScopeQuestion(Goal goal, Round round) =>
@@ -209,10 +304,14 @@ internal sealed partial class ConductorConflictIntegration
     {
         var round = OpenRound(goal);
         if (round?.RoundId != roundId || round.ScopeRequired || !HasScopeDecision(round)) return;
+        CompleteScopeRequirement(goal, roundId, "Resolved by durable typed integration-scope decision.");
+    }
+
+    private void CompleteScopeRequirement(Goal goal, string roundId, string answer)
+    {
         foreach (var request in kernel.HumanInputRequests.Where(item => item.GoalId == goal.Id && !item.IsCompleted &&
             item.TaskId is null && item.QuestionFingerprint == ScopeRequirementPrefix + roundId).ToArray())
-            kernel.SubmitHumanInput(request.Id, "Resolved by durable typed integration-scope decision.",
-                supersedeSiblings: false);
+            kernel.SubmitHumanInput(request.Id, answer, supersedeSiblings: false);
     }
 
     internal static bool IsScopeRequirement(HumanInputRequest request) => request.TaskId is null &&
