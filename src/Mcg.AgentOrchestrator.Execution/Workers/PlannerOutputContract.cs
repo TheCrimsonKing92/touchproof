@@ -950,8 +950,8 @@ internal static partial class PlannerOutputContract
                 continue;
             }
 
-            // Wildcard spans without a new-file marker describe file sets in prose.
-            if (citation.IndexOfAny(['*', '?']) >= 0)
+            // Unmarked patterns and templates describe possible paths in prose.
+            if (citation.IndexOfAny(['*', '?', '[', ']']) >= 0 || BracePlaceholder().IsMatch(citation))
             {
                 continue;
             }
@@ -975,6 +975,14 @@ internal static partial class PlannerOutputContract
 
             if (PlannerTestProjectPathResolver.ExistsUnderTestProject(
                 workingDirectory, citedPath, candidate, hasExplicitDirectory, PathExistsWithExactCasing))
+            {
+                continue;
+            }
+
+            if (!hasExplicitDirectory && citedPath.StartsWith('.') &&
+                !citedPath.StartsWith("...", StringComparison.Ordinal) && citedPath.IndexOf('.', 1) >= 0 &&
+                trackedFiles.Value is { } trackedPaths &&
+                ResolveRepositoryFilesByName(trackedPaths, citedPath).Length == 0)
             {
                 continue;
             }
@@ -1864,6 +1872,10 @@ internal static partial class PlannerOutputContract
 
     [GeneratedRegex(@"`(?<citation>[^`\r\n]+)`")]
     private static partial Regex BacktickedCitation();
+
+    // A shell-style ${name} expansion still goes through citation validation.
+    [GeneratedRegex(@"(?<!\$)\{[^{}]+\}")]
+    private static partial Regex BracePlaceholder();
 
     [GeneratedRegex(@"(?m)^Planner contract note: raw citation `(?<original>[^`\r\n]+)` resolved to `(?<normalized>[^`\r\n]+)`\.(?: Target citation index (?<index>[0-9]+)\.)?\r?$")]
     private static partial Regex CitationNormalizationNote();
