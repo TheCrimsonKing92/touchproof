@@ -175,7 +175,7 @@ public sealed class OwnerConsoleFinishedGateViewTests
 
         Assert.Contains(" x 0 failed   > 0 running   + 0 passed   = 0 cached   . 0 queued  (lane plan unavailable)", lines);
         Assert.Contains("scheduled total unknown; ETA unknown (lane plan unavailable)", lines);
-        Assert.Equal("gate: solo 1234 running 5m", OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.Equal("gate: solo 1234 schedule unknown ETA unknown elapsed 5m", OwnerConsoleGateFormatter.StatusSegment(gate));
     }
 
     [Fact]
@@ -186,7 +186,7 @@ public sealed class OwnerConsoleFinishedGateViewTests
         var lines = OwnerConsoleGateLayout.Lines(gate, 180, false);
 
         Assert.Contains("[######----] estimate 62%  ~9m left", lines);
-        Assert.Equal("gate: solo 1234 0/0 ~9m", OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.Equal("gate: solo 1234 lanes 0/0 ETA ~9m left", OwnerConsoleGateFormatter.StatusSegment(gate));
     }
 
     [Fact]
@@ -205,7 +205,7 @@ public sealed class OwnerConsoleFinishedGateViewTests
         Assert.Contains("FAILED", lines);
         Assert.Contains(lines, line => line.EndsWith("(lane plan unavailable)", StringComparison.Ordinal));
         Assert.DoesNotContain(lines, line => line.Contains("ETA", StringComparison.Ordinal));
-        Assert.Equal("gate: solo 1234 FAILING", OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.Equal("gate: solo 1234 schedule unknown ETA unknown elapsed 5m FAILING", OwnerConsoleGateFormatter.StatusSegment(gate));
     }
 
     private static OwnerConsoleGateProgress Finished(string result, DateTimeOffset? now = null) =>

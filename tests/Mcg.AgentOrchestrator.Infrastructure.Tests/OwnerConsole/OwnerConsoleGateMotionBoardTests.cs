@@ -59,7 +59,7 @@ public sealed class OwnerConsoleGateMotionBoardTests
             new Epics(), clock, gateMotion: id => { calls.Add(id); return "output moving"; }, gateProgress: _ => gate).BuildBoardAsync();
 
         var stage = model.Board.Single(row => row.GoalId == GateGoal).Stage;
-        Assert.Equal(live ? "in gate: 2/4, ~6m left, output moving" : "verifying (no live gate)", stage);
+        Assert.Equal(live ? "in gate: lanes 2/4, ETA ~6m left, output moving" : "verifying (no live gate)", stage);
         Assert.DoesNotContain("gate running", stage);
         Assert.Equal(live ? new[] { GateGoal } : [], calls);
         Assert.Equal(live ? "queued for gate #1, behind 57cf8f07" : "waiting for gate (1st in queue)",

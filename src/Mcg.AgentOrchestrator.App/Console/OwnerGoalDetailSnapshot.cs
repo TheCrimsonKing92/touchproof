@@ -76,7 +76,7 @@ internal sealed record OwnerGoalDetailSnapshot(
 
     internal OwnerGoalDetailSnapshot WithGate(OwnerConsoleGateProgress? observed) => this with
     {
-        Gate = observed?.ForMember(Goal.Id.Value),
+        Gate = OwnerConsoleGateEstimate.Resolve(observed, Goal.Id.Value),
         GateObserved = observed is not null,
         LastGateEnd = OwnerConsoleGateEnd.LatestFor(observed?.Ended, Goal.Id.Value)
     };

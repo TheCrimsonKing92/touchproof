@@ -12,7 +12,7 @@ public sealed class OwnerConsoleGateSelectionStatusTests
         fixture.WritePlan(Decision("full-gate", reason));
         var gate = fixture.Load();
 
-        Assert.Equal("in gate: full gate 0/1, ~2m left (UnresolvedObligationSelector)", Board(gate));
+        Assert.Equal("in gate: full gate lanes 0/1 ETA ~2m left (UnresolvedObligationSelector)", Board(gate));
         Assert.DoesNotContain("Sample.Missing.SelectorTests", Board(gate));
         Assert.Contains("Full-gate reason: " + reason, Detail(gate).Split(Environment.NewLine));
         Assert.Contains("solo, 1 member, full gate", OwnerGoalDetailGateLine.Text(gate));
@@ -27,7 +27,7 @@ public sealed class OwnerConsoleGateSelectionStatusTests
         fixture.WritePlan(Decision("plan", "Unused reason", applied));
         var gate = fixture.Load();
 
-        Assert.Equal("in gate: 0/1 selected, ~2m left", Board(gate));
+        Assert.Equal("in gate: lanes 0/1 selected, ETA ~2m left", Board(gate));
         Assert.DoesNotContain("full gate", Board(gate));
         Assert.DoesNotContain("Full-gate reason:", Detail(gate));
     }
@@ -42,7 +42,7 @@ public sealed class OwnerConsoleGateSelectionStatusTests
         fixture.WritePlan(Decision("full-gate", reason));
         var gate = fixture.Load();
 
-        Assert.Equal("in gate: full gate 0/1, ~2m left", Board(gate));
+        Assert.Equal("in gate: full gate lanes 0/1 ETA ~2m left", Board(gate));
         Assert.DoesNotContain("Full-gate reason:", Detail(gate));
     }
 
@@ -55,7 +55,7 @@ public sealed class OwnerConsoleGateSelectionStatusTests
     {
         using var fixture = new OwnerConsoleGateStatusTestFixture();
         fixture.WritePlan(Decision("full-gate", "Hidden reason"));
-        Assert.Equal("in gate: full gate 0/1, ~2m left (Hidden reason)", Board(fixture.Load()));
+        Assert.Equal("in gate: full gate lanes 0/1 ETA ~2m left (Hidden reason)", Board(fixture.Load()));
         File.Delete(fixture.PlanPath);
         if (fault != "missing") fixture.WritePlan(Decision("full-gate", "Hidden reason"),
             recordAttempt: fault == "wrong-attempt" ? NextAttempt : Attempt);
@@ -82,7 +82,7 @@ public sealed class OwnerConsoleGateSelectionStatusTests
 
         Assert.True(gate.LanePlanAvailable);
         Assert.Null(gate.Selection);
-        Assert.Equal("in gate: 0/1, ~2m left", Board(gate));
+        Assert.Equal("in gate: lanes 0/1, ETA ~2m left", Board(gate));
         Assert.DoesNotContain("Full-gate reason:", Detail(gate));
     }
 
@@ -116,7 +116,7 @@ public sealed class OwnerConsoleGateSelectionStatusTests
         Assert.Contains(new string('R', 31) + "…", board);
         var cell = OwnerConsoleLineFitter.Cut(board, 42);
         Assert.True(cell.Length <= 42);
-        Assert.StartsWith("in gate: full gate 0/1, ~2m left", cell);
+        Assert.StartsWith("in gate: full gate lanes 0/1 ETA ~2m left", cell);
         Assert.EndsWith("…", cell);
         Assert.Contains("Full-gate reason: " + category + ": Sample.SelectorTests", Detail(gate).Split(Environment.NewLine));
     }

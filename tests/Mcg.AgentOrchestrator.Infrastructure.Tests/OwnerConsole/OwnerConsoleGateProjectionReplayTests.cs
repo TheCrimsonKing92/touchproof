@@ -7,8 +7,8 @@ public sealed class OwnerConsoleGateProjectionReplayTests
 {
     [Theory]
     [InlineData(Ejected, Original, "ejected / awaiting survivor")]
-    [InlineData(Survivor, Current, "1/2")]
-    [InlineData(Companion, Current, "1/2")]
+    [InlineData(Survivor, Current, "lanes 1/2")]
+    [InlineData(Companion, Current, "lanes 1/2")]
     public void BoardDetailAndDialogUseSameGoalExecutionMembershipAndCounts(string id, string execution, string state)
     {
         using var fixture = new OwnerConsoleGateExecutionReplayFixture();

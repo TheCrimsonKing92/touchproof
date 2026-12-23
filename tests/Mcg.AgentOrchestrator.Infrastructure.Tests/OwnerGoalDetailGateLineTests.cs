@@ -9,8 +9,8 @@ public sealed class OwnerGoalDetailGateLineTests
     private static readonly DateTimeOffset At = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
     [Theory]
-    [InlineData(false, "Gate: train, 3 members, 22/27 lanes, 0 failed, ~9m left (g opens the gate view)")]
-    [InlineData(true, "Gate: train, 3 members, 22/27 lanes, 1 failed, failing (g opens the gate view)")]
+    [InlineData(false, "Gate: train, 3 members, lanes 22/27, 0 failed, ETA ~9m left (g opens the gate view)")]
+    [InlineData(true, "Gate: train, 3 members, lanes 22/27, 1 failed, failing, ETA ~9m left (g opens the gate view)")]
     public void Render_LiveTrain_WritesExactLineAfterLanding(bool failing, string expected)
     {
         var gate = Train();
@@ -52,6 +52,40 @@ public sealed class OwnerGoalDetailGateLineTests
 
         Assert.Equal(Render(new(goal, null, [])), text);
         Assert.DoesNotContain(text.Split(Environment.NewLine), line => line.StartsWith("Gate:", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("same")]
+    [InlineData("disagrees")]
+    [InlineData("missing-plan")]
+    [InlineData("different-selection")]
+    public void Render_PrimaryGateMember_DetailMatchesHeaderAndRow(string memberView)
+    {
+        var goal = VerifyingGoal();
+        var gate = Train() with { ExecutionId = "primary-run" };
+        if (memberView != "same")
+        {
+            var member = gate with { ExecutionId = "member-run", Lanes = [], DoneCount = 5, TotalCount = 12,
+                RemainingSeconds = 120, LanePlanAvailable = memberView != "missing-plan",
+                Selection = memberView == "different-selection" ? new(true, "Member execution reason") : null };
+            gate = gate with { MemberViews = new Dictionary<string, OwnerConsoleGateProgress> { [Id] = member } };
+        }
+        var status = new OwnerConsoleStatus(ConductorLiveness.Running, 1, 0, 0, null, 0);
+        var header = new OwnerStatusPresenter().Compose(status, gate, "off", null, At, TimeZoneInfo.Utc,
+            TimeSpan.FromSeconds(10), []);
+        var row = OwnerConsoleStageDescriber.Describe(goal, OwnerConsoleBoardSortKey.For(goal), null, At, gate);
+        var detail = new OwnerGoalDetailSnapshot(goal, null, []).WithGate(gate);
+        var rendered = Render(detail);
+        var line = Assert.Single(rendered.Split(Environment.NewLine), text => text.StartsWith("Gate:", StringComparison.Ordinal));
+
+        Assert.StartsWith("in gate: lanes 22/27,", row);
+        Assert.StartsWith("Gate: train, 3 members, lanes 22/27,", line);
+        Assert.DoesNotContain("Full-gate reason:", rendered);
+        Assert.All(new[] { header, row, line }, text =>
+        {
+            Assert.Contains("lanes 22/27", text);
+            Assert.Contains("ETA ~9m left", text);
+        });
     }
 
     [Theory]

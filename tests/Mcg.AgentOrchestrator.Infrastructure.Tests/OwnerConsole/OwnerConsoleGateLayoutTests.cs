@@ -59,7 +59,7 @@ public sealed class OwnerConsoleGateLayoutTests
         var lines = Render(gate);
         Assert.DoesNotContain("FAILED", lines);
         Assert.Equal(OwnerConsoleGateFormatter.ProgressLine(gate), lines[4]);
-        Assert.EndsWith("~9m", OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.EndsWith("ETA ~9m left", OwnerConsoleGateFormatter.StatusSegment(gate));
         Assert.EndsWith("FAILING", OwnerConsoleGateFormatter.StatusSegment(Model()));
     }
 

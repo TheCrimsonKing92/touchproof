@@ -17,7 +17,7 @@ public sealed class OwnerConsoleGateViewTests
             "DONE  1 without a recorded outcome", "WHERE   local 2 [----------]   local [##########]   remote [##########]"], lines.Skip(4));
         Assert.DoesNotContain("quiet", OwnerConsoleGateFormatter.LaneLine(gate.Lanes[0] with { QuietSeconds = 300 }));
         Assert.DoesNotContain("quiet", OwnerConsoleGateFormatter.LaneLine(gate.Lanes[3] with { QuietSeconds = 900 }));
-        Assert.Equal("gate: cohort 776a+eade 4/6 FAILING", OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.Equal("gate: cohort 776a+eade lanes 4/6 ETA ~9m left FAILING", OwnerConsoleGateFormatter.StatusSegment(gate));
         Assert.Equal("gate: idle 12m", OwnerConsoleGateFormatter.StatusSegment(OwnerConsoleGateProgress.Idle(TimeSpan.FromMinutes(12))));
         Assert.Equal(["gate: idle"], OwnerConsoleGateFormatter.Lines(OwnerConsoleGateProgress.Idle()));
     }
@@ -48,7 +48,7 @@ public sealed class OwnerConsoleGateViewTests
 
         Assert.True(view.GateView.IsOpen);
         Assert.Equal(" x 1 failed   > 1 running   + 1 passed   = 1 cached   . 1 queued", view.GateView.Lines[3]);
-        Assert.Contains("gate: cohort 776a+eade 4/6 FAILING", view.StatusText);
+        Assert.Contains("gate: cohort 776a+eade lanes 4/6 ETA ~9m left FAILING", view.StatusText);
         view.Render(model with { Gate = OwnerConsoleGateProgress.Idle(TimeSpan.FromMinutes(12)) });
         Assert.Equal(["gate: idle 12m"], view.GateView.Lines);
         Assert.Contains("gate: idle 12m", view.StatusText);
