@@ -147,7 +147,8 @@ internal sealed class OwnerConsoleScreenController(IOwnerQuestionSource question
     internal static bool AnswersInConsole(OwnerConsoleDecision decision) =>
         OwnerDecisionWorkflow.AnswersInConsole(decision);
 
-    internal Task ShowHelpAsync() => dialogs.ShowTextAsync("Help", OwnerConsoleKeyHints.HelpText);
+    internal Task ShowHelpAsync() => dialogs.ShowTextAsync("Help",
+        $"{OwnerConsoleKeyHints.HelpText}\n\nhidden: {Model?.Status.HiddenQuestions ?? 0}\nbell: {BellStatusText}");
     internal Task ShowFieldsAsync(OwnerConsoleFieldSnapshot fields, string? selectedKey = null) =>
         dialogs.ShowFieldsAsync(fields, selectedKey);
     internal async Task ShowResolutionAsync(OwnerQuestionResolution resolution) =>
