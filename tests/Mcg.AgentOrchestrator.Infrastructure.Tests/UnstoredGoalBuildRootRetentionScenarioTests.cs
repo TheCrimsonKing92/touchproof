@@ -33,7 +33,7 @@ public sealed class UnstoredGoalBuildRootRetentionScenarioTests : IDisposable
         var recent = CreateLeaseless("aaaa0005");
         File.SetLastWriteTimeUtc(Payload(recent), _now.AddDays(-1).UtcDateTime);
         var manual = CreateLeaseless("manual");
-        var protectedRoots = new[] { leaked, projectGoal, parkedGoal, recent, manual };
+        var protectedRoots = new[] { projectGoal, parkedGoal, recent, manual };
         var before = protectedRoots.Select(Snapshot).ToArray();
         var state = new TerminalGoalSweep.OwnedRootSweepState();
 
@@ -47,14 +47,16 @@ public sealed class UnstoredGoalBuildRootRetentionScenarioTests : IDisposable
 
         var first = Sweep();
 
-        Assert.True(Directory.Exists(leaked));
+        Assert.False(Directory.Exists(leaked));
         Assert.False(Directory.Exists(leasedLeak));
         Assert.Equal(leasedLeak, Assert.Single(first.ReclaimedGoalRoots!));
         AssertUnchanged(protectedRoots, before);
         var stored = Assert.Single(first.OperatorEvents.Where(line =>
             line.StartsWith("SWEEP_BUILD_ROOT_RETENTION ", StringComparison.Ordinal)));
         Assert.Contains("goal-not-terminal:2", stored);
-        Assert.DoesNotContain(first.OperatorEvents, line => line.StartsWith("SWEEP_UNSTORED_BUILD_ROOT_RETENTION", StringComparison.Ordinal));
+        Assert.Contains("reclaimed=1", Assert.Single(first.OperatorEvents, line =>
+            line.StartsWith("SWEEP_UNSTORED_BUILD_ROOT_RETENTION ", StringComparison.Ordinal)));
+        Assert.Contains($"SWEEP_UNSTORED_BUILD_ROOT_RECLAIMED path=\"{leaked}\" bytes=2938", first.OperatorEvents);
 
         var second = Sweep();
         Assert.Empty(second.ReclaimedGoalRoots!);
