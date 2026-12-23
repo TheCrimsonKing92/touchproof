@@ -19,6 +19,8 @@ internal sealed class RevertedLandingRefileApplier(
         SourceGoalAmbiguous,
         [JsonStringEnumMemberName("reverted-landing-refile-goal-not-completed")]
         SourceGoalNotCompleted,
+        [JsonStringEnumMemberName("reverted-landing-refile-goal-epic-missing")]
+        SourceGoalEpicMissing,
         [JsonStringEnumMemberName("reverted-landing-refile-payload-invalid")]
         InvalidPayload
     }
@@ -54,10 +56,28 @@ internal sealed class RevertedLandingRefileApplier(
             {
                 File.WriteAllText(briefPath, objective);
                 IReadOnlyList<string> arguments = ["goal", "--brief-file", briefPath, "--request-key", requestKey];
-                // Ordinary filing requires a coverage choice when the brief names a backlog item.
-                // Re-filing the whole brief covers that item in full.
-                if (CliCommandHandlers.ResolveSourceBacklogItem(workspace, arguments, objective) is not null)
-                    arguments = [.. arguments, "--backlog-coverage", "full"];
+                var backlogItem = CliCommandHandlers.ResolveSourceBacklogItem(workspace, arguments, objective);
+                if (backlogItem is not null)
+                {
+                    var coverage = source.SourceBacklogCoverage ?? SourceBacklogCoverage.Full;
+                    arguments = [.. arguments, "--backlog-coverage", coverage.ToString().ToLowerInvariant()];
+                }
+
+                var portfolio = File.Exists(workspace.PortfolioStorePath)
+                    ? PortfolioStore.OpenReadOnly(workspace.PortfolioStorePath)
+                    : null;
+                var backlogMembership = backlogItem is null
+                    ? null
+                    : portfolio?.GetBacklogMembershipAsync(backlogItem.Id).GetAwaiter().GetResult();
+                if (backlogMembership is null)
+                {
+                    var sourceEpicId = portfolio?.GetGoalMembershipAsync(source.Id.Value).GetAwaiter().GetResult()?.EpicId;
+                    if (sourceEpicId is null)
+                        throw new RejectedException(RejectionCode.SourceGoalEpicMissing,
+                            $"goal={source.Id.Value} backlogItem={backlogItem?.Id ?? "none"}");
+                    arguments = [.. arguments, "--epic", sourceEpicId];
+                }
+
                 var request = GoalIntakeRequestMapper.Map(arguments, workspace, agents)!;
                 request.Reserve(requests);
                 return goalCreation.Apply(kernel, new(requestKey, request.Fingerprint, request.Mode, objective,
