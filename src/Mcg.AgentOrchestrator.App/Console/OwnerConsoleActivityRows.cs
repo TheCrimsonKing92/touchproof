@@ -6,27 +6,39 @@ internal sealed record OwnerConsoleActivityRow(string Text, int? ItemIndex, Owne
 
 internal static class OwnerConsoleActivityRows
 {
-    internal static IReadOnlyList<OwnerConsoleActivityRow> Build(IReadOnlyList<OwnerConsoleActivityItem> items, string? filter = null)
+    internal static IReadOnlyList<OwnerConsoleActivityRow> Build(IReadOnlyList<OwnerConsoleActivityItem> items,
+        string? filter = null, OwnerConsoleActivityView view = default)
     {
         if (OwnerConsoleActivityFilter.Normalize(filter) is { } normalized)
             return OwnerConsoleActivityFilter.Rows(items, normalized);
         var keys = OwnerConsoleActivityFollow.Keys(items);
-        var dates = items.Select(item => DateOnly.FromDateTime(item.Timestamp.ToLocalTime().DateTime)).ToArray();
-        if (dates.Distinct().Count() < 2)
-            return items.Select((item, index) => new OwnerConsoleActivityRow(
-                OwnerActivityLinePresentation.Line(item), index, keys[index])).ToArray();
-
         var rows = new List<OwnerConsoleActivityRow>();
+        DateOnly? previous = null;
+        var multipleDays = false;
         for (var index = 0; index < items.Count; index++)
         {
-            if (index == 0 || dates[index] != dates[index - 1])
+            var item = items[index];
+            if (!view.AllEvents && OwnerConsoleActivityView.IsRoutine(item)) continue;
+            var date = DateOnly.FromDateTime(item.Timestamp.ToLocalTime().DateTime);
+            if (previous is { } previousDate && date != previousDate)
             {
-                var text = Separator(dates[index]);
-                rows.Add(new(text, null, new(default, "day-separator", "", text, null, 0)));
+                if (!multipleDays)
+                {
+                    rows.Insert(0, DayRow(previousDate));
+                    multipleDays = true;
+                }
+                rows.Add(DayRow(date));
             }
-            rows.Add(new(OwnerActivityLinePresentation.Line(items[index]), index, keys[index]));
+            rows.Add(new(OwnerActivityLinePresentation.Line(item), index, keys[index]));
+            previous = date;
         }
         return rows;
+    }
+
+    private static OwnerConsoleActivityRow DayRow(DateOnly date)
+    {
+        var text = Separator(date);
+        return new(text, null, new(default, "day-separator", "", text, null, 0));
     }
 
     internal static string Separator(DateOnly date) =>

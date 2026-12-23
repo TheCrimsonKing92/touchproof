@@ -47,8 +47,8 @@ public sealed class OwnerStatusLineWidthTests
         Assert.True(line.GetColumns() <= width, line);
         Assert.Contains("running", line);
         Assert.Contains("gate: solo 41a0", line);
-        Assert.Contains("3/26", line);
-        Assert.Contains("~6m", line);
+        Assert.Contains("lanes 3/26", line);
+        Assert.Contains("ETA ~6m left", line);
         Assert.Contains("active: 12", line);
         Assert.Contains("decisions: 0", line);
         Assert.DoesNotContain('\n', line);
@@ -113,7 +113,7 @@ public sealed class OwnerStatusLineWidthTests
 
         Assert.True(line.GetColumns() <= 80, line);
         Assert.StartsWith("running", line);
-        Assert.Contains("gate: cohort 41a0+2", line);
+        Assert.Contains("gate: cohort 41a0 +2 more members", line);
         Assert.Contains("FAILING", line);
         Assert.Contains("active: 12", line);
         Assert.Contains("decisions: 0", line);

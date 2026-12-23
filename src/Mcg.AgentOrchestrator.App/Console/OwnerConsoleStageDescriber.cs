@@ -23,16 +23,18 @@ internal static class OwnerConsoleStageDescriber
         dependencyIds = null;
         if (OwnerConsoleRoutingHold.Describe(goal, now) is { } routingHold) return routingHold;
         if (key.Rank is OwnerConsoleAttention.GateRunning or OwnerConsoleAttention.WaitingForGate &&
-            gate?.ForMember(goal.Id.Value) is { } live)
+            OwnerConsoleGateEstimate.Resolve(gate, goal.Id.Value) is { } live)
         {
             if (live.ConcurrentRuns is { Count: > 1 } runs)
                 return string.Join('\n', runs.Select(run => "in gate: " + OwnerConsoleGateFormatter.RunLine(run, shortIdentity: true)));
-            var count = OwnerConsoleGateCount.Of(live);
             if (!live.Live && live.Participation is not null) return "gate: " + live.Participation;
-            if (live.Failing) return OwnerConsoleGateBoardStatus.Failing(count) +
-                (live.Selection is { } selection ? ", " + selection.Label : "") + OwnerConsoleGateFormatter.ReasonSuffix(live);
-            return $"in gate: {OwnerConsoleGateFormatter.SelectionCountText(live)}, " +
-                OwnerConsoleGateFormatter.TimeText(live) + OwnerConsoleGateFormatter.ReasonSuffix(live);
+            var estimate = new OwnerConsoleGateEstimate(live);
+            var reason = OwnerConsoleGateFormatter.ReasonSuffix(live);
+            if (live.Failing) return OwnerConsoleGateBoardStatus.Failing(estimate.Tally) +
+                (live.Selection is { } selection ? ", " + selection.Label : "") +
+                $", {estimate.Count}, {estimate.Estimate}" + reason;
+            var estimateSeparator = live.Selection is { Full: true } ? " " : ", ";
+            return $"in gate: {OwnerConsoleGateFormatter.SelectionCountText(live, estimate)}{estimateSeparator}{estimate.Estimate}" + reason;
         }
         if (OwnerConsoleDeliveredForReviewText.For(goal) is { } delivered) return delivered;
         if (gate?.ForMember(goal.Id.Value) is null && !(goal.Status == GoalStatus.Verifying && gate is null))

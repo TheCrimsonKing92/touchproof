@@ -9,7 +9,7 @@ internal static class OwnerConsoleGateBoardStatus
         if (count.FailedItems.Count > 0)
         {
             text += ": " + count.FailedItems[0].Name;
-            if (failures > 1) text += $" +{failures - 1}";
+            if (failures > 1) text += $" +{failures - 1} more failed";
         }
         return text + (count.Confirming ? ", confirming" : "");
     }

@@ -448,7 +448,7 @@ public sealed class OwnerConsoleFullScreenPaneTests
         Assert.Equal("DECISIONS · 15 below", view.PaneTitle(OwnerConsolePane.Decisions));
         Assert.Equal("BOARD · 15 below", view.PaneTitle(OwnerConsolePane.Board));
         Assert.Equal(20, view.ActivityLines.Count);
-        Assert.Equal("ACTIVITY · following · 15 below", view.PaneTitle(OwnerConsolePane.Activity));
+        Assert.Equal("ACTIVITY · outcomes · following · 15 below", view.PaneTitle(OwnerConsolePane.Activity));
     }
 
     private static OwnerConsoleScreenController Controller(OwnerConsoleHarness harness, Dialogs dialogs, IGoalEventTail? tail = null) =>

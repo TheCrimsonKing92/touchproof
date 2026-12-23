@@ -29,9 +29,9 @@ public sealed class OwnerConsolePaneOverflowScenarioTests
                 Assert.Equal(expected[index], Selection(scene, pane));
                 Assert.Equal((OwnerConsolePane)pane, scene.View.FocusedPane);
                 if (index is 0 or 6)
-                    Assert.Equal(pane == 2 ? $"ACTIVITY · inspecting · {count - 5} above" : $"{name} · {count - 5} above", scene.View.PaneTitle((OwnerConsolePane)pane));
+                    Assert.Equal(pane == 2 ? $"ACTIVITY · outcomes · inspecting · {count - 5} above" : $"{name} · {count - 5} above", scene.View.PaneTitle((OwnerConsolePane)pane));
                 if (index is 1 or 7)
-                    Assert.Equal(pane == 2 ? $"ACTIVITY · following · {count - 5} below" : $"{name} · {count - 5} below", scene.View.PaneTitle((OwnerConsolePane)pane));
+                    Assert.Equal(pane == 2 ? $"ACTIVITY · outcomes · following · {count - 5} below" : $"{name} · {count - 5} below", scene.View.PaneTitle((OwnerConsolePane)pane));
                 if (index == 3)
                 {
                     var overflow = OwnerConsoleOverflow.Of(count, Offset(scene, pane), 5);
@@ -162,7 +162,7 @@ public sealed class OwnerConsolePaneOverflowScenarioTests
             state == "unavailable" ? " (refresh failed: log unavailable)" : "";
         Assert.Equal("DECISIONS" + decisionsStatus, scene.View.PaneTitle(OwnerConsolePane.Decisions));
         Assert.Equal("BOARD", scene.View.PaneTitle(OwnerConsolePane.Board));
-        Assert.Equal("ACTIVITY" + activityStatus + (scene.View.ActivityFollowing ? " · following" : " · inspecting"),
+        Assert.Equal("ACTIVITY" + activityStatus + (scene.View.ActivityFollowing ? " · outcomes · following" : " · outcomes · inspecting"),
             scene.View.PaneTitle(OwnerConsolePane.Activity));
     }
 

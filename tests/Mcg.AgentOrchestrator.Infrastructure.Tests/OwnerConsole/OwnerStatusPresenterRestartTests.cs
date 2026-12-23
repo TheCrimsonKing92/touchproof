@@ -24,6 +24,8 @@ public sealed class OwnerStatusPresenterRestartTests
         Assert.StartsWith("conductor: draining for restart (b9e566f5: 1 worker, 0 gates, 19m)", Compose(status));
         Assert.Equal("draining 19m | active: 3 | decisions: 2", Compose(status, width: 80));
         Assert.Equal("draining 19m", Compose(status, width: 16));
+        Assert.Contains("gate: solo f99e lanes 0/20 ETA ~9m left",
+            Compose(status, gate: OwnerStatusPresenterTests.PrimaryGate()));
 
         var restarting = builder.WithActivity(open, new(Opened, Handoff.Timestamp, [Scheduled, Sample, Handoff], 2));
         var handoff = restarting.Status with { ConductorRunning = ConductorLiveness.NotRunning, ActiveGoals = 3, LiveDecisions = 2 };
@@ -36,8 +38,8 @@ public sealed class OwnerStatusPresenterRestartTests
         var running = builder.WithActivity(restarting, new(Opened, Ready.Timestamp, recent, 2));
         Assert.StartsWith("conductor: running", Compose(running.Status with { ConductorRunning = ConductorLiveness.Running }));
 
-        string Compose(OwnerConsoleStatus snapshot, int width = 0) =>
-            presenter.Compose(snapshot, null, "off", null, Opened.AddMinutes(19), TimeZoneInfo.Utc,
+        string Compose(OwnerConsoleStatus snapshot, int width = 0, OwnerConsoleGateProgress? gate = null) =>
+            presenter.Compose(snapshot, gate, "off", null, Opened.AddMinutes(19), TimeZoneInfo.Utc,
                 TimeSpan.FromSeconds(10), [], width);
     }
 

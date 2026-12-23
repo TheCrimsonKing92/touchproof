@@ -5,9 +5,9 @@ using Mcg.AgentOrchestrator.Core;
 public sealed class OwnerConsoleGateFailingBoardSuffixTests
 {
     [Theory]
-    [InlineData("Queued", "")]
-    [InlineData("Running", ", confirming")]
-    [InlineData("Done", "")]
+    [InlineData("Queued", ", lanes 1/1, ETA ~6m left")]
+    [InlineData("Running", ", confirming, lanes 1/1, ETA ~6m left")]
+    [InlineData("Done", ", lanes 1/1, ETA ~6m left")]
     public void ConfirmingSuffixUsesExistingActiveConfirmationState(string stateName, string suffix)
     {
         var state = Enum.Parse<OwnerConsoleGateLaneState>(stateName);
@@ -37,7 +37,7 @@ public sealed class OwnerConsoleGateFailingBoardSuffixTests
             Lane("Second manifest lane", OwnerConsoleGateLaneState.Done, "failed")
         ]);
 
-        Assert.Equal("in gate: FAILING, 3 failed: First manifest lane +2", Board(gate));
+        Assert.Equal("in gate: FAILING, 3 failed: First manifest lane +2 more failed, lanes 3/3, ETA ~6m left", Board(gate));
         Assert.Equal(new[] { "First manifest lane", "Second manifest lane", "Check first in snapshot" },
             OwnerConsoleGateCount.Of(gate).FailedItems.Select(row => row.Name));
     }
@@ -52,13 +52,13 @@ public sealed class OwnerConsoleGateFailingBoardSuffixTests
         ]);
 
         Assert.False(gate.Failing);
-        Assert.Equal("in gate: 1/3, ~6m left", Board(gate));
+        Assert.Equal("in gate: lanes 1/3, ETA ~6m left", Board(gate));
     }
 
     [Fact]
     public void EmptyLaneSnapshotPreservesStoredProgress()
     {
-        Assert.Equal("in gate: 24/33, ~6m left", Board(Gate([]) with { DoneCount = 24, TotalCount = 33 }));
+        Assert.Equal("in gate: lanes 24/33, ETA ~6m left", Board(Gate([]) with { DoneCount = 24, TotalCount = 33 }));
     }
 
     [Fact]
@@ -67,7 +67,7 @@ public sealed class OwnerConsoleGateFailingBoardSuffixTests
         var gate = Gate([Lane("Comparison [trusted main baseline]", OwnerConsoleGateLaneState.Done, "failed")]);
 
         Assert.True(gate.Failing);
-        Assert.Equal("in gate: FAILING, 0 failed", Board(gate));
+        Assert.Equal("in gate: FAILING, 0 failed, lanes 0/0, ETA ~6m left", Board(gate));
     }
 
     private static OwnerConsoleGateLane Lane(string name, OwnerConsoleGateLaneState state, string outcome = "unknown") =>

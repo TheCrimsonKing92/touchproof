@@ -40,7 +40,9 @@ public sealed class OwnerConsoleGoalStageActivityTests
             ]);
             using var app = Terminal.Gui.App.Application.Create();
             using var view = View(app, harness);
-            view.Render(await Builder(harness).BuildAsync(new(time, time, events, 0)));
+            var model = await Builder(harness).BuildAsync(new(time, time, events, 0));
+            view.Render(model);
+            view.ActivityModel.ToggleView(model, 200);
 
             Assert.Equal(new[]
             {
@@ -130,7 +132,9 @@ public sealed class OwnerConsoleGoalStageActivityTests
             var final = Assert.Single(tail.ReadNew([]));
             using var app = Terminal.Gui.App.Application.Create();
             using var view = View(app, harness);
-            view.Render(builder.WithActivity(board, new(DateTimeOffset.UnixEpoch, null, [final], 0)));
+            var model = builder.WithActivity(board, new(DateTimeOffset.UnixEpoch, null, [final], 0));
+            view.Render(model);
+            view.ActivityModel.ToggleView(model, 200);
             Assert.Contains("Reviewer passed Departing goal", Assert.Single(view.ActivityLines));
             Assert.Empty(tail.ReadNew([]));
         }

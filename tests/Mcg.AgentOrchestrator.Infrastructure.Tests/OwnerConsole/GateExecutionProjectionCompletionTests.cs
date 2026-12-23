@@ -96,8 +96,8 @@ public sealed class GateExecutionProjectionCompletionTests
         Assert.Contains(runs, run => run.ExecutionId == TrainExecution && run.Kind == "train");
         var expected = new[]
         {
-            $"{(solo ? "solo" : "cohort")} {members.Replace(',', '+')} failing 1/1",
-            $"train {Trio.Replace(',', '+')} running 0/2"
+            $"{(solo ? "solo" : "cohort")} {members.Replace(',', '+')} failing lanes 1/1",
+            $"train {Trio.Replace(',', '+')} running lanes 0/2"
         };
         var fields = new Dictionary<int, OwnerConsoleFieldSnapshot>();
         var lines = OwnerConsoleGateLayout.Lines(selected, 240, false, fields);
