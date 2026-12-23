@@ -10,7 +10,12 @@ internal sealed record OwnerConsoleViewModel(
     OwnerConsoleStatus Status, ImmutableArray<OwnerConsoleDecision> Decisions,
     ImmutableArray<OwnerConsoleBoardRow> Board, ImmutableArray<OwnerConsoleActivityItem> Activity,
     OwnerConsolePaneState? DecisionsState = null, OwnerConsolePaneState? ActivityState = null,
-    OwnerConsoleGateProgress? Gate = null, OwnerConsoleBoardScope? BoardScope = null);
+    OwnerConsoleGateProgress? Gate = null, OwnerConsoleBoardScope? BoardScope = null)
+{
+    internal ImmutableArray<OwnerConsoleEscalationRow> Escalations { get; init; } = [];
+}
+
+internal sealed record OwnerConsoleEscalationRow(string GoalPrefix, string Text);
 
 internal sealed record OwnerConsoleStatus(ConductorLiveness ConductorRunning, int ActiveGoals, int LiveDecisions,
     int HiddenQuestions, TimeSpan? LastEventAge, int LandedToday, int FailedToday = 0, DateTimeOffset? LatestTickAt = null,

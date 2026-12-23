@@ -385,6 +385,8 @@ public sealed class StaleCheckpointTesterRoundHistoryTests(WorkerBuildScopeDispa
             // notes, must exactly match the baseline in memory, SQLite and the log.
             !(entry.Kind == nameof(ProgressKind.TaskNote) && entry.Message is
                 "developer-completion structural pre-check passed: source size ratchet and acceptance manifest lane consistency checks passed" or
+                "developer-completion structural pre-check passed: source size ratchet and acceptance manifest lane consistency checks passed\n" +
+                MainDriftDeveloperRoute.NoDispatchedMainDiagnostic or
                 "pre-tester-deferred-evidence skipped: exit=no-test-class-changed prior=<none> parsed=<none> not_run=<none>" +
                 ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.Scenario.EmptySelectionReason);
 

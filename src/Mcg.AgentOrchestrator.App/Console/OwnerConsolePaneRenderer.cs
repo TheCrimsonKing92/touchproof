@@ -99,6 +99,7 @@ internal sealed class OwnerConsolePaneRenderer
         (left.Status with { LastEventAge = null }) == (right.Status with { LastEventAge = null }) &&
         OwnerConsoleBoardRenderer.Age(left.Status.LastEventAge) == OwnerConsoleBoardRenderer.Age(right.Status.LastEventAge) &&
         left.Decisions.SequenceEqual(right.Decisions) &&
+        left.Escalations.SequenceEqual(right.Escalations) &&
         // Copying board fields exposes the exact age, including fractions hidden by the board formatter.
         left.Board.SequenceEqual(right.Board) &&
         left.Activity.Length == right.Activity.Length && left.Activity.Zip(right.Activity).All(items =>

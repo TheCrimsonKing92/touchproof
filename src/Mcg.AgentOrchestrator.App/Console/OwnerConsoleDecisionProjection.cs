@@ -43,7 +43,7 @@ internal sealed class OwnerConsoleDecisionProjection
     }
 
     internal static OwnerConsoleViewModel Apply(OwnerConsoleViewModel model,
-        ImmutableArray<OwnerConsoleDecision> decisions, int hidden)
+        ImmutableArray<OwnerConsoleDecision> decisions, int hidden, ImmutableArray<OwnerConsoleEscalationRow> escalations)
     {
         var questionGoals = decisions.Where(item => !item.AuthorPending && item.Kind != OwnerQuestionKind.PassedGateHold)
             .Select(item => item.GoalId).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -55,9 +55,17 @@ internal sealed class OwnerConsoleDecisionProjection
         }).OrderBy(row => row.IsDiagnostic)
             .ThenBy(row => row.SortKey.WithOwnerQuestion(!row.IsForeign && questionGoals.Contains(row.GoalId)))
             .ThenBy(row => row.Project, StringComparer.OrdinalIgnoreCase).ThenBy(row => row.GoalId, StringComparer.Ordinal).ToImmutableArray();
-        return model with { Board = rows, Decisions = decisions,
-            Status = model.Status with { LiveDecisions = decisions.Count(item => !item.AuthorPending), HiddenQuestions = hidden } };
+        return model with { Board = rows, Decisions = decisions, Escalations = escalations,
+            Status = model.Status with
+            { LiveDecisions = decisions.Count(item => !item.AuthorPending) + escalations.Length, HiddenQuestions = hidden } };
     }
+
+    internal static OwnerConsoleViewModel WithEscalations(OwnerConsoleViewModel model,
+        ImmutableArray<OwnerConsoleEscalationRow> escalations) => model with
+    {
+        Escalations = escalations,
+        Status = model.Status with { LiveDecisions = model.Status.LiveDecisions - model.Escalations.Length + escalations.Length }
+    };
 
     private static string Summary(string text)
     {

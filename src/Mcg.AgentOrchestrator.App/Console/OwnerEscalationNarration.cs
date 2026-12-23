@@ -13,6 +13,9 @@ internal sealed class OwnerEscalationNarration(IReadOnlyList<OwnerConductEvent> 
         string Act = "No. You can let the conductor continue.", OwnerConsoleLineSpans? Spans = null,
         OwnerActivityResolution? Resolution = null, bool Stall = false);
 
+    private readonly List<OwnerConductEvent> _routed = [];
+    internal IReadOnlyList<OwnerConductEvent> Routed => _routed;
+
     internal OwnerConsoleActivityItem? NarrateItem(int index, HashSet<string> held)
     {
         if (Narrate(index, held) is not { } escalation) return null;
@@ -51,6 +54,7 @@ internal sealed class OwnerEscalationNarration(IReadOnlyList<OwnerConductEvent> 
             var handled = prefix.Length > 0 && ordered.Skip(index + 1).Any(value => value.Timestamp > item.Timestamp &&
                 Prefix(value.GoalId).Equals(prefix, StringComparison.OrdinalIgnoreCase) && ClearsHold(value));
             if (!operatorRouting.Shows(item.Timestamp, handled)) return null;
+            _routed.Add(item);
         }
         var subject = OwnerLifecycleStageNarration.FailureReason(item) is { } plan ? "plan rejected: " + plan :
             question is not null ? Words(question, "") : head == "owner-review-hold" ? "approval of the completed work" :
