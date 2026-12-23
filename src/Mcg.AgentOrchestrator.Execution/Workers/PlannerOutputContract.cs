@@ -36,12 +36,22 @@ internal static partial class PlannerOutputContract
     ];
 
     internal static HumanInputDirectiveParseResult ParseEvidenceRequests(
-        string standardOutput, AgentRole role, bool completeOutputAvailable)
+        string standardOutput, AgentRole role, bool completeOutputAvailable,
+        Func<string, IReadOnlyList<string>?>? trackedFileLookup = null)
     {
-        var batch = AgentOutputDirectives.ParseHumanInputRequest(standardOutput, role);
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(standardOutput, role, trackedFileLookup);
         return batch.Directives.Any(item => item.PlannerEvidence is not null) && !completeOutputAvailable
             ? new(null, "Cannot validate Planner evidence without the complete authoritative worker decision stream; replan.")
             : batch;
+    }
+
+    internal static Func<string, IReadOnlyList<string>?> CreateTrackedFileLookup(string workingDirectory)
+    {
+        var trackedPaths = new Lazy<string[]?>(() =>
+            ReadTrackedCitationPaths(GitCli.RunWithRawUtf8Output(workingDirectory, "ls-files", "-z")));
+        return filename => trackedPaths.Value?
+            .Where(path => string.Equals(Path.GetFileName(path), filename, StringComparison.Ordinal))
+            .ToArray();
     }
 
     internal static PlannerOutputContractResult Resolve(
