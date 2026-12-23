@@ -30,6 +30,7 @@ internal sealed partial class OperatorIntentCoordinator
     internal ClaudeUsageBackfillIntentHandler? ClaudeUsageBackfills { get; init; }
     internal DriverUsageIntentHandler? DriverUsage { get; init; }
     internal GoalCreationOperatorIntentHandler? GoalCreation { get; init; }
+    internal RevertedLandingRefileApplier? RevertedLandingRefile { get; init; }
     internal MainFixIntentHandler? MainFix { get; init; }
 
     public IReadOnlyList<string> ExecuteWorkspacePending(AgentOrchestratorKernel kernel) =>
@@ -56,6 +57,9 @@ internal sealed partial class OperatorIntentCoordinator
                 replayed = intent.Verb switch
                 {
                     OperatorIntentVerbs.GoalCreate => ApplyGoalCreation(kernel, intent, out outcomeSummary),
+                    OperatorIntentVerbs.RevertedLandingRefile =>
+                        (RevertedLandingRefile ?? throw new InvalidOperationException("Reverted landing re-file intent services are unavailable."))
+                            .Apply(kernel, intent, out outcomeSummary),
                     OperatorIntentVerbs.MainFix =>
                         (MainFix ?? throw new InvalidOperationException("Main-fix intent services are unavailable."))
                             .Apply(kernel, intent, out outcomeSummary),
