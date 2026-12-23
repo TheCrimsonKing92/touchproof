@@ -737,11 +737,11 @@ public sealed class OwnerConsoleBoardSectionTests
             await View.HandleKeyAsync(Key.Enter);
         }
 
-        internal async Task FocusBoardAsync()
+        internal Task FocusBoardAsync()
         {
-            View.FocusDecisions();
-            await View.HandleKeyAsync(Key.Tab);
+            View.FocusPane(OwnerConsolePane.Board);
             Assert.Equal(OwnerConsolePane.Board, View.FocusedPane);
+            return Task.CompletedTask;
         }
 
         internal BoardScreen CaptureBoard(TableView? board = null, bool focusBoard = false)

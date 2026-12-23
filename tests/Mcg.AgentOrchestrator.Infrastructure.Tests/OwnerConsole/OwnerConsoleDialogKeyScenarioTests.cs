@@ -61,7 +61,7 @@ public sealed class OwnerConsoleDialogKeyScenarioTests
             Assert.Equal(1, closed);
             Assert.Empty(fixture.Dialogs.Texts);
         };
-        await fixture.View.HandleKeyAsync(Key.Tab);
+        fixture.View.FocusPane(OwnerConsolePane.Board);
         Assert.Equal(OwnerConsolePane.Board, fixture.View.FocusedPane);
         await fixture.View.HandleKeyAsync(Key.Enter);
         Assert.Single(fixture.Dialogs.Goals);
@@ -137,7 +137,7 @@ public sealed class OwnerConsoleDialogKeyScenarioTests
     {
         using var fixture = new Fixture();
         await fixture.RenderAsync();
-        await fixture.View.HandleKeyAsync(Key.Tab);
+        fixture.View.FocusPane(OwnerConsolePane.Board);
         await fixture.View.HandleKeyAsync(new Key('e'));
         await fixture.View.HandleKeyAsync(new Key('x'));
         Assert.True(fixture.View.EpicView.IsOpen);
@@ -167,8 +167,7 @@ public sealed class OwnerConsoleDialogKeyScenarioTests
     {
         using var fixture = new Fixture();
         await fixture.RenderAsync();
-        await fixture.View.HandleKeyAsync(Key.Tab);
-        await fixture.View.HandleKeyAsync(Key.Tab);
+        fixture.View.FocusPane(OwnerConsolePane.Activity);
         await fixture.View.HandleKeyAsync(new Key('g'));
         var gate = fixture.View.GateView;
         Assert.True(gate.IsOpen);
@@ -194,8 +193,7 @@ public sealed class OwnerConsoleDialogKeyScenarioTests
     {
         using var fixture = new Fixture();
         await fixture.RenderAsync();
-        await fixture.View.HandleKeyAsync(Key.Tab);
-        await fixture.View.HandleKeyAsync(Key.Tab);
+        fixture.View.FocusPane(OwnerConsolePane.Activity);
         await fixture.View.HandleKeyAsync(new Key('g'));
         var gate = fixture.View.GateView;
         await fixture.View.HandleKeyAsync(Key.Enter);
@@ -227,7 +225,7 @@ public sealed class OwnerConsoleDialogKeyScenarioTests
     {
         using var fixture = new Fixture();
         await fixture.RenderAsync();
-        for (var index = 0; index < pane; index++) await fixture.View.HandleKeyAsync(Key.Tab);
+        fixture.View.FocusPane((OwnerConsolePane)pane);
         Assert.Equal((OwnerConsolePane)pane, fixture.View.FocusedPane);
         await fixture.View.HandleKeyAsync(new Key('q'));
         Assert.True(fixture.Controller.QuitRequested);

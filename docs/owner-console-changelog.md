@@ -61,3 +61,10 @@ Surface fingerprint: sha256:cdc93a5ec32348c85fdb474a7c36ba4048b9947785d98eb7fe27
 
 - Check the ACTIVITY title to see which view is active. It starts in outcomes.
 - Type `:outcomes` to show all events. Type it again to return to outcomes.
+
+## 7 - Open Decisions from the header with d.
+
+Surface fingerprint: sha256:e58cd64447b010983d50a48e9d8ec5fa705d748c2ebb67709f3d0f07a8c307c5
+
+- Press `d` to open Decisions and `Esc` to return to the previous pane.
+- The fixed key hints show `d decisions` and Tab switches between BOARD and ACTIVITY.

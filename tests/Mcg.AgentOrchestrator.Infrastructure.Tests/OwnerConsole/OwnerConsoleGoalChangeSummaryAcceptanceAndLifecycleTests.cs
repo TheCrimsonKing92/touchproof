@@ -77,7 +77,6 @@ public sealed class OwnerConsoleGoalChangeSummaryAcceptanceAndLifecycleTests
         Assert.Equal(new[] { goal.Id.Value }, queries.ReadIds);
         Assert.Equal(0, queries.MetadataReads);
 
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.Enter);
         var text = Assert.Single(dialogs.Texts);
         Assert.StartsWith("11111111  Readable goal", text);
@@ -190,7 +189,6 @@ public sealed class OwnerConsoleGoalChangeSummaryAcceptanceAndLifecycleTests
             await view.PreviewLoad.WaitAsync(Token);
             if (expected is "passed" or "failed") Assert.Contains("gate " + expected, view.PreviewText);
             else Assert.DoesNotContain(" · ", view.PreviewText);
-            await view.HandleKeyAsync(Key.Tab);
             await view.HandleKeyAsync(Key.Enter);
             var detail = Assert.Single(dialogs.Texts);
             Assert.Contains("Verified: " + expected, detail);

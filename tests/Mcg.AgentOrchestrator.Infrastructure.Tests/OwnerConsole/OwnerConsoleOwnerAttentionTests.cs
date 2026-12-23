@@ -101,7 +101,6 @@ public sealed class OwnerConsoleOwnerAttentionTests
             new(time.AddSeconds(-2), "goal-lifecycle", "11111111", "TaskDispatched role=Planner"),
             new(time, "goal-escalation", "22222222", "steward-owner-question question=Ship the export?")]);
         await scene.View.HandleKeyAsync(Key.Tab);
-        await scene.View.HandleKeyAsync(Key.Tab);
         var items = scene.Controller.Model!.Activity;
         Assert.DoesNotContain(items, item => item.Kind == "goal-escalation" && item.GoalPrefix == "11111111");
         Assert.DoesNotContain(scene.View.ActivityLines, line => line.Contains("11111111 escalated:", StringComparison.Ordinal));

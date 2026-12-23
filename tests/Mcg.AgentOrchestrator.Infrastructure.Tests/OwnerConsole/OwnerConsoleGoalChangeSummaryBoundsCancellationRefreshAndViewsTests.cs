@@ -186,7 +186,7 @@ public sealed class OwnerConsoleGoalChangeSummaryBoundsCancellationRefreshAndVie
         var reads = queries.ReadIds.Count;
         view.Window.Layout(new Size(width == 80 ? 100 : 80, height == 25 ? 40 : 25));
         Assert.Equal(reads, queries.ReadIds.Count);
-        await view.HandleKeyAsync(Key.Tab); await view.HandleKeyAsync(Key.Enter);
+        await view.HandleKeyAsync(Key.Enter);
         var detailText = Assert.Single(dialogs.Texts);
         Assert.Contains(longPath, detailText);
         using var goalDialog = new OwnerConsoleGoalDialog(controller,

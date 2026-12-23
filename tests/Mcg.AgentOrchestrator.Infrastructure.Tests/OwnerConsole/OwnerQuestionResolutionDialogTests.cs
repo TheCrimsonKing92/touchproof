@@ -20,7 +20,6 @@ public sealed class OwnerQuestionResolutionDialogTests
         using IApplication app = Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, scene.Controller, () => Task.CompletedTask);
         view.Render(new(new(ConductorLiveness.Running, 1, 0, 0, null, 0), [], [], [item]));
-        await view.HandleKeyAsync(Key.Tab); // BOARD
         await view.HandleKeyAsync(Key.Tab); // ACTIVITY
         await view.HandleKeyAsync(Key.Enter);
         Assert.Contains("11111111", Assert.Single(view.ActivityLines));

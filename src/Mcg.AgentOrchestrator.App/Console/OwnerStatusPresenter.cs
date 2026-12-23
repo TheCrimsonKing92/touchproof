@@ -87,9 +87,11 @@ internal sealed class OwnerStatusPresenter
         if (OwnerConsoleBoardFillStatusSegment.Text(status.BoardFillMode) is { } boardFill)
             parts.Add(boardFill);
         parts.Add($"active: {status.ActiveGoals}");
-        parts.Add($"decisions: {status.LiveDecisions}");
+        parts.Add(DecisionsSegment(status.LiveDecisions));
         return parts;
     }
+
+    internal static string DecisionsSegment(int count) => count > 0 ? $"! decisions: {count}" : $"decisions: {count}";
 
     private static string FitGateSegment(string segment, int width, bool failing)
     {

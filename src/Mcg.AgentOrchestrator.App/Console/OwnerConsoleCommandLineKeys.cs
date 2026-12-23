@@ -25,10 +25,12 @@ internal sealed class OwnerConsoleCommandLineKeys(IOwnerConsoleKeySurface _view,
             key.Handled = true;
             var line = _view.CommandLine.Text;
             FinishCommand();
-            if (OwnerConsoleBindings.ForLine(line) is { Owner: OwnerConsoleCommandOwner.View } binding)
+            var binding = OwnerConsoleBindings.ForLine(line);
+            if (binding == OwnerConsoleBindings.Decisions) _view.FocusPane(OwnerConsolePane.Decisions);
+            else if (binding is { Owner: OwnerConsoleCommandOwner.View })
                 await _view.RunBindingAsync(binding, line.Trim().TrimStart(':').TrimStart()
                     .Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1));
-            else if (!(OwnerConsoleBindings.ForLine(line)?.Command == "goal" && _view.RefuseSelectedBoardRow()))
+            else if (!(binding?.Command == "goal" && _view.RefuseSelectedBoardRow()))
                 await _view.ActAsync(ct => _controller.RunCommandAsync(line, _operation, ct));
             return true;
         }
@@ -40,7 +42,14 @@ internal sealed class OwnerConsoleCommandLineKeys(IOwnerConsoleKeySurface _view,
         _view.EditingCommand = false;
         _view.CompletionHint = null;
         _view.CommandLine.Text = string.Empty;
-        (_view.CommandReturnFocus ?? _view.DecisionsPane).SetFocus();
-        _view.RenderHints();
+        var returnFocus = _view.CommandReturnFocus;
+        _view.CommandReturnFocus = null;
+        if (returnFocus is null) _view.FocusPane(OwnerConsolePane.Board);
+        else if (_view.DecisionsViewOpen) _view.FocusPane(OwnerConsolePane.Decisions);
+        else
+        {
+            returnFocus.SetFocus();
+            _view.RenderHints();
+        }
     }
 }
