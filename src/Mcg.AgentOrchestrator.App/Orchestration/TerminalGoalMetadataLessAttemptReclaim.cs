@@ -6,7 +6,10 @@ internal static partial class TerminalGoalMetadataLessAttemptReclaim
 {
     internal const string NoAttemptMetadataReason = "goal-directory-has-no-attempt-metadata";
     internal const string NonTerminalByteKey = "non-terminal-goal-directory-has-no-attempt-metadata";
-    internal const string SummarizedReason = "metadata-less-gate-attempt-summarized";
+    internal const string SummaryArtifactReason = "metadata-less-gate-attempt-summary-artifact";
+    internal const string CoveredSiblingDeferredReason = "metadata-less-gate-attempt-covered-sibling-delete-deferred";
+    internal const string UncoveredSiblingReason = "metadata-less-gate-attempt-uncovered-sibling";
+    internal const string NoTrxGroupReason = "metadata-less-gate-attempt-no-trx";
 
     [GeneratedRegex("^[0-9a-f]{8}-gate-[0-9]{17}-[0-9a-f]{32}(?=$|[._-])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -45,11 +48,12 @@ internal static partial class TerminalGoalMetadataLessAttemptReclaim
             if (trxPaths.Length == 0)
             {
                 foreach (var path in group)
-                    Record(path, EvidenceRetentionAction.Preserved, SummarizedReason);
+                    Record(path, EvidenceRetentionAction.Preserved, NoTrxGroupReason);
                 continue;
             }
 
-            var coverage = FinishedAttemptEvidenceSummary.TryEnsure(directory, attemptId, trxPaths, out var failure);
+            var payload = group.Where(path => StorageRetentionMaintenance.IsMetadataLessAttemptPayload(attemptId, path));
+            var coverage = FinishedAttemptEvidenceSummary.TryEnsure(directory, attemptId, payload, out var failure);
             if (coverage is null)
             {
                 foreach (var path in group)
@@ -59,7 +63,7 @@ internal static partial class TerminalGoalMetadataLessAttemptReclaim
 
             var summaryPath = Path.Combine(directory, attemptId + FinishedAttemptEvidenceSummary.ArtifactSuffix);
             var published = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { summaryPath };
-            Record(summaryPath, EvidenceRetentionAction.Preserved, SummarizedReason);
+            Record(summaryPath, EvidenceRetentionAction.Preserved, SummaryArtifactReason);
             foreach (var path in trxPaths)
             {
                 if (!coverage.TryGetValue(path, out var stamp) || !stamp.Matches(directory, path))
@@ -80,24 +84,46 @@ internal static partial class TerminalGoalMetadataLessAttemptReclaim
                 published.Add(receiptPath);
                 Record(receiptPath, EvidenceRetentionAction.ReceiptWritten, "trx-identities-preserved");
                 receipts++;
+                DeleteCoveredFile(path, stamp, "trx-reduced-to-receipt", "exclusive-delete-failed");
+            }
+
+            foreach (var path in group)
+            {
+                if (FinishedAttemptEvidenceSummary.IsTrx(path) || published.Contains(path))
+                    continue;
+
+                if (!coverage.TryGetValue(path, out var stamp))
+                {
+                    Record(path, EvidenceRetentionAction.Preserved, path.EndsWith(".trx.test-identities.json",
+                        StringComparison.OrdinalIgnoreCase) ? "trx-identities-preserved" : UncoveredSiblingReason);
+                    continue;
+                }
+
                 if (!stamp.Matches(directory, path))
                 {
                     Record(path, EvidenceRetentionAction.Preserved, "finished-attempt-summary-source-changed");
                     continue;
                 }
 
+                DeleteCoveredFile(path, stamp, "metadata-less-gate-attempt-covered-sibling-reclaimed",
+                    CoveredSiblingDeferredReason);
+            }
+
+            void DeleteCoveredFile(string path, FinishedAttemptEvidenceSummary.FileStamp stamp,
+                string deletedReason, string deferredReason)
+            {
+                if (!stamp.Matches(directory, path))
+                {
+                    Record(path, EvidenceRetentionAction.Preserved, "finished-attempt-summary-source-changed");
+                    return;
+                }
+
                 var deletion = StorageRetentionMaintenance.TryDeleteExclusive(path);
                 if (deletion.Success)
                     deleted++;
                 Record(path, deletion.Success ? EvidenceRetentionAction.Deleted : EvidenceRetentionAction.DeferredLocked,
-                    deletion.Success ? "trx-reduced-to-receipt" : "exclusive-delete-failed", deletion.ExceptionType,
+                    deletion.Success ? deletedReason : deferredReason, deletion.ExceptionType,
                     stamp.Length, deletion.Success ? stamp.Length : 0);
-            }
-
-            foreach (var path in group)
-            {
-                if (!FinishedAttemptEvidenceSummary.IsTrx(path) && !published.Contains(path))
-                    Record(path, EvidenceRetentionAction.Preserved, SummarizedReason);
             }
 
             void Record(string path, EvidenceRetentionAction action, string reason, string? failureType = null,

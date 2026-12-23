@@ -182,7 +182,60 @@ public sealed class MainDriftScannerTests
         Assert.Equal(branchPoint, receipt.MergeBase);
         Assert.Empty(receipt.ConflictPaths);
         Assert.Empty(receipt.Collisions);
+        Assert.Empty(receipt.Overlaps);
         Assert.False(receipt.HasDrift);
+    }
+
+    [Theory]
+    [InlineData("Finding(long value)", false)]
+    [InlineData("Renamed(int value)", true)]
+    public void ChangedDeclarationReferencedByMainRoundTripsOverlap(string newSignature, bool renamed)
+    {
+        using var repo = new Repository();
+        using var fixture = new ReceiptFixture();
+        repo.Write("Original.cs", "class Original\n{\n    internal static int Finding(int value) => 1;\n}\n");
+        repo.Commit("Declare helper");
+        repo.Git("checkout", "-b", "goal");
+        repo.Write("Original.cs", $"class Original\n{{\n    internal static int {newSignature} => 1;\n}}\n");
+        repo.Commit("Change declaration");
+        repo.Git("checkout", "main");
+        repo.Write("Caller.cs", """
+            class Caller
+            {
+                int First() => Original.Finding(1);
+                int Second() => Original.Finding(2);
+                int Unrelated() => Original.FindingElsewhere(3);
+            }
+            """);
+        var main = repo.Commit("Reference original declaration");
+
+        var receipt = repo.Scan(main);
+        fixture.Store.Write(receipt);
+        var stored = fixture.Read(TestGoalId);
+
+        Assert.Equal(new MainDriftSymbolOverlap("Finding", "Original.cs", main, "Caller.cs"),
+            Assert.Single(receipt.Overlaps));
+        Assert.Equal<MainDriftSymbolOverlap>(receipt.Overlaps, stored.Overlaps);
+        Assert.Empty(stored.ConflictPaths);
+        Assert.Equal(renamed ? 1 : 0, stored.Collisions.Count);
+        Assert.Equal(renamed, receipt.HasDrift);
+        Assert.Equal(renamed, stored.HasDrift);
+    }
+
+    [Fact]
+    public void BodyOnlyEditDoesNotCountEnclosingDeclarationAsOverlap()
+    {
+        using var repo = new Repository();
+        repo.Write("Original.cs", "class Original\n{\n    internal static int Finding()\n    {\n        return 1;\n    }\n}\n");
+        repo.Commit("Declare helper");
+        repo.Git("checkout", "-b", "goal");
+        repo.Write("Original.cs", "class Original\n{\n    internal static int Finding()\n    {\n        return 2;\n    }\n}\n");
+        repo.Commit("Change method body");
+        repo.Git("checkout", "main");
+        repo.Write("Caller.cs", "class Caller { int Run() => Original.Finding(); }\n");
+        var main = repo.Commit("Call helper");
+
+        Assert.Empty(repo.Scan(main).Overlaps);
     }
 
     [Fact]
@@ -250,6 +303,19 @@ public sealed class MainDriftScannerTests
 
         Assert.Equal(fixture.ReceiptPath(TestGoalId), Assert.Single(Directory.GetFiles(fixture.ReceiptDirectory)));
         Assert.Equal(NextMainRevision, fixture.Read(TestGoalId).MainRevision);
+    }
+
+    [Fact]
+    public void ReceiptStoreRejectsLegacyShapeWithoutOverlaps()
+    {
+        using var fixture = new ReceiptFixture();
+        fixture.Store.Write(NewReceipt(TestGoalId, MainRevision, GoalRevision));
+        var path = fixture.ReceiptPath(TestGoalId);
+        var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Assert.True(document.Remove("overlaps"));
+        File.WriteAllText(path, document.ToJsonString());
+
+        Assert.Null(fixture.Store.Read(TestGoalId));
     }
 
     [Fact]
