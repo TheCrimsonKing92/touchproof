@@ -346,6 +346,10 @@ internal static class AutoReviewRetryConvergenceBriefBuilder
             .Where(finding => finding.State == ReviewFindingState.Open)
             .OrderBy(finding => finding.StableId, StringComparer.Ordinal)
             .ToArray();
+        var isTouchedAnchorRepair =
+            violation.Code == ReviewFindingConvergence.TouchedAnchorClaimedUnchangedViolationCode;
+        var includePriorViolationContext = isTouchedAnchorRepair && open.Length == 0 &&
+            !string.IsNullOrWhiteSpace(violation.PriorStableId) && violation.PriorLocation is not null;
         var claimedResolutions =
             WorkerResultBlockers.TryFindReviewFindingRound(
                 reviewerTask.LastVerification,
@@ -373,9 +377,14 @@ internal static class AutoReviewRetryConvergenceBriefBuilder
         var lines = new List<string>
         {
             $"review-finding contract-repair: attempt {attempt}/{maxAttempts}; avoided_developer_reopen=1; {reviewerTask.RequiredRole} task {reviewerTask.Id.Value[..8]}",
-            violation.Code == ReviewFindingConvergence.FindingFormatViolationCode
-                ? "produced a result whose structured findings round was rejected by the finding-format contract. Correct only the stated format error and re-submit the SAME substantive conclusion and verdict. Do not repeat the review or introduce new findings."
-                : "produced a substantively valid result whose structured findings round was rejected by the review-finding identity contract. Re-submit the SAME conclusion; do not repeat the work and do not change your verdict.",
+            violation.Code switch
+            {
+                ReviewFindingConvergence.TouchedAnchorClaimedUnchangedViolationCode =>
+                    $"reported a finding as unchanged after its prior anchor was touched. Mark stable_id {violation.PriorStableId ?? violation.SubmittedStableId} as resolved, or keep it open with a new description of the defect at current lines that does not use the word unchanged.",
+                ReviewFindingConvergence.FindingFormatViolationCode =>
+                    "produced a result whose structured findings round was rejected by the finding-format contract. Correct only the stated format error and re-submit the SAME substantive conclusion and verdict. Do not repeat the review or introduce new findings.",
+                _ => "produced a substantively valid result whose structured findings round was rejected by the review-finding identity contract. Re-submit the SAME conclusion; do not repeat the work and do not change your verdict."
+            },
             $"violation_count: {mismatches.Count}"
         };
         for (var index = 0; index < mismatches.Count; index++)
@@ -397,6 +406,10 @@ internal static class AutoReviewRetryConvergenceBriefBuilder
             lines.Add(
                 $"- stable_id: {finding.StableId} | severity={finding.Severity.ToString().ToLowerInvariant()} | {finding.Location}");
         }
+        if (includePriorViolationContext)
+        {
+            lines.Add($"- stable_id: {violation.PriorStableId} | prior_violation_context | {violation.PriorLocation}");
+        }
 
         lines.Add("## PREVIOUSLY_CLAIMED_RESOLUTIONS (not applied; re-assert if still true)");
         if (claimedResolutions.Length == 0)
@@ -408,10 +421,10 @@ internal static class AutoReviewRetryConvergenceBriefBuilder
             lines.AddRange(claimedResolutions.Select(stableId => $"- stable_id: {stableId}"));
         }
 
-        lines.Add(
-            open.Length == 0
-                ? "Rules: the canonical ledger is empty; report every finding as newly opened. Open a new stable_id only for a defect at an anchor not listed above. Keep verdict and blockers unchanged unless your conclusion actually changed."
-                : "Rules: reuse every carried stable_id. Keep its printed location unless the code moved and the system-derived round diff touched that prior anchor; then report the same stable_id at the defect's current location. Open a new stable_id only for a distinct defect at an unlisted anchor. Keep verdict and blockers unchanged unless your conclusion actually changed.");
+        var rules = open.Length == 0 && !includePriorViolationContext
+            ? "Rules: the canonical ledger is empty; report every finding as newly opened. Open a new stable_id only for a defect at an anchor not listed above."
+            : "Rules: reuse every carried stable_id. Keep its printed location unless the code moved and the system-derived round diff touched that prior anchor; then report the same stable_id at the defect's current location. Open a new stable_id only for a distinct defect at an unlisted anchor.";
+        lines.Add(isTouchedAnchorRepair ? rules : rules + " Keep verdict and blockers unchanged unless your conclusion actually changed.");
         lines.Add($"Full {reviewerTask.RequiredRole} output: {outputArtifact}");
         return string.Join(Environment.NewLine, lines);
     }
