@@ -32,8 +32,8 @@ internal static class ShardProbeSynchronization
 {
     internal static async Task SynchronizeAsync(string lane, string peerLane, string ownSignalVariable, string peerSignalVariable)
     {
-        // The parent opts in through the isolated worktree it supplies as the child working directory.
-        var probeDirectory = Path.GetFullPath("focused-lane-temp-probe");
+        // The parent opts in beside the staged assembly so the host's working directory is irrelevant.
+        var probeDirectory = Path.Combine(AppContext.BaseDirectory, "focused-lane-temp-probe");
         if (Directory.Exists(probeDirectory))
         {
             var snapshotPath = Path.Combine(probeDirectory, lane + ".json");

@@ -179,8 +179,8 @@ public sealed class PreTesterParallelLaneEvidenceTests
         var overrides = fixture.Overrides(MaxConcurrentShards);
         var verifier = new GoalAcceptanceVerifier(new GoalAcceptanceVerifier(new CrosswalkExecutableResolver(), overrides), owner);
         var buildPhase = fixture.PreparedBuild(overrides);
-        StageShardProbe(buildPhase.BuildEnvironment!.ArtifactsPath);
-        var probes = Directory.CreateDirectory(Path.Combine(fixture.Root, "focused-lane-temp-probe")).FullName;
+        var stagedAssemblyDirectory = StageShardProbe(buildPhase.BuildEnvironment!.ArtifactsPath);
+        var probes = Directory.CreateDirectory(Path.Combine(stagedAssemblyDirectory, "focused-lane-temp-probe")).FullName;
         var checks = new[] { "ShardProbeAlphaTests", "ShardProbeBetaTests" }.Select(name => new Check
         {
             Name = name,
@@ -201,8 +201,9 @@ public sealed class PreTesterParallelLaneEvidenceTests
             Assert.True(result.Passed, $"{result.Name}: exit={result.ExitCode}; {result.OutputTail}");
             Assert.NotNull(result.ChildProcessId);
             Assert.Equal(1, result.ExecutedTestCount);
-            var snapshot = JsonSerializer.Deserialize<Dictionary<string, string?>>(
-                File.ReadAllText(Path.Combine(probes, result.Name + ".json")))!;
+            var snapshotPath = Path.Combine(probes, result.Name + ".json");
+            Assert.True(File.Exists(snapshotPath), $"{result.Name} passed without publishing its temp-root snapshot at '{snapshotPath}'.");
+            var snapshot = JsonSerializer.Deserialize<Dictionary<string, string?>>(File.ReadAllText(snapshotPath))!;
             var root = Assert.IsType<string>(snapshot["TEMP"]);
             Assert.DoesNotContain(root, roots, StringComparer.OrdinalIgnoreCase);
             roots.Add(root);
@@ -214,7 +215,7 @@ public sealed class PreTesterParallelLaneEvidenceTests
         }
     }
 
-    private static void StageShardProbe(string artifactsPath)
+    private static string StageShardProbe(string artifactsPath)
     {
         var assembly = ShardProbeProject + ".dll";
         var source = FixtureProbeLocator.FindDirectory(typeof(PreTesterParallelLaneEvidenceTests), ShardProbeProject,
@@ -227,6 +228,7 @@ public sealed class PreTesterParallelLaneEvidenceTests
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target);
         }
+        return destination;
     }
 
     [Theory]
