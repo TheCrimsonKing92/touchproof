@@ -85,6 +85,13 @@ internal sealed partial class ConductorDriver
                 goal, developerTask, testerTask, worktreePath, candidateSha!, goalPrefix, policy, fromState, out result);
         }
 
+        var (requiresMainRetry, mainDiagnostic) = MainDriftDeveloperRoute.CheckDispatchedMain(goal, developerTask.Id, worktreePath, candidateSha);
+        if (requiresMainRetry)
+        {
+            _recordTaskNote(goal.Id, developerTask.Id, mainDiagnostic);
+            return RetryDeveloperAfterPreflight(goal, developerTask, mainDiagnostic, goalPrefix, policy, out result);
+        }
+
         DeveloperCompletionStructuralFindings findings;
         try
         {
@@ -96,13 +103,13 @@ internal sealed partial class ConductorDriver
             var reason = exception is TimeoutException
                 ? $"exceeded {_developerCompletionStructuralPreflightBound.TotalMilliseconds:0} ms bound"
                 : $"{exception.GetType().Name}: {exception.Message}";
-            _recordTaskNote(goal.Id, developerTask.Id, $"developer-completion structural pre-check skipped: {reason}");
+            _recordTaskNote(goal.Id, developerTask.Id, $"developer-completion structural pre-check skipped: {reason}\n{mainDiagnostic}");
             return false;
         }
 
         var note = (findings.HasViolation ? "developer-completion structural pre-check failed: "
             : "developer-completion structural pre-check passed: ") + findings.Message;
-        _recordTaskNote(goal.Id, developerTask.Id, note);
+        _recordTaskNote(goal.Id, developerTask.Id, note + "\n" + mainDiagnostic);
         if (!findings.HasViolation)
         {
             if (TesterStageApplicability.TryCompleteNotApplicable(
