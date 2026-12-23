@@ -7,7 +7,8 @@ internal static class PlannerScopeGrantRecordCheck
     private const string UnquotedListPath = @"[\w.+-]*(?:[/\\][\w.+-]*)+";
     private const string ListEntry = @"(?:`[^`]+`|" + UnquotedListPath + ")";
     private static readonly Regex ExplicitPathList = new(
-        @"\A(?:(?<verb>add(?:\s+to\s+scope)?|scope\s+adds?):?\s+|[-+*]\s+)?" +
+        @"\A(?:(?<verb>(?:add(?:\s+to\s+scope)?|scope\s+adds?):?|" +
+        @"add\s+(?:these\s+)?files?\s+to\s+(?:the\s+)?scope:)\s+|[-+*]\s+)?" +
         @"(?<paths>" + ListEntry + @"(?:\s*(?:,\s*(?:and\s+)?|\band\s+)" + ListEntry + @")*)" +
         @"(?:\s+(?:to\s+(?:the\s+)?scope|for|because)\b.*|[!?]?)\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);

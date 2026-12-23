@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -9,6 +10,8 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
 {
     private const string GrantedPath = "tests/ScopedAnswer.cs";
     private const string OtherPath = "tests/Other.cs";
+    private const string QuotedDirectoryProposal = "Add `{0}` and `src/Existing.cs` to Scope.";
+    private const string BareDirectoryProposal = "Add {0} and `src/Existing.cs` to Scope.";
     private const string Purpose = "Cover the scoped answer";
     private const string Ownership = "Developer owns; Acceptance executes. TEST-VERIFIABLE.";
     private const string ShortScopeNote =
@@ -44,17 +47,17 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         """;
 
     [Theory]
-    [InlineData("tests/OwnerConsole", true)]
-    [InlineData("tests/OwnerConsole.Tests/", true)]
-    [InlineData(@"tests\OwnerConsole.Tests\", true)]
-    [InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/", false)]
-    [InlineData(@"tests\OwnerConsole.Tests\", false)]
-    [InlineData("tests/OwnerConsole.Tests/Fixtures", false)]
-    [InlineData("tests/OwnerConsole.Tests.", false)]
-    public void Recording_a_directory_scope_grant_rejects_it_without_creating_a_request(string directory, bool backticked)
+    [InlineData("tests/OwnerConsole", QuotedDirectoryProposal)]
+    [InlineData("tests/OwnerConsole.Tests/", QuotedDirectoryProposal)]
+    [InlineData(@"tests\OwnerConsole.Tests\", QuotedDirectoryProposal)]
+    [InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/", BareDirectoryProposal)]
+    [InlineData(@"tests\OwnerConsole.Tests\", BareDirectoryProposal)]
+    [InlineData("tests/OwnerConsole.Tests/Fixtures", BareDirectoryProposal)]
+    [InlineData("tests/OwnerConsole.Tests.", BareDirectoryProposal)]
+    [InlineData("tests/OwnerConsole.Tests/", "Add these files to Scope: {0} and `tests/New.cs`")]
+    public void Recording_a_directory_scope_grant_rejects_it_without_creating_a_request(string directory, string proposalFormat)
     {
-        var entry = backticked ? $"`{directory}`" : directory;
-        var reason = RecordRejectedScopeGrant(OwnedBrief, $"Add {entry} and `src/Existing.cs` to Scope.");
+        var reason = RecordRejectedScopeGrant(OwnedBrief, string.Format(CultureInfo.InvariantCulture, proposalFormat, directory));
 
         Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
         Assert.Contains(directory, reason, StringComparison.Ordinal);
@@ -80,6 +83,7 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     [Theory]
     [InlineData("Add `src/Existing.cs` and `tests/ScopedAnswer.cs` to Scope.")]
     [InlineData("Add `tests/New.cs` to Scope for input/output coverage.")]
+    [InlineData("Add these files to Scope: tests/New.cs and `src/Existing.cs` for input/output coverage.")]
     public void Recording_a_scope_grant_with_a_new_file_and_a_criterion_replacement_leaves_each_request_open(string proposal)
     {
         const string declaredOnly = "Add `src/Existing.cs` to Scope.";

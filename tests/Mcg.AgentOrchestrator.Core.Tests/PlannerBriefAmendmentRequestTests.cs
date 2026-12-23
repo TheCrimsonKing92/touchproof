@@ -1,9 +1,12 @@
+using System.Globalization;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 
 public sealed class PlannerBriefAmendmentRequestTests
 {
     private const string Prefix = "PLANNER_BRIEF_AMENDMENT: ";
+    private const string QuotedDirectoryProposal = "Add `src/Existing.cs` and `{0}` to Scope.";
+    private const string BareDirectoryProposal = "Add `src/Existing.cs` and {0} to Scope.";
     private const string Evidence = """
         PLANNER_EVIDENCE_REQUEST: {"criterion_index":1,"evidence_key":"parser-tests","availability":"post-implementation","owner":"acceptance-gate","needed":"passing parser tests","reason":"implementation must exist first","tests":["PlannerBriefAmendmentRequestTests"]}
         """;
@@ -237,18 +240,18 @@ public sealed class PlannerBriefAmendmentRequestTests
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData("tests/OwnerConsole", true)]
-    [Xunit.InlineData("tests/OwnerConsole.Tests/", true)]
-    [Xunit.InlineData(@"tests\OwnerConsole.Tests\", true)]
-    [Xunit.InlineData("tests/OwnerConsole.", true)]
-    [Xunit.InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/", false)]
-    [Xunit.InlineData(@"tests\OwnerConsole.Tests\", false)]
-    [Xunit.InlineData("tests/OwnerConsole.Tests/Fixtures", false)]
-    [Xunit.InlineData("tests/OwnerConsole.Tests.", false)]
-    public void Dispatch_batch_rejects_directory_before_recording_any_amendment(string directory, bool backticked)
+    [Xunit.InlineData("tests/OwnerConsole", QuotedDirectoryProposal)]
+    [Xunit.InlineData("tests/OwnerConsole.Tests/", QuotedDirectoryProposal)]
+    [Xunit.InlineData(@"tests\OwnerConsole.Tests\", QuotedDirectoryProposal)]
+    [Xunit.InlineData("tests/OwnerConsole.", QuotedDirectoryProposal)]
+    [Xunit.InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/", BareDirectoryProposal)]
+    [Xunit.InlineData(@"tests\OwnerConsole.Tests\", BareDirectoryProposal)]
+    [Xunit.InlineData("tests/OwnerConsole.Tests/Fixtures", BareDirectoryProposal)]
+    [Xunit.InlineData("tests/OwnerConsole.Tests.", BareDirectoryProposal)]
+    [Xunit.InlineData("tests/OwnerConsole.Tests/", "Add these files to Scope: {0} and `tests/New.cs`")]
+    public void Dispatch_batch_rejects_directory_before_recording_any_amendment(string directory, string proposalFormat)
     {
-        var entry = backticked ? $"`{directory}`" : directory;
-        var (kernel, _, planner) = RecordDispatchBatch($"Add `src/Existing.cs` and {entry} to Scope.");
+        var (kernel, _, planner) = RecordDispatchBatch(string.Format(CultureInfo.InvariantCulture, proposalFormat, directory));
 
         var reason = Xunit.Assert.IsType<string>(planner.LastVerification?.OrchestratorFailureReason);
         Xunit.Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
@@ -279,6 +282,7 @@ public sealed class PlannerBriefAmendmentRequestTests
     [Xunit.Theory]
     [Xunit.InlineData("Add `src/Existing.cs` and tests/New.cs to Scope.")]
     [Xunit.InlineData("Add `tests/New.cs` to Scope for input/output coverage.")]
+    [Xunit.InlineData("Add these files to Scope: tests/New.cs and `src/Existing.cs` for input/output coverage.")]
     public void Dispatch_batch_records_both_a_scope_grant_with_a_new_file_and_a_criterion_replacement(string proposal)
     {
         var (kernel, goal, planner) = RecordDispatchBatch(proposal);
