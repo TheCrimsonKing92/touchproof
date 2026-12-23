@@ -22,7 +22,9 @@ public sealed class ConductorBatchLoopTestsWalkCandidateHoldReuse
         Assert.Equal(1, calls);
         fixture.Walk();
         Assert.Equal(1, calls);
-        Assert.Equal(2, fixture.Notes.Count(note => note.EndsWith(CandidateFixture.Passed.Message, StringComparison.Ordinal)));
+        var expectedPassNote = "developer-completion structural pre-check passed: " + CandidateFixture.Passed.Message +
+            "\n" + MainDriftDeveloperRoute.NoDispatchedMainDiagnostic;
+        Assert.Equal(2, fixture.Notes.Count(note => string.Equals(note, expectedPassNote, StringComparison.Ordinal)));
 
         fixture.CommitCandidate();
         fixture.Walk();
