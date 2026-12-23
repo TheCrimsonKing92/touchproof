@@ -489,6 +489,9 @@ internal static partial class TerminalGoalSweep
             else if (retentionStores is not null || retentionDiscoveryFailure is not null)
                 retentionSummary = $"SWEEP_BUILD_ROOT_RETENTION window-days={retentionDays} reclaimed=0 bytes=0 skipped=0 reasons=goal-store-unavailable";
         }
+        else if (selectedPaths.Count > 0)
+            retentionSummary = "SWEEP_BUILD_ROOT_RETENTION window-days=0 reclaimed=0 bytes=0 skipped=0 reasons=retention-disabled";
+
         string? treeOutputStoreRetention = null;
         if (!state.TreeOutputStoreSwept || selected.Count > 0)
         {
