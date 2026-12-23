@@ -10,10 +10,28 @@ internal static class PlannerAmendmentBatchRecorder
             PlannerEvidenceCompletion.Reject(kernel, goal, task, verification, batch.Diagnostic!);
             return true;
         }
-        return batch.Directives.Count > 1 && batch.Directives.All(item => item.PlannerEvidence is null) &&
+        if (batch.Directives.Count <= 1)
+            return false;
+        var brief = goal.AuthoritativeBrief;
+        foreach (var directive in batch.Directives)
+        {
+            if (TryRejectDispatch(kernel, goal, task, verification, PlannerScopeGrantRecordCheck.Check(brief, directive)))
+                return true;
+        }
+        return batch.Directives.All(item => item.PlannerEvidence is null) &&
             Record(kernel, goal, task, batch.Directives,
                 verification.AuthoritativeStandardOutput ?? verification.StandardOutput,
                 verification.WorkerResultPresent, completedRound, verification.StandardOutputPath);
+    }
+
+    internal static bool TryRejectDispatch(AgentOrchestratorKernel kernel, Goal goal, TaskSpec task,
+        TaskVerificationRecord verification, string? rejection)
+    {
+        if (rejection is null)
+            return false;
+
+        PlannerEvidenceCompletion.Reject(kernel, goal, task, verification, rejection);
+        return true;
     }
 
     // The parser validates the entire batch before either execution path records any request.
