@@ -41,8 +41,6 @@ public sealed class OwnerConsoleGateViewTests
         using var view = new OwnerConsoleFullScreenView(app, controller, () => Task.CompletedTask);
         var model = new OwnerConsoleViewModel(new(ConductorLiveness.Running, 0, 0, 0, null, 0), [], [], [], Gate: Model());
         view.Render(model);
-        view.FocusDecisions();
-        await view.HandleKeyAsync(Key.Tab);
 
         await view.HandleKeyAsync(new Key('g'));
 

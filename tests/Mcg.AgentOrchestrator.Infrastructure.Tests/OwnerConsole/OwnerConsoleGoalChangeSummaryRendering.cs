@@ -37,7 +37,6 @@ internal static class OwnerConsoleGoalChangeSummaryRendering
         finally { layoutComplete.TrySetResult(); }
         await previewLoad.WaitAsync(Token);
         var preview = view.PreviewText;
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.Enter);
         Assert.Equal(new[] { goal.Id.Value, goal.Id.Value }, queries.ReadIds);
         Assert.Equal(0, queries.MetadataReads);

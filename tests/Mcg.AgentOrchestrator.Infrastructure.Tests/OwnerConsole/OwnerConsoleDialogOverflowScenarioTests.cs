@@ -15,8 +15,6 @@ public sealed class OwnerConsoleDialogOverflowScenarioTests
         var view = fixture.View;
         var gate = Gate(20);
         view.Render(Model(gate));
-        view.FocusDecisions();
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(new Key('g'));
         await view.HandleKeyAsync(Key.Enter);
         view.Window.Layout(new Size(100, 20));

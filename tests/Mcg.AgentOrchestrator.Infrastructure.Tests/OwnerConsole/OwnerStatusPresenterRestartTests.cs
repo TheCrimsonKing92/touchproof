@@ -22,7 +22,7 @@ public sealed class OwnerStatusPresenterRestartTests
             TestContext.Current.CancellationToken);
         var status = open.Status with { ConductorRunning = ConductorLiveness.Running, ActiveGoals = 3, LiveDecisions = 2 };
         Assert.StartsWith("conductor: draining for restart (b9e566f5: 1 worker, 0 gates, 19m)", Compose(status));
-        Assert.Equal("draining 19m | active: 3 | decisions: 2", Compose(status, width: 80));
+        Assert.Equal("draining 19m | active: 3 | ! decisions: 2", Compose(status, width: 80));
         Assert.Equal("draining 19m", Compose(status, width: 16));
         Assert.Contains("gate: solo f99e lanes 0/20 ETA ~9m left",
             Compose(status, gate: OwnerStatusPresenterTests.PrimaryGate()));

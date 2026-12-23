@@ -120,7 +120,6 @@ public sealed class OwnerConsolePreviewCompletionTests
             }
             Assert.Equal(goal.Id.Value, view.SelectedGoalId);
             var text = view.PreviewText;
-            await view.HandleKeyAsync(Key.Tab);
             await view.HandleKeyAsync(Key.Enter);
             Assert.Contains("Verified: " + expected, Assert.Single(dialogs.Texts));
             Assert.Equal(2, queries.Reads);

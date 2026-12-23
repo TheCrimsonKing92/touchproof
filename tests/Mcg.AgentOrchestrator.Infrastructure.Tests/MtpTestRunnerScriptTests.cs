@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -11,6 +12,10 @@ using Mcg.AgentOrchestrator.Infrastructure;
 [Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
 public sealed class MtpTestRunnerScriptTests
 {
+    private const string SandboxProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
+    private const string LinkedWorktreeProject = "tests/Fixture.B.Tests/Fixture.B.Tests.csproj";
+    private const string RelativeWorktreeTarget = "fixture.sln";
+
     private static readonly AsyncLocal<InvocationCounterScope?> ActiveInvocationCounters = new();
     internal static int _discoveryInvocations => ActiveInvocationCounters.Value?.Discoveries ?? 0;
     internal static int _powerShellInvocations => ActiveInvocationCounters.Value?.PowerShellLaunches ?? 0;
@@ -1204,6 +1209,144 @@ public sealed class MtpTestRunnerScriptTests
         Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
         Assert.Contains("late descendant output", result.Stdout, StringComparison.Ordinal);
         Assert.True(TerminalSummary(result).GetProperty("exitConfirmed").GetBoolean());
+    }
+
+    [Xunit.Fact]
+    public void CrossWorktreeInvocationResolvesTargetAndManifestFromCurrentWorktree()
+    {
+        WithLinkedWorktree((sandbox, linkedRoot) =>
+        {
+            var linkedMarker = Path.Combine(sandbox.Root, "linked-build.txt");
+            var dotnet = sandbox.CreateBuildStub(exitCode: 1, linkedMarker);
+            var linkedResult = sandbox.RunSummary(noBuild: false, dotnetPath: dotnet,
+                workingDirectory: Path.Combine(linkedRoot, "tests"), target: RelativeWorktreeTarget);
+            var linkedBuild = AssertWorktreeBuild(linkedResult, linkedMarker, Path.Combine(linkedRoot, LinkedWorktreeProject));
+            Assert.DoesNotContain(sandbox.Root, linkedBuild, StringComparison.OrdinalIgnoreCase);
+
+            var scriptMarker = Path.Combine(sandbox.Root, "script-build.txt");
+            dotnet = sandbox.CreateBuildStub(exitCode: 1, scriptMarker);
+            var scriptResult = sandbox.RunSummary(noBuild: false, dotnetPath: dotnet,
+                workingDirectory: Path.Combine(sandbox.Root, "tests"), target: RelativeWorktreeTarget);
+            var scriptBuild = AssertWorktreeBuild(scriptResult, scriptMarker, Path.Combine(sandbox.Root, SandboxProject));
+            Assert.DoesNotContain(linkedRoot, scriptBuild, StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    [Xunit.Fact]
+    public void CrossWorktreeInvocationResolvesDefaultSolutionTargetFromCurrentWorktree()
+    {
+        WithLinkedWorktree((sandbox, linkedRoot) =>
+        {
+            var marker = Path.Combine(sandbox.Root, "default-build.txt");
+            var dotnet = sandbox.CreateBuildStub(exitCode: 1, marker);
+            var result = sandbox.RunSummary(noBuild: false, dotnetPath: dotnet,
+                workingDirectory: linkedRoot, target: null);
+
+            AssertWorktreeBuild(result, marker, Path.Combine(linkedRoot, LinkedWorktreeProject));
+        });
+    }
+
+    [Xunit.Fact]
+    public void CrossWorktreeInvocationWithoutManifestFailsBeforeBuildWithBothRoots()
+    {
+        WithLinkedWorktree((sandbox, linkedRoot) =>
+        {
+            var manifest = Path.Combine(linkedRoot, "config", "acceptance-manifest.json");
+            File.Delete(manifest);
+            var marker = Path.Combine(sandbox.Root, "unexpected-build.txt");
+            var dotnet = sandbox.CreateBuildStub(exitCode: 1, marker);
+            var result = sandbox.RunSummary(noBuild: false, dotnetPath: dotnet,
+                workingDirectory: linkedRoot, target: RelativeWorktreeTarget);
+
+            AssertCrossWorktreeTargetFailure(result, sandbox.Root, linkedRoot, marker, manifest);
+        });
+    }
+
+    [Xunit.Fact]
+    public void CrossWorktreeInvocationWithMissingRelativeTargetFailsBeforeBuildWithBothRoots()
+    {
+        WithLinkedWorktree((sandbox, linkedRoot) =>
+        {
+            var target = Path.Combine(linkedRoot, RelativeWorktreeTarget);
+            File.Delete(target);
+            var marker = Path.Combine(sandbox.Root, "unexpected-build.txt");
+            var dotnet = sandbox.CreateBuildStub(exitCode: 1, marker);
+            var result = sandbox.RunSummary(noBuild: false, dotnetPath: dotnet,
+                workingDirectory: linkedRoot, target: RelativeWorktreeTarget);
+
+            AssertCrossWorktreeTargetFailure(result, sandbox.Root, linkedRoot, marker, target);
+        });
+    }
+
+    private static string AssertWorktreeBuild(ProcessResult result, string marker, string projectPath)
+    {
+        Assert.True(result.ExitCode == 23, result.Stdout + result.Stderr);
+        var buildLine = Assert.Single(result.Stdout.Split('\n'), line => line.StartsWith("Building test target: ", StringComparison.Ordinal));
+        Assert.StartsWith($"Building test target: {Path.GetFullPath(projectPath)} (", buildLine, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(marker), result.Stdout + result.Stderr);
+        return buildLine;
+    }
+
+    private static void AssertCrossWorktreeTargetFailure(ProcessResult result, string scriptRoot, string linkedRoot, string marker, string missingPath)
+    {
+        Assert.True(result.ExitCode == 25, result.Stdout + result.Stderr);
+        var failure = Assert.Single(result.Stdout.Split('\n'), line => line.StartsWith("TARGET FAILURE - ", StringComparison.Ordinal));
+        Assert.Contains($"script root '{scriptRoot}'", failure, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($"current worktree root '{linkedRoot}'", failure, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(missingPath, failure, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Building test target:", result.Stdout + result.Stderr, StringComparison.Ordinal);
+        Assert.False(File.Exists(marker), result.Stdout + result.Stderr);
+    }
+
+    private static void WithLinkedWorktree(Action<ScriptSandbox, string> verify)
+    {
+        var parent = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Temp", $"mtp-worktrees-{Guid.NewGuid():N}");
+        try
+        {
+            using var sandbox = ScriptSandbox.Create("success", rootNamePrefix: "wta", checkoutParent: parent);
+            var linkedRoot = Path.Combine(parent, "wtb");
+            RunWorktreeFixtureGit(sandbox.Root, "init", "--template=");
+            RunWorktreeFixtureGit(sandbox.Root, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Worktree fixture");
+            RunWorktreeFixtureGit(sandbox.Root, "worktree", "add", "--detach", linkedRoot, "HEAD");
+            Assert.True(File.Exists(Path.Combine(linkedRoot, ".git")), $"Missing linked worktree at '{linkedRoot}'.");
+
+            var scriptProject = Path.Combine(sandbox.Root, SandboxProject);
+            var linkedProject = Path.Combine(linkedRoot, LinkedWorktreeProject);
+            Directory.CreateDirectory(Path.GetDirectoryName(linkedProject)!);
+            File.Copy(scriptProject, linkedProject);
+            File.WriteAllText(Path.Combine(sandbox.Root, RelativeWorktreeTarget), SandboxProject.Replace('/', '\\'));
+            File.WriteAllText(Path.Combine(linkedRoot, RelativeWorktreeTarget), LinkedWorktreeProject.Replace('/', '\\'));
+            File.Copy(Path.Combine(linkedRoot, RelativeWorktreeTarget), Path.Combine(linkedRoot, "Mcg.AgentOrchestrator.sln"));
+
+            var config = Path.Combine(linkedRoot, "config");
+            Directory.CreateDirectory(config);
+            var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(sandbox.Root, "config", "acceptance-manifest.json")))!;
+            var engine = manifest["engine"]!;
+            engine["mtpInvocations"]![0]!["project"] = LinkedWorktreeProject;
+            engine["infrastructureTestLanes"] = JsonNode.Parse("""[{"name":"Goal lane","ownedCollections":["Linked fixture"]}]""");
+            engine["laneTestSourceRoots"] = new JsonArray("tests/Fixture.B.Tests");
+            File.WriteAllText(Path.Combine(config, "acceptance-manifest.json"), manifest.ToJsonString());
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName(linkedProject)!, "LinkedFixtureTests.cs"), """
+                [Xunit.Collection("Linked fixture")]
+                public sealed class LinkedFixtureTests { }
+                """);
+
+            verify(sandbox, linkedRoot);
+        }
+        finally
+        {
+            ScriptSandboxCleanup.DeleteOrThrow([parent]);
+        }
+    }
+
+    private static void RunWorktreeFixtureGit(string root, params string[] arguments)
+    {
+        using var realGit = InProcessGitFunnel.Observe(realOnly: true);
+        var result = InfrastructureTestSupport.RunGitProbe(root,
+            ["-c", $"core.hooksPath={Path.Combine(root, "no-hooks")}", .. arguments]);
+        Assert.True(result.Succeeded, result.ToString());
     }
 
     [Xunit.Fact(DisplayName = "MTP_partition_build_failure_is_loud_and_never_launches_stale_runner")]
@@ -2950,13 +3093,19 @@ public sealed class MtpTestRunnerScriptTests
             string? partition = null,
             string? filter = null,
             bool noBuild = true,
-            string? dotnetPath = null)
+            string? dotnetPath = null,
+            string? workingDirectory = null,
+            string? target = SandboxProject)
         {
             var startInfo = SandboxPowerShellStartInfo();
+            startInfo.WorkingDirectory = workingDirectory ?? Root;
             startInfo.ArgumentList.Add("-File");
             startInfo.ArgumentList.Add(Path.Combine(Root, "scripts", "Invoke-TestSummary.ps1"));
-            startInfo.ArgumentList.Add("-Target");
-            startInfo.ArgumentList.Add("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj");
+            if (target is not null)
+            {
+                startInfo.ArgumentList.Add("-Target");
+                startInfo.ArgumentList.Add(target);
+            }
             if (partition is not null)
             {
                 startInfo.ArgumentList.Add("-Partition");

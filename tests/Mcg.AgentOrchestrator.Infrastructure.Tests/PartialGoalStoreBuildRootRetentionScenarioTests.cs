@@ -40,14 +40,15 @@ public sealed class PartialGoalStoreBuildRootRetentionScenarioTests : IDisposabl
 
         Assert.False(Directory.Exists(terminal));
         Assert.Equal(hiddenBefore, Snapshot(hidden));
-        Assert.True(Directory.Exists(unstored));
+        Assert.False(Directory.Exists(unstored));
         var summary = StoredSummary(partial);
         Assert.Contains("reclaimed=1", summary);
         Assert.Contains("reasons=goal-not-terminal:1", summary);
         Assert.DoesNotContain("unavailable-stores=", summary);
         Assert.DoesNotContain("unstored-skipped=", summary);
         Assert.DoesNotContain("reasons=goal-store-unavailable", summary);
-        AssertNoUnstored(partial);
+        Assert.Contains("reclaimed=1", Assert.Single(partial.OperatorEvents, line =>
+            line.StartsWith("SWEEP_UNSTORED_BUILD_ROOT_RETENTION ", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -187,11 +188,12 @@ public sealed class PartialGoalStoreBuildRootRetentionScenarioTests : IDisposabl
         var result = Sweep();
 
         Assert.False(Directory.Exists(terminal));
-        Assert.True(Directory.Exists(unstored));
+        Assert.False(Directory.Exists(unstored));
         Assert.Equal(activeBefore, Snapshot(active));
         Assert.Equal(FormattableString.Invariant(
             $"SWEEP_BUILD_ROOT_RETENTION window-days=7 reclaimed=1 bytes={terminalBytes} skipped=1 reasons=goal-not-terminal:1 size-budget-bytes=none goal-root-bytes=>={activeBytes} retained-not-terminal-bytes={activeBytes} retained-window-bytes=0 retained-owner-bytes=0 incomplete-roots=0 reclaimed-bytes-by-reason=age:{terminalBytes}"), StoredSummary(result));
-        AssertNoUnstored(result);
+        Assert.Contains("reclaimed=1", Assert.Single(result.OperatorEvents, line =>
+            line.StartsWith("SWEEP_UNSTORED_BUILD_ROOT_RETENTION ", StringComparison.Ordinal)));
     }
 
     [Fact]

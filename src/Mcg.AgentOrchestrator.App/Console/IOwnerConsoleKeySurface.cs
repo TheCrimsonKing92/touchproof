@@ -15,6 +15,8 @@ internal interface IOwnerConsoleKeySurface
     View? CommandReturnFocus { get; set; }
     int HintWidth { get; }
     OwnerConsolePane FocusedPane { get; }
+    bool DecisionsViewOpen => false;
+    OwnerConsolePane DecisionsReturnPane => OwnerConsolePane.Board;
     TableView BoardPane { get; }
     ListView DecisionsPane { get; }
     ListView ActivityPane { get; }

@@ -49,13 +49,47 @@ internal sealed class MainFixIntentHandler(
         var savedGoals = SqliteOrchestratorStateRepository.OpenReadOnly(workspace.SqliteStatePath)
             .ListStatusGoalIdsAsync().GetAwaiter().GetResult();
         var goalIds = kernel.Goals.Select(goal => goal.Id.Value).Concat(savedGoals.Select(goal => goal.Id)).ToArray();
-        var blocking = solo.SelectMany(coordinator => coordinator.GetCapacityReservingAttempts(goalIds))
-            .Select(attempt => attempt.AttemptId)
+        var soloAttempts = solo.SelectMany(coordinator => coordinator.GetUnreconciledAttempts(goalIds)
+            .Select(attempt => (Coordinator: coordinator, Attempt: attempt))).ToArray();
+        var blocking = soloAttempts
+            .Where(live => live.Attempt.Kind != ConductorParallelAcceptanceAttemptCoordinator.PreReviewEvidenceDispatchKind &&
+                live.Coordinator.ReservesCapacityForMainFix(live.Attempt, out _))
+            .Select(live => live.Attempt.AttemptId)
             .Concat(grouped.ReadAll().Where(grouped.ReservesCapacity).Select(attempt => attempt.AttemptId))
             .Order(StringComparer.Ordinal).ToArray();
         if (blocking.Length > 0)
             throw new GoalCreationIntentDeferredException(
                 new InvalidOperationException($"main-fix-waiting live-attempts={string.Join(',', blocking)}"));
+
+        var focused = soloAttempts
+            .Where(live => live.Attempt.Kind == ConductorParallelAcceptanceAttemptCoordinator.PreReviewEvidenceDispatchKind)
+            .OrderBy(live => live.Attempt.AttemptId, StringComparer.Ordinal);
+        var stopped = new List<string>();
+        foreach (var (coordinator, attempt) in focused)
+        {
+            if (!coordinator.ReservesCapacityForMainFix(attempt, out var deadlineSettlementPending))
+                continue;
+            if (deadlineSettlementPending)
+                throw new GoalCreationIntentDeferredException(new InvalidOperationException(
+                    $"main-fix-waiting focused-evidence-deadline-settlement attempt={attempt.AttemptId}"));
+
+            var reason = $"main-fix-waiting focused-evidence-stop attempt={attempt.AttemptId}";
+            OperatorGateStopResult result;
+            try
+            {
+                result = coordinator.CancelForOperator(attempt, intent.Id);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                throw new GoalCreationIntentDeferredException(
+                    new InvalidOperationException($"{reason} status={OperatorGateStopResult.Unproven}", ex));
+            }
+
+            if (result != OperatorGateStopResult.Stopped)
+                throw new GoalCreationIntentDeferredException(new InvalidOperationException($"{reason} status={result}"));
+
+            stopped.Add(attempt.AttemptId);
+        }
 
         var advance = PullRequestTrunkFastForward.Advance(root, branch, effectiveTarget);
         if ((advance.Reconcile ?? advance.Unavailable) is { } failure)
@@ -66,7 +100,8 @@ internal sealed class MainFixIntentHandler(
             throw new InvalidOperationException($"main-fix-superseded target={effectiveTarget}");
 
         var replaySummary = effectiveTarget == target ? "" : $" submitted={target} replay-commit={effectiveTarget}";
-        summary = $"main={advance.LocalTip}..{effectiveTarget}{replaySummary} note-chars={payload.Note.Length}";
+        var stoppedSummary = stopped.Count == 0 ? "" : $" stopped-focused-evidence={string.Join(',', stopped)}";
+        summary = $"main={advance.LocalTip}..{effectiveTarget}{replaySummary} note-chars={payload.Note.Length}{stoppedSummary}";
         return false;
     }
 
@@ -85,5 +120,51 @@ internal sealed class MainFixIntentHandler(
         if (!result.ProcessStarted || result.DrainTimedOut || result.ExitCode is not (0 or 1))
             throw new InvalidOperationException($"main-fix-ancestry-unavailable ancestor={ancestor} descendant={descendant}");
         return result.ExitCode == 0;
+    }
+}
+
+internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
+{
+    internal bool ReservesCapacityForMainFix(ConductorParallelAcceptanceAttempt attempt, out bool deadlineSettlementPending)
+    {
+        deadlineSettlementPending = false;
+        if (attempt.Kind != PreReviewEvidenceDispatchKind || attempt.HolderContractVersion != 1 ||
+            attempt.ExecutionProtocol != "out-of-process")
+            return IsCapacityReservingAttempt(attempt);
+
+        var binding = AcceptanceHolderBinding.For(attempt);
+        if (MissingHolderLeaseReservation(attempt, binding) is { } missing)
+            return missing;
+
+        // Deadline cancellation can settle the holder before the attempt writer is available.
+        // Finish that publication before considering generic holder settlement or an intent stop.
+        if ((FocusedEvidenceAttemptDeadline.IsOverdueCancellation(attempt) ||
+            HasMainFixDeadlineCancellation(attempt, binding)) && TryStopOverdueFocusedEvidence(attempt) is { } overdue)
+        {
+            deadlineSettlementPending = overdue.Kind == ConductorParallelAcceptanceAttemptDecisionKind.Running;
+            return deadlineSettlementPending;
+        }
+
+        return ReservesHolderLease(attempt);
+    }
+
+    private bool HasMainFixDeadlineCancellation(ConductorParallelAcceptanceAttempt attempt, AcceptanceHolderBinding binding)
+    {
+        if (attempt.Outcome != ConductorParallelAcceptanceAttemptOutcome.Running ||
+            !FocusedEvidenceAttemptDeadline.IsOverdue(attempt, _utcNow(), out _, out _))
+            return false;
+
+        try
+        {
+            var lease = HolderLease.Read(binding);
+            return lease.Phase == "Cancelled" && lease.Receipts.LastOrDefault()?.Reason.StartsWith(
+                FocusedEvidenceAttemptDeadline.OverdueDetailPrefix + ":", StringComparison.Ordinal) == true;
+        }
+        catch (Exception ex) when (AcceptanceHolderLeaseFault.From(ex, binding) is not null ||
+            ex is IOException or UnauthorizedAccessException)
+        {
+            // The normal holder observation handles read faults and retains uncertain reservations.
+            return false;
+        }
     }
 }

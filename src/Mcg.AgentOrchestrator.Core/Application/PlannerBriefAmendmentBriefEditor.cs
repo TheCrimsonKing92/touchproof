@@ -137,7 +137,34 @@ internal static class PlannerBriefAmendmentBriefEditor
         return nonempty.Length > 0 ? nonempty : null;
     }
 
-    internal static IEnumerable<string>? GetScopeOnlyEntries(PlannerBriefAmendmentPayload amendment)
+    internal static IEnumerable<string>? GetScopeOnlyEntries(PlannerBriefAmendmentPayload amendment) =>
+        GetScopeText(amendment) is { } scope
+            ? ReadScopeEntries(scope.Text).Select(match => match.Value.Trim('`'))
+            : null;
+
+    internal static string RewriteScopeEntries(
+        PlannerBriefAmendmentPayload amendment, IReadOnlyDictionary<string, string> resolved)
+    {
+        var proposed = amendment.ProposedText ?? string.Empty;
+        if (GetScopeText(amendment) is not { } scope)
+            return proposed;
+
+        var rewritten = new StringBuilder(proposed);
+        foreach (var match in ReadScopeEntries(scope.Text).Reverse())
+        {
+            if (!resolved.TryGetValue(match.Value.Trim('`'), out var path))
+                continue;
+
+            var replacement = match.Value.StartsWith('`') || ScopePathToken.Match(path).Length != path.Length
+                ? $"`{path}`"
+                : path;
+            rewritten.Remove(scope.Offset + match.Index, match.Length)
+                .Insert(scope.Offset + match.Index, replacement);
+        }
+        return rewritten.ToString();
+    }
+
+    private static (string Text, int Offset)? GetScopeText(PlannerBriefAmendmentPayload amendment)
     {
         var proposed = amendment.ProposedText ?? string.Empty;
         switch (amendment.Kind)
@@ -146,16 +173,26 @@ internal static class PlannerBriefAmendmentBriefEditor
                 if (ScopeOnlyProposal.Match(proposed) is not { Success: true } proposal ||
                     !int.TryParse(proposal.Groups["criterion"].ValueSpan, out var target) || target != amendment.CriterionIndex)
                     return null;
-                return ReadScopeEntries(proposal.Groups["files"].Value);
+                var files = proposal.Groups["files"];
+                return (files.Value, files.Index);
             case PlannerBriefAmendmentKind.ScopeGrant:
-                return ReadScopeEntries(proposed);
+                return (proposed, 0);
             default:
                 return null;
         }
     }
 
-    private static IEnumerable<string> ReadScopeEntries(string text) =>
-        ScopePathToken.Matches(text).Select(match => match.Value.Trim('`'));
+    private static IEnumerable<Match> ReadScopeEntries(string text) =>
+        ScopePathToken.Matches(text).Where(match => IsScopeEntry(match.Value));
+
+    private static bool IsScopeEntry(string entry)
+    {
+        if (entry.StartsWith('`') || entry.IndexOfAny(['/', '\\']) >= 0)
+            return true;
+
+        var suffix = entry[(entry.LastIndexOf('.') + 1)..];
+        return suffix.Length > 0 && suffix.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9'));
+    }
 
     internal static string NormalizeScopePath(string path)
     {

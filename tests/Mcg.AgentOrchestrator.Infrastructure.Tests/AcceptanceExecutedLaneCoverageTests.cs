@@ -31,6 +31,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var censusGuardLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(DotnetBuildLeaseCensusTests).FullName!));
         Assert.StartsWith("Balanced ", censusGuardLane.Name, StringComparison.Ordinal);
+        var parallelEvidenceLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(PreTesterParallelLaneEvidenceTests).FullName!));
+        Assert.StartsWith("Balanced ", parallelEvidenceLane.Name, StringComparison.Ordinal);
         foreach (var probe in new[]
         {
             typeof(DotnetBuildLeaseSerializationNegativeControlTests),
@@ -78,6 +81,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var slowVisitLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorBatchLoopTestsSlowGoalVisitRecord).FullName!));
         Assert.StartsWith("Balanced ", slowVisitLane.Name, StringComparison.Ordinal);
+        var wakeDecisionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ConductorBatchLoopTestsWakeSweepDecisionPersistence).FullName!));
+        Assert.StartsWith("Balanced ", wakeDecisionLane.Name, StringComparison.Ordinal);
         var heldVisitReuseLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorHeldVisitReuseTests).FullName!));
         Assert.StartsWith("Balanced ", heldVisitReuseLane.Name, StringComparison.Ordinal);

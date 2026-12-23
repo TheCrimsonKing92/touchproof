@@ -47,6 +47,47 @@ public sealed class ActivationFailedMainRevertSupervisorTests
         Assert.Contains("compensation failed (InvalidOperationException)", repo.HeldEvent(repo.Merge), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void RevertedActivationEventIncludesGoalAndEveryReusableCommit()
+    {
+        using var repo = new Repository();
+        var commits = repo.LandGoalWithMerge("2f3771a0");
+        var failed = repo.Tip;
+
+        repo.RecordReverted(repo.Supervisor(), failed);
+
+        Assert.NotEqual(failed, repo.Tip);
+        Assert.Equal($"ACTIVATION_MAIN_REVERTED failedCommit={failed} revertCommit={repo.Tip} " +
+            $"goal=2f3771a0 reusableCommits={string.Join(',', commits)}",
+            Assert.Single(repo.Lines, line => line.StartsWith("ACTIVATION_MAIN_REVERT", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void RevertedActivationWithoutGoalEmitsLegacyEvent()
+    {
+        using var repo = new Repository("Merge branch 'feature/no-goal'");
+
+        repo.RecordReverted(repo.Supervisor());
+
+        Assert.NotEqual(repo.Merge, repo.Tip);
+        Assert.Equal($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={repo.Tip}",
+            Assert.Single(repo.Lines, line => line.StartsWith("ACTIVATION_MAIN_REVERT", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void HeldActivationEventOmitsGoalAndReusableCommits()
+    {
+        using var repo = new Repository();
+        var supervisor = repo.Supervisor(revert: (_, _, _) => new(ActivationFailedMainRevert.Outcome.Held,
+            Reason: "fixture hold", RevertedGoalPrefix: "91849616", ReusableCommits: [repo.GoalCommit]));
+
+        repo.RecordReverted(supervisor);
+
+        Assert.Equal(repo.Merge, repo.Tip);
+        Assert.Equal($"ACTIVATION_MAIN_REVERT_HELD failedCommit={repo.Merge} reason=fixture hold",
+            Assert.Single(repo.Lines, line => line.StartsWith("ACTIVATION_MAIN_REVERT", StringComparison.Ordinal)));
+    }
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(false, true)]
@@ -67,7 +108,8 @@ public sealed class ActivationFailedMainRevertSupervisorTests
         if (eligible)
         {
             Assert.NotEqual(repo.Merge, repo.Tip);
-            Assert.Contains($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={repo.Tip}", repo.Lines);
+            Assert.Contains($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={repo.Tip} " +
+                $"goal=91849616 reusableCommits={repo.GoalCommit}", repo.Lines);
         }
         else
         {
@@ -134,7 +176,8 @@ public sealed class ActivationFailedMainRevertSupervisorTests
         Assert.NotEqual(repo.Merge, tip);
         Assert.Equal(repo.Merge, repo.Git("rev-parse", tip + "^"));
         Assert.Equal((repo.Root, tip, Repository.Branch), Assert.Single(pushed));
-        Assert.Equal($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={tip}",
+        Assert.Equal($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={tip} " +
+            $"goal=91849616 reusableCommits={repo.GoalCommit}",
             Assert.Single(repo.Lines, line => line.StartsWith("ACTIVATION_MAIN_REVERT", StringComparison.Ordinal)));
     }
 

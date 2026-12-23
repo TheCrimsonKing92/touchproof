@@ -42,7 +42,7 @@ public sealed class OwnerConsoleActivityFilterScenarioTests
         using var baseline = new Scene();
         await Populate(scene);
         await Populate(baseline);
-        Assert.Equal(OwnerConsolePane.Decisions, scene.View.FocusedPane);
+        Assert.Equal(OwnerConsolePane.Board, scene.View.FocusedPane);
         Assert.Equal(6, scene.Controller.Model!.Activity.Length);
 
         var slash = new Key('/');
@@ -287,7 +287,6 @@ public sealed class OwnerConsoleActivityFilterScenarioTests
 
     private static async Task FocusActivity(Scene scene)
     {
-        await scene.View.HandleKeyAsync(Key.Tab);
         await scene.View.HandleKeyAsync(Key.Tab);
         Assert.Equal(OwnerConsolePane.Activity, scene.View.FocusedPane);
     }

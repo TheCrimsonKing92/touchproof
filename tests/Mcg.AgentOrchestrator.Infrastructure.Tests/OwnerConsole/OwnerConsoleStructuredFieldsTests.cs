@@ -48,7 +48,8 @@ public sealed class OwnerConsoleStructuredFieldsTests
         scene.View.Render(model with { Decisions = [], DecisionsState = new(Error: "failed") });
         await scene.View.HandleKeyAsync(OwnerConsoleBindings.OpenFields);
         Assert.Equal("question-full", scene.Dialog.Fields!.Snapshot.Identity);
-        await scene.View.HandleKeyAsync(Key.Tab); await scene.View.HandleKeyAsync(Key.Tab);
+        await scene.View.HandleKeyAsync(Key.Esc);
+        await scene.View.HandleKeyAsync(Key.Tab);
         scene.View.ActivityPane.SelectedItem = 0;
         await scene.View.HandleKeyAsync(OwnerConsoleBindings.OpenFields);
         Assert.Equal(activity.Detail, scene.Dialog.Fields!.Snapshot.Fields.Single(field => field.Key == "detail").Value);

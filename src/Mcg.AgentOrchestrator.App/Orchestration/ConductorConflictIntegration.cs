@@ -24,7 +24,12 @@ internal sealed partial class ConductorConflictIntegration(
         string DeveloperTaskId, string[] LandingGoalPrefixes, DateTimeOffset? RetryAt = null, bool Admitted = false,
         string? BuildCheck = null, string? RoundId = null, ScopeDecision[]? ScopeDecisions = null,
         bool ScopeRequired = false, AdmissionScope? Admission = null, bool QueuedDispatch = false,
-        string? DriftNote = null, DateTimeOffset? DriftNoteRetryAt = null);
+        string? DriftNote = null, DateTimeOffset? DriftNoteRetryAt = null, PendingAdoption? Adoption = null);
+    private sealed record PendingAdoption(string CandidateSha, string PreservedRef, string[] OutsidePaths,
+        string Question, string Escalation);
+    private sealed record CandidateScope(string[] MergePaths, PathDiff[] Changes, PathDiff[] Outside);
+    private sealed record PathDiff(string Path, string Added, string Deleted);
+    private sealed record CandidateValidation(string? Failure = null, string? BuildCheck = null, PathDiff[]? Outside = null);
     private sealed record RoundNotes(string MergeBase, string Diff);
     private sealed record BlockerRetryClaim(string DeveloperTaskId, DateTimeOffset? RetryAt = null,
         DateTimeOffset? OriginalRetryAt = null, AdmissionScope? Admission = null);
@@ -87,6 +92,11 @@ internal sealed partial class ConductorConflictIntegration(
         ReconcileScopeRequirements(goal);
         var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
         var round = worktree is null ? null : OpenRound(goal);
+        if (round?.Adoption is { } adoption)
+        {
+            RaiseScopeWait(goal, round, adoption.Question);
+            return new(DeveloperBranchIntegrationStatus.Failed, adoption.Question, round.ConflictPaths);
+        }
         var task = goal.Tasks.FirstOrDefault(item => item.RequiredRole == AgentRole.Developer && item.Status == WorkTaskStatus.Assigned);
         if (round is { Admitted: true, RoundId: { } roundId } && worktree is not null &&
             task?.Id.Value == round.DeveloperTaskId && task.PendingRetryCause == RetryCause.MainDriftConflict &&
@@ -158,7 +168,7 @@ internal sealed partial class ConductorConflictIntegration(
 
         try
         {
-            if (OpenRound(goal) is not { Admitted: true, RoundId: { } roundId } round ||
+            if (OpenRound(goal) is not { Admitted: true, Adoption: null, RoundId: { } roundId } round ||
                 goal.Tasks.FirstOrDefault(task => task.Id.Value == round.DeveloperTaskId) is not { } developer ||
                 FindBlockerRetry(goal, roundId) is not null ||
                 developer.LatestRetryAt != round.RetryAt ||
@@ -352,24 +362,52 @@ internal sealed partial class ConductorConflictIntegration(
     {
         var round = OpenRound(goal);
         if (round is null || !round.Admitted) return null;
-        if (goal.Tasks.FirstOrDefault(item => item.Id.Value == round.DeveloperTaskId) is { } task)
-            round = AdmissionForTask(goal, round, task);
+        if (round.Adoption is { } pending)
+        {
+            RaiseScopeWait(goal, round, pending.Question);
+            return pending.Escalation;
+        }
+        var task = goal.Tasks.FirstOrDefault(item => item.Id.Value == round.DeveloperTaskId);
+        if (task is not null) round = AdmissionForTask(goal, round, task);
         var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id)
             ?? throw new InvalidOperationException("Admitted integration worktree disappeared.");
         var candidate = ReadRevision(worktree, "HEAD").Trim();
-        string? failure;
-        string? buildOutput = null;
-        try { failure = ValidateCandidate(worktree, goal.Id.Value, round, candidate, out buildOutput); }
+        CandidateValidation validation;
+        try { validation = ValidateCandidate(worktree, goal.Id.Value, round, candidate); }
         catch (Exception exception) when (exception is not OutOfMemoryException)
-        { failure = "validation unavailable: " + exception.Message; }
-        if (failure is null)
+        { validation = new("validation unavailable: " + exception.Message); }
+        if (validation.Failure is null)
         {
-            Save(goal, round with { BuildCheck = buildOutput }, GoalOperationStatus.Completed);
+            Save(goal, round with { BuildCheck = validation.BuildCheck }, GoalOperationStatus.Completed);
             ConductorConflictIntegrationMarker.Remove(worktree);
             return null;
         }
         var restored = Restore(worktree, goal, round, candidate);
         ConductorConflictIntegrationMarker.Remove(worktree);
+        if (validation.Outside is { } outside && restored is { Restored: true, PreservedRef: { } preservedRef })
+        {
+            var roundId = round.RoundId ?? Guid.NewGuid().ToString("N");
+            var briefScope = task is null ? [] : BriefScopeEntries(task);
+            var paths = outside.Select(path => new ConductorConflictIntegrationScopeWait.OutsidePathStat(
+                path.Path, path.Added, path.Deleted, IsWithinBriefScope(path.Path, briefScope))).ToArray();
+            var question = ConductorConflictIntegrationScopeWait.Render(goal.Id.Value, roundId, round.OriginalHead,
+                round.MainSha, candidate, preservedRef, paths);
+            var escalation = ValidationFailure(round, validation.Failure,
+                $"branch restored to {round.OriginalHead[..12]}" + PreservationDetail(candidate, preservedRef) +
+                "; use integration-scope to decide whether to adopt the preserved candidate");
+            round = round with
+            {
+                RoundId = roundId,
+                Admission = round.RoundId is null && round.Admission is { } legacyAdmission
+                    ? legacyAdmission with { RoundId = roundId } : round.Admission,
+                BuildCheck = validation.BuildCheck,
+                ScopeRequired = true,
+                Adoption = new(candidate, preservedRef, outside.Select(path => path.Path).ToArray(), question, escalation)
+            };
+            Save(goal, round, GoalOperationStatus.Begin);
+            RaiseScopeWait(goal, round, question);
+            return escalation;
+        }
         if (restored.StaleHead is { } staleHead) Retire(goal, round, staleHead, "restore");
         else Save(goal, round, GoalOperationStatus.Failed);
         var restoreDetail = restored switch
@@ -380,52 +418,89 @@ internal sealed partial class ConductorConflictIntegration(
             { RestoreFailure: { } error } => $"branch restore failed ({error}); operator recovery required",
             _ => "compare-and-swap restore failed; operator recovery required"
         };
-        var preservationDetail = restored.PreservedRef is { } reference
-            ? $"; rejected candidate {candidate} preserved at {reference}; the candidate tree is available for adoption by merging or cherry-picking {reference}"
-            : "";
         if (restored is { PreservedRef: not null, StaleHead: not null })
             restoreDetail += "; branch restore did not complete; operator recovery required";
-        return $"pre-landing rebase conflict ({string.Join(", ", round.ConflictPaths)}); conductor integration failed: {failure}; " +
-            restoreDetail + preservationDetail + "; the operator integrates main into the goal branch";
+        return ValidationFailure(round, validation.Failure, restoreDetail + PreservationDetail(candidate, restored.PreservedRef) +
+            "; the operator integrates main into the goal branch");
     }
 
-    private string? ValidateCandidate(string worktree, string goalId, Round round, string head, out string? buildOutput)
+    private static string ValidationFailure(Round round, string failure, string detail) =>
+        $"pre-landing rebase conflict ({string.Join(", ", round.ConflictPaths)}); conductor integration failed: {failure}; {detail}";
+
+    private static string PreservationDetail(string candidate, string? reference) => reference is null ? "" :
+        $"; rejected candidate {candidate} preserved at {reference}; the candidate tree is available for adoption by merging or cherry-picking {reference}";
+
+    private CandidateValidation ValidateCandidate(string worktree, string goalId, Round round, string head)
     {
-        buildOutput = null;
-        if (ReadRef(worktree, "MERGE_HEAD") is not null) return "merge still in progress";
+        if (ReadRef(worktree, "MERGE_HEAD") is not null) return new("merge still in progress");
         Run(worktree, "merge-base", "--is-ancestor", round.OriginalHead, head);
         var commits = Run(worktree, "rev-list", "--first-parent", "--reverse", round.OriginalHead + ".." + head)
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        if (commits.Length == 0) return "merge parent check: no resolution commit";
+        if (commits.Length == 0) return new("merge parent check: no resolution commit");
         var parents = Run(worktree, "rev-list", "--parents", "-n", "1", commits[0]).Trim().Split(' ');
         if (parents.Length != 3 || parents[1] != round.OriginalHead || parents[2] != round.MainSha)
-            return "merge parent check: expected exactly original head and recorded main";
+            return new("merge parent check: expected exactly original head and recorded main");
+        var scope = ReadCandidateScope(worktree, goalId, round, head);
+        if (scope is null) return new("scope check: could not read original merge tree");
+        var scopeFailure = scope.Outside.Length == 0 ? null :
+            "scope check: changed outside recorded paths: " + string.Join(", ", scope.Outside.Select(path => path.Path));
+
+        var otherFailure = CheckCandidateContents(worktree, head, scope);
+        if (otherFailure is not null) return new(WithScopeFailure(otherFailure));
+        if (scopeFailure is not null && commits[0] != head)
+            return new(WithScopeFailure("merge parent check: candidate has commits after the resolution merge"));
+        using var qos = statePath is null ? null : HostedVerifierRunQos.Begin(statePath);
+        var build = buildCheck is null ? RatchetConflictDispatchIntegration.BuildChangedProjects(worktree, round.OriginalHead, head, projectHomeDirectory) : buildCheck(worktree);
+        var buildOutput = VerificationTextBounds.BoundText(build.Output, path: null);
+        if ((!build.Ran || build.ExitCode != 0) && !ManifestCommandBuildCheck.IsNoBuildDeclared(build))
+            return new(WithScopeFailure("build check: " + buildOutput));
+        if (ReadRef(worktree, "HEAD") != head) return new(WithScopeFailure("candidate moved during build check"));
+        if (scopeFailure is null) return new(BuildCheck: buildOutput);
+        if (ReadRef(worktree, "MERGE_HEAD") is not null || GitCli.IsWorktreeDirty(worktree))
+            return new(WithScopeFailure("resolution worktree changed during build check"));
+        return new(scopeFailure, buildOutput, scope.Outside);
+
+        string WithScopeFailure(string failure) => scopeFailure is null ? failure : scopeFailure + "; " + failure;
+    }
+
+    private static CandidateScope? ReadCandidateScope(string worktree, string goalId, Round round, string head)
+    {
         var mergeTree = GitCli.Run(worktree, "merge-tree", "--write-tree", round.OriginalHead, round.MainSha);
         var tree = mergeTree.Output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-        if (mergeTree.DrainTimedOut || mergeTree.ExitCode is not (0 or 1) || tree is null || tree.Length != 40 || !tree.All(Uri.IsHexDigit))
-            return "scope check: could not read original merge tree";
+        if (mergeTree.DrainTimedOut || mergeTree.ExitCode is not (0 or 1) || tree is null || !FullSha(tree))
+            return null;
         var admission = ValidatedAdmissionScope(goalId, round);
-        var mergePaths = round.ConflictPaths.Concat(admission?.Paths ?? []);
+        var mergePaths = round.ConflictPaths.Concat(admission?.Paths ?? []).ToArray();
         var briefScope = admission?.BriefScope ?? [];
-        var outside = Run(worktree, "diff", "--name-only", "-z", tree, head).Split('\0', StringSplitOptions.RemoveEmptyEntries)
-            .Except(mergePaths, StringComparer.Ordinal)
-            .Where(path => !IsWithinBriefScope(path, briefScope)).ToArray();
-        if (outside.Length > 0) return "scope check: changed outside recorded paths: " + string.Join(", ", outside);
+        // Disabling rename detection accounts for both paths in a move and keeps each numstat record self-contained.
+        var changes = Run(worktree, "diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", tree, head)
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries)
+            .Select(record =>
+            {
+                var fields = record.Split('\t', 3);
+                return new PathDiff(fields[2], fields[0], fields[1]);
+            }).ToArray();
+        var admitted = mergePaths.ToHashSet(StringComparer.Ordinal);
+        var outside = changes.Where(change => !admitted.Contains(change.Path) &&
+            !IsWithinBriefScope(change.Path, briefScope)).ToArray();
+        return new(mergePaths, changes, outside);
+    }
+
+    private static string? CheckCandidateContents(string worktree, string head, CandidateScope scope)
+    {
         if (GitCli.IsWorktreeDirty(worktree)) return "resolution worktree is dirty";
-        foreach (var path in mergePaths.Distinct(StringComparer.Ordinal))
+        var paths = scope.Outside.Length == 0 ? scope.MergePaths : scope.MergePaths.Concat(scope.Changes.Select(change => change.Path));
+        foreach (var path in paths.Distinct(StringComparer.Ordinal))
         {
-            // A resolved deletion has no blob to scan.
-            if (Run(worktree, "ls-tree", head, "--", path).Length == 0) continue;
+            // Deletions, directories, and submodule links have no blob to scan.
+            if (Run(worktree, "--literal-pathspecs", "ls-tree", "--format=%(objecttype)", head, "--", path).Trim() != "blob")
+                continue;
             var lines = Run(worktree, "show", head + ":" + path).ReplaceLineEndings("\n").Split('\n');
             if (lines.Any(line => line.StartsWith("<<<<<<< ", StringComparison.Ordinal) || line.StartsWith("||||||| ", StringComparison.Ordinal) ||
                 line.StartsWith(">>>>>>> ", StringComparison.Ordinal) || line == "======="))
                 return "conflict marker check: " + path;
         }
-        using var qos = statePath is null ? null : HostedVerifierRunQos.Begin(statePath);
-        var build = buildCheck is null ? RatchetConflictDispatchIntegration.BuildChangedProjects(worktree, round.OriginalHead, head, projectHomeDirectory) : buildCheck(worktree);
-        buildOutput = VerificationTextBounds.BoundText(build.Output, path: null);
-        if ((!build.Ran || build.ExitCode != 0) && !ManifestCommandBuildCheck.IsNoBuildDeclared(build)) return "build check: " + buildOutput;
-        return ReadRef(worktree, "HEAD") == head ? null : "candidate moved during build check";
+        return null;
     }
 
     private DeveloperBranchIntegrationResult Admit(Goal goal, TaskSpec task, string worktree, Round round,

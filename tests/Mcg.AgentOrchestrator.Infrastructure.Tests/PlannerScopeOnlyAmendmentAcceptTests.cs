@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -9,6 +10,8 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
 {
     private const string GrantedPath = "tests/ScopedAnswer.cs";
     private const string OtherPath = "tests/Other.cs";
+    private const string QuotedDirectoryProposal = "Add `{0}` and `src/Existing.cs` to Scope.";
+    private const string BareDirectoryProposal = "Add {0} and `src/Existing.cs` to Scope.";
     private const string Purpose = "Cover the scoped answer";
     private const string Ownership = "Developer owns; Acceptance executes. TEST-VERIFIABLE.";
     private const string ShortScopeNote =
@@ -42,6 +45,209 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
 
         - `src/Existing.cs` — Existing implementation
         """;
+
+    [Theory]
+    [InlineData("tests/OwnerConsole", QuotedDirectoryProposal)]
+    [InlineData("tests/OwnerConsole.Tests/", QuotedDirectoryProposal)]
+    [InlineData(@"tests\OwnerConsole.Tests\", QuotedDirectoryProposal)]
+    [InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/", BareDirectoryProposal)]
+    [InlineData(@"tests\OwnerConsole.Tests\", BareDirectoryProposal)]
+    [InlineData("tests/OwnerConsole.Tests/Fixtures", BareDirectoryProposal)]
+    [InlineData("tests/OwnerConsole.Tests.", BareDirectoryProposal)]
+    [InlineData("tests/OwnerConsole.Tests/", "Add these files to Scope: {0} and `tests/New.cs`")]
+    public void Recording_a_directory_scope_grant_rejects_it_without_creating_a_request(string directory, string proposalFormat)
+    {
+        var reason = RecordRejectedScopeGrant(OwnedBrief, string.Format(CultureInfo.InvariantCulture, proposalFormat, directory));
+
+        Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
+        Assert.Contains(directory, reason, StringComparison.Ordinal);
+        Assert.Contains("List each file as a repository-relative path", reason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("tests/Existing.cs")]
+    [InlineData("extensions/Build+Pack.cs")]
+    public void Recording_a_scope_grant_for_only_declared_paths_rejects_it_without_creating_a_request(string barePath)
+    {
+        var brief = OwnedBrief + $"\n- {barePath}";
+        var reason = RecordRejectedScopeGrant(brief, $@"Add `./src\Existing.cs` and `{barePath}` to Scope.");
+
+        Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
+        Assert.Contains("already declared in Scope", reason, StringComparison.Ordinal);
+        Assert.Contains("src/Existing.cs", reason, StringComparison.Ordinal);
+        Assert.Contains(barePath, reason, StringComparison.Ordinal);
+        Assert.Contains("criterion replacement", reason, StringComparison.Ordinal);
+        Assert.Contains("lists at least one path not yet in Scope", reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Recording_a_scope_grant_with_a_uniquely_tracked_bare_name_records_the_resolved_path()
+    {
+        var (kernel, planner) = DispatchScopeGrant(OwnedBrief, "Add FocusedTests.cs to Scope.",
+            ["tests/Unit/FocusedTests.cs"]);
+
+        Assert.Equal(WorkTaskStatus.WaitingForHuman, planner.Status);
+        var request = Assert.Single(kernel.HumanInputRequests);
+        Assert.Equal(HumanWaitKind.PlannerBriefAmendment, request.Kind);
+        Assert.Equal("Add tests/Unit/FocusedTests.cs to Scope.", request.Amendment!.ProposedText);
+        Assert.Contains("Scope entry FocusedTests.cs resolved to tests/Unit/FocusedTests.cs",
+            request.Question.Split(Environment.NewLine));
+    }
+
+    [Theory]
+    [InlineData("Missing.cs", "no tracked paths matched", new string[0])]
+    [InlineData("Dup.cs", "matches tests/A/Dup.cs, tests/B/Dup.cs", new[] { "tests/B/Dup.cs", "tests/A/Dup.cs" })]
+    public void Recording_a_scope_grant_with_an_unresolved_bare_name_rejects_it_without_creating_a_request(
+        string entry, string candidateDetail, string[] trackedFiles)
+    {
+        var reason = RecordRejectedScopeGrant(OwnedBrief, $"Add {entry} to Scope.", trackedFiles);
+
+        Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
+        Assert.Contains("criterion 1", reason, StringComparison.Ordinal);
+        Assert.Contains($"{entry}: {candidateDetail}", reason, StringComparison.Ordinal);
+        Assert.Contains("full repository-relative path", reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Recording_a_scope_grant_with_a_backslash_full_path_records_it()
+    {
+        const string proposal = @"Add tests\Unit\FocusedTests.cs to Scope.";
+        var (kernel, planner) = DispatchScopeGrant(OwnedBrief, proposal, []);
+
+        Assert.Equal(WorkTaskStatus.WaitingForHuman, planner.Status);
+        var request = Assert.Single(kernel.HumanInputRequests);
+        Assert.Equal(HumanWaitKind.PlannerBriefAmendment, request.Kind);
+        Assert.Equal(proposal, request.Amendment!.ProposedText);
+        Assert.DoesNotContain("resolved to", request.Question, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Add `src/Existing.cs` and `tests/ScopedAnswer.cs` to Scope.")]
+    [InlineData("Add `tests/New.cs` to Scope for input/output coverage.")]
+    [InlineData("Add these files to Scope: tests/New.cs and `src/Existing.cs` for input/output coverage.")]
+    [InlineData("Scope adds\n- tests/New.cs.")]
+    [InlineData("Scope adds\ntests/New.cs.")]
+    public void Recording_a_scope_grant_with_a_new_file_and_a_criterion_replacement_leaves_each_request_open(string proposal)
+    {
+        const string declaredOnly = "Add `src/Existing.cs` to Scope.";
+        using var grant = new AmendmentFixture(objective: OwnedBrief,
+            proposedText: proposal, kind: "scope_grant");
+        using var replacement = new AmendmentFixture(objective: OwnedBrief,
+            proposedText: "Verify the authoritative amendment disposition. " + Ownership, kind: "criterion_replacement");
+
+        Assert.False(grant.Request.IsCompleted);
+        Assert.Equal(PlannerBriefAmendmentKind.ScopeGrant, grant.Request.Amendment!.Kind);
+        Assert.False(replacement.Request.IsCompleted);
+        Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, replacement.Request.Amendment!.Kind);
+        Assert.Contains("already declared in Scope", RecordRejectedScopeGrant(OwnedBrief, declaredOnly), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task All_listed_accept_adds_exactly_fifteen_paths_and_preserves_criterion_bytes()
+    {
+        var paths = Enumerable.Range(1, 15).Select(index => $"tests/Group{index % 3}/Focused{index}.cs").ToArray();
+        var proposal = "Add these files to Scope:\n" + string.Join('\n', paths.Select(path => $"- `{path}`"));
+        using var fixture = new AmendmentFixture(objective: OwnedBrief.ReplaceLineEndings("\r\n"),
+            proposedText: proposal, kind: "scope_grant");
+        var original = fixture.Goal.AuthoritativeBrief;
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        foreach (var path in paths)
+            CreateGrantFile(workspace, path);
+
+        var answer = await ExecuteAccept(fixture, workspace,
+            ["Apply the scoped answer.", "--amendment", "accept", "--grant-all-listed", "--grant-purpose", Purpose]);
+
+        Assert.Equal(OperatorIntentStatus.Applied, answer.Status);
+        Assert.True(fixture.Request.IsCompleted);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, fixture.Request.AuthoritativeAnswer!.AmendmentDisposition);
+        Assert.Contains("remaining: none", fixture.Request.AuthoritativeAnswer.Text, StringComparison.Ordinal);
+        var revised = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(original.Version + 1, revised.Version);
+        var expectedScopeLines = paths.Select(path => $"- `{path}` — {Purpose}");
+        // Scope is the last section in OwnedBrief, so the full suffix detects extra or changed lines.
+        Assert.Equal(original.Text.TrimEnd('\r', '\n') + "\r\n" + string.Join("\r\n", expectedScopeLines),
+            revised.Text.TrimEnd('\r', '\n'));
+        Assert.Equal(DeclaredCriteriaBytes(original.Text), DeclaredCriteriaBytes(revised.Text));
+        Assert.Contains("already declared in Scope", RecordRejectedScopeGrant(revised.Text, proposal), StringComparison.Ordinal);
+    }
+
+    private static string RecordRejectedScopeGrant(string brief, string proposedText, string[]? trackedFiles = null)
+    {
+        var (kernel, planner) = DispatchScopeGrant(brief, proposedText, trackedFiles);
+
+        Assert.Empty(kernel.HumanInputRequests);
+        Assert.Equal(WorkTaskStatus.Failed, planner.Status);
+        return Assert.IsType<string>(planner.LastVerification?.OrchestratorFailureReason);
+    }
+
+    private static (AgentOrchestratorKernel Kernel, TaskSpec Planner) DispatchScopeGrant(
+        string brief, string proposedText, string[]? trackedFiles)
+    {
+        const string workerResult = """
+            WORKER_RESULT:
+            files: none
+            commands: source inspection
+            tests: not-run - Planner role
+            commit: none
+            blockers: none
+            model_fit: fixture/model - adequate
+            skills: none
+            confidence: high
+            END_WORKER_RESULT
+            """;
+        var kernel = new AgentOrchestratorKernel();
+        var planner = new TaskSpec(TaskId.New(), "Plan the implementation.", AgentRole.Planner);
+        var goal = kernel.CreateGoal(brief, [planner, new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer)]);
+        kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec("Preserve behavior pending ruling.", ["Preserve the existing behavior."],
+            VerificationClass.TestVerifiable, [], []));
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        var output = JsonSerializer.Serialize(new
+        {
+            criterion_index = 1,
+            defect = "Contradicts the regression.",
+            evidence = "seed.txt:1",
+            proposed_text = proposedText,
+            kind = "scope_grant"
+        });
+
+        var root = InfrastructureTestSupport.CreateTempDirectory();
+        try
+        {
+            if (trackedFiles is not null)
+            {
+                foreach (var path in trackedFiles)
+                {
+                    var file = Path.Combine(root, path);
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                    File.WriteAllText(file, "// tracked");
+                }
+
+                File.WriteAllText(Path.Combine(root, "seed.txt"), "seed");
+                WorkerBuildNoBuildTestSupport.InitializeGit(root);
+            }
+
+            var stdout = Path.Combine(root, "planner.out.log");
+            var stderr = Path.Combine(root, "planner.err.log");
+            var exit = Path.Combine(root, "planner.exit.txt");
+            var plan = WorkerDispatchTestSupport.PlannerContractPlanFixture().Replace(
+                WorkerDispatchTestSupport.PlannerContractAcceptanceMappingBody,
+                "1. disposition=planned; plan=obtain a ruling before implementation", StringComparison.Ordinal);
+            File.WriteAllText(stdout, string.Join(Environment.NewLine, plan, $"PLANNER_BRIEF_AMENDMENT: {output}", workerResult));
+            File.WriteAllText(stderr, string.Empty);
+            File.WriteAllText(exit, "0");
+            var now = DateTimeOffset.UtcNow;
+            kernel.RecordTaskDispatch(goal.Id, planner.Id, new TaskDispatchRecord("planner-worker", "planner.exe", root, now));
+            kernel.RecordTaskProcessStarted(goal.Id, planner.Id,
+                new TaskProcessRecord(4242, "planner.exe", root, stdout, stderr, exit, now, null, null));
+            new BackgroundDispatchRunner(isStillRunning: _ => false).RefreshLatestProcess(kernel, goal.Id, planner.Id);
+
+            return (kernel, planner);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(root);
+        }
+    }
 
     [Theory]
     [InlineData("Criterion 1 is unchanged, and Scope also adds `tests/ScopedAnswer.cs`.", false)]

@@ -74,7 +74,7 @@ internal static class SourceSizeRatchet
             // Goal e7e044fe: four net lines bind the attempt session and lane transform; selection logic is extracted.
             // Goal dc0983d8 binds effective obligation selectors and the retained-check lane receipt in seven lines.
             // Goal 544a6e1b adds the capture-incomplete flag to the command result declared here.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalAcceptanceVerifier.cs", 3821),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GoalAcceptanceVerifier.cs", 3820),
             // Goal c0cfa8ae test telemetry collaborator measured at 423 lines.
             // Goal 402c1005 moved TRX completion inspection and shard decisions into AcceptanceShardCompletionAdjudicator.
             // Goal ad3fafc0 extracted run ownership publication and stale-receipt clearing into AcceptanceTestRunPreparation.
@@ -599,7 +599,7 @@ internal static class SourceSizeRatchet
             // Goal 2cf85ceb: one property wires the separately owned Planner amendment hold attention.
             // Goal e41dbcbb places the integration lease and the later read-only head check at the admission and attempt boundaries.
             // Goal 92222bb6 adds 41 lines for receipt observation and dispatch hold wiring in existing partials.
-            new SourceClassCeiling("ConductorDriver", 11603, 64),
+            new SourceClassCeiling("ConductorDriver", 11599, 64),
             // Goal b7c2f833: epic-at-creation validation and post-commit inheritance call sites
             // require handler glue; resolution/assignment remain in the separate EpicAtCreation type.
             // Measured 12223 total lines across the existing 30 partial files after integrating main; no extra headroom.
@@ -679,7 +679,7 @@ internal static class SourceSizeRatchet
             // Goal dc0983d8 adds seven lines in the existing planning and lane publication partial.
             // Goal 5e100122 projects exact-tree passing evidence into the existing structural partitions.
             // Goal 544a6e1b adds the command-result flag to the verifier while the drain recovery lives in its own type.
-            new SourceClassCeiling("GoalAcceptanceVerifier", 6572, 17),
+            new SourceClassCeiling("GoalAcceptanceVerifier", 6571, 17),
             // Goal d647b5f3 extracts premise-invalid clarification construction to PremiseInvalidClarification.
             // Goal 439c80ae extracts Reviewer evidence brief projection to ReviewerEvidenceBriefSection;
             // measured 9319 total lines across the existing 27 partial files, with no extra headroom.

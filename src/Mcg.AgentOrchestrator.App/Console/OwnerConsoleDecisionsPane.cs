@@ -29,12 +29,16 @@ internal sealed class OwnerConsoleDecisionsPane
         { items = prior; retained = true; }
         TitleStatus = retained ? state is { Loading: true } ? "refreshing" : "refresh failed: " + state!.Error : null;
         var rows = items.Select(item => OwnerConsoleLineFitter.Fit(
-            $"[{item.Number}] {item.GoalPrefix} {item.Kind}: {item.Summary}", OwnerConsoleLineSpans.None, width)).ToArray();
+            $"[{item.Number}] {item.GoalPrefix} {item.Kind}: {item.Summary}", OwnerConsoleLineSpans.None, width))
+            .Concat(model.Escalations.Select(item => OwnerConsoleLineFitter.Fit(item.Text, OwnerConsoleLineSpans.None, width)))
+            .ToArray();
         Items = state is null || retained ? items : [];
         EmptyLabel.Text = !retained && state is { Loading: true } ? "loading..." :
             !retained && state?.Error is { } error ? "DECISIONS unavailable: " + error : "Nothing needs you right now.";
-        EmptyLabel.Visible = rows.Length == 0;
-        Lines = EmptyLabel.Visible ? [EmptyLabel.Text] : rows;
+        var showStatusAboveEscalations = !retained && state is not null && items.Length == 0 && rows.Length > 0;
+        EmptyLabel.Visible = rows.Length == 0 || showStatusAboveEscalations;
+        List.Y = showStatusAboveEscalations ? 1 : 0;
+        Lines = EmptyLabel.Visible ? [EmptyLabel.Text, .. rows] : rows;
         var selected = retained ? List.SelectedItem : selectedIndex < 0 ? (int?)null : selectedIndex;
         var changed = Source.Apply(List, rows);
         if (changed || List.SelectedItem != selected) List.SelectedItem = selected;
