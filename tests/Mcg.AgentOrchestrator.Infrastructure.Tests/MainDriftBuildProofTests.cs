@@ -304,7 +304,7 @@ public sealed class MainDriftBuildProofTests
     }
 
     [Fact]
-    public void FailedBuild_RestoresPreMergeHeadAndRoutesBoundedDiagnosticsOnce()
+    public void CompileFailure_KeepsMergedCandidateAndRoutesBoundedDiagnosticsOnce()
     {
         using var fixture = new Fixture();
         var receipt = fixture.Scan();
@@ -326,22 +326,89 @@ public sealed class MainDriftBuildProofTests
 
         var result = proof.Integrate(fixture.Goal, fixture.Integrate, fixture.Observe(), fixture.Retry);
 
-        Assert.Equal(DeveloperBranchIntegrationStatus.Current, result.Status);
-        Assert.Equal((fixture.Git.Worktree, fixture.Git.OriginalHead, fixture.Merge!.ResultingCandidateSha), Assert.Single(calls));
-        fixture.Git.AssertRestored();
+        Assert.Equal(DeveloperBranchIntegrationStatus.Integrated, result.Status);
+        Assert.Same(fixture.Merge, result);
+        var merged = result.ResultingCandidateSha;
+        Assert.Equal((fixture.Git.Worktree, fixture.Git.OriginalHead, merged), Assert.Single(calls));
+        Assert.NotEqual(fixture.Git.OriginalHead, fixture.Head);
+        Assert.Equal(merged, fixture.Head);
+        Assert.False(GitCli.IsWorktreeDirty(fixture.Git.Worktree));
         Assert.Equal(RetryCause.MainDriftConflict, fixture.Developer.PendingRetryCause);
         var note = Assert.Single(fixture.RetryNotes).Message;
+        Assert.Contains("Kept the merged candidate", note);
+        Assert.DoesNotContain("Restored the pre-merge head", note);
         Assert.Contains("Compile diagnostics (exit 1)", note);
         Assert.Contains(VerificationTextBounds.BoundText(output, path: null), note);
         Assert.Contains("error CS0103: Missing helper", note);
         Assert.Contains("compiler summary", note);
         Assert.DoesNotContain(output, note);
+        Assert.DoesNotContain(GoalOperationJournal.Read(fixture.Git.Repository, fixture.Goal.Id).LatestByOperation,
+            entry => entry.Operation == "conductor:main-drift-proof-restoration");
+
+        var reloaded = new MainDriftBuildProof(fixture.Git.Repository, build: Build);
+        var subsequent = reloaded.Integrate(fixture.Goal, fixture.Integrate, fixture.Observe(), fixture.Retry);
+        Assert.Equal(DeveloperBranchIntegrationStatus.Current, subsequent.Status);
+        Assert.Equal(2, fixture.IntegrationCalls);
+        Assert.Equal(merged, fixture.Head);
+        Assert.Single(calls);
+        Assert.Single(fixture.RetryNotes);
+    }
+
+    [Theory]
+    [InlineData(true, "Build check failed: build host unavailable")]
+    [InlineData(false, "launcher missing")]
+    public void BuildNotRun_RestoresPreMergeHeadAndRoutesDiagnosticsOnce(bool throws, string diagnostic)
+    {
+        using var fixture = new Fixture();
+        fixture.Store.Write(fixture.Scan());
+        var builds = 0;
+        OrchestratorBuildCheckResult Build(string worktree, string before, string after)
+        {
+            builds++;
+            if (throws)
+                throw new InvalidOperationException("build host unavailable");
+            return new(false, 7, "launcher missing");
+        }
+
+        var proof = new MainDriftBuildProof(fixture.Git.Repository, build: Build);
+        var result = proof.Integrate(fixture.Goal, fixture.Integrate, fixture.Observe(), fixture.Retry);
+
+        Assert.Equal(DeveloperBranchIntegrationStatus.Current, result.Status);
+        fixture.Git.AssertRestored();
+        Assert.Equal(RetryCause.MainDriftConflict, fixture.Developer.PendingRetryCause);
+        var note = Assert.Single(fixture.RetryNotes).Message;
+        Assert.Contains("Restored the pre-merge head", note);
+        Assert.Contains("Build check did not run", note);
+        Assert.Contains(diagnostic, note);
+        Assert.Contains(GoalOperationJournal.Read(fixture.Git.Repository, fixture.Goal.Id).LatestByOperation,
+            entry => entry.Operation == "conductor:main-drift-proof-restoration" &&
+                entry.Status == GoalOperationStatus.Completed);
 
         var reloaded = new MainDriftBuildProof(fixture.Git.Repository, build: Build);
         Assert.Equal(result, reloaded.Integrate(fixture.Goal, fixture.Integrate, fixture.Observe(), fixture.Retry));
         Assert.Equal(1, fixture.IntegrationCalls);
-        Assert.Single(calls);
+        Assert.Equal(1, builds);
         Assert.Single(fixture.RetryNotes);
+    }
+
+    [Fact]
+    public void CompileFailureOnDirtyWorktree_RestoresPreMergeHead()
+    {
+        using var fixture = new Fixture();
+        fixture.Store.Write(fixture.Scan());
+        var proof = new MainDriftBuildProof(fixture.Git.Repository, build: (worktree, _, _) =>
+        {
+            File.AppendAllText(Path.Combine(worktree, "src", "Caller.cs"), "// edited during build\n");
+            return new(true, 1, "error CS0103: Missing helper");
+        });
+
+        var result = proof.Integrate(fixture.Goal, fixture.Integrate, fixture.Observe(), fixture.Retry);
+
+        Assert.Equal(DeveloperBranchIntegrationStatus.Current, result.Status);
+        fixture.Git.AssertRestored();
+        var note = Assert.Single(fixture.RetryNotes).Message;
+        Assert.Contains("Restored the pre-merge head", note);
+        Assert.Contains("Compile diagnostics (exit 1)", note);
     }
 
     [Fact]
