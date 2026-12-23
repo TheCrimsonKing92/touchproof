@@ -227,6 +227,9 @@ internal static class PlannerBriefAmendmentAnswer
         return granted.Length > 0 && granted.Length < listed.Length;
     }
 
+    internal static bool HasGrantedScopePaths(Goal goal, HumanInputRequest request, string[] listed) =>
+        ReadGrantedPaths(goal, request, listed).Length > 0;
+
     private static string[] ReadGrantedPaths(Goal goal, HumanInputRequest request, string[] listed)
     {
         var granted = new List<string>();

@@ -142,6 +142,7 @@ internal static class AttentionAnswerMetadata
             if (grant is not null)
             {
                 OperatorIntentCoordinator.RequireScopeGrantCategory(context.Kernel, goal, target.Kind, target.Id, amendmentDisposition);
+                OperatorIntentCoordinator.RequireSingleGrantCoversListed(goal, humanRequest, amendmentDisposition, grant);
                 BriefScopeGrantEditor.Prepare(goal, grant, context.Workspace.ResolveExecutionDirectory(goal.Id));
             }
             if (allListed is not null)

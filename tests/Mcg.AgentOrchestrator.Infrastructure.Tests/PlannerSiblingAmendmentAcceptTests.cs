@@ -112,7 +112,7 @@ public sealed class PlannerSiblingAmendmentAcceptTests : CliCommandTestBase
 
         await AcceptWithGrant(kernel, goal, first, workspace, FirstPath);
         Assert.Equal(2, goal.AuthoritativeBrief.Version);
-        await AcceptWithGrant(kernel, goal, second, workspace, SecondPath);
+        PlannerScopeOnlyAmendmentAcceptTests.SeedLegacyPartialGrant(kernel, goal, second, workspace, SecondPath, GrantPurpose);
         Assert.Equal(3, goal.AuthoritativeBrief.Version);
         AssertComposedBrief(goal, OriginalSecond, FirstPath, SecondPath);
         var previous = Assert.Single(second.AnswerHistory);
@@ -128,6 +128,8 @@ public sealed class PlannerSiblingAmendmentAcceptTests : CliCommandTestBase
         Assert.Equal(previous with { SupersededByAnswerId = replacement.Id }, second.AnswerHistory[0]);
         Assert.Equal(4, replacement.BriefVersion);
         Assert.Equal(PlannerBriefAmendmentDisposition.Accept, replacement.AmendmentDisposition);
+        Assert.Contains($"Scope additions granted: {SecondPath}, {RemainingPath}; remaining: none",
+            replacement.Text, StringComparison.Ordinal);
     }
 
     private static (AgentOrchestratorKernel Kernel, Goal Goal, TaskSpec Planner, HumanInputRequest First,
