@@ -124,6 +124,22 @@ public sealed class ReviewFindingConvergenceTouchedAnchorUnchangedClaimTests
         Assert.Equal(ReviewFindingConvergence.UntouchedReopenViolationCode, error.Code);
     }
 
+    [Xunit.Fact]
+    public void TouchedAnchorResolutionAtMovedLocation_RetainsPriorAnchor()
+    {
+        var prior = Finding("Guard missing.");
+        var resolved = prior with
+        {
+            State = ReviewFindingState.Resolved,
+            Location = new ReviewFindingLocation("src/B.cs", "B.Run", "guard"),
+            Description = ContinuityClaim
+        };
+
+        var merged = ReviewFindingConvergence.ApplyRound([prior], new ReviewFindingRound([resolved], [Anchor]));
+
+        Assert.Equal(resolved with { Location = Anchor }, Assert.Single(merged));
+    }
+
     private static ReviewFinding Finding(string description) =>
         new("F-1", ReviewFindingState.Open, Anchor, description);
 }

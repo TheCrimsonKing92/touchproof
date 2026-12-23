@@ -145,14 +145,15 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
             var dependencyWaits = new Dictionary<string, string[]>(StringComparer.Ordinal);
             foreach (var (goal, key, title) in ranked)
             {
+                var waitingForGate = key.Rank == OwnerConsoleAttention.WaitingForGate &&
+                    gate?.ForAcceptanceQueueMember(goal.Id.Value) is null;
                 var stage = OwnerConsoleStageDescriber.Describe(goal, key,
-                    key.Rank == OwnerConsoleAttention.WaitingForGate && gate?.ForMember(goal.Id.Value) is null ? queuePosition + 1 : null,
+                    waitingForGate ? queuePosition + 1 : null,
                     now, gate, candidateGate, out var dependencyIds);
                 if (dependencyIds is not null) dependencyWaits.Add(goal.Id.Value, dependencyIds);
                 var passedHeld = stage.StartsWith("passed gate, held:", StringComparison.Ordinal) ||
                     stage.StartsWith("gate passed, landing held:", StringComparison.Ordinal);
-                if (key.Rank == OwnerConsoleAttention.WaitingForGate && !passedHeld &&
-                    gate?.ForMember(goal.Id.Value) is null) queuePosition++;
+                if (waitingForGate && !passedHeld) queuePosition++;
                 if (key.Rank == OwnerConsoleAttention.GateRunning && (gate is null || gate.ForMember(goal.Id.Value) is not null) &&
                     gateMotion?.Invoke(goal.Id.Value) is { } motion &&
                     !string.IsNullOrWhiteSpace(motion)) stage += ", " + motion;

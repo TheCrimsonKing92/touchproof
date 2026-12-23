@@ -26,6 +26,10 @@ internal static class OwnerConsoleGateFormatter
 
     internal static string StatusSegment(OwnerConsoleGateProgress gate, bool compact = false)
     {
+        if (gate.AcceptanceOccupants is { Count: > 0 } occupants)
+            return "gate: " + string.Join("; ", occupants.Select(occupant => occupant.Progress is { } progress
+                ? StatusRun(progress, compact) : occupant.Header));
+        if (gate.AcceptanceOccupants is not null && gate.Live) return IdleStatus(gate);
         if (gate.ConcurrentRuns is { Count: > 1 } runs)
             return compact ? $"gate: {runs.Count} live runs: {StatusRun(runs[0], true)}" + (runs.Any(run => run.Failing) && !runs[0].Failing ? " FAILING" : "") :
                 $"gate: {runs.Count} live runs: " + string.Join("; ", runs.Select(run => StatusRun(run, false)));
@@ -37,9 +41,12 @@ internal static class OwnerConsoleGateFormatter
             return "gate: " + outcome + (gate.FinalOutcome == "ejected" ? ", ejected " : ", finished ") + age;
         }
         if (!gate.Live) return gate.Participation is { } participation ? "gate: " + participation :
-            "gate: idle" + (gate.IdleAge is { } age ? $" {(int)age.TotalMinutes}m" : "");
+            IdleStatus(gate);
         return "gate: " + StatusRun(gate, compact);
     }
+
+    private static string IdleStatus(OwnerConsoleGateProgress gate) =>
+        "gate: idle" + (gate.IdleAge is { } age ? $" {(int)age.TotalMinutes}m" : "");
 
     private static string StatusRun(OwnerConsoleGateProgress gate, bool compact)
     {

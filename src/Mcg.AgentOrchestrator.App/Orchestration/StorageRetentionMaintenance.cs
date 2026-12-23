@@ -300,6 +300,7 @@ internal static partial class StorageRetentionMaintenance
                 SweepOperatorLogs(logDirectory, now, reclaim, decisions);
                 SweepConductEventGenerations(logDirectory, now, reclaim, decisions);
                 ConductorDiagnosticDumpRetention.Sweep(logDirectory, now, decisions);
+                PreUpgradeBackupRetention.Sweep(orchestratorDirectory, now, decisions);
                 if (hostSharedCacheOwnership is null or { OwnsHostSharedCaches: true })
                 {
                     RelaunchBuildCacheRetention.Sweep(

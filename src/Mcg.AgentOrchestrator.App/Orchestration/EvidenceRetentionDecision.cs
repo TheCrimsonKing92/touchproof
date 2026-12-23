@@ -16,7 +16,8 @@ internal enum EvidenceArtifactFamily
     MergeTrainEvidence,
     CohortAcceptanceEvidence,
     RelaunchBuildCaches,
-    WorkerBuildScopeToolCaches
+    WorkerBuildScopeToolCaches,
+    BackupCopies
 }
 
 internal enum EvidenceRetentionAction

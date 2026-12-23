@@ -68,6 +68,10 @@ public sealed class OrchestratorArtifactRegistryTests
         var logs = Assert.IsType<Entry>(Classify("logs"));
         Assert.Equal(RetentionKind.KeepDays, logs.Retention);
         Assert.Equal(StorageRetentionMaintenance.WorkerDeletionAge, logs.RetentionAge);
+        var backups = Assert.IsType<Entry>(Classify("backups"));
+        Assert.Equal(RetentionKind.KeepDays, backups.Retention);
+        Assert.Equal(TimeSpan.FromDays(3), backups.RetentionAge);
+        Assert.Contains(nameof(PreUpgradeBackupRetention), backups.Note, StringComparison.Ordinal);
         Assert.Equal(RetentionKind.KeepForever, Assert.IsType<Entry>(Classify("goal-events")).Retention);
         Assert.Equal(RetentionKind.KeepForever, Assert.IsType<Entry>(Classify("experiment-replay")).Retention);
         Assert.Null(Classify("lane-reuse-shadow"));
