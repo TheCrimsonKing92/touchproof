@@ -72,7 +72,7 @@ public sealed class PreTesterParallelLaneEvidenceTests
         Assert.Contains(detail, note, StringComparison.Ordinal);
     }
 
-    [Fact(Timeout = 30_000)]
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void PublishedParallelResultIsReconciledAfterDurationHistoryChanges()
     {
@@ -80,6 +80,8 @@ public sealed class PreTesterParallelLaneEvidenceTests
         var settings = RoutingSettings();
         var launches = new List<ConductorParallelAcceptanceAttempt>();
         var driver = RoutingDriverWithHolder(scenario, settings, launches);
+        var launchRequests = new List<string>();
+        driver.PreTesterLaunchRequestProbe = (request, _) => launchRequests.Add(request);
         var seconds = new int?[] { 60, 30, 25 };
         driver.PreTesterSerialCostInputs = (_, _) => CostInputs(seconds);
 
@@ -99,6 +101,7 @@ public sealed class PreTesterParallelLaneEvidenceTests
         driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
 
         Assert.Single(launches);
+        Assert.Equal(request, Assert.Single(launchRequests));
         Assert.Single(RouteNotes(scenario));
         Assert.Empty(scenario.ExitNotes());
         var reconciled = Assert.IsType<ConductorParallelAcceptanceAttempt>(
@@ -140,8 +143,9 @@ public sealed class PreTesterParallelLaneEvidenceTests
         var token = TestContext.Current.CancellationToken;
         await using var owner = AcceptanceExecutionOwners.CreateAttempt(fixture.Root, cancellationToken: token,
             options: new(ResultsPrefix: Path.Combine(fixture.Root, "results", "gate")));
+        var overrides = fixture.Overrides(1);
         var verifier = new GoalAcceptanceVerifier(
-            new GoalAcceptanceVerifier(new CrosswalkExecutableResolver(), fixture.Overrides(1)),
+            new GoalAcceptanceVerifier(new CrosswalkExecutableResolver(), overrides),
             (IAcceptanceRunExecutionContext)owner);
         var check = AcceptanceLaneMembership.BuildInfrastructureShardCheck(new Check
         {
@@ -152,7 +156,12 @@ public sealed class PreTesterParallelLaneEvidenceTests
         }, new("Temp scope probe", "FullyQualifiedName~TempScopeProbeTests"));
         Assert.True(GoalAcceptanceVerifier.TryGetInfrastructurePartitionId(check, out _, out _));
         // Pre-complete the build. A missing fixture assembly lets the real host launch without running tests.
-        var buildPhase = new DotnetTestBuildPhase([], cachePlan: null) { Run = (new("fixture build", true, 0, null), false) };
+        var buildPhase = new DotnetTestBuildPhase([], cachePlan: null)
+        {
+            BuildEnvironment = DotnetBuildEnvironmentManager.CreateAttempt(null, "fixture-build",
+                storageRoot: overrides.BuildStorageRootForTests, repositoryRoot: fixture.Root),
+            Run = (new("fixture build", true, 0, null), false)
+        };
         var resultsDirectory = Path.Combine(fixture.Root, "gate-shard-results");
 
         var (result, _) = await verifier.RunCheckWithPartitionVerdictCacheAsync(check, null, fixture.Root, null,

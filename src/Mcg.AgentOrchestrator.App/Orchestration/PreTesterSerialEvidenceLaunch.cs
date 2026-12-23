@@ -23,7 +23,12 @@ internal sealed class PreTesterSerialEvidenceLaunch(
         var overdue = coordinator.CountOverdueFocusedReceiptAttempts(goal.Id, receiptId, candidateSha);
         var repeatedOverdue = overdue >= PreTesterOverdueAttemptCount.Threshold;
         if (!repeatedOverdue && ReadAdmittedRequest(goal, candidateSha, context, receiptId) is { } admittedRequest)
-            return PreTesterAttemptObservation.Reconcile(goal, policy, admittedRequest, candidateSha, context, reconcile);
+        {
+            var observation = PreTesterAttemptObservation.Reconcile(goal, policy, admittedRequest, candidateSha, context, reconcile);
+            if (observation.Kind == ConductorParallelAcceptanceAttemptDecisionKind.Started)
+                launchProbe?.Invoke(admittedRequest, receiptId);
+            return observation;
+        }
 
         var (exit, detail, parallelPlan) = repeatedOverdue
             ? (PreTesterDeferredEvidenceExit.RepeatedOverdue, FormattableString.Invariant(
