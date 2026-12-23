@@ -8,15 +8,26 @@ public sealed class CohortCandidateTemplate : IDisposable
 {
     private readonly Dictionary<string, Lazy<PreparedRepository>> recipes = new(StringComparer.Ordinal);
     private readonly object sync = new();
+    private readonly Func<string, bool> preserveTimestamps = _ => true;
 
-    internal PreparedRepository Copy(string key, int count, Action<string, GoalId[]> prepare)
+    public CohortCandidateTemplate()
+    {
+    }
+
+    internal CohortCandidateTemplate(Func<string, bool> preserveTimestamps) =>
+        this.preserveTimestamps = preserveTimestamps;
+
+    internal PreparedRepository Copy(string key, int count, Action<string, GoalId[]> prepare) =>
+        Copy(key, count, prepare, Builder.CreateRepository);
+
+    internal PreparedRepository Copy(string key, int count, Action<string, GoalId[]> prepare, Func<string> createRepository)
     {
         PreparedRepository source;
         lock (sync)
         {
             if (!recipes.TryGetValue(key, out var recipe))
             {
-                recipe = new Lazy<PreparedRepository>(() => Build(key, count, prepare));
+                recipe = new Lazy<PreparedRepository>(() => Build(key, count, prepare, createRepository));
                 recipes.Add(key, recipe);
             }
             source = recipe.Value;
@@ -30,8 +41,10 @@ public sealed class CohortCandidateTemplate : IDisposable
                 Directory.CreateDirectory(Path.Combine(repo, Path.GetRelativePath(source.Repo, directory)));
             foreach (var file in Directory.EnumerateFiles(source.Repo, "*", SearchOption.AllDirectories))
             {
-                var target = Path.Combine(repo, Path.GetRelativePath(source.Repo, file));
+                var relative = Path.GetRelativePath(source.Repo, file);
+                var target = Path.Combine(repo, relative);
                 File.Copy(file, target);
+                if (!preserveTimestamps(relative)) continue;
                 // Git for Windows records creation time as ctime. Preserve both timestamps,
                 // as the existing recheck template does, so candidate indexes stay valid.
                 if (OperatingSystem.IsWindows()) File.SetCreationTimeUtc(target, File.GetCreationTimeUtc(file));
@@ -43,10 +56,13 @@ public sealed class CohortCandidateTemplate : IDisposable
             foreach (var (path, contents) in source.CopyIndexes)
                 File.WriteAllBytes(Path.Combine(repo, path), contents);
 
-            foreach (var worktree in MergeTrainRecheckFixtureTemplate.RepairWorktreeLinks(
-                source.Repo, repo, $"Candidate template '{key}'"))
-                // Unix ctime cannot be copied. Keep the authoritative refresh on those hosts.
-                if (!OperatingSystem.IsWindows()) MergeTrainRecheckFixtureTemplate.RefreshIndex(worktree);
+            if (Directory.Exists(Path.Combine(repo, ".git", "worktrees")))
+            {
+                foreach (var worktree in MergeTrainRecheckFixtureTemplate.RepairWorktreeLinks(
+                    source.Repo, repo, $"Candidate template '{key}'"))
+                    // Unix ctime cannot be copied. Keep the authoritative refresh on those hosts.
+                    if (!OperatingSystem.IsWindows()) MergeTrainRecheckFixtureTemplate.RefreshIndex(worktree);
+            }
             // Link repair touches only untracked .git metadata. Preserved Windows file
             // timestamps also keep the root index valid; Unix ctime still needs a refresh.
             if (!OperatingSystem.IsWindows()) MergeTrainRecheckFixtureTemplate.RefreshIndex(repo);
@@ -61,9 +77,10 @@ public sealed class CohortCandidateTemplate : IDisposable
 
     internal string TemplatePath(string key) => recipes[key].Value.Repo;
 
-    private static PreparedRepository Build(string key, int count, Action<string, GoalId[]> prepare)
+    private static PreparedRepository Build(string key, int count, Action<string, GoalId[]> prepare,
+        Func<string> createRepository)
     {
-        var repo = Builder.CreateRepository();
+        var repo = createRepository();
         try
         {
             // IDs belong to this fixture recipe; separate class fixtures cannot collide.
@@ -74,10 +91,14 @@ public sealed class CohortCandidateTemplate : IDisposable
             if (OperatingSystem.IsWindows())
             {
                 PrepareIndex(repo, Path.Combine(repo, ".git", "index"));
-                foreach (var entry in Directory.EnumerateDirectories(Path.Combine(repo, ".git", "worktrees")))
+                var worktreeMetadata = Path.Combine(repo, ".git", "worktrees");
+                if (Directory.Exists(worktreeMetadata))
                 {
-                    var gitFile = File.ReadAllText(Path.Combine(entry, "gitdir")).Trim();
-                    PrepareIndex(Path.GetDirectoryName(gitFile)!, Path.Combine(entry, "index"));
+                    foreach (var entry in Directory.EnumerateDirectories(worktreeMetadata))
+                    {
+                        var gitFile = File.ReadAllText(Path.Combine(entry, "gitdir")).Trim();
+                        PrepareIndex(Path.GetDirectoryName(gitFile)!, Path.Combine(entry, "index"));
+                    }
                 }
             }
             return new PreparedRepository(repo, ids, revisions) { CopyIndexes = indexes };

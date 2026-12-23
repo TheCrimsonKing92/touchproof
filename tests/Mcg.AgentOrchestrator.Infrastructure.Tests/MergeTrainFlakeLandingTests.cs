@@ -7,7 +7,8 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 using static AcceptanceFlakeLandingPolicyTests;
 
-public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
+public sealed class MergeTrainFlakeLandingTests(MergeTrainFixtureSnapshot<MergeTrainFlakeLandingTests> snapshot)
+    : AcceptanceCohortWorkflowTests, IClassFixture<MergeTrainFixtureSnapshot<MergeTrainFlakeLandingTests>>
 {
     private const string FirstPath = "tests/Mcg.AgentOrchestrator.Core.Tests/FirstMember.cs";
     private const string SecondPath = "src/Mcg.AgentOrchestrator.Core/Domain/SecondMember.cs";
@@ -25,7 +26,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     [InlineData(true)]
     public void ProvenTrainLandsFromPersistedReceipt(bool infrastructureFailure)
     {
-        using var fixture = new TrainFixture(infrastructureFailure: infrastructureFailure);
+        using var fixture = new TrainFixture(snapshot, infrastructureFailure: infrastructureFailure);
         var gate = fixture.Run(gateOnly: true);
         var receipt = fixture.ReadReceipt(gate);
         Assert.Equal(2, receipt.Identity.Members.Count);
@@ -84,7 +85,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     [InlineData(true)]
     public void PublishedTrainRetriesFailedCensusAppend(bool retryOnTick)
     {
-        using var fixture = new TrainFixture(infrastructureFailure: true);
+        using var fixture = new TrainFixture(snapshot, infrastructureFailure: true);
         var receipt = fixture.ReadReceipt(fixture.Run(gateOnly: true));
         var store = new MergeTrainAcceptanceStore(Path.Combine(fixture.Workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
         var backupIndexPath = fixture.Index.Path + ".backup";
@@ -134,7 +135,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     [InlineData("missing")]
     public void PublishedTrainWaitsForFlakeRecordAndRetriesAfterLeaseRefusal(string defect)
     {
-        using var fixture = new TrainFixture(infrastructureFailure: true);
+        using var fixture = new TrainFixture(snapshot, infrastructureFailure: true);
         var receipt = fixture.ReadReceipt(fixture.Run(gateOnly: true));
         var store = new MergeTrainAcceptanceStore(Path.Combine(fixture.Workspace.OrchestratorDirectory, "merge-train-acceptance.db"));
         var sidecar = Assert.IsType<string>(MergeTrainFlakeLandingPolicy.SidecarPath(receipt));
@@ -205,7 +206,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     [InlineData("unexplained failure", false)]
     public void MissingOrDisqualifyingProofPreservesTodayOutcome(string defect, bool infrastructureFailure)
     {
-        using var fixture = new TrainFixture(defect, infrastructureFailure);
+        using var fixture = new TrainFixture(snapshot, defect, infrastructureFailure);
         var result = fixture.Run(gateOnly: true);
         var receipt = fixture.ReadReceipt(result);
 
@@ -231,7 +232,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     [InlineData("sidecar write failure")]
     public void RefusalPersistsByteForByteRawFailedReceipt(string defect)
     {
-        using var fixture = new TrainFixture(defect);
+        using var fixture = new TrainFixture(snapshot, defect);
         var (raw, refused) = RunAgainstRawReceipt(fixture, blockSidecar: defect == "sidecar write failure");
 
         Assert.Equal(MergeTrainGateOutcome.Failed, raw.Receipt.Outcome);
@@ -244,7 +245,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     [Fact]
     public void TrainLimitRefusalInvokesStabilizationWithAllIdentities()
     {
-        using var fixture = new TrainFixture(testCount: 6);
+        using var fixture = new TrainFixture(snapshot, testCount: 6);
         var stabilization = new StabilizationRecorder();
         var (raw, refused) = RunAgainstRawReceipt(fixture, stabilization.Record);
 
@@ -263,7 +264,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     [Fact]
     public void TrainRecurrenceRefusalInvokesStabilizationForRecurrentIdentity()
     {
-        using var fixture = new TrainFixture(testCount: 2);
+        using var fixture = new TrainFixture(snapshot, testCount: 2);
         SeedRecentPasses(fixture, 3);
         using var workspace = fixture.CreateTrainWorkspace();
         var stabilization = new StabilizationRecorder();
@@ -284,7 +285,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     public void AcceptedOrCandidatelessTrainDoesNotInvokeStabilization(string defect, MergeTrainGateOutcome expected)
     {
         var stabilization = new StabilizationRecorder();
-        using var control = new TrainFixture();
+        using var control = new TrainFixture(snapshot);
         SeedRecentPasses(control, 3);
         using var controlWorkspace = control.CreateTrainWorkspace();
         var controlReceipt = RunReceiptGate(control, controlWorkspace, "evaluated",
@@ -293,7 +294,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
         Assert.Equal([FirstTest], Assert.Single(stabilization.Calls).Refusal.StabilizationCandidates);
         stabilization.Calls.Clear();
 
-        using var fixture = new TrainFixture(defect, testCount: 5);
+        using var fixture = new TrainFixture(snapshot, defect, testCount: 5);
         using var workspace = fixture.CreateTrainWorkspace();
         var receipt = RunReceiptGate(fixture, workspace, "evaluated", new(fixture.Index, fixture.Goals[0], stabilization.Record));
 
@@ -308,7 +309,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     public void ConductorTrainRefusalFilesFixItemPerIdentity()
     {
         var store = new RecurringTestFixItemFilerTests.FakeStore();
-        using var fixture = new TrainFixture(testCount: 6, stabilizationStore: store);
+        using var fixture = new TrainFixture(snapshot, testCount: 6, stabilizationStore: store);
 
         var receipt = fixture.ReadReceipt(fixture.Run(gateOnly: true));
 
@@ -327,7 +328,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     [Fact]
     public void ThrowingStabilizationCallbackPreservesRawReceipt()
     {
-        using var fixture = new TrainFixture(testCount: 6);
+        using var fixture = new TrainFixture(snapshot, testCount: 6);
         var calls = 0;
         var (raw, refused) = RunAgainstRawReceipt(fixture, (_, _, _) =>
         {
@@ -348,7 +349,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
     [InlineData(1, 3, false)]
     public void SharedBoundsControlTrainReceipt(int testCount, int recentPasses, bool accepted)
     {
-        using var fixture = new TrainFixture(testCount: testCount);
+        using var fixture = new TrainFixture(snapshot, testCount: testCount);
         SeedRecentPasses(fixture, recentPasses);
 
         var result = fixture.Run(gateOnly: true);
@@ -436,44 +437,36 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
         private readonly string[] _identities;
         private readonly IRecurringTestFixItemStore? _stabilizationStore;
 
-        internal TrainFixture(string defect = "", bool infrastructureFailure = false, int testCount = 1,
-            IRecurringTestFixItemStore? stabilizationStore = null)
+        internal TrainFixture(MergeTrainFixtureSnapshot<MergeTrainFlakeLandingTests> snapshot, string defect = "",
+            bool infrastructureFailure = false, int testCount = 1, IRecurringTestFixItemStore? stabilizationStore = null)
         {
             _defect = defect;
             _infrastructureFailure = infrastructureFailure;
             _stabilizationStore = stabilizationStore;
             _identities = Enumerable.Range(1, infrastructureFailure ? 3 : testCount)
                 .Select(index => $"Fixture.TrainFixtureTests.FailsOnce{index}").ToArray();
-            Repo = CreateReducedAcceptanceCohortRepository();
+            var recipe = defect switch
+            {
+                "second member test path" or "second member changed type" => defect,
+                _ => "default"
+            };
+            var copy = snapshot.Open(recipe, 2, (repo, ids) => PrepareRepository(repo, ids, recipe));
+            Repo = copy.Repo;
             try
             {
                 Workspace = OrchestratorWorkspace.ForDirectory(Repo);
                 Cleanup = CreateIsolatedCleanupContext(Repo).Hooks;
                 Index = new(AcceptanceFailingTestIndex.PathForOrchestratorDirectory(Workspace.OrchestratorDirectory));
-                AddAcceptanceManifest(Repo);
-                var methods = string.Join("\n", Enumerable.Range(1, 6).Select(i => $"public void FailsOnce{i}() {{ }}"));
-                var reference = defect == "second member changed type" ? "public SecondMember? Member;" : "";
-                var source = $"namespace Fixture; public class TrainFixtureTests {{ {reference} {methods} }}";
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(Repo, TestsPath))!);
-                File.WriteAllText(Path.Combine(Repo, TestsPath), source);
-                RunGit(Repo, "add", TestsPath);
-                RunGit(Repo, "commit", "-m", "Seed recorded test definitions");
                 MainBefore = ReadMain();
 
-                Goals = [CreateCompletedGoal(_kernel, "First flake train member", Repo),
-                    CreateCompletedGoal(_kernel, "Second flake train member", Repo)];
+                Goals = [copy.CreateCompletedGoal(_kernel, 0, "First flake train member"),
+                    copy.CreateCompletedGoal(_kernel, 1, "Second flake train member")];
                 foreach (var goal in Goals)
                     _kernel.RecordGoalRefinement(goal.Id, new RefinedSpec(goal.Objective,
                         ["The full acceptance gate passes"], VerificationClass.TestVerifiable, [], [])
                     {
                         AcceptanceGateOwnedAcceptanceCriteria = ["The full acceptance gate passes"]
                     });
-                CreateWorktreeCandidate(Repo, Goals[0].Id, FirstPath, "public class FirstMember { }");
-                if (defect == "second member test path")
-                    CreateWorktreeCandidate(Repo, Goals[1].Id, TestsPath, source + "\n// Member changes the failing test file.");
-                else
-                    CreateWorktreeCandidate(Repo, Goals[1].Id, SecondPath, "public class SecondMember { }");
-
                 Verifier = new(owner => Verification(owner, Workspace.OrchestratorDirectory));
                 _driver = CreateDriver();
                 var projected = ProjectTrainSelection(_driver, Goals);
@@ -486,6 +479,26 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
             }
         }
 
+        private static void PrepareRepository(string repo, GoalId[] ids, string recipe)
+        {
+            // Match the checkout bytes to the hermetic index refresh on Git for Windows.
+            RunGit(repo, "config", "--local", "core.autocrlf", "false");
+            AddAcceptanceManifest(repo);
+            var methods = string.Join("\n", Enumerable.Range(1, 6).Select(i => $"public void FailsOnce{i}() {{ }}"));
+            var reference = recipe == "second member changed type" ? "public SecondMember? Member;" : "";
+            var source = $"namespace Fixture; public class TrainFixtureTests {{ {reference} {methods} }}";
+            var testsFile = Path.Combine(repo, TestsPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(testsFile)!);
+            File.WriteAllText(testsFile, source);
+            RunGit(repo, "add", TestsPath);
+            RunGit(repo, "commit", "-m", "Seed recorded test definitions");
+            CreateWorktreeCandidate(repo, ids[0], FirstPath, "public class FirstMember { }");
+            if (recipe == "second member test path")
+                CreateWorktreeCandidate(repo, ids[1], TestsPath, source + "\n// Member changes the failing test file.");
+            else
+                CreateWorktreeCandidate(repo, ids[1], SecondPath, "public class SecondMember { }");
+        }
+
         internal string Repo { get; }
         internal OrchestratorWorkspace Workspace { get; }
         internal GoalWorktreeCleanupHooks Cleanup { get; }
@@ -496,7 +509,7 @@ public sealed class MergeTrainFlakeLandingTests : AcceptanceCohortWorkflowTests
         internal RecordedVerifier Verifier { get; }
         internal ConductorMergeTrainSelection Selection { get; }
 
-        internal string ReadMain() => RunGitOutput(Repo, "rev-parse", "main").Trim();
+        internal string ReadMain() => FixtureRefFileReader.Read(Repo, "main");
 
         internal MergeTrainWorkspace CreateTrainWorkspace() =>
             GoalWorktrees.CreateMergeTrainWorkspace(Repo, MainBefore, Selection.BindMembers(), Workspace.IntegrationBranch, Cleanup);
