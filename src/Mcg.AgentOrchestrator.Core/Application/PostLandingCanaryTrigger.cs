@@ -22,6 +22,9 @@ public static class AcceptanceEngineSurfaceRegistry
             // Selection coverage is reached through the verifier's telemetry collaborator.
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceSelectionCoverageInspector",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceManifestChecks",
+            // Remote routing is reached through FocusedEvidenceLaneExecution.
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteFirstFocusedEvidence",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteFocusedEvidenceShadow",
             // The SSH handle observes runner starts for the remote lane coordinator.
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SshRemoteLaneHandle",
             // Observed skipped-selection coverage is reached through the verifier and its inspector.
@@ -156,6 +159,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptancePhaseElapsedSummary",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptancePolicyShardPlanner",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptancePolicyShardPlanner.CandidateTree",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceProcessRequest",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceProcessRunner",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceProjectTopologySource",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/AcceptanceRetryEvidenceRetentionFailure",
@@ -184,6 +188,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/EffectiveAcceptanceManifestIdentity",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceCoverage",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceMethodResolver",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceOverflowPacker",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceRequestResolver.BooleanPlanning.cs",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceRequestResolver.UmbrellaDeclaration.cs",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateChildReapSeam",
@@ -193,6 +198,7 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateLaneOfferOutcomeCollector",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateLaneReceiptLedger",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/LaneSchedulingSummary",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/LaneSlotTimingReader",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/LocalAdmissionOrder",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/PriorFailureLaneResolver",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/GateLaneSlowdownDiff",
@@ -220,8 +226,6 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/OwnerProtectedConfigurationPolicy",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/PolicyTestCheckStackDispatch",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteExecutorHealthLedger",
-            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteFirstFocusedEvidence",
-            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteFocusedEvidenceShadow",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneCandidateIdentity",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneCoordinator",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneEarlyOffer",
