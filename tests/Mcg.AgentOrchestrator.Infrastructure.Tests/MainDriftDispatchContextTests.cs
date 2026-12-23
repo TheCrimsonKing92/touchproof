@@ -1,7 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
-using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverTests;
 
 // Parallel-safe. Each test owns its kernel, repository, worktree and receipt store.
@@ -128,7 +127,8 @@ public sealed class MainDriftDispatchContextTests
         fixture.RecordNote($"Dispatched main: {fixture.Git.MainHead}");
         fixture.RecordNote("Main not integrated:   ");
         var candidate = fixture.Git.OriginalHead;
-        Assert.Equal(1, GitCli.Run(fixture.Git.Worktree, "merge-base", "--is-ancestor", fixture.Git.MainHead, candidate).ExitCode);
+        Assert.Equal(1, InfrastructureTestSupport.RunGitProbe(fixture.Git.Worktree,
+            ["merge-base", "--is-ancestor", fixture.Git.MainHead, candidate]).ExitCode);
         fixture.MergeMain();
 
         fixture.Advance(candidate);
@@ -232,7 +232,8 @@ public sealed class MainDriftDispatchContextTests
 
         var notes = Assert.Single(notesAtStart);
         Assert.Equal($"Dispatched main: {git.MainHead}", Assert.Single(notes, note => note.StartsWith("Dispatched main:", StringComparison.Ordinal)));
-        Assert.Equal(0, GitCli.Run(git.Worktree, "merge-base", "--is-ancestor", git.MainHead, "HEAD").ExitCode);
+        Assert.Equal(0, InfrastructureTestSupport.RunGitProbe(git.Worktree,
+            ["merge-base", "--is-ancestor", git.MainHead, "HEAD"]).ExitCode);
         Assert.DoesNotContain(goal.Timeline, entry => entry.TaskId == developer.Id && entry.Kind == ProgressKind.TaskRetried);
         Assert.Equal(RetryCause.Unknown, developer.PendingRetryCause);
         return (notes, builds, git.MainHead);
