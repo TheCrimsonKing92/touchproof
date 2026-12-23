@@ -26,9 +26,9 @@ The same answer supplies these per-class medians from the last ten gates that ra
 | `AcceptanceCohortWorkflowTestsMergeTrain` | 21.2 | 73.4 |
 | `MergeTrainFlakeLandingTests` | 23.9 | 62.1 |
 
-## Dominant cost
+## Gate launch profile
 
-Merge-train workspace construction and the Git reads around it are the measured hot path. The operator's retry evidence from 13:47 CST on December 23, 2026 reported the following launches across the last ten gates.
+The operator's retry evidence from 13:47 CST on December 23, 2026 identified merge-train workspace construction and the surrounding Git reads as frequent launch sites. It reported the following launches across the last ten gates.
 
 | Test class | Git starts | All starts |
 | --- | ---: | ---: |
@@ -38,11 +38,13 @@ Merge-train workspace construction and the Git reads around it are the measured 
 
 Five of those gates ran culprit isolation. They recorded 175 worktree adds and 175 worktree removals at the merge-train workspace sites, plus 520 rebases. The read sites recorded 510 `LineHistory.TryCreate` rev-list calls, 505 merge-tree calls, 505 diff calls, 325 merge-base calls and 325 other rev-list calls. The named sites account for 608 launches per gate running the class, including 35 train worktree add launches per gate.
 
-The gate ledger measures child CPU and apportions test-host CPU by active class. The retry evidence identifies construction and adjacent reads by launch site. It provides no exclusive in-process CPU measurement for fixture construction, Git funnel reads or the remaining code under test.
+The gate ledger measures child CPU and apportions test-host CPU by active class. Launch counts report how often Git started. They cannot rank fixture construction, in-process Git funnel reads and the remaining code under test by test-host CPU. No exclusive three-bucket CPU measurement was collected, so the largest bucket remains undetermined.
 
-## Candidate comparison
+## Fixture preparation comparison
 
-The implementation reduces seeded fixture repository preparations before the train is exercised. A preparation creates a seeded fixture and applies its recipe. A scenario receives an independent copy of that recipe. Flake landing prepares all candidate worktrees once for each of its three repository shapes. Cohort workflow shares its prepared three-member train and manifest seeds. Culprit isolation already prepared each recipe once, so its copies now preserve timestamps only for checkout files. Each scenario still constructs and removes its own production train workspaces where the test calls for them.
+Operator adjudication `2757327bc249479abfbcfb0c5d2fa8bd` approved seeded fixture repository preparations as the unit for the after/before comparison. A preparation creates a seeded fixture and applies its recipe. This count measures fixture setup before the train runs. The production train workspace adds and Git launches in the gate profile use separate units.
+
+A scenario receives an independent copy of its recipe. Flake landing prepares all candidate worktrees once for each of its three repository shapes. Cohort workflow shares its prepared three-member train and manifest seeds. Culprit isolation already prepared each recipe once. The copies still use the file-by-file approach used in `f88c7e54`. On Windows, skipping timestamp restoration for `.git` metadata and `.orchestrator` files saves two timestamp reads and two timestamp writes per excluded file. The paired runs did not isolate the CPU cost of that work.
 
 Culprit isolation has six seeded recipes. Cohort workflow used one prepared exact-train recipe, four full repository setups and five reduced repository setups. It now uses four recipes: the complete exact train, the full seed, the full seed with manifest and the reduced seed with manifest. Flake landing had 32 cases and three additional control setups. It now has the default, changed-test-path and changed-type recipes. Count one preparation each time a test or class fixture seeds a repository and applies its recipe. Per-test copies, production train worktree adds and the standalone culprit reach fixture are outside this count.
 
