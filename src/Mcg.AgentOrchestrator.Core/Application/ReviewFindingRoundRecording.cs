@@ -2,13 +2,47 @@ namespace Mcg.AgentOrchestrator.Core;
 
 internal static class ReviewFindingRoundRecording
 {
+    internal static bool TryReplayStoredRound(
+        IReadOnlyList<ReviewFinding> priorState,
+        ReviewFindingRound round,
+        TaskVerificationRecord verification,
+        bool sameReviewedCommit,
+        out IReadOnlyList<ReviewFinding> state,
+        out ReviewFindingContractViolation? replayedViolation,
+        out string diagnostic)
+    {
+        replayedViolation = verification.ReviewFindingContractViolation;
+        try
+        {
+            try
+            {
+                state = Apply(priorState, round, verification, null, [], null, [], [], out _, out _);
+            }
+            catch (ReviewFindingConvergenceException error) when (
+                sameReviewedCommit && ReviewFindingConvergence.CanCanonicalizeIdentityTransitions(error.Violation))
+            {
+                state = ReviewFindingConvergence.ApplyCanonicalizedIdentityTransitionRound(
+                    priorState, round, error.Violation, out _);
+                replayedViolation = null;
+            }
+
+            diagnostic = string.Empty;
+            return true;
+        }
+        catch (ReviewFindingConvergenceException error)
+        {
+            state = priorState;
+            diagnostic = $"{error.Code}: {error.Message}";
+            return false;
+        }
+    }
+
     internal static IReadOnlyList<ReviewFinding> Apply(
         IReadOnlyList<ReviewFinding> priorState,
         ReviewFindingRound round,
         TaskVerificationRecord verification,
-        bool isCurrentRound,
+        TaskSpec? currentTask,
         IReadOnlyList<ReviewFindingParseDiagnostic> advisoryRejections,
-        TaskSpec task,
         ReviewRetryCapReceipt? reviewRetryCap,
         IReadOnlyList<EffectiveAcceptanceCriteriaCorrection> criteriaCorrections,
         IReadOnlyList<FindingEvidenceReceipt> evidenceReceipts,
@@ -17,7 +51,7 @@ internal static class ReviewFindingRoundRecording
     {
         roundResolvedTouchedAnchorId = null;
         roundCanonicalizations = [];
-        if (!isCurrentRound && verification.ReviewFindingContractViolation is { } rejected)
+        if (currentTask is null && verification.ReviewFindingContractViolation is { } rejected)
         {
             return rejected switch
             {
@@ -35,7 +69,7 @@ internal static class ReviewFindingRoundRecording
         }
         catch (ReviewFindingConvergenceException ex)
         {
-            var resolution = ResolveTouchedAnchorClaim(priorState, ex.Violation, task, verification, isCurrentRound);
+            var resolution = ResolveTouchedAnchorClaim(priorState, ex.Violation, verification, currentTask);
             if (resolution is null)
                 throw;
 
@@ -63,7 +97,7 @@ internal static class ReviewFindingRoundRecording
             out IReadOnlyList<ReviewFindingIdentityCanonicalization> identityCanonicalizations)
         {
             var merged = ReviewFindingConvergence.ApplyRound(priorState, candidateRound, out identityCanonicalizations);
-            if (!isCurrentRound || task.RequiredRole != AgentRole.Reviewer)
+            if (currentTask?.RequiredRole != AgentRole.Reviewer)
                 return merged;
 
             if (WorkerResultBlockers.TryFindPassVerdict(verification))
@@ -89,9 +123,8 @@ internal static class ReviewFindingRoundRecording
     private static ReviewFinding? ResolveTouchedAnchorClaim(
         IReadOnlyList<ReviewFinding> priorState,
         ReviewFindingContractViolation violation,
-        TaskSpec task,
         TaskVerificationRecord verification,
-        bool isCurrentRound)
+        TaskSpec? currentTask)
     {
         if (violation.Code != ReviewFindingConvergence.TouchedAnchorClaimedUnchangedViolationCode ||
             violation.IdentityMismatches is { Count: > 0 } ||
@@ -110,7 +143,7 @@ internal static class ReviewFindingRoundRecording
         if (prior is null)
             return null;
 
-        if (!isCurrentRound)
+        if (currentTask is null)
         {
             // Raw stdout still contains the claim. Replay requires the resolution recorded in the merged ledger.
             return verification.MergedReviewFindings?.FirstOrDefault(finding =>
@@ -119,11 +152,11 @@ internal static class ReviewFindingRoundRecording
         }
 
         var reportsPass = WorkerResultBlockers.TryFindPassVerdict(verification) ||
-            (task.RequiredRole == AgentRole.Tester &&
+            (currentTask.RequiredRole == AgentRole.Tester &&
              WorkerResultBlockers.TryGetTestsStatus(verification, out var tests) &&
              tests == WorkerResultBlockers.TestsStatus.Pass);
         return reportsPass &&
-            DispatchFailureClassifier.Classify(task, verification, verification.ProviderFailureKind).Kind ==
+            DispatchFailureClassifier.Classify(currentTask, verification, verification.ProviderFailureKind).Kind ==
                 DispatchOutcomeKind.VerifiedSuccess
             ? prior with { State = ReviewFindingState.Resolved }
             : null;

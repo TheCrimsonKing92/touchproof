@@ -71,6 +71,26 @@ public sealed class ConductorDriverTestsTouchedAnchorUnchangedClaimRepair
     }
 
     [Xunit.Fact]
+    public void PassingReviewerClaim_ReplaysResolvedPriorFindingInNextBrief()
+    {
+        var (kernel, goal, reviewer) = RecordPriorFinding(AgentRole.Reviewer, OpenFinding);
+        RecordTouchedAnchorClaim(kernel, goal, reviewer);
+        kernel.RetryTask(goal.Id, reviewer.Id, "recheck after salvage");
+
+        var replayed = kernel.GetReviewFindingState(goal.Id, out var inconsistencies);
+        Assert.Empty(inconsistencies);
+        Assert.Equal(OpenFinding with { State = ReviewFindingState.Resolved }, Assert.Single(replayed));
+
+        var brief = kernel.BuildTaskBrief(goal.Id, reviewer.Id).Content;
+        var openScope = brief.Split("OPEN_ACTIVE_RECHECK count=", StringSplitOptions.None)[1]
+            .Split("RESOLVED_CARRIED count=", StringSplitOptions.None)[0];
+        var resolvedScope = brief.Split("RESOLVED_CARRIED count=", StringSplitOptions.None)[1]
+            .Split("ROUND_DIFF_TOUCHED_ANCHORS", StringSplitOptions.None)[0];
+        Assert.DoesNotContain(OpenFinding.StableId, openScope, StringComparison.Ordinal);
+        Assert.Contains($"- {OpenFinding.StableId} | severity=advisory | {OpenFinding.Location} |", resolvedScope, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
     public void PassingTesterClaimWithoutVerdict_ResolvesPriorFinding()
     {
         var (kernel, goal, tester) = RecordPriorFinding(AgentRole.Tester, OpenFinding);

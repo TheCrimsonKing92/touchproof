@@ -1267,7 +1267,7 @@ public sealed partial class AgentOrchestratorKernel
                     }
                 }
 
-                state = ReviewFindingRoundRecording.Apply(state, round, verification, isCurrentRound, advisoryRejections, task, reviewRetryCap, goal.EffectiveAcceptanceCriteriaCorrections, evidenceReceipts, out var roundCanonicalizations, out var roundResolvedTouchedAnchorId);
+                state = ReviewFindingRoundRecording.Apply(state, round, verification, isCurrentRound ? task : null, advisoryRejections, reviewRetryCap, goal.EffectiveAcceptanceCriteriaCorrections, evidenceReceipts, out var roundCanonicalizations, out var roundResolvedTouchedAnchorId);
                 if (isCurrentRound)
                 {
                     canonicalizations = roundCanonicalizations;
