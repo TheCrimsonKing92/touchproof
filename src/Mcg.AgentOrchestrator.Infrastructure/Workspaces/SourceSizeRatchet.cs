@@ -234,7 +234,7 @@ internal static class SourceSizeRatchet
             // Goal dfe3e2e6: wire acceptance-only admission and checkpointing into the relaunch drain.
             // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
             // Goal 10286051: one janitorial-phase line starts the off-tick drift scan; the logic lives in MainDriftScanService.
-            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs", 2541),
+            new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.cs", 2536),
             // Goal 354522f1 tick persistence partial measured at 467 lines.
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.TickPersistence.cs", 467),
             new SourceSizeCeiling("src/Mcg.AgentOrchestrator.App/Orchestration/ConductorBatchLoop.DependencyReadmission.cs", 355),
@@ -716,7 +716,7 @@ internal static class SourceSizeRatchet
             // recording remains in AnsweredOperatorHumanInputRecorder and existing callers default to Other.
             // Goal bc361051: carry the dispatch failure payload through existing timeline recording boundaries.
             // Goal 350ad330: declaration mutation and brief-section call; rendering remains in its own type.
-            new SourceClassCeiling("AgentOrchestratorKernel", 8725, 25),
+            new SourceClassCeiling("AgentOrchestratorKernel", 8670, 25),
             // Goal d6033045 extracted the pre-admission receipt pass to PassedMergeTrainReceiptAdmission; goal 1d0f2317
             // adds one admission predicate to exclude stream-complete children before slot reservation. Measured 9255.
             // Goal 679eee57 added a one-line tick call to the separately owned ConductorExperimentWatch (+1); goal 80de5cb2 extracted
@@ -762,7 +762,7 @@ internal static class SourceSizeRatchet
             // Goal dfe3e2e6: wire the drain admission rule into the loop and share the acceptance batch phases.
             // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
             // Goal 10286051: one janitorial-phase line starts the off-tick drift scan; the logic lives in MainDriftScanService.
-            new SourceClassCeiling("ConductorBatchLoop", 7470, 49),
+            new SourceClassCeiling("ConductorBatchLoop", 7465, 49),
             // Goal ec8903af moved the goal-prefix parser to CliGoalPrefixArguments.
             // Goal cd1f6380 adds four lines at the owning transaction boundary, forwarding both
             // registrars and invoking actions after commit; list behavior lives in PostCommitActions.

@@ -923,11 +923,12 @@ public sealed partial class AgentOrchestratorKernel
             verification.MergedReviewFindings is null &&
             !TryBuildMergedReviewFindingState(
                 goal,
-                AgentRole.Reviewer,
+                task,
                 verification,
                 task.LastDispatch?.ReviewRetryCap,
                 out mergedFindings,
                 out var findingDiagnostic,
+                out _,
                 out _,
                 out _,
                 out _))
@@ -1142,14 +1143,15 @@ public sealed partial class AgentOrchestratorKernel
 
         if (!TryBuildMergedReviewFindingState(
                 goal,
-                task.RequiredRole,
+                task,
                 verification,
                 task.LastDispatch?.ReviewRetryCap,
                 out var mergedFindings,
                 out var diagnostic,
                 out var violation,
                 out var identityTransitionSalvaged,
-                out var canonicalizations))
+                out var canonicalizations,
+                out var resolvedTouchedAnchorId))
         {
             if ((violation is null || violation.Code == ReviewFindingConvergence.FindingFormatViolationCode) &&
                 !string.IsNullOrWhiteSpace(diagnostic))
@@ -1181,25 +1183,34 @@ public sealed partial class AgentOrchestratorKernel
                 $"canonical_stable_id={canonicalization.PriorStableId}.");
         }
 
+        if (resolvedTouchedAnchorId is not null)
+        {
+            Append(goal, task.Id, ProgressKind.TaskNote,
+                $"Resolved {task.RequiredRole} finding stable_id={resolvedTouchedAnchorId} at its prior touched anchor after a passing worker result.");
+        }
+
         return verification with { MergedReviewFindings = mergedFindings };
     }
 
     private static bool TryBuildMergedReviewFindingState(
         Goal goal,
-        AgentRole role,
+        TaskSpec task,
         TaskVerificationRecord currentVerification,
         ReviewRetryCapReceipt? reviewRetryCap,
         out IReadOnlyList<ReviewFinding> state,
         out string diagnostic,
         out ReviewFindingContractViolation? violation,
         out bool identityTransitionSalvaged,
-        out IReadOnlyList<ReviewFindingIdentityCanonicalization> canonicalizations)
+        out IReadOnlyList<ReviewFindingIdentityCanonicalization> canonicalizations,
+        out string? resolvedTouchedAnchorId)
     {
         state = [];
         diagnostic = string.Empty;
         violation = null;
         identityTransitionSalvaged = false;
         canonicalizations = [];
+        resolvedTouchedAnchorId = null;
+        var role = task.RequiredRole;
         var latestFindingOccurrences = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         string? lastAcceptedReviewedCommit = null;
         var historicalVerifications = goal.Tasks
@@ -1238,64 +1249,31 @@ public sealed partial class AgentOrchestratorKernel
 
             try
             {
+                if (isCurrentRound && role is (AgentRole.Tester or AgentRole.Reviewer))
+                {
+                    var missingRequest = round.Findings.FirstOrDefault(finding =>
+                        finding.State == ReviewFindingState.Open &&
+                        finding.Severity == FindingSeverity.Blocking &&
+                        finding.Category == FindingCategory.TestEvidence &&
+                        finding.EvidenceRequest is null);
+                    if (missingRequest is not null)
+                    {
+                        var code = $"ERR_{role.ToString().ToUpperInvariant()}_TEST_EVIDENCE_REQUEST_MISSING";
+                        var message = $"stable_id={missingRequest.StableId} requires evidence_request:{{selections:[{{test_project,test_class}}]}} on an open blocking test-evidence finding.";
+                        throw new ReviewFindingConvergenceException(code, state.Count, state.Count, message,
+                            new ReviewFindingContractViolation(code, message,
+                                SubmittedStableId: missingRequest.StableId,
+                                SubmittedLocation: missingRequest.Location));
+                    }
+                }
+
+                state = ReviewFindingRoundRecording.Apply(state, round, verification, isCurrentRound ? task : null, advisoryRejections, reviewRetryCap, goal.EffectiveAcceptanceCriteriaCorrections, evidenceReceipts, out var roundCanonicalizations, out var roundResolvedTouchedAnchorId);
                 if (isCurrentRound)
                 {
-                    if (role is AgentRole.Tester or AgentRole.Reviewer)
-                    {
-                        var missingRequest = round.Findings.FirstOrDefault(finding =>
-                            finding.State == ReviewFindingState.Open &&
-                            finding.Severity == FindingSeverity.Blocking &&
-                            finding.Category == FindingCategory.TestEvidence &&
-                            finding.EvidenceRequest is null);
-                        if (missingRequest is not null)
-                        {
-                            var code = $"ERR_{role.ToString().ToUpperInvariant()}_TEST_EVIDENCE_REQUEST_MISSING";
-                            var message = $"stable_id={missingRequest.StableId} requires evidence_request:{{selections:[{{test_project,test_class}}]}} on an open blocking test-evidence finding.";
-                            throw new ReviewFindingConvergenceException(code, state.Count, state.Count, message,
-                                new ReviewFindingContractViolation(code, message,
-                                    SubmittedStableId: missingRequest.StableId,
-                                    SubmittedLocation: missingRequest.Location));
-                        }
-                    }
-                    var nextState = ReviewFindingConvergence.ApplyRound(state, round, out canonicalizations);
-                    if (role == AgentRole.Reviewer &&
-                        WorkerResultBlockers.TryFindPassVerdict(currentVerification))
-                    {
-                        ReviewFindingConvergence.ValidateExplicitOpenFindingCoverage(
-                            state, round, canonicalizations, advisoryRejections);
-                    }
-                    if (role == AgentRole.Reviewer && reviewRetryCap is { IsAtCap: true })
-                    {
-                        ReviewFindingConvergence.ValidateResolutionAtCap(
-                            state,
-                            round,
-                            goal.EffectiveAcceptanceCriteriaCorrections,
-                            currentVerification.ReviewedCommit,
-                            evidenceReceipts);
-                    }
-                    else if (role == AgentRole.Reviewer && reviewRetryCap is null)
-                    {
-                        ReviewFindingConvergence.ValidateResolutionWithoutCapReceipt(
-                            state,
-                            round,
-                            goal.EffectiveAcceptanceCriteriaCorrections,
-                            currentVerification.ReviewedCommit,
-                            evidenceReceipts);
-                    }
+                    canonicalizations = roundCanonicalizations;
+                    resolvedTouchedAnchorId = roundResolvedTouchedAnchorId;
+                }
 
-                    state = nextState;
-                }
-                else
-                {
-                    state = verification.ReviewFindingContractViolation switch
-                    {
-                        { } rejected when ReviewFindingConvergence.IsRejectedCapResolutionRound(rejected) =>
-                            ReviewFindingConvergence.ApplyRejectedCapResolutionRound(state, round, rejected),
-                        { } rejected when ReviewFindingConvergence.IsRejectedIdentityTransitionRound(rejected) =>
-                            ReviewFindingConvergence.ApplyRejectedIdentityTransitionRound(state, round, rejected),
-                        _ => ReviewFindingConvergence.ApplyRound(state, round)
-                    };
-                }
                 var conductorOutcomes = (verification.MergedReviewFindings ?? [])
                     .Where(finding => finding.EvidenceOutcome is not null)
                     .ToDictionary(finding => finding.StableId, StringComparer.Ordinal);

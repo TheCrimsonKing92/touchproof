@@ -77,63 +77,30 @@ public sealed partial class AgentOrchestratorKernel
                 continue;
             }
 
-            try
+            if (!ReviewFindingRoundRecording.TryReplayStoredRound(state, round, verification,
+                    SameNonEmptyReviewedCommit(lastAcceptedReviewedCommit, verification.ReviewedCommit),
+                    out state, out recordedViolation, out var replayDiagnostic))
             {
-                state = recordedViolation switch
-                {
-                    null => ReviewFindingConvergence.ApplyRound(state, round),
-                    { } rejected when ReviewFindingConvergence.IsRejectedCapResolutionRound(rejected) =>
-                        ReviewFindingConvergence.ApplyRejectedCapResolutionRound(state, round, rejected),
-                    { } rejected when ReviewFindingConvergence.IsRejectedIdentityTransitionRound(rejected) =>
-                        ReviewFindingConvergence.ApplyRejectedIdentityTransitionRound(state, round, rejected),
-                    _ => state
-                };
-                if (recordedViolation is not null)
-                {
-                    (skipped ??= []).Add($"{recordedViolation.Code}: {recordedViolation.Message}");
-                }
-
-                foreach (var finding in round.Findings.Where(finding =>
-                             recordedViolation is null ||
-                             (!ReviewFindingConvergence.IsRejectedCapResolutionTransition(recordedViolation, finding.StableId) &&
-                              !ReviewFindingConvergence.IsRejectedIdentityTransition(recordedViolation, finding.StableId))))
-                {
-                    latestFindingOccurrences[finding.StableId] = verification.CompletedAt;
-                }
-                state = ApplyHumanInputSupersedeFindingResolutions(goal, state, latestFindingOccurrences);
-                if (!string.IsNullOrWhiteSpace(verification.ReviewedCommit))
-                {
-                    lastAcceptedReviewedCommit = verification.ReviewedCommit.Trim();
-                }
+                (skipped ??= []).Add(replayDiagnostic);
+                continue;
             }
-            catch (ReviewFindingConvergenceException error)
-            {
-                var replayError = error;
-                if (ReviewFindingConvergence.CanCanonicalizeIdentityTransitions(error.Violation) &&
-                    SameNonEmptyReviewedCommit(lastAcceptedReviewedCommit, verification.ReviewedCommit))
-                {
-                    try
-                    {
-                        state = ReviewFindingConvergence.ApplyCanonicalizedIdentityTransitionRound(
-                            state,
-                            round,
-                            error.Violation,
-                            out _);
-                        foreach (var finding in round.Findings)
-                        {
-                            latestFindingOccurrences[finding.StableId] = verification.CompletedAt;
-                        }
-                        state = ApplyHumanInputSupersedeFindingResolutions(goal, state, latestFindingOccurrences);
-                        lastAcceptedReviewedCommit = verification.ReviewedCommit!.Trim();
-                        continue;
-                    }
-                    catch (ReviewFindingConvergenceException canonicalizedError)
-                    {
-                        replayError = canonicalizedError;
-                    }
-                }
 
-                (skipped ??= []).Add($"{replayError.Code}: {replayError.Message}");
+            if (recordedViolation is not null)
+            {
+                (skipped ??= []).Add($"{recordedViolation.Code}: {recordedViolation.Message}");
+            }
+
+            foreach (var finding in round.Findings.Where(finding =>
+                         recordedViolation is null ||
+                         (!ReviewFindingConvergence.IsRejectedCapResolutionTransition(recordedViolation, finding.StableId) &&
+                          !ReviewFindingConvergence.IsRejectedIdentityTransition(recordedViolation, finding.StableId))))
+            {
+                latestFindingOccurrences[finding.StableId] = verification.CompletedAt;
+            }
+            state = ApplyHumanInputSupersedeFindingResolutions(goal, state, latestFindingOccurrences);
+            if (!string.IsNullOrWhiteSpace(verification.ReviewedCommit))
+            {
+                lastAcceptedReviewedCommit = verification.ReviewedCommit.Trim();
             }
         }
 
