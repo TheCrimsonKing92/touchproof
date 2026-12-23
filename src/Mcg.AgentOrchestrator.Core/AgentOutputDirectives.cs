@@ -235,7 +235,8 @@ public static class AgentOutputDirectives
     public static string? TryParseHumanInputRequest(string output)
         => ParseHumanInputRequest(output).Directive?.Question;
 
-    public static HumanInputDirectiveParseResult ParseHumanInputRequest(string output, AgentRole? role = null)
+    public static HumanInputDirectiveParseResult ParseHumanInputRequest(
+        string output, AgentRole? role = null, Func<string, IReadOnlyList<string>?>? trackedFileLookup = null)
     {
         var receiptStart = output.IndexOf("<!-- MCG_DURABLE_PLANNER_PLAN:BEGIN -->", StringComparison.Ordinal);
         if (receiptStart >= 0) output = output[..receiptStart];
@@ -245,7 +246,7 @@ public static class AgentOutputDirectives
             .Select(line => line["PLANNER_EVIDENCE_REQUEST:".Length..].Trim()).ToArray();
         var question = lines.Select(line => TryReadDirective(line.Trim(), "HUMAN_INPUT:") ??
             TryReadDirective(line.Trim(), "HUMAN INPUT:")).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
-        var amendment = PlannerBriefAmendmentRequest.TryParse(lines);
+        var amendment = PlannerBriefAmendmentRequest.TryParse(lines, trackedFileLookup);
         if (amendment is not null && role is { } emitter && emitter != AgentRole.Planner)
             return new(null, $"PLANNER_BRIEF_AMENDMENT may only be emitted by Planner. Emitting role: {emitter}.");
         if (amendment is { IsMalformed: true }) return amendment;

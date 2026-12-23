@@ -140,6 +140,59 @@ public sealed class PlannerBriefAmendmentReplayTests : WorkerDispatchTestSupport
         }
     }
 
+    [Xunit.Fact]
+    public void Dispatch_resolves_bare_scope_entry_from_fixture_repository_tracked_files()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "tests", "Unit"));
+            File.WriteAllText(Path.Combine(root, "tests", "Unit", "OtherTests.cs"), "// tracked");
+            File.WriteAllText(Path.Combine(root, "seed.txt"), "seed");
+            WorkerBuildNoBuildTestSupport.InitializeGit(root);
+            File.WriteAllText(Path.Combine(root, "OtherTests.cs"), "// untracked");
+
+            var kernel = new AgentOrchestratorKernel();
+            var planner = new TaskSpec(TaskId.New(), "Plan the implementation.", AgentRole.Planner);
+            var goal = kernel.CreateGoal("Resolve a Scope entry during Planner dispatch", [planner]);
+            kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec(goal.Objective, ["Preserve the existing behavior."],
+                VerificationClass.TestVerifiable, [], []));
+            kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+            var stdout = Path.Combine(root, "planner.out.log");
+            var stderr = Path.Combine(root, "planner.err.log");
+            var exit = Path.Combine(root, "planner.exit.txt");
+            var plan = PlannerContractPlanFixture().Replace(PlannerContractAcceptanceMappingBody,
+                "1. disposition=planned; plan=obtain a Scope ruling before implementation", StringComparison.Ordinal);
+            File.WriteAllText(stdout, string.Join(Environment.NewLine, plan,
+                """
+                PLANNER_BRIEF_AMENDMENT: {"criterion_index":1,"kind":"scope_grant","defect":"The regression test is outside Scope.","evidence":"seed.txt:1","proposed_text":"Add OtherTests.cs to Scope."}
+                """,
+                WorkerResultBlock("none", "source inspection", "not-run - Planner role", commit: "none",
+                    blockers: "exact-blocker - brief amendment requested for criterion 1")));
+            File.WriteAllText(stderr, string.Empty);
+            File.WriteAllText(exit, "0");
+            var now = DateTimeOffset.UtcNow;
+            kernel.RecordTaskDispatch(goal.Id, planner.Id, new TaskDispatchRecord("planner-worker", "planner.exe", root, now));
+            kernel.RecordTaskProcessStarted(goal.Id, planner.Id,
+                new TaskProcessRecord(4242, "planner.exe", root, stdout, stderr, exit, now, null, null));
+
+            new BackgroundDispatchRunner(isStillRunning: _ => false).RefreshLatestProcess(kernel, goal.Id, planner.Id);
+
+            Assert.Equal(WorkTaskStatus.WaitingForHuman, planner.Status);
+            var request = Assert.Single(kernel.GetPendingBlockingHumanInput(goal.Id));
+            Assert.Equal(HumanWaitKind.PlannerBriefAmendment, request.Kind);
+            Assert.Contains("Scope entry OtherTests.cs resolved to tests/Unit/OtherTests.cs",
+                request.Question.Split(Environment.NewLine));
+            Assert.Equal("Add tests/Unit/OtherTests.cs to Scope.", request.Amendment!.ProposedText);
+            var directive = Assert.Single(planner.LastVerification!.PlannerEvidenceBatch!.Directives);
+            Assert.Equal(request.Amendment.ProposedText, directive.AmendmentProposedText);
+        }
+        finally
+        {
+            SharedTestSupport.RemoveTempDirectory(root);
+        }
+    }
+
     [Xunit.Theory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
