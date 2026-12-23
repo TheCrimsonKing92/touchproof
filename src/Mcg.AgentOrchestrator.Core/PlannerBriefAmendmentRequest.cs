@@ -8,8 +8,11 @@ internal sealed record PlannerBriefAmendmentRequest(
     PlannerBriefAmendmentKind Kind)
 {
     private const string Prefix = "PLANNER_BRIEF_AMENDMENT:";
+    private const string RestateScopePaths = "restate each as a full repository-relative path or prefix a root-level file with ./";
+    private const int MaxScopeCandidates = 5;
 
-    internal static HumanInputDirectiveParseResult? TryParse(IReadOnlyList<string> lines)
+    internal static HumanInputDirectiveParseResult? TryParse(
+        IReadOnlyList<string> lines, Func<string, IReadOnlyList<string>?>? trackedFileLookup = null)
     {
         var amendments = lines.Select(line => line.Trim())
             .Where(line => line.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -18,7 +21,7 @@ internal sealed record PlannerBriefAmendmentRequest(
         var indexes = new HashSet<int>();
         foreach (var amendment in amendments)
         {
-            var parsed = ParseLine(amendment, out var index);
+            var parsed = ParseLine(amendment, trackedFileLookup, out var index);
             if (parsed.IsMalformed) return parsed;
             if (!indexes.Add(index))
                 return Malformed($"criterion_index {index.ToString(CultureInfo.InvariantCulture)} appears on more than one amendment line; emit at most one amendment line per criterion");
@@ -27,7 +30,8 @@ internal sealed record PlannerBriefAmendmentRequest(
         return new(directives.Count == 1 ? directives[0] : null, null) { Directives = directives };
     }
 
-    private static HumanInputDirectiveParseResult ParseLine(string amendment, out int criterionIndex)
+    private static HumanInputDirectiveParseResult ParseLine(
+        string amendment, Func<string, IReadOnlyList<string>?>? trackedFileLookup, out int criterionIndex)
     {
         criterionIndex = 0;
         try
@@ -69,14 +73,20 @@ internal sealed record PlannerBriefAmendmentRequest(
                         return Malformed("kind must be \"criterion_replacement\" or \"scope_grant\" when present");
                 }
             }
-            var scopeEntries = PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(new(index, 0, proposed, kind));
+            var payload = new PlannerBriefAmendmentPayload(index, 0, proposed, kind);
+            var scopeEntries = PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(payload);
             var bareEntries = scopeEntries?.Where(entry => entry.IndexOfAny(['/', '\\']) < 0).ToArray() ?? [];
-            if (bareEntries.Length > 0)
+            if (bareEntries.Length > 0 && trackedFileLookup is null)
                 return Malformed($"proposed_text lists Scope entries without a directory ({string.Join(", ", bareEntries)}); " +
-                    "restate each as a full repository-relative path or prefix a root-level file with ./");
+                    RestateScopePaths);
+
+            var request = new PlannerBriefAmendmentRequest(index, defect, evidence, proposed, fallback, kind);
+            var parsed = bareEntries.Length == 0
+                ? request.ToDirective()
+                : request.ResolveScopeEntries(payload, bareEntries, trackedFileLookup!);
 
             criterionIndex = index;
-            return new PlannerBriefAmendmentRequest(index, defect, evidence, proposed, fallback, kind).ToDirective();
+            return parsed;
         }
         catch (JsonException)
         {
@@ -84,10 +94,53 @@ internal sealed record PlannerBriefAmendmentRequest(
         }
     }
 
+    private HumanInputDirectiveParseResult ResolveScopeEntries(
+        PlannerBriefAmendmentPayload payload, string[] bareEntries, Func<string, IReadOnlyList<string>?> trackedFileLookup)
+    {
+        var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
+        var resolutionLines = new List<string>();
+        var unresolved = new List<string>();
+        foreach (var entry in bareEntries.Distinct(StringComparer.Ordinal))
+        {
+            var candidates = trackedFileLookup(entry)?.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            if (candidates is not { Length: 1 })
+            {
+                unresolved.Add($"{entry}: {DescribeScopeCandidates(candidates)}");
+                continue;
+            }
+
+            var path = candidates[0];
+            if (path.IndexOfAny(['/', '\\']) < 0)
+                path = "./" + path;
+            resolved.Add(entry, path);
+            resolutionLines.Add($"Scope entry {entry} resolved to {path}");
+        }
+
+        if (unresolved.Count > 0)
+            return Malformed($"proposed_text lists unresolved Scope entries ({string.Join("; ", unresolved)}); " + RestateScopePaths);
+
+        var rewritten = this with { ProposedText = PlannerBriefAmendmentBriefEditor.RewriteScopeEntries(payload, resolved) };
+        return rewritten.ToDirective(resolutionLines);
+    }
+
+    private static string DescribeScopeCandidates(string[]? candidates)
+    {
+        if (candidates is null)
+            return "tracked-file listing unavailable";
+        if (candidates.Length == 0)
+            return "no tracked paths matched";
+
+        var paths = string.Join(", ", candidates.Take(MaxScopeCandidates));
+        var omitted = candidates.Length - MaxScopeCandidates;
+        return omitted > 0
+            ? $"matches {paths} and {omitted.ToString(CultureInfo.InvariantCulture)} more"
+            : $"matches {paths}";
+    }
+
     internal static HumanInputDirectiveParseResult Resolve(HumanInputDirectiveParseResult amendment, string? question) =>
         question is null ? amendment : Malformed("substantive HUMAN_INPUT conflicts with the amendment clarification");
 
-    private HumanInputDirectiveParseResult ToDirective()
+    private HumanInputDirectiveParseResult ToDirective(IReadOnlyList<string>? resolutionLines = null)
     {
         var question = string.Join(Environment.NewLine,
             $"Planner brief amendment requested for criterion {CriterionIndex.ToString(CultureInfo.InvariantCulture)}.",
@@ -96,6 +149,8 @@ internal sealed record PlannerBriefAmendmentRequest(
             $"Proposed text: {ProposedText}",
             $"Fallback: {(string.IsNullOrWhiteSpace(FallbackText) ? "No fallback supplied." : FallbackText)}",
             "What is the ruling on this criterion amendment?");
+        if (resolutionLines is not null)
+            question += Environment.NewLine + string.Join(Environment.NewLine, resolutionLines);
         var fingerprint = HumanInputRequest.BuildQuestionFingerprint(
             $"planner-brief-amendment\ncriterion:{CriterionIndex.ToString(CultureInfo.InvariantCulture)}\ndefect:{Defect}");
         return new(new HumanInputDirective(question, fingerprint,
