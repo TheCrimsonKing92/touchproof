@@ -190,6 +190,94 @@ public sealed class GoalBriefRevisionTests
     }
 
     [Xunit.Fact]
+    public void ReviseGoalBrief_RenderedPromptCriteriaOnly_ThrowsWithoutMutation()
+    {
+        var kernel = new AgentOrchestratorKernel(new FakeClock());
+        var goal = kernel.CreateGoal("Original brief");
+        var before = JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id));
+        const string brief = """
+            ## Acceptance criteria
+            1. See current specification, acceptance criterion 1.
+            2. See current specification, acceptance criterion 2.
+            """;
+
+        var exception = Assert.Throws<RenderedPromptPlaceholderBriefException>(() => kernel.ReviseGoalBrief(goal.Id, brief));
+
+        Assert.Contains("rendered-prompt placeholder criteria", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("brief-export <goal-prefix> --file <path>", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(before, JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id)));
+        Assert.Single(goal.BriefVersions);
+        Assert.Equal(1, goal.AuthoritativeBrief.Version);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("1. ", "2")]
+    [Xunit.InlineData("- ", "2")]
+    [Xunit.InlineData("- ", "999999999999999999999999999999")]
+    public void ReviseGoalBrief_OneRenderedPromptCriterion_RejectsForListPrefix(string prefix, string ordinal)
+    {
+        var kernel = new AgentOrchestratorKernel(new FakeClock());
+        var goal = kernel.CreateGoal("Original brief");
+        var brief = $"""
+            ## Acceptance criteria
+            - Confirm the revised scope.
+            {prefix}See current specification, acceptance criterion {ordinal}.
+            - Record the outcome.
+            """;
+
+        Assert.Throws<RenderedPromptPlaceholderBriefException>(() => kernel.ReviseGoalBrief(goal.Id, brief));
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("Confirm the revised scope.")]
+    [Xunit.InlineData("Keep the note \"See current specification, acceptance criterion 2.\" in the rendered prompt.")]
+    [Xunit.InlineData("See current specification, acceptance criterion 0.")]
+    [Xunit.InlineData("See current specification, acceptance criterion 01.")]
+    [Xunit.InlineData("See current specification, acceptance criterion +1.")]
+    [Xunit.InlineData("See current specification, acceptance criterion 1,000.")]
+    [Xunit.InlineData("See current specification, acceptance criterion 1\u0662.")]
+    [Xunit.InlineData("see current specification, acceptance criterion 1.")]
+    [Xunit.InlineData("See current specification, acceptance criterion 1")]
+    public void ReviseGoalBrief_OrdinaryOrMentioningCriteria_RevisesToNextVersion(string criterion)
+    {
+        var kernel = new AgentOrchestratorKernel(new FakeClock());
+        var goal = kernel.CreateGoal("Original brief");
+        var brief = $"## Acceptance criteria\n- {criterion}";
+
+        var result = kernel.ReviseGoalBrief(goal.Id, brief);
+
+        Assert.Equal(2, result.AuthoritativeVersion.Version);
+        Assert.Equal(brief, goal.AuthoritativeBrief.Text);
+    }
+
+    [Xunit.Fact]
+    public void ReviseGoalBriefForCriterionOwnerMapping_RenderedPromptCriteria_SkipsGuardAndExistingRejectionsHold()
+    {
+        var kernel = new AgentOrchestratorKernel(new FakeClock());
+        var goal = kernel.CreateGoal("Original brief");
+        const string brief = """
+            ## Acceptance criteria
+            - See current specification, acceptance criterion 1.
+            """;
+
+        var result = kernel.ReviseGoalBriefForCriterionOwnerMapping(goal.Id, brief, "Map criterion owner");
+
+        Assert.Equal(2, result.AuthoritativeVersion.Version);
+        Assert.Equal(brief, goal.AuthoritativeBrief.Text);
+
+        const string ordinaryBrief = "## Acceptance criteria\n- Confirm the revised scope.";
+        kernel.ReviseGoalBrief(goal.Id, ordinaryBrief);
+        var before = JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id));
+        Assert.Throws<GoalBriefRevisionNoChangeException>(() => kernel.ReviseGoalBrief(goal.Id, ordinaryBrief));
+        Assert.Equal(before, JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id)));
+
+        kernel.CancelGoal(goal.Id, "terminal test");
+        var terminalBefore = JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id));
+        Assert.Throws<GoalBriefRevisionNotAllowedException>(() => kernel.ReviseGoalBrief(goal.Id, "Different brief"));
+        Assert.Equal(terminalBefore, JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id)));
+    }
+
+    [Xunit.Fact]
     public void ReviseGoalBriefRejectsTerminalAndIdenticalBriefsWithoutMutation()
     {
         var kernel = new AgentOrchestratorKernel(new FakeClock());
