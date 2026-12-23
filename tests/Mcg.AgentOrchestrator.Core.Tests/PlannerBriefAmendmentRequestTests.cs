@@ -236,6 +236,90 @@ public sealed class PlannerBriefAmendmentRequestTests
         Xunit.Assert.False(result.IsMalformed, result.Diagnostic);
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData("tests/OwnerConsole")]
+    [Xunit.InlineData("tests/OwnerConsole.Tests/")]
+    [Xunit.InlineData(@"tests\OwnerConsole.Tests\")]
+    [Xunit.InlineData("tests/OwnerConsole.")]
+    public void Dispatch_batch_rejects_directory_before_recording_any_amendment(string directory)
+    {
+        var (kernel, _, planner) = RecordDispatchBatch($"Add `src/Existing.cs` and `{directory}` to Scope.");
+
+        var reason = Xunit.Assert.IsType<string>(planner.LastVerification?.OrchestratorFailureReason);
+        Xunit.Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
+        Xunit.Assert.Contains(directory, reason, StringComparison.Ordinal);
+        Xunit.Assert.Contains("List each file as a repository-relative path", reason, StringComparison.Ordinal);
+        Xunit.Assert.Equal(WorkTaskStatus.Failed, planner.Status);
+        Xunit.Assert.Empty(kernel.HumanInputRequests);
+    }
+
+    [Xunit.Fact]
+    public void Dispatch_batch_rejects_a_grant_of_only_declared_paths_before_recording_any_amendment()
+    {
+        var (kernel, _, planner) = RecordDispatchBatch(@"Add `./src\Existing.cs` and `tests/Existing.cs` to Scope.");
+
+        var reason = Xunit.Assert.IsType<string>(planner.LastVerification?.OrchestratorFailureReason);
+        Xunit.Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
+        Xunit.Assert.Contains("already declared in Scope", reason, StringComparison.Ordinal);
+        Xunit.Assert.Contains("src/Existing.cs", reason, StringComparison.Ordinal);
+        Xunit.Assert.Contains("tests/Existing.cs", reason, StringComparison.Ordinal);
+        Xunit.Assert.Contains("criterion replacement", reason, StringComparison.Ordinal);
+        Xunit.Assert.Contains("lists at least one path not yet in Scope", reason, StringComparison.Ordinal);
+        Xunit.Assert.Equal(WorkTaskStatus.Failed, planner.Status);
+        Xunit.Assert.Empty(kernel.HumanInputRequests);
+    }
+
+    [Xunit.Fact]
+    public void Dispatch_batch_records_both_a_mixed_scope_grant_and_a_criterion_replacement()
+    {
+        var (kernel, goal, planner) = RecordDispatchBatch("Add `src/Existing.cs` and `tests/New.cs` to Scope.");
+
+        var requests = kernel.GetPendingHumanInput(goal.Id);
+        Xunit.Assert.Equal(2, requests.Count);
+        Xunit.Assert.All(requests, request => Xunit.Assert.False(request.IsCompleted));
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement,
+            Xunit.Assert.Single(requests, request => request.Amendment?.CriterionIndex == 1).Amendment!.Kind);
+        Xunit.Assert.Equal(PlannerBriefAmendmentKind.ScopeGrant,
+            Xunit.Assert.Single(requests, request => request.Amendment?.CriterionIndex == 2).Amendment!.Kind);
+        Xunit.Assert.Equal(WorkTaskStatus.WaitingForHuman, planner.Status);
+    }
+
+    private static (AgentOrchestratorKernel Kernel, Goal Goal, TaskSpec Planner) RecordDispatchBatch(string proposedScope)
+    {
+        const string brief = """
+            # Verify Planner amendment recording
+
+            ## Acceptance Criteria
+            1. Preserve behavior.
+            2. Verify recording.
+
+            ## Scope
+            - `src/Existing.cs`
+            - `tests/Existing.cs`
+            Out of scope
+            - `tests/New.cs`
+            """;
+        var kernel = new AgentOrchestratorKernel();
+        var planner = new TaskSpec(TaskId.New(), "Plan the implementation", AgentRole.Planner);
+        var goal = kernel.CreateGoal(brief, [planner]);
+        kernel.ActivateGoal(goal.Id, DefaultAgents());
+        var now = DateTimeOffset.UtcNow;
+        var dispatch = new TaskDispatchRecord("fixture", "plan", ".", now);
+        kernel.RecordTaskDispatch(goal.Id, planner.Id, dispatch);
+        var grant = ValidPayload();
+        grant["criterion_index"] = 2;
+        grant["kind"] = "scope_grant";
+        grant["proposed_text"] = proposedScope;
+        var output = Amendment() + "\n" + Prefix + JsonSerializer.Serialize(grant);
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(output, AgentRole.Planner);
+        Xunit.Assert.False(batch.IsMalformed, batch.Diagnostic);
+        Xunit.Assert.Equal(2, batch.Directives.Count);
+        var verification = new TaskVerificationRecord(dispatch.Command, dispatch.WorkingDirectory, 0, output, "", now);
+
+        Xunit.Assert.True(PlannerAmendmentBatchRecorder.TryHandleDispatch(kernel, goal, planner, batch, verification, 1));
+        return (kernel, goal, planner);
+    }
+
     [Xunit.Fact]
     public async Task Api_round_records_each_amendment_as_an_independent_question()
     {
