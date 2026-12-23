@@ -9,9 +9,11 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed class ConductorProgramHealthMonitor(string statePath, Func<string?> policyReader,
     ConductEventLogWriter writer, TimeProvider clock,
     Func<GoalId, IReadOnlyList<ProgramHealthReceiptObservation>> receiptReader,
-    ICollaborationItemStore? attention = null, ConductorInvariantObservationReader? invariantReader = null)
+    ICollaborationItemStore? attention = null, ConductorInvariantObservationReader? invariantReader = null,
+    Func<string, string?>? treeResolver = null)
 {
     private ICollaborationItemStore? _attention = attention;
+    private readonly Dictionary<string, string?> _trees = new(StringComparer.Ordinal);
     internal const string EventKind = "program-health";
     internal const string StateFileName = "program-health-state.json";
     internal const string AlertEvent = "PROGRAM_HEALTH_ALERT";
@@ -34,10 +36,36 @@ internal sealed class ConductorProgramHealthMonitor(string statePath, Func<strin
         return new(Path.Combine(workspace.OrchestratorDirectory, StateFileName), ReadPolicy, writer, TimeProvider.System,
             id => (store ??= new MergeTrainAcceptanceStore(Path.Combine(workspace.OrchestratorDirectory, "merge-train-acceptance.db")))
                 .ReadPassedReceiptsForGoal(id).Select(ProgramHealthReceiptObservation.FromMergeTrainReceipt).ToArray(),
-            invariantReader: ConductorInvariantObservationReader.ForWorkspace(workspace, storageRoot));
+            invariantReader: ConductorInvariantObservationReader.ForWorkspace(workspace, storageRoot),
+            treeResolver: commit => ResolveGitTree(workspace.RootDirectory, commit));
     }
 
     internal ConductorInvariantObservationReader? InvariantReader { get; } = invariantReader;
+
+    private static string? ResolveGitTree(string root, string commit)
+    {
+        try
+        {
+            var result = GitCli.Run(root, "rev-parse", "--verify", "--end-of-options", commit + "^{tree}");
+            var tree = result.Output.Trim();
+            return result.Succeeded && !result.DrainTimedOut && tree.Length == 40 && tree.All(Uri.IsHexDigit)
+                ? tree : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string? ResolveTreeCached(string commit)
+    {
+        lock (_trees)
+        {
+            if (!_trees.TryGetValue(commit, out var tree))
+                _trees[commit] = tree = treeResolver!(commit);
+            return tree;
+        }
+    }
 
     internal void EvaluateWithInvariants(IReadOnlyCollection<Goal> goals, string? integrationHead)
     {
@@ -143,7 +171,11 @@ internal sealed class ConductorProgramHealthMonitor(string statePath, Func<strin
     {
         var observation = observe(goals, clock.GetUtcNow());
         if (observation is null) return;
-        observation = observation with { MainSha = integrationHead };
+        observation = observation with
+        {
+            MainSha = integrationHead,
+            ResolveTree = treeResolver is null ? observation.ResolveTree : ResolveTreeCached,
+        };
         var state = ReadStateObject() ?? new JsonObject();
         var active = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         if (state["invariants"] is JsonObject previous)
