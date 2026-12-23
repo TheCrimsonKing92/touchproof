@@ -6,7 +6,12 @@ internal static class ActivationFailedMainRevert
 {
     internal enum Outcome { NotApplicable, Held, Reverted }
 
-    internal sealed record Result(Outcome Status, string? RevertCommit = null, string? Reason = null);
+    internal sealed record Result(
+        Outcome Status,
+        string? RevertCommit = null,
+        string? Reason = null,
+        string? RevertedGoalPrefix = null,
+        IReadOnlyList<string>? ReusableCommits = null);
 
     private const string RevertTrailer = "This reverts commit ";
     private const string LandingSubject = "Integrate goal/";
@@ -39,9 +44,18 @@ internal static class ActivationFailedMainRevert
             if (!ancestry.Succeeded)
                 return Held("could not check failed merge ancestry");
 
-            var previous = FindPreviousRevert(root, failed, tip);
+            var subject = RepositoryIntegrationLanding.Git(root, "log", "-1", "--format=%s", failed, "--");
+            var goalToken = subject.StartsWith(LandingSubject, StringComparison.Ordinal)
+                ? subject[LandingSubject.Length..].Split(' ', 2)[0]
+                : null;
+            var previous = FindPreviousRevert(root, failed, tip, goalToken);
             if (previous is not null)
                 return Held(previous);
+
+            var goalPrefix = string.IsNullOrEmpty(goalToken) ? null : goalToken;
+            var reusableCommits = goalPrefix is null ? null : RepositoryIntegrationLanding
+                .Git(root, "rev-list", "--topo-order", "--reverse", $"{parents[1]}..{parents[2]}", "--")
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
             var result = PrepareRevert(root, failed, tip);
             if (result.RevertCommit is not { } revert)
@@ -64,7 +78,7 @@ internal static class ActivationFailedMainRevert
                     if (RootCheckoutLandingGuard.IsOnBranch(LandingExecutor.GitRunner, root, branch))
                         RepositoryIntegrationLanding.Git(root, "read-tree", "-m", "-u", tip, revert);
                 }, "activation-main-revert-checkout-sync");
-            return result;
+            return result with { RevertedGoalPrefix = goalPrefix, ReusableCommits = reusableCommits };
         }
         catch (Exception ex)
         {
@@ -82,12 +96,9 @@ internal static class ActivationFailedMainRevert
         return result.Output.Trim();
     }
 
-    private static string? FindPreviousRevert(string root, string failed, string tip)
+    private static string? FindPreviousRevert(string root, string failed, string tip, string? goalToken)
     {
-        var subject = RepositoryIntegrationLanding.Git(root, "log", "-1", "--format=%s", failed, "--");
-        var manualPrefix = subject.StartsWith(LandingSubject, StringComparison.Ordinal)
-            ? $"Revert goal {subject[LandingSubject.Length..].Split(' ', 2)[0]} landing"
-            : null;
+        var manualPrefix = goalToken is null ? null : $"Revert goal {goalToken} landing";
         List<string> arguments =
         [
             "log", "--topo-order", "--reverse", "-z", "--format=%H%x00%s%x00%b",
