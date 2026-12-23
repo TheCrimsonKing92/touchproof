@@ -22,7 +22,10 @@ internal static class OwnerConsoleStageDescriber
     {
         dependencyIds = null;
         if (OwnerConsoleRoutingHold.Describe(goal, now) is { } routingHold) return routingHold;
-        if (key.Rank is OwnerConsoleAttention.GateRunning or OwnerConsoleAttention.WaitingForGate &&
+        var member = goal.Status == GoalStatus.Verified
+            ? gate?.ForAcceptanceQueueMember(goal.Id.Value)
+            : gate?.ForMember(goal.Id.Value);
+        if (member is not null && key.Rank is OwnerConsoleAttention.GateRunning or OwnerConsoleAttention.WaitingForGate &&
             OwnerConsoleGateEstimate.Resolve(gate, goal.Id.Value) is { } live)
         {
             if (live.ConcurrentRuns is { Count: > 1 } runs)
@@ -37,7 +40,7 @@ internal static class OwnerConsoleStageDescriber
             return $"in gate: {OwnerConsoleGateFormatter.SelectionCountText(live, estimate)}{estimateSeparator}{estimate.Estimate}" + reason;
         }
         if (OwnerConsoleDeliveredForReviewText.For(goal) is { } delivered) return delivered;
-        if (gate?.ForMember(goal.Id.Value) is null && !(goal.Status == GoalStatus.Verifying && gate is null))
+        if (member is null && !(goal.Status == GoalStatus.Verifying && gate is null))
         {
             var held = OwnerConsoleLandingBlockerText.Board(goal, now, queuePosition, out dependencyIds);
             if (dependencyIds is not null) return held!;
@@ -53,12 +56,9 @@ internal static class OwnerConsoleStageDescriber
             }
             if (held is not null)
             {
-                if (goal.Status == GoalStatus.Verified &&
-                    goal.LandingBlocker?.Kind == "untyped/" + nameof(ConductorHoldOwner.AcceptanceQueue) &&
-                    GateOccupants(gate) is { } occupants)
-                    return held + " " + occupants;
-
-                return held;
+                return goal.Status == GoalStatus.Verified &&
+                    goal.LandingBlocker?.Kind == "untyped/" + nameof(ConductorHoldOwner.AcceptanceQueue)
+                    ? AcceptanceQueueHold(gate, queuePosition, held) : held;
             }
         }
         switch (key.Rank)
@@ -75,9 +75,7 @@ internal static class OwnerConsoleStageDescriber
                 var started = OwnerConsoleBoardSortKey.LatestPolicy(goal)?.OccurredAt;
                 return "gate running" + (started is null ? "" : $" {Math.Max(0, (int)(now - started.Value).TotalMinutes)}m");
             case OwnerConsoleAttention.WaitingForGate:
-                if (gate is { Live: true, Members.Count: > 0 })
-                    return $"queued for gate #{queuePosition}, behind {gate.Members[0].Id[..Math.Min(8, gate.Members[0].Id.Length)]}";
-                return "waiting for gate" + (queuePosition is null ? "" : $" ({OwnerConsoleHoldPhrase.Ordinal(queuePosition.Value)} in queue)");
+                return WaitingForGate(gate, queuePosition);
             case OwnerConsoleAttention.WorkerRunning:
                 return Labelled(goal, OwnerConsoleBoardSortKey.RunningTask(goal)!.RequiredRole.ToString());
             case OwnerConsoleAttention.RecentTerminal:
@@ -92,18 +90,43 @@ internal static class OwnerConsoleStageDescriber
         }
     }
 
+    private static string AcceptanceQueueHold(OwnerConsoleGateProgress? gate, int? queuePosition, string held)
+    {
+        if (gate?.AcceptanceOccupants?.Any(occupant => occupant.Kind == OwnerConsoleAcceptanceOccupantKind.MainVerification) == true)
+            return WaitingForGate(gate, queuePosition);
+        return GateOccupants(gate) is { } occupants ? held + " " + occupants : held;
+    }
+
+    private static string WaitingForGate(OwnerConsoleGateProgress? gate, int? queuePosition)
+    {
+        var waiting = OwnerConsoleHoldPhrase.ForOwner(ConductorHoldOwner.AcceptanceQueue, queuePosition);
+        if (gate?.AcceptanceOccupants is { } occupants)
+        {
+            if (occupants.Count == 0) return waiting;
+            if (occupants is [{ Progress.Members.Count: > 0 } single])
+                return $"queued for gate #{queuePosition}, behind {OwnerConsoleGateProgress.Prefix(single.Progress!.Members[0].Id)}";
+            return waiting + " " + GateOccupants(gate);
+        }
+        return gate is { Live: true, Members.Count: > 0 }
+            ? $"queued for gate #{queuePosition}, behind {OwnerConsoleGateProgress.Prefix(gate.Members[0].Id)}"
+            : waiting;
+    }
+
     private static string? GateOccupants(OwnerConsoleGateProgress? gate)
     {
         if (gate is null) return null;
+        if (gate.AcceptanceOccupants is { } captured)
+            return captured.Count == 0 ? null : string.Join("; ", captured.Select(occupant => occupant.Progress is { } progress
+                ? DescribeGateOccupant(progress, occupant.ElapsedMinutes) : occupant.Behind));
 
         var live = (gate.OtherLiveGates ?? []).Prepend(gate)
             .Where(snapshot => snapshot.Live)
             .Distinct<OwnerConsoleGateProgress>(ReferenceEqualityComparer.Instance);
-        var occupants = string.Join("; ", live.Select(DescribeGateOccupant));
+        var occupants = string.Join("; ", live.Select(snapshot => DescribeGateOccupant(snapshot)));
         return occupants.Length == 0 ? null : occupants;
     }
 
-    private static string DescribeGateOccupant(OwnerConsoleGateProgress gate)
+    private static string DescribeGateOccupant(OwnerConsoleGateProgress gate, int? capturedMinutes = null)
     {
         var count = gate.Members.Count;
         var occupant = count switch
@@ -112,7 +135,7 @@ internal static class OwnerConsoleStageDescriber
             1 => OwnerConsoleGateProgress.Prefix(gate.Members[0].Id),
             _ => $"train {OwnerConsoleGateProgress.Prefix(gate.Members[0].Id)}+{count - 1} ({count} members)"
         };
-        var elapsedMinutes = Math.Max(0, (int)gate.Elapsed.TotalMinutes);
+        var elapsedMinutes = capturedMinutes ?? Math.Max(0, (int)gate.Elapsed.TotalMinutes);
         return $"behind {occupant}, {elapsedMinutes}m in, {OwnerConsoleGateFormatter.TimeText(gate)}";
     }
 
