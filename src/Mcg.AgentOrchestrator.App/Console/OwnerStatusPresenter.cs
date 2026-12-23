@@ -45,21 +45,23 @@ internal sealed class OwnerStatusPresenter
         if (text.GetColumns() <= width) return text;
         separator = "|";
         text = Assemble();
-        if (width >= 80 && gate is not null && text.GetColumns() > width)
-        {
-            // Long participation descriptions still leave room for the other three facts.
-            var available = width - (text.GetColumns() - protectedParts[1].GetColumns());
-            var failing = gate.Failing || gate.ConcurrentRuns?.Any(run => run.Failing) == true;
-            protectedParts[1] = failing
-                ? Fit(protectedParts[1].Replace(" FAILING", "", StringComparison.Ordinal), available - 8) + " FAILING"
-                : Fit(protectedParts[1], available);
-            return Assemble();
-        }
-        // Below 80, decisions, active count, then gate yield before the conductor.
-        while (text.GetColumns() > width && protectedParts.Count > 1)
+        var keepAllProtectedParts = width >= 80 && gate is not null;
+        // Keep a gate summary beside the conductor in the narrow board layout.
+        var minimumParts = gate is not null && width >= 40 ? 2 : 1;
+        while (!keepAllProtectedParts && text.GetColumns() > width && protectedParts.Count > minimumParts)
         {
             protectedParts.RemoveAt(protectedParts.Count - 1);
             text = Assemble();
+        }
+        if (gate is not null && protectedParts.Count > 1 && text.GetColumns() > width)
+        {
+            var failing = gate.Failing || gate.ConcurrentRuns?.Any(run => run.Failing) == true;
+            if (keepAllProtectedParts || failing)
+            {
+                var gateWidth = width - (text.GetColumns() - protectedParts[1].GetColumns());
+                protectedParts[1] = FitGateSegment(protectedParts[1], gateWidth, failing);
+                return Assemble();
+            }
         }
         return Fit(text, width);
     }
@@ -90,6 +92,15 @@ internal sealed class OwnerStatusPresenter
         parts.Add($"active: {status.ActiveGoals}");
         parts.Add($"decisions: {status.LiveDecisions}");
         return parts;
+    }
+
+    private static string FitGateSegment(string segment, int width, bool failing)
+    {
+        // Reserve space for the failure marker before clipping the gate summary.
+        const string failureMarker = " FAILING";
+        return failing
+            ? Fit(segment.Replace(failureMarker, "", StringComparison.Ordinal), width - failureMarker.Length) + failureMarker
+            : Fit(segment, width);
     }
 
     private static string Fit(string text, int width)

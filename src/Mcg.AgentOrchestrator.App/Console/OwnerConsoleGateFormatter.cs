@@ -2,18 +2,15 @@ namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
 internal static class OwnerConsoleGateFormatter
 {
-    internal static string Remaining(int seconds) => seconds is > 0 and < 60 ? "~<1m" : $"~{(int)Math.Ceiling(seconds / 60d)}m";
-    private static string Overrun(int seconds) => seconds < 60 ? "<1m" : $"{seconds / 60}m";
+    internal static string Remaining(int seconds) => OwnerConsoleGateEstimate.Remaining(seconds);
 
-    internal static string TimeText(OwnerConsoleGateProgress gate) => !gate.HasEta ? "ETA unknown" :
-        gate.Live && gate.OverrunSeconds is { } seconds ? "over estimate by " + Overrun(seconds) :
-        Remaining(gate.RemainingSeconds) + " left";
+    internal static string TimeText(OwnerConsoleGateProgress gate) => OwnerConsoleGateEstimate.TimeText(gate);
 
-    internal static string SelectionCountText(OwnerConsoleGateProgress gate) => gate.Selection switch
+    internal static string SelectionCountText(OwnerConsoleGateProgress gate, OwnerConsoleGateEstimate estimate) => gate.Selection switch
     {
-        { Full: true } => "full gate " + CountText(gate),
-        { Full: false } => CountText(gate) + " selected",
-        _ => CountText(gate)
+        { Full: true } => "full gate " + estimate.Count,
+        { Full: false } => estimate.Count + " selected",
+        _ => estimate.Count
     };
 
     internal static string ReasonSuffix(OwnerConsoleGateProgress gate) =>
@@ -30,8 +27,8 @@ internal static class OwnerConsoleGateFormatter
     internal static string StatusSegment(OwnerConsoleGateProgress gate, bool compact = false)
     {
         if (gate.ConcurrentRuns is { Count: > 1 } runs)
-            return compact ? $"gate: {runs.Count} live {StatusRun(runs[0], true)}" + (runs.Any(run => run.Failing) && !runs[0].Failing ? " FAILING" : "") :
-                $"gate: {runs.Count} live: " + string.Join("; ", runs.Select(run => StatusRun(run, false)));
+            return compact ? $"gate: {runs.Count} live runs: {StatusRun(runs[0], true)}" + (runs.Any(run => run.Failing) && !runs[0].Failing ? " FAILING" : "") :
+                $"gate: {runs.Count} live runs: " + string.Join("; ", runs.Select(run => StatusRun(run, false)));
         if (!gate.Live && gate.FinishedAt is { } finished)
         {
             var outcome = gate.Participation ?? gate.FinalOutcome ?? "finished";
@@ -46,27 +43,25 @@ internal static class OwnerConsoleGateFormatter
 
     private static string StatusRun(OwnerConsoleGateProgress gate, bool compact)
     {
+        var estimate = new OwnerConsoleGateEstimate(gate);
         var limit = compact ? 1 : 3;
         var members = string.Join("+", gate.Members.Take(limit).Select(member => member.Id[..Math.Min(4, member.Id.Length)]));
-        if (gate.Members.Count > limit) members += "+" + (gate.Members.Count - limit);
-        var progress = gate.ScheduleKnown ? " " + CountText(gate) : "";
-        var state = gate.Failing ? "FAILING" : gate.HasEta ?
-            gate.OverrunSeconds is { } seconds ? "over " + Overrun(seconds) : Remaining(gate.RemainingSeconds) :
-            (compact ? "" : "running ") + $"{(int)gate.Elapsed.TotalMinutes}m";
-        return $"{gate.Kind} {members}{progress} {state}";
+        if (gate.Members.Count > limit) members += $" +{gate.Members.Count - limit} more members";
+        var elapsed = compact ? "" : estimate.ElapsedFallback;
+        var failure = gate.Failing ? " FAILING" : "";
+        return $"{gate.Kind} {members} {estimate.Count} {estimate.Estimate}{elapsed}{failure}";
     }
 
-    internal static string RunLine(OwnerConsoleGateProgress gate, bool shortIdentity = false) =>
-        $"{gate.Kind} {string.Join('+', gate.Members.Select(member => member.Id[..Math.Min(8, member.Id.Length)]))} " +
-        $"{(gate.Failing ? "failing" : "running")} {SelectionCountText(gate)} " +
-        TimeText(gate) + ReasonSuffix(gate) +
-        (shortIdentity ? ShortIdentity(gate) : Identity(gate));
-
-    internal static string CountText(OwnerConsoleGateProgress gate)
+    internal static string RunLine(OwnerConsoleGateProgress gate, bool shortIdentity = false)
     {
-        var count = OwnerConsoleGateCount.Of(gate);
-        return gate.ScheduleKnown ? $"{count.Done}/{count.Total}" : "schedule unknown";
+        var estimate = new OwnerConsoleGateEstimate(gate);
+        return $"{gate.Kind} {string.Join('+', gate.Members.Select(member => member.Id[..Math.Min(8, member.Id.Length)]))} " +
+            $"{(gate.Failing ? "failing" : "running")} {SelectionCountText(gate, estimate)} " +
+            estimate.Estimate + ReasonSuffix(gate) +
+            (shortIdentity ? ShortIdentity(gate) : Identity(gate));
     }
+
+    internal static string CountText(OwnerConsoleGateProgress gate) => new OwnerConsoleGateEstimate(gate).Count;
 
     internal static string Identity(OwnerConsoleGateProgress gate) => gate.ExecutionId is null ? "" : " [" + gate.ExecutionId + "]";
 

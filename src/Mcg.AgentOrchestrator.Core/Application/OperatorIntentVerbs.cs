@@ -108,7 +108,10 @@ public sealed record AnswerOperatorIntentPayload(
     OperatorScopeGrant? ScopeGrant = null,
     OperatorCriterionOwnerMapping? CriterionOwnerMapping = null,
     IReadOnlyList<OperatorScopeGrant>? AdditionalScopeGrants = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OperatorEvidenceVerdict? Verdict = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OperatorEvidenceVerdict? Verdict = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OperatorScopeGrantAllListed? ScopeGrantAllListed = null);
+
+public sealed record OperatorScopeGrantAllListed(string Purpose);
 
 public sealed record AdjudicateOperatorIntentPayload(
     string Shape,

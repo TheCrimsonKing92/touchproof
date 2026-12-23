@@ -34,6 +34,35 @@ public sealed class PlannerBriefAmendmentRequestTests
         Xunit.Assert.False(string.IsNullOrWhiteSpace(directive.BlockerFingerprint));
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData("scope_grant", "Add `BareTests.cs` and OtherTests.cs to Scope.", true)]
+    [Xunit.InlineData("criterion_replacement", "Criterion 1 unchanged. Scope adds `BareTests.cs` and OtherTests.cs.", true)]
+    [Xunit.InlineData("scope_grant", "Add `tests/BareTests.cs` to Scope.", false)]
+    [Xunit.InlineData("scope_grant", "Add `./BareTests.cs` to Scope.", false)]
+    [Xunit.InlineData("scope_grant", @"Add tests\BareTests.cs to Scope.", false)]
+    public void Parse_scope_only_amendment_requires_full_paths(string kind, string proposal, bool malformed)
+    {
+        var payload = ValidPayload();
+        payload["kind"] = kind;
+        payload["proposed_text"] = proposal;
+
+        var result = AgentOutputDirectives.ParseHumanInputRequest(Prefix + JsonSerializer.Serialize(payload), AgentRole.Planner);
+
+        Xunit.Assert.Equal(malformed, result.IsMalformed);
+        if (malformed)
+        {
+            Xunit.Assert.Contains("full repository-relative path", result.Diagnostic);
+            Xunit.Assert.Contains("BareTests.cs", result.Diagnostic);
+            Xunit.Assert.Contains("OtherTests.cs", result.Diagnostic);
+            Xunit.Assert.Null(result.Directive);
+            Xunit.Assert.Empty(result.Directives);
+        }
+        else
+        {
+            Xunit.Assert.Equal(proposal, Xunit.Assert.Single(result.Directives).AmendmentProposedText);
+        }
+    }
+
     public static IEnumerable<object?[]> InvalidFields()
     {
         foreach (var field in new[] { "criterion_index", "defect", "evidence", "proposed_text" })

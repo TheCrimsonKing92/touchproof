@@ -841,6 +841,7 @@ internal sealed partial class ConductorDriver
         (_getLandingFileScopes, _prepareRecoveryFailureSourceChangedPaths) =
             LandingFileScopeLoaders.Create(dir, workspace.IntegrationBranch, InferRecordedFileScopes);
         EnvironmentGate = EnvironmentContractGate.ForWorkspace(kernel, workspace, agents, profiles);
+        MainDriftDispatchIntegration.Configure(this, kernel, workspace, agents, profiles, _utcNow, providerStatusAdapters);
         FailureDiagnosis = AttributedFailureDiagnosisCoordinator.ForWorkspace(kernel, workspace, agents);
         SliceBatchAdmissionEvaluator = new SliceBatchAdmissionEvaluator(
             () => kernel.Goals,
@@ -1405,6 +1406,8 @@ internal sealed partial class ConductorDriver
         if (fromState == GoalLifecycleState.WorkspaceReady &&
             TryIntegrateMainBeforeReadOnlyDispatch(goal, goalPrefix, policy, fromState, out var readOnlyIntegrationHold, workspaceOwnership))
             return readOnlyIntegrationHold;
+        if (TryHoldForMainDrift(goal, goalPrefix, policy, fromState, startFacts, out var mainDriftHold))
+            return mainDriftHold;
 
         walkSteps?.MoveTo("walk-dispatch-candidate-holds");
         if (TryRunDeveloperCompletionStructuralPreflight(goal, goalPrefix, policy, fromState, out var dispatchHold) ||

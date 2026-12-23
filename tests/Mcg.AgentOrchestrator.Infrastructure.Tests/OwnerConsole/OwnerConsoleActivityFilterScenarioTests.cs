@@ -8,6 +8,34 @@ using Scene = OwnerConsoleActivityOutcomeTests.Scene;
 public sealed class OwnerConsoleActivityFilterScenarioTests
 {
     [Fact]
+    public async Task OutcomesCommand_SwitchesDisplayedRowsWithoutReplacingActivity()
+    {
+        using var scene = new Scene();
+        await Populate(scene);
+        var model = scene.Controller.Model!;
+        var activity = model.Activity;
+        var outcomes = ExpectedLines(activity.Where(item => item.Kind == "acceptance"));
+        Assert.Equal(outcomes, scene.View.ActivityLines);
+        Assert.Contains("outcomes", scene.View.PaneTitle(OwnerConsolePane.Activity));
+
+        await Command(scene, ":outcomes");
+
+        Assert.Equal(ExpectedLines(activity), scene.View.ActivityLines);
+        Assert.Contains("ACTIVITY shows all events.", scene.View.NoticeText);
+        Assert.Contains("all events", scene.View.PaneTitle(OwnerConsolePane.Activity));
+        Assert.Same(model, scene.Controller.Model);
+        Assert.True(activity == scene.Controller.Model!.Activity);
+
+        await Command(scene, ":outcomes");
+
+        Assert.Equal(outcomes, scene.View.ActivityLines);
+        Assert.Contains("ACTIVITY shows outcomes.", scene.View.NoticeText);
+        Assert.Contains("outcomes", scene.View.PaneTitle(OwnerConsolePane.Activity));
+        Assert.Same(model, scene.Controller.Model);
+        Assert.True(activity == scene.Controller.Model!.Activity);
+    }
+
+    [Fact]
     public async Task Slash_ApplyEnterAndClear_MatchesNeverFilteredScene()
     {
         using var scene = new Scene();
@@ -33,7 +61,7 @@ public sealed class OwnerConsoleActivityFilterScenarioTests
         Assert.Equal(2, matching.Length);
         Assert.Equal(matching.Select(OwnerActivityLinePresentation.Line), scene.View.ActivityLines);
         Assert.Contains("ACTIVITY filter \"2222\": 2 of 6 rows", scene.View.NoticeText);
-        Assert.StartsWith("ACTIVITY · filter \"2222\" · following", scene.View.PaneTitle(OwnerConsolePane.Activity));
+        Assert.StartsWith("ACTIVITY · filter \"2222\" · outcomes · following", scene.View.PaneTitle(OwnerConsolePane.Activity));
         Assert.Equal(0, scene.View.ActivityPane.SelectedItem);
         await scene.View.HandleKeyAsync(Key.Enter);
         Assert.StartsWith("What happened: " + OwnerActivityLinePresentation.Line(matching[0]) + "\n",
@@ -176,7 +204,7 @@ public sealed class OwnerConsoleActivityFilterScenarioTests
         await Command(scene, "filter     ");
         Assert.Null(scene.View.ActivityFilter);
         Assert.Contains("ACTIVITY filter cleared", scene.View.NoticeText);
-        Assert.Equal(ExpectedLines(scene.Controller.Model!.Activity), scene.View.ActivityLines);
+        Assert.Equal(ExpectedLines(scene.Controller.Model!.Activity.Where(item => item.Kind == "acceptance")), scene.View.ActivityLines);
     }
 
     [Theory]

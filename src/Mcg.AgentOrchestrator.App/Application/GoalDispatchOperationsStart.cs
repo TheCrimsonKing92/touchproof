@@ -61,46 +61,18 @@ internal sealed partial class GoalDispatchOperations
             if (reference is null) continue;
             intentStore.RecordSuppression(reference, $"selection:{goal.Id.Value}:{taskId}:{reference.Version}");
         }
-        excludedTaskIds = (excludedTaskIds ?? new HashSet<TaskId>())
-            .Concat(heldTaskIds.Select(id => new TaskId(id)))
-            .Concat(goal.Tasks.Where(HasUncertainSoloCorrectionStart).Select(task => task.Id)).ToHashSet();
         foreach (var task in goal.Tasks.Where(HasUncertainSoloCorrectionStart))
             kernel.RecordTaskNote(goal.Id, task.Id, "Solo correction start was durably claimed; reconciliation is required before another launch.");
-        var offlineRepairCandidates = goal.Tasks.Where(DispatchReadinessRules.IsSubscriptionStartCandidate)
-            // Local and provider-inherited cooldowns belong to guarded substitution below.
-            // Offline repair must not bypass preflight, provenance or the shared bound.
-            .Where(task => !WorkerProfileDispatcher.IsTaskRetryDeferred(task, utcNow(), out _))
-            .Where(task => agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is not { } assigned ||
-                !ProviderHoldAgentSubstitution.TryGetSubscriptionCooldown(goal, task, assigned, utcNow(), out _))
-            .Where(task => !excludedTaskIds.Contains(task.Id)).ToArray();
-        // Workspaces without a saved roster could already have assignments from the in-memory defaults.
-        // Keep an omitted binding for its hold and allow its assigned task to resume after sign-in.
-        var omittedSeats = new Dictionary<AgentId, AgentDefinition>();
-        var omittedTaskIds = new HashSet<TaskId>();
-        if (providerAvailability is not null)
-        {
-            foreach (var task in offlineRepairCandidates)
+        var (safeBatch, offlineAssignments, inventory, assignedBindings, omittedSeats) = ResolveSubscriptionStartSelection(
+            goal, workspace, agents, profiles, approveHighRiskOwnership, heldTaskIds, excludedTaskIds, utcNow(),
+            providerAvailability, (candidate, taskIds) =>
             {
-                if (!DispatchReadinessRules.IsRefinementEligible(goal, task) ||
-                    DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length != 0 ||
-                    AssignedAgentResolver.ResolveOmittedDefaultSeat(goal, task, agents, providerAvailability, out var hold) is not { } seat)
-                    continue;
-
-                omittedTaskIds.Add(task.Id);
-                omittedSeats.TryAdd(seat.Id, hold is null ? seat : seat with { Status = AgentStatus.Offline });
-            }
-        }
-        var offlineAssignments = OfflineAssignedAgentRedelegation.Apply(kernel, goal, agents,
-            offlineRepairCandidates.Select(task => task.Id).Where(id => !omittedTaskIds.Contains(id)));
+                var repairs = OfflineAssignedAgentRedelegation.Apply(kernel, candidate, agents, taskIds);
+                return (kernel.GetGoal(candidate.Id), repairs);
+            });
         goal = kernel.GetGoal(goal.Id);
-        var inventory = InventoryAssignedDispatchAgents.ForBatch(workspace, goal, agents, profiles, excludedTaskIds);
-        excludedTaskIds = excludedTaskIds.Concat(offlineAssignments.ExcludedTaskIds).Concat(inventory.Blocked.Keys).ToHashSet();
-        // Recovered seats can serve their existing assignments. Keep them out of the substitution pool.
-        IReadOnlyList<AgentDefinition> assignedBindings = omittedSeats.Count == 0 ? agents :
-            [.. agents, .. omittedSeats.Values.Select(seat => seat with { Status = AgentStatus.Offline })];
         IReadOnlyList<AgentDefinition> dispatchAgents = omittedSeats.Count == 0 ? inventory.Agents :
             [.. inventory.Agents, .. omittedSeats.Values.Where(seat => seat.Status == AgentStatus.Available)];
-        var safeBatch = DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(goal, assignedBindings, approveHighRiskOwnership, excludedTaskIds, utcNow());
         EnsureRefinedForSelectedTasks(kernel, workspace, providers, goal, safeBatch.TaskIds);
         goal = kernel.GetGoal(goal.Id);
         EnsureDeveloperTestLaneReadiness(goal, workspace, safeBatch.TaskIds);
@@ -795,6 +767,79 @@ internal sealed partial class GoalDispatchOperations
 
         throw new InvalidOperationException(
             $"Durable retry-admission reservation could not be created for goal '{goalId}' and task '{task.Id}'.");
+    }
+
+    internal static IReadOnlySet<TaskId> PreviewSubscriptionStartTaskIds(
+        AgentOrchestratorKernel kernel, OrchestratorWorkspace workspace, Goal goal,
+        IReadOnlyList<AgentDefinition> agents, WorkerProfileCatalog profiles, bool approveHighRiskOwnership,
+        DateTimeOffset now, ProviderAvailabilityResolver? providerAvailability)
+    {
+        var heldTaskIds = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory)
+            .ListHeldTaskIds(goal.Id.Value);
+        var (batch, _, _, _, _) = ResolveSubscriptionStartSelection(
+            goal, workspace, agents, profiles, approveHighRiskOwnership, heldTaskIds, null, now, providerAvailability,
+            (candidate, taskIds) =>
+            {
+                if (!candidate.Tasks.Any(task => taskIds.Contains(task.Id) && task.AssignedAgentId is { } agentId &&
+                    !InventoryModelAssignment.IsInventoryId(agentId) &&
+                    !agents.Any(agent => agent.Id == agentId && agent.Status == AgentStatus.Available)))
+                    return (candidate, new(new HashSet<TaskId>(), []));
+
+                // Preview offline repairs without changing the live task assignments or recording events.
+                var preview = new AgentOrchestratorKernel();
+                preview.ReplaceGoalWithSnapshot(kernel.ExportGoalSnapshot(candidate.Id));
+                var repairs = OfflineAssignedAgentRedelegation.Apply(preview, preview.GetGoal(candidate.Id), agents, taskIds);
+                return (preview.GetGoal(candidate.Id), repairs);
+            });
+        return batch.TaskIds;
+    }
+
+    private static (
+        ParallelSafeBatchSelection Batch, OfflineAssignedAgentRedelegation.Result OfflineAssignments,
+        InventoryDispatchBatch Inventory, IReadOnlyList<AgentDefinition> AssignedBindings,
+        Dictionary<AgentId, AgentDefinition> OmittedSeats) ResolveSubscriptionStartSelection(
+        Goal goal, OrchestratorWorkspace workspace, IReadOnlyList<AgentDefinition> agents, WorkerProfileCatalog profiles,
+        bool approveHighRiskOwnership, IReadOnlySet<string> heldTaskIds, IReadOnlySet<TaskId>? excludedTaskIds,
+        DateTimeOffset now, ProviderAvailabilityResolver? providerAvailability,
+        Func<Goal, IReadOnlyList<TaskId>, (Goal Goal, OfflineAssignedAgentRedelegation.Result Repairs)> repairOfflineAssignments)
+    {
+        var excluded = heldTaskIds.Select(id => new TaskId(id))
+            .Concat(goal.Tasks.Where(HasUncertainSoloCorrectionStart).Select(task => task.Id)).ToHashSet();
+        if (excludedTaskIds is not null)
+            excluded.UnionWith(excludedTaskIds);
+
+        var offlineRepairCandidates = goal.Tasks.Where(task => DispatchReadinessRules.IsSubscriptionStartCandidate(task, now))
+            // Cooldowns belong to guarded substitution, where preflight and provenance are available.
+            .Where(task => !excluded.Contains(task.Id) && !WorkerProfileDispatcher.IsTaskRetryDeferred(task, now, out _))
+            .Where(task => agents.FirstOrDefault(agent => agent.Id == task.AssignedAgentId) is not { } assigned ||
+                !ProviderHoldAgentSubstitution.TryGetSubscriptionCooldown(goal, task, assigned, now, out _))
+            .ToArray();
+        var omittedSeats = new Dictionary<AgentId, AgentDefinition>();
+        var omittedTaskIds = new HashSet<TaskId>();
+        if (providerAvailability is not null)
+        {
+            foreach (var task in offlineRepairCandidates)
+            {
+                if (!DispatchReadinessRules.IsRefinementEligible(goal, task) ||
+                    DispatchReadinessRules.BuildIncompleteEarlierStageDependencies(goal, task).Length != 0 ||
+                    AssignedAgentResolver.ResolveOmittedDefaultSeat(goal, task, agents, providerAvailability, out var hold) is not { } seat)
+                    continue;
+
+                omittedTaskIds.Add(task.Id);
+                omittedSeats.TryAdd(seat.Id, hold is null ? seat : seat with { Status = AgentStatus.Offline });
+            }
+        }
+        var (selectionGoal, repairs) = repairOfflineAssignments(goal, offlineRepairCandidates.Select(task => task.Id)
+            .Where(id => !omittedTaskIds.Contains(id)).ToArray());
+        var inventory = InventoryAssignedDispatchAgents.ForBatch(workspace, selectionGoal, agents, profiles, excluded);
+        excluded.UnionWith(repairs.ExcludedTaskIds);
+        excluded.UnionWith(inventory.Blocked.Keys);
+        // Recovered seats can serve their existing assignments. Keep them out of the substitution pool.
+        IReadOnlyList<AgentDefinition> assignedBindings = omittedSeats.Count == 0 ? agents :
+            [.. agents, .. omittedSeats.Values.Select(seat => seat with { Status = AgentStatus.Offline })];
+        var batch = DispatchReadinessRules.SelectFirstParallelSafeAssignedBatch(
+            selectionGoal, assignedBindings, approveHighRiskOwnership, excluded, now);
+        return (batch, repairs, inventory, assignedBindings, omittedSeats);
     }
 
     internal static bool RequiresDurableAdmissionSnapshotReplacement(TaskSpec task) =>

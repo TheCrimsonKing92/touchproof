@@ -168,8 +168,8 @@ public sealed class OwnerConsoleBoardAttentionTests
         var model = await new OwnerConsoleViewModelBuilder(harness.State, harness.Questions, harness.Liveness,
             new GateFixtureEpics(), clock, gateProgress: _ => gate).BuildBoardAsync();
 
-        Assert.Equal("in gate: 24/33, ~6m left", model.Board.Single(row => row.GoalId == "11111111").Stage);
-        Assert.Equal("in gate: 24/33, ~6m left", model.Board.Single(row => row.GoalId == "33333333").Stage);
+        Assert.Equal("in gate: lanes 24/33, ETA ~6m left", model.Board.Single(row => row.GoalId == "11111111").Stage);
+        Assert.Equal("in gate: lanes 24/33, ETA ~6m left", model.Board.Single(row => row.GoalId == "33333333").Stage);
         var queued = model.Board.Where(row => row.GoalId is "22222222" or "44444444").ToArray();
         Assert.Equal(["queued for gate #1, behind 11111111", "queued for gate #2, behind 11111111"], queued.Select(row => row.Stage));
         Assert.All(queued, row => Assert.DoesNotContain("gate running", row.Stage));

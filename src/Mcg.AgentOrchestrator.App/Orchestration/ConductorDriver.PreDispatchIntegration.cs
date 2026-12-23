@@ -244,6 +244,33 @@ internal sealed partial class ConductorDriver
         }
     }
 
+    internal Func<Goal, ConductorAutonomyPolicy, IReadOnlySet<TaskId>>? SelectMainDriftDispatchTaskIds { get; set; }
+
+    internal Func<Goal, (MainDriftReceipt? Receipt, string? MainRevision, string? GoalRevision)>?
+        ReadMainDriftObservation { get; set; }
+
+    private bool TryHoldForMainDrift(
+        Goal goal, string goalPrefix, ConductorAutonomyPolicy policy, GoalLifecycleState fromState,
+        DispatchStartFacts startFacts, out ConductorAdvanceResult result)
+    {
+        result = default!;
+        if (ReadMainDriftObservation is not { } observe || SelectMainDriftDispatchTaskIds is not { } selectTaskIds ||
+            !goal.Tasks.Any(task => task.Status == WorkTaskStatus.Assigned && MainDriftDispatchGate.IsTargetRole(task.RequiredRole)))
+            return false;
+
+        var selected = selectTaskIds(goal, policy);
+        var task = goal.Tasks.FirstOrDefault(task => selected.Contains(task.Id) && MainDriftDispatchGate.IsTargetRole(task.RequiredRole));
+        if (task is null) return false;
+
+        var (receipt, main, head) = observe(goal);
+        var decision = MainDriftDispatchGate.Evaluate(receipt, main, head, task.RequiredRole);
+        if (!decision.Hold) return false;
+
+        result = DispatchStartResult(goal, goalPrefix, policy, fromState,
+            startFacts with { ReadOnlyIntegrationHoldReason = decision.Reason });
+        return true;
+    }
+
     private ConductorAdvanceResult DispatchStartResult(
         Goal goal, string goalPrefix, ConductorAutonomyPolicy policy,
         GoalLifecycleState fromState, DispatchStartFacts facts)

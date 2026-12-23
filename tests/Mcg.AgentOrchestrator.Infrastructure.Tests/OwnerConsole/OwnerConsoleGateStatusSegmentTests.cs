@@ -6,9 +6,9 @@ public sealed class OwnerConsoleGateStatusSegmentTests
     private const string Execution = "41a09434-0-20261105131307015-97f069e446d6477bb6d563c41853a816";
 
     [Theory]
-    [InlineData(false, false, "gate: solo 41a0 running 18m")]
-    [InlineData(true, false, "gate: solo 41a0 3/5 running 18m")]
-    [InlineData(true, true, "gate: solo 41a0 3/5 ~6m")]
+    [InlineData(false, false, "gate: solo 41a0 schedule unknown ETA unknown elapsed 18m")]
+    [InlineData(true, false, "gate: solo 41a0 lanes 3/5 ETA unknown elapsed 18m")]
+    [InlineData(true, true, "gate: solo 41a0 lanes 3/5 ETA ~6m left")]
     public void RunningGate_ShowsOnlyKnownFacts(bool plan, bool eta, string expected)
     {
         var gate = Model() with { LanePlanAvailable = plan, EtaAvailable = eta };
@@ -16,8 +16,8 @@ public sealed class OwnerConsoleGateStatusSegmentTests
         var segment = OwnerConsoleGateFormatter.StatusSegment(gate);
 
         Assert.Equal(expected, segment);
-        Assert.DoesNotContain("schedule unknown", segment);
-        Assert.DoesNotContain("ETA unknown", segment);
+        Assert.DoesNotContain("lanes 0/0", segment);
+        Assert.DoesNotContain("ETA ~0m left", segment);
     }
 
     [Theory]
@@ -46,9 +46,9 @@ public sealed class OwnerConsoleGateStatusSegmentTests
 
         var segment = OwnerConsoleGateFormatter.StatusSegment(gate);
 
-        Assert.Equal("gate: 2 live: solo 41a0 running 18m; solo 41a0 running 18m", segment);
+        Assert.Equal("gate: 2 live runs: solo 41a0 schedule unknown ETA unknown elapsed 18m; solo 41a0 schedule unknown ETA unknown elapsed 18m", segment);
         Assert.DoesNotContain('\n', segment);
-        Assert.DoesNotContain("unknown", segment);
+        Assert.DoesNotContain("running 18m", segment);
         Assert.DoesNotContain(first.ExecutionId!, segment);
         Assert.DoesNotContain(second.ExecutionId!, segment);
         var lines = OwnerConsoleGateLayout.Lines(gate, 200, false);
@@ -67,7 +67,7 @@ public sealed class OwnerConsoleGateStatusSegmentTests
         var segment = OwnerConsoleGateFormatter.StatusSegment(gate, compact);
 
         Assert.Contains("FAILING", segment);
-        Assert.DoesNotContain("unknown", segment);
+        Assert.DoesNotContain("lanes 0/0", segment);
         Assert.DoesNotContain(Execution, segment);
     }
 

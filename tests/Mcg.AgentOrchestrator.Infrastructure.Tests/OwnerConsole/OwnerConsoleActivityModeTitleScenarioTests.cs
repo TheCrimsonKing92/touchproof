@@ -18,7 +18,7 @@ public sealed class OwnerConsoleActivityModeTitleScenarioTests
         Assert.Equal(OwnerConsolePane.Decisions, scene.View.FocusedPane);
         Assert.True(scene.View.ActivityLines.Count > 5);
         AssertStep(scene);
-        Assert.Equal($"ACTIVITY · following · {scene.View.ActivityLines.Count - 5} below",
+        Assert.Equal($"ACTIVITY · outcomes · following · {scene.View.ActivityLines.Count - 5} below",
             scene.View.PaneTitle(OwnerConsolePane.Activity));
 
         await Step(scene, Key.Tab);
@@ -30,7 +30,7 @@ public sealed class OwnerConsoleActivityModeTitleScenarioTests
         Assert.Equal(OwnerConsolePane.Decisions, scene.View.FocusedPane);
         await Step(scene, Key.Tab);
         Assert.Equal(OwnerConsolePane.Board, scene.View.FocusedPane);
-        Assert.Equal($"ACTIVITY · inspecting · {scene.View.ActivityLines.Count - 5} below",
+        Assert.Equal($"ACTIVITY · outcomes · inspecting · {scene.View.ActivityLines.Count - 5} below",
             scene.View.PaneTitle(OwnerConsolePane.Activity));
 
         await Step(scene, new Key(':'), commandOpen: true);
@@ -41,7 +41,7 @@ public sealed class OwnerConsoleActivityModeTitleScenarioTests
         AssertStep(scene, commandOpen: true);
         await Step(scene, Key.Enter);
         Assert.True(scene.View.ActivityFollowing);
-        Assert.Equal($"ACTIVITY · following · {scene.View.ActivityLines.Count - 5} below",
+        Assert.Equal($"ACTIVITY · outcomes · following · {scene.View.ActivityLines.Count - 5} below",
             scene.View.PaneTitle(OwnerConsolePane.Activity));
 
         await Step(scene, Key.End);
@@ -79,7 +79,7 @@ public sealed class OwnerConsoleActivityModeTitleScenarioTests
         frame.Frame = new Rectangle(0, 0, 200, 7);
         scene.View.ActivityPane.Frame = new Rectangle(0, 0, 200, 5);
         AssertStep(scene);
-        Assert.StartsWith("ACTIVITY · inspecting · ", scene.View.PaneTitle(OwnerConsolePane.Activity));
+        Assert.StartsWith("ACTIVITY · outcomes · inspecting · ", scene.View.PaneTitle(OwnerConsolePane.Activity));
     }
 
     [Fact]
@@ -138,7 +138,7 @@ public sealed class OwnerConsoleActivityModeTitleScenarioTests
         Assert.True(scene.View.ActivityFollowing);
         Assert.Equal(0, scene.View.ActivityPane.SelectedItem);
         Assert.Equal(0, scene.View.ActivityPane.Viewport.Y);
-        Assert.StartsWith("ACTIVITY · following · ", scene.View.PaneTitle(OwnerConsolePane.Activity));
+        Assert.StartsWith("ACTIVITY · outcomes · following · ", scene.View.PaneTitle(OwnerConsolePane.Activity));
         Assert.EndsWith(" below", scene.View.PaneTitle(OwnerConsolePane.Activity));
     }
 

@@ -247,6 +247,7 @@ public sealed class OwnerConsoleBindingsTests
         view.FocusPane(pane);
         // A selected sign-in row in another pane must not supply a Settings target.
         var activityIndex = pane == OwnerConsolePane.Activity ? 1 : 0;
+        view.ActivityModel.ToggleView(controller.Model, 200);
         var row = view.ActivityModel.Rows.ToList().FindIndex(item => item.ItemIndex == activityIndex);
         Assert.True(row >= 0);
         view.ActivityPane.SelectedItem = row;
@@ -354,7 +355,7 @@ public sealed class OwnerConsoleBindingsTests
     [Fact]
     public void PromptPreservesCommandOrderAndAdvertisesAliases()
     {
-        const string expected = "conductor start | conductor stop | conductor status | digest | metrics | bell on | bell off | sound list | sound play <tier> [<n|name>] | sound set <tier> <n|name|system> | goal <id-prefix> | [e] epics | fleet | scope [<name>[,<name>...]|all] | follow | [/] filter <text> | [l] landings | [g] gate | [s] settings | news | [?] help | [q] quit | [a] accept | [r] answer";
+        const string expected = "conductor start | conductor stop | conductor status | digest | metrics | bell on | bell off | sound list | sound play <tier> [<n|name>] | sound set <tier> <n|name|system> | goal <id-prefix> | [e] epics | fleet | scope [<name>[,<name>...]|all] | follow | [/] filter <text> | [l] landings | outcomes | [g] gate | [s] settings | news | [?] help | [q] quit | [a] accept | [r] answer";
         Assert.Equal(expected, OwnerConsoleBindings.CommandPrompt);
         Assert.Equal(expected.Split(" | "), OwnerConsoleBindings.PromptEntries);
         Assert.Equal(expected, OwnerConsoleKeyHints.CommandPrompt);
@@ -449,6 +450,7 @@ public sealed class OwnerConsoleBindingsTests
             ":fleet: Show the fleet diagram: host and executor boxes.",
             ":scope [<name>[,<name>...]|all]: Show or change the BOARD project scope.",
             ":follow: Follow the newest ACTIVITY row; new events keep it selected until you move the selection or scroll (Home in ACTIVITY does the same).",
+            ":outcomes: Switch ACTIVITY between outcomes only (the default) and all events, including routine role starts, passes and provider checks.",
             ":news: Show and acknowledge unseen console changes.",
             "Fleet view x: Toggle between the top five lanes and all lanes for every executor.",
             "Fleet view s: Open Provider connections for the first hold that offers sign-in."

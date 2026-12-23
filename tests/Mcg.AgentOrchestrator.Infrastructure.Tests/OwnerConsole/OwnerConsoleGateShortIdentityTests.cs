@@ -12,7 +12,7 @@ public sealed class OwnerConsoleGateShortIdentityTests
     {
         var board = Board(Model());
 
-        Assert.Equal("in gate: 24/27, ~<1m left", board);
+        Assert.Equal("in gate: lanes 24/27, ETA ~<1m left", board);
         AssertNoLongIdentity(Execution, board);
     }
 
@@ -35,8 +35,8 @@ public sealed class OwnerConsoleGateShortIdentityTests
         var lines = Board(gate).Split('\n');
 
         Assert.Equal(2, lines.Length);
-        Assert.Equal("in gate: solo 79056401 running 24/27 ~<1m left [2ecc4d01]", lines[0]);
-        Assert.Equal("in gate: solo 79056401 running 24/27 ~<1m left [operator]", lines[1]);
+        Assert.Equal("in gate: solo 79056401 running lanes 24/27 ETA ~<1m left [2ecc4d01]", lines[0]);
+        Assert.Equal("in gate: solo 79056401 running lanes 24/27 ETA ~<1m left [operator]", lines[1]);
         foreach (var line in lines)
         {
             AssertNoLongIdentity(Execution, line);
@@ -49,7 +49,7 @@ public sealed class OwnerConsoleGateShortIdentityTests
     {
         var line = OwnerGoalDetailGateLine.Text(Model());
 
-        Assert.Equal("solo, 1 member, 24/27 lanes, 0 failed, ~<1m left [2ecc4d01] (g opens the gate view)", line);
+        Assert.Equal("solo, 1 member, lanes 24/27, 0 failed, ETA ~<1m left [2ecc4d01] (g opens the gate view)", line);
         AssertNoLongIdentity(Execution, line);
     }
 
@@ -62,8 +62,8 @@ public sealed class OwnerConsoleGateShortIdentityTests
         var run = Model() with { ExecutionId = execution };
         var gate = run with { ConcurrentRuns = [run, Model() with { ExecutionId = OtherExecution }] };
 
-        Assert.Equal("in gate: solo 79056401 running 24/27 ~<1m left" + suffix, Board(gate).Split('\n')[0]);
-        Assert.Equal("solo, 1 member, 24/27 lanes, 0 failed, ~<1m left" + suffix + " (g opens the gate view)",
+        Assert.Equal("in gate: solo 79056401 running lanes 24/27 ETA ~<1m left" + suffix, Board(gate).Split('\n')[0]);
+        Assert.Equal("solo, 1 member, lanes 24/27, 0 failed, ETA ~<1m left" + suffix + " (g opens the gate view)",
             OwnerGoalDetailGateLine.Text(run));
     }
 
@@ -84,7 +84,7 @@ public sealed class OwnerConsoleGateShortIdentityTests
         {
             var entry = Assert.Single(fields, entry => entry.Value.Fields.Any(field =>
                 field.Key == "execution" && field.Value == execution));
-            Assert.Equal("solo 79056401 running 24/27 ~<1m left [" + execution + "]", lines[entry.Key]);
+            Assert.Equal("solo 79056401 running lanes 24/27 ETA ~<1m left [" + execution + "]", lines[entry.Key]);
             Assert.Equal(execution, Assert.Single(entry.Value.Fields, field => field.Key == "execution").Value);
         }
     }

@@ -8,7 +8,7 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 internal static class AttentionAnswerMetadata
 {
     internal static IReadOnlyList<string> StripBriefEdits(IReadOnlyList<string> parts,
-        out OperatorScopeGrant? grant, out OperatorCriterionOwnerMapping? mapping)
+        out OperatorScopeGrant? grant, out OperatorScopeGrantAllListed? allListed, out OperatorCriterionOwnerMapping? mapping)
     {
         string? path = null;
         string? purpose = null;
@@ -23,7 +23,7 @@ internal static class AttentionAnswerMetadata
             var equals = part.IndexOf('=');
             var flag = (equals < 0 ? part : part[..equals]).ToLowerInvariant();
             var mappingFlag = flag is "--map-criterion" or "--map-owner";
-            if (!mappingFlag && flag is not ("--grant-file" or "--grant-purpose" or "--grant-new"))
+            if (!mappingFlag && flag is not ("--grant-file" or "--grant-purpose" or "--grant-new" or "--grant-all-listed"))
             {
                 filtered.Add(part);
                 if (equals < 0 && (IsAnswerMetadataValueFlag(flag) || flag == "--text-file") &&
@@ -35,6 +35,12 @@ internal static class AttentionAnswerMetadata
             var prefix = mappingFlag ? "mapping" : "grant";
             if (!seen.Add(flag))
                 throw new ArgumentException($"{prefix}-repeated: {flag} may only be supplied once.");
+            if (flag == "--grant-all-listed")
+            {
+                if (equals >= 0)
+                    throw new ArgumentException("grant-incomplete: --grant-all-listed does not take a value.");
+                continue;
+            }
             if (flag == "--grant-new")
             {
                 if (equals >= 0)
@@ -56,9 +62,18 @@ internal static class AttentionAnswerMetadata
         }
 
         grant = null;
+        allListed = null;
         mapping = null;
         if (seen.Count == 0) return parts;
-        if (path is not null || purpose is not null || isNew)
+        if (seen.Contains("--grant-all-listed"))
+        {
+            if (path is not null || isNew)
+                throw new ArgumentException("grant-conflict: --grant-all-listed cannot be combined with --grant-file or --grant-new.");
+            if (purpose is null)
+                throw new ArgumentException("grant-incomplete: --grant-all-listed requires --grant-purpose.");
+            allListed = new OperatorScopeGrantAllListed(purpose);
+        }
+        else if (path is not null || purpose is not null || isNew)
         {
             if (path is null || purpose is null)
                 throw new ArgumentException("grant-incomplete: --grant-file and --grant-purpose are required together.");
@@ -91,6 +106,7 @@ internal static class AttentionAnswerMetadata
 
     internal static void ValidateAnswerMetadata(CliExecutionContext context, Goal goal,
         (OperatorAnswerTargetKind Kind, string Id) target, OperatorScopeGrant? grant,
+        OperatorScopeGrantAllListed? allListed, HumanInputRequest? humanRequest,
         PlannerBriefAmendmentDisposition? amendmentDisposition,
         CollaborationItem? clarification, OperatorCriterionOwnerMapping? mapping,
         OperatorEvidenceVerdict? verdict, string? route, string answer)
@@ -103,7 +119,7 @@ internal static class AttentionAnswerMetadata
                     ? context.Kernel.HumanInputRequests.FirstOrDefault(item => item.Id.Value == target.Id && item.GoalId == goal.Id)
                     : null;
                 var obligation = OperatorEvidenceWaitAnswerOutcome.RequireVerdictObligation(goal, request, value);
-                if (route is not null || amendmentDisposition is not null || grant is not null || mapping is not null)
+                if (route is not null || amendmentDisposition is not null || grant is not null || mapping is not null || allListed is not null)
                     throw new InvalidOperationException(OperatorEvidenceWaitAnswerOutcome.VerdictCombinedEditError);
 
                 // Completed waits can be submitted again with the original idempotency key.
@@ -127,6 +143,13 @@ internal static class AttentionAnswerMetadata
             {
                 OperatorIntentCoordinator.RequireScopeGrantCategory(context.Kernel, goal, target.Kind, target.Id, amendmentDisposition);
                 BriefScopeGrantEditor.Prepare(goal, grant, context.Workspace.ResolveExecutionDirectory(goal.Id));
+            }
+            if (allListed is not null)
+            {
+                _ = OperatorIntentCoordinator.RequireAllListedPaths(goal, humanRequest, amendmentDisposition);
+                var edit = OperatorIntentCoordinator.PrepareAllListedEdit(goal, humanRequest!.Amendment!, allListed,
+                    context.Workspace.ResolveExecutionDirectory(goal.Id));
+                _ = edit(goal.AuthoritativeBrief.Text);
             }
         }
         catch (InvalidOperationException ex)
