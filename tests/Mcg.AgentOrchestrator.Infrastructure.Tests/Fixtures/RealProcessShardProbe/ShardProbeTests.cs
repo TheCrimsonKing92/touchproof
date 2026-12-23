@@ -1,8 +1,11 @@
+using System.Text.Json;
+
 public sealed class ShardProbeAlphaTests
 {
     [Xunit.Fact]
     public Task SynchronizesWithBetaShard() =>
         ShardProbeSynchronization.SynchronizeAsync(
+            nameof(ShardProbeAlphaTests), nameof(ShardProbeBetaTests),
             "MCG_SHARD_SMOKE_ALPHA_SIGNAL",
             "MCG_SHARD_SMOKE_BETA_SIGNAL");
 }
@@ -12,6 +15,7 @@ public sealed class ShardProbeBetaTests
     [Xunit.Fact]
     public Task SynchronizesWithAlphaShard() =>
         ShardProbeSynchronization.SynchronizeAsync(
+            nameof(ShardProbeBetaTests), nameof(ShardProbeAlphaTests),
             "MCG_SHARD_SMOKE_BETA_SIGNAL",
             "MCG_SHARD_SMOKE_ALPHA_SIGNAL");
 }
@@ -26,8 +30,22 @@ public sealed class Utf8DiscoveryProbeTests
 
 internal static class ShardProbeSynchronization
 {
-    internal static async Task SynchronizeAsync(string ownSignalVariable, string peerSignalVariable)
+    internal static async Task SynchronizeAsync(string lane, string peerLane, string ownSignalVariable, string peerSignalVariable)
     {
+        // The parent opts in through the isolated worktree it supplies as the child working directory.
+        var probeDirectory = Path.GetFullPath("focused-lane-temp-probe");
+        if (Directory.Exists(probeDirectory))
+        {
+            var snapshotPath = Path.Combine(probeDirectory, lane + ".json");
+            var stagingPath = snapshotPath + ".tmp";
+            var snapshot = new[] { "TEMP", "TMP", "TMPDIR" }
+                .ToDictionary(name => name, name => Environment.GetEnvironmentVariable(name));
+            await File.WriteAllTextAsync(stagingPath, JsonSerializer.Serialize(snapshot));
+            File.Move(stagingPath, snapshotPath);
+            await WaitForSignalAsync(Path.Combine(probeDirectory, peerLane + ".json"));
+            return;
+        }
+
         var ownSignalPath = Environment.GetEnvironmentVariable(ownSignalVariable);
         if (string.IsNullOrWhiteSpace(ownSignalPath))
         {
@@ -55,9 +73,10 @@ internal static class ShardProbeSynchronization
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.LastWrite
         };
         var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        FileSystemEventHandler onSignal = (_, _) => observed.TrySetResult();
-        watcher.Created += onSignal;
-        watcher.Changed += onSignal;
+        void OnSignal(object sender, FileSystemEventArgs args) => observed.TrySetResult();
+        watcher.Created += OnSignal;
+        watcher.Changed += OnSignal;
+        watcher.Renamed += OnSignal;
         try
         {
             watcher.EnableRaisingEvents = true;
@@ -72,8 +91,9 @@ internal static class ShardProbeSynchronization
         }
         finally
         {
-            watcher.Created -= onSignal;
-            watcher.Changed -= onSignal;
+            watcher.Created -= OnSignal;
+            watcher.Changed -= OnSignal;
+            watcher.Renamed -= OnSignal;
         }
     }
 }

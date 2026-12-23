@@ -15,6 +15,7 @@ public sealed class PreTesterParallelLaneEvidenceTests
     private const string Project = "tests/Fixture.Tests/Fixture.Tests.csproj";
     private const int MaxConcurrentShards = 2;
     private const string InfrastructureProjectName = "Mcg.AgentOrchestrator.Infrastructure.Tests";
+    private const string ShardProbeProject = "Mcg.AgentOrchestrator.RealProcessShardProbe";
     private const string Alpha = "DeferredAlphaTests";
     private const string Beta = "DeferredBetaTests";
     private const string Gamma = "DeferredGammaTests";
@@ -156,12 +157,7 @@ public sealed class PreTesterParallelLaneEvidenceTests
         }, new("Temp scope probe", "FullyQualifiedName~TempScopeProbeTests"));
         Assert.True(GoalAcceptanceVerifier.TryGetInfrastructurePartitionId(check, out _, out _));
         // Pre-complete the build. A missing fixture assembly lets the real host launch without running tests.
-        var buildPhase = new DotnetTestBuildPhase([], cachePlan: null)
-        {
-            BuildEnvironment = DotnetBuildEnvironmentManager.CreateAttempt(null, "fixture-build",
-                storageRoot: overrides.BuildStorageRootForTests, repositoryRoot: fixture.Root),
-            Run = (new("fixture build", true, 0, null), false)
-        };
+        var buildPhase = fixture.PreparedBuild(overrides);
         var resultsDirectory = Path.Combine(fixture.Root, "gate-shard-results");
 
         var (result, _) = await verifier.RunCheckWithPartitionVerdictCacheAsync(check, null, fixture.Root, null,
@@ -171,6 +167,66 @@ public sealed class PreTesterParallelLaneEvidenceTests
         Assert.True(Directory.Exists(resultsDirectory));
         // Setting the focused TEMP, TMP and TMPDIR overrides creates this directory before starting the host.
         Assert.False(Directory.Exists(Path.Combine(resultsDirectory, "tmp")));
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    public async Task OverlappingFocusedHostsObserveDistinctTempRoots()
+    {
+        var project = $"tests/{ShardProbeProject}/{ShardProbeProject}.csproj";
+        using var fixture = new LaneFixture(project);
+        var token = TestContext.Current.CancellationToken;
+        await using var owner = fixture.CreateOwner(token);
+        var overrides = fixture.Overrides(MaxConcurrentShards);
+        var verifier = new GoalAcceptanceVerifier(new GoalAcceptanceVerifier(new CrosswalkExecutableResolver(), overrides), owner);
+        var buildPhase = fixture.PreparedBuild(overrides);
+        StageShardProbe(buildPhase.BuildEnvironment!.ArtifactsPath);
+        var probes = Directory.CreateDirectory(Path.Combine(fixture.Root, "focused-lane-temp-probe")).FullName;
+        var checks = new[] { "ShardProbeAlphaTests", "ShardProbeBetaTests" }.Select(name => new Check
+        {
+            Name = name,
+            Project = project,
+            Type = "dotnet-test",
+            Runner = "mtp",
+            Arguments = ["--filter", $"FullyQualifiedName~{name}"]
+        }).ToArray();
+
+        var batch = await verifier.RunCheckBatchAsync(checks, null, fixture.Root, null,
+            stableSlotIndex: null, stableSlotLease: null, buildPhase, MaxConcurrentShards, token, continueAfterFailure: true);
+
+        Assert.Equal(checks.Select(check => check.Name), batch.Results.Select(result => result.Name));
+        var roots = new List<string>();
+        foreach (var result in batch.Results)
+        {
+            // Each probe can pass only after its peer has also started and written a snapshot.
+            Assert.True(result.Passed, $"{result.Name}: exit={result.ExitCode}; {result.OutputTail}");
+            Assert.NotNull(result.ChildProcessId);
+            Assert.Equal(1, result.ExecutedTestCount);
+            var snapshot = JsonSerializer.Deserialize<Dictionary<string, string?>>(
+                File.ReadAllText(Path.Combine(probes, result.Name + ".json")))!;
+            var root = Assert.IsType<string>(snapshot["TEMP"]);
+            Assert.DoesNotContain(root, roots, StringComparer.OrdinalIgnoreCase);
+            roots.Add(root);
+            Assert.Equal(root, snapshot["TMP"]);
+            Assert.Equal(root, snapshot["TMPDIR"]);
+            var laneDirectory = Path.GetDirectoryName(Assert.Single(result.TestResultPaths!))!;
+            Assert.Equal(Path.Combine(laneDirectory, "tmp"), root);
+            Assert.True(Directory.Exists(root));
+        }
+    }
+
+    private static void StageShardProbe(string artifactsPath)
+    {
+        var assembly = ShardProbeProject + ".dll";
+        var source = FixtureProbeLocator.FindDirectory(typeof(PreTesterParallelLaneEvidenceTests), ShardProbeProject,
+            assembly, ShardProbeProject + ".runtimeconfig.json", ShardProbeProject + ".deps.json")
+            ?? throw new FileNotFoundException($"Missing prebuilt MTP fixture {assembly}.");
+        var destination = Path.Combine(artifactsPath, "bin");
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target);
+        }
     }
 
     [Theory]
@@ -434,6 +490,13 @@ public sealed class PreTesterParallelLaneEvidenceTests
             ShardPermitRootForTests = Path.Combine(_root, "permits"),
             ResolveGateShardBudgetForTests = () => permits,
             ShardPermitPollInterval = TimeSpan.FromMilliseconds(10)
+        };
+
+        internal DotnetTestBuildPhase PreparedBuild(GoalAcceptanceVerifierTestOverrides overrides) => new([], cachePlan: null)
+        {
+            BuildEnvironment = DotnetBuildEnvironmentManager.CreateAttempt(null, "fixture-build",
+                storageRoot: overrides.BuildStorageRootForTests, repositoryRoot: Root),
+            Run = (new("fixture build", true, 0, null), false)
         };
 
         internal Task<GoalAcceptanceVerifier.CheckBatchResult> RunBatch(GoalAcceptanceVerifier verifier, CancellationToken token) =>
