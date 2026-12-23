@@ -54,3 +54,10 @@ Surface fingerprint: sha256:e749659d6e887d4a68ea6a30dc2c4d3169e2b7f3d78c561d5eef
 - Press `s` or type `:settings`, then use Left/Right to open Provider connections.
 - Use Up/Down to reach **Not in use**. Press Enter to expand it and Up/Down to select a profile. Press Enter on the group or a profile to collapse it.
 - Use the keys shown for the selected profile. Press `s` to sign in when offered, `t` to report your return, and `c` to check the connection.
+
+## 6 - ACTIVITY shows outcomes by default.
+
+Surface fingerprint: sha256:cdc93a5ec32348c85fdb474a7c36ba4048b9947785d98eb7fe270cbcfa78561d
+
+- Check the ACTIVITY title to see which view is active. It starts in outcomes.
+- Type `:outcomes` to show all events. Type it again to return to outcomes.

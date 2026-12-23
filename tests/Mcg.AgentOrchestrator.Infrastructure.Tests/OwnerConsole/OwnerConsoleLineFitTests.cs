@@ -18,6 +18,7 @@ public sealed class OwnerConsoleLineFitTests
             new(time.AddSeconds(1), "goal-lifecycle", "11111111", "TaskFailed role=Planner rejection=missing tools.json")]);
         scene.View.ActivityPane.Frame = new Rectangle(0, 0, 200, 5);
         scene.View.BoardPane.Frame = new Rectangle(0, 0, 200, 8);
+        scene.View.ActivityModel.ToggleView(scene.Controller.Model, 200);
         Assert.All(scene.View.ActivityLines, line => { Assert.Contains(title, line); Assert.DoesNotContain("…", line); });
         Assert.Equal(title, scene.View.BoardTable.Rows[0]["TITLE"]);
         scene.View.ActivityPane.SelectedItem = 1;

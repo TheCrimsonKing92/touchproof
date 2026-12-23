@@ -31,6 +31,7 @@ internal static class OwnerConsoleBindings
         Row("follow", "Follow the newest ACTIVITY row; new events keep it selected until you move the selection or scroll (Home in ACTIVITY does the same).", owner: OwnerConsoleCommandOwner.View),
         Row("filter <text>", "Show only ACTIVITY rows whose goal id starts with <text> or whose line contains <text>; filter with no text shows every row.", '/', "Filter ACTIVITY by goal id prefix or text (any pane).", owner: OwnerConsoleCommandOwner.View),
         Row("landings", "Show delivered goals: landing commit, integration kind and acceptance (landings today|30)", 'l', "Show delivered goals (any pane)."),
+        Row("outcomes", "Switch ACTIVITY between outcomes only (the default) and all events, including routine role starts, passes and provider checks.", owner: OwnerConsoleCommandOwner.View),
         Row("gate", "Open the GATE view (gate <goal-id-prefix> opens the gate that goal is in)", 'g', "Open the GATE view (any pane).", owner: OwnerConsoleCommandOwner.View),
         Row(SettingsCommand, "Open Settings. Use Left/Right to switch tabs.", 's', "Open Settings (any pane)."),
         Row(NewsCommand, "Show and acknowledge unseen console changes.", effect: OwnerConsoleEffect.ConsoleLocal),
@@ -63,6 +64,7 @@ internal static class OwnerConsoleBindings
     internal static OwnerConsoleBinding Quit => All.Single(row => row.Scope == OwnerConsoleScope.Global && row.Command == "quit");
     internal static OwnerConsoleBinding Follow => All.Single(row => row.Scope == OwnerConsoleScope.Global && row.Command == "follow");
     internal static OwnerConsoleBinding Filter => All.Single(row => row.Scope == OwnerConsoleScope.Global && row.Command == "filter");
+    internal static OwnerConsoleBinding Outcomes => All.Single(row => row.Scope == OwnerConsoleScope.Global && row.Command == "outcomes");
     internal static OwnerConsoleBinding ProjectScope => All.Single(row => row.Scope == OwnerConsoleScope.Global && row.Command == "scope");
     internal static IEnumerable<OwnerConsoleBinding> Commands => All.Where(row => TopLevel(row.Scope));
     internal static OwnerConsoleBinding? ForDialogKey(OwnerConsoleScope scope, char key, bool ctrl = false) => All.FirstOrDefault(row =>

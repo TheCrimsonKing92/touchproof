@@ -69,7 +69,7 @@ internal sealed class OwnerConsoleRenderCoordinator
         var activityTitle = OwnerConsoleActivityTitle.Title(OwnerConsoleOverflow.Of(
             ActivityLines.Count, _activity.Viewport.Y, _activity.Viewport.Height),
             _activityPane.Following, _layout.ActivityFrame.Frame.Width - OwnerConsoleOverflow.TitleChrome,
-            _activityPane.Filter, _activityPane.TitleStatus);
+            _activityPane.Filter, _activityPane.TitleStatus, _activityPane.View);
         if (_layout.ActivityFrame.Title != activityTitle) _layout.ActivityFrame.Title = activityTitle;
 
         static void SetTitle(FrameView frame, string baseTitle, OwnerConsoleOverflow overflow)
