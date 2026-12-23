@@ -322,6 +322,7 @@ internal static partial class StorageRetentionMaintenance
                 LandedMergeTrainEvidenceRetention.Sweep(orchestratorDirectory, goals, now, decisions);
                 MergeTrainEvidenceRetention.Sweep(orchestratorDirectory, goals, now, decisions);
                 CohortAcceptanceEvidenceRetention.Sweep(orchestratorDirectory, goals, now, decisions);
+                WorkerSandboxTempRetention.Sweep(executionDirectory, goals, now, decisions);
                 var retainedMtpAttemptOwnerKeys = SweepMtpResults(
                     mtpResultsRoot,
                     orchestratorDirectory,
