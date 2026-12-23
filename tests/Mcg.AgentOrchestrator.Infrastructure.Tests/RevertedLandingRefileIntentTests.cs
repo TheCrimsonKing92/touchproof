@@ -97,15 +97,17 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
     }
 
     [Theory]
-    [InlineData(false, SourceBacklogCoverage.Slice)]
-    [InlineData(true, SourceBacklogCoverage.Full)]
-    [InlineData(false, null)]
+    [InlineData(false, SourceBacklogCoverage.Slice, true)]
+    [InlineData(true, SourceBacklogCoverage.Full, true)]
+    [InlineData(false, null, true)]
+    [InlineData(false, SourceBacklogCoverage.Slice, false)]
     public async Task Apply_UsesCompletedBriefAndOrdinaryEpicAndRecordsNewGoalId(
-        bool emptyReusableCommits, SourceBacklogCoverage? sourceCoverage)
+        bool emptyReusableCommits, SourceBacklogCoverage? sourceCoverage, bool briefNamesBacklogItem)
     {
         using var root = new TemporaryDirectory();
         var workspace = CreateRefinedWorkspace(root.Path);
-        var (brief, itemId, intakeEpicId) = await SeedBacklogBrief(workspace);
+        var (backlogBrief, itemId, intakeEpicId) = await SeedBacklogBrief(workspace);
+        var brief = briefNamesBacklogItem ? backlogBrief : Objective;
         var repository = await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)], (itemId, sourceCoverage));
         var sourceBefore = Assert.IsType<GoalSnapshot>(await repository.LoadGoalAsync(new GoalId(SourceId)));
         // Ordinary sibling filing checks the landing journal for a Completed full-coverage owner.

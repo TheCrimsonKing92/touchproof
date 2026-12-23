@@ -56,6 +56,9 @@ internal sealed class RevertedLandingRefileApplier(
             {
                 File.WriteAllText(briefPath, objective);
                 IReadOnlyList<string> arguments = ["goal", "--brief-file", briefPath, "--request-key", requestKey];
+                if (source.SourceBacklogItemId is { } sourceBacklogItemId)
+                    arguments = [.. arguments, "--backlog-item", sourceBacklogItemId];
+
                 var backlogItem = CliCommandHandlers.ResolveSourceBacklogItem(workspace, arguments, objective);
                 if (backlogItem is not null)
                 {
