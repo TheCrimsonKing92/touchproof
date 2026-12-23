@@ -22,8 +22,9 @@ public static class AcceptanceEngineSurfaceRegistry
             // Selection coverage is reached through the verifier's telemetry collaborator.
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceSelectionCoverageInspector",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/FocusedEvidenceManifestChecks",
-            // Remote-first routing is reached through FocusedEvidenceLaneExecution.
+            // Remote routing is reached through FocusedEvidenceLaneExecution.
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteFirstFocusedEvidence",
+            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteFocusedEvidenceShadow",
             // The SSH handle observes runner starts for the remote lane coordinator.
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/SshRemoteLaneHandle",
             // Observed skipped-selection coverage is reached through the verifier and its inspector.
@@ -225,7 +226,6 @@ public static class AcceptanceEngineSurfaceRegistry
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/OwnerProtectedConfigurationPolicy",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/PolicyTestCheckStackDispatch",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteExecutorHealthLedger",
-            "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteFocusedEvidenceShadow",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneCandidateIdentity",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneCoordinator",
             "src/Mcg.AgentOrchestrator.Infrastructure/Workspaces/RemoteLaneEarlyOffer",
