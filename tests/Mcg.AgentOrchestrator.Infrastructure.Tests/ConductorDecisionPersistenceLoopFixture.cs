@@ -16,7 +16,7 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
     private readonly GoalLifecycleEventWriter _writer;
     private int _sweepTick;
     private bool _tickOpen;
-    private Action<AgentOrchestratorKernel>? _advanceStoreBeforeTerminalCheckpoint;
+    private bool _skipTerminalCheckpoint;
     private bool _skipFirstDecisionCheckpoint;
     internal AgentOrchestratorKernel Kernel { get; private set; } = new();
     internal GoalId GoalId { get; private set; } = null!;
@@ -27,9 +27,6 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
     internal int DriverCalls { get; private set; }
     internal bool TerminalizedListObserved { get; private set; }
     internal bool SweepFaultObserved { get; private set; }
-    internal bool DecisionStoredBeforeWakeRecovery { get; private set; }
-    internal bool DecisionStoredBeforeMainSweep { get; private set; }
-    internal bool MainSweepCheckpointedGoal { get; private set; }
 
     internal ConductorDecisionPersistenceLoopFixture(ITestOutputHelper output) : base(output)
     {
@@ -94,13 +91,12 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
             // Model a rejected stale tick using the real Skipped result and production rebase.
             requests = requests.Select(request => request with { RejectConflict = true }).ToArray();
         }
-        if (_advanceStoreBeforeTerminalCheckpoint is { } advanceStore &&
-            requests.Any(request => request.Current.Status == GoalStatus.Completed))
+        if (_skipTerminalCheckpoint && requests.Any(request => request.Current.Status == GoalStatus.Completed))
         {
-            _advanceStoreBeforeTerminalCheckpoint = null;
+            _skipTerminalCheckpoint = false;
             var external = _repository.LoadAsync().GetAwaiter().GetResult();
             external.SetEventWriter(_writer);
-            advanceStore(external);
+            external.RecordGoalPolicyDecision(GoalId, "fixture store advanced before terminal checkpoint");
             _repository.SaveAsync(external).GetAwaiter().GetResult();
             // Force a durable Skipped result at this seam, then apply the production rebase.
             // RejectConflict is controlled here; normal sweep checkpoints do not request it.
@@ -203,14 +199,15 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
     {
         BatchLoopGitRepositoryTemplate.CopyTo(_root);
         Seed(verified: true);
-        if (scenario == "skipped")
-            _advanceStoreBeforeTerminalCheckpoint = external =>
-                external.RecordGoalPolicyDecision(GoalId, "fixture store advanced before terminal checkpoint");
+        _skipTerminalCheckpoint = scenario == "skipped";
         var resolver = new FixedEvidence(GoalId);
         var loop = new ConductorBatchLoop(measuredSweep: current =>
         {
             var reload = Reload();
-            var result = SweepMergeEvidence(current, resolver);
+            var result = TerminalGoalSweep.Run(current, _root, TrunkBranchName.Default, GoalId,
+                integrationEvidenceResolver: resolver,
+                attentionStore: CollaborationItemStore.ForDirectory(_workspace.OrchestratorDirectory),
+                cleanupHooks: new GoalWorktreeCleanupHooks(), orchestratorDirectory: _workspace.OrchestratorDirectory);
             TerminalizedListObserved |= result.ExplicitlyTerminalizedGoalIds.Contains(GoalId);
             if (_sweepTick == 1 && scenario == "fault")
             {
@@ -234,67 +231,6 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
         }
     }
 
-    internal void RunWakeMergeEvidence(string scenario)
-    {
-        BatchLoopGitRepositoryTemplate.CopyTo(_root);
-        Seed(verified: true);
-        if (scenario == "skipped")
-        {
-            // Advance the status independently so the skipped snapshot lacks only the wake decision.
-            _advanceStoreBeforeTerminalCheckpoint = external =>
-                external.CompleteGoal(GoalId, "fixture concurrent completion before terminal checkpoint");
-        }
-
-        var phase = string.Empty;
-        var resolver = new FixedEvidence(GoalId, () => phase == "wake-sweep");
-        using var wake = new TestWakeSignal(waitNumber => waitNumber == 1);
-        var loop = new ConductorBatchLoop(measuredSweep: current =>
-        {
-            if (phase == "sweep" && TerminalizedListObserved)
-                DecisionStoredBeforeMainSweep = HasStoredTerminalizationDecision();
-
-            var reload = Reload();
-            var result = SweepMergeEvidence(current, resolver);
-            if (phase == "wake-sweep")
-            {
-                TerminalizedListObserved = result.ExplicitlyTerminalizedGoalIds.Contains(GoalId);
-                if (TerminalizedListObserved && scenario == "fault")
-                {
-                    SweepFaultObserved = true;
-                    throw new InvalidOperationException("fixture failure after wake sweep terminalization");
-                }
-            }
-            return result with { ReloadBaseline = reload.ReloadBaseline };
-        }, recoverInterruptedDispatches: _ =>
-        {
-            if (phase == "wake-recover-interrupted-dispatches")
-                DecisionStoredBeforeWakeRecovery = HasStoredTerminalizationDecision();
-        }, janitorialPhaseProbe: name => phase = name);
-
-        var policy = ConductorAutonomyPolicy.Conservative;
-        var driver = MakeDriver(getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
-            getRunningCount: () => policy.MaxConcurrentPaidWorkers,
-            tryAcquireEvidenceMutationLease: (_, _) => null);
-        loop.Run(Kernel, driver, policy, Path.Combine(_root, "stop"),
-            maxIterations: 2, watchInterval: TimeSpan.FromMinutes(1), wakeSignal: wake,
-            checkpointGoalTick: (current, ids) =>
-            {
-                if (phase == "persist-sweep-terminalizations" && TerminalizedListObserved && ids.Contains(GoalId))
-                    MainSweepCheckpointedGoal = true;
-                return Checkpoint(current, ids);
-            });
-        Assert.Equal(1, wake.SignaledWaits);
-    }
-
-    private TerminalGoalSweepResult SweepMergeEvidence(AgentOrchestratorKernel kernel, FixedEvidence resolver) =>
-        TerminalGoalSweep.Run(kernel, _root, TrunkBranchName.Default, GoalId,
-            integrationEvidenceResolver: resolver,
-            attentionStore: CollaborationItemStore.ForDirectory(_workspace.OrchestratorDirectory),
-            cleanupHooks: new GoalWorktreeCleanupHooks(), orchestratorDirectory: _workspace.OrchestratorDirectory);
-
-    private bool HasStoredTerminalizationDecision() => StoredGoal().Timeline.Any(entry =>
-        entry.Kind == ProgressKind.GoalPolicyDecision && entry.Message.StartsWith(TerminalizationMessage, StringComparison.Ordinal));
-
     internal ProgressEvent AssertStoredDecision(string message, int expectedTick)
     {
         var stored = Assert.Single(StoredGoal().Timeline.Where(entry =>
@@ -309,13 +245,11 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
 
     public void Dispose() => TryDeleteDirectory(_root);
 
-    private sealed class FixedEvidence(GoalId goalId, Func<bool>? isAvailable = null) : IGoalIntegrationEvidenceResolver
+    private sealed class FixedEvidence(GoalId goalId) : IGoalIntegrationEvidenceResolver
     {
         public bool TryResolve(GoalId requested, out GoalIntegrationEvidence? evidence)
         {
-            evidence = requested == goalId && (isAvailable?.Invoke() ?? true)
-                ? new GoalIntegrationEvidence("fixture-integrate", "fixture-main", "fixture merge")
-                : null;
+            evidence = requested == goalId ? new GoalIntegrationEvidence("fixture-integrate", "fixture-main", "fixture merge") : null;
             return evidence is not null;
         }
     }
