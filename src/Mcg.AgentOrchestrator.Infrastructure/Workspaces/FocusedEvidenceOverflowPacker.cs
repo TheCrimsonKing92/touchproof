@@ -1,10 +1,123 @@
+using Mcg.AgentOrchestrator.Core;
 using FocusedEvidenceFilter = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidenceFilter;
 using FocusedEvidencePlannedCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidencePlannedCheck;
+using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
+using CheckBatchResult = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.CheckBatchResult;
+using TokenKind = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.FocusedEvidenceTokenKind;
+using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class FocusedEvidenceOverflowPacker
 {
+    private const string HostIntegrationExclusion = "Category!=HostIntegration";
+
+    internal sealed record ParallelPlan(string Request, int LaneCount, double SlowestSeconds);
+
+    internal static ParallelPlan? PackParallel(
+        string request, AcceptanceGateEngineSettings settings, string worktreePath,
+        IClassDurationHistory history, out string reason)
+    {
+        reason = "max-shards-1";
+        if (settings.MaxConcurrentShards <= 1)
+            return null;
+
+        reason = "unresolvable-selection";
+        if (!FocusedEvidenceRequestResolver.TryBuildFocusedEvidenceChecks(request, settings, worktreePath,
+                out var checks, out var coverage, out _, history) ||
+            coverage.DroppedSelections is { Count: > 0 } || checks.Count == 0)
+            return null;
+
+        reason = "incompatible-checks";
+        var project = checks[0].Project;
+        if (project is null || checks.Any(check => check.Project != project ||
+                !FocusedEvidenceLaneExecution.IsParallelFocusedEvidenceCheck(check) ||
+                !AcceptanceCheckCommandBuilder.NeedsUnattendedHostIntegrationExclusion(check) ||
+                check.FocusedEvidenceTokens.Count == 0 ||
+                check.FocusedEvidenceTokens.Any(token => token.Kind != TokenKind.Class)))
+            return null;
+
+        var selectors = checks.SelectMany(check => check.FocusedEvidenceTokens)
+            .DistinctBy(token => token.CanonicalToken, StringComparer.Ordinal).ToArray();
+        var matches = checks.SelectMany(check => check.FocusedEvidenceMatchedClasses)
+            .ToLookup(match => match.CanonicalToken, StringComparer.Ordinal);
+        var observedClasses = new HashSet<string>(StringComparer.Ordinal);
+        var weighted = new List<(string Filter, double Seconds)>(selectors.Length);
+        var projectLabel = GoalAcceptanceVerifier.ProjectLabel(project);
+        foreach (var token in selectors)
+        {
+            reason = "unmapped-or-overlapping-class";
+            var names = matches[token.CanonicalToken].SelectMany(match => match.ClassNames)
+                .Distinct(StringComparer.Ordinal).ToArray();
+            if (names.Length == 0 || names.Any(name => !observedClasses.Add(name)))
+                return null;
+
+            reason = "history-incomplete";
+            var seconds = FocusedEvidenceGroupCostModel.Sum(names.Select(name =>
+                history.PredictSeconds(projectLabel + ":" + name)));
+            if (seconds is not { } cost)
+                return null;
+            weighted.Add((token.CanonicalToken, cost));
+        }
+
+        reason = "single-check";
+        if (weighted.Count < 2)
+            return null;
+
+        reason = "bounded-filter-overflow";
+        var lanes = Enumerable.Range(0, Math.Min(settings.MaxConcurrentShards, weighted.Count))
+            .Select(_ => new ParallelLane()).ToArray();
+        foreach (var item in weighted.OrderByDescending(item => item.Seconds).ThenBy(item => item.Filter, StringComparer.Ordinal))
+        {
+            var lane = lanes.Where(lane => lane.Fits(item.Filter))
+                .OrderBy(lane => lane.Seconds).ThenBy(lane => lane.Filters.Count).FirstOrDefault();
+            if (lane is null)
+                return null;
+            lane.Add(item.Filter, item.Seconds);
+        }
+
+        // Make the runner's existing exclusion explicit in each request item. Compatible
+        // positive-only items can merge, whereas these already executable filters stay separate.
+        var populated = lanes.Where(lane => lane.Filters.Count > 0).ToArray();
+        var packedRequest = string.Join("; ", populated.Select(lane => $"{project}:{lane.Filter}"));
+        reason = "packed-selection-changed";
+        if (!FocusedEvidenceRequestResolver.TryBuildFocusedEvidenceChecks(packedRequest, settings, worktreePath,
+                out var packed, out var packedCoverage, out _, history) ||
+            packedCoverage.DroppedSelections is { Count: > 0 } || packed.Count != populated.Length ||
+            packed.Where((check, index) => check.Project != project ||
+                !IsExplicitParallelLane(check) ||
+                !populated[index].Filters.ToHashSet(StringComparer.Ordinal).SetEquals(
+                    check.FocusedEvidenceTokens.Where(token => token.Kind == TokenKind.Class).Select(token => token.CanonicalToken)))
+                .Any())
+            return null;
+
+        return new ParallelPlan(packedRequest, populated.Length, populated.Max(lane => lane.Seconds));
+    }
+
+    internal static bool IsExplicitParallelLane(GoalAcceptanceVerifier.AcceptanceManifestCheck check) =>
+        FocusedEvidenceLaneExecution.IsParallelFocusedEvidenceCheck(check) &&
+        check.FocusedEvidenceTokens.Any(token => token.CanonicalToken.Equals(HostIntegrationExclusion, StringComparison.Ordinal)) &&
+        check.FocusedEvidenceTokens.All(token => token.Kind == TokenKind.Class ||
+            token.CanonicalToken.Equals(HostIntegrationExclusion, StringComparison.Ordinal));
+
+    private sealed class ParallelLane
+    {
+        private int _selectorLength;
+        internal List<string> Filters { get; } = [];
+        internal double Seconds { get; private set; }
+        internal string Filter => $"({string.Join('|', Filters)})&{HostIntegrationExclusion}";
+
+        internal bool Fits(string filter) => _selectorLength + filter.Length + (Filters.Count == 0 ? 0 : 1) +
+            HostIntegrationExclusion.Length + 3 <= GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength;
+
+        internal void Add(string filter, double seconds)
+        {
+            _selectorLength += filter.Length + (Filters.Count == 0 ? 0 : 1);
+            Filters.Add(filter);
+            Seconds += seconds;
+        }
+    }
+
     internal static IReadOnlyList<FocusedEvidencePlannedCheck> Pack(
         IReadOnlyList<(string Target, string Project, FocusedEvidenceFilter? Filter)> compatible,
         string project)
@@ -115,5 +228,99 @@ internal static class FocusedEvidenceOverflowPacker
 
             group.Clear();
         }
+    }
+}
+
+internal static class FocusedEvidenceLaneExecution
+{
+    internal static Task<IReadOnlyList<AcceptanceCheckResult>> RunFocusedEvidenceChecksAsync(
+        GoalAcceptanceVerifier verifier,
+        AcceptanceFocusedRunBinding? binding,
+        string worktreePath,
+        IReadOnlyList<AcceptanceManifestCheck> focusedChecks,
+        GoalId? goalId,
+        int? stableSlotIndex,
+        DotnetBuildEnvironmentLease? stableSlotLease,
+        DotnetBuildEnvironment? executionEnvironment,
+        CancellationToken cancellationToken,
+        bool continueAfterFailure,
+        IAcceptanceRunExecutionContext? executionOwner,
+        GoalId? remoteRoutingGoalId,
+        Action releaseExecutionLock)
+    {
+        var explicitLanes = focusedChecks.Count > 1 && focusedChecks.All(FocusedEvidenceOverflowPacker.IsExplicitParallelLane);
+        var sharedProject = explicitLanes && focusedChecks.All(check => check.Project == focusedChecks[0].Project);
+        var dotnetTestBuildPhase = sharedProject
+            ? new DotnetTestBuildPhase(AcceptanceCheckCommandBuilder.BuildDotnetTestBuildArguments(focusedChecks[0]), cachePlan: null)
+            : AcceptanceDotnetBuildPhase.WithoutAnalyzers(verifier.CreateDotnetTestBuildPhase(
+                worktreePath, focusedChecks, changedFiles: null, PolicyShardPlan.NotApplicable("focused evidence")));
+        dotnetTestBuildPhase.BuildEnvironment = executionEnvironment ?? binding?.Environment;
+        var overrides = verifier.TestOverrides;
+        var shardCoreBudget =
+            overrides.ResolveShardCoreBudgetForTests?.Invoke() ?? Math.Max(1, Environment.ProcessorCount / 2);
+        var shardConcurrencyBudget = explicitLanes
+            ? verifier.EngineSettings.MaxConcurrentShards
+            : Math.Min(verifier.EngineSettings.MaxConcurrentShards, shardCoreBudget);
+
+        async Task<IReadOnlyList<AcceptanceCheckResult>> RunLocal(IReadOnlyList<AcceptanceManifestCheck> checks) =>
+            (await verifier.RunCheckBatchAsync(checks, cacheContext: null, worktreePath, goalId, stableSlotIndex, stableSlotLease,
+                dotnetTestBuildPhase, shardConcurrencyBudget, cancellationToken, continueAfterFailure || explicitLanes,
+                executionOwner).ConfigureAwait(false)).Results;
+
+        if (explicitLanes)
+            return RunLocal(focusedChecks);
+
+        return FocusedEvidenceExecution.RunRoutedChecksAsync(
+            binding, focusedChecks, goalId, remoteRoutingGoalId, executionOwner,
+            RunLocal,
+            (routingGoalId, owner) => RemoteFocusedEvidenceShadow.Start(
+                overrides, verifier.WaitTimeProvider, worktreePath, focusedChecks, routingGoalId, owner, cancellationToken),
+            (routingGoalId, owner, runLocal) => RemoteFirstFocusedEvidence.RunAsync(
+                overrides, verifier.WaitTimeProvider, worktreePath, focusedChecks, routingGoalId, owner, continueAfterFailure, runLocal,
+                cancellationToken, releaseExecutionLock,
+                runTakeoverLocal: async (check, token, claim, superseded) => (await verifier.RunCheckWithPartitionVerdictCacheAsync(
+                    check, null, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, token,
+                    claimExecution: claim, executionSuperseded: superseded).ConfigureAwait(false)).Result));
+    }
+
+    internal static bool IsParallelFocusedEvidenceCheck(AcceptanceManifestCheck check) =>
+        check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase) &&
+        AcceptanceCheckCommandBuilder.UsesMicrosoftTestingPlatform(check) &&
+        !GoalAcceptanceVerifier.TryGetInfrastructurePartitionId(check, out _, out _);
+
+    internal static async Task<CheckBatchResult> RunParallelFocusedEvidenceBatchAsync(
+        GoalAcceptanceVerifier verifier,
+        string resultsPrefix,
+        IReadOnlyList<AcceptanceManifestCheck> checks,
+        string worktreePath,
+        GoalId? goalId,
+        int? stableSlotIndex,
+        DotnetBuildEnvironmentLease? stableSlotLease,
+        DotnetTestBuildPhase? buildPhase,
+        int budget,
+        CancellationToken cancellationToken)
+    {
+        buildPhase ??= AcceptanceDotnetBuildPhase.WithoutAnalyzers(verifier.CreateDotnetTestBuildPhase(
+            worktreePath, checks, changedFiles: null, PolicyShardPlan.NotApplicable("focused evidence")));
+        var batchDirectory = Path.Combine(Path.GetDirectoryName(resultsPrefix)!, $"lanes-{Guid.NewGuid():N}");
+        var groups = AcceptanceDotnetTestBatchScheduler.Group(checks, _ => false);
+        var parts = await AcceptanceDotnetTestBatchScheduler.RunAsync(groups, budget, buildPhase.BuildCompleted.Task,
+            () => buildPhase.Run?.Result.Passed == true,
+            static () => false,
+            static (_, _, _) => throw new InvalidOperationException("A focused evidence batch cannot contain acceptance partitions."),
+            async (check, token) =>
+            {
+                var laneDirectory = Path.Combine(batchDirectory, Guid.NewGuid().ToString("N")[..12]);
+                var result = await verifier.RunCheckWithPartitionVerdictCacheAsync(check, null, worktreePath, goalId,
+                    stableSlotIndex, stableSlotLease, buildPhase, token, testResultsDirectoryOverride: laneDirectory).ConfigureAwait(false);
+                return (new CheckBatchResult([result.Result], result.Retried), false);
+            }, cancellationToken, exclusiveResourceKeys: check => check.ExclusiveResourceKeys).ConfigureAwait(false);
+        return new CheckBatchResult(parts.SelectMany(part => part.Results).ToArray(), parts.Any(part => part.Retried));
+    }
+
+    internal static IReadOnlyDictionary<string, string?> CreateLaneTempEnvironment(string laneDirectory)
+    {
+        var temp = Directory.CreateDirectory(Path.Combine(laneDirectory, "tmp")).FullName;
+        return new Dictionary<string, string?> { ["TEMP"] = temp, ["TMP"] = temp, ["TMPDIR"] = temp };
     }
 }

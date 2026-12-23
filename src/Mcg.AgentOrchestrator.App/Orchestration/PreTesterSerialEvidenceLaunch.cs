@@ -20,7 +20,7 @@ internal sealed class PreTesterSerialEvidenceLaunch(
     {
         var candidateSha = started.CandidateSha;
         var receiptId = selection.ReceiptId;
-        var (exit, detail) = Evaluate(goal, worktreePath, candidateSha, settings, selection, readCost);
+        var (exit, detail, parallelPlan) = Evaluate(goal, worktreePath, candidateSha, settings, selection, readCost);
         if (exit is { } skip)
         {
             // A holder may have published a result before this tick. Observe it without allowing a launch.
@@ -35,11 +35,12 @@ internal sealed class PreTesterSerialEvidenceLaunch(
             return null;
         }
 
-        launchProbe?.Invoke(selection.Request, receiptId);
-        return PreTesterAttemptObservation.Reconcile(goal, policy, selection.Request, candidateSha, context, reconcile);
+        var request = parallelPlan?.Request ?? selection.Request;
+        launchProbe?.Invoke(request, receiptId);
+        return PreTesterAttemptObservation.Reconcile(goal, policy, request, candidateSha, context, reconcile);
     }
 
-    private (PreTesterDeferredEvidenceExit? Exit, string? Detail) Evaluate(
+    private (PreTesterDeferredEvidenceExit? Exit, string? Detail, FocusedEvidenceOverflowPacker.ParallelPlan? Plan) Evaluate(
         Goal goal, string worktreePath, string candidateSha, AcceptanceGateEngineSettings settings,
         PreTesterSelectionMemo.Entry selection,
         Func<string, AcceptanceGateEngineSettings, PreTesterSerialEvidenceCostGuard.Inputs>? readCost)
@@ -47,18 +48,20 @@ internal sealed class PreTesterSerialEvidenceLaunch(
         var overdue = coordinator.CountOverdueFocusedReceiptAttempts(goal.Id, selection.ReceiptId, candidateSha);
         if (overdue >= PreTesterOverdueAttemptCount.Threshold)
             return (PreTesterDeferredEvidenceExit.RepeatedOverdue, FormattableString.Invariant(
-                $"overdue_cancellations={overdue} threshold={PreTesterOverdueAttemptCount.Threshold}"));
+                $"overdue_cancellations={overdue} threshold={PreTesterOverdueAttemptCount.Threshold}"), null);
 
         var inputs = readCost?.Invoke(worktreePath, settings) ??
             PreTesterSerialEvidenceCostGuard.Read(worktreePath, settings, () =>
                 ReadSelectionDeadline(goal, worktreePath, settings, selection));
-        var cost = PreTesterSerialEvidenceCostGuard.Evaluate(selection.Distinct, inputs);
+        var cost = PreTesterSerialEvidenceCostGuard.Evaluate(selection.Distinct, inputs, selection.Request, settings, worktreePath);
         if (!cost.Run)
             return (PreTesterDeferredEvidenceExit.PredictedOverBound, FormattableString.Invariant(
-                $"{cost.Reason}; route=tester-focused-tests full-gate-backstop predicted_seconds={cost.PredictedSeconds:G} bound_seconds={cost.BoundSeconds:G}"));
-        if (cost.Reason is { } reason)
+                $"{cost.Reason}; route=tester-focused-tests full-gate-backstop predicted_seconds={cost.PredictedSeconds:G} bound_seconds={cost.BoundSeconds:G} {PreTesterDeferredEvidenceExitNote.FormatLanePrediction(cost)}"), null);
+        if (cost.ParallelPlan is not null)
+            recordNote(PreTesterDeferredEvidenceExitNote.FormatParallelLanes(cost));
+        else if (cost.Reason is { } reason)
             recordNote(PreTesterDeferredEvidenceExitNote.FormatCostUnavailable(reason));
-        return (null, null);
+        return (null, null, cost.ParallelPlan);
     }
 
     private static FocusedEvidenceDeadlineCaptureStep.Values ReadSelectionDeadline(

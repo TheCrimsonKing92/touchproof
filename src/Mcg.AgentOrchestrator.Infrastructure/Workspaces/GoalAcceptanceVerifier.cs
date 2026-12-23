@@ -308,10 +308,12 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     internal SourceRevertedEvidenceContinuation? SourceRevertedContinuation { get; init; }
     private string IntegrationBranch => _executionContext?.IntegrationBranch ?? TrunkBranchName.Default;
     private readonly AcceptanceInvocationContext? _invocationContext;
+    private string? _focusedLaneResultsDirectory;
     private AcceptanceLaneWaitCollector.Occurrence? _laneWait;
     internal TimeProvider WaitTimeProvider => _timeProvider;
     private AcceptanceLaneWaitCollector? LaneWaitCollector => _executionContext?.GetLaneWaitCollector(_timeProvider);
     private readonly GoalAcceptanceVerifierTestOverrides _testOverrideSource, _testOverrides;
+    internal GoalAcceptanceVerifierTestOverrides TestOverrides => _testOverrides;
     private GoalAcceptanceBuildLockRemediation BuildLockRemediation => new(this, _testOverrides, _timeProvider);
     // Injected runners return only CommandResult; missing TRX remains a typed compatibility signal for that seam.
     private readonly bool _requiresTestTelemetryReceipt;
@@ -448,7 +450,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     private string? AcceptanceAttemptResultsPrefix => _executionContext is AcceptanceAttemptExecutionOwner attemptOwner
         ? attemptOwner.ArtifactResultsPrefix
         : _executionContext?.ResultsPrefix;
-    private AcceptanceGateEngineSettings EngineSettings =>
+    internal AcceptanceGateEngineSettings EngineSettings =>
         _executionContext?.Settings ?? new AcceptanceGateEngineSettings();
     public static string ComputeEffectiveAcceptancePlanIdentity(
         string worktreePath,
@@ -1174,8 +1176,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             armContext => FocusedEvidenceExecution.BindFocusedArmRouting(
                 new GoalAcceptanceVerifier(this, armContext).RunFocusedEvidenceArmAsync, remoteRoutingGoalId),
             (path, checks, buildGoalId, slotIndex, lease, environment, token, keepGoing, owner) =>
-                RunFocusedEvidenceChecksAsync(path, checks, buildGoalId, slotIndex, lease, environment, token,
-                    keepGoing, owner, remoteRoutingGoalId),
+                FocusedEvidenceLaneExecution.RunFocusedEvidenceChecksAsync(this, _executionContext?.FocusedRunBinding,
+                    path, checks, buildGoalId, slotIndex, lease, environment, token, keepGoing, owner, remoteRoutingGoalId,
+                    () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(lease)),
             CaptureLimitDetail,
             arm, sha, worktreePath, goalId, focusedChecks, coverage, stableSlotIndex, stableSlotLease,
             executionEnvironment, cancellationToken, continueAfterFailure, executionOwner, armContextApplied);
@@ -1217,45 +1220,13 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         return trimmed.Length <= 500 ? trimmed : trimmed[..500];
     }
 
-    private Task<IReadOnlyList<AcceptanceCheckResult>> RunFocusedEvidenceChecksAsync(
-        string worktreePath,
-        IReadOnlyList<AcceptanceManifestCheck> focusedChecks,
-        GoalId? goalId,
-        int? stableSlotIndex,
-        DotnetBuildEnvironmentLease? stableSlotLease,
-        DotnetBuildEnvironment? executionEnvironment,
-        CancellationToken cancellationToken,
-        bool continueAfterFailure,
-        IAcceptanceRunExecutionContext? executionOwner,
-        GoalId? remoteRoutingGoalId)
-    {
-        var dotnetTestBuildPhase = AcceptanceDotnetBuildPhase.WithoutAnalyzers(CreateDotnetTestBuildPhase(
-            worktreePath, focusedChecks, changedFiles: null, PolicyShardPlan.NotApplicable("focused evidence")));
-        dotnetTestBuildPhase.BuildEnvironment = executionEnvironment ?? _executionContext?.FocusedRunBinding?.Environment;
-        var shardCoreBudget =
-            _testOverrides.ResolveShardCoreBudgetForTests?.Invoke() ?? Math.Max(1, Environment.ProcessorCount / 2);
-        var shardConcurrencyBudget = Math.Min(EngineSettings.MaxConcurrentShards, shardCoreBudget);
-        return FocusedEvidenceExecution.RunRoutedChecksAsync(
-            _executionContext?.FocusedRunBinding, focusedChecks, goalId, remoteRoutingGoalId, executionOwner,
-            async checks => (await RunCheckBatchAsync(checks, cacheContext: null, worktreePath, goalId, stableSlotIndex, stableSlotLease,
-                dotnetTestBuildPhase, shardConcurrencyBudget, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false)).Results,
-            (routingGoalId, owner) => RemoteFocusedEvidenceShadow.Start(
-                _testOverrides, _timeProvider, worktreePath, focusedChecks, routingGoalId, owner, cancellationToken),
-            (routingGoalId, owner, runLocal) => RemoteFirstFocusedEvidence.RunAsync(
-                _testOverrides, _timeProvider, worktreePath, focusedChecks, routingGoalId, owner, continueAfterFailure, runLocal,
-                cancellationToken, () => ReleaseStableSlotExecutionLockUnlessCoverageHoldActive(stableSlotLease),
-                runTakeoverLocal: async (check, token, claim, superseded) => (await RunCheckWithPartitionVerdictCacheAsync(
-                    check, null, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, token,
-                    claimExecution: claim, executionSuperseded: superseded).ConfigureAwait(false)).Result));
-    }
-
     private static bool ShouldStopAfterFailedCheck(
         AcceptancePartitionVerdictCache? cacheContext,
         AcceptanceManifestCheck check) =>
         cacheContext is null ||
         !TryGetInfrastructurePartitionId(check, out _, out _);
 
-    private async Task<CheckBatchResult> RunCheckBatchAsync(
+    internal async Task<CheckBatchResult> RunCheckBatchAsync(
         IReadOnlyList<AcceptanceManifestCheck> batchChecks,
         AcceptancePartitionVerdictCache? cacheContext,
         string worktreePath,
@@ -1292,6 +1263,16 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             return await RunOverlappedDotnetTestBatchAsync(batchChecks, cacheContext, worktreePath,
                 goalId, stableSlotIndex!.Value, stableSlotLease!, dotnetTestBuildPhase!,
                 maxConcurrentShards, cancellationToken, continueAfterFailure).ConfigureAwait(false);
+        // A nested gate's caller already accounts for its serial test host.
+        if (continueAfterFailure && maxConcurrentShards > 1 && batchChecks.Count > 1 &&
+            (_testOverrides.ShardPermitRootForTests is not null || string.IsNullOrEmpty(
+                Environment.GetEnvironmentVariable(TempRootApparatusLossReceiptStore.GateInvocationIdVariable))) &&
+            ClassifyShardPermitLaneClass(_executionContext) == GateShardLaneClass.Evidence &&
+            batchChecks.All(FocusedEvidenceLaneExecution.IsParallelFocusedEvidenceCheck))
+            return await FocusedEvidenceLaneExecution.RunParallelFocusedEvidenceBatchAsync(this, _executionContext!.ResultsPrefix,
+                batchChecks, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, maxConcurrentShards,
+                cancellationToken).ConfigureAwait(false);
+
         var useParallelScheduler = stableSlotIndex.HasValue && stableSlotLease is not null && maxConcurrentShards > 1;
         if (!useParallelScheduler && batchChecks.Any(check => check.SelectedCosts is not null))
             batchChecks = AcceptanceDotnetTestBatchScheduler.Group(batchChecks, check => TryGetInfrastructurePartitionId(check, out _, out _))
@@ -1372,7 +1353,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         AcceptanceGateLaneProgress.EmitShardTimingProgress(goalId, phase, target, slotIndex, elapsed,
             concurrentShardCount, storageRoot, progressSink, result);
 
-    private Task<(AcceptanceCheckResult Result, bool Retried)> RunCheckWithPartitionVerdictCacheAsync(
+    internal Task<(AcceptanceCheckResult Result, bool Retried)> RunCheckWithPartitionVerdictCacheAsync(
         AcceptanceManifestCheck check,
         AcceptancePartitionVerdictCache? cacheContext,
         string worktreePath,
@@ -1519,7 +1500,10 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     {
         ThrowIfGateCancellationRequested(cancellationToken);
         var invocation = invocationOverride ?? AllocateTestTelemetryInvocation(check);
-        var invocationVerifier = new GoalAcceptanceVerifier(this, invocation);
+        var invocationVerifier = new GoalAcceptanceVerifier(this, invocation)
+        {
+            _focusedLaneResultsDirectory = testResultsDirectoryOverride
+        };
         if (check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase))
             invocationVerifier._laneWait = LaneWaitCollector?.BindLocal(check.Name, invocation);
         var invocationTask = AcceptanceGateCancellationMonitor.RunAsync(
@@ -3175,7 +3159,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
 
     internal static string FilterTestFileDiffSections(string diff) => TestTamperAnalysis.FilterTestFileDiffSections(diff);
 
-    private DotnetTestBuildPhase CreateDotnetTestBuildPhase(
+    internal DotnetTestBuildPhase CreateDotnetTestBuildPhase(
         string worktreePath,
         IReadOnlyList<AcceptanceManifestCheck> checks,
         IReadOnlyList<string>? changedFiles,
@@ -3445,26 +3429,36 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         Action<Func<TimeSpan, bool>>? completeOwnedInvocation = null)
     {
         var result = _requiresTestTelemetryReceipt
-            ? await AcceptanceProcessRunner.RunProcessAsync(
+            ? await AcceptanceCheckProcessInvoker.RunAsync(
                 arguments,
                 workingDirectory,
                 timeout,
                 forceUtf8ConsoleOutput: false,
                 cancellationToken,
-                timeoutSignal: timeoutSignal,
-                heartbeatContext: heartbeatContext,
-                progressSink: EmitGateProgress,
-                engineSettings: EngineSettings,
-                attemptResultsPrefix: AcceptanceAttemptResultsPrefix,
-                gateInvocationId: _executionContext?.RunId,
-                apparatusReceiptPath: _executionContext?.ApparatusReceiptPath,
-                heartbeatInterval: _testOverrides.HeartbeatInterval, progressInterval: _testOverrides.ProgressInterval,
-                capturePublicationInterval: _testOverrides.CapturePublicationInterval,
-                stopOnCaptureLimit: StopsOnCaptureLimit(heartbeatContext),
-                resolveBareCommand: resolveBareCommand,
-                commandEnvironment: commandEnvironment,
-                suppressDiagnosticCaptures: suppressDiagnosticCaptures,
-                completeOwnedInvocation: completeOwnedInvocation).ConfigureAwait(false)
+                timeoutSignal,
+                registrationIdentityReader: null,
+                new AcceptanceProcessRequest
+                {
+                    HeartbeatContext = heartbeatContext,
+                    ProgressSink = EmitGateProgress,
+                    EngineSettings = EngineSettings,
+                    HostTestSettings = LaneSlotTimingReader.PathForArguments(arguments, workingDirectory) is null ? null :
+                        AcceptanceGatePhaseAccountant.CurrentHostTestSettings?.ForLocal(heartbeatContext.CurrentTarget),
+                    AttemptResultsPrefix = AcceptanceAttemptResultsPrefix,
+                    GateInvocationId = _executionContext?.RunId,
+                    ApparatusReceiptPath = _executionContext?.ApparatusReceiptPath,
+                    HeartbeatInterval = _testOverrides.HeartbeatInterval,
+                    ProgressInterval = _testOverrides.ProgressInterval,
+                    CapturePublicationInterval = _testOverrides.CapturePublicationInterval,
+                    StopOnCaptureLimit = StopsOnCaptureLimit(heartbeatContext),
+                    ResolveBareCommand = resolveBareCommand,
+                    CommandEnvironment = commandEnvironment,
+                    SuppressDiagnosticCaptures = suppressDiagnosticCaptures || commandEnvironment is not null,
+                    CompleteOwnedInvocation = completeOwnedInvocation,
+                    CaptureTestHostStacks = heartbeatContext.CaptureTestHostStacks,
+                    ChildEnvironmentOverrides = heartbeatContext.CaptureTestHostStacks && _focusedLaneResultsDirectory is { } laneDirectory
+                        ? FocusedEvidenceLaneExecution.CreateLaneTempEnvironment(laneDirectory) : null
+                }).ConfigureAwait(false)
             : await _runner(arguments, workingDirectory, timeout, cancellationToken).ConfigureAwait(false);
         if (!_requiresTestTelemetryReceipt)
             completeOwnedInvocation?.Invoke(static _ => true); // The injected runner has no owned process.
@@ -3472,6 +3466,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             ? result with { LaneToolResolution = new() }
             : result;
     }
+
     private GateHeartbeatContext CreateGateHeartbeatContext(
         AcceptanceManifestCheck check,
         string[] arguments,
@@ -3809,7 +3804,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         DotnetBuildEnvironmentLease Lease,
         DotnetTestBuildPhase? BuildPhase);
 
-    private sealed record CheckBatchResult(
+    internal sealed record CheckBatchResult(
         IReadOnlyList<AcceptanceCheckResult> Results,
         bool Retried,
         AcceptanceLaneEarlyStop? EarlyStop = null);
