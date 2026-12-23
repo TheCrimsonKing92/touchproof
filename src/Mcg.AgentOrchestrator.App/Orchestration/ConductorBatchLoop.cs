@@ -955,23 +955,21 @@ internal sealed partial class ConductorBatchLoop
         TerminalGoalSweepResult? Sweep() =>
             _sweep(kernel, ProtectedOperatorIntentGoalIds(kernel, checkpointHeldGoals), !drain.IsDraining);
 
-        TimeSpan? ReconcilePendingWakeMaintenance(int tick, List<string> timingLines, ConductorTickStepLedger? ledger = null)
+        (TimeSpan? Elapsed, IReadOnlyCollection<GoalId> TerminalizedGoalIds) ReconcilePendingWakeMaintenance(
+            int tick, List<string> timingLines, ConductorTickStepLedger? ledger = null)
         {
-            if (pendingWakeMaintenanceKind is not { } kind) return null;
+            if (pendingWakeMaintenanceKind is not { } kind) return (null, []);
             pendingWakeMaintenanceKind = null;
-
+            var wakeBaseline = GoalKernelChange.CaptureAll(kernel);
             var wakeSweepClock = ledger is null ? null : StartDiagnosticTimer();
             ledger?.EnterPhase(WakeSweepPhase);
-            try
-            {
-                RunJanitorialPhase(kind, tick, Sweep);
-            }
-            finally
-            {
-                wakeSweepClock?.Stop();
-                ledger?.LeavePhase();
-            }
+            var wakeResult = RunJanitorialPhase(kind, tick, Sweep);
+            wakeSweepClock?.Stop();
+            ledger?.LeavePhase();
 
+            var terminalizedGoalIds = RunJanitorialPhase(
+                kind.Replace("-sweep", "-persist-sweep-terminalizations", StringComparison.Ordinal), tick, () => PersistSweepTerminalizations(
+                    wakeResult, kernel, checkpointGoalTick, persistGoalTick, checkpointHeldGoals, tick, timingLines, busyWriteDelay, wakeBaseline)) ?? [];
             RunJanitorialPhase(kind.Replace("-sweep", "-recover-interrupted-dispatches", StringComparison.Ordinal), tick, () =>
             {
                 _recoverInterruptedDispatches(kernel);
@@ -980,7 +978,7 @@ internal sealed partial class ConductorBatchLoop
             TryPersistCheckpoint(persistTick, persistGoalTick, kernel, tick, onlyGoalId,
                 kind, timingLines, busyWriteDelay,
                 checkpointGoalTick: checkpointGoalTick, checkpointHeldGoalIds: checkpointHeldGoals);
-            return wakeSweepClock?.Elapsed;
+            return (wakeSweepClock?.Elapsed, terminalizedGoalIds);
         }
 
         IReadOnlyList<string> HomeBuildBlockers() => ProjectConductorIdleCheck.ReadBlockers(
@@ -1212,8 +1210,8 @@ internal sealed partial class ConductorBatchLoop
                 preTickTimingLines.Add(FormatPhaseTiming(nextTick, "operator-intent", intentBoundaryClock.Elapsed,
                     $"operator_intent_steps={_stepLedger.FormatPhaseSteps("operator-intent", ConductorTickStepLedger.OperatorIntentNames)} operator_intent_root_wall={_stepLedger.FormatPhaseRootWall("operator-intent", intentBoundaryClock.Elapsed).Steps}",
                     cpuMs: CpuDeltaMs(intentBoundaryCpuStart, ReadProcessCpu())));
-            var wakeSweepDetail = FormatWakeSweepTiming(
-                ReconcilePendingWakeMaintenance(nextTick, preTickTimingLines, _stepLedger));
+            var (wakeSweepElapsed, wakeTerminalizedGoalIds) = ReconcilePendingWakeMaintenance(nextTick, preTickTimingLines, _stepLedger);
+            var wakeSweepDetail = FormatWakeSweepTiming(wakeSweepElapsed);
             var preSweepBaseline = GoalKernelChange.CaptureAll(kernel);
             TerminalGoalJournalMetadataCache.BeginMeasurement();
             _janitorialPhases.BeginSweep();
@@ -1237,6 +1235,8 @@ internal sealed partial class ConductorBatchLoop
                     HandleLandingRelaunch(nextTick, recovered.Receipt, recovered.ChangedFilesAvailable);
                 return true;
             }, isolateFailures: false);
+            if (wakeTerminalizedGoalIds.Count > 0)
+                sweepTerminalizedGoalIds = ConductorTickStepLedger.Measure("merge-sweep-terminalized-goal-ids", () => sweepTerminalizedGoalIds.Union(wakeTerminalizedGoalIds).ToArray());
             RunJanitorialPhase("recover-interrupted-dispatches", nextTick, () =>
             {
                 _recoverInterruptedDispatches(kernel);
