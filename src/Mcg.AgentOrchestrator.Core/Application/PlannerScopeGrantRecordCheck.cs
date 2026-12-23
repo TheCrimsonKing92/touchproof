@@ -7,7 +7,7 @@ internal static class PlannerScopeGrantRecordCheck
     private const string UnquotedListPath = @"[\w.+-]*(?:[/\\][\w.+-]*)+";
     private const string ListEntry = @"(?:`[^`]+`|" + UnquotedListPath + ")";
     private static readonly Regex ExplicitPathList = new(
-        @"\A(?:(?<verb>(?:add(?:\s+to\s+scope)?|scope\s+adds?):?|" +
+        @"\A(?:(?:(?:add(?:\s+to\s+scope)?|scope\s+adds?):?|" +
         @"add\s+(?:these\s+)?files?\s+to\s+(?:the\s+)?scope:)\s+|[-+*]\s+)?" +
         @"(?<paths>" + ListEntry + @"(?:\s*(?:,\s*(?:and\s+)?|\band\s+)" + ListEntry + @")*)" +
         @"(?:\s+(?:to\s+(?:the\s+)?scope|for|because)\b.*|[!?]?)\z",
@@ -63,7 +63,7 @@ internal static class PlannerScopeGrantRecordCheck
             foreach (Match entry in ListPathSpelling.Matches(paths.Value))
             {
                 if (entry.Groups["bare"] is { Success: true } bare)
-                    yield return list.Groups["verb"].Success && paths.Index + bare.Index + bare.Length == list.Length
+                    yield return paths.Index + bare.Index + bare.Length == list.Length
                         ? bare.Value.TrimEnd('.')
                         : bare.Value;
             }

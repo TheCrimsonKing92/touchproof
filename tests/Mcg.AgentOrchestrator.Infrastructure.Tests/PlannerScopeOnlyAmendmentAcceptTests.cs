@@ -84,6 +84,8 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     [InlineData("Add `src/Existing.cs` and `tests/ScopedAnswer.cs` to Scope.")]
     [InlineData("Add `tests/New.cs` to Scope for input/output coverage.")]
     [InlineData("Add these files to Scope: tests/New.cs and `src/Existing.cs` for input/output coverage.")]
+    [InlineData("Scope adds\n- tests/New.cs.")]
+    [InlineData("Scope adds\ntests/New.cs.")]
     public void Recording_a_scope_grant_with_a_new_file_and_a_criterion_replacement_leaves_each_request_open(string proposal)
     {
         const string declaredOnly = "Add `src/Existing.cs` to Scope.";

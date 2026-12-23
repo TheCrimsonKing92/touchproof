@@ -283,6 +283,8 @@ public sealed class PlannerBriefAmendmentRequestTests
     [Xunit.InlineData("Add `src/Existing.cs` and tests/New.cs to Scope.")]
     [Xunit.InlineData("Add `tests/New.cs` to Scope for input/output coverage.")]
     [Xunit.InlineData("Add these files to Scope: tests/New.cs and `src/Existing.cs` for input/output coverage.")]
+    [Xunit.InlineData("Scope adds\n- tests/New.cs.")]
+    [Xunit.InlineData("Scope adds\ntests/New.cs.")]
     public void Dispatch_batch_records_both_a_scope_grant_with_a_new_file_and_a_criterion_replacement(string proposal)
     {
         var (kernel, goal, planner) = RecordDispatchBatch(proposal);
