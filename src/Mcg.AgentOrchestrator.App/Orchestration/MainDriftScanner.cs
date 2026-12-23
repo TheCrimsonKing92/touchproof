@@ -51,9 +51,11 @@ internal sealed class MainDriftScanner
         var conflictPaths = ReadConflictPaths();
         var goalPatch = ReadGit("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
             "--default-prefix", "-U1000000", mergeBase, goal, "--", "*.cs");
-        var removed = FindRemovedDeclarations(goalPatch);
+        var (removed, changed) = FindChangedDeclarations(goalPatch);
+        var candidates = removed.Union(changed).ToLookup(declaration => declaration.Symbol.Name, StringComparer.Ordinal);
         var collisions = new HashSet<MainDriftSymbolCollision>();
-        if (removed.Count > 0)
+        var overlaps = new HashSet<MainDriftSymbolOverlap>();
+        if (candidates.Count > 0)
         {
             var mainPatches = ReadGit("log", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
                 "--default-prefix", "--no-notes", "--no-decorate", "--no-show-signature", "--diff-merges=off",
@@ -62,12 +64,17 @@ internal sealed class MainDriftScanner
             {
                 var added = patch.Lines.Where(line => line.Kind == '+').ToArray();
                 if (patch.NewPath is not { } path || !added.Any(line =>
-                        Identifiers.Matches(line.Text).Any(word => removed.Contains(word.Value.TrimStart('@')))))
+                        Identifiers.Matches(line.Text).Any(word => candidates.Contains(word.Value.TrimStart('@')))))
                     continue;
 
                 var source = ReadSource(ReadGit("show", $"{patch.Commit}:{path}"));
-                foreach (var reference in FindReferences(source, added, removed))
-                    collisions.Add(new MainDriftSymbolCollision(reference.Symbol.Name, reference.Path, patch.Commit, path));
+                foreach (var reference in FindReferences(source, added, candidates))
+                {
+                    if (removed.Contains(reference))
+                        collisions.Add(new MainDriftSymbolCollision(reference.Symbol.Name, reference.Path, patch.Commit, path));
+                    if (changed.Contains(reference))
+                        overlaps.Add(new MainDriftSymbolOverlap(reference.Symbol.Name, reference.Path, patch.Commit, path));
+                }
             }
         }
 
@@ -76,6 +83,11 @@ internal sealed class MainDriftScanner
             .ThenBy(collision => collision.GoalPath, StringComparer.Ordinal)
             .ThenBy(collision => collision.MainCommit, StringComparer.Ordinal)
             .ThenBy(collision => collision.MainPath, StringComparer.Ordinal)
+            .ToArray(), overlaps
+            .OrderBy(overlap => overlap.Identifier, StringComparer.Ordinal)
+            .ThenBy(overlap => overlap.GoalPath, StringComparer.Ordinal)
+            .ThenBy(overlap => overlap.MainCommit, StringComparer.Ordinal)
+            .ThenBy(overlap => overlap.MainPath, StringComparer.Ordinal)
             .ToArray());
 
         string ReadGit(params string[] args)
@@ -142,31 +154,49 @@ internal sealed class MainDriftScanner
         }
     }
 
-    private static ILookup<string, RemovedDeclaration> FindRemovedDeclarations(string goalPatch)
+    private static (HashSet<GoalDeclaration> Removed, HashSet<GoalDeclaration> Changed)
+        FindChangedDeclarations(string goalPatch)
     {
-        var before = new HashSet<RemovedDeclaration>();
+        var before = new HashSet<GoalDeclaration>();
         var after = new HashSet<Symbol>();
+        var changed = new HashSet<GoalDeclaration>();
         foreach (var patch in ReadPatches(goalPatch))
         {
             if (patch.OldPath is { } oldPath)
+                Collect(patch, oldPath, '-', '+');
+            if (patch.NewPath is { } newPath)
+                Collect(patch, newPath, '+', '-');
+        }
+        before.RemoveWhere(declaration => after.Contains(declaration.Symbol));
+        return (before, changed);
+
+        void Collect(Patch patch, string path, char changedKind, char otherKind)
+        {
+            var lines = patch.Lines.Where(line => line.Kind != otherKind).ToArray();
+            var source = ReadSource(string.Join('\n', lines.Select(line => line.Text)));
+            var lineIndex = 0;
+            var lineEnd = source.Code.IndexOf('\n');
+            foreach (var declaration in source.Declarations)
             {
-                var oldSource = string.Join('\n', patch.Lines.Where(line => line.Kind != '+').Select(line => line.Text));
-                foreach (var declaration in ReadSource(oldSource).Declarations)
-                    before.Add(new RemovedDeclaration(declaration.Symbol, oldPath));
-            }
-            if (patch.NewPath is not null)
-            {
-                var newSource = string.Join('\n', patch.Lines.Where(line => line.Kind != '-').Select(line => line.Text));
-                foreach (var declaration in ReadSource(newSource).Declarations)
+                while (lineEnd >= 0 && lineEnd < declaration.Offset)
+                {
+                    lineIndex++;
+                    lineEnd = source.Code.IndexOf('\n', lineEnd + 1);
+                }
+
+                var entry = new GoalDeclaration(declaration.Symbol, path);
+                if (lines[lineIndex].Kind == changedKind)
+                    changed.Add(entry);
+                if (changedKind == '-')
+                    before.Add(entry);
+                else
                     after.Add(declaration.Symbol);
             }
         }
-        return before.Where(declaration => !after.Contains(declaration.Symbol))
-            .ToLookup(declaration => declaration.Symbol.Name, StringComparer.Ordinal);
     }
 
-    private static IEnumerable<RemovedDeclaration> FindReferences(
-        SourceFile source, PatchLine[] added, ILookup<string, RemovedDeclaration> removed)
+    private static IEnumerable<GoalDeclaration> FindReferences(
+        SourceFile source, PatchLine[] added, ILookup<string, GoalDeclaration> candidates)
     {
         var declarations = source.Declarations.Select(declaration => declaration.Offset).ToHashSet();
         var lineNumber = 1;
@@ -188,7 +218,7 @@ internal sealed class MainDriftScanner
                 var offset = start + word.Index;
                 if (declarations.Contains(offset))
                     continue;
-                foreach (var candidate in removed[word.Value.TrimStart('@')])
+                foreach (var candidate in candidates[word.Value.TrimStart('@')])
                 {
                     if (RefersToOldLocation(source, offset, candidate.Symbol))
                         yield return candidate;
@@ -375,7 +405,7 @@ internal sealed class MainDriftScanner
     private readonly record struct PatchLine(char Kind, int Number, string Text);
     private readonly record struct Symbol(string Name, string Owner, bool IsTopLevelType);
     private readonly record struct Declaration(Symbol Symbol, int Offset);
-    private readonly record struct RemovedDeclaration(Symbol Symbol, string Path);
+    private readonly record struct GoalDeclaration(Symbol Symbol, string Path);
     private sealed record Frame(string Name, bool IsType, int Start, string[] Bases);
     private sealed record TypeScope(string Name, int Start, int End, string[] Bases);
     private sealed record SourceFile(string Code, List<Declaration> Declarations, List<TypeScope> Types, string[] StaticImports);

@@ -9,6 +9,8 @@ using LiveGateOccupant = Mcg.AgentOrchestrator.Infrastructure.GateLoadContextPro
 public sealed class OwnerConsoleGateLayoutTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.UnixEpoch.AddHours(2);
+    private const string OperatorAttempt = "operator-gate-19700101014200000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private const string FirstLane = "running-a-11111111";
     private static readonly LiveGateOccupant Main = new(4101, null, 0, TimeSpan.Zero,
         RunClass: GateHeartbeatRunClass.Acceptance, RunId: MainFullVerificationRunner.RunId("d9cae13c3"));
     private static readonly LiveGateOccupant Train = new(4102, null, 1, TimeSpan.Zero,
@@ -67,6 +69,151 @@ public sealed class OwnerConsoleGateLayoutTests
         const string id = "11111111111111111111111111111111";
         var gate = Assert.IsType<OwnerConsoleGateProgress>(LoadGateProgress(staleMember ? id : null));
         Assert.Equal(staleMember, gate.ForMember(id) is { Live: true });
+        Assert.Equal("waiting for gate (1st in queue) behind main verification, 17m in", await WaitingStage(gate, id, held));
+    }
+
+    [Fact]
+    public void MainVerificationPane_RendersOperatorAttemptLaneProgress()
+    {
+        WithGateProgress((load, directory) =>
+        {
+            using var probe = ProbeMainVerification(directory);
+            WriteLane(HeartbeatPath(directory), "infrastructure tests: Running A: shard 1");
+            WriteLane(HeartbeatPath(directory, "running-b-22222222"), "Running B");
+            WriteLane(HeartbeatPath(directory, "passed-33333333"), "Passed lane", "completed", 0);
+            WriteLane(HeartbeatPath(directory, "failed-44444444"), "Failed lane", "timed-out");
+            WriteLane(HeartbeatPath(directory, "foreign-lane-55555555"), "Foreign lane",
+                runId: MainFullVerificationRunner.RunId("abcdef012"));
+            WriteLane(Path.Combine(directory, "operator-gate-19700101014300000-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" +
+                ".other-attempt-66666666.gate-heartbeat.json"), "Other attempt");
+
+            var gate = Assert.IsType<OwnerConsoleGateProgress>(load());
+            var lines = Render(gate, 120, expanded: true);
+            Assert.StartsWith("GATE main verification d9cae13c | elapsed 17m", lines[0]);
+            Assert.Contains("lanes 2/5", lines);
+            Assert.Contains(lines, line => line.Contains("estimate", StringComparison.Ordinal) &&
+                line.EndsWith("~5m left", StringComparison.Ordinal));
+            Assert.Contains(lines, line => line.StartsWith(" > Running A", StringComparison.Ordinal));
+            Assert.Contains(lines, line => line.StartsWith(" > Running B", StringComparison.Ordinal));
+            Assert.Contains(lines, line => line.StartsWith(" . Queued lane", StringComparison.Ordinal));
+            Assert.Contains(lines, line => line.StartsWith(" + Passed lane", StringComparison.Ordinal));
+            Assert.Contains(lines, line => line.StartsWith(" x Failed lane", StringComparison.Ordinal));
+            Assert.DoesNotContain(lines, line => line.Contains("Foreign lane", StringComparison.Ordinal) ||
+                line.Contains("Other attempt", StringComparison.Ordinal));
+            return true;
+        }, includeLanePlan: true);
+    }
+
+    [Fact]
+    public void MainVerificationPane_NeverRendersIdleOrAlsoOnHost()
+    {
+        WithGateProgress((load, directory) =>
+        {
+            using var probe = ProbeMainVerification(directory);
+            WriteLane(HeartbeatPath(directory), "Running A");
+            var gate = Assert.IsType<OwnerConsoleGateProgress>(load());
+            foreach (var width in new[] { 80, 120 })
+            {
+                var lines = Render(gate, width);
+                Assert.Contains("GATE main verification d9cae13c | elapsed 17m", lines);
+                Assert.All(lines, AssertMainVerificationPlacement);
+            }
+            foreach (var compact in new[] { false, true })
+            {
+                var status = OwnerConsoleGateFormatter.StatusSegment(gate, compact);
+                Assert.Contains("main verification d9cae13c", status);
+                AssertMainVerificationPlacement(status);
+            }
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task GoalGateAndMainVerification_PaneHeaderAndWaitingRowNameBoth()
+    {
+        var gate = WithGateProgress((load, directory) =>
+        {
+            using var probe = ProbeMainVerification(directory, GoalGate);
+            WriteLane(HeartbeatPath(directory), "Running A");
+            return Assert.IsType<OwnerConsoleGateProgress>(load());
+        }, GoalGate.GoalId);
+
+        var lines = Render(gate, 120);
+        Assert.Contains("GATE solo | elapsed 2m", lines);
+        Assert.Contains("GATE main verification d9cae13c | elapsed 17m", lines);
+        Assert.Contains(lines, line => line.StartsWith(" > Running A", StringComparison.Ordinal));
+        Assert.All(lines, AssertMainVerificationPlacement);
+        var status = OwnerConsoleGateFormatter.StatusSegment(gate);
+        Assert.Contains("main verification d9cae13c", status);
+        Assert.Contains("solo 1028", status);
+        var stage = await WaitingStage(gate, "11111111111111111111111111111111");
+        Assert.Contains("behind main verification, 17m in", stage);
+        Assert.Contains("behind 10286051", stage);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("unreadable")]
+    [InlineData("empty")]
+    [InlineData("garbage")]
+    [InlineData("partial")]
+    [InlineData("mixed")]
+    public void MainVerificationPane_DegradedHeartbeats_KeepOccupantAndDoNotThrow(string condition)
+    {
+        WithGateProgress((load, directory) =>
+        {
+            using var probe = ProbeMainVerification(directory);
+            var path = HeartbeatPath(directory);
+            using (ArrangeDegradedHeartbeat(directory, path, condition))
+            {
+                var gate = Assert.IsType<OwnerConsoleGateProgress>(load());
+                const string status = "gate: main verification d9cae13c 17m";
+                Assert.Equal(status, OwnerConsoleGateFormatter.StatusSegment(gate));
+                var lines = Render(gate, 120);
+                if (condition == "mixed")
+                {
+                    Assert.Contains("GATE main verification d9cae13c | elapsed 17m", lines);
+                    Assert.Contains(lines, line => line.StartsWith(" > Valid sibling", StringComparison.Ordinal));
+                    Assert.DoesNotContain(lines, line => line.StartsWith(" > Running A", StringComparison.Ordinal));
+                }
+                else Assert.Equal(status, Assert.Single(lines));
+            }
+
+            if (condition != "unreadable") WriteLane(path, "Running A");
+            var refreshed = Assert.IsType<OwnerConsoleGateProgress>(load());
+            Assert.Contains(Render(refreshed, 120), line => line.StartsWith(" > Running A", StringComparison.Ordinal));
+            return true;
+        });
+    }
+
+    private static FileStream? ArrangeDegradedHeartbeat(string directory, string path, string condition)
+    {
+        if (condition == "missing") return null;
+        if (condition == "unreadable")
+        {
+            WriteLane(path, "Running A");
+            return File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(path, condition switch
+        {
+            "empty" => "",
+            "garbage" => "not json",
+            _ => """{"state":"running","currentTarget":"""
+        });
+        if (condition == "mixed")
+            WriteLane(HeartbeatPath(directory, "valid-sibling-77777777"), "Valid sibling");
+        return null;
+    }
+
+    private static void AssertMainVerificationPlacement(string line)
+    {
+        Assert.DoesNotContain("idle", line, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ALSO ON HOST", line, StringComparison.Ordinal);
+    }
+
+    private static async Task<string> WaitingStage(OwnerConsoleGateProgress gate, string id, bool held = false)
+    {
         var clock = new OwnerConsoleTestClock { Now = Now };
         var harness = new OwnerConsoleHarness(clock);
         harness.AddGoal(id, "Queued goal", AgentRole.Developer);
@@ -87,7 +234,7 @@ public sealed class OwnerConsoleGateLayoutTests
         var board = await new OwnerConsoleViewModelBuilder(harness.State, harness.Questions, harness.Liveness,
             new Epics(), clock, gateProgress: _ => gate).BuildBoardAsync();
 
-        Assert.Equal("waiting for gate (1st in queue) behind main verification, 17m in", Assert.Single(board.Board).Stage);
+        return Assert.Single(board.Board).Stage;
     }
 
     [Theory]
@@ -159,7 +306,11 @@ public sealed class OwnerConsoleGateLayoutTests
         Assert.Null(LoadGateProgress());
     }
 
-    private static OwnerConsoleGateProgress? LoadGateProgress(string? conductLogMember = null)
+    private static OwnerConsoleGateProgress? LoadGateProgress(string? conductLogMember = null) =>
+        WithGateProgress((load, _) => load(), conductLogMember);
+
+    private static T WithGateProgress<T>(Func<Func<OwnerConsoleGateProgress?>, string, T> verify,
+        string? conductLogMember = null, bool includeLanePlan = false)
     {
         var root = Directory.CreateTempSubdirectory("owner-console-occupancy-");
         try
@@ -172,16 +323,50 @@ public sealed class OwnerConsoleGateLayoutTests
                 goalId = conductLogMember,
                 detail = $"PHASE_PROGRESS goal={conductLogMember} phase=verification-check target=A elapsed_ms=0"
             }) + "\n");
-            return new OwnerConsoleGateProgressLoader(log, Path.Combine(root.FullName, "manifest.json"),
-                Path.Combine(root.FullName, "durations.jsonl"), new OwnerConsoleTestClock { Now = Now },
-                readManifest: _ => """{"engine":{"infrastructureTestLanes":[]}}""",
-                occupantStartedAt: _ => Now.AddMinutes(-17).AddSeconds(-59)).Load(new Dictionary<string, string>());
+            var directory = Path.Combine(root.FullName, "operator");
+            var history = Path.Combine(root.FullName, "durations.jsonl");
+            if (includeLanePlan) WriteLanePlan(directory, history);
+            var loader = new OwnerConsoleGateProgressLoader(log, Path.Combine(root.FullName, "manifest.json"), history,
+                new OwnerConsoleTestClock { Now = Now }, coreBudget: 1,
+                readManifest: _ => """
+                    {"engine":{"infrastructureTestLanes":[
+                        {"name":"Running A","estimatedSerialSeconds":600},
+                        {"name":"Running B","estimatedSerialSeconds":240},
+                        {"name":"Queued lane","estimatedSerialSeconds":120}]}}
+                    """,
+                occupantStartedAt: _ => Now.AddMinutes(-17).AddSeconds(-59), operatorAttemptDirectory: directory);
+            return verify(() => loader.Load(new Dictionary<string, string>()), directory);
         }
         finally
         {
             root.Delete(recursive: true);
         }
     }
+
+    private static void WriteLanePlan(string directory, string history)
+    {
+        Directory.CreateDirectory(directory);
+        var plan = new AcceptanceGateLanePlan(AcceptanceGateLanePlan.CurrentSchemaVersion, Main.RunId!,
+            ["Running A", "Running B", "Queued lane", "Passed lane", "Failed lane"], []);
+        File.WriteAllText(Path.Combine(directory, OperatorAttempt + AcceptanceGateLanePlan.ArtifactSuffix), plan.ToJson());
+        File.WriteAllText(history, JsonSerializer.Serialize(new
+        {
+            laneName = "Running A", durationSeconds = 360, recordedAt = Now.AddDays(-1)
+        }) + "\n");
+    }
+
+    private static IDisposable ProbeMainVerification(string directory, params LiveGateOccupant[] others)
+    {
+        var mirror = GateHeartbeatArtifacts.GetRunScopedStableSlotPath(Main.SlotIndex, HeartbeatPath(directory));
+        return GateLoadContextProbe.PushLiveGateOccupantProbe(() => [Main with { SourcePath = mirror }, .. others]);
+    }
+
+    private static string HeartbeatPath(string directory, string lane = FirstLane) =>
+        Path.Combine(directory, $"{OperatorAttempt}.{lane}.{GateHeartbeatArtifacts.FileName}");
+
+    private static void WriteLane(string path, string target, string state = "running", int? exitCode = null, string? runId = null) =>
+        GateHeartbeatArtifacts.Write(path, new(null, "verification-check", target, Main.SlotIndex, 5401, 5401, state,
+            Now.AddMinutes(-1), Now.AddSeconds(-10), Now.AddSeconds(-10), 1, 0, 1, ExitCode: exitCode, RunId: runId ?? Main.RunId));
 
     private sealed class Epics : IOwnerGoalEpicLookup
     {

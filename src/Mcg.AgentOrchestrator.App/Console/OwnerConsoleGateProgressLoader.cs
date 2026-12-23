@@ -10,7 +10,8 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
     OwnerConsoleHostRowOwner? owners = null, Func<string, string>? readManifest = null,
     Func<string, IReadOnlyList<RemoteLaneExecutorEntry>>? readExecutors = null,
     Func<string, string, AcceptanceGateLanePlan?>? readLanePlan = null,
-    Func<GateLoadContextProbe.LiveGateOccupant, DateTimeOffset?>? occupantStartedAt = null)
+    Func<GateLoadContextProbe.LiveGateOccupant, DateTimeOffset?>? occupantStartedAt = null,
+    string? operatorAttemptDirectory = null)
 {
     private static readonly OwnerConsoleGateFailureNames FailureNames = new();
     private readonly OwnerConsoleJsonlTail _conductTail = conductTail ?? new(logPath);
@@ -21,6 +22,8 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
         executorConfigPath is null ? null :
             new(executorConfigPath, path => ReadExecutorSlots(path, readExecutors));
     private readonly OwnerConsoleGateLanePlanCache _lanePlans = new(readLanePlan);
+    private readonly OwnerConsoleMainVerificationProgress _mainVerification = new(manifestPath, operatorAttemptDirectory,
+        directory => Directory.EnumerateFiles(directory, $"operator-gate-*.{GateHeartbeatArtifacts.FileName}"));
 
     internal OwnerConsoleGateProgress? Load(IReadOnlyDictionary<string, string> titles)
     {
@@ -57,7 +60,12 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
                 MemberViews = gate.MemberViews?.ToDictionary(pair => pair.Key, pair => Enrich(pair.Value)),
                 Executions = gate.Executions?.Select(Enrich).ToArray()
             };
-            result = result with { AcceptanceOccupants = OwnerConsoleAcceptanceOccupants.Capture(result, now, occupantStartedAt) };
+            result = result with
+            {
+                AcceptanceOccupants = OwnerConsoleAcceptanceOccupants.Capture(result, now, occupantStartedAt,
+                    (occupant, prefix, start) => _mainVerification.Build(occupant, prefix, start, now, manifest.Lanes, history,
+                        lanePlans.Read, capacity, executors.Where(executor => executor.Enabled).Sum(executor => Math.Max(0, executor.Slots))))
+            };
             lanePlans.Complete();
             return result;
 
