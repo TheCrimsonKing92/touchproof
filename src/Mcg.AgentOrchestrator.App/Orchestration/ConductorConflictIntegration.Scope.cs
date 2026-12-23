@@ -77,17 +77,17 @@ internal sealed partial class ConductorConflictIntegration
         Goal goal, TaskId taskId, string path)
     {
         var round = OpenRound(goal, GoalOperationJournal.Read(executionDirectory, goal.Id));
-        if (round is null || round.Adoption is not null || round.DeveloperTaskId != taskId.Value) return null;
+        if (round is not { RoundId: { } roundId, Adoption: null } || round.DeveloperTaskId != taskId.Value) return null;
         var task = goal.Tasks.Single(item => item.Id == taskId);
         if (round.ConflictPaths.Contains(path, StringComparer.Ordinal) ||
             ActiveApprovals(round).Any(item => item.Request.Paths.Contains(path, StringComparer.Ordinal)) ||
             IsWithinBriefScope(path, round.Admission?.BriefScope ?? CaptureBriefScope(goal, task)))
             return null;
-        return (round.RoundId ?? string.Empty, round.OriginalHead, round.MainSha);
+        return (roundId, round.OriginalHead, round.MainSha);
     }
 
-    internal OperatorIntentRecord PrepareAnswerScopeApproval(
-        Goal goal, OperatorIntentRecord answer, IntegrationScopeAuthorization request)
+    internal (OperatorIntentRecord Intent, bool CanApply) PrepareAnswerScopeApproval(
+        Goal goal, OperatorIntentRecord answer, IntegrationScopeAuthorization request, bool recoveringAnswer)
     {
         var id = $"answer-scope:{answer.Id}";
         var intent = answer with
@@ -101,17 +101,27 @@ internal sealed partial class ConductorConflictIntegration
         if (FindScopeDecision(goal, id) is { } prior)
         {
             ValidateScopeReplay(intent, prior);
-            return intent;
+            return (intent, true);
         }
-        var round = OpenRound(goal, GoalOperationJournal.Read(executionDirectory, goal.Id))
-            ?? throw new InvalidOperationException("Integration scope requires an open integration round.");
+
+        // The answer has already taken effect during recovery. Keep its durable binding, but finish
+        // the brief edit if the unrecorded approval has lost its round or ref authority.
+        var round = OpenRound(goal, GoalOperationJournal.Read(executionDirectory, goal.Id));
+        if (round is null)
+        {
+            if (recoveringAnswer) return (intent, false);
+            throw new InvalidOperationException("Integration scope requires an open integration round.");
+        }
         var worktree = ResolveScopeWorktree(goal);
-        ValidateScopeRound(worktree, round, request);
+        if (!ValidateScopeRound(worktree, round, request, recoveringAnswer)) return (intent, false);
         var head = ReadRef(worktree, "refs/heads/" + GoalWorktrees.BranchName(goal.Id));
         if (!OwnsHead(worktree, round, head))
+        {
+            if (recoveringAnswer) return (intent, false);
             throw new InvalidOperationException("Integration scope round is stale; the goal branch head no longer belongs to it.");
+        }
         ValidateScopePaths(worktree, request);
-        return intent;
+        return (intent, true);
     }
 
     private ScopeDecision? FindScopeDecision(Goal goal, string intentId) =>
@@ -141,11 +151,13 @@ internal sealed partial class ConductorConflictIntegration
             throw new InvalidOperationException("Integration scope replay does not match its durable provenance.");
     }
 
-    private void ValidateScopeRound(string worktree, Round round, IntegrationScopeAuthorization request)
+    private bool ValidateScopeRound(string worktree, Round round, IntegrationScopeAuthorization request, bool recoveringAnswer = false)
     {
-        if (round.RoundId != request.RoundId || round.OriginalHead != request.OriginalHead || round.MainSha != request.MainSha ||
-            ReadRef(worktree, integrationBranch) != request.MainSha)
-            throw new InvalidOperationException("Integration scope identity mismatch; inspect the current open round.");
+        if (round.RoundId == request.RoundId && round.OriginalHead == request.OriginalHead && round.MainSha == request.MainSha &&
+            ReadRef(worktree, integrationBranch) == request.MainSha)
+            return true;
+        if (recoveringAnswer) return false;
+        throw new InvalidOperationException("Integration scope identity mismatch; inspect the current open round.");
     }
 
     private static string[] ValidateScopePaths(string worktree, IntegrationScopeAuthorization request)

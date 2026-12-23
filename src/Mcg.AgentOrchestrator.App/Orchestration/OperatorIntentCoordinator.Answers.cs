@@ -133,7 +133,8 @@ internal sealed partial class OperatorIntentCoordinator
                     throw new InvalidOperationException("grant-answer-conflict: the human-input request no longer matches this answer.");
                 replayBrief = PrepareScopeGrant(goal, humanGrant);
             }
-            var replayApproval = PrepareAnswerIntegrationScope(kernel, goal, intent, payload, replayRequest, decisions, priorDecision.Request);
+            var replayApproval = PrepareAnswerIntegrationScope(kernel, goal, intent, payload, replayRequest, decisions,
+                priorDecision.Request, recoveringAnswer: true);
             var replayScopeEdit = replayRequest is { IsCompleted: false, Kind: HumanWaitKind.PlannerBriefAmendment }
                 ? PrepareScopeGrantEdit(goal, payload.ScopeGrant)
                 : null;
@@ -265,7 +266,8 @@ internal sealed partial class OperatorIntentCoordinator
                             throw new InvalidOperationException("grant-answer-already-recorded: a route-only answer cannot grant scope.");
                         throw new InvalidOperationException($"Human-input request '{payload.TargetId}' is already answered.");
                     }
-                    scopeApproval = PrepareAnswerIntegrationScope(kernel, goal, intent, payload, request, decisions, priorDecision?.Request);
+                    scopeApproval = PrepareAnswerIntegrationScope(kernel, goal, intent, payload, request, decisions,
+                        priorDecision?.Request, recoveringAnswer: true);
                     answeredRequest = request;
                     break;
                 }

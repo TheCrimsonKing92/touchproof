@@ -18,7 +18,7 @@ internal sealed partial class OperatorIntentCoordinator
 
     private OperatorIntentRecord? PrepareAnswerIntegrationScope(
         AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord answer, AnswerOperatorIntentPayload payload,
-        HumanInputRequest? target, ICollaborationItemStore decisions, DecisionRequest? priorRequest)
+        HumanInputRequest? target, ICollaborationItemStore decisions, DecisionRequest? priorRequest, bool recoveringAnswer = false)
     {
         if (target is not { Kind: not HumanWaitKind.PlannerBriefAmendment, TaskId: { } taskId } ||
             payload.ScopeGrant is not { } grant || IntegrationScopeOwner?.Invoke(kernel) is not { } owner)
@@ -30,6 +30,7 @@ internal sealed partial class OperatorIntentCoordinator
         string reference;
         if (priorRequest is null)
         {
+            if (recoveringAnswer) return null;
             var round = owner.SelectAnswerScopeRound(goal, taskId, path);
             reference = round is { } selected
                 ? $"{AnswerScopeRoundReference}{selected.RoundId}:{selected.OriginalHead}:{selected.MainSha}"
@@ -42,6 +43,7 @@ internal sealed partial class OperatorIntentCoordinator
         }
 
         OperatorIntentRecord? approval = null;
+        var canApplyApproval = false;
         if (reference != AnswerScopeRoundReference)
         {
             var parts = reference.Split(':');
@@ -49,7 +51,7 @@ internal sealed partial class OperatorIntentCoordinator
                 throw new InvalidOperationException("Answer integration scope round binding is invalid.");
             var request = new IntegrationScopeAuthorization(goal.Id.Value, parts[1], parts[2], parts[3],
                 IntegrationScopeAction.Approve, [path], $"Structured scope grant from answer {answer.Id}");
-            approval = owner.PrepareAnswerScopeApproval(goal, answer, request);
+            (approval, canApplyApproval) = owner.PrepareAnswerScopeApproval(goal, answer, request, recoveringAnswer);
         }
 
         // Bind even the absence of a qualifying round before answering. A retry can only use this selection.
@@ -59,7 +61,7 @@ internal sealed partial class OperatorIntentCoordinator
         if (recorded.TemplateVersion != AnswerScopeDecisionTemplate ||
             recorded.EvidenceManifest.Entries.LastOrDefault() != binding)
             throw new InvalidOperationException("Answer integration scope round binding changed while applying the answer.");
-        return approval;
+        return canApplyApproval ? approval : null;
     }
 
     private void RequireIntegrationScopeAfterAnswer(AgentOrchestratorKernel kernel, Goal goal,

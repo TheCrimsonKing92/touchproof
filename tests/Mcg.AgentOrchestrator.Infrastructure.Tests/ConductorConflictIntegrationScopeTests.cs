@@ -89,6 +89,77 @@ public sealed class ConductorConflictIntegrationScopeTests
             Assert.Equal(afterAnswer, fixture.Base.Entry.Detail);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StructuredGrantAnswerReplay_WithObsoleteApproval_FinishesTheBriefEdit(bool decisionRecorded)
+    {
+        using var fixture = new IntegrationScopeFixture();
+        var (answer, request, _) = ArrangeGrantAnswer(fixture, "src/Other.cs");
+        var git = fixture.Base.GitFixture;
+        var interrupted = false;
+        void InterruptAfterAnswer(bool atReceipt)
+        {
+            if (atReceipt != decisionRecorded || !request.IsCompleted || interrupted) return;
+            interrupted = true;
+            throw new InvalidOperationException("Fixture interrupted the answer before scope approval.");
+        }
+
+        var coordinator = GrantCoordinator(fixture, utcNow: () =>
+        {
+            InterruptAfterAnswer(atReceipt: false);
+            return DateTimeOffset.UtcNow;
+        }, scopeOwner: kernel =>
+        {
+            InterruptAfterAnswer(atReceipt: true);
+            return fixture.Reload(kernel);
+        });
+        var stored = await ApplyGrantAnswer(fixture, answer, coordinator);
+        Assert.True(interrupted);
+        Assert.True(request.IsCompleted);
+        Assert.Equal(OperatorIntentStatus.Claimed, stored.Status);
+        Assert.DoesNotContain("`src/Other.cs`", fixture.Goal.AuthoritativeBrief.Text);
+        var decisions = CollaborationItemStore.ForDirectory(OrchestratorWorkspace.ForDirectory(git.Repository).OrchestratorDirectory);
+        var answerDecision = await decisions.GetDecisionStateAsync($"answer-{stored.Id}");
+        Assert.NotNull(answerDecision);
+        Assert.Equal(decisionRecorded, answerDecision.Receipt is not null);
+
+        if (decisionRecorded)
+        {
+            Git(git.Repository, "commit", "--allow-empty", "-m", "Advance main before answer recovery");
+            Assert.NotEqual(git.MainHead, Git(git.Repository, "rev-parse", "main").Trim());
+        }
+        else
+        {
+            GoalOperationJournal.Failed(git.Repository, fixture.Goal,
+                ConductorConflictIntegration.OperationName, fixture.Base.Entry.Detail!);
+        }
+
+        var restarted = GrantCoordinator(fixture);
+        restarted.ExecutePending(fixture.Kernel, fixture.Goal);
+        restarted.CompletePersisted([fixture.Goal.Id]);
+        Assert.Equal(OperatorIntentStatus.Applied, (await fixture.Store.GetAsync(stored.Id))!.Status);
+        Assert.Contains("`src/Other.cs`", fixture.Goal.AuthoritativeBrief.Text);
+        using var journal = JsonDocument.Parse(fixture.Base.Entry.Detail!);
+        Assert.Equal(JsonValueKind.Null, journal.RootElement.GetProperty("ScopeDecisions").ValueKind);
+    }
+
+    [Fact]
+    public async Task StructuredGrantAnswer_WithLegacyRound_AppliesBriefGrantWithoutApproval()
+    {
+        using var fixture = new IntegrationScopeFixture();
+        var (answer, _, coordinator) = ArrangeGrantAnswer(fixture, "src/Other.cs");
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(fixture.Base.Entry.Detail!)!;
+        legacy["RoundId"] = null;
+        GoalOperationJournal.Begin(fixture.Base.GitFixture.Repository, fixture.Goal,
+            ConductorConflictIntegration.OperationName, legacy.ToJsonString());
+
+        Assert.Equal(OperatorIntentStatus.Applied, (await ApplyGrantAnswer(fixture, answer, coordinator)).Status);
+        Assert.Contains("`src/Other.cs`", fixture.Goal.AuthoritativeBrief.Text);
+        using var journal = JsonDocument.Parse(fixture.Base.Entry.Detail!);
+        Assert.Equal(JsonValueKind.Null, journal.RootElement.GetProperty("ScopeDecisions").ValueKind);
+    }
+
     [Fact]
     public async Task StructuredGrantAnswer_LeavesUngrantedCandidatePathInTypedWait()
     {
@@ -140,13 +211,14 @@ public sealed class ConductorConflictIntegrationScopeTests
         return (answer, request, GrantCoordinator(fixture));
     }
 
-    private static OperatorIntentCoordinator GrantCoordinator(IntegrationScopeFixture fixture)
+    private static OperatorIntentCoordinator GrantCoordinator(IntegrationScopeFixture fixture,
+        Func<DateTimeOffset>? utcNow = null, Func<AgentOrchestratorKernel, ConductorConflictIntegration>? scopeOwner = null)
     {
         var workspace = OrchestratorWorkspace.ForDirectory(fixture.Base.GitFixture.Repository);
-        return new(fixture.Store, decisions: CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory),
+        return new(fixture.Store, utcNow: utcNow, decisions: CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory),
             goalStateVersionResolver: _ => 0)
         {
-            IntegrationScopeOwner = kernel => fixture.Reload(kernel),
+            IntegrationScopeOwner = scopeOwner ?? (kernel => fixture.Reload(kernel)),
             ScopeGrantCheckout = _ => fixture.Base.GitFixture.Worktree
         };
     }
