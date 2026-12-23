@@ -3,8 +3,10 @@ namespace Mcg.AgentOrchestrator.Core;
 public static class FindingEvidenceBatchClosureAdmission
 {
     public static bool TryApply(Goal goal, FindingEvidenceBatchClosure closure,
-        Func<bool> isCurrent, Func<bool> apply)
+        Func<bool> isCurrent, Func<bool> apply, Action<ProgressEvent>? writeEvent = null)
     {
+        ProgressEvent progress;
+        var applied = false;
         lock (goal)
         {
             var marker = $"finding-evidence batch-closed; batch_key={closure.Identity.Key};";
@@ -14,18 +16,20 @@ public static class FindingEvidenceBatchClosureAdmission
             var message = marker + " " + closure.Accounting;
             // Stage accounting in the authoritative goal snapshot before the effect can
             // clear the evidence round. The next checkpoint persists both together.
-            var progress = new ProgressEvent(goal.Id, closure.Identity.RequestingTaskId,
+            progress = new ProgressEvent(goal.Id, closure.Identity.RequestingTaskId,
                 ProgressKind.FindingEvidenceRequestRecorded, message, DateTimeOffset.UtcNow);
             goal.Append(progress);
-            var applied = false;
             try
             {
-                return applied = apply();
+                applied = apply();
             }
             finally
             {
                 if (!applied) goal.RemoveStagedProgress(progress);
             }
         }
+
+        if (applied) writeEvent?.Invoke(progress);
+        return applied;
     }
 }

@@ -126,7 +126,8 @@ internal static class FindingRoundBatchCoordinator
     {
         bool Validate() => Identity(driver, goal, goal.Tasks.Single(task => task.Id == closure.Identity.RequestingTaskId),
             out _, useRetainedVerification) == closure.Identity && isCurrent();
-        return FindingEvidenceBatchClosureAdmission.TryApply(goal, closure, Validate, apply);
+        return FindingEvidenceBatchClosureAdmission.TryApply(goal, closure, Validate, apply,
+            driver.WritePostIntegrationFindingEvidenceEvent);
     }
 
     internal static bool TryResume(ConductorDriver driver, Goal goal, TaskSpec task, ConductorAutonomyPolicy policy,
