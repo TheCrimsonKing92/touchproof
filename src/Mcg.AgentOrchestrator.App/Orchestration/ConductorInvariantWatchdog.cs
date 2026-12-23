@@ -68,8 +68,11 @@ internal static class ConductorInvariantWatchdog
                 relaunch.RunningBuildCommit?.Trim() is { Length: > 0 } running &&
                 !main.StartsWith(running, StringComparison.OrdinalIgnoreCase) &&
                 !running.StartsWith(main, StringComparison.OrdinalIgnoreCase))
-                Add(new(ConductorInvariantThresholds.GenerationBehindMainKind, Short(main), since,
-                    $"running:{Short(running)},main:{Short(main)},failureAt:{relaunch.FailureOutcomeAt:O}"));
+            {
+                if (!SameTree(observation.ResolveTree, running, main))
+                    Add(new(ConductorInvariantThresholds.GenerationBehindMainKind, Short(main), since,
+                        $"running:{Short(running)},main:{Short(main)},failureAt:{relaunch.FailureOutcomeAt:O}"));
+            }
         }
 
         var raise = current.Values.Where(breach => !active.ContainsKey(breach.Key)).ToArray();
@@ -84,6 +87,12 @@ internal static class ConductorInvariantWatchdog
         void Add(ConductorInvariantBreach breach) => current.Add(breach.Key, breach);
         static string Short(string value) => value[..Math.Min(12, value.Length)];
     }
+
+    private static bool SameTree(Func<string, string?>? resolveTree, string running, string main) =>
+        resolveTree is not null &&
+        resolveTree(running)?.Trim() is { Length: > 0 } runningTree &&
+        resolveTree(main)?.Trim() is { Length: > 0 } mainTree &&
+        string.Equals(runningTree, mainTree, StringComparison.OrdinalIgnoreCase);
 }
 
 internal sealed record ConductorInvariantBreach(string Kind, string Record, DateTimeOffset Since, string Evidence)
