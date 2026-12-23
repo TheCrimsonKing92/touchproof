@@ -28,6 +28,7 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
     private readonly List<OwnerConductEvent> _observed = [];
     private readonly OwnerConsoleDecisionProjection _decisionProjection = new();
     private readonly OwnerConsoleDecisionMarker _decisionMarker = new(decisionsMarker);
+    private ImmutableArray<OwnerConsoleEscalationRow> _escalations = [];
     private string? _boardVersion;
     private IReadOnlyList<GoalSummary>? _metadata;
     private IReadOnlyCollection<Goal>? _boardGoals;
@@ -49,7 +50,7 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
 
     internal OwnerConsoleViewModel WithDecisions(OwnerConsoleViewModel model,
         ImmutableArray<OwnerConsoleDecision> decisions, int hidden) =>
-        OwnerConsoleDecisionProjection.Apply(model, decisions, hidden);
+        OwnerConsoleDecisionProjection.Apply(model, decisions, hidden, _escalations);
 
     internal async Task<OwnerConsoleViewModel> BuildAsync(OwnerConsoleViewInputs inputs,
         CancellationToken cancellationToken = default)
@@ -198,13 +199,21 @@ internal sealed class OwnerConsoleViewModelBuilder(IOrchestratorStateQueries sta
         var routing = new OwnerOperatorEscalationRouting(clock.GetUtcNow(),
             (options ?? OwnerConsoleLoopOptions.Default).OperatorEscalationBound, liveness.IsRunning() == ConductorLiveness.NotRunning);
         var activity = OwnerActivityNarrator.Narrate(inputs.RecentEvents.Concat(observed)
-            .Select(item => OwnerGoalLifecycleEvent.WithRole(item, _roles)), Title, out var restart,
+            .Select(item => OwnerGoalLifecycleEvent.WithRole(item, _roles)), Title, out var restart, out var routedEscalations,
             evidence is null ? null : item => evidence.GetValueOrDefault(item), attention, item =>
             {
                 var matches = _goals.Values.Where(goal => item.GoalId is not null &&
                     goal.Id.Value.StartsWith(item.GoalId, StringComparison.OrdinalIgnoreCase)).ToArray();
                 return matches.Length == 1 ? OwnerConsoleGoalDetailFormatter.Finding(matches[0], item) : null;
             }, inputs.RestartContext, routing).ToImmutableArray();
+        // Narration visits the oldest escalation first.
+        _escalations = routedEscalations.Select(item => (Prefix: OwnerEventFields.Prefix(item.GoalId), item.Timestamp))
+            .Where(item => item.Prefix.Length > 0)
+            .DistinctBy(item => item.Prefix, StringComparer.OrdinalIgnoreCase)
+            .Select(item => new OwnerConsoleEscalationRow(item.Prefix,
+                $"{item.Prefix} operator escalation unhandled {OwnerConsoleLandingBlockerText.Age(item.Timestamp, routing.Now)}"))
+            .ToImmutableArray();
+        model = OwnerConsoleDecisionProjection.WithEscalations(model, _escalations);
         return model with { Activity = activity,
             Board = model.Board.Select(row => !row.IsForeign && !row.IsDiagnostic && _goals.TryGetValue(row.GoalId, out var goal)
                 ? row with { Priority = OwnerConsolePriorityText.Column(goal),
