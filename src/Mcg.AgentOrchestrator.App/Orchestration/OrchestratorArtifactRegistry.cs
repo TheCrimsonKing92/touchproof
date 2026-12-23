@@ -73,7 +73,8 @@ internal static class OrchestratorArtifactRegistry
         Source("board-fill.db", "App/Orchestration/ConductorBoardFillDraftStore.cs"),
         Source("steward-rounds", "App/Orchestration/ConductorStewardHost.cs"),
         Source("steward-triggers.db", "App/Orchestration/ConductorStewardHost.cs"),
-        Source("backups", "App/Orchestration/ConductorHandoffSchemaUpgrade.cs"),
+        Source("backups", "App/Orchestration/ConductorHandoffSchemaUpgrade.cs",
+            note: "pre-upgrade-<UTC stamp>-<commit> directories keep the newest 2 and any younger than 3 days; older directories are reclaimed by PreUpgradeBackupRetention; other entries are not swept."),
         Source("continuity", "App/Program.cs"),
         Source("handoff", "App/Orchestration/ConductorLoopHandoff.cs"),
         Source("conduct-loop.lock", "App/Orchestration/ConductorLoopHandoff.cs"),
@@ -212,7 +213,7 @@ internal static class OrchestratorArtifactRegistry
         var retention = pattern switch
         {
             "acceptance-gate-attempts" or "pre-review-evidence-attempts" or "prompts" or "merge-train-evidence" or "cohort-acceptance.db.artifacts" => RetentionKind.ReclaimAfterGoalTerminalPlusDays,
-            "logs" => RetentionKind.KeepDays,
+            "logs" or "backups" => RetentionKind.KeepDays,
             "goal-events" or "goal-operations" or "experiment-replay" or "cost-goal-outcomes" or "cost-goal-outcome-gates.jsonl" => RetentionKind.KeepForever,
             _ when pattern.EndsWith(".db", StringComparison.Ordinal) || pattern.EndsWith(".json", StringComparison.Ordinal) => RetentionKind.KeepForever,
             _ => RetentionKind.Unmanaged
@@ -221,6 +222,7 @@ internal static class OrchestratorArtifactRegistry
         {
             "acceptance-gate-attempts" or "pre-review-evidence-attempts" or "merge-train-evidence" or "cohort-acceptance.db.artifacts" => StorageRetentionMaintenance.AcceptanceArtifactMaxAge,
             "logs" or "prompts" => StorageRetentionMaintenance.WorkerDeletionAge,
+            "backups" => PreUpgradeBackupRetention.MinimumAge,
             _ => null
         };
         return new(pattern, owner ?? Path.GetFileName(path).Split('.')[0], WriterKind.Source,
