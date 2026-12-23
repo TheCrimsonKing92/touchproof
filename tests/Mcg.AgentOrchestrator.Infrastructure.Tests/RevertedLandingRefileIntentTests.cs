@@ -107,6 +107,10 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         var workspace = CreateRefinedWorkspace(root.Path);
         var (brief, itemId, intakeEpicId) = await SeedBacklogBrief(workspace);
         var repository = await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)], (itemId, sourceCoverage));
+        var sourceBefore = Assert.IsType<GoalSnapshot>(await repository.LoadGoalAsync(new GoalId(SourceId)));
+        // Ordinary sibling filing checks the landing journal for a Completed full-coverage owner.
+        GoalOperationJournal.Completed(workspace.ExecutionDirectory, Goal.FromSnapshot(sourceBefore),
+            "conductor:land", "Source goal landed before the activation revert.");
         var portfolio = new PortfolioStore(workspace.PortfolioStorePath);
         var sourceEpic = await portfolio.AddEpicAsync("Source goal epic");
         await portfolio.AssignGoalToEpicAsync(SourceId, sourceEpic.Id);
@@ -117,10 +121,11 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
 
         var coordinator = CreateCoordinator(workspace);
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
-        Assert.Contains("result=applied", Assert.Single(coordinator.ExecuteWorkspacePending(working)), StringComparison.Ordinal);
-        var created = Assert.Single(working.Goals);
+        var result = Assert.Single(coordinator.ExecuteWorkspacePending(working));
         var applied = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
+        Assert.True(result.Contains("result=applied", StringComparison.Ordinal), $"{result}{Environment.NewLine}{applied.Outcome}");
         Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
+        var created = Assert.Single(working.Goals);
         Assert.Contains($"goal={created.Id.Value}.", applied.Outcome, StringComparison.Ordinal);
         Assert.NotEqual(SourceId, created.Id.Value);
         var snapshot = Assert.IsType<GoalSnapshot>(await repository.LoadGoalAsync(created.Id));
