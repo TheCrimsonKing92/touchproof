@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace Mcg.AgentOrchestrator.Core;
@@ -51,6 +52,11 @@ internal static class PlannerScopeGrantRecordCheck
 
         return null;
     }
+
+    internal static string DescribeUnresolvedEntries(int criterionIndex, IReadOnlyList<string> unresolved) =>
+        $"Planner, the Scope grant for criterion {criterionIndex.ToString(CultureInfo.InvariantCulture)} " +
+        $"lists file names that do not match exactly one tracked file ({string.Join("; ", unresolved)}). " +
+        "List each file as a full repository-relative path.";
 
     private static IEnumerable<string> ReadUnquotedListPaths(string proposal)
     {

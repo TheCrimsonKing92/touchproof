@@ -31,6 +31,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var censusGuardLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(DotnetBuildLeaseCensusTests).FullName!));
         Assert.StartsWith("Balanced ", censusGuardLane.Name, StringComparison.Ordinal);
+        var parallelEvidenceLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(PreTesterParallelLaneEvidenceTests).FullName!));
+        Assert.StartsWith("Balanced ", parallelEvidenceLane.Name, StringComparison.Ordinal);
         foreach (var probe in new[]
         {
             typeof(DotnetBuildLeaseSerializationNegativeControlTests),

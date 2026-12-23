@@ -14,6 +14,7 @@ public sealed class OwnerConsoleKeyCommandScenarioTests
         await scene.Render();
         foreach (var pane in new[] { OwnerConsolePane.Decisions, OwnerConsolePane.Board, OwnerConsolePane.Activity })
         {
+            scene.View.FocusPane(pane);
             Assert.Equal(pane, scene.View.FocusedPane);
             var calls = scene.Landings.Count;
             var dialogs = scene.Dialogs.Texts.Count;
@@ -43,7 +44,6 @@ public sealed class OwnerConsoleKeyCommandScenarioTests
             Assert.Equal(new[] { "", "30" }, scene.Landings.Skip(calls));
             Assert.Equal(dialogs + 2, scene.Dialogs.Texts.Count);
             Assert.Equal("Landings", scene.Dialogs.Texts[^1].Title);
-            await scene.View.HandleKeyAsync(Key.Tab);
         }
         Assert.Empty(scene.Harness.Answers.Calls);
         Assert.Empty(scene.Harness.Conductor.Calls);
@@ -63,7 +63,7 @@ public sealed class OwnerConsoleKeyCommandScenarioTests
         Assert.Empty(scene.View.NoticeStrip.Visible);
         await scene.View.HandleKeyAsync(Key.Esc);
 
-        await scene.View.HandleKeyAsync(Key.Tab);
+        await scene.View.HandleKeyAsync(Key.Esc);
         var unavailable = new Key('a');
         await scene.View.HandleKeyAsync(unavailable);
         Assert.True(unavailable.Handled);
@@ -90,7 +90,7 @@ public sealed class OwnerConsoleKeyCommandScenarioTests
     {
         using var scene = new Scene();
         await scene.Render();
-        await scene.View.HandleKeyAsync(Key.Tab);
+        await scene.View.HandleKeyAsync(Key.Esc);
         foreach (var typed in new[] { false, true })
         {
             await scene.Invoke(typed, 'g', "gate");

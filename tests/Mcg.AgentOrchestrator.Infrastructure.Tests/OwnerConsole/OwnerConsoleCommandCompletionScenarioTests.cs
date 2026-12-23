@@ -109,7 +109,7 @@ public sealed class OwnerConsoleCommandCompletionScenarioTests
         foreach (var scene in new[] { completed, baseline })
         {
             await scene.Render();
-            for (var index = 0; index < (int)pane; index++) await scene.View.HandleKeyAsync(Key.Tab);
+            scene.View.FocusPane(pane);
             Assert.Equal(pane, scene.View.FocusedPane);
         }
         await completed.OpenCommand();

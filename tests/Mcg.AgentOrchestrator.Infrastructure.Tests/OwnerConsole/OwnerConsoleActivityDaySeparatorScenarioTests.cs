@@ -63,7 +63,6 @@ public sealed class OwnerConsoleActivityDaySeparatorScenarioTests
     private static async Task FocusActivity(Scene scene)
     {
         await scene.View.HandleKeyAsync(Key.Tab);
-        await scene.View.HandleKeyAsync(Key.Tab);
         Assert.Equal(OwnerConsolePane.Activity, scene.View.FocusedPane);
     }
 

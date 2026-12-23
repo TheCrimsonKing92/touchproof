@@ -103,6 +103,7 @@ public sealed class OwnerConsoleFullScreenInputTests
         using var scene = new OwnerConsoleActivityOutcomeTests.Scene(diagnostics: trace);
         Populate(scene, 20);
         await scene.Render([]);
+        scene.View.FocusDecisions();
         SetFrames(scene, 5);
         await scene.View.HandleKeyAsync(Key.PageDown);
         var before = scene.Controller.SelectedDecisionId;
@@ -126,6 +127,7 @@ public sealed class OwnerConsoleFullScreenInputTests
         var time = scene.Harness.Clock.GetUtcNow();
         await scene.Render(Enumerable.Range(0, 30).Select(index =>
             new OwnerConductEvent(time.AddSeconds(index), "acceptance", "00000000", "result=passed")).ToArray());
+        scene.View.FocusDecisions();
         SetFrames(scene, 5);
         var keys = new[] { Key.End, Key.Home, Key.CursorDown, Key.PageDown, Key.CursorUp, Key.PageUp, Key.End, Key.Home };
         for (var pane = 0; pane < 3; pane++)
@@ -138,7 +140,7 @@ public sealed class OwnerConsoleFullScreenInputTests
                 Assert.Equal(expected[index], Selection(scene, pane));
                 Assert.Equal((OwnerConsolePane)pane, scene.View.FocusedPane);
             }
-            await scene.View.HandleKeyAsync(Key.Tab);
+            await scene.View.HandleKeyAsync(pane == 0 ? Key.Esc : Key.Tab);
         }
         await scene.View.HandleKeyAsync(Key.Tab.WithShift);
         Assert.Equal(OwnerConsolePane.Activity, scene.View.FocusedPane);
@@ -183,6 +185,7 @@ public sealed class OwnerConsoleFullScreenInputTests
         using var scene = new OwnerConsoleActivityOutcomeTests.Scene(diagnostics: trace);
         Populate(scene, 12);
         await scene.Render([]);
+        scene.View.FocusDecisions();
         SetFrames(scene, 5);
         await scene.View.HandleKeyAsync(Key.PageDown);
         Assert.Equal("q5", scene.Controller.SelectedDecisionId);
@@ -206,12 +209,18 @@ public sealed class OwnerConsoleFullScreenInputTests
         var trace = new OwnerConsoleInputDiagnostics(new TraceClock());
         using var scene = new OwnerConsoleActivityOutcomeTests.Scene(diagnostics: trace);
         await scene.Render([]);
+        scene.View.FocusDecisions();
         for (var pane = 0; pane < 3; pane++)
         {
             await scene.View.HandleKeyAsync(Key.PageDown);
             await scene.View.HandleKeyAsync(Key.End);
             Assert.Equal(-1, Selection(scene, pane));
-            await scene.View.HandleKeyAsync(Key.Tab);
+            await scene.View.HandleKeyAsync(pane switch
+            {
+                0 => Key.Esc,
+                1 => Key.Tab,
+                _ => new Key('d')
+            });
         }
         Populate(scene, 3);
         await scene.Render([]);

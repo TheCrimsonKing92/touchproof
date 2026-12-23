@@ -75,7 +75,7 @@
       },
       {
         "name": "Remainder",
-        "description": "Infrastructure coverage outside the focused isolation partitions.",
+        "description": "Infrastructure coverage outside the focused isolation partitions, including focused-evidence scheduling with private permit and artifact roots.",
         "laneNames": [],
         "additionalFilters": [
           "Isolation!=EnvMutation&Isolation!=GoalAcceptanceVerifier&Isolation!=DotnetBuildSlots&Isolation!=DotnetBuildSlotsHostOnly&Isolation!=ProcessSpawningSerialized&Isolation!=ProcessSpawningHostBound&Isolation!=ProcessSpawningProcessLocal&Isolation!=MtpManagedProjectRebuild&Category!=HostIntegration"

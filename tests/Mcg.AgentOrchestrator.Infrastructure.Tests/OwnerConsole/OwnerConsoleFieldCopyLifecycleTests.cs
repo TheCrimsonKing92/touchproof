@@ -8,7 +8,7 @@ public sealed class OwnerConsoleFieldCopyLifecycleTests
     public async Task OpenSnapshotRetainsIdentitySchemaAndValuesAcrossRefreshAndRemoval()
     {
         using var scene = new OwnerConsoleFieldCopyScene();
-        await scene.View.HandleKeyAsync(Key.Tab);
+        Assert.True(scene.View.BoardPane.HasFocus);
         await scene.View.HandleKeyAsync(Key.CursorRight);
         await scene.View.HandleKeyAsync(Key.CursorRight);
         scene.Dialog.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -41,7 +41,6 @@ public sealed class OwnerConsoleFieldCopyLifecycleTests
     public async Task ColumnIdentitySurvivesRefreshButHiddenFieldNeedsExplicitSelection()
     {
         using var scene = new OwnerConsoleFieldCopyScene();
-        await scene.View.HandleKeyAsync(Key.Tab);
         scene.View.BoardPane.SetSelection(3, 0, false);
         scene.View.Render(scene.Model with { Board = [scene.Model.Board[1], scene.Model.Board[0]] });
         await scene.View.HandleKeyAsync(OwnerConsoleBindings.CopyField);
@@ -58,7 +57,6 @@ public sealed class OwnerConsoleFieldCopyLifecycleTests
     public async Task CommandEditorRetainsShortcutsAndNoCopyFallsThrough()
     {
         using var scene = new OwnerConsoleFieldCopyScene();
-        await scene.View.HandleKeyAsync(Key.Tab);
         await scene.View.HandleKeyAsync(new Key(':'));
         Assert.True(scene.View.CommandLine.HasFocus);
         scene.View.CommandLine.Text = "some selected text";

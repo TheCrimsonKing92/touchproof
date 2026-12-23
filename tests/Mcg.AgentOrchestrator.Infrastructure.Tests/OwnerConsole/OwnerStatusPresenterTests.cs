@@ -15,7 +15,7 @@ public sealed class OwnerStatusPresenterTests
         var status = Status with { ConductorRunning = ConductorLiveness.Running, HiddenQuestions = 2 };
         var header = _presenter.Compose(status, null, "on", Now, Now, TimeZoneInfo.Utc, TimeSpan.FromSeconds(10), []);
 
-        Assert.Equal("conductor: running | active: 3 | decisions: 2 | landed today: 5", header);
+        Assert.Equal("conductor: running | active: 3 | ! decisions: 2 | landed today: 5", header);
     }
 
     [Theory]
@@ -28,7 +28,7 @@ public sealed class OwnerStatusPresenterTests
         var header = Compose(refreshedAt: ticksPastBoundary.HasValue ? Now : null,
             now: Now.AddSeconds(30).AddTicks(ticksPastBoundary.GetValueOrDefault()));
 
-        Assert.Equal("conductor: stopped | active: 3 | decisions: 2 | landed today: 5" + freshnessSuffix, header);
+        Assert.Equal("conductor: stopped | active: 3 | ! decisions: 2 | landed today: 5" + freshnessSuffix, header);
     }
 
     [Fact]
@@ -57,21 +57,21 @@ public sealed class OwnerStatusPresenterTests
     [Fact]
     public void AppendsFailedToday()
     {
-        Assert.Equal("conductor: stopped | active: 3 | decisions: 2 | landed today: 5 | failed today: 1",
+        Assert.Equal("conductor: stopped | active: 3 | ! decisions: 2 | landed today: 5 | failed today: 1",
             Compose(Status with { FailedToday = 1 }));
     }
 
     [Fact]
     public void AppendsWorkingLabelsInSuppliedOrder()
     {
-        Assert.Equal("conductor: stopped | active: 3 | decisions: 2 | landed today: 5 | working: refresh after conductor event, command",
+        Assert.Equal("conductor: stopped | active: 3 | ! decisions: 2 | landed today: 5 | working: refresh after conductor event, command",
             Compose(working: ["refresh after conductor event", "command"]));
     }
 
     [Fact]
     public void PreservesGateAndSuffixOrder()
     {
-        Assert.Equal("conductor: stopped | gate: idle 2m | active: 3 | decisions: 2 | landed today: 5 | stale 6m | failed today: 1 | working: refresh, command",
+        Assert.Equal("conductor: stopped | gate: idle 2m | active: 3 | ! decisions: 2 | landed today: 5 | stale 6m | failed today: 1 | working: refresh, command",
             _presenter.Compose(Status with { FailedToday = 1 },
                 OwnerConsoleGateProgress.Idle(TimeSpan.FromMinutes(2)), "on", Now, Now.AddMinutes(6),
                 TimeZoneInfo.Utc, TimeSpan.FromSeconds(10), ["refresh", "command"]));

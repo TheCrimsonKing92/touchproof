@@ -21,7 +21,8 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
     int ForeignRowsReconciledCount = 0,
     int GoalRootsExamined = 0,
     IReadOnlyList<GoalBuildRootIndexRow>? GoalRootIndexDefects = null,
-    int? UnknownTempArtifactsDiscovered = null)
+    int? UnknownTempArtifactsDiscovered = null,
+    IReadOnlyList<BuildRootReclaimTarget>? UnstoredBuildRootReclaims = null)
 {
     private const string ObserveOnlyPrefix = "observe-only unregistered build root: ";
     internal IReadOnlyList<string> OperatorEvents
@@ -59,6 +60,9 @@ internal sealed record TerminalGoalSweepOwnedRootResult(
                 events.AddRange(OrphanFixtureEvents);
             if (BuildRootRetentionSummary is not null)
                 events.Add(BuildRootRetentionSummary);
+            if (UnstoredBuildRootReclaims is not null)
+                events.AddRange(UnstoredBuildRootReclaims.Select(target => FormattableString.Invariant(
+                    $"SWEEP_UNSTORED_BUILD_ROOT_RECLAIMED path=\"{Sanitize(target.Root)}\" bytes={target.ByteCount}")));
             if (UnstoredBuildRootRetentionSummary is not null)
                 events.Add(UnstoredBuildRootRetentionSummary);
             if (TreeOutputStoreRetentionSummary is not null)
@@ -77,6 +81,8 @@ internal static partial class TerminalGoalSweep
 {
     internal const int MaxOwnedBuildRootsPerSweep = 25;
     internal const int MaxTerminalBuildRootReclaimsPerSweep = 2;
+    internal const int MaxUnstoredBuildRootInspectionsPerSweep = 25;
+    internal const long MaxUnstoredBuildRootReclaimBytesPerSweep = 1_073_741_824;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, OwnedRootSweepState> s_ownedRootStates =
         new(GoalBuildRootIndex.PathComparer);
 
@@ -106,6 +112,7 @@ internal static partial class TerminalGoalSweep
         internal readonly object GoalRootGate = new();
         internal GoalBuildRootIndex? Index;
         internal GoalBuildRootIndexSnapshot? IndexedRows;
+        internal string? UnstoredRetentionCursor;
         internal Action? OnBuildRootRowsRead { get; init; }
         internal bool StartupReconciled;
         internal bool TreeOutputStoreSwept;
@@ -425,6 +432,8 @@ internal static partial class TerminalGoalSweep
         else
             reclaimed = new GoalBuildRootReclaimResult([], [readFailure!]);
         string? retentionSummary = null;
+        string? unstoredSummary = null;
+        IReadOnlyList<BuildRootReclaimTarget>? unstoredReclaims = null;
         var retentionPolicy = policy ?? (selected.Count > 0 || !state.TreeOutputStoreSwept
             ? LoadBuildRootRetentionPolicy(stateDbPath) : null);
         var retentionDays = retentionPolicy?.BuildRootRetentionDays ?? 0;
@@ -458,6 +467,18 @@ internal static partial class TerminalGoalSweep
                             indexed.Where(row => !retiredPaths.Contains(row.RootPath)).ToArray(),
                             selectedPaths, files, defer).SummaryLine;
                 }
+                if (retentionDays > 0 && read.Unavailable.Count == 0)
+                {
+                    var unstored = new UnstoredGoalBuildRootRetention(storageRoot, registry, goalOwnerInspection,
+                        timeProvider ?? TimeProvider.System)
+                        .Run(read.ReadableFacts.Select(fact => fact.GoalId).ToArray(), retentionStores, retentionDays,
+                            MaxUnstoredBuildRootInspectionsPerSweep, MaxUnstoredBuildRootReclaimBytesPerSweep,
+                            state.UnstoredRetentionCursor);
+                    state.UnstoredRetentionCursor = unstored.NextCursor;
+                    unstoredSummary = unstored.SummaryLine;
+                    unstoredReclaims = unstored.Targets.Where(target => target.Outcome == BuildRootReclaimOutcome.Reclaimed)
+                        .ToArray();
+                }
                 if (read.Unavailable.Count > 0)
                 {
                     retentionSummary = read.ReadableStoreCount > 0
@@ -480,6 +501,8 @@ internal static partial class TerminalGoalSweep
             ReclaimedGoalRoots = reclaimed.ReclaimedRoots,
             GoalRootReclaimFailures = reclaimed.Failures,
             BuildRootRetentionSummary = retentionSummary,
+            UnstoredBuildRootRetentionSummary = unstoredSummary,
+            UnstoredBuildRootReclaims = unstoredReclaims,
             TreeOutputStoreRetentionSummary = treeOutputStoreRetention
         };
     }

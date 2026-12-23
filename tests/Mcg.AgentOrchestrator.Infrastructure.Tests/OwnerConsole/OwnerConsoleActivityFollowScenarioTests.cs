@@ -50,7 +50,7 @@ public sealed class OwnerConsoleActivityFollowScenarioTests
             Assert.Equal(3, scene.View.ActivityPane.SelectedItem);
             AssertInspecting(scene);
         }
-        await typed.View.HandleKeyAsync(Key.Tab);
+        await typed.View.HandleKeyAsync(new Key('d'));
         Assert.Equal(OwnerConsolePane.Decisions, typed.View.FocusedPane);
         await Command(typed, "follow");
         await home.View.HandleKeyAsync(Key.Home);
@@ -141,7 +141,11 @@ public sealed class OwnerConsoleActivityFollowScenarioTests
             Assert.Equal(following, scene.View.ActivityFollowing);
             Assert.Equal(item, SelectedItem(scene));
         }
-        for (var tab = 0; tab < 3; tab++) { await scene.View.HandleKeyAsync(Key.Tab); Unchanged(); }
+        await scene.View.HandleKeyAsync(new Key('d'));
+        Unchanged();
+        await scene.View.HandleKeyAsync(Key.Esc);
+        Unchanged();
+        for (var tab = 0; tab < 2; tab++) { await scene.View.HandleKeyAsync(Key.Tab); Unchanged(); }
         await scene.View.HandleKeyAsync(new Key(':'));
         Assert.Contains("Enter run  Esc cancel", scene.View.HintText);
         Unchanged();
@@ -291,10 +295,11 @@ public sealed class OwnerConsoleActivityFollowScenarioTests
         }
         foreach (var pane in new[] { OwnerConsolePane.Decisions, OwnerConsolePane.Board })
         {
-            await following.View.HandleKeyAsync(Key.Tab);
-            await inspecting.View.HandleKeyAsync(Key.Tab);
+            following.View.FocusPane(pane);
+            inspecting.View.FocusPane(pane);
             Assert.Equal(pane, following.View.FocusedPane);
-            const string suffix = "  Home/End first/last  PgUp/PgDn page  Tab/Shift+Tab pane  e epics  / filter  l landings  g gate  s settings  : command  ? help  q quit";
+            var navigation = pane == OwnerConsolePane.Decisions ? "Esc back" : "Tab/Shift+Tab pane";
+            var suffix = $"  Home/End first/last  PgUp/PgDn page  {navigation}  e epics  / filter  l landings  g gate  s settings  : command  ? help  q quit";
             var hint = (pane == OwnerConsolePane.Decisions ? "Enter detail  a accept default  r answer" : "Enter goal detail") + suffix;
             foreach (var key in new[] { Key.End, Key.Home, Key.CursorDown, Key.PageDown, Key.CursorUp, Key.PageUp })
             {
@@ -350,7 +355,7 @@ public sealed class OwnerConsoleActivityFollowScenarioTests
             {
                 var scene = presentation.Scene;
                 scene.View.Render(model);
-                Assert.Equal("conductor: running | active: 12 | decisions: 12 | landed today: 0",
+                Assert.Equal("conductor: running | active: 12 | ! decisions: 12 | landed today: 0",
                     scene.View.StatusText);
                 Assert.Equal(presentation.Lines, scene.View.ActivityLines);
                 Assert.Equal(presentation.Selected, scene.View.ActivityPane.SelectedItem);
@@ -376,7 +381,7 @@ public sealed class OwnerConsoleActivityFollowScenarioTests
         Assert.Equal(OwnerConsoleScope.Global, follow.Scope);
         Assert.Equal(OwnerConsoleCommandOwner.View, follow.Owner);
         Assert.Null(follow.Key);
-        Assert.Equal(new[] { 'a', 'e', 'g', 'l', 'q', 'r', 's' }, OwnerConsoleBindings.Commands
+        Assert.Equal(new[] { 'a', 'd', 'e', 'g', 'l', 'q', 'r', 's' }, OwnerConsoleBindings.Commands
             .Where(row => row.Key is { } key && char.IsLetter(key)).Select(row => row.Key!.Value).Distinct().Order());
         var help = Assert.Single(OwnerConsoleKeyHints.HelpText.Split('\n'), line => line.StartsWith(":follow: ", StringComparison.Ordinal));
         Assert.Contains("Home in ACTIVITY", help);
@@ -403,7 +408,6 @@ public sealed class OwnerConsoleActivityFollowScenarioTests
         .Select(index => new OwnerConductEvent(scene.Harness.Clock.GetUtcNow().AddSeconds(index), "acceptance", "00000000", "result=passed")).ToArray();
     private static async Task Activity(Scene scene)
     {
-        await scene.View.HandleKeyAsync(Key.Tab);
         await scene.View.HandleKeyAsync(Key.Tab);
         Assert.Equal(OwnerConsolePane.Activity, scene.View.FocusedPane);
     }
