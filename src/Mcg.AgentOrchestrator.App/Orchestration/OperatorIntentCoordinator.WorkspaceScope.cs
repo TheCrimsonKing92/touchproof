@@ -98,6 +98,16 @@ internal sealed partial class OperatorIntentCoordinator
                 lines.Add($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} scope=workspace result=deferred reason={Sanitize(ex.Message)}");
                 break;
             }
+            catch (RevertedLandingRefileApplier.RejectedException ex)
+            {
+                var diagnostic = Sanitize(ex.Message);
+                var rejection = new RevertedLandingRefileApplier.Rejection(ex.Code, diagnostic);
+                var outcome = JsonSerializer.Serialize(rejection, OperatorIntentJson.Options);
+                _store.CompleteAsync(intent.Id, ClaimOwner, OperatorIntentStatus.Rejected, outcome, _utcNow())
+                    .GetAwaiter().GetResult();
+                lines.Add($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} scope=workspace result=rejected code={ex.Code} detail={diagnostic}");
+                continue;
+            }
             catch (Exception ex)
             {
                 var reason = Sanitize(ex.Message);

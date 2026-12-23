@@ -99,13 +99,15 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Apply_UsesCompletedBriefAndRecordsNewGoalId(bool emptyReusableCommits)
+    public async Task Apply_UsesCompletedBriefAndOrdinaryEpicAndRecordsNewGoalId(bool emptyReusableCommits)
     {
         using var root = new TemporaryDirectory();
         var workspace = CreateRefinedWorkspace(root.Path);
-        var repository = await SaveGoals(workspace, (SourceId, GoalStatus.Completed));
-        var epic = SeedCreationEpic(workspace);
-        await new PortfolioStore(workspace.PortfolioStorePath).AssignGoalToEpicAsync(SourceId, epic);
+        var (brief, intakeEpicId) = await SeedBacklogBrief(workspace);
+        var repository = await SaveGoals(workspace, brief, (SourceId, GoalStatus.Completed));
+        var portfolio = new PortfolioStore(workspace.PortfolioStorePath);
+        var sourceEpic = await portfolio.AddEpicAsync("Source goal epic");
+        await portfolio.AssignGoalToEpicAsync(SourceId, sourceEpic.Id);
         var store = OpenInbox(workspace);
         string[] reusable = emptyReusableCommits ? [] : ["second", "first", "second"];
         var intent = QueueRefile(store, SourcePrefix.ToUpperInvariant(), reusable);
@@ -120,20 +122,22 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         Assert.Contains($"goal={created.Id.Value}.", applied.Outcome, StringComparison.Ordinal);
         Assert.NotEqual(SourceId, created.Id.Value);
         var snapshot = Assert.IsType<GoalSnapshot>(await repository.LoadGoalAsync(created.Id));
-        var expected = Objective + "\n\n## Reusable commits" +
+        var expected = brief + "\n\n## Reusable commits" +
             (emptyReusableCommits ? "" : "\n- second\n- first\n- second");
         Assert.Equal(expected, snapshot.Objective);
+        Assert.Equal(intakeEpicId, (await portfolio.GetGoalMembershipAsync(created.Id.Value))?.EpicId);
+        Assert.Equal(SourceBacklogCoverage.Full, snapshot.SourceBacklogCoverage);
         var source = Assert.IsType<GoalSnapshot>(await repository.LoadGoalAsync(new GoalId(SourceId)));
         Assert.Equal(GoalStatus.Completed, source.Status);
-        Assert.Equal(Objective, source.Objective);
+        Assert.Equal(brief, source.Objective);
         Assert.Equal(2, (await repository.ListGoalIdStatusesAsync()).Count);
     }
 
     [Theory]
-    [InlineData("missing", "reverted-landing-refile-goal-missing")]
-    [InlineData("ambiguous", "reverted-landing-refile-goal-ambiguous")]
-    [InlineData("active", "reverted-landing-refile-goal-not-completed")]
-    public async Task Apply_RejectsIneligibleSourceWithoutCreatingGoal(string source, string reason)
+    [InlineData("missing", "reverted-landing-refile-goal-missing", $"prefix={SourcePrefix}")]
+    [InlineData("ambiguous", "reverted-landing-refile-goal-ambiguous", $"prefix={SourcePrefix}")]
+    [InlineData("active", "reverted-landing-refile-goal-not-completed", $"prefix={SourcePrefix} status=Active")]
+    public async Task Apply_RejectsIneligibleSourceWithoutCreatingGoal(string source, string code, string diagnostic)
     {
         using var root = new TemporaryDirectory();
         var workspace = CreateRefinedWorkspace(root.Path);
@@ -143,7 +147,7 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
             "active" => [(SourceId, GoalStatus.Active)],
             _ => []
         };
-        var repository = await SaveGoals(workspace, goals);
+        var repository = await SaveGoals(workspace, Objective, goals);
         var store = OpenInbox(workspace);
         var intent = QueueRefile(store, SourcePrefix, []);
         var working = new AgentOrchestratorKernel();
@@ -153,7 +157,9 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         Assert.Contains("result=rejected", Assert.Single(coordinator.ExecuteWorkspacePending(working)), StringComparison.Ordinal);
         var rejected = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
         Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
-        Assert.StartsWith($"Rejected {Verb}: {reason} ", rejected.Outcome, StringComparison.Ordinal);
+        using var outcome = JsonDocument.Parse(rejected.Outcome!);
+        Assert.Equal(code, outcome.RootElement.GetProperty("code").GetString());
+        Assert.Equal(diagnostic, outcome.RootElement.GetProperty("diagnostic").GetString());
         Assert.Empty(coordinator.ExecuteWorkspacePending(working));
         Assert.Empty(working.Goals);
         var remaining = await repository.ListGoalIdStatusesAsync();
@@ -162,13 +168,14 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
     }
 
     [Theory]
-    [InlineData("{")]
-    [InlineData("{\"revertedGoalPrefix\":\"abcde123\",\"failedLandingCommit\":\"1234567890123456789012345678901234567890\",\"revertCommit\":\"present\"}")]
-    public async Task Apply_RejectsInvalidPayloadWithoutCreatingGoal(string json)
+    [InlineData("{", "reason=invalid-json")]
+    [InlineData("{\"revertedGoalPrefix\":\"abcde123\",\"failedLandingCommit\":\"1234567890123456789012345678901234567890\",\"revertCommit\":\"present\"}",
+        "reason=missing-field")]
+    public async Task Apply_RejectsInvalidPayloadWithoutCreatingGoal(string json, string diagnostic)
     {
         using var root = new TemporaryDirectory();
         var workspace = CreateRefinedWorkspace(root.Path);
-        var repository = await SaveGoals(workspace, (SourceId, GoalStatus.Completed));
+        var repository = await SaveGoals(workspace, Objective, (SourceId, GoalStatus.Completed));
         var store = OpenInbox(workspace);
         var intent = await store.EnqueueAsync(new(Guid.NewGuid().ToString("N"), RevertedLandingRefileIntent.KeyFor(FailedCommit),
             Verb, OperatorIntentScopes.Workspace, null, json, [], "test", "test", "test", DateTimeOffset.UtcNow));
@@ -178,7 +185,9 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         CreateCoordinator(workspace).ExecuteWorkspacePending(working);
         var rejected = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
         Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
-        Assert.StartsWith($"Rejected {Verb}: reverted-landing-refile-payload-invalid ", rejected.Outcome, StringComparison.Ordinal);
+        using var outcome = JsonDocument.Parse(rejected.Outcome!);
+        Assert.Equal("reverted-landing-refile-payload-invalid", outcome.RootElement.GetProperty("code").GetString());
+        Assert.Equal(diagnostic, outcome.RootElement.GetProperty("diagnostic").GetString());
         Assert.Empty(working.Goals);
         Assert.Equal(SourceId, Assert.Single(await repository.ListGoalIdStatusesAsync()).Id);
     }
@@ -188,8 +197,8 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
     {
         using var root = new TemporaryDirectory();
         var workspace = CreateRefinedWorkspace(root.Path);
-        var repository = await SaveGoals(workspace, (SourceId, GoalStatus.Completed));
-        await new PortfolioStore(workspace.PortfolioStorePath).AssignGoalToEpicAsync(SourceId, SeedCreationEpic(workspace));
+        var (brief, _) = await SeedBacklogBrief(workspace);
+        var repository = await SaveGoals(workspace, brief, (SourceId, GoalStatus.Completed));
         var store = OpenInbox(workspace);
         var intent = QueueRefile(store, SourcePrefix, ["reusable"]);
         var working = new AgentOrchestratorKernel();
@@ -225,12 +234,19 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
     private static SqliteOperatorIntentStore OpenInbox(OrchestratorWorkspace workspace) =>
         SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
 
+    private static async Task<(string Brief, string EpicId)> SeedBacklogBrief(OrchestratorWorkspace workspace)
+    {
+        var item = await new BacklogStore(workspace.BacklogStorePath).AddAsync("Add a conductor continuity smoke check");
+        var epicId = SeedCreationEpic(workspace, item.Id);
+        return ($"(backlog {item.Id[..8]}) {Objective}", epicId);
+    }
+
     private static async Task<SqliteOrchestratorStateRepository> SaveGoals(
-        OrchestratorWorkspace workspace, params (string Id, GoalStatus Status)[] goals)
+        OrchestratorWorkspace workspace, string brief, params (string Id, GoalStatus Status)[] goals)
     {
         var repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
         var kernel = new AgentOrchestratorKernel();
-        var template = kernel.ExportGoalSnapshot(kernel.CreateGoal(Objective).Id);
+        var template = kernel.ExportGoalSnapshot(kernel.CreateGoal(brief).Id);
         var snapshot = new OrchestratorSnapshot(goals.Select(goal => template with
         {
             Id = goal.Id,
