@@ -68,6 +68,7 @@ public sealed class OwnerConsoleActivityOutcomeTests
         await scene.Render([
             new(time, "acceptance", "11111111", "ACCEPTANCE goal=11111111 result=failed checks=Build_main"),
             new(time.AddSeconds(1), "goal-lifecycle", "11111111", "TaskDispatched role=Developer")]);
+        scene.View.ActivityModel.ToggleView(scene.Controller.Model, 200);
         Assert.Contains($"{time.ToLocalTime():HH:mm:ss} 11111111 Search: failed its tests (the check Build main failed); sent back to the Developer",
             scene.View.ActivityLines);
         Assert.Contains($"{time.AddSeconds(1).ToLocalTime():HH:mm:ss} 11111111 Developer started on Search", scene.View.ActivityLines);

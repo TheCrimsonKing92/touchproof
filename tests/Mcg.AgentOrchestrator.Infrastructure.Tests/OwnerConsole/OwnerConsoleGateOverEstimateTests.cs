@@ -13,11 +13,11 @@ public sealed class OwnerConsoleGateOverEstimateTests
 
         Assert.Equal(120, gate.OverrunSeconds);
         Assert.Equal(0, gate.DoneCount);
-        Assert.Equal("in gate: full gate 0/1, over estimate by 2m (ExampleReason)", Board(gate));
+        Assert.Equal("in gate: full gate lanes 0/1 ETA over estimate by 2m (ExampleReason)", Board(gate));
         Assert.Contains("over estimate by 2m", OwnerConsoleGateFormatter.ProgressLine(gate));
         Assert.Contains("over estimate by 2m", OwnerConsoleGateFormatter.RunLine(gate));
         Assert.Contains("over estimate by 2m", OwnerGoalDetailGateLine.Text(gate));
-        Assert.Contains("over 2m", OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.Contains("ETA over estimate by 2m", OwnerConsoleGateFormatter.StatusSegment(gate));
         Assert.DoesNotContain("~0m", Board(gate));
         Assert.DoesNotContain("~0m", Detail(gate));
     }
@@ -35,7 +35,7 @@ public sealed class OwnerConsoleGateOverEstimateTests
         var gate = fixture.Load([Progress(0, "verification-check", "A", elapsedMs)]);
 
         Assert.Equal(overrun, gate.OverrunSeconds);
-        Assert.Equal("in gate: 0/1, " + expected, Board(gate));
+        Assert.Equal("in gate: lanes 0/1, ETA " + expected, Board(gate));
         Assert.DoesNotContain("~0m", OwnerConsoleGateFormatter.ProgressLine(gate));
     }
 
@@ -53,7 +53,7 @@ public sealed class OwnerConsoleGateOverEstimateTests
         Assert.Equal(1, gate.DoneCount);
         Assert.Equal(2, gate.TotalCount);
         Assert.Equal(120, gate.OverrunSeconds);
-        Assert.Equal("in gate: 1/2, over estimate by 2m", Board(gate));
+        Assert.Equal("in gate: lanes 1/2, ETA over estimate by 2m", Board(gate));
         Assert.True(gate.Fraction < 1);
     }
 
@@ -70,7 +70,7 @@ public sealed class OwnerConsoleGateOverEstimateTests
         Assert.Equal(1, gate.DoneCount);
         Assert.Equal(1, gate.TotalCount);
         Assert.Null(gate.OverrunSeconds);
-        Assert.Equal("in gate: 1/1, ~0m left", Board(gate));
+        Assert.Equal("in gate: lanes 1/1, ETA ~0m left", Board(gate));
         Assert.Equal(1, gate.Fraction);
     }
 
@@ -83,7 +83,7 @@ public sealed class OwnerConsoleGateOverEstimateTests
 
         Assert.False(gate.HasEta);
         Assert.Null(gate.OverrunSeconds);
-        Assert.Equal("in gate: 0/1, ETA unknown", Board(gate));
+        Assert.Equal("in gate: lanes 0/1, ETA unknown", Board(gate));
         Assert.Equal("ETA unknown", OwnerConsoleGateFormatter.ProgressLine(gate));
     }
 }

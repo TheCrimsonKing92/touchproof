@@ -16,11 +16,11 @@ public sealed class OwnerConsoleGateFailingBoardTests
         ]);
 
         Assert.True(gate.Failing);
-        Assert.Equal("in gate: FAILING, 1 failed: Dotnet build slots", Board(gate));
+        Assert.Equal("in gate: FAILING, 1 failed: Dotnet build slots, lanes 3/3, ETA ~6m left", Board(gate));
         var count = OwnerConsoleGateCount.Of(gate);
         Assert.Equal(3, count.Done);
         Assert.Equal(3, count.Total);
-        Assert.Equal("gate: solo 7905 3/3 FAILING", OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.Equal("gate: solo 7905 lanes 3/3 ETA ~6m left FAILING", OwnerConsoleGateFormatter.StatusSegment(gate));
         Assert.Contains(" x 1 failed   > 0 running   + 2 passed   = 0 cached   . 0 queued",
             OwnerConsoleGateLayout.Lines(gate, 240, false));
 
@@ -28,8 +28,8 @@ public sealed class OwnerConsoleGateFailingBoardTests
         var passed = gate with { Lanes = gate.Lanes.Select((row, index) =>
             index == 0 ? row with { Outcome = "passed" } : row).ToArray() };
         Assert.False(passed.Failing);
-        Assert.Equal("in gate: 3/3, ~6m left", Board(passed));
-        Assert.Equal("gate: solo 7905 3/3 ~6m", OwnerConsoleGateFormatter.StatusSegment(passed));
+        Assert.Equal("in gate: lanes 3/3, ETA ~6m left", Board(passed));
+        Assert.Equal("gate: solo 7905 lanes 3/3 ETA ~6m left", OwnerConsoleGateFormatter.StatusSegment(passed));
         Assert.Contains(" x 0 failed   > 0 running   + 3 passed   = 0 cached   . 0 queued",
             OwnerConsoleGateLayout.Lines(passed, 240, false));
     }
@@ -61,7 +61,7 @@ public sealed class OwnerConsoleGateFailingBoardTests
         Assert.Equal(1, count.Cached);
         Assert.Equal(1, count.Queued);
         Assert.Equal("Failed lane", Assert.Single(count.FailedItems).Name);
-        Assert.Equal("gate: solo 7905 3/5 FAILING", OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.Equal("gate: solo 7905 lanes 3/5 ETA ~6m left FAILING", OwnerConsoleGateFormatter.StatusSegment(gate));
         Assert.Contains(" x 1 failed   > 1 running   + 1 passed   = 1 cached   . 1 queued   - 1 skipped",
             OwnerConsoleGateLayout.Lines(gate, 240, false));
     }

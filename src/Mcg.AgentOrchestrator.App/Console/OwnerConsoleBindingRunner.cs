@@ -71,9 +71,10 @@ internal sealed class OwnerConsoleBindingRunner(IOwnerConsoleBindingSurface surf
         }
         else if (binding == OwnerConsoleBindings.Follow)
         { surface.StartAction(); surface.FocusPane(OwnerConsolePane.Activity); surface.FollowLatest(); }
-        else if (binding == OwnerConsoleBindings.Filter)
+        else if (binding == OwnerConsoleBindings.Filter || binding == OwnerConsoleBindings.Outcomes)
         {
-            if (fromKey)
+            var toggleView = binding == OwnerConsoleBindings.Outcomes;
+            if (fromKey && !toggleView)
             {
                 surface.CommandReturnFocus = surface.ActivityPane;
                 surface.EditingCommand = true;
@@ -89,15 +90,18 @@ internal sealed class OwnerConsoleBindingRunner(IOwnerConsoleBindingSurface surf
             try
             {
                 using var trace = surface.BeginActivitySourceReplacement();
-                surface.ActivityModel.Refilter(controller.Model, argument, surface.ActivityWidth);
+                if (toggleView) surface.ActivityModel.ToggleView(controller.Model, surface.ActivityWidth);
+                else surface.ActivityModel.Refilter(controller.Model, argument, surface.ActivityWidth);
             }
             finally { surface.Rendering = false; }
             surface.RenderHints();
             surface.RenderOverflow();
-            surface.ShowNotice(surface.ActivityModel.Filter is { } filter ? OwnerConsoleActivityFilter.AppliedNotice(filter,
+            var notice = toggleView ? surface.ActivityModel.View.Notice :
+                surface.ActivityModel.Filter is { } filter ? OwnerConsoleActivityFilter.AppliedNotice(filter,
                 surface.ActivityModel.Rows.Count(row => row.ItemIndex is not null),
                 Math.Min(controller.Model?.Activity.Length ?? 0, OwnerConsoleViewModelBuilder.MaxActivityItems))
-                : OwnerConsoleActivityFilter.ClearedNotice, OwnerConsoleNoticeSeverity.Success, OwnerConsoleNoticeSource.Action);
+                : OwnerConsoleActivityFilter.ClearedNotice;
+            surface.ShowNotice(notice, OwnerConsoleNoticeSeverity.Success, OwnerConsoleNoticeSource.Action);
         }
         else throw new InvalidOperationException($"No view action for binding {binding.Command}.");
     }

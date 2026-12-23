@@ -63,6 +63,9 @@ internal sealed record StorageRetentionResult(
 
     public IReadOnlyList<EvidenceRetentionEscalation> Escalations { get; init; } = [];
 
+    public IReadOnlyList<StorageRetentionResumeCursor.FamilyProgress> CursorProgress { get; init; } = [];
+    public string? InterruptedCursorFamily { get; init; }
+
     // Counts only bytes observed under a writer lease and covered by decisions for the two attempt families.
     public IReadOnlyDictionary<string, long> RetainedBytesByReason { get; init; } =
         StorageRetentionMaintenance.SumRetainedAttemptBytes([]);
@@ -82,6 +85,15 @@ internal sealed record StorageRetentionResult(
 
 internal static partial class StorageRetentionMaintenance
 {
+    private static readonly (string Directory, EvidenceArtifactFamily Family)[] AttemptRoots =
+    [
+        ("acceptance-gate-attempts", EvidenceArtifactFamily.AcceptanceGateAttempts),
+        ("pre-review-evidence-attempts", EvidenceArtifactFamily.PreReviewEvidenceAttempts)
+    ];
+
+    internal static string? AttemptCursorFamily(EvidenceArtifactFamily family) =>
+        Array.Find(AttemptRoots, root => root.Family == family).Directory;
+
     internal static readonly TimeSpan WorkerCompressionAge = TimeSpan.FromDays(1);
     internal static readonly TimeSpan WorkerDeletionAge = TimeSpan.FromDays(14);
     internal static readonly TimeSpan AcceptanceArtifactMaxAge = TimeSpan.FromDays(14);
@@ -263,6 +275,8 @@ internal static partial class StorageRetentionMaintenance
             }
 
             AcceptanceEvidenceByteBudget? acceptanceBudget = null;
+            StorageRetentionResumeCursor? cursor = null;
+            IReadOnlyList<StorageRetentionResumeCursor.FamilyProgress> cursorProgress;
             try
             {
                 if (!goals.Any(goal => !goal.IsStoreStandIn))
@@ -316,7 +330,7 @@ internal static partial class StorageRetentionMaintenance
                     mtpProcessHasExitedForTests,
                     reclaim,
                     decisions);
-                var cursor = StorageRetentionResumeCursor.Open(orchestratorDirectory, now, RunEventMaintenanceCadence.Interval);
+                cursor = StorageRetentionResumeCursor.Open(orchestratorDirectory, now, RunEventMaintenanceCadence.Interval);
                 acceptanceBudget = SweepAcceptanceArtifacts(
                     orchestratorDirectory,
                     goals,
@@ -337,10 +351,12 @@ internal static partial class StorageRetentionMaintenance
                 beforeGoalJournalArchiveForTests?.Invoke();
                 ArchiveGoalJournals(executionDirectory, goals, decisions);
                 CompressTerminalGoalJournals(executionDirectory, goals, now, reclaim, decisions);
+                cursorProgress = cursor.Snapshot();
                 cursor.Complete();
             }
             catch (Exception ex)
             {
+                cursorProgress = cursor?.Snapshot() ?? [];
                 decisions.Add(new EvidenceRetentionDecision(
                     EvidenceArtifactFamily.RunEvents,
                     EvidenceRetentionAction.Failed,
@@ -360,6 +376,8 @@ internal static partial class StorageRetentionMaintenance
             {
                 Duration = Stopwatch.GetElapsedTime(startedTimestamp),
                 Escalations = attemptDecisions.BuildEscalations(goals, now, reclaim),
+                CursorProgress = cursorProgress,
+                InterruptedCursorFamily = cursor?.ActiveFamily,
                 AcceptanceArtifactOwnerBackfills = attemptDecisions.OwnerBackfills,
                 AcceptanceEvidenceReclaimableAllocatedBytes = acceptanceBudget?.Reclaimable.AllocatedBytes ?? 0,
                 AcceptanceEvidenceProtectedAllocatedBytes = acceptanceBudget?.Protected.AllocatedBytes ?? 0,
@@ -945,11 +963,7 @@ internal static partial class StorageRetentionMaintenance
         Action<string>? terminalAttemptEnumerationObserver)
     {
         var budget = new AcceptanceEvidenceByteBudget(projectMaxAllocatedBytes);
-        var roots = new[]
-        {
-            (Directory: "acceptance-gate-attempts", Family: EvidenceArtifactFamily.AcceptanceGateAttempts),
-            (Directory: "pre-review-evidence-attempts", Family: EvidenceArtifactFamily.PreReviewEvidenceAttempts)
-        }.Select(family =>
+        var roots = AttemptRoots.Select(family =>
         {
             var root = Path.Combine(orchestratorDirectory, family.Directory);
             return (family.Family, CursorFamily: family.Directory, Path: root, Measurement: budget.MeasureRoot(root));
@@ -964,6 +978,8 @@ internal static partial class StorageRetentionMaintenance
                     FailureExceptionType: error.GetType().Name));
             }
 
+            // Leave the active family on the cursor if the sweep is interrupted before advancing it.
+            cursor.ActiveFamily = root.CursorFamily;
             SweepAttemptRoot(
                 root.Path,
                 root.Family,
@@ -981,6 +997,7 @@ internal static partial class StorageRetentionMaintenance
                 attemptDirectoryEnumeratorForTests,
                 attemptDirectoryPassObserverForTests, cursor, root.CursorFamily, attemptRecordParseObserver,
                 terminalAttemptEnumerationObserver);
+            cursor.ActiveFamily = null;
         }
 
         budget.Classify(attemptDecisions.Decisions, now);

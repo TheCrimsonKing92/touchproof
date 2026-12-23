@@ -21,8 +21,8 @@ public sealed class OwnerConsoleGateBaselineCountTests
         var count = OwnerConsoleGateCount.Of(gate);
         Assert.Equal(17, count.Done);
         Assert.Equal(35, count.Total);
-        Assert.Equal("17/35", OwnerConsoleGateFormatter.CountText(gate));
-        Assert.StartsWith("in gate: 17/35,", Board(gate));
+        Assert.Equal("lanes 17/35", OwnerConsoleGateFormatter.CountText(gate));
+        Assert.StartsWith("in gate: lanes 17/35,", Board(gate));
         Assert.Equal(8, count.Passed);
         Assert.Contains(" x 0 failed   > 0 running   + 8 passed   = 0 cached   . 0 queued",
             OwnerConsoleGateLayout.Lines(gate, 180, false));
@@ -40,7 +40,7 @@ public sealed class OwnerConsoleGateBaselineCountTests
         Assert.Equal(2, gate.TotalCount);
         Assert.Equal(300, gate.RemainingSeconds); // Baseline remainder exceeds the 100s lane.
         Assert.True(gate.HasEta);
-        Assert.Equal("in gate: 0/2, ~5m left", Board(gate));
+        Assert.Equal("in gate: lanes 0/2, ETA ~5m left", Board(gate));
         Assert.Equal(0, OwnerConsoleGateCount.Of(gate).Running); // Comparison tiles stay separate.
     }
 
@@ -53,7 +53,7 @@ public sealed class OwnerConsoleGateBaselineCountTests
 
         Assert.Equal(0, gate.DoneCount);
         Assert.Equal(3, gate.TotalCount);
-        Assert.Equal("0/3", OwnerConsoleGateFormatter.CountText(gate));
+        Assert.Equal("lanes 0/3", OwnerConsoleGateFormatter.CountText(gate));
         Assert.Equal(500, gate.RemainingSeconds); // Baselines share one serial queue.
     }
 
@@ -98,7 +98,7 @@ public sealed class OwnerConsoleGateBaselineCountTests
         Assert.Equal(2, gate.TotalCount);
         Assert.False(gate.HasEta);
         Assert.Null(gate.OverrunSeconds);
-        Assert.Equal("in gate: 0/2, ETA unknown", Board(gate));
+        Assert.Equal("in gate: lanes 0/2, ETA unknown", Board(gate));
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public sealed class OwnerConsoleGateBaselineCountTests
             0, 100, 0, 0);
 
         Assert.Equal(0, OwnerConsoleGateCount.Of(gate).Total);
-        Assert.Equal("in gate: 0/0, ~2m left", Board(gate));
+        Assert.Equal("in gate: lanes 0/0, ETA ~2m left", Board(gate));
     }
 
     private static string Baseline(int index) => $"project {index} [trusted main baseline]";

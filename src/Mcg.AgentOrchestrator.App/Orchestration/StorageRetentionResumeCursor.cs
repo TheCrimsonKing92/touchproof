@@ -41,6 +41,13 @@ internal sealed class StorageRetentionResumeCursor
     internal string? LastCompleted(string family) =>
         _state.Families.TryGetValue(family, out var progress) ? progress.LastCompleted : null;
 
+    internal string? ActiveFamily { get; set; }
+
+    internal IReadOnlyList<FamilyProgress> Snapshot() => Array.AsReadOnly(_state.Families
+        .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+        .Select(entry => new FamilyProgress(entry.Key, entry.Value.LastCompleted, entry.Value.Complete))
+        .ToArray());
+
     internal bool ShouldSkip(string family, string name) =>
         _state.Families.TryGetValue(family, out var progress) &&
         (progress.Complete || (progress.LastCompleted is not null &&
@@ -83,4 +90,5 @@ internal sealed class StorageRetentionResumeCursor
     private sealed record CursorState(DateTimeOffset StartedAtUtc, int PolicyVersion,
         Dictionary<string, FamilyState> Families);
     private sealed record FamilyState(string? LastCompleted, bool Complete);
+    internal sealed record FamilyProgress(string Family, string? LastCompletedGoalDirectoryName, bool Complete);
 }
