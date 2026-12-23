@@ -988,6 +988,16 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                         SnapshotEquals(RefinedSpecSnapshotAccess.NormalizeForStorage(storedSnapshot),
                             RefinedSpecSnapshotAccess.NormalizeForStorage(baseline)))
                     {
+                        // The baseline can be loaded after refinement attaches while the tick still holds
+                        // its pre-attach snapshot. Replacing the row here would erase logged decisions.
+                        if (!PreservesStoredGoalPolicyDecisions(storedSnapshot.Timeline, current.Timeline))
+                        {
+                            return Task.FromResult<(bool ShouldSave, GoalStateSnapshot? NewState, GoalSnapshotSaveResult Result)>(
+                                (false, null, new GoalSnapshotSaveResult(request.Current.Id,
+                                    GoalSnapshotSaveDisposition.Skipped, storedSnapshot,
+                                    "tick snapshot is missing stored goal policy decisions", storedState!.HumanInputRequests)));
+                        }
+
                         var state = ValidateConsistentGoalState(
                             RefinedSpecSnapshotAccess.NormalizeForStorage(current),
                             MergeHumanInputRequests(storedState!.HumanInputRequests, request.HumanInputRequests));
@@ -3230,6 +3240,18 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             .OrderBy(receipt => receipt.RecordedAt)
             .ThenBy(receipt => receipt.ReceiptId, StringComparer.Ordinal)
             .ToArray();
+    }
+
+    private static bool PreservesStoredGoalPolicyDecisions(
+        IReadOnlyList<ProgressEventSnapshot> stored, IReadOnlyList<ProgressEventSnapshot> current)
+    {
+        static IEnumerable<KeyValuePair<(DateTimeOffset, string), int>> CountDecisions(
+            IReadOnlyList<ProgressEventSnapshot> timeline) => timeline
+            .Where(entry => entry.Kind == ProgressKind.GoalPolicyDecision && entry.TaskId is null)
+            .CountBy(entry => (entry.OccurredAt, entry.Message));
+
+        var currentCounts = CountDecisions(current).ToDictionary(pair => pair.Key, pair => pair.Value);
+        return CountDecisions(stored).All(pair => currentCounts.GetValueOrDefault(pair.Key) >= pair.Value);
     }
 
     private static IReadOnlyList<ProgressEventSnapshot> MergeTimeline(

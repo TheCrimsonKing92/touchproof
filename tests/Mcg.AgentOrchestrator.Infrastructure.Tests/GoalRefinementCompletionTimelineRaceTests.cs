@@ -199,8 +199,11 @@ public sealed class GoalRefinementCompletionTimelineRaceTests
 
         internal async Task AssertPersistedTimelineAsync()
         {
-            var goal = (await repository.LoadAsync()).GetGoal(goalId);
-            var stored = goal.Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
+            var goal = await repository.LoadGoalAsync(goalId);
+            Assert.NotNull(goal);
+            // Loading a kernel sorts the timeline, which can hide an out-of-order write.
+            var stored = goal.Timeline.Select(entry =>
+                new StateLogEntry(entry.Kind.ToString(), entry.OccurredAt.UtcTicks, entry.Message, entry.TaskId)).ToArray();
             var logged = ReadLog();
             var tick = Assert.Single(logged, line =>
                 line.Entry.Kind == nameof(ProgressKind.GoalPolicyDecision) && line.Entry.Message == TickMessage).Entry;
@@ -215,8 +218,9 @@ public sealed class GoalRefinementCompletionTimelineRaceTests
                 $"{report.FormatDetail(goalId.Value)}{Environment.NewLine}" +
                 $"Expected: {string.Join(" | ", expected.Select(entry => entry.Message))}{Environment.NewLine}" +
                 $"Stored: {string.Join(" | ", persisted.Select(entry => entry.Message))}");
-            Assert.NotNull(goal.RefinedSpec);
-            Assert.Contains(goal.RefinedSpec.OpenQuestions, question => question.Question == Question && question.Status == "Open");
+            var refinedSpec = RefinedSpecSnapshotAccess.GetCurrent(goal);
+            Assert.NotNull(refinedSpec);
+            Assert.Contains(refinedSpec.OpenQuestions, question => question.Question == Question && question.Status == "Open");
         }
 
         private StateLogLine[] ReadLog() => File.ReadLines(writer.EventFilePath(goalId))
