@@ -302,7 +302,8 @@ internal static partial class GoalRefinementWorkCoordinator
                                 ClarificationRoundCount = Math.Max(
                                     current.ClarificationRoundCount,
                                     refinedSnapshot.ClarificationRoundCount),
-                                Timeline = current.Timeline.Concat(refinementEvents).ToArray()
+                                Timeline = current.Timeline.Concat(refinementEvents)
+                                    .OrderBy(entry => entry.OccurredAt).ToArray()
                             };
                             committedRefinementEvents = refinementEvents;
                             committedEventWriter = eventWriter;
