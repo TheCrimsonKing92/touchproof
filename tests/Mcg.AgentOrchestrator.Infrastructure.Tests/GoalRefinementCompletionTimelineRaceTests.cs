@@ -74,6 +74,13 @@ public sealed class GoalRefinementCompletionTimelineRaceTests
         internal static async Task<Scenario> CreateAsync(string root)
         {
             var workspace = OrchestratorWorkspace.ForDirectory(root);
+            // Refinement resolves the integration branch before evaluating brief gaps.
+            var git = new FixtureRepositoryWriter(workspace.ExecutionDirectory);
+            git.Initialize(workspace.IntegrationBranch);
+            var baseRevision = git.WriteSnapshot(new Dictionary<string, byte[]>(), [], "Seed refinement base",
+                new FixtureRepositoryWriter.Identity("Orchestrator Tests", "tests@example.com", RefinementAt));
+            git.SelectTip(workspace.IntegrationBranch, baseRevision);
+
             Directory.CreateDirectory(workspace.OrchestratorDirectory);
             await File.WriteAllTextAsync(
                 Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json"),
