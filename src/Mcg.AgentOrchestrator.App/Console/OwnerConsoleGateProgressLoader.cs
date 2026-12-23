@@ -9,7 +9,8 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
     OwnerConsoleJsonlTail? conductTail = null, OwnerConsoleJsonlTail? durationTail = null,
     OwnerConsoleHostRowOwner? owners = null, Func<string, string>? readManifest = null,
     Func<string, IReadOnlyList<RemoteLaneExecutorEntry>>? readExecutors = null,
-    Func<string, string, AcceptanceGateLanePlan?>? readLanePlan = null)
+    Func<string, string, AcceptanceGateLanePlan?>? readLanePlan = null,
+    Func<GateLoadContextProbe.LiveGateOccupant, DateTimeOffset?>? occupantStartedAt = null)
 {
     private static readonly OwnerConsoleGateFailureNames FailureNames = new();
     private readonly OwnerConsoleJsonlTail _conductTail = conductTail ?? new(logPath);
@@ -56,6 +57,7 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
                 MemberViews = gate.MemberViews?.ToDictionary(pair => pair.Key, pair => Enrich(pair.Value)),
                 Executions = gate.Executions?.Select(Enrich).ToArray()
             };
+            result = result with { AcceptanceOccupants = OwnerConsoleAcceptanceOccupants.Capture(result, now, occupantStartedAt) };
             lanePlans.Complete();
             return result;
 
@@ -67,7 +69,8 @@ internal sealed class OwnerConsoleGateProgressLoader(string logPath, string mani
             };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or
-            InvalidOperationException or FormatException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+            InvalidOperationException or FormatException or ArgumentException or NotSupportedException or System.Security.SecurityException or
+            GateLoadContextProbe.LoadProbeUnavailableException)
         {
             return null;
         }

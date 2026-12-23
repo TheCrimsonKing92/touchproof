@@ -1,8 +1,193 @@
-// Parallel-safe: fixed models; no files, clock or process.
+// Parallel-safe: fixed clocks, private log files and scoped probe overrides.
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
+using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Infrastructure;
+using LiveGateOccupant = Mcg.AgentOrchestrator.Infrastructure.GateLoadContextProbe.LiveGateOccupant;
 
 public sealed class OwnerConsoleGateLayoutTests
 {
+    private static readonly DateTimeOffset Now = DateTimeOffset.UnixEpoch.AddHours(2);
+    private static readonly LiveGateOccupant Main = new(4101, null, 0, TimeSpan.Zero,
+        RunClass: GateHeartbeatRunClass.Acceptance, RunId: MainFullVerificationRunner.RunId("d9cae13c3"));
+    private static readonly LiveGateOccupant Train = new(4102, null, 1, TimeSpan.Zero,
+        RunClass: GateHeartbeatRunClass.Acceptance, RunId: ConductorDriver.TrainGateRunIdentity(["16ddd10401", "3bbdaf2d02"]));
+    private static readonly LiveGateOccupant GoalGate = new(4103, "10286051abcdef0123456789abcdef01", 2, TimeSpan.Zero,
+        RunClass: GateHeartbeatRunClass.Acceptance);
+    private static readonly LiveGateOccupant Focused = new(4104, "focused-goal", 3, TimeSpan.Zero,
+        RunClass: GateHeartbeatRunClass.FocusedEvidence);
+    private static readonly LiveGateOccupant Foreign = new(4105, "foreign-goal", 4, TimeSpan.Zero,
+        RunClass: GateHeartbeatRunClass.Acceptance, OwnerStateDirectory: "foreign-state");
+
+    [Fact]
+    public void MainVerificationOccupant_HeaderNamesRunPrefixAndElapsed_CompactAndFull()
+    {
+        var captures = 0;
+        using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() =>
+        {
+            captures++;
+            return [Main];
+        });
+
+        var gate = Assert.IsType<OwnerConsoleGateProgress>(LoadGateProgress());
+
+        const string expected = "gate: main verification d9cae13c 17m";
+        Assert.Equal(expected, OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.Equal(expected, OwnerConsoleGateFormatter.StatusSegment(gate, compact: true));
+        Assert.Equal(expected, Assert.Single(Render(gate, 120)));
+        Assert.Equal(1, captures);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Header_MatchedGoalOccupant_PreservesGoalWording(bool withMainVerification)
+    {
+        using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() =>
+            withMainVerification ? [GoalGate, Main] : [GoalGate]);
+        var gate = Assert.IsType<OwnerConsoleGateProgress>(LoadGateProgress(GoalGate.GoalId));
+        var goal = Assert.Single(gate.AcceptanceOccupants!, occupant => occupant.Kind == OwnerConsoleAcceptanceOccupantKind.Goal);
+        Assert.NotNull(goal.Progress);
+
+        var prefix = withMainVerification ? "gate: main verification d9cae13c 17m; " : "gate: ";
+        const string goalStatus = "solo 1028 schedule unknown ETA unknown";
+        Assert.Equal(prefix + goalStatus, OwnerConsoleGateFormatter.StatusSegment(gate, compact: true));
+        Assert.Equal(prefix + goalStatus + " elapsed 2m", OwnerConsoleGateFormatter.StatusSegment(gate));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task MainVerificationOccupant_BoardNamesBlocker(bool held, bool staleMember)
+    {
+        using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => [Main]);
+        const string id = "11111111111111111111111111111111";
+        var gate = Assert.IsType<OwnerConsoleGateProgress>(LoadGateProgress(staleMember ? id : null));
+        Assert.Equal(staleMember, gate.ForMember(id) is { Live: true });
+        var clock = new OwnerConsoleTestClock { Now = Now };
+        var harness = new OwnerConsoleHarness(clock);
+        harness.AddGoal(id, "Queued goal", AgentRole.Developer);
+        var snapshot = harness.Kernel.ExportSnapshot();
+        var goal = Assert.Single(snapshot.Goals);
+        harness.Kernel.ReplaceWithSnapshot(snapshot with
+        {
+            Goals = [goal with
+            {
+                Status = GoalStatus.Verified,
+                Tasks = goal.Tasks.Select(task => task with { Status = WorkTaskStatus.Completed }).ToArray(),
+                LandingBlocker = held
+                    ? new("untyped/AcceptanceQueue", "queue", "queue", Now.AddMinutes(-83), "unmapped", "unmapped")
+                    : null
+            }]
+        });
+
+        var board = await new OwnerConsoleViewModelBuilder(harness.State, harness.Questions, harness.Liveness,
+            new Epics(), clock, gateProgress: _ => gate).BuildBoardAsync();
+
+        Assert.Equal("waiting for gate (1st in queue) behind main verification, 17m in", Assert.Single(board.Board).Stage);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(5, false)]
+    [InlineData(6, false)]
+    [InlineData(7, false)]
+    public void HeaderListsEachCountedOccupantAndShowsIdleOnlyWhenNoneCount(int mask, bool uncountedOnly)
+    {
+        using var owner = GateHeartbeatOwner.Push("console-state");
+        var candidates = new[] { Main, Train, GoalGate };
+        var selected = candidates.Where((_, i) => (mask & (1 << i)) != 0).Reverse().ToArray();
+        using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => uncountedOnly ? [Focused, Foreign] : selected);
+        var gate = Assert.IsType<OwnerConsoleGateProgress>(LoadGateProgress());
+        var labels = new[] { "main verification d9cae13c 17m", "train 16ddd104+1 17m", "goal 10286051 17m" };
+        var expected = mask == 0 ? "gate: idle" : "gate: " +
+            string.Join("; ", labels.Where((_, i) => (mask & (1 << i)) != 0));
+
+        Assert.Equal(expected, OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.Equal(expected, OwnerConsoleGateFormatter.StatusSegment(gate, compact: true));
+    }
+
+    [Fact]
+    public void StaleConductLogTrainDoesNotOccupyAnEmptyGate()
+    {
+        using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
+        var stale = Model();
+        var gate = stale with { AcceptanceOccupants = OwnerConsoleAcceptanceOccupants.Capture(stale, Now) };
+
+        Assert.Equal("gate: idle", OwnerConsoleGateFormatter.StatusSegment(gate));
+        Assert.Equal("gate: idle", OwnerConsoleGateFormatter.StatusSegment(gate, compact: true));
+    }
+
+    [Fact]
+    public void ConsoleAndAdmissionCountTheSameCanonicalIdentities()
+    {
+        using var owner = GateHeartbeatOwner.Push("console-state");
+        using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() =>
+            [Foreign, GoalGate with { ProcessId = 4106 }, Main, Focused, Train, GoalGate,
+                GoalGate with { ProcessId = 4107, GoalId = "10286051abcdef0123456789abcdef02" }]);
+        var gate = Assert.IsType<OwnerConsoleGateProgress>(LoadGateProgress());
+        var observed = GateLoadContextProbe.CaptureLiveGateOccupants();
+        var capacity = new ConductorAcceptanceCapacitySnapshot([]);
+        var census = ConductorBatchLoop.BuildLiveAcceptanceCensus([], new HashSet<string>(), capacity, observed);
+
+        var identities = Assert.IsAssignableFrom<IReadOnlyList<OwnerConsoleAcceptanceOccupant>>(gate.AcceptanceOccupants)
+            .Select(occupant => occupant.Identity).Order(StringComparer.Ordinal);
+        var admissionIdentities = census.Entries.SelectMany(entry => entry.GoalIds.Count == 0
+            ? new[] { entry.Label } : entry.GoalIds.Select(id => $"goal:{id}")).Order(StringComparer.Ordinal);
+        Assert.Equal(4, census.OccupiedCount);
+        Assert.Equal(admissionIdentities, identities);
+
+        var withInProcessMain = ConductorBatchLoop.BuildLiveAcceptanceCensus([], new HashSet<string>(), capacity, observed, Main.RunId);
+        Assert.Equal(census.OccupiedCount, withInProcessMain.OccupiedCount);
+        Assert.Contains("main-full-verification", withInProcessMain.Occupants);
+    }
+
+    [Fact]
+    public void UnavailableOccupancyDoesNotLoadAnIdleGate()
+    {
+        using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() =>
+            throw new GateLoadContextProbe.LoadProbeUnavailableException("injected probe failure"));
+
+        Assert.Null(LoadGateProgress());
+    }
+
+    private static OwnerConsoleGateProgress? LoadGateProgress(string? conductLogMember = null)
+    {
+        var root = Directory.CreateTempSubdirectory("owner-console-occupancy-");
+        try
+        {
+            var log = Path.Combine(root.FullName, "conduct.jsonl");
+            File.WriteAllText(log, conductLogMember is null ? "" : JsonSerializer.Serialize(new
+            {
+                timestamp = Now.AddMinutes(-2),
+                eventKind = "gate-progress",
+                goalId = conductLogMember,
+                detail = $"PHASE_PROGRESS goal={conductLogMember} phase=verification-check target=A elapsed_ms=0"
+            }) + "\n");
+            return new OwnerConsoleGateProgressLoader(log, Path.Combine(root.FullName, "manifest.json"),
+                Path.Combine(root.FullName, "durations.jsonl"), new OwnerConsoleTestClock { Now = Now },
+                readManifest: _ => """{"engine":{"infrastructureTestLanes":[]}}""",
+                occupantStartedAt: _ => Now.AddMinutes(-17).AddSeconds(-59)).Load(new Dictionary<string, string>());
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private sealed class Epics : IOwnerGoalEpicLookup
+    {
+        public Task<string> GetTitleAsync(string id, CancellationToken token) => Task.FromResult("");
+    }
+
     [Fact]
     public void FailingTrain_Collapsed_RendersExactGroupedColumns()
     {

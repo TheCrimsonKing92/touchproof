@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-// Private artifacts and a fixed clock keep each loader round trip isolated.
+// Private artifacts, a fixed clock, and a scoped occupant probe isolate each loader round trip.
 internal sealed class OwnerConsoleGateStatusTestFixture : IDisposable
 {
     internal const string GoalId = "c6220d3b";
@@ -50,6 +50,9 @@ internal sealed class OwnerConsoleGateStatusTestFixture : IDisposable
             JsonSerializer.Serialize(new { timestamp = item.Timestamp, eventKind = item.EventKind, goalId = item.GoalId, detail = item.Detail })));
         File.WriteAllLines(durations, (history ?? []).Select(item => JsonSerializer.Serialize(new
             { laneName = item.LaneName, durationSeconds = item.DurationSeconds, recordedAt = item.RecordedAt })));
+        var occupant = new GateLoadContextProbe.LiveGateOccupant(ProcessId: null, GoalId, SlotIndex: 0,
+            HeartbeatAge: TimeSpan.Zero, RunClass: GateHeartbeatRunClass.Acceptance, RunId: execution);
+        using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => [occupant]);
         var gate = new OwnerConsoleGateProgressLoader(log, Path.Combine(_root, "manifest.json"), durations,
             new OwnerConsoleTestClock { Now = Now }).Load(new Dictionary<string, string>());
         Assert.NotNull(gate);
