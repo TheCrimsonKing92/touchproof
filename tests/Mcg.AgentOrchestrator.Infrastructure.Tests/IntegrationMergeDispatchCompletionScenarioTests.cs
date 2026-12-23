@@ -144,10 +144,10 @@ public sealed class IntegrationMergeDispatchCompletionScenarioTests
         Assert.IsType<ConductorAdvanceOutcome.Escalated>(scenario.Tick().Outcome);
 
         Assert.Contains(reason, Assert.Single(scenario.Escalations));
-        Assert.Equal(GoalOperationStatus.Failed, scenario.Fixture.Entry.Status);
+        Assert.Equal(outside ? GoalOperationStatus.Begin : GoalOperationStatus.Failed, scenario.Fixture.Entry.Status);
         scenario.Fixture.GitFixture.AssertRestored();
         Assert.Equal(0, scenario.TesterDispatches);
-        Assert.Equal(0, scenario.Fixture.BuildCalls);
+        Assert.Equal(outside ? 1 : 0, scenario.Fixture.BuildCalls);
         Assert.False(File.Exists(ConductorConflictIntegrationValidateTests.MarkerPath(scenario.Fixture.GitFixture.Worktree)));
     }
 

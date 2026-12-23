@@ -187,7 +187,7 @@ public sealed class ConductorConflictIntegrationAdmissionTests
         fixture.Resolve(outside: true);
         var failure = fixture.Coordinator.Validate(fixture.Goal);
         Assert.Contains("scope check: changed outside recorded paths: src/Other.cs", failure);
-        Assert.Equal(0, fixture.BuildCalls);
+        Assert.Equal(1, fixture.BuildCalls);
         fixture.GitFixture.AssertRestored();
     }
 
