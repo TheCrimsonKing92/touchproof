@@ -5,6 +5,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class MainDriftDeveloperRoute
 {
+    internal const string NoDispatchedMainDiagnostic = "dispatched-main check skipped: no dispatched main recorded";
+
     internal static bool IsCurrent(MainDriftReceipt receipt, GoalId goalId, string? main, string? head) =>
         receipt.GoalId == goalId && receipt.MainRevision == main && receipt.GoalRevision == head;
 
@@ -71,7 +73,7 @@ internal static class MainDriftDeveloperRoute
         }
 
         if (context.Marker is null)
-            return (false, "dispatched-main check skipped: no dispatched main recorded");
+            return (false, NoDispatchedMainDiagnostic);
         if (!MainDriftOverlapNote.TryReadDispatchedMain(context.Marker, out var main))
             return (false, "dispatched-main check skipped: newest dispatched main note is malformed");
         if (!PreDispatchIntegrationReceipt.IsCommitSha(candidate))
