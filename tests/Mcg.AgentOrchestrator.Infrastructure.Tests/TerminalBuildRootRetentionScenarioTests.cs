@@ -78,20 +78,38 @@ public sealed class TerminalBuildRootRetentionScenarioTests : IDisposable
     }
 
     [Fact]
-    public void AbsentKeyOrNonCanonicalStoreChangesNothing()
+    public void AbsentKeyWritesRetentionDisabledLineAndNonCanonicalStoreChangesNothing()
     {
         var snapshots = _roots.Select(Snapshot).ToArray();
-        File.WriteAllText(PolicyFile, string.Join(Environment.NewLine, EnabledPolicy().Split('\n')
-            .Where(line => !line.Contains("\"buildRootRetentionDays\"", StringComparison.Ordinal))));
-        for (var iteration = 0; iteration < 3; iteration++) AssertUnchanged(Sweep(), snapshots);
+        var policy = JsonNode.Parse(File.ReadAllText(PolicyFile))!.AsObject();
+        Assert.True(policy.Remove("buildRootRetentionDays"));
+        File.WriteAllText(PolicyFile, policy.ToJsonString());
+
+        AssertRetentionDisabled(Sweep(), snapshots);
+        AssertUnchanged(Sweep(), snapshots);
+        AssertUnchanged(Sweep(), snapshots);
 
         var outsideDb = Path.Combine(_temp, "outside", "state.db");
         StateDbMigrations.EnsureUpToDate(outsideDb);
         File.WriteAllText(Path.Combine(_temp, "outside", "conductor-policy.json"), EnabledPolicy());
         AssertUnchanged(Sweep(outsideDb), snapshots);
+    }
 
+    [Fact]
+    public void UnreadablePolicyWritesRetentionDisabledLineAndChangesNothing()
+    {
+        var snapshots = _roots.Select(Snapshot).ToArray();
         File.WriteAllText(PolicyFile, "not json");
-        AssertUnchanged(Sweep(), snapshots);
+        AssertRetentionDisabled(Sweep(), snapshots);
+    }
+
+    [Fact]
+    public void ThreeDayWindowWritesEnabledLineWithoutRetentionDisabled()
+    {
+        var result = Sweep();
+
+        Assert.StartsWith("SWEEP_BUILD_ROOT_RETENTION window-days=3 ", Summary(result));
+        Assert.DoesNotContain(result.OperatorEvents, line => line.Contains("retention-disabled", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -157,9 +175,21 @@ public sealed class TerminalBuildRootRetentionScenarioTests : IDisposable
         _goals[id] = status;
     }
 
+    private void AssertRetentionDisabled(TerminalGoalSweepOwnedRootResult result, string[][] snapshots)
+    {
+        Assert.Equal("SWEEP_BUILD_ROOT_RETENTION window-days=0 reclaimed=0 bytes=0 skipped=0 reasons=retention-disabled",
+            Summary(result));
+        AssertRootsUnchanged(result, snapshots);
+    }
+
     private void AssertUnchanged(TerminalGoalSweepOwnedRootResult result, string[][] snapshots)
     {
         Assert.DoesNotContain(result.OperatorEvents, line => line.StartsWith("SWEEP_BUILD_ROOT_RETENTION", StringComparison.Ordinal));
+        AssertRootsUnchanged(result, snapshots);
+    }
+
+    private void AssertRootsUnchanged(TerminalGoalSweepOwnedRootResult result, string[][] snapshots)
+    {
         Assert.Empty(result.ReclaimedGoalRoots!);
         Assert.Equal(0, result.RemovedCount);
         for (var index = 0; index < _roots.Count; index++) Assert.Equal(snapshots[index], Snapshot(_roots[index]));
