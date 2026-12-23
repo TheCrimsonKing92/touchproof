@@ -13,6 +13,8 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
     private const string Answer = "Use the selected scope.";
     private const string Purpose = "Cover the focused behavior";
     private const string PathInScope = "tests/ScopedAnswer.cs";
+    private const string SecondListedPath = "tests/OtherAnswer.cs";
+    private const string ThirdListedPath = "tests/ThirdAnswer.cs";
     private const string ScopeLine = "- `" + PathInScope + "` — " + Purpose;
     private const string AmendmentBrief = "# Goal\nPreserve existing behavior.\n\n## Acceptance Criteria\n" +
         "1. Preserve the legacy behavior.\n2. Verify the focused behavior.\n\n## Scope\n" +
@@ -421,6 +423,88 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
     }
 
     [Fact]
+    public async Task Single_grant_over_multi_path_amendment_is_refused_before_enqueue()
+    {
+        string[] paths = [PathInScope, SecondListedPath, ThirdListedPath];
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: ScopeList(paths), kind: "scope_grant");
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateListedFiles(workspace, paths);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var before = fixture.Goal.AuthoritativeBrief;
+
+        var error = Assert.Throws<ArgumentException>(() => SubmitAmendmentGrant(fixture, workspace, "accept"));
+
+        AssertIncompleteListedGrant(error.Message);
+        Assert.Empty(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(before, fixture.Goal.AuthoritativeBrief);
+        Assert.False(fixture.Request.IsCompleted);
+        Assert.Empty(fixture.Request.AnswerHistory);
+    }
+
+    [Fact]
+    public async Task Queued_single_grant_over_multi_path_amendment_is_rejected_by_coordinator()
+    {
+        string[] paths = [PathInScope, SecondListedPath, ThirdListedPath];
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: ScopeList(paths), kind: "scope_grant");
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateListedFiles(workspace, paths);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var before = fixture.Goal.AuthoritativeBrief;
+        var payload = new AnswerOperatorIntentPayload(OperatorAnswerTargetKind.HumanInput, fixture.Request.Id.Value,
+            fixture.Goal.Id.Value, AmendmentNote, OperatorActorKind.Human,
+            AmendmentDisposition: PlannerBriefAmendmentDisposition.Accept,
+            ScopeGrant: new OperatorScopeGrant("./" + PathInScope, Purpose, false));
+        var pending = await intents.EnqueueAsync(new OperatorIntentRecord(Guid.NewGuid().ToString("N"),
+            Guid.NewGuid().ToString("N"), OperatorIntentVerbs.Answer, fixture.Goal.Id.Value, null,
+            JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [], "operator", "cli", "local-process",
+            DateTimeOffset.UtcNow, ActorKind: OperatorActorKind.Human));
+        Assert.Equal(OperatorIntentStatus.Pending, pending.Status);
+
+        var coordinator = OperatorIntentCoordinator.CreateDefault(workspace);
+        coordinator.ExecutePending(fixture.Kernel, fixture.Goal);
+        coordinator.CompletePersisted([fixture.Goal.Id]);
+
+        var rejected = Assert.IsType<OperatorIntentRecord>(await intents.GetAsync(pending.Id));
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
+        const string rejectionPrefix = "Rejected answer: ";
+        var outcome = Assert.IsType<string>(rejected.Outcome);
+        Assert.StartsWith(rejectionPrefix, outcome, StringComparison.Ordinal);
+        AssertIncompleteListedGrant(outcome[rejectionPrefix.Length..]);
+        Assert.Equal(before, fixture.Goal.AuthoritativeBrief);
+        Assert.False(fixture.Request.IsCompleted);
+        Assert.Empty(fixture.Request.AnswerHistory);
+    }
+
+    [Fact]
+    public async Task Single_grant_for_single_listed_path_adds_it_in_one_revision_and_completes()
+    {
+        using var fixture = new AmendmentFixture(objective: AmendmentBrief, proposedText: ScopeList([PathInScope]), kind: "scope_grant");
+        var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateAmendmentGrantFile(workspace);
+        var intents = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
+        var before = fixture.Goal.AuthoritativeBrief;
+
+        SubmitAmendmentGrant(fixture, workspace, "accept");
+
+        var pending = Assert.Single(await intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(OperatorIntentStatus.Pending, pending.Status);
+        var coordinator = OperatorIntentCoordinator.CreateDefault(workspace);
+        Assert.True(coordinator.ExecutePending(fixture.Kernel, fixture.Goal).MutatedGoalState);
+        coordinator.CompletePersisted([fixture.Goal.Id]);
+
+        Assert.Equal(OperatorIntentStatus.Applied, (await intents.GetAsync(pending.Id))!.Status);
+        Assert.True(fixture.Request.IsCompleted);
+        var answer = Assert.IsType<HumanInputAnswerRecord>(fixture.Request.AuthoritativeAnswer);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, answer.AmendmentDisposition);
+        Assert.Contains($"Scope additions granted: {PathInScope}; remaining: none", answer.Text, StringComparison.Ordinal);
+        var brief = fixture.Goal.AuthoritativeBrief;
+        Assert.Equal(before.Version + 1, brief.Version);
+        Assert.Single(fixture.Goal.Timeline, entry => entry.Kind == ProgressKind.GoalBriefRevised);
+        Assert.Equal(before.Text.Replace("\n\n## Verification", $"\n{ScopeLine}\n\n## Verification", StringComparison.Ordinal), brief.Text);
+        Assert.True(PlannerBriefAmendmentBriefEditor.HasSameDeclaredSection(before.Text, brief.Text));
+    }
+
+    [Fact]
     public async Task Accept_with_all_listed_grants_fifteen_paths_in_one_revision()
     {
         var paths = Enumerable.Range(1, 15).Select(index => $"tests/Focused{index}.cs").ToArray();
@@ -448,6 +532,8 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
         var scopeLines = string.Join('\n', paths.Select(path => $"- `{path}` — {Purpose}"));
         Assert.Equal(before.Text.Replace("\n\n## Verification", $"\n{scopeLines}\n\n## Verification", StringComparison.Ordinal), brief.Text);
         Assert.True(PlannerBriefAmendmentBriefEditor.HasSameDeclaredSection(before.Text, brief.Text));
+        Assert.Contains($"Scope additions granted: {string.Join(", ", paths)}; remaining: none",
+            fixture.Request.AuthoritativeAnswer.Text, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -568,6 +654,8 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
         Assert.Equal(["- `src/Existing.cs`", ScopeLine, $"- `tests/OtherAnswer.cs` — {Purpose}"], scopeLines);
         Assert.Single(fixture.Goal.Timeline, entry => entry.Kind == ProgressKind.GoalBriefRevised);
         Assert.Equal(PlannerBriefAmendmentDisposition.Accept, fixture.Request.AuthoritativeAnswer!.AmendmentDisposition);
+        Assert.Contains($"Scope additions granted: {string.Join(", ", paths)}; remaining: none",
+            fixture.Request.AuthoritativeAnswer.Text, StringComparison.Ordinal);
         Assert.Equal(OperatorIntentStatus.Applied, (await intents.GetAsync(pending.Id))!.Status);
     }
 
@@ -578,6 +666,15 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
 
         Assert.Contains("--grant-all-listed --grant-purpose <text>", CliCommandHelp.AttentionUsage, StringComparison.Ordinal);
         Assert.Contains("--grant-all-listed --grant-purpose <text>", output, StringComparison.Ordinal);
+    }
+
+    private static void AssertIncompleteListedGrant(string error)
+    {
+        Assert.StartsWith("grant-listed-incomplete:", error, StringComparison.Ordinal);
+        Assert.Contains(SecondListedPath, error, StringComparison.Ordinal);
+        Assert.Contains(ThirdListedPath, error, StringComparison.Ordinal);
+        Assert.DoesNotContain(PathInScope, error, StringComparison.Ordinal);
+        Assert.Contains("--grant-all-listed --grant-purpose <text>", error, StringComparison.Ordinal);
     }
 
     private static string ScopeList(IEnumerable<string> paths) => string.Join(", ", paths.Select(path => $"`{path}`"));

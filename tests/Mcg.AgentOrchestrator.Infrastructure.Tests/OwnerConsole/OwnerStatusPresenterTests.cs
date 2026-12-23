@@ -2,79 +2,79 @@ using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
 using Terminal.Gui.Text;
 
-// Parallel-safe: the presenter is stateless and all time inputs are fixed values.
+// Parallel-safe: presenters, controllers and dialog captures are test-owned, and time inputs are fixed.
 public sealed class OwnerStatusPresenterTests
 {
     private static readonly DateTimeOffset Now = new(2026, 1, 1, 0, 5, 0, TimeSpan.Zero);
     private static readonly OwnerConsoleStatus Status = new(ConductorLiveness.NotRunning, 3, 2, 0, TimeSpan.FromSeconds(42), 5);
     private readonly OwnerStatusPresenter _presenter = new();
 
-    [Theory]
-    [InlineData(false, "conductor: stopped | active: 3 | decisions: 2 | last event: 42s | landed today: 5 | bell: off")]
-    [InlineData(true, "conductor: running | active: 3 | decisions: 2 | last event: 42s | landed today: 5 | bell: off")]
-    public void FormatsConductorState(bool running, string expected)
-    {
-        Assert.Equal(expected, Compose(Status with { ConductorRunning = running ? ConductorLiveness.Running : ConductorLiveness.NotRunning }));
-    }
-
     [Fact]
-    public void AppendsHiddenQuestions()
+    public void HealthyHeader_ContainsOnlyGlanceableStatus()
     {
-        Assert.Equal("conductor: stopped | active: 3 | decisions: 2 | last event: 42s | landed today: 5 | bell: off | hidden: 2",
-            Compose(Status with { HiddenQuestions = 2 }));
+        var status = Status with { ConductorRunning = ConductorLiveness.Running, HiddenQuestions = 2 };
+        var header = _presenter.Compose(status, null, "on", Now, Now, TimeZoneInfo.Utc, TimeSpan.FromSeconds(10), []);
+
+        Assert.Equal("conductor: running | active: 3 | decisions: 2 | landed today: 5", header);
     }
 
     [Theory]
-    [InlineData(-1, "conductor: stopped | active: 3 | decisions: 2 | last event: 42s | landed today: 5 | bell: off | refreshed 00:05:00")]
-    [InlineData(0, "conductor: stopped | active: 3 | decisions: 2 | last event: 42s | landed today: 5 | bell: off | refreshed 00:05:00")]
-    [InlineData(1, "conductor: stopped | active: 3 | decisions: 2 | last event: 42s | landed today: 5 | bell: off | stale 1m")]
-    public void BecomesStaleOnlyAfterThreeRefreshIntervals(int ticksPastBoundary, string expected)
+    [InlineData(null, "")]
+    [InlineData(-1, "")]
+    [InlineData(0, "")]
+    [InlineData(1, " | stale 1m")]
+    public void BecomesStaleOnlyAfterThreeRefreshIntervals(int? ticksPastBoundary, string freshnessSuffix)
     {
-        Assert.Equal(expected, Compose(refreshedAt: Now, now: Now.AddSeconds(30).AddTicks(ticksPastBoundary)));
+        var header = Compose(refreshedAt: ticksPastBoundary.HasValue ? Now : null,
+            now: Now.AddSeconds(30).AddTicks(ticksPastBoundary.GetValueOrDefault()));
+
+        Assert.Equal("conductor: stopped | active: 3 | decisions: 2 | landed today: 5" + freshnessSuffix, header);
     }
 
     [Fact]
-    public void ConvertsRefreshTimeToSuppliedLocalZone()
+    public async Task HelpDialog_ShowsCurrentStatusAlongsideKeyHelp()
     {
-        var zone = TimeZoneInfo.CreateCustomTimeZone("Test+02", TimeSpan.FromHours(2), "Test+02", "Test+02");
+        var harness = new OwnerConsoleHarness();
+        var dialogs = new OwnerConsoleActivityOutcomeTests.DialogCapture();
+        using var controller = OwnerConsoleControllerFactory.Create(harness.Questions, harness.Answers, dialogs,
+            harness.State, harness.Tail, harness.Conductor, harness.DigestReport, harness.Digest, new OwnerConsoleTestClock());
+        var keyHelp = OwnerConsoleKeyHints.HelpText;
 
-        Assert.Equal("conductor: stopped | active: 3 | decisions: 2 | last event: 42s | landed today: 5 | bell: off | refreshed 02:05:00",
-            Compose(refreshedAt: Now, localZone: zone));
+        await controller.ShowHelpAsync();
+        Assert.Equal(("Help", $"{keyHelp}\n\nhidden: 0\nbell: on"), Assert.Single(dialogs.Messages));
+
+        controller.Apply(new(Status with { HiddenQuestions = 214 }, [], [], []));
+        await controller.RunCommandAsync("bell off");
+        await controller.ShowHelpAsync();
+        Assert.Equal(("Help", $"{keyHelp}\n\nhidden: 214\nbell: off"), dialogs.Messages[^1]);
+
+        await controller.RunCommandAsync("bell on");
+        await controller.RunCommandAsync("bell attention off");
+        await controller.ShowHelpAsync();
+        Assert.Equal(("Help", $"{keyHelp}\n\nhidden: 214\nbell: calm on, attention off, alarm on, decision on"), dialogs.Messages[^1]);
     }
 
     [Fact]
     public void AppendsFailedToday()
     {
-        Assert.Equal("conductor: stopped | active: 3 | decisions: 2 | last event: 42s | landed today: 5 | bell: off | failed today: 1",
+        Assert.Equal("conductor: stopped | active: 3 | decisions: 2 | landed today: 5 | failed today: 1",
             Compose(Status with { FailedToday = 1 }));
     }
 
     [Fact]
     public void AppendsWorkingLabelsInSuppliedOrder()
     {
-        Assert.Equal("conductor: stopped | active: 3 | decisions: 2 | last event: 42s | landed today: 5 | bell: off | working: refresh after conductor event, command",
+        Assert.Equal("conductor: stopped | active: 3 | decisions: 2 | landed today: 5 | working: refresh after conductor event, command",
             Compose(working: ["refresh after conductor event", "command"]));
     }
 
     [Fact]
     public void PreservesGateAndSuffixOrder()
     {
-        Assert.Equal("conductor: stopped | gate: idle 2m | active: 3 | decisions: 2 | last event: 42s | landed today: 5 | bell: on | hidden: 2 | stale 6m | failed today: 1 | working: refresh, command",
-            _presenter.Compose(Status with { HiddenQuestions = 2, FailedToday = 1 },
+        Assert.Equal("conductor: stopped | gate: idle 2m | active: 3 | decisions: 2 | landed today: 5 | stale 6m | failed today: 1 | working: refresh, command",
+            _presenter.Compose(Status with { FailedToday = 1 },
                 OwnerConsoleGateProgress.Idle(TimeSpan.FromMinutes(2)), "on", Now, Now.AddMinutes(6),
                 TimeZoneInfo.Utc, TimeSpan.FromSeconds(10), ["refresh", "command"]));
-    }
-
-    [Theory]
-    [InlineData(null, "conductor: stopped | active: 3 | decisions: 2 | last event: unknown | landed today: 5 | bell: off")]
-    [InlineData(59.6, "conductor: stopped | active: 3 | decisions: 2 | last event: 60s | landed today: 5 | bell: off")]
-    [InlineData(60.0, "conductor: stopped | active: 3 | decisions: 2 | last event: 1m | landed today: 5 | bell: off")]
-    [InlineData(3600.0, "conductor: stopped | active: 3 | decisions: 2 | last event: 1h | landed today: 5 | bell: off")]
-    public void PreservesEventAgeFormatting(double? seconds, string expected)
-    {
-        var status = Status with { LastEventAge = seconds is { } value ? TimeSpan.FromSeconds(value) : null };
-
-        Assert.Equal(expected, Compose(status));
     }
 
     [Theory]
@@ -242,7 +242,7 @@ public sealed class OwnerStatusPresenterTests
     }
 
     private string Compose(OwnerConsoleStatus? status = null, DateTimeOffset? refreshedAt = null,
-        DateTimeOffset? now = null, TimeZoneInfo? localZone = null, IReadOnlyCollection<string>? working = null) =>
+        DateTimeOffset? now = null, IReadOnlyCollection<string>? working = null) =>
         _presenter.Compose(status ?? Status, null, "off", refreshedAt, now ?? Now,
-            localZone ?? TimeZoneInfo.Utc, TimeSpan.FromSeconds(10), working ?? []);
+            TimeZoneInfo.Utc, TimeSpan.FromSeconds(10), working ?? []);
 }

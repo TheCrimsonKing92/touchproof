@@ -9,6 +9,19 @@ public sealed class OwnerStatusLineWidthTests
     private static readonly DateTimeOffset Now = new(2026, 11, 5, 13, 31, 0, TimeSpan.Zero);
     private static readonly OwnerConsoleStatus Status = new(ConductorLiveness.Running, 12, 0, 2, TimeSpan.FromSeconds(5), 5, 1);
 
+    [Fact]
+    public void HealthyHeader_UsesFewerDisplayColumnsThanPreChangeFrame()
+    {
+        const string before = "conductor: running | active: 12 | decisions: 0 | last event: 5s | landed today: 5 | bell: on | hidden: 2 | refreshed 13:31:00";
+        var after = new OwnerStatusPresenter().Compose(Status with { FailedToday = 0 }, null, "on", Now, Now,
+            TimeZoneInfo.Utc, TimeSpan.FromSeconds(10), []);
+        var beforeColumns = before.GetColumns();
+        var afterColumns = after.GetColumns();
+
+        Assert.True(afterColumns < beforeColumns, $"Before: {beforeColumns} columns. After: {afterColumns} columns.");
+        Assert.Equal("conductor: running | active: 12 | decisions: 0 | landed today: 5", after);
+    }
+
     [Theory]
     [InlineData(ConductorBoardFillMode.Off, "board fill off")]
     [InlineData(ConductorBoardFillMode.Shadow, "board fill shadow")]
@@ -76,10 +89,7 @@ public sealed class OwnerStatusLineWidthTests
     [InlineData("working:")]
     [InlineData("failed today:")]
     [InlineData("stale")]
-    [InlineData("hidden:")]
-    [InlineData("bell:")]
     [InlineData("landed today:")]
-    [InlineData("last event:")]
     public void OptionalSuffixes_YieldInFixedOrderBeforeProtectedFacts(string firstOmitted)
     {
         var full = Compose(0);

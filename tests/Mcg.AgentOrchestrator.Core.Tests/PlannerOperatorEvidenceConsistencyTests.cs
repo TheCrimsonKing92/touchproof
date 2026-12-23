@@ -4,6 +4,8 @@ using Mcg.AgentOrchestrator.Core;
 // Parallel-safe: each case owns its in-memory goal, requests and providers.
 public sealed class PlannerOperatorEvidenceConsistencyTests
 {
+    private const string CompletionMismatchNote = "planner-evidence-owner-mismatch-completion-";
+    private const string ReviewerRefusal = "criterion 1 declares worker owner Reviewer";
     private const string Candidate = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string Criterion = "Supply the retained corpus provenance and empirical report.";
     private const string WorkerCriterion = "Preserve deterministic source validation.";
@@ -351,22 +353,121 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
         Assert.Equal(WorkTaskStatus.Assigned, f.Reviewer.Status);
     }
 
-    [Fact]
-    public async Task ApiPlannerRoundFailsWithRecorderDiagnosticForReviewerCriterion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletionOwnerMismatch_FirstRejection_RetriesWithDiagnostic(bool useDispatch)
     {
-        var f = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: false);
-        var provider = new Provider(Request + "\n" + Result);
-        var runner = new AgentTaskRunner(f.Kernel, f.Agents, new InMemoryModelProviderRegistry([provider]));
+        var f = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
 
-        await runner.RunAsync(f.Goal.Id, f.Planner.Id, TestContext.Current.CancellationToken);
+        await f.CompletePlanAsync(useDispatch);
 
-        Assert.Equal(1, provider.Calls);
-        Assert.Equal(WorkTaskStatus.Failed, f.Planner.Status);
-        var failure = Assert.Single(f.Goal.Timeline, item => item.TaskId == f.Planner.Id && item.Kind == ProgressKind.TaskFailed);
-        Assert.Contains("criterion 1 declares worker owner Reviewer", failure.Message);
-        Assert.Contains("re-emit the batch", failure.Message);
+        AssertOwnerMismatchRetry(f);
+        if (useDispatch)
+        {
+            var verification = Assert.Single(f.Planner.VerificationHistory,
+                item => item.CompletionVerdictRule == "planner-output-contract-rejected");
+            Assert.Contains(ReviewerRefusal, verification.OrchestratorFailureReason);
+        }
         Assert.Empty(f.Kernel.HumanInputRequests);
         Assert.Null(f.Hold);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task CompletionOwnerMismatch_IdenticalRejection_StaysFailed(bool useDispatch, bool reload)
+    {
+        var f = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
+        await f.CompletePlanAsync(useDispatch);
+        AssertOwnerMismatchRetry(f);
+        var retry = Assert.Single(f.PlannerEvents(ProgressKind.TaskRetried));
+        if (reload) f.Reload();
+
+        await f.CompletePlanAsync(useDispatch);
+
+        Assert.Equal(WorkTaskStatus.Failed, f.Planner.Status);
+        Assert.Equal(retry.Message, Assert.Single(f.PlannerEvents(ProgressKind.TaskRetried)).Message);
+        var failures = f.PlannerEvents(ProgressKind.TaskFailed);
+        Assert.Equal(2, failures.Length);
+        Assert.Equal(retry.Message, failures[^1].Message);
+        if (useDispatch) Assert.Equal(retry.Message, f.Planner.LastVerification!.OrchestratorFailureReason);
+        Assert.Collection(f.CompletionMismatchNotes(),
+            note => Assert.Equal(f.ExpectedMismatchNote("routed"), note.Message),
+            note => Assert.Equal(f.ExpectedMismatchNote("repeat"), note.Message));
+        Assert.Empty(f.Kernel.HumanInputRequests);
+    }
+
+    [Theory]
+    [InlineData(false, "out-of-range")]
+    [InlineData(true, "out-of-range")]
+    [InlineData(false, "obsolete")]
+    [InlineData(true, "obsolete")]
+    [InlineData(false, "precedence")]
+    [InlineData(true, "precedence")]
+    public async Task CompletionRejection_OtherDiagnostic_FailsWithoutRetry(bool useDispatch, string scenario)
+    {
+        var f = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
+        var futureIndex = Request.Replace("\"criterion_index\":1", "\"criterion_index\":2", StringComparison.Ordinal)
+            .Replace("\"corpus\"", "\"second\"", StringComparison.Ordinal);
+        var batch = scenario switch
+        {
+            "out-of-range" => futureIndex,
+            "precedence" => Request + "\n" + futureIndex,
+            _ => Request
+        };
+        void ReviseBrief() => f.Kernel.ReviseGoalBrief(f.Goal.Id, "Replace the brief before the Planner finishes.");
+
+        await f.CompletePlanAsync(useDispatch, batch, scenario == "obsolete" ? ReviseBrief : null);
+
+        Assert.Equal(WorkTaskStatus.Failed, f.Planner.Status);
+        Assert.Empty(f.PlannerEvents(ProgressKind.TaskRetried));
+        Assert.Empty(f.CompletionMismatchNotes());
+        Assert.Empty(f.Kernel.HumanInputRequests);
+        var failure = Assert.Single(f.PlannerEvents(ProgressKind.TaskFailed));
+        Assert.Contains(scenario == "obsolete" ? "obsolete dispatch brief" :
+            "criterion 2 is outside the authoritative criteria", failure.Message);
+        if (useDispatch) Assert.Equal(failure.Message, f.Planner.LastVerification!.OrchestratorFailureReason);
+
+        var eligible = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
+        await eligible.CompletePlanAsync(useDispatch);
+        AssertOwnerMismatchRetry(eligible);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletionOperatorOwner_AcceptsRequestWithoutRetry(bool useDispatch)
+    {
+        var f = new Fixture(authority: "marker", criterion: WorkerCriterion, dispatchPlanner: useDispatch);
+
+        await f.CompletePlanAsync(useDispatch);
+
+        Assert.Equal(WorkTaskStatus.Completed, f.Planner.Status);
+        var request = Assert.Single(f.Kernel.HumanInputRequests);
+        Assert.Equal("operator", request.EvidenceOwner);
+        Assert.Equal("corpus", request.PlannerIdentity!.EvidenceKey);
+        Assert.Empty(f.PlannerEvents(ProgressKind.TaskFailed));
+        Assert.Empty(f.PlannerEvents(ProgressKind.TaskRetried));
+        Assert.Empty(f.CompletionMismatchNotes());
+
+        var workerOwned = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
+        await workerOwned.CompletePlanAsync(useDispatch);
+        AssertOwnerMismatchRetry(workerOwned);
+    }
+
+    private static void AssertOwnerMismatchRetry(Fixture f)
+    {
+        Assert.Equal(WorkTaskStatus.Assigned, f.Planner.Status);
+        Assert.Equal(RetryCause.CriterionEvidenceOwnerMismatch, f.Planner.PendingRetryCause);
+        var failure = Assert.Single(f.PlannerEvents(ProgressKind.TaskFailed));
+        Assert.Contains(ReviewerRefusal, failure.Message);
+        Assert.Contains("re-emit the batch", failure.Message);
+        var retry = Assert.Single(f.PlannerEvents(ProgressKind.TaskRetried));
+        Assert.Equal(failure.Message, retry.Message);
+        Assert.Equal(f.ExpectedMismatchNote("routed"), Assert.Single(f.CompletionMismatchNotes()).Message);
     }
 
     [Fact]
@@ -506,13 +607,14 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
         Assert.Equal(before, JsonSerializer.Serialize(f.Kernel.ExportSnapshot()));
     }
 
-    private sealed class Provider(string output = Result) : IModelProvider
+    private sealed class Provider(string output = Result, Action? beforeResponse = null) : IModelProvider
     {
         public string ProviderName => "OpenAI";
         internal int Calls { get; private set; }
         public Task<ModelResponse> CompleteAsync(ModelRequest request, CancellationToken cancellationToken)
         {
             Calls++;
+            beforeResponse?.Invoke();
             return Task.FromResult(new ModelResponse(output, new ModelUsage(1, 1), "stop"));
         }
     }
@@ -549,9 +651,36 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
                         new(CriterionObservationKind.Runtime, "Observe deployed behavior", "fixture deployment"), Atomic: true)] : []
             });
             Kernel.ActivateGoal(goalId, Agents);
-            if (dispatchPlanner)
-                Kernel.RecordTaskDispatch(goalId, plannerId, new TaskDispatchRecord("fixture", "plan", "C:\\fixture", DateTimeOffset.UtcNow));
+            if (dispatchPlanner) DispatchPlan();
         }
+        internal async Task CompletePlanAsync(bool useDispatch, string batch = Request, Action? beforeCompletion = null)
+        {
+            if (useDispatch)
+            {
+                if (Planner.LastDispatch is null) DispatchPlan();
+                beforeCompletion?.Invoke();
+                Plan(batch);
+                return;
+            }
+
+            var provider = new Provider(batch + "\n" + Result, beforeCompletion);
+            var runner = new AgentTaskRunner(Kernel, Agents, new InMemoryModelProviderRegistry([provider]));
+            await runner.RunAsync(goalId, plannerId, TestContext.Current.CancellationToken);
+            Assert.Equal(1, provider.Calls);
+        }
+        private void DispatchPlan()
+        {
+            var dispatchedAt = DateTimeOffset.UtcNow;
+            if (Planner.LatestRetryAt is { } retriedAt && dispatchedAt <= retriedAt)
+                dispatchedAt = retriedAt.AddTicks(1);
+            Kernel.RecordTaskDispatch(goalId, plannerId, new TaskDispatchRecord("fixture", "plan", "C:\\fixture", dispatchedAt));
+        }
+        internal ProgressEvent[] PlannerEvents(ProgressKind kind) =>
+            Goal.Timeline.Where(item => item.TaskId == plannerId && item.Kind == kind).ToArray();
+        internal ProgressEvent[] CompletionMismatchNotes() => PlannerEvents(ProgressKind.TaskNote)
+            .Where(note => note.Message.StartsWith(CompletionMismatchNote, StringComparison.Ordinal)).ToArray();
+        internal string ExpectedMismatchNote(string disposition) =>
+            $"{CompletionMismatchNote}{disposition} task={plannerId} brief=v{Goal.AuthoritativeBrief.Version} criterion=1 key=corpus";
         internal void Plan(string batch = Request, int exitCode = 0) => Kernel.RecordDispatchExecutionResult(goalId, plannerId,
             new TaskVerificationRecord("plan", "C:\\fixture", exitCode, batch + "\n" + Result, "", DateTimeOffset.UtcNow,
                 WorkerResultPresent: true, DispatchAttemptAt: Planner.LastDispatch!.DispatchedAt));

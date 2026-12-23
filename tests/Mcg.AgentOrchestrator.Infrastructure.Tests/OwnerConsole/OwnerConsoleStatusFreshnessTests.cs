@@ -20,15 +20,17 @@ public sealed class OwnerConsoleStatusFreshnessTests
         using var view = View(app, harness, clock, options);
         view.Render(model);
 
-        Assert.Contains("hidden: 2 | refreshed 00:05:00", view.StatusText);
+        Assert.DoesNotContain("hidden:", view.StatusText);
+        Assert.DoesNotContain("refreshed", view.StatusText);
+        Assert.DoesNotContain("stale", view.StatusText);
         Assert.DoesNotContain("failed today:", view.StatusText);
         clock.Now += options.RefreshInterval * 3;
         view.RefreshStatus();
-        Assert.Contains("refreshed 00:05:00", view.StatusText);
+        Assert.DoesNotContain("refreshed", view.StatusText);
         Assert.DoesNotContain("stale", view.StatusText);
         clock.Now += TimeSpan.FromSeconds(1);
         view.RefreshStatus();
-        Assert.Contains($"hidden: 2 | stale {Math.Max(1, intervalSeconds * 3 / 60)}m", view.StatusText);
+        Assert.Contains($"stale {Math.Max(1, intervalSeconds * 3 / 60)}m", view.StatusText);
         Assert.DoesNotContain("refreshed", view.StatusText);
     }
 
@@ -49,7 +51,8 @@ public sealed class OwnerConsoleStatusFreshnessTests
         Assert.DoesNotContain("hidden:", view.StatusText);
         Assert.DoesNotContain("refreshed", view.StatusText);
         view.Render(model);
-        Assert.Contains("refreshed 00:11:00 | failed today: 1", view.StatusText);
+        Assert.Contains("landed today: 0 | failed today: 1", view.StatusText);
+        Assert.DoesNotContain("refreshed", view.StatusText);
         Assert.DoesNotContain("stale", view.StatusText);
     }
 
@@ -63,7 +66,8 @@ public sealed class OwnerConsoleStatusFreshnessTests
         using var view = View(app, harness, clock);
         view.Render(new(new(ConductorLiveness.Running, 0, 0, 0, null, 0), [], [], []));
 
-        Assert.Contains("refreshed 02:05:00", view.StatusText);
+        Assert.DoesNotContain("refreshed", view.StatusText);
+        Assert.DoesNotContain("stale", view.StatusText);
     }
 
     private static OwnerConsoleFullScreenView View(IApplication app, OwnerConsoleHarness harness,

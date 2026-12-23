@@ -31,6 +31,59 @@ public sealed class ConductorBatchLoopTestsStateLogDivergenceDecisionPersistence
         AssertDecisionComparison(fixture, ConductorDecisionPersistenceLoopFixture.TerminalizationMessage);
     }
 
+    [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public void FirstDecisions_AfterTickCheckpointAndReload_HaveNoDivergence(bool skipCheckpoint)
+    {
+        using var fixture = new ConductorDecisionPersistenceLoopFixture(output);
+        var firstDecisions = fixture.RunFirstDecision(skipCheckpoint);
+        Assert.Single(firstDecisions.Where(entry => entry.Message == GoalRefinementWorkCoordinator.PendingPolicyReceipt));
+        Assert.Contains(firstDecisions, entry => entry.Message.StartsWith("Batch loop tick 1: ", StringComparison.Ordinal));
+        if (skipCheckpoint)
+        {
+            var skipped = fixture.StoredCheckpoints[0].Snapshot;
+            foreach (var decision in firstDecisions)
+            {
+                Assert.DoesNotContain(skipped.Timeline, entry => entry.Kind == decision.Kind &&
+                    entry.TaskId is null && entry.OccurredAt == decision.OccurredAt && entry.Message == decision.Message);
+            }
+        }
+
+        var stored = fixture.Kernel.GetGoal(fixture.GoalId).Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
+        var logged = fixture.ReadLog();
+        var report = StateLogDivergenceComparer.Compare(stored, logged);
+        Assert.DoesNotContain(report.Items, item => item.Entry.Kind == nameof(ProgressKind.GoalPolicyDecision) &&
+            item.Class is StateLogDivergenceClass.Lost or StateLogDivergenceClass.StoredOnly);
+
+        foreach (var decision in firstDecisions.Select(StateLogEntry.FromProgressEvent))
+        {
+            Assert.Single(stored.Where(entry => entry == decision));
+            Assert.Single(logged.Where(line => line.Entry == decision));
+        }
+    }
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Xunit.Trait("Category", "CrossTick")]
+    public void FirstDecisions_RemovingStoredPendingReceipt_ReportsItLost()
+    {
+        using var fixture = new ConductorDecisionPersistenceLoopFixture(output);
+        var firstDecisions = fixture.RunFirstDecision(skipCheckpoint: true);
+        var pending = StateLogEntry.FromProgressEvent(Assert.Single(firstDecisions.Where(entry =>
+            entry.Message == GoalRefinementWorkCoordinator.PendingPolicyReceipt)));
+        var stored = fixture.Kernel.GetGoal(fixture.GoalId).Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
+        var logged = fixture.ReadLog();
+        Assert.Single(stored.Where(entry => entry == pending));
+        var pendingLog = Assert.Single(logged.Where(line => line.Entry == pending));
+
+        var report = StateLogDivergenceComparer.Compare(stored.Where(entry => entry != pending), logged);
+        var lost = Assert.Single(report.Items.Where(item =>
+            item.Class == StateLogDivergenceClass.Lost && item.Entry.Kind == nameof(ProgressKind.GoalPolicyDecision)));
+        Assert.Equal(pending, lost.Entry);
+        Assert.Equal(pendingLog.Cursor, lost.Cursor);
+    }
+
     private static void AssertDecisionComparison(
         ConductorDecisionPersistenceLoopFixture fixture, string message)
     {

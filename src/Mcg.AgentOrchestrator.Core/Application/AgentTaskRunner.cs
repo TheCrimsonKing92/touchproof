@@ -142,7 +142,13 @@ public sealed class AgentTaskRunner
             var diagnostic = _kernel.RecordPlannerEvidenceBatch(goal, task, humanInputDirective, executionBriefVersion, out var blocked);
             if (diagnostic is not null)
             {
-                _kernel.ReportWorkerTaskProgress(goal.Id, task.Id, WorkTaskStatus.Failed, diagnostic);
+                lock (_kernel.PlannerEvidenceRequestLock)
+                {
+                    var ownerMismatch = PlannerEvidenceRecorder.ResolveWorkerOwnedOperatorRefusal(goal, humanInputDirective, executionBriefVersion, diagnostic);
+                    _kernel.ReportWorkerTaskProgress(goal.Id, task.Id, WorkTaskStatus.Failed, diagnostic);
+                    if (ownerMismatch is not null)
+                        PlannerEvidenceCompletionOwnerMismatchRetry.Route(_kernel, goal, task.Id, ownerMismatch);
+                }
                 return new AgentTaskRunResult(goal, task, execution);
             }
             if (blocked) return new AgentTaskRunResult(goal, task, execution);
