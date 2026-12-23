@@ -33,9 +33,11 @@ internal static class ShardProbeSynchronization
     internal static async Task SynchronizeAsync(string lane, string peerLane, string ownSignalVariable, string peerSignalVariable)
     {
         // The parent opts in beside the staged assembly so the host's working directory is irrelevant.
-        var probeDirectory = Path.Combine(AppContext.BaseDirectory, "focused-lane-temp-probe");
-        if (Directory.Exists(probeDirectory))
+        var probePathFile = Path.Combine(AppContext.BaseDirectory, "focused-lane-temp-probe-path.txt");
+        if (File.Exists(probePathFile))
         {
+            var probeDirectory = await File.ReadAllTextAsync(probePathFile);
+            Xunit.Assert.True(Path.IsPathFullyQualified(probeDirectory), "Shard probe snapshot directory must be absolute.");
             var snapshotPath = Path.Combine(probeDirectory, lane + ".json");
             var stagingPath = snapshotPath + ".tmp";
             var snapshot = new[] { "TEMP", "TMP", "TMPDIR" }

@@ -180,7 +180,8 @@ public sealed class PreTesterParallelLaneEvidenceTests
         var verifier = new GoalAcceptanceVerifier(new GoalAcceptanceVerifier(new CrosswalkExecutableResolver(), overrides), owner);
         var buildPhase = fixture.PreparedBuild(overrides);
         var stagedAssemblyDirectory = StageShardProbe(buildPhase.BuildEnvironment!.ArtifactsPath);
-        var probes = Directory.CreateDirectory(Path.Combine(stagedAssemblyDirectory, "focused-lane-temp-probe")).FullName;
+        var probes = Directory.CreateDirectory(Path.Combine(fixture.Root, "focused-lane-temp-probe")).FullName;
+        File.WriteAllText(Path.Combine(stagedAssemblyDirectory, "focused-lane-temp-probe-path.txt"), probes);
         var checks = new[] { "ShardProbeAlphaTests", "ShardProbeBetaTests" }.Select(name => new Check
         {
             Name = name,
