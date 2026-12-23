@@ -40,7 +40,7 @@ public sealed class OwnerRefreshCoordinatorUnchangedRenderTests
 
         Assert.Equal("refresh-render", Assert.Single(posts));
         Assert.Equal(2, invokes);
-        Assert.Contains("refreshed 00:05:00", view.StatusText);
+        Assert.DoesNotContain("refreshed", view.StatusText);
         Assert.Contains("landed today: 0", view.StatusText);
         var board = BoardLines();
         var decisions = view.DecisionLines.ToArray();
@@ -58,7 +58,7 @@ public sealed class OwnerRefreshCoordinatorUnchangedRenderTests
 
         Assert.Equal("refresh-render", Assert.Single(posts));
         Assert.Equal(5, invokes);
-        Assert.Contains("refreshed 00:05:04", view.StatusText);
+        Assert.DoesNotContain("refreshed", view.StatusText);
         Assert.Empty(view.NoticeStrip.Visible);
         Assert.DoesNotContain(failure, view.NoticeText);
         Assert.Equal(board, BoardLines());
@@ -101,7 +101,8 @@ public sealed class OwnerRefreshCoordinatorUnchangedRenderTests
         Assert.Same(rendered, controller.Model);
         Assert.Equal(selectedDecisionId, controller.SelectedDecisionId);
         Assert.Equal(0, modelApplications);
-        Assert.Contains("refreshed 00:21:08", view.StatusText);
+        Assert.DoesNotContain("refreshed", view.StatusText);
+        Assert.DoesNotContain("stale", view.StatusText);
         Assert.Equal(board, BoardLines());
         Assert.Equal(decisions, view.DecisionLines.ToArray());
         Assert.Equal(activityLines, view.ActivityLines.ToArray());
