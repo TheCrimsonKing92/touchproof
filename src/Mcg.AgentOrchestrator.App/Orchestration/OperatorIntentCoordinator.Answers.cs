@@ -133,6 +133,8 @@ internal sealed partial class OperatorIntentCoordinator
                     throw new InvalidOperationException("grant-answer-conflict: the human-input request no longer matches this answer.");
                 replayBrief = PrepareScopeGrant(goal, humanGrant);
             }
+            var replayApproval = PrepareAnswerIntegrationScope(kernel, goal, intent, payload, replayRequest, decisions,
+                priorDecision.Request, recoveringAnswer: true);
             var replayScopeEdit = replayRequest is { IsCompleted: false, Kind: HumanWaitKind.PlannerBriefAmendment }
                 ? PrepareScopeGrantEdit(goal, payload.ScopeGrant)
                 : null;
@@ -158,6 +160,7 @@ internal sealed partial class OperatorIntentCoordinator
                 if (!effect.Applied)
                     throw new InvalidOperationException($"Answer decision effect was rejected: {effect.Receipt.Result}");
                 if (route is not null) ApplyAnswerRoute(kernel, goal, developer!, intent, route);
+                if (replayApproval is not null) ApplyIntegrationScope(kernel, goal, replayApproval);
                 RequireIntegrationScopeAfterAnswer(kernel, goal, payload);
                 ReviseAnsweredBrief(kernel, goal, intent, payload, replayBrief);
                 var replayOutcome = verdictGate is not null
@@ -183,6 +186,7 @@ internal sealed partial class OperatorIntentCoordinator
 
         var routeOnly = false;
         string? revisedBrief = null;
+        OperatorIntentRecord? scopeApproval = null;
         HumanInputRequest? answeredRequest = null;
         switch (payload.TargetKind)
         {
@@ -262,12 +266,15 @@ internal sealed partial class OperatorIntentCoordinator
                             throw new InvalidOperationException("grant-answer-already-recorded: a route-only answer cannot grant scope.");
                         throw new InvalidOperationException($"Human-input request '{payload.TargetId}' is already answered.");
                     }
+                    scopeApproval = PrepareAnswerIntegrationScope(kernel, goal, intent, payload, request, decisions,
+                        priorDecision?.Request, recoveringAnswer: true);
                     answeredRequest = request;
                     break;
                 }
                 var scopeGrantEdit = request.Kind == HumanWaitKind.PlannerBriefAmendment
                     ? PrepareScopeGrantEdit(goal, payload.ScopeGrant)
                     : null;
+                scopeApproval = PrepareAnswerIntegrationScope(kernel, goal, intent, payload, request, decisions, priorDecision?.Request);
                 try
                 {
                     kernel.SubmitHumanInput(request.Id, payload.Text,
@@ -287,6 +294,7 @@ internal sealed partial class OperatorIntentCoordinator
         {
             var receipt = routeOnly ? null : RecordAnswerDecision(decisions, goal, intent, payload, verdictGate);
             if (route is not null) ApplyAnswerRoute(kernel, goal, developer!, intent, route);
+            if (scopeApproval is not null) ApplyIntegrationScope(kernel, goal, scopeApproval);
             RequireIntegrationScopeAfterAnswer(kernel, goal, payload);
             ReviseAnsweredBrief(kernel, goal, intent, payload, revisedBrief);
             var obligationOutcome = verdictGate is not null
@@ -770,8 +778,27 @@ internal sealed partial class OperatorIntentCoordinator
         EvidenceManifestEntry? verdictGate = null)
     {
         var now = _utcNow();
-        var requestId = $"answer-{intent.Id}";
+        var request = RaiseAnswerDecisionRequest(decisions, goal, intent, payload, now, verdictGate);
+        if (verdictGate is not null && request.EvidenceManifest.Entries.LastOrDefault() != verdictGate)
+            throw new InvalidOperationException("--verdict gate selection changed while applying the answer.");
         var action = new DecisionActionRef($"answer.{intent.Id}");
+        var receipt = decisions.RecordDecisionAsync(request.Id,
+            OperatorActorIdentity.Format(intent.Actor, intent.ActorKind), intent.Channel,
+            OperatorIntentAdjudication.ResolveAuthorizationTier(intent.AuthenticationAssurance), null,
+            new DecisionResponse(action, payload.Text.Trim(), DecisionReuseScope.ThisOccurrence, false),
+            now, DecisionReversibility.ReversibleWithCost,
+            string.IsNullOrWhiteSpace(payload.Precedent) ? null : payload.Precedent.Trim()).GetAwaiter().GetResult();
+        var effect = decisions.TryApplyDecisionEffectAsync(request.Id, receipt.Id, action, null,
+            $"answered {payload.TargetKind}:{payload.TargetId}", now).GetAwaiter().GetResult();
+        if (!effect.Applied)
+            throw new InvalidOperationException($"Answer decision effect was rejected: {effect.Receipt.Result}");
+        return receipt;
+    }
+
+    private DecisionRequest RaiseAnswerDecisionRequest(
+        ICollaborationItemStore decisions, Goal goal, OperatorIntentRecord intent, AnswerOperatorIntentPayload payload,
+        DateTimeOffset now, EvidenceManifestEntry? verdictGate = null, EvidenceManifestEntry? scopeRound = null)
+    {
         var evidence = (payload.EvidenceReferences ?? [])
             .Where(value => !string.IsNullOrWhiteSpace(value))
             .Select(value => value.Trim())
@@ -779,30 +806,18 @@ internal sealed partial class OperatorIntentCoordinator
             .Select(value => new EvidenceManifestEntry(value,
                 Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant()))
             .ToList();
-        if (verdictGate is not null)
-            evidence.Add(verdictGate);
-        var request = decisions.RaiseDecisionRequestAsync(new DecisionRequest(
-            requestId, DecisionRequestKind.General, goal.Id.Value,
-            $"Answer {payload.TargetKind} {payload.TargetId}", payload.Text.Trim(),
-            verdictGate is null ? "operator-answer-v1" : VerdictDecisionTemplate,
+        if ((verdictGate ?? scopeRound) is { } selection)
+            evidence.Add(selection);
+        var template = scopeRound is not null ? AnswerScopeDecisionTemplate :
+            verdictGate is not null ? VerdictDecisionTemplate : "operator-answer-v1";
+        return decisions.RaiseDecisionRequestAsync(new DecisionRequest(
+            $"answer-{intent.Id}", DecisionRequestKind.General, goal.Id.Value,
+            $"Answer {payload.TargetKind} {payload.TargetId}", payload.Text.Trim(), template,
             EvidenceManifest.Create(evidence), now.AddHours(24), DecisionDefaultDisposition.NoAction,
             new DecisionBlockingImpact("The answer remains open until the conductor applies it.", []),
             [DecisionReuseScope.ThisOccurrence],
-            [new DecisionAllowedAction(action, "answer", DecisionActionKind.Clarify,
+            [new DecisionAllowedAction(new DecisionActionRef($"answer.{intent.Id}"), "answer", DecisionActionKind.Clarify,
                 AuthorizationTier.Answer, now.AddHours(24), null)], now)).GetAwaiter().GetResult();
-        if (verdictGate is not null && request.EvidenceManifest.Entries.LastOrDefault() != verdictGate)
-            throw new InvalidOperationException("--verdict gate selection changed while applying the answer.");
-        var receipt = decisions.RecordDecisionAsync(requestId,
-            OperatorActorIdentity.Format(intent.Actor, intent.ActorKind), intent.Channel,
-            OperatorIntentAdjudication.ResolveAuthorizationTier(intent.AuthenticationAssurance), null,
-            new DecisionResponse(action, payload.Text.Trim(), DecisionReuseScope.ThisOccurrence, false),
-            now, DecisionReversibility.ReversibleWithCost,
-            string.IsNullOrWhiteSpace(payload.Precedent) ? null : payload.Precedent.Trim()).GetAwaiter().GetResult();
-        var effect = decisions.TryApplyDecisionEffectAsync(requestId, receipt.Id, action, null,
-            $"answered {payload.TargetKind}:{payload.TargetId}", now).GetAwaiter().GetResult();
-        if (!effect.Applied)
-            throw new InvalidOperationException($"Answer decision effect was rejected: {effect.Receipt.Result}");
-        return receipt;
     }
 
     // A claimed retry can be waiting for this answer. Claim answers by verb so it cannot hide them.
