@@ -7,7 +7,7 @@ internal enum OwnerConsoleAcceptanceOccupantKind { MainVerification, Train, Goal
 
 internal sealed record OwnerConsoleAcceptanceOccupant(
     OwnerConsoleAcceptanceOccupantKind Kind, string Identity, string Prefix, int MemberCount,
-    int? ElapsedMinutes, OwnerConsoleGateProgress? Progress)
+    int? ElapsedMinutes, OwnerConsoleGateProgress? Progress, OwnerConsoleGateProgress? LaneProgress = null)
 {
     internal string MemberSummary => Kind == OwnerConsoleAcceptanceOccupantKind.Train && MemberCount > 1
         ? $"{Prefix}+{MemberCount - 1}" : Prefix;
@@ -37,14 +37,15 @@ internal static class OwnerConsoleAcceptanceOccupants
     private static readonly string TrainPrefix = ConductorDriver.TrainGateRunIdentity([]);
 
     internal static IReadOnlyList<OwnerConsoleAcceptanceOccupant> Capture(OwnerConsoleGateProgress gate, DateTimeOffset now,
-        Func<GateLoadContextProbe.LiveGateOccupant, DateTimeOffset?>? startedAt = null)
+        Func<GateLoadContextProbe.LiveGateOccupant, DateTimeOffset?>? startedAt = null,
+        Func<GateLoadContextProbe.LiveGateOccupant, string, DateTimeOffset?, OwnerConsoleGateProgress?>? mainProgress = null)
     {
         startedAt ??= ReadStartedAt;
         var live = (gate.OtherLiveGates ?? []).Prepend(gate).Where(snapshot => snapshot.Live).ToArray();
         return GateLoadContextProbe.CaptureLiveGateOccupants()
             .Where(occupant => occupant.CountsForOwnProjectAcceptance)
             .DistinctBy(LiveAcceptanceOccupantKey.For, StringComparer.OrdinalIgnoreCase)
-            .Select(occupant => Project(occupant, live, now, startedAt))
+            .Select(occupant => Project(occupant, live, now, startedAt, mainProgress))
             .OrderBy(occupant => occupant.Kind)
             .ThenBy(occupant => occupant.Identity, StringComparer.Ordinal)
             .ToArray();
@@ -52,7 +53,8 @@ internal static class OwnerConsoleAcceptanceOccupants
 
     private static OwnerConsoleAcceptanceOccupant Project(GateLoadContextProbe.LiveGateOccupant occupant,
         IReadOnlyList<OwnerConsoleGateProgress> live, DateTimeOffset now,
-        Func<GateLoadContextProbe.LiveGateOccupant, DateTimeOffset?> startedAt)
+        Func<GateLoadContextProbe.LiveGateOccupant, DateTimeOffset?> startedAt,
+        Func<GateLoadContextProbe.LiveGateOccupant, string, DateTimeOffset?, OwnerConsoleGateProgress?>? mainProgress)
     {
         var identity = LiveAcceptanceOccupantKey.For(occupant);
         var runId = occupant.RunId?.Trim() ?? "";
@@ -60,8 +62,10 @@ internal static class OwnerConsoleAcceptanceOccupants
         if (runId.StartsWith(MainVerificationPrefix, StringComparison.Ordinal))
         {
             var commit = runId[MainVerificationPrefix.Length..];
+            var commitPrefix = OwnerConsoleGateProgress.Prefix(commit.Length > 0 ? commit : runId);
+            var lanes = mainProgress?.Invoke(occupant, commitPrefix, start);
             return new(OwnerConsoleAcceptanceOccupantKind.MainVerification, identity,
-                OwnerConsoleGateProgress.Prefix(commit.Length > 0 ? commit : runId), 0, Minutes(now, start), null);
+                commitPrefix, 0, Minutes(now, start ?? lanes?.StartedAt), null, LaneProgress: lanes);
         }
 
         var train = runId.StartsWith(TrainPrefix, StringComparison.Ordinal);
