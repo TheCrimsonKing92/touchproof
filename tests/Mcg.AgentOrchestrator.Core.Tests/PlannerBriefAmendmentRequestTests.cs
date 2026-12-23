@@ -244,6 +244,7 @@ public sealed class PlannerBriefAmendmentRequestTests
     [Xunit.InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/", false)]
     [Xunit.InlineData(@"tests\OwnerConsole.Tests\", false)]
     [Xunit.InlineData("tests/OwnerConsole.Tests/Fixtures", false)]
+    [Xunit.InlineData("tests/OwnerConsole.Tests.", false)]
     public void Dispatch_batch_rejects_directory_before_recording_any_amendment(string directory, bool backticked)
     {
         var entry = backticked ? $"`{directory}`" : directory;
@@ -257,26 +258,30 @@ public sealed class PlannerBriefAmendmentRequestTests
         Xunit.Assert.Empty(kernel.HumanInputRequests);
     }
 
-    [Xunit.Fact]
-    public void Dispatch_batch_rejects_a_grant_of_only_declared_paths_before_recording_any_amendment()
+    [Xunit.Theory]
+    [Xunit.InlineData("tests/Existing.cs")]
+    [Xunit.InlineData("extensions/Build+Pack.cs")]
+    public void Dispatch_batch_rejects_a_grant_of_only_declared_paths_before_recording_any_amendment(string barePath)
     {
-        var (kernel, _, planner) = RecordDispatchBatch(@"Add `./src\Existing.cs` and `tests/Existing.cs` to Scope.");
+        var (kernel, _, planner) = RecordDispatchBatch($@"Add `./src\Existing.cs` and `{barePath}` to Scope.");
 
         var reason = Xunit.Assert.IsType<string>(planner.LastVerification?.OrchestratorFailureReason);
         Xunit.Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
         Xunit.Assert.Contains("already declared in Scope", reason, StringComparison.Ordinal);
         Xunit.Assert.Contains("src/Existing.cs", reason, StringComparison.Ordinal);
-        Xunit.Assert.Contains("tests/Existing.cs", reason, StringComparison.Ordinal);
+        Xunit.Assert.Contains(barePath, reason, StringComparison.Ordinal);
         Xunit.Assert.Contains("criterion replacement", reason, StringComparison.Ordinal);
         Xunit.Assert.Contains("lists at least one path not yet in Scope", reason, StringComparison.Ordinal);
         Xunit.Assert.Equal(WorkTaskStatus.Failed, planner.Status);
         Xunit.Assert.Empty(kernel.HumanInputRequests);
     }
 
-    [Xunit.Fact]
-    public void Dispatch_batch_records_both_a_mixed_scope_grant_and_a_criterion_replacement()
+    [Xunit.Theory]
+    [Xunit.InlineData("Add `src/Existing.cs` and tests/New.cs to Scope.")]
+    [Xunit.InlineData("Add `tests/New.cs` to Scope for input/output coverage.")]
+    public void Dispatch_batch_records_both_a_scope_grant_with_a_new_file_and_a_criterion_replacement(string proposal)
     {
-        var (kernel, goal, planner) = RecordDispatchBatch("Add `src/Existing.cs` and tests/New.cs to Scope.");
+        var (kernel, goal, planner) = RecordDispatchBatch(proposal);
 
         var requests = kernel.GetPendingHumanInput(goal.Id);
         Xunit.Assert.Equal(2, requests.Count);
@@ -300,6 +305,7 @@ public sealed class PlannerBriefAmendmentRequestTests
             ## Scope
             - `src/Existing.cs`
             - tests/Existing.cs
+            - extensions/Build+Pack.cs
             Out of scope
             - `tests/New.cs`
             """;

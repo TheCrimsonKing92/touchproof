@@ -4,10 +4,14 @@ namespace Mcg.AgentOrchestrator.Core;
 
 internal static class PlannerScopeGrantRecordCheck
 {
-    private const string UnquotedPath = @"[\w./\\-]*[/\\][\w./\\-]*";
-    private static readonly Regex ListedPathSpelling = new(
-        @"`(?<quoted>[^`\r\n]+)`|(?<bare>" + UnquotedPath + ")", RegexOptions.NonBacktracking);
-    private static readonly Regex UnquotedScopeLine = new(@"\A(?:-[ \t]+)?(?<path>" + UnquotedPath + @")\z",
+    private const string UnquotedListPath = @"[\w.+-]*(?:[/\\][\w.+-]*)+";
+    private const string ListEntry = @"(?:`[^`]+`|" + UnquotedListPath + ")";
+    private static readonly Regex ExplicitPathList = new(
+        @"\A(?:(?<verb>add(?:\s+to\s+scope)?|scope\s+adds?):?\s+|[-+*]\s+)?" +
+        @"(?<paths>" + ListEntry + @"(?:\s*(?:,\s*(?:and\s+)?|\band\s+)" + ListEntry + @")*)" +
+        @"(?:\s+(?:to\s+(?:the\s+)?scope|for|because)\b.*|[!?]?)\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex ListPathSpelling = new(@"`[^`]+`|(?<bare>" + UnquotedListPath + ")",
         RegexOptions.NonBacktracking);
     private static readonly Regex QuotedPath = new("`([^`]+)`");
 
@@ -26,17 +30,15 @@ internal static class PlannerScopeGrantRecordCheck
             return null;
 
         var comparer = PlannerBriefAmendmentBriefEditor.ScopePathComparer;
-        // The shared amendment parser extracts file tokens and can drop part of an unquoted directory entry.
-        var directories = ListedPathSpelling.Matches(amendment.ProposedText ?? string.Empty)
-            .Select(match => match.Groups["quoted"].Success
-                ? match.Groups["quoted"].Value.Trim()
-                : match.Groups["bare"].Value.TrimEnd('.'))
+        var listed = entries.ToArray();
+        var directories = listed.Select(entry => entry.Trim())
+            .Concat(ReadUnquotedListPaths(amendment.ProposedText ?? string.Empty))
             .Where(IsDirectoryEntry).Distinct(comparer).ToArray();
         if (directories.Length > 0)
             return $"Planner, the Scope grant for criterion {amendment.CriterionIndex} lists directory entries " +
                 $"({PlannerBriefAmendmentBriefEditor.DescribePaths(directories)}). List each file as a repository-relative path.";
 
-        var paths = entries.Select(PlannerBriefAmendmentBriefEditor.NormalizeScopePath).Distinct(comparer).ToArray();
+        var paths = listed.Select(PlannerBriefAmendmentBriefEditor.NormalizeScopePath).Distinct(comparer).ToArray();
         if (paths.Length == 0)
             return null;
 
@@ -47,6 +49,24 @@ internal static class PlannerScopeGrantRecordCheck
                 "that lists at least one path not yet in Scope.";
 
         return null;
+    }
+
+    private static IEnumerable<string> ReadUnquotedListPaths(string proposal)
+    {
+        // File-token extraction can omit bare directories or drop their trailing separator.
+        // Recover those spellings only from explicit path lists, where they represent entries.
+        foreach (var line in proposal.ReplaceLineEndings("\n").Split('\n'))
+        {
+            var list = ExplicitPathList.Match(line.Trim());
+            var paths = list.Groups["paths"];
+            foreach (Match entry in ListPathSpelling.Matches(paths.Value))
+            {
+                if (entry.Groups["bare"] is { Success: true } bare)
+                    yield return list.Groups["verb"].Success && paths.Index + bare.Index + bare.Length == list.Length
+                        ? bare.Value.TrimEnd('.')
+                        : bare.Value;
+            }
+        }
     }
 
     private static bool IsDirectoryEntry(string entry)
@@ -75,9 +95,11 @@ internal static class PlannerScopeGrantRecordCheck
                 trimmed.Equals("Target files/scopes:", StringComparison.Ordinal))
                 yield break;
 
-            if (UnquotedScopeLine.Match(trimmed) is { Success: true } bare &&
-                !IsDirectoryEntry(bare.Groups["path"].Value))
-                yield return PlannerBriefAmendmentBriefEditor.NormalizeScopePath(bare.Groups["path"].Value);
+            // Read a bare declaration as a whole token, including punctuation within a file name.
+            var token = trimmed is ['-', ' ' or '\t', ..] ? trimmed[2..].Trim() : trimmed;
+            if (token.AsSpan().IndexOfAny('/', '\\') >= 0 && token.IndexOfAny(['`', '\'', '"']) < 0 &&
+                !token.Any(char.IsWhiteSpace) && !IsDirectoryEntry(token))
+                yield return PlannerBriefAmendmentBriefEditor.NormalizeScopePath(token);
 
             foreach (Match match in QuotedPath.Matches(trimmed))
             {

@@ -50,6 +50,7 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     [InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/", false)]
     [InlineData(@"tests\OwnerConsole.Tests\", false)]
     [InlineData("tests/OwnerConsole.Tests/Fixtures", false)]
+    [InlineData("tests/OwnerConsole.Tests.", false)]
     public void Recording_a_directory_scope_grant_rejects_it_without_creating_a_request(string directory, bool backticked)
     {
         var entry = backticked ? $"`{directory}`" : directory;
@@ -60,31 +61,35 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         Assert.Contains("List each file as a repository-relative path", reason, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Recording_a_scope_grant_for_only_declared_paths_rejects_it_without_creating_a_request()
+    [Theory]
+    [InlineData("tests/Existing.cs")]
+    [InlineData("extensions/Build+Pack.cs")]
+    public void Recording_a_scope_grant_for_only_declared_paths_rejects_it_without_creating_a_request(string barePath)
     {
-        var brief = OwnedBrief + "\n- tests/Existing.cs";
-        var reason = RecordRejectedScopeGrant(brief, @"Add `./src\Existing.cs` and `tests/Existing.cs` to Scope.");
+        var brief = OwnedBrief + $"\n- {barePath}";
+        var reason = RecordRejectedScopeGrant(brief, $@"Add `./src\Existing.cs` and `{barePath}` to Scope.");
 
         Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
         Assert.Contains("already declared in Scope", reason, StringComparison.Ordinal);
         Assert.Contains("src/Existing.cs", reason, StringComparison.Ordinal);
-        Assert.Contains("tests/Existing.cs", reason, StringComparison.Ordinal);
+        Assert.Contains(barePath, reason, StringComparison.Ordinal);
         Assert.Contains("criterion replacement", reason, StringComparison.Ordinal);
         Assert.Contains("lists at least one path not yet in Scope", reason, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Recording_a_mixed_scope_grant_and_a_criterion_replacement_leaves_each_request_open()
+    [Theory]
+    [InlineData("Add `src/Existing.cs` and `tests/ScopedAnswer.cs` to Scope.")]
+    [InlineData("Add `tests/New.cs` to Scope for input/output coverage.")]
+    public void Recording_a_scope_grant_with_a_new_file_and_a_criterion_replacement_leaves_each_request_open(string proposal)
     {
         const string declaredOnly = "Add `src/Existing.cs` to Scope.";
-        using var mixed = new AmendmentFixture(objective: OwnedBrief,
-            proposedText: "Add `src/Existing.cs` and `tests/ScopedAnswer.cs` to Scope.", kind: "scope_grant");
+        using var grant = new AmendmentFixture(objective: OwnedBrief,
+            proposedText: proposal, kind: "scope_grant");
         using var replacement = new AmendmentFixture(objective: OwnedBrief,
             proposedText: "Verify the authoritative amendment disposition. " + Ownership, kind: "criterion_replacement");
 
-        Assert.False(mixed.Request.IsCompleted);
-        Assert.Equal(PlannerBriefAmendmentKind.ScopeGrant, mixed.Request.Amendment!.Kind);
+        Assert.False(grant.Request.IsCompleted);
+        Assert.Equal(PlannerBriefAmendmentKind.ScopeGrant, grant.Request.Amendment!.Kind);
         Assert.False(replacement.Request.IsCompleted);
         Assert.Equal(PlannerBriefAmendmentKind.CriterionReplacement, replacement.Request.Amendment!.Kind);
         Assert.Contains("already declared in Scope", RecordRejectedScopeGrant(OwnedBrief, declaredOnly), StringComparison.Ordinal);
