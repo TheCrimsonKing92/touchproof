@@ -35,25 +35,13 @@ internal sealed partial class ConductorConflictIntegration
     {
         var request = JsonSerializer.Deserialize<IntegrationScopeAuthorization>(intent.PayloadJson, OperatorIntentJson.Options)
             ?? throw new InvalidOperationException("Missing integration scope request.");
-        if (intent.ActorKind != OperatorActorKind.Human || intent.AuthenticationAssurance != "local-process" ||
-            string.IsNullOrWhiteSpace(intent.Actor))
-            throw new InvalidOperationException("Integration scope requires a human local operator.");
-        if (request.GoalId != goal.Id.Value || intent.GoalId != goal.Id.Value ||
-            !Guid.TryParseExact(request.RoundId, "N", out _) || !FullSha(request.OriginalHead) || !FullSha(request.MainSha) ||
-            string.IsNullOrWhiteSpace(request.Reason) || string.IsNullOrWhiteSpace(intent.IdempotencyKey))
-            throw new InvalidOperationException("Integration scope requires exact goal, round, original/main SHAs, reason and idempotency key.");
+        ValidateScopeRequest(goal, intent, request);
         ReconcileScopeRequirements(goal);
         // The journal effect, rather than a timeline message, proves replay. Never rewrite the old grant,
         // including after revocation or terminal settlement.
-        var prior = GoalOperationJournal.Read(executionDirectory, goal.Id).Entries
-            .Where(item => item.Operation == OperationName).SelectMany(item => ReadRound(item).ScopeDecisions ?? [])
-            .FirstOrDefault(item => item.IntentId == intent.Id);
-        if (prior is not null)
+        if (FindScopeDecision(goal, intent.Id) is { } prior)
         {
-            if (prior.PayloadJson != intent.PayloadJson ||
-                prior.Actor != intent.Actor || prior.Channel != intent.Channel || prior.IdempotencyKey != intent.IdempotencyKey ||
-                prior.AuthenticationAssurance != intent.AuthenticationAssurance)
-                throw new InvalidOperationException("Integration scope replay does not match its durable provenance.");
+            ValidateScopeReplay(intent, prior);
             if (OpenRound(goal) is { Adoption: not null } pending && pending.ScopeDecisions?.LastOrDefault()?.IntentId == prior.IntentId)
             {
                 var pendingWorktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id)
@@ -63,18 +51,11 @@ internal sealed partial class ConductorConflictIntegration
             ResolveScopeRequirement(goal, request.RoundId);
             return;
         }
-        var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id)
-            ?? throw new InvalidOperationException("Integration worktree missing.");
+        var worktree = ResolveScopeWorktree(goal);
         var round = RetireStaleRound(goal, worktree, "scope")
             ?? throw new InvalidOperationException("Integration scope requires an open integration round.");
-        if (round.RoundId != request.RoundId || round.OriginalHead != request.OriginalHead || round.MainSha != request.MainSha ||
-            ReadRef(worktree, integrationBranch) != request.MainSha)
-            throw new InvalidOperationException("Integration scope identity mismatch; inspect the current open round.");
-        var paths = NormalizeScopePaths(worktree, request.Paths);
-        if (!Enum.IsDefined(request.Action) ||
-            (request.Action == IntegrationScopeAction.Approve ? paths.Length == 0 || request.ApprovalId is not null : paths.Length != 0) ||
-            (request.Action == IntegrationScopeAction.OriginalOnly && request.ApprovalId is not null))
-            throw new InvalidOperationException("Approve requires exact paths; original-only/revoke do not accept paths.");
+        ValidateScopeRound(worktree, round, request);
+        var paths = ValidateScopePaths(worktree, request);
         if (request.Action == IntegrationScopeAction.Revoke &&
             !ActiveApprovals(round).Any(item => item.IntentId == request.ApprovalId))
             throw new InvalidOperationException("Revoke requires an active approval id from this round.");
@@ -90,6 +71,103 @@ internal sealed partial class ConductorConflictIntegration
         Save(goal, round, GoalOperationStatus.Begin);
         if (round.Adoption is not null) SettlePendingAdoption(goal, worktree, round, decision);
         else if (request.Action != IntegrationScopeAction.Revoke) ResolveScopeRequirement(goal, request.RoundId);
+    }
+
+    internal (string RoundId, string OriginalHead, string MainSha)? SelectAnswerScopeRound(
+        Goal goal, TaskId taskId, string path)
+    {
+        var round = OpenRound(goal, GoalOperationJournal.Read(executionDirectory, goal.Id));
+        if (round is not { RoundId: { } roundId, Adoption: null } || round.DeveloperTaskId != taskId.Value) return null;
+        var task = goal.Tasks.Single(item => item.Id == taskId);
+        if (round.ConflictPaths.Contains(path, StringComparer.Ordinal) ||
+            ActiveApprovals(round).Any(item => item.Request.Paths.Contains(path, StringComparer.Ordinal)) ||
+            IsWithinBriefScope(path, round.Admission?.BriefScope ?? CaptureBriefScope(goal, task)))
+            return null;
+        return (roundId, round.OriginalHead, round.MainSha);
+    }
+
+    internal (OperatorIntentRecord Intent, bool CanApply) PrepareAnswerScopeApproval(
+        Goal goal, OperatorIntentRecord answer, IntegrationScopeAuthorization request, bool recoveringAnswer)
+    {
+        var id = $"answer-scope:{answer.Id}";
+        var intent = answer with
+        {
+            Id = id,
+            IdempotencyKey = id,
+            Verb = OperatorIntentVerbs.IntegrationScope,
+            PayloadJson = JsonSerializer.Serialize(request, OperatorIntentJson.Options)
+        };
+        ValidateScopeRequest(goal, intent, request);
+        if (FindScopeDecision(goal, id) is { } prior)
+        {
+            ValidateScopeReplay(intent, prior);
+            return (intent, true);
+        }
+
+        // The answer has already taken effect during recovery. Keep its durable binding, but finish
+        // the brief edit if the unrecorded approval has lost its round or ref authority.
+        var round = OpenRound(goal, GoalOperationJournal.Read(executionDirectory, goal.Id));
+        if (round is null)
+        {
+            if (recoveringAnswer) return (intent, false);
+            throw new InvalidOperationException("Integration scope requires an open integration round.");
+        }
+        var worktree = ResolveScopeWorktree(goal);
+        if (!ValidateScopeRound(worktree, round, request, recoveringAnswer)) return (intent, false);
+        var head = ReadRef(worktree, "refs/heads/" + GoalWorktrees.BranchName(goal.Id));
+        if (!OwnsHead(worktree, round, head))
+        {
+            if (recoveringAnswer) return (intent, false);
+            throw new InvalidOperationException("Integration scope round is stale; the goal branch head no longer belongs to it.");
+        }
+        ValidateScopePaths(worktree, request);
+        return (intent, true);
+    }
+
+    private ScopeDecision? FindScopeDecision(Goal goal, string intentId) =>
+        GoalOperationJournal.Read(executionDirectory, goal.Id).Entries
+            .Where(item => item.Operation == OperationName).SelectMany(item => ReadRound(item).ScopeDecisions ?? [])
+            .FirstOrDefault(item => item.IntentId == intentId);
+
+    private string ResolveScopeWorktree(Goal goal) => GoalWorktrees.TryResolve(executionDirectory, goal.Id)
+        ?? throw new InvalidOperationException("Integration worktree missing.");
+
+    private static void ValidateScopeRequest(Goal goal, OperatorIntentRecord intent, IntegrationScopeAuthorization request)
+    {
+        if (intent.ActorKind != OperatorActorKind.Human || intent.AuthenticationAssurance != "local-process" ||
+            string.IsNullOrWhiteSpace(intent.Actor))
+            throw new InvalidOperationException("Integration scope requires a human local operator.");
+        if (request.GoalId != goal.Id.Value || intent.GoalId != goal.Id.Value ||
+            !Guid.TryParseExact(request.RoundId, "N", out _) || !FullSha(request.OriginalHead) || !FullSha(request.MainSha) ||
+            string.IsNullOrWhiteSpace(request.Reason) || string.IsNullOrWhiteSpace(intent.IdempotencyKey))
+            throw new InvalidOperationException("Integration scope requires exact goal, round, original/main SHAs, reason and idempotency key.");
+    }
+
+    private static void ValidateScopeReplay(OperatorIntentRecord intent, ScopeDecision prior)
+    {
+        if (prior.PayloadJson != intent.PayloadJson ||
+            prior.Actor != intent.Actor || prior.Channel != intent.Channel || prior.IdempotencyKey != intent.IdempotencyKey ||
+            prior.AuthenticationAssurance != intent.AuthenticationAssurance)
+            throw new InvalidOperationException("Integration scope replay does not match its durable provenance.");
+    }
+
+    private bool ValidateScopeRound(string worktree, Round round, IntegrationScopeAuthorization request, bool recoveringAnswer = false)
+    {
+        if (round.RoundId == request.RoundId && round.OriginalHead == request.OriginalHead && round.MainSha == request.MainSha &&
+            ReadRef(worktree, integrationBranch) == request.MainSha)
+            return true;
+        if (recoveringAnswer) return false;
+        throw new InvalidOperationException("Integration scope identity mismatch; inspect the current open round.");
+    }
+
+    private static string[] ValidateScopePaths(string worktree, IntegrationScopeAuthorization request)
+    {
+        var paths = NormalizeScopePaths(worktree, request.Paths);
+        if (!Enum.IsDefined(request.Action) ||
+            (request.Action == IntegrationScopeAction.Approve ? paths.Length == 0 || request.ApprovalId is not null : paths.Length != 0) ||
+            (request.Action == IntegrationScopeAction.OriginalOnly && request.ApprovalId is not null))
+            throw new InvalidOperationException("Approve requires exact paths; original-only/revoke do not accept paths.");
+        return paths;
     }
 
     private void SettlePendingAdoption(Goal goal, string worktree, Round round, ScopeDecision decision, bool replay = false)
