@@ -1,5 +1,12 @@
 namespace Mcg.AgentOrchestrator.Core;
 
+internal sealed record PlannerWorkerOwnedOperatorEvidenceRefusal(
+    int BriefVersion, int CriterionIndex, string EvidenceKey, string? DeclaredOwner)
+{
+    internal string Diagnostic => $"Planner evidence criterion {CriterionIndex} declares worker owner {DeclaredOwner}. " +
+        "Drop the operator request for this criterion because a worker-owned criterion needs no evidence request, and re-emit the batch.";
+}
+
 // Owns validation and routing of a complete Planner evidence batch under the kernel request lock.
 internal sealed class PlannerEvidenceRecorder(
     AgentOrchestratorKernel kernel,
@@ -103,7 +110,7 @@ internal sealed class PlannerEvidenceRecorder(
             // Requests are not authority. Validate the entire ownership delta now,
             // but publish it only after the host accepts this Planner round.
             var ownershipDiagnostic = PlanOwnership(goal, task, batch, dispatchBriefVersion, clock.UtcNow, out _) ??
-                RefuseWorkerDeclaredOperatorEvidence(goal, batch, dispatchBriefVersion);
+                RefuseWorkerDeclaredOperatorEvidence(goal, batch, dispatchBriefVersion)?.Diagnostic;
             if (ownershipDiagnostic is not null) return ownershipDiagnostic;
 
             foreach (var (directive, identity) in items)
@@ -141,7 +148,18 @@ internal sealed class PlannerEvidenceRecorder(
         return null;
     }
 
-    private static string? RefuseWorkerDeclaredOperatorEvidence(Goal goal, HumanInputDirectiveParseResult batch,
+    // The kernel's recording API returns a diagnostic. Confirm that it came from the
+    // ownership check before returning metadata, since another refusal can take precedence.
+    internal static PlannerWorkerOwnedOperatorEvidenceRefusal? ResolveWorkerOwnedOperatorRefusal(
+        Goal goal, HumanInputDirectiveParseResult batch, int? briefVersion, string diagnostic)
+    {
+        if (briefVersion != goal.AuthoritativeBrief.Version) return null;
+        var refusal = RefuseWorkerDeclaredOperatorEvidence(goal, batch, briefVersion);
+        return refusal?.Diagnostic == diagnostic ? refusal : null;
+    }
+
+    private static PlannerWorkerOwnedOperatorEvidenceRefusal? RefuseWorkerDeclaredOperatorEvidence(
+        Goal goal, HumanInputDirectiveParseResult batch,
         int? briefVersion)
     {
         if (briefVersion is null || goal.AuthoritativeRefinedSpecVersion is not { } version) return null;
@@ -151,6 +169,7 @@ internal sealed class PlannerEvidenceRecorder(
             if (directive.Kind == HumanWaitKind.PlannerBriefAmendment || directive.PlannerEvidence is not { } payload ||
                 !string.Equals(payload.Owner, "operator", StringComparison.OrdinalIgnoreCase)) continue;
 
+            if (payload.CriterionIndex <= 0 || payload.CriterionIndex > version.Spec.AcceptanceCriteria.Count) return null;
             var criterionIndex = payload.CriterionIndex - 1;
             var declared = AcceptanceCriterionOwnershipMarker.ResolveDeclaredEvidenceOwner(version.Spec.AcceptanceCriteria[criterionIndex]);
             if (declared.Kind != DeclaredEvidenceOwnerKind.Worker) continue;
@@ -160,8 +179,7 @@ internal sealed class PlannerEvidenceRecorder(
                     item.State != CriterionEvidenceState.Repaired && item.Owner == CriterionEvidenceOwner.Operator &&
                     item.Provenance.StartsWith("operator mapping by ", StringComparison.Ordinal))) continue;
 
-            return $"Planner evidence criterion {payload.CriterionIndex} declares worker owner {declared.Role}. " +
-                "Drop the operator request for this criterion because a worker-owned criterion needs no evidence request, and re-emit the batch.";
+            return new(briefVersion.Value, payload.CriterionIndex, payload.EvidenceKey, declared.Role);
         }
 
         return null;
