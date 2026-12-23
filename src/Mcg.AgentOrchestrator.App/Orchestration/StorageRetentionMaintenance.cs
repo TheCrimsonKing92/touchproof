@@ -70,6 +70,9 @@ internal sealed record StorageRetentionResult(
     public IReadOnlyDictionary<string, long> RetainedBytesByReason { get; init; } =
         StorageRetentionMaintenance.SumRetainedAttemptBytes([]);
 
+    public int UnfinishedGoalsPastAgeLimit { get; init; }
+    public int UnfinishedGoalsWithinAgeLimit { get; init; }
+
     public long AcceptanceEvidenceReclaimableAllocatedBytes { get; init; }
     public long AcceptanceEvidenceProtectedAllocatedBytes { get; init; }
     public long AcceptanceEvidenceUnresolvedAllocatedBytes { get; init; }
@@ -373,10 +376,13 @@ internal static partial class StorageRetentionMaintenance
                     .Publish(orchestratorDirectory, now, decisions, AcceptanceHeldEvidenceSummary.FromDecisions(decisions).Rows,
                         treeOutputStoreMaxBytes);
 
+            var (pastAgeLimit, withinAgeLimit) = attemptDecisions.CountUnfinishedGoalsByAge();
             return BuildResult(sweepId, decisions, attemptDecisions.RetainedBytes()) with
             {
                 Duration = Stopwatch.GetElapsedTime(startedTimestamp),
                 Escalations = attemptDecisions.BuildEscalations(goals, now, reclaim),
+                UnfinishedGoalsPastAgeLimit = pastAgeLimit,
+                UnfinishedGoalsWithinAgeLimit = withinAgeLimit,
                 CursorProgress = cursorProgress,
                 InterruptedCursorFamily = cursor?.ActiveFamily,
                 AcceptanceArtifactOwnerBackfills = attemptDecisions.OwnerBackfills,
@@ -501,27 +507,55 @@ internal static partial class StorageRetentionMaintenance
         return new System.Collections.ObjectModel.ReadOnlyDictionary<string, long>(totals);
     }
 
-    private static string RetainedByteGroup(EvidenceRetentionDecision decision) => decision switch
+    private static string RetainedByteGroup(EvidenceRetentionDecision decision) => decision.Reason switch
     {
-        { Reason: FinishedAttemptEvidenceSummary.FailureReason } => FinishedAttemptEvidenceSummary.FailureReason,
-        { Reason: TerminalGoalMetadataLessAttemptReclaim.NoAttemptMetadataReason or
-            TerminalGoalMetadataLessAttemptReclaim.SummarizedReason } => decision.Reason,
-        { Reason: FinishedSummarySourceChangedReason } => "sweep-incomplete",
-        _ when EvidenceRetentionPolicy.IsOwnerRecordFaultReason(decision.Reason) => decision.Reason,
-        { Reason: "artifact-owner-unresolved" or "artifact-owner-ambiguous" or
+        // Preserve the existing receipt groups for protection, references, bounds and common sweep deferrals.
+        "artifact-owner-unresolved" or "artifact-owner-ambiguous" or
             "trx-attempt-ownership-unresolved" or "trx-attempt-ownership-ambiguous" or
             "goal-directory-has-no-unique-full-id-owner" or "artifact-owner-changed-before-effect" or
-            "goal-attributed-artifact-retained" } => "owner-unresolved-or-ambiguous",
-        { Action: EvidenceRetentionAction.DeferredLease or EvidenceRetentionAction.DeferredLive or
-            EvidenceRetentionAction.DeferredLocked or EvidenceRetentionAction.Failed or
-            EvidenceRetentionAction.RetainedUndecidable } => "sweep-incomplete",
-        { Reason: "final-attempt" or "last-failing-attempt" or "protected-attempt" } => "protected-attempt",
-        { Reason: "retained-test-artifact-owner-metadata" or "retained-attempt-owner-metadata" or "trx-identities-preserved" or
-            "finished-attempt-keep-set" } => "referenced-artifact",
-        { Reason: "within-retention-bounds" or "byte-bound-unsatisfiable-fresh-evidence" or
-            "within-grace-period" or "terminal-attempt-unit-retained" } => "count-bound",
+            "goal-attributed-artifact-retained" => "owner-unresolved-or-ambiguous",
+        "final-attempt" or "last-failing-attempt" or "protected-attempt" => "protected-attempt",
+        "retained-test-artifact-owner-metadata" or "retained-attempt-owner-metadata" or "trx-identities-preserved" or
+            "finished-attempt-keep-set" => "referenced-artifact",
+        "within-retention-bounds" or "byte-bound-unsatisfiable-fresh-evidence" or
+            "within-grace-period" or "terminal-attempt-unit-retained" => "count-bound",
+        "attempt-is-unreconciled" or "attempt-measure-failed" or "attempt-delete-failed" => "sweep-incomplete",
+        FinishedAttemptEvidenceSummary.FailureReason or FinishedSummarySourceChangedReason or
+            TerminalGoalMetadataLessAttemptReclaim.NoAttemptMetadataReason or
+            TerminalGoalMetadataLessAttemptReclaim.SummaryArtifactReason or
+            TerminalGoalMetadataLessAttemptReclaim.CoveredSiblingDeferredReason or
+            TerminalGoalMetadataLessAttemptReclaim.UncoveredSiblingReason or
+            TerminalGoalMetadataLessAttemptReclaim.NoTrxGroupReason or
+            UnfinishedEvidenceWithinAgeLimit or UnfinishedEvidencePastAgeLimit or UnfinishedEvidenceUnreducible or
+            UnfinishedAttemptUnreconciled or UnfinishedEvidenceNotSummarized or
+            MissingAttemptIdentity or MismatchedAttemptIdentity or
+            "artifact-owner-record-malformed" or "artifact-owner-record-unsupported-format" or
+            "artifact-owner-record-identity-mismatch" or "artifact-owner-record-conflicting" or
+            "attempt-evidence-reparse-point" or "goal-directory-sweep-failed" or "operator-attempt-enumeration-failed" or
+            "attempt-writer-lease-unavailable" or "acceptance-holder-unsettled" or "non-terminal-evidence" or
+            "live-progress-retains-directory" or "live-progress-invocation-live" or
+            "live-progress-liveness-evidence-unavailable" or "live-progress-delete-failed" or
+            "trx-is-unreadable-or-has-no-test-identities" or "exclusive-delete-failed" or
+            "authoritative-ownership-index" or "attempt-became-unreconciled-before-effect" or
+            "retention-facts-changed-before-effect" or "candidate-changed-before-effect" or
+            "candidate-path-left-goal-directory" or "retention-facts-changed-during-sweep" or
+            "attempt-became-unreconciled-after-effect" or "terminal-attempt-enumeration-failed" or
+            "terminal-attempt-measure-failed" or "empty-attempt-directory-delete-failed" => decision.Reason,
+        // Keep diagnostic details on decisions while using stable keys in the receipt.
+        var reason when reason.StartsWith("attempt-metadata-unreadable:", StringComparison.Ordinal) =>
+            "attempt-metadata-unreadable",
+        var reason when reason.StartsWith("post-effect-fact-refresh-failed:", StringComparison.Ordinal) =>
+            "post-effect-fact-refresh-failed",
+        var reason when reason.StartsWith("live-progress-held-by:", StringComparison.Ordinal) => "live-progress-held-by",
+        var reason when reason.StartsWith("live-progress-invocation-live; live-progress-held-by:", StringComparison.Ordinal) =>
+            "live-progress-invocation-live",
         _ => "other"
     };
+
+    internal static bool IsMetadataLessAttemptPayload(string attemptId, string path) =>
+        !GateAttemptFileKinds.IsLiveProgress(path) &&
+        !Path.GetFileName(path).Equals(AcceptanceOwnerResultsRoot.OwnerResultsCreatorFileName, StringComparison.OrdinalIgnoreCase) &&
+        IsFinishedAttemptPayload(attemptId, path, pastUnfinishedLimit: false);
 
     private sealed class AttemptRetentionDecisions(List<EvidenceRetentionDecision> decisions)
     {
@@ -561,6 +595,15 @@ internal static partial class StorageRetentionMaintenance
 
         internal void RecordUnfinishedAttemptAge(EvidenceArtifactFamily family, string goalId, bool pastLimit) =>
             _unfinishedAttemptAge[(family, goalId.ToUpperInvariant())] = pastLimit;
+
+        internal (int Past, int Within) CountUnfinishedGoalsByAge()
+        {
+            // Any within-limit store puts the goal's newest observed evidence within the limit.
+            var ageByGoal = _unfinishedAttemptAge.GroupBy(entry => entry.Key.GoalId)
+                .Select(stores => stores.All(store => store.Value))
+                .ToArray();
+            return (ageByGoal.Count(pastLimit => pastLimit), ageByGoal.Count(pastLimit => !pastLimit));
+        }
 
         internal IReadOnlyList<EvidenceRetentionEscalation> BuildEscalations(
             IReadOnlyCollection<StorageRetentionGoal> goals, DateTimeOffset now, StorageRetentionReclaimOptions reclaim)
