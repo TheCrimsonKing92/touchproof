@@ -91,7 +91,7 @@ internal sealed partial class ConductorDriver
         var merge = GitCli.Run(worktreePath, mergeArgs.ToArray());
         if (merge.ExitCode != 0)
         {
-            var conflictPaths = ReadUnmergedPaths(worktreePath);
+            var conflictPaths = MainDriftDeveloperRoute.ReadUnmergedPaths(worktreePath);
             _ = GitCli.Run(worktreePath, "merge", "--abort");
             if (conflictPaths.Length > 0)
             {
@@ -136,19 +136,6 @@ internal sealed partial class ConductorDriver
 
     private static DeveloperBranchIntegrationResult DeveloperIntegrationFailure(string message) =>
         new(DeveloperBranchIntegrationStatus.Failed, message, []);
-
-    private static string[] ReadUnmergedPaths(string worktreePath)
-    {
-        var result = GitCli.Run(worktreePath, "diff", "--name-only", "--diff-filter=U");
-        return result.ExitCode == 0
-            ? result.Output
-                .ReplaceLineEndings("\n")
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Distinct(StringComparer.Ordinal)
-                .Order(StringComparer.Ordinal)
-                .ToArray()
-            : [];
-    }
 
     internal static DeveloperBranchIntegrationResult IntegrateMainBeforeReadOnlyDispatch(
         string executionDirectory,
@@ -251,9 +238,11 @@ internal sealed partial class ConductorDriver
         _integrateMainBeforeDeveloperDispatch = goal =>
         {
             var observation = observe(goal);
-            return proof.Integrate(goal, candidate => _conflictIntegration is { } conflicts
+            var result = proof.Integrate(goal, candidate => _conflictIntegration is { } conflicts
                 ? conflicts.IntegrateMainBeforeDeveloperDispatch(candidate, observation.Receipt)
                 : integrate(candidate), observation, retry);
+            MainDriftDeveloperRoute.RecordDispatchContext(goal, observation, result, _recordTaskNote);
+            return result;
         };
         _routeHeldMainDrift = (goal, receipt) => MainDriftDeveloperRoute.RouteHeld(
             goal, receipt, _conflictIntegration, retry, _recordTaskNote);
