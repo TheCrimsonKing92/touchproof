@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -157,12 +158,14 @@ internal static class RunEventMaintenanceCadence
             TryAppendRunEventReceipt(store, "cadence", options, result, now);
             if (artifactRetention is not null)
             {
-                var artifactReceipt = FormatArtifactRetentionReceipt(artifactRetention);
+                var status = ArtifactRetentionStatus(artifactRetention);
+                var stop = ResolvePartialStop(artifactRetention, status, latestArtifact);
+                var artifactReceipt = FormatArtifactRetentionReceipt(artifactRetention, status, stop);
                 Console.WriteLine(artifactReceipt);
                 journal.AppendRequired("storage-retention-sweep", null, artifactReceipt, now);
                 try
                 {
-                    AppendArtifactRetentionReceipt(store, artifactRetention, now);
+                    AppendArtifactRetentionReceipt(store, artifactRetention, now, status, stop, artifactReceipt);
                 }
                 catch (Exception ex)
                 {
@@ -408,6 +411,15 @@ internal static class RunEventMaintenanceCadence
 
     internal static string FormatArtifactRetentionReceipt(StorageRetentionResult result)
     {
+        var status = ArtifactRetentionStatus(result);
+        return FormatArtifactRetentionReceipt(result, status, ResolvePartialStop(result, status, null));
+    }
+
+    private static string FormatArtifactRetentionReceipt(
+        StorageRetentionResult result,
+        string status,
+        StorageRetentionPartialStop? stop)
+    {
         var reclaimedBytes = result.Decisions.Sum(decision => decision.BytesReclaimed);
         var mtpUnattributed = GetMtpUnattributedRetentionCounters(result);
         var mtpUnreclaimableDirectoriesUnmeasured = result.Decisions.Count(decision =>
@@ -418,23 +430,33 @@ internal static class RunEventMaintenanceCadence
         var unfinishedGoalBounded = CountUnfinishedGoalDecisions(result);
         var escalated = result.Escalations.Count;
         var escalatedBytes = result.Escalations.Sum(item => item.Bytes);
-        var deferred = result.Decisions.Count(decision => decision.Action is
-            EvidenceRetentionAction.DeferredLease or
-            EvidenceRetentionAction.DeferredLive or
-            EvidenceRetentionAction.DeferredLocked);
-        var status = ArtifactRetentionStatus(result, reclaimedBytes, deferred, retainedUndecidable);
+        var deferred = result.Decisions.Count(StorageRetentionPartialStop.IsDeferred);
         var actions = FormatDecisionCounts(result.Decisions, decision => decision.Action.ToString());
         var reasons = FormatDecisionCounts(result.Decisions, decision => decision.Reason);
         var retainedBytesByReason = string.Join(",", result.RetainedBytesByReason
             .OrderBy(total => total.Key, StringComparer.Ordinal)
             .Select(total => $"{total.Key}:{total.Value.ToString(CultureInfo.InvariantCulture)}"));
-        return $"STORAGE_RETENTION policyVersion={EvidenceRetentionPolicy.Version} sweepId={result.SweepId} status={status} durationMs={result.Duration.TotalMilliseconds:F0} decisions={result.Decisions.Count} reclaimedBytes={reclaimedBytes} retainedUndecidable={retainedUndecidable} unfinishedGoalBounded={unfinishedGoalBounded} escalated={escalated} escalatedBytes={escalatedBytes} mtpUnreclaimableDirectoriesUnmeasured={mtpUnreclaimableDirectoriesUnmeasured} mtpUnattributedExamined={mtpUnattributed.Examined} mtpUnattributedReclaimed={mtpUnattributed.Reclaimed} mtpUnattributedRetainedLive={mtpUnattributed.RetainedLive} mtpUnattributedRetainedYoung={mtpUnattributed.RetainedYoung} mtpUnattributedBytesReclaimed={mtpUnattributed.BytesReclaimed} deferred={deferred} actions={actions} reasons={reasons} retainedBytesByReason={retainedBytesByReason}";
+        return $"STORAGE_RETENTION policyVersion={EvidenceRetentionPolicy.Version} sweepId={result.SweepId} status={status} durationMs={result.Duration.TotalMilliseconds:F0} decisions={result.Decisions.Count} reclaimedBytes={reclaimedBytes} retainedUndecidable={retainedUndecidable} unfinishedGoalBounded={unfinishedGoalBounded} escalated={escalated} escalatedBytes={escalatedBytes} mtpUnreclaimableDirectoriesUnmeasured={mtpUnreclaimableDirectoriesUnmeasured} mtpUnattributedExamined={mtpUnattributed.Examined} mtpUnattributedReclaimed={mtpUnattributed.Reclaimed} mtpUnattributedRetainedLive={mtpUnattributed.RetainedLive} mtpUnattributedRetainedYoung={mtpUnattributed.RetainedYoung} mtpUnattributedBytesReclaimed={mtpUnattributed.BytesReclaimed} deferred={deferred} {StorageRetentionPartialStop.FormatDetail(stop)} actions={actions} reasons={reasons} retainedBytesByReason={retainedBytesByReason}";
     }
 
     internal static void AppendArtifactRetentionReceipt(
         SqliteRunEventStore store,
         StorageRetentionResult result,
         DateTimeOffset occurredAt)
+    {
+        var status = ArtifactRetentionStatus(result);
+        var stop = ResolvePartialStop(result, status, LatestArtifactRetentionState(store));
+        AppendArtifactRetentionReceipt(store, result, occurredAt, status, stop,
+            FormatArtifactRetentionReceipt(result, status, stop));
+    }
+
+    private static void AppendArtifactRetentionReceipt(
+        SqliteRunEventStore store,
+        StorageRetentionResult result,
+        DateTimeOffset occurredAt,
+        string status,
+        StorageRetentionPartialStop? stop,
+        string detail)
     {
         const int decisionLimit = 256;
         var destructive = result.Decisions
@@ -451,10 +473,6 @@ internal static class RunEventMaintenanceCadence
                 .Take(Math.Max(0, decisionLimit - keptDestructive.Length)))
             .ToArray();
         var truncated = result.Decisions.Count > decisions.Length;
-        var deferred = result.Decisions.Any(decision => decision.Action is
-            EvidenceRetentionAction.DeferredLease or
-            EvidenceRetentionAction.DeferredLive or
-            EvidenceRetentionAction.DeferredLocked);
         var reclaimedBytes = result.Decisions.Sum(decision => decision.BytesReclaimed);
         var mtpUnattributed = GetMtpUnattributedRetentionCounters(result);
         var mtpUnreclaimableDirectoriesUnmeasured = result.Decisions.Count(decision =>
@@ -463,7 +481,47 @@ internal static class RunEventMaintenanceCadence
         var retainedUndecidable = result.Decisions.Count(decision =>
             decision.Action == EvidenceRetentionAction.RetainedUndecidable);
         var unfinishedGoalBounded = CountUnfinishedGoalDecisions(result);
-        var status = ArtifactRetentionStatus(result, reclaimedBytes, deferred ? 1 : 0, retainedUndecidable);
+        var payload = JsonSerializer.SerializeToNode(new
+        {
+            policyVersion = EvidenceRetentionPolicy.Version,
+            result.SweepId,
+            result.WorkerArtifactsDeleted,
+            result.WorkerLogsCompressed,
+            result.SuccessfulTrxReceiptsWritten,
+            result.AcceptanceArtifactsDeleted,
+            result.PromptArtifactsDeleted,
+            result.GoalJournalsArchived,
+            reclaimedBytes,
+            retainedUndecidable,
+            unfinishedGoalBounded,
+            escalated = result.Escalations.Count,
+            escalatedBytes = result.Escalations.Sum(item => item.Bytes),
+            escalations = result.Escalations.Take(decisionLimit).Select(item => new
+            {
+                family = item.Family.ToString(), reason = item.Reason, path = item.Path,
+                bytes = item.Bytes, goalId = item.GoalId
+            }).ToArray(),
+            mtpUnreclaimableDirectoriesUnmeasured,
+            mtpUnattributedExamined = mtpUnattributed.Examined,
+            mtpUnattributedReclaimed = mtpUnattributed.Reclaimed,
+            mtpUnattributedRetainedLive = mtpUnattributed.RetainedLive,
+            mtpUnattributedRetainedYoung = mtpUnattributed.RetainedYoung,
+            mtpUnattributedBytesReclaimed = mtpUnattributed.BytesReclaimed,
+            durationMs = result.Duration.TotalMilliseconds,
+            decisionsTruncated = truncated,
+            destructiveDecisionsDropped = destructive.Length - keptDestructive.Length,
+            totalDecisionCount = result.Decisions.Count,
+            decisions,
+            retainedBytesByReason = result.RetainedBytesByReason,
+            interruptedCursorFamily = result.InterruptedCursorFamily,
+            cursorProgress = result.CursorProgress.Select(entry => new
+            {
+                family = entry.Family,
+                lastCompletedGoalDirectoryName = entry.LastCompletedGoalDirectoryName,
+                complete = entry.Complete
+            })
+        })!.AsObject();
+        StorageRetentionPartialStop.WritePayload(payload, stop);
         store.AppendAsync(new RunEventAppend(
             RunEventTypes.EvidenceRetention,
             GoalId: null,
@@ -475,40 +533,8 @@ internal static class RunEventMaintenanceCadence
                 "partial" or "deferred" => "Partial",
                 _ => "Completed"
             },
-            Detail: FormatArtifactRetentionReceipt(result),
-            PayloadJson: JsonSerializer.Serialize(new
-            {
-                policyVersion = EvidenceRetentionPolicy.Version,
-                result.SweepId,
-                result.WorkerArtifactsDeleted,
-                result.WorkerLogsCompressed,
-                result.SuccessfulTrxReceiptsWritten,
-                result.AcceptanceArtifactsDeleted,
-                result.PromptArtifactsDeleted,
-                result.GoalJournalsArchived,
-                reclaimedBytes,
-                retainedUndecidable,
-                unfinishedGoalBounded,
-                escalated = result.Escalations.Count,
-                escalatedBytes = result.Escalations.Sum(item => item.Bytes),
-                escalations = result.Escalations.Take(decisionLimit).Select(item => new
-                {
-                    family = item.Family.ToString(), reason = item.Reason, path = item.Path,
-                    bytes = item.Bytes, goalId = item.GoalId
-                }).ToArray(),
-                mtpUnreclaimableDirectoriesUnmeasured,
-                mtpUnattributedExamined = mtpUnattributed.Examined,
-                mtpUnattributedReclaimed = mtpUnattributed.Reclaimed,
-                mtpUnattributedRetainedLive = mtpUnattributed.RetainedLive,
-                mtpUnattributedRetainedYoung = mtpUnattributed.RetainedYoung,
-                mtpUnattributedBytesReclaimed = mtpUnattributed.BytesReclaimed,
-                durationMs = result.Duration.TotalMilliseconds,
-                decisionsTruncated = truncated,
-                destructiveDecisionsDropped = destructive.Length - keptDestructive.Length,
-                totalDecisionCount = result.Decisions.Count,
-                decisions,
-                retainedBytesByReason = result.RetainedBytesByReason
-            }),
+            Detail: detail,
+            PayloadJson: payload.ToJsonString(),
             OccurredAt: occurredAt))
             .GetAwaiter()
             .GetResult();
@@ -554,18 +580,20 @@ internal static class RunEventMaintenanceCadence
                 .ToArray()
         };
 
-    private static string ArtifactRetentionStatus(
+    private static StorageRetentionPartialStop? ResolvePartialStop(
         StorageRetentionResult result,
-        long reclaimedBytes,
-        int deferred,
-        int retainedUndecidable)
+        string status,
+        LatestArtifactRetentionReceipt? previous) =>
+        status == "partial" ? StorageRetentionPartialStop.Select(result, previous?.PartialStop) : null;
+
+    private static string ArtifactRetentionStatus(StorageRetentionResult result)
     {
         if (result.Failed)
         {
-            return reclaimedBytes > 0 ? "partial-failed" : "failed";
+            return result.Decisions.Sum(decision => decision.BytesReclaimed) > 0 ? "partial-failed" : "failed";
         }
 
-        if (retainedUndecidable > 0)
+        if (result.Decisions.Any(decision => decision.Action == EvidenceRetentionAction.RetainedUndecidable))
         {
             return "partial";
         }
@@ -575,7 +603,7 @@ internal static class RunEventMaintenanceCadence
             return "deferred";
         }
 
-        return deferred > 0 ? "partial" : "completed";
+        return result.Decisions.Any(StorageRetentionPartialStop.IsDeferred) ? "partial" : "completed";
     }
 
     private static string FormatDecisionCounts(
@@ -600,7 +628,8 @@ internal static class RunEventMaintenanceCadence
                 ? null
                 : new LatestArtifactRetentionReceipt(
                     latestArtifact.OccurredAt,
-                    string.Equals(latestArtifact.Status, "Failed", StringComparison.OrdinalIgnoreCase));
+                    string.Equals(latestArtifact.Status, "Failed", StringComparison.OrdinalIgnoreCase),
+                    StorageRetentionPartialStop.ReadPrevious(latestArtifact));
         }
         catch
         {
@@ -786,7 +815,8 @@ internal sealed record LatestMaintenanceReceipt(
 
 internal sealed record LatestArtifactRetentionReceipt(
     DateTimeOffset OccurredAt,
-    bool Failed);
+    bool Failed,
+    StorageRetentionPartialStop.Previous? PartialStop);
 
 internal sealed record RunEventMaintenanceCadenceResult(
     bool Attempted,
