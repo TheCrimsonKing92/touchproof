@@ -98,7 +98,7 @@ internal sealed class RatchetConflictDispatchIntegration(
         pending?.Complete();
         return new(DeveloperBranchIntegrationStatus.Integrated,
             $"Conductor integrated main by ratchet ceiling conflict resolution at {newHead}." +
-                (ManifestCommandBuildCheck.IsNoBuildDeclared(check) ? Environment.NewLine + check.Output : ""), [],
+                (ManifestCommandBuildCheck.IsNoBuildDeclared(check) ? Environment.NewLine + check.Output : ""), original.ConflictPaths,
             OriginalCandidateSha: oldHead, IntegratedMainSha: ids[2], ResultingCandidateSha: newHead);
     }
 
@@ -147,7 +147,7 @@ internal sealed class RatchetConflictDispatchIntegration(
             : dotnetBuild(new(worktree, projects, TimeSpan.FromMinutes(7)));
     }
 
-    private static bool TryRestore(string worktree, GoalId goalId, string oldHead, string newHead)
+    internal static bool TryRestore(string worktree, GoalId goalId, string oldHead, string newHead)
     {
         var branch = "refs/heads/" + GoalWorktrees.BranchName(goalId);
         var attached = GitCli.Run(worktree, "symbolic-ref", "HEAD");

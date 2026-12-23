@@ -8,7 +8,7 @@ internal static class OwnerConsoleGateLayout
     private enum RowKind { Lane, Check, Confirming, Baseline }
 
     internal static IReadOnlyList<string> Lines(OwnerConsoleGateProgress? gate, int width, bool expanded,
-        IDictionary<int, OwnerConsoleFieldSnapshot>? fields = null)
+        IDictionary<int, OwnerConsoleFieldSnapshot>? fields = null, bool showLaneCount = false)
     {
         width = Math.Max(1, width);
         if (gate is null) return [Fit("gate: unavailable", width)];
@@ -24,7 +24,8 @@ internal static class OwnerConsoleGateLayout
         }
         else if (!gate.Live)
         {
-            lines.Add(OwnerConsoleGateFormatter.StatusSegment(gate) + OwnerConsoleGateFormatter.Identity(gate));
+            if (gate.AcceptanceOccupants is not [{ LaneProgress: not null }])
+                lines.Add(OwnerConsoleGateFormatter.StatusSegment(gate) + OwnerConsoleGateFormatter.Identity(gate));
             var failed = gate.FinishedAt is null ? [] : gate.Lanes.Where(row => !row.IsAttribution && Failed(row)).ToArray();
             if (failed.Length > 0)
             {
@@ -62,6 +63,7 @@ internal static class OwnerConsoleGateLayout
             if (gate.Failing)
                 lines.AddRange(Wrap(header + " | " + OwnerConsoleGateConfirmation.Header(failed.Where(row => !row.IsAttribution).ToArray()), width));
             else lines.Add(header);
+            if (showLaneCount) lines.Add(OwnerConsoleGateFormatter.CountText(gate));
             if (gate.ExecutionId is not null) lines.Add("Execution: " + gate.ExecutionId);
             if (gate.OuterAttemptId is not null) lines.Add("Outer attempt: " + gate.OuterAttemptId);
             var memberStart = lines.Count;
@@ -71,7 +73,7 @@ internal static class OwnerConsoleGateLayout
             lines.Add($" x {count.Failed} failed   > {count.Running} running   + {count.Passed} passed   = {count.Cached} cached   . {count.Queued} queued");
             if (skipped.Length > 0) lines[^1] += $"   - {skipped.Length} skipped";
             if (gate.LanePlanAvailable == false) lines[^1] += "  (lane plan unavailable)";
-            if (!gate.Failing) lines.Add(OwnerConsoleGateFormatter.ProgressLine(gate));
+            if (!gate.Failing || showLaneCount) lines.Add(OwnerConsoleGateFormatter.ProgressLine(gate));
             Section("FAILED", failed, failureNames: true);
             Section("RUNNING (longest pole first)", running, sort: true);
             Section("QUEUED", queued);
@@ -127,6 +129,22 @@ internal static class OwnerConsoleGateLayout
                         if (fields is not null) for (var i = start; i < lines.Count; i++) fields[i] = OwnerConsoleGateFieldProjection.LaneFields(row);
                     }
                 }
+            }
+        }
+        foreach (var occupant in gate.AcceptanceOccupants ?? [])
+        {
+            if (occupant.LaneProgress is { } progress)
+            {
+                var sectionFields = fields is null ? null : new Dictionary<int, OwnerConsoleFieldSnapshot>();
+                var section = Lines(progress, width, expanded, sectionFields, showLaneCount: true);
+                if (fields is not null && sectionFields is not null)
+                    foreach (var (index, value) in sectionFields) fields[lines.Count + index] = value;
+                lines.AddRange(section);
+            }
+            else if (occupant.Kind == OwnerConsoleAcceptanceOccupantKind.MainVerification &&
+                (gate.Live || gate.ConcurrentRuns is { Count: > 1 }))
+            {
+                lines.Add("GATE " + occupant.Header);
             }
         }
         foreach (var other in gate.OtherLiveGates ?? [])

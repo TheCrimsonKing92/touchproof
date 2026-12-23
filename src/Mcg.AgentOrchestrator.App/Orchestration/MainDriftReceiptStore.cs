@@ -20,7 +20,7 @@ internal sealed class MainDriftReceiptStore(string orchestratorDirectory)
     {
         var destination = ReceiptPath(receipt.GoalId);
         var stored = new StoredReceipt(receipt.GoalId.Value, receipt.MainRevision, receipt.GoalRevision,
-            receipt.MergeBase, receipt.ConflictPaths, receipt.Collisions);
+            receipt.MergeBase, receipt.ConflictPaths, receipt.Collisions, receipt.Overlaps);
         if (!HasValidData(stored))
             throw new ArgumentException("Invalid main drift receipt data.", nameof(receipt));
 
@@ -42,7 +42,7 @@ internal sealed class MainDriftReceiptStore(string orchestratorDirectory)
                 return null;
 
             return new MainDriftReceipt(goalId, stored.MainRevision, stored.GoalRevision, stored.MergeBase,
-                stored.ConflictPaths, stored.Collisions);
+                stored.ConflictPaths, stored.Collisions, stored.Overlaps);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or JsonException)
         {
@@ -87,8 +87,12 @@ internal sealed class MainDriftReceiptStore(string orchestratorDirectory)
         receipt.ConflictPaths is not null && receipt.ConflictPaths.All(path => !string.IsNullOrEmpty(path)) &&
         receipt.Collisions is not null && receipt.Collisions.All(collision => collision is not null &&
             !string.IsNullOrWhiteSpace(collision.Identifier) && !string.IsNullOrEmpty(collision.GoalPath) &&
-            !string.IsNullOrWhiteSpace(collision.MainCommit) && !string.IsNullOrEmpty(collision.MainPath));
+            !string.IsNullOrWhiteSpace(collision.MainCommit) && !string.IsNullOrEmpty(collision.MainPath)) &&
+        receipt.Overlaps is not null && receipt.Overlaps.All(overlap => overlap is not null &&
+            !string.IsNullOrWhiteSpace(overlap.Identifier) && !string.IsNullOrEmpty(overlap.GoalPath) &&
+            !string.IsNullOrWhiteSpace(overlap.MainCommit) && !string.IsNullOrEmpty(overlap.MainPath));
 
     private sealed record StoredReceipt(string GoalId, string MainRevision, string GoalRevision, string MergeBase,
-        IReadOnlyList<string> ConflictPaths, IReadOnlyList<MainDriftSymbolCollision> Collisions);
+        IReadOnlyList<string> ConflictPaths, IReadOnlyList<MainDriftSymbolCollision> Collisions,
+        IReadOnlyList<MainDriftSymbolOverlap> Overlaps);
 }
