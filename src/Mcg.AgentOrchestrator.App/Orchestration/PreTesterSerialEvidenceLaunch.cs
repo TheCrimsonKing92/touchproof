@@ -20,12 +20,21 @@ internal sealed class PreTesterSerialEvidenceLaunch(
     {
         var candidateSha = started.CandidateSha;
         var receiptId = selection.ReceiptId;
-        var (exit, detail, parallelPlan) = Evaluate(goal, worktreePath, candidateSha, settings, selection, readCost);
+        var overdue = coordinator.CountOverdueFocusedReceiptAttempts(goal.Id, receiptId, candidateSha);
+        var repeatedOverdue = overdue >= PreTesterOverdueAttemptCount.Threshold;
+        if (!repeatedOverdue && ReadAdmittedRequest(goal, candidateSha, context, receiptId) is { } admittedRequest)
+            return PreTesterAttemptObservation.Reconcile(goal, policy, admittedRequest, candidateSha, context, reconcile);
+
+        var (exit, detail, parallelPlan) = repeatedOverdue
+            ? (PreTesterDeferredEvidenceExit.RepeatedOverdue, FormattableString.Invariant(
+                $"overdue_cancellations={overdue} threshold={PreTesterOverdueAttemptCount.Threshold}"), null)
+            : Evaluate(goal, worktreePath, settings, selection, readCost);
         if (exit is { } skip)
         {
             // A holder may have published a result before this tick. Observe it without allowing a launch.
             if (coordinator.ReadUnreconciledFocusedReceiptResult(goal.Id, receiptId, candidateSha) is { } readyAttempt)
-                return PreTesterAttemptObservation.Reconcile(goal, policy, selection.Request, candidateSha, context, reconcile, readyAttempt);
+                return PreTesterAttemptObservation.Reconcile(goal, policy, readyAttempt.FocusedEvidenceRequest ?? selection.Request,
+                    candidateSha, context, reconcile, readyAttempt);
 
             if (prior is null && !recordedReplacement)
                 PreTesterStartedEvidence.RecordStarted(started, (entry, line) => recorder.Request(goal.Id, testerId, entry, line));
@@ -40,16 +49,21 @@ internal sealed class PreTesterSerialEvidenceLaunch(
         return PreTesterAttemptObservation.Reconcile(goal, policy, request, candidateSha, context, reconcile);
     }
 
+    private string? ReadAdmittedRequest(Goal goal, string candidateSha, ConductorFocusedEvidenceRequestContext context, string receiptId)
+    {
+        // Duration history can change while a holder runs. Its persisted request owns the packing for this receipt.
+        var candidate = ConductorParallelAcceptanceCandidate.Create(goal, slotIndex: 0, fileScopes: [], branchHeadSha: candidateSha);
+        var attempt = coordinator.ReadLatestFocusedEvidenceAttempt(candidate, context.BatchId);
+        return attempt is not null && attempt.FocusedEvidenceReceiptId == receiptId &&
+            attempt.FocusedExecutionBasisIdentity == context.ExecutionBasisIdentity
+            ? attempt.FocusedEvidenceRequest : null;
+    }
+
     private (PreTesterDeferredEvidenceExit? Exit, string? Detail, FocusedEvidenceOverflowPacker.ParallelPlan? Plan) Evaluate(
-        Goal goal, string worktreePath, string candidateSha, AcceptanceGateEngineSettings settings,
+        Goal goal, string worktreePath, AcceptanceGateEngineSettings settings,
         PreTesterSelectionMemo.Entry selection,
         Func<string, AcceptanceGateEngineSettings, PreTesterSerialEvidenceCostGuard.Inputs>? readCost)
     {
-        var overdue = coordinator.CountOverdueFocusedReceiptAttempts(goal.Id, selection.ReceiptId, candidateSha);
-        if (overdue >= PreTesterOverdueAttemptCount.Threshold)
-            return (PreTesterDeferredEvidenceExit.RepeatedOverdue, FormattableString.Invariant(
-                $"overdue_cancellations={overdue} threshold={PreTesterOverdueAttemptCount.Threshold}"), null);
-
         var inputs = readCost?.Invoke(worktreePath, settings) ??
             PreTesterSerialEvidenceCostGuard.Read(worktreePath, settings, () =>
                 ReadSelectionDeadline(goal, worktreePath, settings, selection));

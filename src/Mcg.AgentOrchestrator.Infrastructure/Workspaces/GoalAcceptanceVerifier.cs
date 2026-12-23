@@ -308,7 +308,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
     internal SourceRevertedEvidenceContinuation? SourceRevertedContinuation { get; init; }
     private string IntegrationBranch => _executionContext?.IntegrationBranch ?? TrunkBranchName.Default;
     private readonly AcceptanceInvocationContext? _invocationContext;
-    private string? _focusedLaneResultsDirectory;
+    private readonly string? _focusedLaneResultsDirectory;
     private AcceptanceLaneWaitCollector.Occurrence? _laneWait;
     internal TimeProvider WaitTimeProvider => _timeProvider;
     private AcceptanceLaneWaitCollector? LaneWaitCollector => _executionContext?.GetLaneWaitCollector(_timeProvider);
@@ -417,7 +417,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         SourceRevertedContinuation = source.SourceRevertedContinuation;
         _testOverrideSource = source._testOverrideSource; _testOverrides = source._testOverrides;
     }
-    private GoalAcceptanceVerifier(GoalAcceptanceVerifier source, AcceptanceInvocationContext invocationContext)
+    private GoalAcceptanceVerifier(GoalAcceptanceVerifier source, AcceptanceInvocationContext invocationContext, string? focusedLaneDirectory)
     {
         _runner = source._runner;
         _crosswalkExecutable = source.CrosswalkExecutable;
@@ -431,6 +431,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         _executionContext = source._executionContext;
         SourceRevertedContinuation = source.SourceRevertedContinuation;
         _invocationContext = invocationContext;
+        _focusedLaneResultsDirectory = focusedLaneDirectory;
         _testOverrideSource = source._testOverrideSource;
         _testOverrides = source._testOverrides;
     }
@@ -1365,12 +1366,13 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         string? testResultsDirectoryOverride = null,
         bool reuseConsulted = false,
         Func<bool>? claimExecution = null,
-        Func<bool>? executionSuperseded = null)
+        Func<bool>? executionSuperseded = null,
+        string? focusedLaneDirectory = null)
     {
         Task<(AcceptanceCheckResult Result, bool Retried)> Execute() =>
             RunCheckWithPartitionVerdictCacheCoreAsync(check, cacheContext, worktreePath, goalId, stableSlotIndex,
-                stableSlotLease, dotnetTestBuildPhase, cancellationToken, testResultsDirectoryOverride, reuseConsulted,
-                claimExecution, executionSuperseded);
+                stableSlotLease, dotnetTestBuildPhase, cancellationToken, focusedLaneDirectory ?? testResultsDirectoryOverride,
+                reuseConsulted, claimExecution, executionSuperseded, focusedLaneDirectory);
 
         return _laneDurationReport?.MeasureLocalAsync(check, _timeProvider, Execute, executionSuperseded) ?? Execute();
     }
@@ -1387,7 +1389,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         string? testResultsDirectoryOverride,
         bool reuseConsulted,
         Func<bool>? claimExecution,
-        Func<bool>? executionSuperseded)
+        Func<bool>? executionSuperseded,
+        string? focusedLaneDirectory)
     {
         if (!reuseConsulted && cacheContext?.TryReuse(check) is { } reused)
         {
@@ -1403,7 +1406,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
             dotnetTestBuildPhase,
             cancellationToken,
             testResultsDirectoryOverride,
-            executionSuperseded: executionSuperseded).ConfigureAwait(false);
+            executionSuperseded: executionSuperseded,
+            focusedLaneDirectory: focusedLaneDirectory).ConfigureAwait(false);
         var attemptOwner = _executionContext as AcceptanceAttemptExecutionOwner;
         var currentAttemptId = cacheContext?.AttemptId ?? attemptOwner?.Identity.AttemptId;
         fresh = (AcceptanceLaneTestFailureRerun.NormalizePartitionResult(fresh.Result, currentAttemptId), fresh.Retried);
@@ -1449,7 +1453,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
                 () => cacheContext.RecordWithinAttemptRetry(check, original, originalInvocationId, retryInvocationId, diagnostic),
                 async () => (await RunCheckWithCancellationProbeAsync(
                     check, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase,
-                    cancellationToken, testResultsDirectoryOverride, retryInvocation).ConfigureAwait(false)).Result,
+                    cancellationToken, testResultsDirectoryOverride, retryInvocation,
+                    focusedLaneDirectory: focusedLaneDirectory).ConfigureAwait(false)).Result,
                 original, diagnostic, originalInvocationId).ConfigureAwait(false);
             if (!rerun.RerunStarted)
             {
@@ -1483,7 +1488,8 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         Task<AcceptanceCheckResult> RunNarrowedCheckAsync(AcceptanceManifestCheck rerunCheck) =>
             AcceptanceLaneTestFailureRerun.NormalizeNarrowedCheckAsync(check, cacheContext, currentAttemptId,
                 RunCheckWithCancellationProbeAsync(rerunCheck, worktreePath, goalId, stableSlotIndex, stableSlotLease,
-                    dotnetTestBuildPhase, cancellationToken, testResultsDirectoryOverride, AllocateTestTelemetryInvocation(check)));
+                    dotnetTestBuildPhase, cancellationToken, testResultsDirectoryOverride, AllocateTestTelemetryInvocation(check),
+                    focusedLaneDirectory: focusedLaneDirectory));
     }
 
     private async Task<(AcceptanceCheckResult Result, bool Retried)> RunCheckWithCancellationProbeAsync(
@@ -1496,14 +1502,12 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         CancellationToken cancellationToken,
         string? testResultsDirectoryOverride = null,
         AcceptanceInvocationContext? invocationOverride = null,
-        Func<bool>? executionSuperseded = null)
+        Func<bool>? executionSuperseded = null,
+        string? focusedLaneDirectory = null)
     {
         ThrowIfGateCancellationRequested(cancellationToken);
         var invocation = invocationOverride ?? AllocateTestTelemetryInvocation(check);
-        var invocationVerifier = new GoalAcceptanceVerifier(this, invocation)
-        {
-            _focusedLaneResultsDirectory = testResultsDirectoryOverride
-        };
+        var invocationVerifier = new GoalAcceptanceVerifier(this, invocation, focusedLaneDirectory);
         if (check.Type.Equals("dotnet-test", StringComparison.OrdinalIgnoreCase))
             invocationVerifier._laneWait = LaneWaitCollector?.BindLocal(check.Name, invocation);
         var invocationTask = AcceptanceGateCancellationMonitor.RunAsync(

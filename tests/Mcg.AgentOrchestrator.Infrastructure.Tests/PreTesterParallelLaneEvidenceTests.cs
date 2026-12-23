@@ -72,33 +72,50 @@ public sealed class PreTesterParallelLaneEvidenceTests
         Assert.Contains(detail, note, StringComparison.Ordinal);
     }
 
+    [Fact(Timeout = 30_000)]
+    [Trait("Category", "CrossTick")]
+    public void PublishedParallelResultIsReconciledAfterDurationHistoryChanges()
+    {
+        using var scenario = CreateRoutingScenario(includeGamma: true);
+        var settings = RoutingSettings();
+        var launches = new List<ConductorParallelAcceptanceAttempt>();
+        var driver = RoutingDriverWithHolder(scenario, settings, launches);
+        var seconds = new int?[] { 60, 30, 25 };
+        driver.PreTesterSerialCostInputs = (_, _) => CostInputs(seconds);
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        var original = Assert.Single(launches);
+        Assert.Single(RouteNotes(scenario));
+        // Beta becomes the largest class, so a fresh packing would put it in the first lane.
+        seconds = [25, 60, 30];
+        var request = Assert.IsType<string>(original.FocusedEvidenceRequest);
+        var artifact = new ConductorParallelAcceptanceRunArtifact("focused-evidence", null, null, null, null,
+            null, original.BranchHeadSha, original.MainHeadSha, null, null,
+            FocusedEvidence: ConductorDriverTests.PassingPreReviewEvidence(request));
+        File.WriteAllText(original.ResultPath, JsonSerializer.Serialize(artifact, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        File.WriteAllText(original.ExitCodePath, "0");
+
+        driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
+
+        Assert.Single(launches);
+        Assert.Single(RouteNotes(scenario));
+        Assert.Empty(scenario.ExitNotes());
+        var reconciled = Assert.IsType<ConductorParallelAcceptanceAttempt>(
+            driver.FocusedEvidenceAttemptCoordinator.TryReadLatest(scenario.Goal.Id.Value));
+        Assert.Equal(original.AttemptId, reconciled.AttemptId);
+        Assert.Equal(request, reconciled.FocusedEvidenceRequest);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Passed, reconciled.Outcome);
+        Assert.NotNull(reconciled.ReconciledAt);
+    }
+
     [Fact]
     public void TwoOverdueAttemptsBlockAnOtherwiseAdmissibleParallelSelection()
     {
         using var scenario = CreateRoutingScenario();
         var settings = RoutingSettings();
         var launches = new List<ConductorParallelAcceptanceAttempt>();
-        var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(Path.Combine(scenario.Root, "attempts"),
-            TrunkBranchName.Default, isProcessAlive: processId => processId == 7103,
-            launchOwnedProcess: launch =>
-            {
-                launches.Add(launch.Attempt);
-                return new(7103);
-            }, acquireStableSlotLease: (_, _) => null);
-        var driver = ConductorDriverTests.MakeDriver(
-            getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
-            getPreReviewEvidenceContext: _ => ConductorDriverTests.NoPreReviewContext(scenario.Candidate),
-            getFindingEvidenceEngineSettings: _ => settings,
-            focusedEvidenceAttemptCoordinator: coordinator,
-            runFocusedEvidence: (_, _) => throw new InvalidOperationException("The injected holder owns the attempt."),
-            dispatchAndStart: _ => DispatchStartOutcome.Started(),
-            recordTaskNote: (goal, task, note) => scenario.Kernel.RecordTaskNote(goal, task, note),
-            executionDirectory: scenario.Root);
-        driver.OverrideDeveloperCompletionStructuralPreflightForTests(
-            _ => new DeveloperCompletionStructuralFindings(false, "clean"), TimeSpan.FromSeconds(5));
-        driver.PreTesterRecorder = new(
-            (goal, task, entry, note) => scenario.Kernel.RecordFindingEvidenceRequest(goal, task, entry, note),
-            (goal, task, entry, note) => scenario.Kernel.RecordFindingEvidenceRun(goal, task, entry, note));
+        var driver = RoutingDriverWithHolder(scenario, settings, launches);
         driver.PreTesterSerialCostInputs = (_, _) => CostInputs([60, 50]);
         driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
         var original = Assert.Single(launches);
@@ -113,6 +130,38 @@ public sealed class PreTesterParallelLaneEvidenceTests
         Assert.Single(launches);
         Assert.Equal(routesBeforeRetry, RouteNotes(scenario).Count());
         Assert.Contains("exit=repeated-overdue", Assert.Single(scenario.ExitNotes()), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GateShardResultsOverrideDoesNotCreateAFocusedLaneTempRoot()
+    {
+        var project = $"tests/{InfrastructureProjectName}/{InfrastructureProjectName}.csproj";
+        using var fixture = new LaneFixture(project);
+        var token = TestContext.Current.CancellationToken;
+        await using var owner = AcceptanceExecutionOwners.CreateAttempt(fixture.Root, cancellationToken: token,
+            options: new(ResultsPrefix: Path.Combine(fixture.Root, "results", "gate")));
+        var verifier = new GoalAcceptanceVerifier(
+            new GoalAcceptanceVerifier(new CrosswalkExecutableResolver(), fixture.Overrides(1)),
+            (IAcceptanceRunExecutionContext)owner);
+        var check = AcceptanceLaneMembership.BuildInfrastructureShardCheck(new Check
+        {
+            Name = DeclaredTestProjectCatalog.InfrastructureCheck,
+            Project = project,
+            Type = "dotnet-test",
+            Runner = "mtp"
+        }, new("Temp scope probe", "FullyQualifiedName~TempScopeProbeTests"));
+        Assert.True(GoalAcceptanceVerifier.TryGetInfrastructurePartitionId(check, out _, out _));
+        // Pre-complete the build. A missing fixture assembly lets the real host launch without running tests.
+        var buildPhase = new DotnetTestBuildPhase([], cachePlan: null) { Run = (new("fixture build", true, 0, null), false) };
+        var resultsDirectory = Path.Combine(fixture.Root, "gate-shard-results");
+
+        var (result, _) = await verifier.RunCheckWithPartitionVerdictCacheAsync(check, null, fixture.Root, null,
+            stableSlotIndex: null, stableSlotLease: null, buildPhase, token, testResultsDirectoryOverride: resultsDirectory);
+
+        Assert.NotNull(result.ChildProcessId);
+        Assert.True(Directory.Exists(resultsDirectory));
+        // Setting the focused TEMP, TMP and TMPDIR overrides creates this directory before starting the host.
+        Assert.False(Directory.Exists(Path.Combine(resultsDirectory, "tmp")));
     }
 
     [Theory]
@@ -270,6 +319,33 @@ public sealed class PreTesterParallelLaneEvidenceTests
         return driver;
     }
 
+    private static ConductorDriver RoutingDriverWithHolder(Scenario scenario, AcceptanceGateEngineSettings settings,
+        List<ConductorParallelAcceptanceAttempt> launches)
+    {
+        var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(Path.Combine(scenario.Root, "attempts"),
+            TrunkBranchName.Default, isProcessAlive: processId => processId == 7103,
+            launchOwnedProcess: launch =>
+            {
+                launches.Add(launch.Attempt);
+                return new(7103);
+            }, acquireStableSlotLease: (_, _) => null);
+        var driver = ConductorDriverTests.MakeDriver(
+            getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+            getPreReviewEvidenceContext: _ => ConductorDriverTests.NoPreReviewContext(scenario.Candidate),
+            getFindingEvidenceEngineSettings: _ => settings,
+            focusedEvidenceAttemptCoordinator: coordinator,
+            runFocusedEvidence: (_, _) => throw new InvalidOperationException("The injected holder owns the attempt."),
+            dispatchAndStart: _ => DispatchStartOutcome.Started(),
+            recordTaskNote: (goal, task, note) => scenario.Kernel.RecordTaskNote(goal, task, note),
+            executionDirectory: scenario.Root);
+        driver.OverrideDeveloperCompletionStructuralPreflightForTests(
+            _ => new DeveloperCompletionStructuralFindings(false, "clean"), TimeSpan.FromSeconds(5));
+        driver.PreTesterRecorder = new(
+            (goal, task, entry, note) => scenario.Kernel.RecordFindingEvidenceRequest(goal, task, entry, note),
+            (goal, task, entry, note) => scenario.Kernel.RecordFindingEvidenceRun(goal, task, entry, note));
+        return driver;
+    }
+
     private static PreTesterSerialEvidenceCostGuard.Inputs CostInputs(int?[] seconds)
     {
         var medians = new Dictionary<string, double>();
@@ -308,6 +384,7 @@ public sealed class PreTesterParallelLaneEvidenceTests
     private sealed class LaneFixture : IDisposable
     {
         private readonly string _root = InfrastructureTestSupport.CreateTempDirectory();
+        internal string Root => _root;
 
         internal static readonly Check[] Checks = Enumerable.Range(0, 3)
             .Select(index => new Check
@@ -319,7 +396,7 @@ public sealed class PreTesterParallelLaneEvidenceTests
                 Arguments = ["--filter", $"FullyQualifiedName~FixtureLane{index}Tests"]
             }).ToArray();
 
-        internal LaneFixture()
+        internal LaneFixture(string project = Project)
         {
             Directory.CreateDirectory(Path.Combine(_root, "config"));
             File.WriteAllText(Path.Combine(_root, "config", "acceptance-manifest.json"), $$"""
@@ -328,7 +405,7 @@ public sealed class PreTesterParallelLaneEvidenceTests
                   "engine": {
                     "maxConcurrentShards": {{MaxConcurrentShards}},
                     "mtpInvocations": [{
-                      "project": "{{Project}}",
+                      "project": "{{project}}",
                       "executablePathTemplate": "bin/{projectName}{executableExtension}",
                       "arguments": ["{executable}", "--results-directory", "{resultsDirectory}", "--report-trx", "--report-trx-filename", "{trxFileName}"]
                     }]

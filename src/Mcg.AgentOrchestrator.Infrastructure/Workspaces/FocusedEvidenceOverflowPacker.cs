@@ -312,7 +312,7 @@ internal static class FocusedEvidenceLaneExecution
             {
                 var laneDirectory = Path.Combine(batchDirectory, Guid.NewGuid().ToString("N")[..12]);
                 var result = await verifier.RunCheckWithPartitionVerdictCacheAsync(check, null, worktreePath, goalId,
-                    stableSlotIndex, stableSlotLease, buildPhase, token, testResultsDirectoryOverride: laneDirectory).ConfigureAwait(false);
+                    stableSlotIndex, stableSlotLease, buildPhase, token, focusedLaneDirectory: laneDirectory).ConfigureAwait(false);
                 return (new CheckBatchResult([result.Result], result.Retried), false);
             }, cancellationToken, exclusiveResourceKeys: check => check.ExclusiveResourceKeys).ConfigureAwait(false);
         return new CheckBatchResult(parts.SelectMany(part => part.Results).ToArray(), parts.Any(part => part.Retried));
