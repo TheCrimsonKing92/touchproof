@@ -200,7 +200,7 @@ public sealed class StorageRetentionOtherBytesClassificationTests
         Assert.Equal(1, result.UnfinishedGoalsPastAgeLimit);
         Assert.Equal(0, result.UnfinishedGoalsWithinAgeLimit);
         Assert.NotNull(FinishedAttemptEvidenceSummary.ReadValidatedView(directory, "final"));
-        AssertReclaimed(result, log, "finished-attempt-verbose-after-summary", logBytes);
+        AssertReclaimed(result, log, "protected-attempt-verbose-past-terminal-window", logBytes);
         AssertReclaimed(result, trx, "trx-reduced-to-receipt", trxBytes);
     }
 
