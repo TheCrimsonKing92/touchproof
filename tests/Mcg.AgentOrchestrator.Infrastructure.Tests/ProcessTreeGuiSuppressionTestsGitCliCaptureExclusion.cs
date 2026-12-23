@@ -3,8 +3,14 @@ using System.Diagnostics;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Support = ProcessTreeGuiSuppressionTestsHandleListSupport;
 
-[Xunit.Collection("IsolatedProcessSpawningShardE")]
-public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion
+// The shared-policy native.out failures point to a child from another collection in the same test host
+// when this class ran in parallel, most recently in IsolatedProcessSpawningShardE. A Process.Start
+// without a handle list in the unlocked disk-capture window inherits both capture handles and keeps
+// them open until that child exits. The ConsoleIoProbe control reproduces this overlap.
+// The serial ProcessSpawning collection prevents other collections from running alongside this class.
+[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
+public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion(ITestOutputHelper testOutput)
 {
     public static bool IsWindows => OperatingSystem.IsWindows();
 
@@ -101,19 +107,28 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion
             }
             foreach (var path in new[] { output, error })
             {
+                var (holderPids, diagnostic) = ObserveCaptureHolders(path, $"sharedPolicy={sharedPolicy}");
                 if (sharedPolicy)
                 {
+                    Assert.True(holderPids.Length == 0, diagnostic);
                     using var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
                     Assert.True(exclusive.CanRead);
                 }
                 else
                 {
+                    Assert.All(children, child =>
+                    {
+                        var pid = child!.Id;
+                        Assert.True(holderPids.Contains(pid), $"{diagnostic}; expected git pid={pid}");
+                    });
                     Assert.Throws<IOException>(() =>
                     {
                         using var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
                     });
                 }
             }
+            Assert.All(children, child =>
+                Assert.False(child!.HasExited, "Git child exited before the exclusive-open checks finished."));
         }
         finally
         {
@@ -136,6 +151,117 @@ public sealed class ProcessTreeGuiSuppressionTestsGitCliCaptureExclusion
             Directory.Delete(root, recursive: true);
         }
         Assert.Empty(failures);
+    }
+
+    [Xunit.Fact(Skip = "Requires Windows inheritable capture handles.", SkipUnless = nameof(IsWindows))]
+    public void NativeCapture_UnrelatedLaunchInsideWindowHoldsCaptureUntilItExits()
+    {
+        var timeout = TimeSpan.FromSeconds(60);
+        var key = $"Local\\mcg-capture-control-{Guid.NewGuid():N}";
+        var insideReadyName = key + "-inside-ready";
+        var insideReleaseName = key + "-inside-release";
+        var afterReadyName = key + "-after-ready";
+        var afterReleaseName = key + "-after-release";
+        using var insideReady = new EventWaitHandle(false, EventResetMode.ManualReset, insideReadyName);
+        using var insideRelease = new EventWaitHandle(false, EventResetMode.ManualReset, insideReleaseName);
+        using var afterReady = new EventWaitHandle(false, EventResetMode.ManualReset, afterReadyName);
+        using var afterRelease = new EventWaitHandle(false, EventResetMode.ManualReset, afterReleaseName);
+        var probeExecutable = ProcessTreeGuiSuppressionTestsProcessErrorMode.ProbeExecutable();
+        var root = ProcessTreeGuiSuppressionTestsProcessErrorMode.CreateRoot();
+        var output = Path.Combine(root, "native.out");
+        var error = Path.Combine(root, "native.err");
+        string[] paths = [output, error];
+        Process? inside = null;
+        Process? after = null;
+
+        try
+        {
+            var nativeStart = ProcessTreeGuiSuppressionTestsProcessErrorMode.ExitCommand();
+            ProcessTreeGuiSuppressionTestsProcessErrorMode.PinEnvironment(nativeStart, root);
+            using (var native = OwnedProcessGroup.StartSuspendedWithFileCapture(
+                nativeStart, output, error,
+                inheritableWindowObserver: () => inside = StartHoldProbe(insideReadyName, insideReleaseName)))
+            {
+                native.Resume();
+                Assert.True(native.WaitForOwnedExit(timeout), "Native capture child did not exit.");
+            }
+
+            after = StartHoldProbe(afterReadyName, afterReleaseName);
+            Assert.NotNull(inside);
+            Assert.True(insideReady.WaitOne(timeout), "In-window probe did not signal readiness.");
+            Assert.True(afterReady.WaitOne(timeout), "Probe launched after the window did not signal readiness.");
+            Assert.False(inside.HasExited);
+            Assert.False(after.HasExited);
+            testOutput.WriteLine($"in-window-probe-pid={inside.Id}; after-window-probe-pid={after.Id}");
+
+            foreach (var path in paths)
+            {
+                var (holderPids, diagnostic) = ObserveCaptureHolders(path, "both probes ready");
+                Assert.True(holderPids.Contains(inside.Id), diagnostic);
+                Assert.False(holderPids.Contains(after.Id), diagnostic);
+                var sharingViolation = Assert.Throws<IOException>(() =>
+                {
+                    using var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                });
+                Assert.Equal(unchecked((int)0x80070020), sharingViolation.HResult);
+            }
+
+            insideRelease.Set();
+            Assert.True(inside.WaitForExit(timeout), "In-window capture holder did not exit after release.");
+            Assert.Equal(0, inside.ExitCode);
+
+            foreach (var path in paths)
+            {
+                Assert.False(after.HasExited, "The probe launched after the window must still be alive.");
+                var (holderPids, diagnostic) = ObserveCaptureHolders(path, "in-window probe exited");
+                Assert.True(holderPids.Length == 0, diagnostic);
+                using var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                Assert.True(exclusive.CanRead);
+            }
+            Assert.False(after.HasExited, "The probe launched after the window exited before the exclusive-open checks finished.");
+            afterRelease.Set();
+            Assert.True(after.WaitForExit(timeout), "Probe launched after the window did not exit after release.");
+            Assert.Equal(0, after.ExitCode);
+        }
+        finally
+        {
+            insideRelease.Set();
+            afterRelease.Set();
+            Assert.All(new[] { inside, after }, probe =>
+            {
+                using (probe)
+                {
+                    if (probe is null || probe.HasExited) return;
+                    try { probe.Kill(entireProcessTree: true); }
+                    catch (InvalidOperationException) when (probe.HasExited) { }
+                    Assert.True(probe.WaitForExit(timeout), $"Console I/O probe {probe.Id} did not exit after cleanup.");
+                }
+            });
+            Directory.Delete(root, recursive: true);
+        }
+
+        Process StartHoldProbe(string readyName, string releaseName)
+        {
+            var start = new ProcessStartInfo(probeExecutable)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = root,
+                ArgumentList = { "--hold-for-event", readyName, releaseName }
+            };
+            ProcessTreeGuiSuppressionTestsProcessErrorMode.PinEnvironment(start, root);
+            return Process.Start(start) ?? throw new InvalidOperationException("Console I/O hold probe did not start.");
+        }
+    }
+
+    private (int[] Pids, string Diagnostic) ObserveCaptureHolders(string path, string phase)
+    {
+        var observation = FileHandleHolders.Read(path);
+        var diagnostic = $"{phase}; path={path}; capture-holders={observation.Format()}";
+        testOutput.WriteLine(diagnostic);
+        Assert.True(observation.Failure is null, diagnostic);
+        return (observation.Holders.Select(holder => holder.ProcessId).Where(pid => pid != Environment.ProcessId).ToArray(),
+            diagnostic);
     }
 
     private static string ShellQuote(string text) => "'" + text.Replace("'", "'\\''") + "'";
