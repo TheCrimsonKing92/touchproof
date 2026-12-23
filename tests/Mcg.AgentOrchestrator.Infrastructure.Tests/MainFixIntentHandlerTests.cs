@@ -135,6 +135,214 @@ public sealed class MainFixIntentHandlerTests
         Assert.Equal(fixture.OriginalMain, fixture.Main());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Apply_LiveFocusedEvidence_StopsAttemptAndAdvancesMain(bool overdue)
+    {
+        using var fixture = new Fixture();
+        var attempt = fixture.ReserveFocused(overdue: overdue);
+        AssertFocusedStillRunning(fixture, attempt);
+        var intent = await fixture.Submit(fixture.Target);
+
+        fixture.Apply(intent, out var summary);
+
+        Assert.Equal(fixture.Target, fixture.Main());
+        var stopped = Fixture.ReadSolo(attempt);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Cancelled, stopped.Outcome);
+        Assert.NotNull(stopped.ReconciledAt);
+        Assert.Equal($"operator-cancelled intent={intent.Id}", stopped.Detail);
+        Assert.Equal("Cancelled", fixture.Lease.Read(AcceptanceHolderBinding.For(attempt)).Phase);
+        Assert.Empty(fixture.Focused.GetCapacityReservingAttempts([attempt.GoalId]));
+        Assert.EndsWith($" stopped-focused-evidence={attempt.AttemptId}", summary);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Apply_PendingDeadlineCancellation_PublishesOverdueOutcome(bool deferWhileWriterBusy)
+    {
+        using var fixture = new Fixture { FocusedWriterAvailable = false };
+        var attempt = fixture.ReserveFocused(overdue: true);
+        AssertFocusedStillRunning(fixture, attempt);
+
+        Assert.Equal(attempt.AttemptId, Assert.Single(fixture.Focused.GetCapacityReservingAttempts([attempt.GoalId])).AttemptId);
+        var lease = fixture.Lease.Read(AcceptanceHolderBinding.For(attempt));
+        Assert.Equal("Cancelled", lease.Phase);
+        Assert.StartsWith(FocusedEvidenceAttemptDeadline.OverdueDetailPrefix + ":", lease.Receipts.Last().Reason);
+        Assert.Equal(1, fixture.CancelRequests);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running, Fixture.ReadSolo(attempt).Outcome);
+        Assert.False(File.Exists(attempt.ExitCodePath));
+        var intent = await fixture.Submit(fixture.Target);
+
+        if (deferWhileWriterBusy)
+        {
+            var deferred = Assert.Throws<GoalCreationIntentDeferredException>(() => fixture.Apply(intent, out _));
+            Assert.Equal($"main-fix-waiting focused-evidence-deadline-settlement attempt={attempt.AttemptId}", deferred.Message);
+            Assert.Equal(fixture.OriginalMain, fixture.Main());
+            Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running, Fixture.ReadSolo(attempt).Outcome);
+            Assert.False(File.Exists(attempt.ExitCodePath));
+        }
+
+        fixture.FocusedWriterAvailable = true;
+        fixture.Apply(intent, out var summary);
+
+        Assert.Equal(fixture.Target, fixture.Main());
+        var published = Fixture.ReadSolo(attempt);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Cancelled, published.Outcome);
+        Assert.Equal(1, PreTesterOverdueAttemptCount.Count([published]));
+        Assert.Equal("1", File.ReadAllText(attempt.ExitCodePath));
+        Assert.Equal(1, fixture.CancelRequests);
+        Assert.DoesNotContain("stopped-focused-evidence=", summary);
+    }
+
+    [Fact]
+    public async Task Apply_MultipleFocusedAttempts_StopsAllAndReportsIdsInOrdinalOrder()
+    {
+        using var fixture = new Fixture();
+        var last = fixture.ReserveFocused("focused-a");
+        var first = fixture.ReserveFocused("focused-Z");
+        Assert.Equal(2, fixture.Focused.GetCapacityReservingAttempts([first.GoalId]).Count);
+        var intent = await fixture.Submit(fixture.Target);
+
+        fixture.Apply(intent, out var summary);
+
+        Assert.Equal(fixture.Target, fixture.Main());
+        Assert.Equal(2, fixture.CancelRequests);
+        Assert.Empty(fixture.Focused.GetCapacityReservingAttempts([first.GoalId]));
+        Assert.EndsWith($" stopped-focused-evidence={first.AttemptId},{last.AttemptId}", summary);
+    }
+
+    [Fact]
+    public async Task Apply_LiveGate_DefersWithoutCancelling()
+    {
+        using var fixture = new Fixture();
+        var gate = fixture.ReserveSolo();
+        Assert.Equal(gate.AttemptId, Assert.Single(fixture.Solo.GetCapacityReservingAttempts([gate.GoalId])).AttemptId);
+        var before = File.ReadAllBytes(gate.MetadataPath);
+        var intent = await fixture.Submit(fixture.Target);
+
+        var deferred = Assert.Throws<GoalCreationIntentDeferredException>(() => fixture.Apply(intent, out _));
+
+        Assert.Equal($"main-fix-waiting live-attempts={gate.AttemptId}", deferred.Message);
+        Assert.Equal(fixture.OriginalMain, fixture.Main());
+        Assert.Equal(before, File.ReadAllBytes(gate.MetadataPath));
+        Assert.Equal("Reserved", fixture.Lease.Read(AcceptanceHolderBinding.For(gate)).Phase);
+        Assert.Equal(0, fixture.CancelRequests);
+
+        fixture.Lease.CancelUnstartedLaunch(AcceptanceHolderBinding.For(gate), fixture.Generation);
+        Assert.Empty(fixture.Solo.GetCapacityReservingAttempts([gate.GoalId]));
+        AssertRetryStopsFocusedEvidence(fixture, intent);
+    }
+
+    [Fact]
+    public async Task Apply_LiveGroupedTrain_DefersWithoutCancelling()
+    {
+        using var fixture = new Fixture();
+        var train = fixture.ReserveTrain();
+        Assert.True(fixture.Grouped.ReservesCapacity(train));
+        var before = File.ReadAllBytes(train.MetadataPath);
+        var intent = await fixture.Submit(fixture.Target);
+
+        var deferred = Assert.Throws<GoalCreationIntentDeferredException>(() => fixture.Apply(intent, out _));
+
+        Assert.Equal($"main-fix-waiting live-attempts={train.AttemptId}", deferred.Message);
+        Assert.Equal(fixture.OriginalMain, fixture.Main());
+        Assert.Equal(before, File.ReadAllBytes(train.MetadataPath));
+        Assert.Equal("Reserved", fixture.Lease.Read(AcceptanceHolderBinding.For(train)).Phase);
+        Assert.True(fixture.Grouped.ReservesCapacity(train));
+        Assert.Equal(0, fixture.CancelRequests);
+
+        File.WriteAllText(train.ResultPath, "{\"Status\":\"completed\"}");
+        File.WriteAllText(train.ExitCodePath, "0");
+        Assert.False(fixture.Grouped.ReservesCapacity(train));
+        AssertRetryStopsFocusedEvidence(fixture, intent);
+    }
+
+    [Theory]
+    [InlineData(false, false, "Unproven", 1)]
+    [InlineData(false, true, "Unproven", 1)]
+    [InlineData(true, false, "NotCancellable", 0)]
+    public async Task Apply_UnsuccessfulFocusedStop_DefersWithAttemptAndStatus(
+        bool inProcess, bool overdue, string status, int cancelRequests)
+    {
+        using var fixture = new Fixture { CancelSettles = false };
+        var attempt = fixture.ReserveFocused(inProcess: inProcess, overdue: overdue);
+        AssertFocusedStillRunning(fixture, attempt);
+        var intent = await fixture.Submit(fixture.Target);
+
+        var deferred = Assert.Throws<GoalCreationIntentDeferredException>(() => fixture.Apply(intent, out _));
+
+        Assert.Equal($"main-fix-waiting focused-evidence-stop attempt={attempt.AttemptId} status={status}", deferred.Message);
+        Assert.Equal(fixture.OriginalMain, fixture.Main());
+        Assert.Equal(cancelRequests, fixture.CancelRequests);
+        AssertFocusedStillRunning(fixture, attempt);
+    }
+
+    [Fact]
+    public async Task Apply_FocusedStopFailsAfterSuccess_KeepsEarlierStopAndDefers()
+    {
+        using var fixture = new Fixture();
+        var remaining = fixture.ReserveFocused("focused-z");
+        var blocked = fixture.ReserveFocused("focused-m", inProcess: true);
+        var stopped = fixture.ReserveFocused("focused-a");
+        Assert.Equal(3, fixture.Focused.GetCapacityReservingAttempts([stopped.GoalId]).Count);
+        var intent = await fixture.Submit(fixture.Target);
+
+        var deferred = Assert.Throws<GoalCreationIntentDeferredException>(() => fixture.Apply(intent, out _));
+
+        Assert.Equal($"main-fix-waiting focused-evidence-stop attempt={blocked.AttemptId} status=NotCancellable", deferred.Message);
+        Assert.Equal(fixture.OriginalMain, fixture.Main());
+        Assert.Equal(1, fixture.CancelRequests);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Cancelled, Fixture.ReadSolo(stopped).Outcome);
+        Assert.DoesNotContain(fixture.Focused.GetCapacityReservingAttempts([stopped.GoalId]),
+            attempt => attempt.AttemptId == stopped.AttemptId);
+        AssertFocusedStillRunning(fixture, blocked);
+        AssertFocusedStillRunning(fixture, remaining);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Apply_LiveBlockerAndFocusedEvidence_DefersBeforeStoppingFocusedEvidence(bool grouped, bool overdue)
+    {
+        using var fixture = new Fixture();
+        var blockerId = grouped ? fixture.ReserveTrain().AttemptId : fixture.ReserveSolo().AttemptId;
+        var focused = fixture.ReserveFocused(overdue: overdue);
+        AssertFocusedStillRunning(fixture, focused);
+        var intent = await fixture.Submit(fixture.Target);
+
+        var deferred = Assert.Throws<GoalCreationIntentDeferredException>(() => fixture.Apply(intent, out _));
+
+        Assert.Equal($"main-fix-waiting live-attempts={blockerId}", deferred.Message);
+        Assert.Equal(fixture.OriginalMain, fixture.Main());
+        Assert.Equal(0, fixture.CancelRequests);
+        AssertFocusedStillRunning(fixture, focused);
+    }
+
+    private static void AssertRetryStopsFocusedEvidence(Fixture fixture, OperatorIntentRecord intent)
+    {
+        var attempt = fixture.ReserveFocused(overdue: true);
+        AssertFocusedStillRunning(fixture, attempt);
+
+        fixture.Apply(intent, out var summary);
+
+        Assert.Equal(fixture.Target, fixture.Main());
+        Assert.Equal(1, fixture.CancelRequests);
+        Assert.EndsWith($" stopped-focused-evidence={attempt.AttemptId}", summary);
+    }
+
+    private static void AssertFocusedStillRunning(Fixture fixture, ConductorParallelAcceptanceAttempt attempt)
+    {
+        var current = Fixture.ReadSolo(attempt);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running, current.Outcome);
+        Assert.Null(current.ReconciledAt);
+        Assert.False(File.Exists(attempt.ExitCodePath));
+        Assert.Equal("Claimed", fixture.Lease.Read(AcceptanceHolderBinding.For(attempt)).Phase);
+        Assert.True(fixture.Focused.ReservesCapacityReadOnly(current));
+    }
+
     private static async Task AssertDeferred(Fixture fixture, OperatorIntentRecord intent, string blockingAttempt)
     {
         var lines = fixture.Tick(out var deferred);
@@ -153,14 +361,23 @@ public sealed class MainFixIntentHandlerTests
         Assert.Equal(OperatorIntentStatus.Applied, (await fixture.Read(intent)).Status);
     }
 
+    private sealed class EmptyDisposable : IDisposable
+    {
+        public void Dispose() { }
+    }
+
     private sealed class Fixture : IDisposable
     {
         private static readonly DateTimeOffset Now = DateTimeOffset.UnixEpoch.AddDays(20000);
+        private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+        private static readonly SpawnProcessIdentity FocusedHolder = new(222, Now, "C:\\fake-dotnet.exe");
         private readonly InProcessGitFixture git = new();
         private readonly SqliteOperatorIntentStore store;
         private readonly OperatorIntentCoordinator coordinator;
+        private readonly MainFixIntentHandler handler;
         private readonly AgentOrchestratorKernel tickKernel = new();
         private readonly string soloRoot;
+        private readonly string focusedRoot;
         private readonly string groupedRoot;
         private readonly string goalId;
         private readonly string secondGoalId;
@@ -168,7 +385,11 @@ public sealed class MainFixIntentHandlerTests
         internal SpawnProcessIdentity Generation { get; } = new(111, Now, "C:\\fake-dotnet.exe");
         internal AcceptanceHolderLease Lease { get; }
         internal ConductorParallelAcceptanceAttemptCoordinator Solo { get; }
+        internal ConductorParallelAcceptanceAttemptCoordinator Focused { get; }
         internal ConductorGroupedGateAttemptCoordinator Grouped { get; }
+        internal bool CancelSettles { get; init; } = true;
+        internal bool FocusedWriterAvailable { get; set; } = true;
+        internal int CancelRequests { get; private set; }
         internal string Parent { get; }
         internal string OriginalMain { get; }
         internal string Target { get; }
@@ -189,12 +410,28 @@ public sealed class MainFixIntentHandlerTests
 
             var workspace = OrchestratorWorkspace.ForDirectory(git.Repository) with { IntegrationBranch = "main" };
             soloRoot = Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts");
+            focusedRoot = Path.Combine(workspace.OrchestratorDirectory, "pre-review-evidence-attempts");
             groupedRoot = Path.Combine(workspace.OrchestratorDirectory, "grouped-gate-attempts");
-            Lease = new(utcNow: () => Now, classify: _ => SpawnTrackedProcessStatus.LiveMatch);
+            var settledJobs = new HashSet<string>(StringComparer.Ordinal);
+            Lease = new(utcNow: () => Now, classify: _ => SpawnTrackedProcessStatus.LiveMatch,
+                job: (job, _, _, cancel) =>
+                {
+                    if (cancel)
+                    {
+                        CancelRequests++;
+                        if (CancelSettles) settledJobs.Add(job);
+                    }
+                    var settled = settledJobs.Contains(job);
+                    return new(!settled, settled, "fake-job");
+                }, attach: _ => new EmptyDisposable(), stopUnclaimed: _ => false);
             Solo = new(soloRoot, "main", workspace.ExecutionDirectory, utcNow: () => Now,
                 isProcessAlive: _ => true, holderLease: Lease, generationIdentity: Generation);
+            Focused = new(focusedRoot, "main", workspace.ExecutionDirectory, utcNow: () => Now,
+                isProcessAlive: _ => true, holderLease: Lease, generationIdentity: Generation,
+                tryAcquireAttemptWriterLease: (_, _) => FocusedWriterAvailable ? new EmptyDisposable() : null);
             Grouped = new(groupedRoot, generationId: Generation.ProcessId, utcNow: () => Now,
                 classifyHolder: _ => SpawnTrackedProcessStatus.LiveMatch, holderLease: Lease, generationIdentity: Generation);
+            handler = new([Solo, Focused], Grouped, workspace);
 
             // These goals are persisted outside the tick's selection.
             var allGoals = new AgentOrchestratorKernel();
@@ -216,10 +453,41 @@ public sealed class MainFixIntentHandlerTests
                 Path.Combine(dir, id + ".out"), Path.Combine(dir, id + ".err"), Path.Combine(dir, id + ".exit"),
                 Path.Combine(dir, id + ".heartbeat"), Path.Combine(dir, id + ".result"), Path.Combine(dir, id + ".attempt.json"))
             { HolderContractVersion = 1 };
-            File.WriteAllText(attempt.MetadataPath, JsonSerializer.Serialize(attempt, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            File.WriteAllText(attempt.MetadataPath, JsonSerializer.Serialize(attempt, Json));
             Lease.Reserve(AcceptanceHolderBinding.For(attempt), Generation);
             return attempt;
         }
+
+        internal ConductorParallelAcceptanceAttempt ReserveFocused(
+            string id = "focused-main-fix", bool inProcess = false, bool overdue = false)
+        {
+            var dir = Path.Combine(focusedRoot, goalId);
+            Directory.CreateDirectory(dir);
+            var startedAt = overdue ? Now.AddMinutes(-1) : Now;
+            var attempt = new ConductorParallelAcceptanceAttempt(id, goalId, goalId[..8], 0, Target, OriginalMain,
+                startedAt, Now, FocusedHolder.ProcessId, ConductorParallelAcceptanceAttemptOutcome.Running,
+                Path.Combine(dir, id + ".out"), Path.Combine(dir, id + ".err"), Path.Combine(dir, id + ".exit"),
+                Path.Combine(dir, id + ".heartbeat"), Path.Combine(dir, id + ".result"), Path.Combine(dir, id + ".attempt.json"),
+                ExecutionProtocol: inProcess ? "in-process" : "out-of-process")
+            {
+                Kind = ConductorParallelAcceptanceAttemptCoordinator.PreReviewEvidenceDispatchKind,
+                HolderContractVersion = 1,
+                OwnerProcessStartedAt = FocusedHolder.StartedAt,
+                OwnerExecutablePath = FocusedHolder.ImagePath,
+                FocusedEvidenceDeadlineCheckTimeoutSeconds = 5,
+                FocusedEvidenceDeadlineGraceSeconds = 5,
+                FocusedEvidenceDeadlineCleanupMarginSeconds = 5
+            };
+            Assert.Equal(overdue, FocusedEvidenceAttemptDeadline.IsOverdue(attempt, Now, out _, out _));
+            File.WriteAllText(attempt.MetadataPath, JsonSerializer.Serialize(attempt, Json));
+            var binding = AcceptanceHolderBinding.For(attempt);
+            Lease.Reserve(binding, Generation);
+            using var claim = Lease.Claim(binding, FocusedHolder);
+            return attempt;
+        }
+
+        internal static ConductorParallelAcceptanceAttempt ReadSolo(ConductorParallelAcceptanceAttempt attempt) =>
+            JsonSerializer.Deserialize<ConductorParallelAcceptanceAttempt>(File.ReadAllText(attempt.MetadataPath), Json)!;
 
         internal ConductorGroupedGateAttempt ReserveTrain()
         {
@@ -278,6 +546,8 @@ public sealed class MainFixIntentHandlerTests
         }
 
         internal IReadOnlyList<string> Tick(out bool deferred) => coordinator.ExecuteWorkspacePending(tickKernel, out deferred);
+
+        internal void Apply(OperatorIntentRecord intent, out string summary) => handler.Apply(tickKernel, intent, out summary);
 
         internal Task<OperatorIntentRecord> Submit(string commit)
         {

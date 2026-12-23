@@ -22,7 +22,14 @@ internal static class OwnerActivityNarrator
         Func<string?, string> title, out OwnerRestartState? restart,
         Func<OwnerConductEvent, OwnerActivityTestEvidence?>? evidence = null,
         IReadOnlyList<OwnerAttentionObservation>? attention = null, Func<OwnerConductEvent, string?>? finding = null,
-        IReadOnlyList<OwnerConductEvent>? restartContext = null, OwnerOperatorEscalationRouting? routing = null)
+        IReadOnlyList<OwnerConductEvent>? restartContext = null, OwnerOperatorEscalationRouting? routing = null) =>
+        Narrate(events, title, out restart, out _, evidence, attention, finding, restartContext, routing);
+
+    internal static IReadOnlyList<OwnerConsoleActivityItem> Narrate(IEnumerable<OwnerConductEvent> events,
+        Func<string?, string> title, out OwnerRestartState? restart, out IReadOnlyList<OwnerConductEvent> routedEscalations,
+        Func<OwnerConductEvent, OwnerActivityTestEvidence?>? evidence,
+        IReadOnlyList<OwnerAttentionObservation>? attention, Func<OwnerConductEvent, string?>? finding,
+        IReadOnlyList<OwnerConductEvent>? restartContext, OwnerOperatorEscalationRouting? routing)
     {
         var ordered = events.Where(Maps).Distinct().OrderBy(item => item.Timestamp).ToArray();
         var result = new List<OwnerConsoleActivityItem>();
@@ -72,6 +79,7 @@ internal static class OwnerActivityNarrator
             if (windows.At(item) is { } drain && !ordered.Contains(item))
                 result.Add(OwnerRelaunchDrainNarration.NarrateItem(drain, ordered, Name));
         result.AddRange(new OwnerAttentionNarration(ordered, Name).Narrate(attention, restart?.OpenedAt is not null));
+        routedEscalations = escalations.Routed;
         return result.OrderByDescending(item => item.Timestamp).ThenByDescending(item => item.Kind == "owner-question-resolved")
             .Take(OwnerConsoleViewModelBuilder.MaxActivityItems).ToArray();
 
