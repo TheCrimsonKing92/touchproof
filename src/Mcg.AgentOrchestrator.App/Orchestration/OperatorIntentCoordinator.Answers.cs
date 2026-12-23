@@ -93,6 +93,7 @@ internal sealed partial class OperatorIntentCoordinator
         if (payload.TargetKind == OperatorAnswerTargetKind.HumanInput && targetRequest is null)
             throw new KeyNotFoundException($"Human-input request '{payload.TargetId}' was not found for goal '{goal.Id.Value}'.");
         var allListedPaths = allListed is null ? null : RequireAllListedPaths(goal, targetRequest, payload.AmendmentDisposition);
+        RequireSingleGrantCoversListed(goal, targetRequest, payload.AmendmentDisposition, payload.ScopeGrant);
         if (priorDecision?.Receipt is null)
         {
             var hold = targetRequest is { IsCompleted: true } && PlannerBriefAmendmentWaitSpec.IsAmendmentWait(targetRequest)
@@ -541,6 +542,22 @@ internal sealed partial class OperatorIntentCoordinator
         if (PlannerBriefAmendmentAnswer.HasRemainingScopeGrants(goal, request))
             throw new InvalidOperationException("grant-all-listed-ineligible: the amendment has already been partly granted.");
         return paths;
+    }
+
+    internal static void RequireSingleGrantCoversListed(Goal goal, HumanInputRequest? request,
+        PlannerBriefAmendmentDisposition? disposition, OperatorScopeGrant? grant)
+    {
+        if (grant is null || disposition != PlannerBriefAmendmentDisposition.Accept ||
+            request is not { Kind: HumanWaitKind.PlannerBriefAmendment, Amendment: { } amendment } ||
+            PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(amendment) is not { Length: > 1 } listed ||
+            PlannerBriefAmendmentAnswer.HasGrantedScopePaths(goal, request, listed))
+            return;
+
+        var path = PlannerBriefAmendmentBriefEditor.NormalizeScopePath(grant.Path);
+        var uncovered = listed.Except([path], PlannerBriefAmendmentBriefEditor.ScopePathComparer).ToArray();
+        throw new InvalidOperationException(
+            $"grant-listed-incomplete: The single grant leaves these listed Scope additions uncovered: " +
+            $"{PlannerBriefAmendmentBriefEditor.DescribePaths(uncovered)}. Use --grant-all-listed --grant-purpose <text>.");
     }
 
     private static CollaborationItem ResolveAnswerClarification(ICollaborationItemStore decisions, Goal goal, string targetId)

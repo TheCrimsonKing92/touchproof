@@ -1842,35 +1842,30 @@ internal sealed partial class ConductorBatchLoop
             // of being promoted back into a loop-fatal end-of-tick write.
             if (checkpointGoalTick is not null)
             {
-                var criticalGoalIds = changedGoalIds
-                    .Except(dispatchRecordWriteBoundGoalIds)
-                    .ToArray();
-                if (criticalGoalIds.Length > 0)
+                void CheckpointDecisions(IReadOnlyCollection<GoalId> goalIds, string kind)
                 {
-                    var durable = ApplyCheckpointOutcomes(
-                        checkpointGoalTick(kernel, criticalGoalIds),
-                        criticalGoalIds,
-                        checkpointHeldGoals,
-                        totalTicks,
-                        "goal",
-                        tickLines);
+                    if (goalIds.Count == 0) return;
+
+                    var durable = new HashSet<GoalId>();
+                    GoalPolicyDecisionCheckpoint.Persist(kernel, goalIds, decisions: null, checkpointGoalTick,
+                        (outcomes, requested) =>
+                        {
+                            var saved = ApplyCheckpointOutcomes(
+                                outcomes, requested, checkpointHeldGoals, totalTicks, kind, tickLines);
+                            durable.ExceptWith(requested);
+                            durable.UnionWith(saved);
+                            return saved;
+                        },
+                        line => EmitProgress(line, tickLines));
                     if (durable.Count > 0)
                         CompletePersistedOperatorIntents(durable, tickLines);
                 }
 
-                if (dispatchRecordWriteBoundGoalIds.Count > 0)
-                {
-                    var boundGoalIds = dispatchRecordWriteBoundGoalIds.ToArray();
-                    var durable = ApplyCheckpointOutcomes(
-                        checkpointGoalTick(kernel, boundGoalIds),
-                        boundGoalIds,
-                        checkpointHeldGoals,
-                        totalTicks,
-                        "dispatch-record-contention-escalation",
-                        tickLines);
-                    if (durable.Count > 0)
-                        CompletePersistedOperatorIntents(durable, tickLines);
-                }
+                var criticalGoalIds = changedGoalIds
+                    .Except(dispatchRecordWriteBoundGoalIds)
+                    .ToArray();
+                CheckpointDecisions(criticalGoalIds, "goal");
+                CheckpointDecisions(dispatchRecordWriteBoundGoalIds, "dispatch-record-contention-escalation");
             }
             else if (persistGoalTick is not null)
             {

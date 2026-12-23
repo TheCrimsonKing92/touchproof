@@ -44,12 +44,11 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         """;
 
     [Theory]
-    [InlineData("Criterion 1 is unchanged, and Scope also adds `tests/ScopedAnswer.cs`.", "none", false)]
-    [InlineData("Criterion 1 is unchanged. Scope adds:\n- `tests/ScopedAnswer.cs`", "none", false)]
-    [InlineData("Criterion 1 unchanged, and Scope also adds `tests/ScopedAnswer.cs` and `tests/Other.cs`.", OtherPath, false)]
-    [InlineData("CRITERION #1: remains unchanged. Scope adds .\\tests\\ScopedAnswer.cs.", "none", true)]
+    [InlineData("Criterion 1 is unchanged, and Scope also adds `tests/ScopedAnswer.cs`.", false)]
+    [InlineData("Criterion 1 is unchanged. Scope adds:\n- `tests/ScopedAnswer.cs`", false)]
+    [InlineData("CRITERION #1: remains unchanged. Scope adds .\\tests\\ScopedAnswer.cs.", true)]
     public async Task Accept_with_listed_grant_adds_only_that_file_and_preserves_criteria(
-        string proposal, string remaining, bool held)
+        string proposal, bool held)
     {
         using var fixture = new AmendmentFixture(objective: Brief.ReplaceLineEndings("\r\n"), proposedText: proposal);
         var original = fixture.Goal.AuthoritativeBrief;
@@ -71,7 +70,9 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
             AcceptanceCriteriaParser.ParseDeclared(revised.Text).ToArray());
         Assert.Equal(DeclaredCriteriaBytes(original.Text), DeclaredCriteriaBytes(revised.Text));
         Assert.Equal($"Scope grant from human-input request {fixture.Request.Id.Value} for {Purpose}; " +
-            $"amendment Scope additions granted: {GrantedPath}; remaining: {remaining}", revised.Reason);
+            $"amendment Scope additions granted: {GrantedPath}; remaining: none", revised.Reason);
+        Assert.Contains($"Scope additions granted: {GrantedPath}; remaining: none",
+            fixture.Request.AuthoritativeAnswer.Text, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -145,6 +146,8 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
             AcceptanceCriteriaParser.ParseDeclared(revised.Text).ToArray());
         Assert.Equal(DeclaredCriteriaBytes(original.Text), DeclaredCriteriaBytes(revised.Text));
         Assert.EndsWith("remaining: none", revised.Reason, StringComparison.Ordinal);
+        Assert.Contains($"Scope additions granted: {GrantedPath}; remaining: none",
+            fixture.Request.AuthoritativeAnswer.Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -333,7 +336,8 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
             $"Criterion 1 remains unchanged. Scope adds:\r\n\r\n- `{GrantedPath}`\r\n- `{OtherPath}`");
         var original = fixture.Goal.AuthoritativeBrief;
 
-        Assert.Equal(OperatorIntentStatus.Applied, (await AcceptWithGrant(fixture)).Status);
+        SeedLegacyPartialGrant(fixture.Kernel, fixture.Goal, fixture.Request,
+            CreateRefinedWorkspace(fixture.Root), GrantedPath, Purpose);
         var first = fixture.Goal.AuthoritativeBrief;
         Assert.DoesNotContain(OtherPath, first.Text, StringComparison.Ordinal);
         Assert.Contains($"Scope additions granted: {GrantedPath}; remaining: {OtherPath}",
@@ -367,8 +371,10 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     {
         using var fixture = new AmendmentFixture(objective: Brief, proposedText:
             $"Criterion 1 is unchanged. Scope adds `{GrantedPath}` and `{OtherPath}`.");
-        Assert.Equal(OperatorIntentStatus.Applied, (await AcceptWithGrant(fixture)).Status);
-        fixture.Kernel.ReviseGoalBrief(fixture.Goal.Id, fixture.Goal.AuthoritativeBrief.Text.Replace(
+        SeedLegacyPartialGrant(fixture.Kernel, fixture.Goal, fixture.Request,
+            CreateRefinedWorkspace(fixture.Root), GrantedPath, Purpose);
+        var first = fixture.Goal.AuthoritativeBrief;
+        fixture.Kernel.ReviseGoalBrief(fixture.Goal.Id, first.Text.Replace(
             "Verify the focused behavior.", "Verify the full behavior.", StringComparison.Ordinal));
         var revised = fixture.Goal.AuthoritativeBrief;
 
@@ -378,6 +384,25 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         Assert.Contains("The declared acceptance criteria changed since the previous grant", answer.Outcome, StringComparison.Ordinal);
         Assert.Equal(revised, fixture.Goal.AuthoritativeBrief);
         Assert.Single(fixture.Request.AnswerHistory);
+
+        fixture.Kernel.ReviseGoalBrief(fixture.Goal.Id, first.Text);
+        Assert.Equal(OperatorIntentStatus.Applied, (await AcceptWithGrant(fixture, OtherPath)).Status);
+        Assert.Contains($"- `{OtherPath}` — {Purpose}", fixture.Goal.AuthoritativeBrief.Text, StringComparison.Ordinal);
+        Assert.Contains($"Scope additions granted: {GrantedPath}, {OtherPath}; remaining: none",
+            fixture.Request.AuthoritativeAnswer!.Text, StringComparison.Ordinal);
+    }
+
+    internal static void SeedLegacyPartialGrant(AgentOrchestratorKernel kernel, Goal goal, HumanInputRequest request,
+        OrchestratorWorkspace workspace, string path, string purpose)
+    {
+        CreateGrantFile(workspace, path);
+        var grant = new OperatorScopeGrant(path, purpose, false);
+        Assert.True(PlannerBriefAmendmentAnswer.TryApplyScopeOnlyAnswer(kernel, goal, request,
+            "Apply the scoped answer.", Guid.NewGuid().ToString("N"), grant,
+            () => BriefScopeGrantEditor.PrepareEdit(goal, grant, workspace.ResolveExecutionDirectory(goal.Id)),
+            isDecisionReplay: false));
+        Assert.True(request.IsCompleted);
+        Assert.True(PlannerBriefAmendmentAnswer.HasRemainingScopeGrants(goal, request));
     }
 
     private static HumanInputDirectiveParseResult ParseAmendmentLine(string kindField) =>
@@ -392,11 +417,16 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     private Task<OperatorIntentRecord> AcceptWithGrant(AmendmentFixture fixture, string grantedPath = GrantedPath)
     {
         var workspace = CreateRefinedWorkspace(fixture.Root);
+        CreateGrantFile(workspace, grantedPath);
+        return ExecuteAccept(fixture, workspace,
+            ["Apply the scoped answer.", "--amendment", "accept", "--grant-file", grantedPath, "--grant-purpose", Purpose]);
+    }
+
+    private static void CreateGrantFile(OrchestratorWorkspace workspace, string grantedPath)
+    {
         var path = Path.Combine(workspace.ExecutionDirectory, grantedPath);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "// focused test");
-        return ExecuteAccept(fixture, workspace,
-            ["Apply the scoped answer.", "--amendment", "accept", "--grant-file", grantedPath, "--grant-purpose", Purpose]);
     }
 
     private static async Task<OperatorIntentRecord> ExecuteAccept(

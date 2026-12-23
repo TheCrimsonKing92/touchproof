@@ -17,6 +17,7 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
     private int _sweepTick;
     private bool _tickOpen;
     private bool _skipTerminalCheckpoint;
+    private bool _skipFirstDecisionCheckpoint;
     internal AgentOrchestratorKernel Kernel { get; private set; } = new();
     internal GoalId GoalId { get; private set; } = null!;
     internal List<(int Tick, GoalSnapshot Snapshot)> StoredCheckpoints { get; } = [];
@@ -34,7 +35,7 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
         _writer = new GoalLifecycleEventWriter(_workspace.GoalLifecycleEventsDirectory);
     }
 
-    private void Seed(bool verified)
+    private void Seed(bool verified, bool failTask = true)
     {
         var goal = GoalLifecycleCommands.CreateAndActivateSimpleGoal(Kernel, DefaultAgents(), "Persist policy decisions");
         GoalId = goal.Id;
@@ -44,7 +45,7 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
             PassVerification(Kernel, goal, task);
             Assert.Equal(GoalStatus.Verified, goal.Status);
         }
-        else
+        else if (failTask)
         {
             Kernel.ReportTaskProgress(goal.Id, task.Id, WorkTaskStatus.Failed, "fixture seed");
         }
@@ -84,6 +85,12 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
     {
         var requests = CliPersistentStateRunner.BuildConductLoopCheckpointRequests(
             kernel, ids, _baselines, _repository, _workspace.SqliteStatePath, true, out var holds);
+        if (_skipFirstDecisionCheckpoint && requests.Length > 0)
+        {
+            _skipFirstDecisionCheckpoint = false;
+            // Model a rejected stale tick using the real Skipped result and production rebase.
+            requests = requests.Select(request => request with { RejectConflict = true }).ToArray();
+        }
         if (_skipTerminalCheckpoint && requests.Any(request => request.Current.Status == GoalStatus.Completed))
         {
             _skipTerminalCheckpoint = false;
@@ -102,6 +109,47 @@ internal sealed class ConductorDecisionPersistenceLoopFixture : ConductorBatchLo
             outcome.SaveResult?.PersistedSnapshot?.Status == GoalStatus.Completed)
             .Select(outcome => new GoalId(outcome.GoalId)).ToArray());
         return holds.Concat(outcomes).ToArray();
+    }
+
+    internal IReadOnlyList<ProgressEvent> RunFirstDecision(bool skipCheckpoint)
+    {
+        Seed(verified: false, failTask: false);
+        var seededTimelineCount = Kernel.GetGoal(GoalId).Timeline.Count;
+        GoalRefinementWorkCoordinator.RecordPending(Kernel, GoalId);
+        var driver = MakeDriver(
+            getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+            dispatchAndStart: _ =>
+            {
+                DriverCalls++;
+                if (skipCheckpoint)
+                {
+                    var external = _repository.LoadAsync().GetAwaiter().GetResult();
+                    external.SetEventWriter(_writer);
+                    external.RecordGoalPolicyDecision(GoalId, "fixture store advanced during first tick");
+                    _repository.SaveAsync(external).GetAwaiter().GetResult();
+                    _skipFirstDecisionCheckpoint = true;
+                }
+                return DispatchStartOutcome.Started();
+            });
+        ProgressEvent[]? firstDecisions = null;
+        _sweepTick = 1;
+        _tickOpen = true;
+        new ConductorBatchLoop().Run(
+            Kernel, driver, ConductorAutonomyPolicy.Conservative, Path.Combine(_root, "stop"),
+            maxIterations: 1, checkpointGoalTick: (kernel, ids) =>
+            {
+                firstDecisions ??= kernel.GetGoal(GoalId).Timeline.Skip(seededTimelineCount)
+                    .Where(entry => entry.Kind == ProgressKind.GoalPolicyDecision && entry.TaskId is null)
+                    .ToArray();
+                return Checkpoint(kernel, ids);
+            });
+        _tickOpen = false;
+        Kernel.RefreshTrackedGoals(_repository.LoadAsync().GetAwaiter().GetResult().ExportSnapshot());
+        Assert.Equal(1, DriverCalls);
+        Assert.NotEmpty(StoredCheckpoints);
+        Assert.Equal(skipCheckpoint ? GoalSnapshotSaveDisposition.Skipped : GoalSnapshotSaveDisposition.Saved,
+            SaveDispositions[0]);
+        return Assert.IsType<ProgressEvent[]>(firstDecisions);
     }
 
     internal void RunReadmission(string scenario)
