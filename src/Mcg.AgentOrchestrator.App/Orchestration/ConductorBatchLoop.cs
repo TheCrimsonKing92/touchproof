@@ -1236,7 +1236,7 @@ internal sealed partial class ConductorBatchLoop
                 return true;
             }, isolateFailures: false);
             if (wakeTerminalizedGoalIds.Count > 0)
-                sweepTerminalizedGoalIds = sweepTerminalizedGoalIds.Union(wakeTerminalizedGoalIds).ToArray();
+                sweepTerminalizedGoalIds = ConductorTickStepLedger.Measure("merge-sweep-terminalized-goal-ids", () => sweepTerminalizedGoalIds.Union(wakeTerminalizedGoalIds).ToArray());
             RunJanitorialPhase("recover-interrupted-dispatches", nextTick, () =>
             {
                 _recoverInterruptedDispatches(kernel);
