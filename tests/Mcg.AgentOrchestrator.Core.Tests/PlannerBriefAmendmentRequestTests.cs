@@ -237,13 +237,17 @@ public sealed class PlannerBriefAmendmentRequestTests
     }
 
     [Xunit.Theory]
-    [Xunit.InlineData("tests/OwnerConsole")]
-    [Xunit.InlineData("tests/OwnerConsole.Tests/")]
-    [Xunit.InlineData(@"tests\OwnerConsole.Tests\")]
-    [Xunit.InlineData("tests/OwnerConsole.")]
-    public void Dispatch_batch_rejects_directory_before_recording_any_amendment(string directory)
+    [Xunit.InlineData("tests/OwnerConsole", true)]
+    [Xunit.InlineData("tests/OwnerConsole.Tests/", true)]
+    [Xunit.InlineData(@"tests\OwnerConsole.Tests\", true)]
+    [Xunit.InlineData("tests/OwnerConsole.", true)]
+    [Xunit.InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/", false)]
+    [Xunit.InlineData(@"tests\OwnerConsole.Tests\", false)]
+    [Xunit.InlineData("tests/OwnerConsole.Tests/Fixtures", false)]
+    public void Dispatch_batch_rejects_directory_before_recording_any_amendment(string directory, bool backticked)
     {
-        var (kernel, _, planner) = RecordDispatchBatch($"Add `src/Existing.cs` and `{directory}` to Scope.");
+        var entry = backticked ? $"`{directory}`" : directory;
+        var (kernel, _, planner) = RecordDispatchBatch($"Add `src/Existing.cs` and {entry} to Scope.");
 
         var reason = Xunit.Assert.IsType<string>(planner.LastVerification?.OrchestratorFailureReason);
         Xunit.Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
@@ -272,7 +276,7 @@ public sealed class PlannerBriefAmendmentRequestTests
     [Xunit.Fact]
     public void Dispatch_batch_records_both_a_mixed_scope_grant_and_a_criterion_replacement()
     {
-        var (kernel, goal, planner) = RecordDispatchBatch("Add `src/Existing.cs` and `tests/New.cs` to Scope.");
+        var (kernel, goal, planner) = RecordDispatchBatch("Add `src/Existing.cs` and tests/New.cs to Scope.");
 
         var requests = kernel.GetPendingHumanInput(goal.Id);
         Xunit.Assert.Equal(2, requests.Count);
@@ -295,7 +299,7 @@ public sealed class PlannerBriefAmendmentRequestTests
 
             ## Scope
             - `src/Existing.cs`
-            - `tests/Existing.cs`
+            - tests/Existing.cs
             Out of scope
             - `tests/New.cs`
             """;

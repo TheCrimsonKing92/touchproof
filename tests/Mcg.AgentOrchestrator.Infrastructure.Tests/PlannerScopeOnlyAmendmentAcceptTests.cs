@@ -44,12 +44,16 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         """;
 
     [Theory]
-    [InlineData("tests/OwnerConsole")]
-    [InlineData("tests/OwnerConsole.Tests/")]
-    [InlineData(@"tests\OwnerConsole.Tests\")]
-    public void Recording_a_directory_scope_grant_rejects_it_without_creating_a_request(string directory)
+    [InlineData("tests/OwnerConsole", true)]
+    [InlineData("tests/OwnerConsole.Tests/", true)]
+    [InlineData(@"tests\OwnerConsole.Tests\", true)]
+    [InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/", false)]
+    [InlineData(@"tests\OwnerConsole.Tests\", false)]
+    [InlineData("tests/OwnerConsole.Tests/Fixtures", false)]
+    public void Recording_a_directory_scope_grant_rejects_it_without_creating_a_request(string directory, bool backticked)
     {
-        var reason = RecordRejectedScopeGrant(OwnedBrief, $"Add `{directory}` and `src/Existing.cs` to Scope.");
+        var entry = backticked ? $"`{directory}`" : directory;
+        var reason = RecordRejectedScopeGrant(OwnedBrief, $"Add {entry} and `src/Existing.cs` to Scope.");
 
         Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
         Assert.Contains(directory, reason, StringComparison.Ordinal);
@@ -59,7 +63,7 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     [Fact]
     public void Recording_a_scope_grant_for_only_declared_paths_rejects_it_without_creating_a_request()
     {
-        var brief = OwnedBrief + "\n- `tests/Existing.cs`";
+        var brief = OwnedBrief + "\n- tests/Existing.cs";
         var reason = RecordRejectedScopeGrant(brief, @"Add `./src\Existing.cs` and `tests/Existing.cs` to Scope.");
 
         Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);

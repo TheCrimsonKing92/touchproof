@@ -4,6 +4,11 @@ namespace Mcg.AgentOrchestrator.Core;
 
 internal static class PlannerScopeGrantRecordCheck
 {
+    private const string UnquotedPath = @"[\w./\\-]*[/\\][\w./\\-]*";
+    private static readonly Regex ListedPathSpelling = new(
+        @"`(?<quoted>[^`\r\n]+)`|(?<bare>" + UnquotedPath + ")", RegexOptions.NonBacktracking);
+    private static readonly Regex UnquotedScopeLine = new(@"\A(?:-[ \t]+)?(?<path>" + UnquotedPath + @")\z",
+        RegexOptions.NonBacktracking);
     private static readonly Regex QuotedPath = new("`([^`]+)`");
 
     internal static string? Check(GoalBriefVersion brief, HumanInputDirective? directive)
@@ -20,17 +25,21 @@ internal static class PlannerScopeGrantRecordCheck
             PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(amendment) is not { } entries)
             return null;
 
-        var listed = entries.Select(entry => entry.Trim()).ToArray();
-        if (listed.Length == 0)
-            return null;
-
         var comparer = PlannerBriefAmendmentBriefEditor.ScopePathComparer;
-        var directories = listed.Where(IsDirectoryEntry).Distinct(comparer).ToArray();
+        // The shared amendment parser extracts file tokens and can drop part of an unquoted directory entry.
+        var directories = ListedPathSpelling.Matches(amendment.ProposedText ?? string.Empty)
+            .Select(match => match.Groups["quoted"].Success
+                ? match.Groups["quoted"].Value.Trim()
+                : match.Groups["bare"].Value.TrimEnd('.'))
+            .Where(IsDirectoryEntry).Distinct(comparer).ToArray();
         if (directories.Length > 0)
             return $"Planner, the Scope grant for criterion {amendment.CriterionIndex} lists directory entries " +
                 $"({PlannerBriefAmendmentBriefEditor.DescribePaths(directories)}). List each file as a repository-relative path.";
 
-        var paths = listed.Select(PlannerBriefAmendmentBriefEditor.NormalizeScopePath).Distinct(comparer).ToArray();
+        var paths = entries.Select(PlannerBriefAmendmentBriefEditor.NormalizeScopePath).Distinct(comparer).ToArray();
+        if (paths.Length == 0)
+            return null;
+
         var declared = ReadDeclaredPaths(briefText).ToHashSet(comparer);
         if (paths.All(declared.Contains))
             return $"Planner, every path in the Scope grant for criterion {amendment.CriterionIndex} is already declared in Scope " +
@@ -42,12 +51,8 @@ internal static class PlannerScopeGrantRecordCheck
 
     private static bool IsDirectoryEntry(string entry)
     {
-        // Normalization removes trailing separators from relative paths.
-        if (entry.EndsWith('/') || entry.EndsWith('\\'))
-            return true;
-
-        var path = PlannerBriefAmendmentBriefEditor.NormalizeScopePath(entry);
-        return !Path.HasExtension(path.AsSpan(path.LastIndexOf('/') + 1));
+        var separator = entry.AsSpan().LastIndexOfAny('/', '\\');
+        return !Path.HasExtension(entry.AsSpan(separator + 1));
     }
 
     private static IEnumerable<string> ReadDeclaredPaths(string briefText)
@@ -69,6 +74,10 @@ internal static class PlannerScopeGrantRecordCheck
                 trimmed.StartsWith("Verification ownership", StringComparison.OrdinalIgnoreCase) ||
                 trimmed.Equals("Target files/scopes:", StringComparison.Ordinal))
                 yield break;
+
+            if (UnquotedScopeLine.Match(trimmed) is { Success: true } bare &&
+                !IsDirectoryEntry(bare.Groups["path"].Value))
+                yield return PlannerBriefAmendmentBriefEditor.NormalizeScopePath(bare.Groups["path"].Value);
 
             foreach (Match match in QuotedPath.Matches(trimmed))
             {
