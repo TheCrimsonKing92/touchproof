@@ -124,9 +124,10 @@ public sealed partial class AgentOrchestratorKernel
         var recordedAt = _clock.UtcNow;
         if (discardFailedRefinement)
             goal.EnsureFailedRefinementCanBeDiscarded();
+        if (!allowUnchanged)
+            RenderedPromptPlaceholderBriefGuard.Validate(newBrief);
         var version = goal.ReviseBrief(newBrief, reason, recordedAt, allowUnchanged);
-        var refinedCriteriaCount = default(int?);
-        var refinedCriteriaReDerived = false;
+        int? refinedCriteriaCount = null;
         IReadOnlyList<HumanInputRequestId> closedPlannerEvidenceRequestIds = [];
         var removalSet = DeclaredTestRemovalSet.FromObjective(newBrief);
         var declaredCriteria = CommittedArtifactCriterionOwner.RewriteAll(removalSet.Ordinary);
@@ -143,7 +144,6 @@ public sealed partial class AgentOrchestratorKernel
                     goal.Id, version.Version, currentSpec, newBrief, declaredCriteria),
                 recordedAt);
             refinedCriteriaCount = declaredCriteria.Count;
-            refinedCriteriaReDerived = true;
             closedPlannerEvidenceRequestIds = RevisedBriefPlannerEvidenceSupersession.Complete(
                 _humanInputRequests.Values, goal, version, recordedAt, _eventWriter);
         }
@@ -155,11 +155,11 @@ public sealed partial class AgentOrchestratorKernel
                 HumanInputAnswerOrigin.Operator);
 
         PlannerRoundRecovery.RequeueAfterRevision(goal, _humanInputRequests.Values, _eventWriter, _clock);
-        if (discardFailedRefinement || refinedCriteriaReDerived)
+        if (discardFailedRefinement || refinedCriteriaCount.HasValue)
             RevisedBriefCompletedPlannerReopening.Reopen(goal, _eventWriter, _clock);
 
         var result = GoalBriefRevisionResult.Capture(goal, version, refinedCriteriaCount,
-            refinedCriteriaReDerived, closedPlannerEvidenceRequestIds);
+            refinedCriteriaCount.HasValue, closedPlannerEvidenceRequestIds);
         var reasonSuffix = version.Reason is null ? string.Empty : $" reason={version.Reason}";
         Append(
             goal,
