@@ -119,6 +119,22 @@ public sealed class MainDriftDispatchContextTests
     }
 
     [Fact]
+    public void RecordDispatchContext_InvalidIntegratedMainSha_DoesNotRecordMarker()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Change the helper", [new(TaskId.New(), "Implement", AgentRole.Developer)]);
+        kernel.ActivateGoal(goal.Id, DefaultAgents());
+        Assert.Equal(WorkTaskStatus.Assigned, Assert.Single(goal.Tasks).Status);
+        var result = new DeveloperBranchIntegrationResult(DeveloperBranchIntegrationStatus.Integrated,
+            "fixture integrated result", [], IntegratedMainSha: "abc123");
+        var notes = new List<string>();
+
+        MainDriftDeveloperRoute.RecordDispatchContext(goal, (null, null, null), result, (_, _, note) => notes.Add(note));
+
+        Assert.Empty(notes);
+    }
+
+    [Fact]
     public void CompletionHeadMissingDispatchedMain_RetriesDeveloperNamingSha()
     {
         using var fixture = new CompletionFixture();
@@ -146,6 +162,7 @@ public sealed class MainDriftDispatchContextTests
     [Theory]
     [InlineData("contains-main", "dispatched-main check passed:")]
     [InlineData("main-not-integrated-after-dispatch", "dispatched-main check exempted:")]
+    [InlineData("main-not-integrated-task-note", "dispatched-main check exempted:")]
     [InlineData("no-marker", "dispatched-main check skipped: no dispatched main recorded")]
     [InlineData("malformed-marker", "dispatched-main check skipped: newest dispatched main note is malformed")]
     [InlineData("unreadable-ancestry", "dispatched-main check skipped: git ancestry unavailable")]
@@ -158,6 +175,7 @@ public sealed class MainDriftDispatchContextTests
         if (scenario == "contains-main") candidate = fixture.MergeMain();
         if (scenario == "malformed-marker") fixture.RecordNote("Dispatched main: invalid");
         if (scenario == "main-not-integrated-after-dispatch") fixture.RecordException("Main not integrated: upstream revert pending");
+        if (scenario == "main-not-integrated-task-note") fixture.RecordNote("Main not integrated: upstream revert pending");
 
         fixture.Advance(candidate);
 
@@ -167,6 +185,31 @@ public sealed class MainDriftDispatchContextTests
         var note = Assert.Single(fixture.PreflightNotes);
         Assert.StartsWith("developer-completion structural pre-check passed:", note, StringComparison.Ordinal);
         Assert.Contains("\n" + diagnostic, note, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("git stdout read failed: pipe closed", false)]
+    [InlineData("I/O failed after process start", false)]
+    public void CheckDispatchedMain_ExitOne_RequiresRetryOnlyWithCleanResult(string error, bool requiresRetry)
+    {
+        var (kernel, goal) = SoftwareGoal("Developer completion main ancestry");
+        var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
+        kernel.RecordTaskNote(goal.Id, developer.Id, $"Dispatched main: {FirstSha}");
+
+        var result = MainDriftDeveloperRoute.CheckDispatchedMain(goal, developer.Id, "fixture", SecondSha,
+            (worktree, args) =>
+            {
+                Assert.Equal("fixture", worktree);
+                Assert.Equal(new[] { "merge-base", "--is-ancestor", FirstSha, SecondSha }, args);
+                return new(1, "", error);
+            });
+
+        Assert.Equal(requiresRetry, result.RequiresRetry);
+        if (requiresRetry)
+            Assert.Contains($"does not contain dispatched main {FirstSha}", result.Diagnostic, StringComparison.Ordinal);
+        else
+            Assert.Equal($"dispatched-main check skipped: git ancestry unavailable for {FirstSha} (exit 1)", result.Diagnostic);
     }
 
     private static MainDriftReceipt Receipt(IReadOnlyList<MainDriftSymbolOverlap> overlaps) =>

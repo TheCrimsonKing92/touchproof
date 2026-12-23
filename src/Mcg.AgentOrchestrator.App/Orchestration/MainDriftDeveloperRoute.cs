@@ -46,7 +46,7 @@ internal static class MainDriftDeveloperRoute
         DeveloperBranchIntegrationResult result, Action<GoalId, TaskId, string> recordNote)
     {
         if (result.Status != DeveloperBranchIntegrationStatus.Integrated || result.IntegratedMainSha is not { } main ||
-            SelectDeveloper(goal) is not { } developer)
+            !PreDispatchIntegrationReceipt.IsCommitSha(main) || SelectDeveloper(goal) is not { } developer)
             return;
 
         var marker = MainDriftOverlapNote.RenderDispatchedMain(main);
@@ -60,7 +60,8 @@ internal static class MainDriftDeveloperRoute
     }
 
     internal static (bool RequiresRetry, string Diagnostic) CheckDispatchedMain(
-        Goal goal, TaskId developerId, string worktree, string? candidate)
+        Goal goal, TaskId developerId, string worktree, string? candidate,
+        Func<string, string[], GitCli.GitResult>? runGit = null)
     {
         (string? Marker, bool Exempt) context;
         try
@@ -82,14 +83,17 @@ internal static class MainDriftDeveloperRoute
         GitCli.GitResult ancestry;
         try
         {
-            ancestry = GitCli.Run(worktree, "merge-base", "--is-ancestor", main, candidate!);
+            runGit ??= GitCli.Run;
+            ancestry = runGit(worktree, ["merge-base", "--is-ancestor", main, candidate!]);
         }
         catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException))
         {
             return (false, $"dispatched-main check skipped: git ancestry could not be read ({exception.GetType().Name})");
         }
 
-        if (!ancestry.ProcessStarted || ancestry.DrainTimedOut || ancestry.ExitCode is not (0 or 1))
+        // GitCli can also return exit 1 after a launch or pipe read failure.
+        if (!ancestry.ProcessStarted || ancestry.DrainTimedOut || ancestry.ExitCode is not (0 or 1) ||
+            (ancestry.ExitCode == 1 && !string.IsNullOrEmpty(ancestry.Error)))
             return (false, $"dispatched-main check skipped: git ancestry unavailable for {main} (exit {ancestry.ExitCode})");
         if (ancestry.ExitCode == 0)
             return (false, $"dispatched-main check passed: candidate {candidate} contains {main}");
