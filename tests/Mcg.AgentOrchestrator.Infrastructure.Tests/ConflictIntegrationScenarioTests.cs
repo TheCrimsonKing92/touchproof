@@ -103,7 +103,7 @@ public sealed class ConflictIntegrationScenarioTests
 
     [Theory]
     [InlineData(false, "CS0103", 1)]
-    [InlineData(true, "src/Other.cs", 0)]
+    [InlineData(true, "src/Other.cs", 1)]
     public void ResolutionFailure_EscalatesOnceAndRestoresCandidate(bool outside, string detail, int builds)
     {
         using var scenario = new Scenario(failBuild: !outside, outside: outside);
