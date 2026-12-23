@@ -8,6 +8,159 @@ using static AdditiveConflictGitFixture;
 public sealed class ConductorConflictIntegrationScopeTests
 {
     [Fact]
+    public async Task StructuredGrantAnswer_AdmitsExactlyItsPathWithoutSecondWait()
+    {
+        using var fixture = new IntegrationScopeFixture();
+        var (answer, _, coordinator) = ArrangeGrantAnswer(fixture, @"./src\.\Other.cs");
+        var applied = await ApplyGrantAnswer(fixture, answer, coordinator);
+        Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
+        Assert.Contains("`src/Other.cs`", fixture.Goal.AuthoritativeBrief.Text);
+        using var journal = JsonDocument.Parse(fixture.Base.Entry.Detail!);
+        var decision = Assert.Single(journal.RootElement.GetProperty("ScopeDecisions").EnumerateArray());
+        var approval = decision.GetProperty("Request").Deserialize<IntegrationScopeAuthorization>()!;
+        Assert.Equal(IntegrationScopeAction.Approve, approval.Action);
+        Assert.Equal(new[] { "src/Other.cs" }, approval.Paths);
+        Assert.Equal(fixture.Goal.Id.Value, approval.GoalId);
+        Assert.Equal(fixture.RoundId, approval.RoundId);
+        Assert.Equal(fixture.Base.GitFixture.OriginalHead, approval.OriginalHead);
+        Assert.Equal(fixture.Base.GitFixture.MainHead, approval.MainSha);
+        Assert.Equal(answer.Actor, decision.GetProperty("Actor").GetString());
+        Assert.Equal(answer.Channel, decision.GetProperty("Channel").GetString());
+        Assert.Equal(answer.AuthenticationAssurance, decision.GetProperty("AuthenticationAssurance").GetString());
+        Assert.Equal(answer.CreatedAt, decision.GetProperty("RequestedAt").GetDateTimeOffset());
+        Assert.False(journal.RootElement.GetProperty("ScopeRequired").GetBoolean());
+
+        var admission = fixture.Reload().IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
+        Assert.True(admission.CanDispatch);
+        Assert.Equal(approval.Paths, admission.ApprovedAdditionalPaths);
+        fixture.Base.Resolve(outside: true);
+        Assert.Null(fixture.Reload().Validate(fixture.Goal));
+        Assert.DoesNotContain(fixture.Kernel.HumanInputRequests, ConductorConflictIntegration.IsScopeRequirement);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task StructuredGrantAnswerReplay_PreservesItsOriginalRoundSelection(bool openRound, bool replacementRound)
+    {
+        using var fixture = new IntegrationScopeFixture();
+        var (answer, _, coordinator) = ArrangeGrantAnswer(fixture, "src/Other.cs");
+        var roundBeforeAnswer = fixture.Base.Entry.Detail!;
+        if (!openRound)
+            GoalOperationJournal.Failed(fixture.Base.GitFixture.Repository, fixture.Goal,
+                ConductorConflictIntegration.OperationName, roundBeforeAnswer);
+        var snapshot = fixture.Kernel.ExportSnapshot();
+        var stored = await fixture.Store.EnqueueAsync(answer);
+        coordinator.ExecutePending(fixture.Kernel, fixture.Goal);
+        Assert.Equal(OperatorIntentStatus.Claimed, (await fixture.Store.GetAsync(stored.Id))!.Status);
+        var afterAnswer = fixture.Base.Entry.Detail!;
+        using var journal = JsonDocument.Parse(afterAnswer);
+        var decisions = journal.RootElement.GetProperty("ScopeDecisions");
+        if (openRound)
+            Assert.Single(decisions.EnumerateArray());
+        else
+            Assert.Equal(JsonValueKind.Null, decisions.ValueKind);
+        Assert.Contains("`src/Other.cs`", fixture.Goal.AuthoritativeBrief.Text);
+
+        if (replacementRound)
+        {
+            if (openRound)
+                GoalOperationJournal.Failed(fixture.Base.GitFixture.Repository, fixture.Goal,
+                    ConductorConflictIntegration.OperationName, afterAnswer);
+            var replacement = System.Text.Json.Nodes.JsonNode.Parse(roundBeforeAnswer)!;
+            replacement["RoundId"] = Guid.NewGuid().ToString("N");
+            GoalOperationJournal.Begin(fixture.Base.GitFixture.Repository, fixture.Goal,
+                ConductorConflictIntegration.OperationName, replacement.ToJsonString());
+        }
+
+        // Recover from the pre-answer kernel state with the durable answer receipt and scope journal.
+        var kernel = AgentOrchestratorKernel.FromSnapshot(snapshot);
+        var goal = kernel.GetGoal(fixture.Goal.Id);
+        var restarted = GrantCoordinator(fixture);
+        restarted.ExecutePending(kernel, goal);
+        restarted.CompletePersisted([goal.Id]);
+        Assert.Equal(OperatorIntentStatus.Applied, (await fixture.Store.GetAsync(stored.Id))!.Status);
+        Assert.Contains("`src/Other.cs`", goal.AuthoritativeBrief.Text);
+        using var replayed = JsonDocument.Parse(fixture.Base.Entry.Detail!);
+        if (replacementRound)
+            Assert.Equal(JsonValueKind.Null, replayed.RootElement.GetProperty("ScopeDecisions").ValueKind);
+        else
+            Assert.Equal(afterAnswer, fixture.Base.Entry.Detail);
+    }
+
+    [Fact]
+    public async Task StructuredGrantAnswer_LeavesUngrantedCandidatePathInTypedWait()
+    {
+        using var fixture = new IntegrationScopeFixture();
+        var (answer, _, coordinator) = ArrangeGrantAnswer(fixture, "src/Granted.cs");
+        Assert.Equal(OperatorIntentStatus.Applied, (await ApplyGrantAnswer(fixture, answer, coordinator)).Status);
+        var admission = fixture.Reload().IntegrateMainBeforeDeveloperDispatch(fixture.Goal);
+        Assert.True(admission.CanDispatch);
+        Assert.Equal(new[] { "src/Granted.cs" }, admission.ApprovedAdditionalPaths);
+        fixture.Base.Resolve(outside: true);
+        Assert.Contains("scope check: changed outside recorded paths: src/Other.cs", fixture.Reload().Validate(fixture.Goal));
+        var wait = Assert.Single(fixture.Kernel.HumanInputRequests, ConductorConflictIntegration.IsScopeRequirement);
+        Assert.False(wait.IsCompleted);
+        Assert.Contains("src/Other.cs", wait.Question);
+        Assert.DoesNotContain("src/Granted.cs", wait.Question);
+        fixture.Base.GitFixture.AssertRestored();
+    }
+
+    [Fact]
+    public async Task StructuredGrantAnswer_WithNonLocalActor_RejectsTheWholeAnswer()
+    {
+        using var fixture = new IntegrationScopeFixture();
+        var (answer, request, coordinator) = ArrangeGrantAnswer(fixture, "src/Other.cs");
+        var brief = fixture.Goal.AuthoritativeBrief;
+        var round = fixture.Base.Entry.Detail;
+        var rejected = await ApplyGrantAnswer(fixture, answer with { AuthenticationAssurance = "remote" }, coordinator);
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
+        Assert.Contains("Integration scope requires a human local operator.", rejected.Outcome);
+        Assert.False(request.IsCompleted);
+        Assert.Equal(brief, fixture.Goal.AuthoritativeBrief);
+        Assert.Equal(round, fixture.Base.Entry.Detail);
+    }
+
+    private static (OperatorIntentRecord Answer, HumanInputRequest Request, OperatorIntentCoordinator Coordinator)
+        ArrangeGrantAnswer(IntegrationScopeFixture fixture, string path)
+    {
+        fixture.Kernel.ReviseGoalBrief(fixture.Goal.Id, "## Scope\n- `src/Widget.cs` — resolve the conflict\n");
+        var request = fixture.Kernel.RequestHumanInput(fixture.Goal.Id, fixture.Base.Developer.Id, "May I edit the adjacent seam?");
+        var payload = new AnswerOperatorIntentPayload(OperatorAnswerTargetKind.HumanInput, request.Id.Value,
+            fixture.Goal.Id.Value, "Proceed with this grant.", OperatorActorKind.Human,
+            ScopeGrant: new OperatorScopeGrant(path, "Preserve adjacent behavior", IsNew: true));
+        var answer = fixture.Intent() with
+        {
+            Verb = OperatorIntentVerbs.Answer,
+            PayloadJson = JsonSerializer.Serialize(payload, OperatorIntentJson.Options),
+            Actor = "scope-operator",
+            Channel = "operator-cli"
+        };
+        return (answer, request, GrantCoordinator(fixture));
+    }
+
+    private static OperatorIntentCoordinator GrantCoordinator(IntegrationScopeFixture fixture)
+    {
+        var workspace = OrchestratorWorkspace.ForDirectory(fixture.Base.GitFixture.Repository);
+        return new(fixture.Store, decisions: CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory),
+            goalStateVersionResolver: _ => 0)
+        {
+            IntegrationScopeOwner = kernel => fixture.Reload(kernel),
+            ScopeGrantCheckout = _ => fixture.Base.GitFixture.Worktree
+        };
+    }
+
+    private static async Task<OperatorIntentRecord> ApplyGrantAnswer(
+        IntegrationScopeFixture fixture, OperatorIntentRecord answer, OperatorIntentCoordinator coordinator)
+    {
+        var stored = await fixture.Store.EnqueueAsync(answer);
+        coordinator.ExecutePending(fixture.Kernel, fixture.Goal);
+        coordinator.CompletePersisted([fixture.Goal.Id]);
+        return (await fixture.Store.GetAsync(stored.Id))!;
+    }
+
+    [Fact]
     public void LegacyClarificationRetry_RequiresScopeBeforeMergeWithoutParsingAnswer()
     {
         using var fixture = new IntegrationScopeFixture();
