@@ -350,7 +350,7 @@ public sealed class OwnerConsoleActivityFollowScenarioTests
             {
                 var scene = presentation.Scene;
                 scene.View.Render(model);
-                Assert.Equal($"conductor: running | active: 12 | decisions: 12 | last event: unknown | landed today: 0 | bell: on | refreshed {instant:HH:mm:ss}",
+                Assert.Equal("conductor: running | active: 12 | decisions: 12 | landed today: 0",
                     scene.View.StatusText);
                 Assert.Equal(presentation.Lines, scene.View.ActivityLines);
                 Assert.Equal(presentation.Selected, scene.View.ActivityPane.SelectedItem);

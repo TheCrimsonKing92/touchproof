@@ -14,15 +14,12 @@ internal sealed class OwnerStatusPresenter
         if (status.ConductorRunning != ConductorLiveness.Unknown) _lastStableLiveness = status.ConductorRunning;
         var (state, compactState) = ConductorState(status.Restart, now);
         var protectedParts = ProtectedSegments(status, gate, state);
-        var optionalParts = new List<string> {
-            $"last event: {Age(status.LastEventAge)}", $"landed today: {status.LandedToday}", $"bell: {bellText}" };
-        if (status.HiddenQuestions > 0) optionalParts.Add($"hidden: {status.HiddenQuestions}");
+        var optionalParts = new List<string> { $"landed today: {status.LandedToday}" };
         if (refreshedAt is { } refreshed)
         {
             var age = now - refreshed;
-            optionalParts.Add(age.TotalSeconds > 3 * refreshInterval.TotalSeconds
-                ? $"stale {Math.Max(1, (int)age.TotalMinutes)}m"
-                : $"refreshed {TimeZoneInfo.ConvertTime(refreshed, localZone):HH:mm:ss}");
+            if (age.TotalSeconds > 3 * refreshInterval.TotalSeconds)
+                optionalParts.Add($"stale {Math.Max(1, (int)age.TotalMinutes)}m");
         }
         if (status.FailedToday > 0) optionalParts.Add($"failed today: {status.FailedToday}");
         if (working.Count > 0) optionalParts.Add($"working: {string.Join(", ", working)}");
