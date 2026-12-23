@@ -42,7 +42,7 @@ The operator ran this command for both measurements in `.orchestrator-worktrees/
 
 ## After
 
-Each run overlapped one acceptance gate on the host (`6524248c` before, `078c88e3` after). The operator started the after command at 15:16 CST. Both receipts are under `C:\Users\miles\AppData\Local\Temp\Low\mcg-tests`.
+Each run overlapped one acceptance gate on the host (`6524248c` before, `078c88e3` after). The operator started the after command at 15:16 CST. Both receipts are under `%LOCALAPPDATA%\Temp\Low\mcg-tests`.
 
 | Run | Measured revision | Retained receipt | TRX SHA-256 | Result |
 | --- | --- | --- | --- | --- |
