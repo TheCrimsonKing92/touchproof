@@ -663,7 +663,9 @@ internal sealed partial class ConductorContinuitySupervisor
         var outcome = result.Status switch
         {
             ActivationFailedMainRevert.Outcome.Reverted =>
-                $"ACTIVATION_MAIN_REVERTED failedCommit={failedCommit} revertCommit={result.RevertCommit}",
+                $"ACTIVATION_MAIN_REVERTED failedCommit={failedCommit} revertCommit={result.RevertCommit}" +
+                (result.RevertedGoalPrefix is { } goalPrefix ? $" goal={goalPrefix}" : "") +
+                (result.ReusableCommits is { } commits ? $" reusableCommits={string.Join(',', commits)}" : ""),
             ActivationFailedMainRevert.Outcome.Held =>
                 $"ACTIVATION_MAIN_REVERT_HELD failedCommit={failedCommit} reason={result.Reason}",
             _ => null

@@ -21,10 +21,69 @@ public sealed class ActivationFailedMainRevertTests
         Assert.Equal("1", repo.Git("rev-list", "--count", $"{repo.Merge}..{revert}"));
         Assert.Collection(repo.Lines,
             line => Assert.StartsWith("ACTIVATION_REVERTED ", line),
-            line => Assert.Equal($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={revert}", line));
+            line => Assert.Equal($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={revert} " +
+                $"goal=91849616 reusableCommits={repo.GoalCommit}", line));
         Assert.Empty(repo.Git("status", "--porcelain"));
         Assert.Equal("before", File.ReadAllText(Path.Combine(repo.Root, "change.txt")));
         repo.AssertRevertCleanedUp(worktrees);
+    }
+
+    [Fact]
+    public void GoalLandingRevertReturnsOnlySecondParentCommitsOldestFirst()
+    {
+        using var repo = new Repository();
+        var commits = repo.LandGoalWithMerge("2f3771a0");
+        var failed = repo.Tip;
+
+        var result = ActivationFailedMainRevert.Revert(repo.Root, Repository.Branch, failed);
+
+        Assert.Equal(ActivationFailedMainRevert.Outcome.Reverted, result.Status);
+        Assert.Equal(repo.Tip, result.RevertCommit);
+        Assert.Equal("2f3771a0", result.RevertedGoalPrefix);
+        Assert.Equal(commits, result.ReusableCommits);
+    }
+
+    [Theory]
+    [InlineData("Merge branch 'feature/no-goal'")]
+    [InlineData("Integrate goal/")]
+    [InlineData("Integrate goal/ (missing goal token)")]
+    public void MergeWithoutGoalRevertsWithMetadataUnset(string subject)
+    {
+        using var repo = new Repository(subject);
+
+        var result = ActivationFailedMainRevert.Revert(repo.Root, Repository.Branch, repo.Merge);
+
+        Assert.Equal(ActivationFailedMainRevert.Outcome.Reverted, result.Status);
+        var revert = repo.Tip;
+        Assert.Equal(revert, result.RevertCommit);
+        Assert.Equal(repo.Merge, repo.Git("rev-parse", revert + "^"));
+        Assert.Equal(repo.Git("rev-parse", repo.FirstParent + "^{tree}"), repo.Git("rev-parse", revert + "^{tree}"));
+        Assert.Null(result.RevertedGoalPrefix);
+        Assert.Null(result.ReusableCommits);
+    }
+
+    [Fact]
+    public void ReusableCommitLookupFailureHoldsBeforePreparingRevert()
+    {
+        using var repo = new Repository();
+        var preparationAttempted = false;
+        using var runner = LandingExecutor.UseGitRunner((directory, args) =>
+        {
+            if (args is ["rev-list", "--topo-order", "--reverse", ..])
+                return new GitCli.GitResult(1, "", "fixture reusable commit lookup failed");
+            if (args is ["worktree", "add", ..])
+                preparationAttempted = true;
+            return GitCli.Run(directory, args);
+        });
+
+        var result = ActivationFailedMainRevert.Revert(repo.Root, Repository.Branch, repo.Merge);
+
+        Assert.Equal(ActivationFailedMainRevert.Outcome.Held, result.Status);
+        Assert.Equal("git compensation failed (InvalidOperationException)", result.Reason);
+        Assert.False(preparationAttempted);
+        Assert.Equal(repo.Merge, repo.Tip);
+        Assert.Null(result.RevertedGoalPrefix);
+        Assert.Null(result.ReusableCommits);
     }
 
     [Fact]
@@ -70,7 +129,8 @@ public sealed class ActivationFailedMainRevertTests
         Assert.NotEqual(repo.Merge, repo.Tip);
         Assert.Collection(repo.Lines,
             line => Assert.StartsWith("ACTIVATION_REVERTED ", line),
-            line => Assert.Equal($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={repo.Tip}", line));
+            line => Assert.Equal($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={repo.Tip} " +
+                $"goal=91849616 reusableCommits={repo.GoalCommit}", line));
         repo.AssertRevertCleanedUp(worktrees);
     }
 
@@ -151,7 +211,8 @@ public sealed class ActivationFailedMainRevertTests
         Assert.Equal("1", repo.Git("rev-list", "--count", $"{repo.Merge}..{repo.Tip}"));
         Assert.Equal(revert, Assert.Single(pushed));
         Assert.Equal(2, repo.Events.Entries.Count(evt => evt.Operation == "activation" && evt.Status == "reverted"));
-        Assert.Equal($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={revert}",
+        Assert.Equal($"ACTIVATION_MAIN_REVERTED failedCommit={repo.Merge} revertCommit={revert} " +
+            $"goal=91849616 reusableCommits={repo.GoalCommit}",
             Assert.Single(repo.Lines, line => line.StartsWith("ACTIVATION_MAIN_REVERTED ", StringComparison.Ordinal)));
         Assert.Contains("already reverted", repo.HeldEvent(repo.Merge), StringComparison.Ordinal);
     }
@@ -279,13 +340,14 @@ public sealed class ActivationFailedMainRevertTests
         internal string Root => Path.Combine(Sandbox, "repo");
         internal OrchestratorWorkspace Workspace { get; }
         internal string FirstParent { get; }
+        internal string GoalCommit { get; }
         internal string Merge { get; }
         internal string Tip => Git("rev-parse", $"refs/heads/{Branch}");
         internal string Worktrees => Git("worktree", "list", "--porcelain");
         internal List<string> Lines { get; } = [];
         internal RecordingEvents Events { get; } = new();
 
-        internal Repository()
+        internal Repository(string landingSubject = "Integrate goal/91849616")
         {
             Directory.CreateDirectory(Root);
             Git("init", $"--initial-branch={Branch}", "--template=");
@@ -297,10 +359,11 @@ public sealed class ActivationFailedMainRevertTests
             CommitFile("change.txt", "before", "Baseline");
             Git("checkout", "-b", "goal/91849616");
             CommitFile("change.txt", "after", "Goal change");
+            GoalCommit = Git("rev-parse", "HEAD");
             Git("checkout", Branch);
             CommitFile("integration.txt", "integration", "Integration-only change");
             FirstParent = Tip;
-            Git("merge", "--no-ff", "-m", "Integrate goal/91849616", "goal/91849616");
+            Git("merge", "--no-ff", "-m", landingSubject, "goal/91849616");
             Merge = Tip;
             Workspace = OrchestratorWorkspace.ForDirectory(Root, Root, OrchestratorWorkspace.DefaultTenantName,
                 new OrchestratorProjectRegistry(Path.Combine(Sandbox, "registry"), Sandbox)) with
@@ -308,6 +371,26 @@ public sealed class ActivationFailedMainRevertTests
                 IntegrationBranch = Branch,
                 OrchestratorDirectory = Path.Combine(Sandbox, "policy")
             };
+        }
+
+        internal string[] LandGoalWithMerge(string goalPrefix)
+        {
+            var goalBranch = $"goal/{goalPrefix}";
+            Git("checkout", "-b", goalBranch);
+            CommitFile("first-goal.txt", "first", "First goal change");
+            var first = Git("rev-parse", "HEAD");
+            CommitFile("second-goal.txt", "second", "Second goal change");
+            var second = Git("rev-parse", "HEAD");
+
+            Git("checkout", Branch);
+            CommitFile("later-integration.txt", "integration", "Later integration-only change");
+            Git("checkout", goalBranch);
+            Git("merge", "--no-ff", "-m", "Merge integration into goal", Branch);
+            var innerMerge = Git("rev-parse", "HEAD");
+
+            Git("checkout", Branch);
+            Git("merge", "--no-ff", "-m", $"Integrate {goalBranch} (fixture)", goalBranch);
+            return [first, second, innerMerge];
         }
 
         internal void CommitFile(string filename, string contents, string message)
