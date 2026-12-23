@@ -30,8 +30,9 @@ internal sealed record ChildConsoleLaunchPolicy(bool LauncherHasConsoleWindow, b
     internal static ChildConsoleLaunchPolicy Prepare(bool requestOwnConsole = false)
     {
         PrepareDelayHookForTests?.Invoke();
-        return Select(requestOwnConsole ? ChildConsoleExperiment.Off : ExperimentForTests, Windows.GetConsoleWindow() != IntPtr.Zero,
-            static () => Windows.GetConsoleProcessList(new uint[1], 1) > 0);
+        var experiment = requestOwnConsole ? ChildConsoleExperiment.Off : ExperimentForTests;
+        var answer = ConsoleQuery.Query(experiment == ChildConsoleExperiment.InheritWindowlessConsole);
+        return Select(experiment, answer.HasWindow, () => answer.Attached);
     }
 
     internal static ChildConsoleLaunchPolicy Select(
@@ -39,6 +40,10 @@ internal sealed record ChildConsoleLaunchPolicy(bool LauncherHasConsoleWindow, b
         new(launcherHasConsoleWindow,
             experiment == ChildConsoleExperiment.InheritWindowlessConsole &&
             !launcherHasConsoleWindow && launcherAttachedToConsole());
+
+    private static readonly BoundedConsoleQuery ConsoleQuery = new(
+        static () => Windows.GetConsoleWindow() != IntPtr.Zero,
+        static () => Windows.GetConsoleProcessList(new uint[1], 1) > 0);
 
     private static class Windows
     {

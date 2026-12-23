@@ -9,6 +9,11 @@ internal sealed class MainDriftBuildProof(
 {
     private const string RestorationOperation = "conductor:main-drift-proof-restoration";
     private const string RestoredMessage = "Main-drift build proof failed. Restored the pre-merge head for the Developer retry.";
+    private const string KeptMessage = "Main-drift build proof failed on compilation. Kept the merged candidate for the Developer to fix in place.";
+
+    private enum ProofOutcome { Passed, CompileFailed, NotRun }
+
+    private readonly record struct ProofResult(ProofOutcome Outcome, string? Diagnostics);
 
     internal DeveloperBranchIntegrationResult Integrate(
         Goal goal, Func<Goal, DeveloperBranchIntegrationResult> inner,
@@ -45,34 +50,42 @@ internal sealed class MainDriftBuildProof(
         if (worktree is null || !IsAttachedAt(worktree, goal.Id, merged))
             return Failed("The integrated candidate changed before main-drift proof or routing.");
 
+        string? buildDiagnostics = null;
         if (receipt.Overlaps.Count > 0)
         {
             // The ratchet integration validates its resolved conflict before returning Integrated.
-            var failure = result.ConflictPaths.Count == 0 ? Prove(goal.Id, worktree, receipt.GoalRevision, merged) : null;
-            if (failure is not null)
+            ProofResult proof = result.ConflictPaths.Count == 0
+                ? Prove(goal.Id, worktree, receipt.GoalRevision, merged)
+                : new(ProofOutcome.Passed, null);
+            var checkoutIsSound = proof.Outcome != ProofOutcome.NotRun &&
+                IsAttachedAt(worktree, goal.Id, merged) && !GitCli.IsWorktreeDirty(worktree);
+            if (!checkoutIsSound)
             {
+                if (proof.Outcome == ProofOutcome.Passed)
+                    return Failed("The built main-drift candidate changed or became dirty before Developer dispatch.");
+
                 var restored = RatchetConflictDispatchIntegration.TryRestore(worktree, goal.Id, receipt.GoalRevision, merged);
                 const string restoreFailure = "Compare-and-swap reset did not restore the original head; operator recovery required.";
-                var diagnostics = (restored ? RestoredMessage : restoreFailure) + "\n" + failure;
+                var diagnostics = (restored ? RestoredMessage : restoreFailure) + "\n" + proof.Diagnostics;
                 var retried = MainDriftDeveloperRoute.TryRoute(goal, receipt, retry, diagnostics);
                 if (restored && retried?.LatestRetryAt is { } restoredRetryAt)
                     GoalOperationJournal.Completed(executionDirectory, goal, RestorationOperation, RestoredMessage,
                         receipt.MainRevision, RestorationInstance(retried.Id, restoredRetryAt, receipt.GoalRevision));
-                return restored ? DeferredProof() : Failed(restoreFailure + "\n" + failure);
+                return restored ? DeferredProof() : Failed(diagnostics);
             }
 
-            if (!IsAttachedAt(worktree, goal.Id, merged) || GitCli.IsWorktreeDirty(worktree))
-                return Failed("The built main-drift candidate changed or became dirty before Developer dispatch.");
+            if (proof.Outcome == ProofOutcome.CompileFailed)
+                buildDiagnostics = KeptMessage + "\n" + proof.Diagnostics;
         }
 
-        MainDriftDeveloperRoute.TryRoute(goal, receipt, retry);
+        MainDriftDeveloperRoute.TryRoute(goal, receipt, retry, buildDiagnostics);
         return result;
     }
 
     private static string RestorationInstance(TaskId taskId, DateTimeOffset retryAt, string originalHead) =>
         FormattableString.Invariant($"{taskId.Value}:{retryAt.UtcTicks}:{originalHead}");
 
-    private string? Prove(GoalId goalId, string worktree, string original, string merged)
+    private ProofResult Prove(GoalId goalId, string worktree, string original, string merged)
     {
         OrchestratorBuildCheckResult check;
         try
@@ -93,10 +106,12 @@ internal sealed class MainDriftBuildProof(
         }
 
         if ((check.Ran && check.ExitCode == 0) || ManifestCommandBuildCheck.IsNoBuildDeclared(check))
-            return null;
+            return new(ProofOutcome.Passed, null);
 
-        var outcome = check.Ran ? $"Compile diagnostics (exit {check.ExitCode})" : "Build check did not run";
-        return outcome + "\n" + VerificationTextBounds.BoundText(check.Output, path: null);
+        var diagnostics = VerificationTextBounds.BoundText(check.Output, path: null);
+        return check.Ran
+            ? new(ProofOutcome.CompileFailed, $"Compile diagnostics (exit {check.ExitCode})\n" + diagnostics)
+            : new(ProofOutcome.NotRun, "Build check did not run\n" + diagnostics);
     }
 
     private static bool IsAttachedAt(string worktree, GoalId goalId, string expected)
