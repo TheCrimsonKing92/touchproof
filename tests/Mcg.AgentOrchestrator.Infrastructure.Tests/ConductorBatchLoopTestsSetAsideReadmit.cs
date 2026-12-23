@@ -388,6 +388,132 @@ public sealed class ConductorBatchLoopTestsSetAsideReadmit : ConductorBatchLoopT
     }
 
     [Xunit.Fact]
+    public void EscalatedGoalStateFingerprintTracksGoalBranchHead()
+    {
+        var (_, goal) = SimpleGoal();
+        var task = goal.Tasks.Single();
+        var tasks = $"{task.Id.Value}:candidate=none:{task.Status}:dispatch=none:retry=none";
+
+        var first = SetAsideGoalReadmission.BuildEscalatedGoalStateFingerprint(goal, InitialGoalBranchHead);
+        var repeated = SetAsideGoalReadmission.BuildEscalatedGoalStateFingerprint(goal, InitialGoalBranchHead);
+        var moved = SetAsideGoalReadmission.BuildEscalatedGoalStateFingerprint(goal, MovedGoalBranchHead);
+        var unavailable = SetAsideGoalReadmission.BuildEscalatedGoalStateFingerprint(goal, null);
+
+        Assert.Equal(first, repeated);
+        Assert.NotEqual(first, moved);
+        Assert.Equal($"\nhead=unavailable\n{tasks}", unavailable);
+        Assert.Equal(unavailable, SetAsideGoalReadmission.BuildEscalatedGoalStateFingerprint(goal, " \t"));
+        Assert.EndsWith($"\n{tasks}", first, StringComparison.Ordinal);
+        Assert.EndsWith($"\n{tasks}", moved, StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
+    public void BatchLoopReadmitsSetAsideGoalWhenGoalBranchHeadMoves() =>
+        AssertSetAsideHeadReadmission(true, () => InitialGoalBranchHead, () => MovedGoalBranchHead);
+
+    [Xunit.Fact]
+    public void BatchLoopKeepsSetAsideGoalWhenGoalBranchHeadUnchanged() =>
+        AssertSetAsideHeadReadmission(false, () => InitialGoalBranchHead, () => InitialGoalBranchHead);
+
+    [Xunit.Fact]
+    public void BatchLoopKeepsSetAsideGoalWhenGoalBranchHeadReadThrows() =>
+        AssertSetAsideHeadReadmission(false, () => InitialGoalBranchHead,
+            () => throw new InvalidOperationException("Goal branch head lookup failed."));
+
+    [Xunit.Fact]
+    public void BatchLoopKeepsSetAsideGoalWhenGoalBranchHeadReadReturnsNothing() =>
+        AssertSetAsideHeadReadmission(false, () => InitialGoalBranchHead, () => null);
+
+    [Xunit.Fact]
+    public void BatchLoopKeepsSetAsideGoalWhenGoalBranchHeadFirstBecomesReadable() =>
+        AssertSetAsideHeadReadmission(true, () => null, () => InitialGoalBranchHead, () => MovedGoalBranchHead);
+
+    [Xunit.Fact]
+    public void BatchLoopReadmitsGoalWhenBranchHeadMovesAfterAnUnavailableRead() =>
+        AssertSetAsideHeadReadmission(true, () => InitialGoalBranchHead, () => null, () => MovedGoalBranchHead);
+
+    [Xunit.Fact]
+    public void LegacySetAsideFingerprintEstablishesTheFirstReadableGoalBranchHead()
+    {
+        var (_, goal) = SimpleGoal();
+        var task = goal.Tasks.Single();
+        var legacyFingerprint = $"{task.Id.Value}:candidate=none:{task.Status}:dispatch=none:retry=none";
+        var entry = new BatchSetAsideEntry(goal.Id.Value, BatchSetAsideCondition.LifecycleEscalation, legacyFingerprint);
+        var branchHead = InitialGoalBranchHead;
+        var driver = MakeDriver(resolveAcceptanceHeads: _ => (branchHead, null));
+
+        Assert.Null(SetAsideGoalReadmission.Evaluate(entry, goal, driver));
+
+        branchHead = MovedGoalBranchHead;
+
+        Assert.NotNull(SetAsideGoalReadmission.Evaluate(entry, goal, driver));
+    }
+
+    private const string InitialGoalBranchHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private const string MovedGoalBranchHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    private static void AssertSetAsideHeadReadmission(bool expectReadmission, params Func<string?>[] heads)
+    {
+        var (kernel, goal) = SimpleGoal();
+        var heldGoal = GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "held goal");
+        var task = goal.Tasks.Single();
+        kernel.ReportTaskProgress(goal.Id, task.Id, WorkTaskStatus.Failed, "Needs operator repair.");
+        var escalations = 0;
+        var tickIndex = 0;
+        var headReads = new int[heads.Length];
+        var driver = MakeDriver(
+            getFacts: candidate => candidate.Id == heldGoal.Id
+                ? new GoalLifecycleFacts(WorkspaceExists: true)
+                : GoalLifecycleFacts.None,
+            dispatchAndStart: _ => DispatchStartOutcome.EmptyBatch("Held for operator approval."),
+            resolveAcceptanceHeads: candidate =>
+            {
+                if (candidate.Id != goal.Id) return (null, null);
+
+                headReads[tickIndex]++;
+                return (heads[tickIndex](), null);
+            },
+            writeEscalation: (_, _, _) => escalations++);
+
+        var summary = new ConductorBatchLoop().Run(
+            kernel,
+            driver,
+            ConductorAutonomyPolicy.Conservative,
+            NoStopPath(),
+            maxIterations: heads.Length,
+            watchInterval: TimeSpan.FromMilliseconds(1),
+            sleepFunc: _ =>
+            {
+                if (tickIndex < heads.Length - 1)
+                {
+                    Assert.Equal(1, escalations);
+                    Assert.DoesNotContain(goal.Timeline, IsHeadReadmission);
+                    tickIndex++;
+                }
+                return false;
+            });
+
+        Assert.Equal(heads.Length, summary.Ticks);
+        Assert.All(headReads[..^1], count => Assert.Equal(1, count));
+        Assert.True(headReads[^1] > 0);
+        Assert.Equal(WorkTaskStatus.Failed, kernel.GetTask(goal.Id, task.Id).Status);
+        if (expectReadmission)
+        {
+            Assert.Single(goal.Timeline, IsHeadReadmission);
+        }
+        else
+        {
+            Assert.Equal(1, headReads[^1]);
+            Assert.Equal(1, escalations);
+            Assert.DoesNotContain(goal.Timeline, IsHeadReadmission);
+        }
+
+        static bool IsHeadReadmission(ProgressEvent evt) =>
+            evt.Kind == ProgressKind.GoalPolicyDecision &&
+            evt.Message.Contains("re-admitted escalated goal after state changed", StringComparison.Ordinal);
+    }
+
+    [Xunit.Fact]
     public void BatchLoopReadmitsLifecycleEscalationWhenSweepBlockerClears()
     {
         var kernel = new AgentOrchestratorKernel();

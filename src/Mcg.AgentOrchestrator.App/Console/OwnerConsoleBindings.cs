@@ -12,6 +12,10 @@ internal static class OwnerConsoleBindings
     internal static Terminal.Gui.Input.Key OpenFields => Terminal.Gui.Input.Key.F2;
     internal static Terminal.Gui.Input.Key CopyField => Terminal.Gui.Input.Key.C.WithCtrl;
     internal const string FieldsHint = "F2 fields  Left/Right cell  Ctrl+C copy cell";
+    internal static string DecisionsHint => Hint(Decisions);
+    internal static OwnerConsoleBinding Decisions { get; } = Row("decisions",
+        "Open the Decisions view; Esc returns to the main view", 'd', "Open the Decisions view (any pane).",
+        owner: OwnerConsoleCommandOwner.View, noun: "question");
     internal static IReadOnlyList<OwnerConsoleBinding> All { get; } = Array.AsReadOnly<OwnerConsoleBinding>(
     [
         Row("conductor start", "Start the conductor.", effect: OwnerConsoleEffect.External),
@@ -25,6 +29,7 @@ internal static class OwnerConsoleBindings
         Row("sound play <tier> [<n|name>]", "Preview the selected sound or a library clip once.", effect: OwnerConsoleEffect.ConsoleLocal),
         Row("sound set <tier> <n|name|system>", "Save a tier's sound selection and apply it to the next alert.", effect: OwnerConsoleEffect.ConsoleLocal),
         Row("goal <id-prefix>", "Open live goal detail, landing status and actions."),
+        Decisions,
         Row("epics", "Open the epic view", 'e', "Open the epic view (any pane).", owner: OwnerConsoleCommandOwner.View),
         Row("fleet", "Show the fleet diagram: host and executor boxes."),
         Row("scope [<name>[,<name>...]|all]", "Show or change the BOARD project scope.", effect: OwnerConsoleEffect.ConsoleLocal, owner: OwnerConsoleCommandOwner.View),
@@ -46,10 +51,10 @@ internal static class OwnerConsoleBindings
 
     private static OwnerConsoleBinding Row(string usage, string help, char? key = null, string? keyHelp = null,
         OwnerConsoleScope scope = OwnerConsoleScope.Global, OwnerConsoleEffect effect = OwnerConsoleEffect.View,
-        OwnerConsoleCommandOwner owner = OwnerConsoleCommandOwner.Controller, bool confirms = false, string? hint = null)
+        OwnerConsoleCommandOwner owner = OwnerConsoleCommandOwner.Controller, bool confirms = false, string? hint = null, string? noun = null)
     {
         var command = usage.Split(' ')[0];
-        return new(command, usage, key, scope, effect, owner, confirms, command,
+        return new(command, usage, key, scope, effect, owner, confirms, noun ?? command,
             key is null ? null : hint ?? command, key is null ? null : $"{key}: {keyHelp}", help);
     }
 
@@ -129,8 +134,9 @@ internal static class OwnerConsoleBindings
             OwnerConsolePane.Activity => (following ? "Following latest  " : "Inspecting  Home follow latest  ") + "Up/Down scroll  Enter what this means",
             _ => throw new ArgumentOutOfRangeException(nameof(pane))
         };
-        return string.Join("  ", new[] { prefix, OwnerActivityLinePresentation.JumpKeyHint, "Tab/Shift+Tab pane" }
-            .Concat(All.Where(row => row.Scope == OwnerConsoleScope.Global && row.Key.HasValue)
+        return string.Join("  ", new[] { prefix, OwnerActivityLinePresentation.JumpKeyHint,
+                pane == OwnerConsolePane.Decisions ? "Esc back" : "Tab/Shift+Tab pane" }
+            .Concat(All.Where(row => row.Scope == OwnerConsoleScope.Global && row.Key.HasValue && row != Decisions)
                 .SelectMany(row => row == Help ? new[] { ": command", Hint(row) } :
                     [pane == OwnerConsolePane.Activity && signIn && row == Settings ? "s sign-in" : Hint(row)])));
     }
@@ -147,13 +153,13 @@ internal static class OwnerConsoleBindings
 
     private static readonly string[] NavigationHelp =
     [
-        "Tab: Next pane (DECISIONS, BOARD, ACTIVITY).",
-        "Shift+Tab: Previous pane (ACTIVITY, BOARD, DECISIONS).",
+        "Tab: Next pane (BOARD, ACTIVITY).",
+        "Shift+Tab: Previous pane (ACTIVITY, BOARD).",
         "Up: Select the previous row in DECISIONS or BOARD; scroll ACTIVITY up.",
         "Down: Select the next row in DECISIONS or BOARD; scroll ACTIVITY down.",
         "Enter: Open detail in DECISIONS or BOARD, or What this means in ACTIVITY; submit a command or activate a dialog button.",
         ": (any pane): Open the command line.",
-        "Esc: Cancel command entry or close a dialog."
+        "Esc: Cancel command entry, close a dialog or close the Decisions view."
     ];
 
     private static readonly string[] SettingsHelp =

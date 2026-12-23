@@ -1,5 +1,6 @@
 using System.Data;
 using Terminal.Gui.App;
+using Terminal.Gui.Text;
 using Terminal.Gui.Views;
 
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
@@ -53,6 +54,7 @@ internal sealed class OwnerConsoleRenderCoordinator
         _token = token;
         _refreshedAt = refreshedAt;
         _working = working;
+        _status.DrawComplete += (_, _) => DrawDecisionFlag();
     }
 
     internal int BoardBodyRows() => _board.Viewport.Height - 1 -
@@ -101,6 +103,26 @@ internal sealed class OwnerConsoleRenderCoordinator
         NoticeStrip.SetRestartDrain(model.Status.Restart);
         _status.Text = _statusPresenter.Compose(model.Status, model.Gate, _controller.BellStatusText,
             _refreshedAt(), _clock.GetUtcNow(), _clock.LocalTimeZone, _refreshInterval, _working(), _status.Viewport.Width);
+    }
+
+    private void DrawDecisionFlag()
+    {
+        if (_controller.Model is not { Status.LiveDecisions: > 0 } model) return;
+        var segment = OwnerStatusPresenter.DecisionsSegment(model.Status.LiveDecisions);
+        // The separator identifies the actual status segment, even if other text contains the same words.
+        var text = _status.Text;
+        var start = text.IndexOf("| " + segment, StringComparison.Ordinal);
+        var separatorWidth = 2;
+        if (start < 0)
+        {
+            start = text.IndexOf("|" + segment, StringComparison.Ordinal);
+            separatorWidth = 1;
+        }
+        if (start < 0) return;
+        var x = text[..(start + separatorWidth)].GetColumns();
+        if (x + segment.Length > _status.Viewport.Width) return;
+        _status.SetAttribute(_status.GetScheme().Focus);
+        _status.AddStr(x, 0, segment);
     }
 
     internal void RefreshStatus() { RenderStatus(); RenderNotices(); }

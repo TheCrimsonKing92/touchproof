@@ -20,7 +20,7 @@ public sealed class OwnerConsoleGoalGateJumpTests
         Assert.Equal(OwnerConsoleBindings.Gate.Noun, row.Noun);
         Assert.Equal("Gate view (g)", OwnerConsoleDialogBindings.Label(row));
         Assert.Same(OwnerConsoleBindings.Gate, OwnerConsoleBindings.ForLine(":gate 457de2e6"));
-        Assert.Equal("conductor start | conductor stop | conductor status | digest | metrics | bell on | bell off | sound list | sound play <tier> [<n|name>] | sound set <tier> <n|name|system> | goal <id-prefix> | [e] epics | fleet | scope [<name>[,<name>...]|all] | follow | [/] filter <text> | [l] landings | outcomes | [g] gate | [s] settings | news | [?] help | [q] quit | [a] accept | [r] answer",
+        Assert.Equal("conductor start | conductor stop | conductor status | digest | metrics | bell on | bell off | sound list | sound play <tier> [<n|name>] | sound set <tier> <n|name|system> | goal <id-prefix> | [d] decisions | [e] epics | fleet | scope [<name>[,<name>...]|all] | follow | [/] filter <text> | [l] landings | outcomes | [g] gate | [s] settings | news | [?] help | [q] quit | [a] accept | [r] answer",
             OwnerConsoleBindings.CommandPrompt);
         var lines = OwnerConsoleBindings.HelpText.Split('\n');
         var epic = Array.IndexOf(lines, "Goal detail e: Open the goal's epic.");
@@ -57,7 +57,6 @@ public sealed class OwnerConsoleGoalGateJumpTests
         using IApplication app = Terminal.Gui.App.Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, controller, () => Task.CompletedTask);
         view.Render(await Model(harness, gate));
-        await view.HandleKeyAsync(Key.Tab);
         Assert.Equal(Id, view.SelectedGoalId);
 
         await view.HandleKeyAsync(Key.Enter);
@@ -157,7 +156,6 @@ public sealed class OwnerConsoleGoalGateJumpTests
         using IApplication app = Terminal.Gui.App.Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, controller, () => Task.CompletedTask);
         view.Render(await Model(harness, OtherGate()));
-        await view.HandleKeyAsync(Key.Tab);
 
         await view.HandleKeyAsync(Key.Enter);
 

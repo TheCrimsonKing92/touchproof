@@ -27,8 +27,7 @@ public sealed class OwnerConsoleFrameReproductionTests(Xunit.ITestOutputHelper o
         var headers = 1 + (scene.View.BoardPane.Style.ShowHorizontalHeaderOverline ? 1 : 0) +
             (scene.View.BoardPane.Style.ShowHorizontalHeaderUnderline ? 1 : 0);
         scene.View.BoardPane.Frame = new Rectangle(0, 0, width, height + headers);
-        scene.View.FocusDecisions();
-        await scene.View.HandleKeyAsync(Key.Tab);
+        scene.View.FocusPane(OwnerConsolePane.Board);
         await scene.View.HandleKeyAsync(Key.Home);
 
         // Deliberately project ASCII table rows into a simulated viewport. This exercises the real

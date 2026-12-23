@@ -84,8 +84,7 @@ public sealed class OwnerConsoleLastGoodRenderTests
         using var scene = new PreviewScene(SecondId, gatedRead: 1);
         await scene.LoadInitialAsync();
         Assert.Equal(string.Join('\n', "First summary title", "No committed changes yet", "Developer"), scene.View.PreviewText);
-        scene.View.FocusDecisions();
-        await scene.View.HandleKeyAsync(Key.Tab);
+        scene.View.FocusPane(OwnerConsolePane.Board);
         Assert.Equal(OwnerConsolePane.Board, scene.View.FocusedPane);
 
         try

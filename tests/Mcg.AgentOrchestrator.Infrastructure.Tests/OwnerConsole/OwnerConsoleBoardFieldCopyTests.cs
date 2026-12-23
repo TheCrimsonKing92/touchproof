@@ -9,7 +9,7 @@ public sealed class OwnerConsoleBoardFieldCopyTests
     public async Task KeyboardCopiesFullCellsAndPreservesRowNavigationAndEnter()
     {
         using var scene = new OwnerConsoleFieldCopyScene();
-        await scene.View.HandleKeyAsync(Key.Tab);
+        scene.View.FocusPane(OwnerConsolePane.Board);
         Assert.False(scene.View.BoardPane.FullRowSelect);
         await scene.View.HandleKeyAsync(OwnerConsoleBindings.CopyField);
         await scene.View.HandleKeyAsync(Key.CursorRight);
@@ -31,7 +31,6 @@ public sealed class OwnerConsoleBoardFieldCopyTests
     public async Task MouseSelectsOneCellWithoutOpeningRow()
     {
         using var scene = new OwnerConsoleFieldCopyScene();
-        await scene.View.HandleKeyAsync(Key.Tab);
         var table = scene.View.BoardPane;
         var target = new Point(2, 1);
         var points = from y in Enumerable.Range(0, table.Viewport.Height)
@@ -57,8 +56,8 @@ public sealed class OwnerConsoleBoardFieldCopyTests
         using var scene = new OwnerConsoleFieldCopyScene();
         scene.View.BoardPane.Frame = new Rectangle(0, 0, 45, 8);
         scene.View.Fit(45, 10);
+        scene.View.FocusPane(OwnerConsolePane.Board);
         Assert.False(scene.View.BoardPane.Style.GetOrCreateColumnStyle(3).Visible);
-        await scene.View.HandleKeyAsync(Key.Tab);
         await scene.View.HandleKeyAsync(OwnerConsoleBindings.OpenFields);
         var dialog = Assert.IsType<OwnerConsoleFieldsDialog>(scene.Dialog.Fields);
         dialog.Fields.SelectedItem = dialog.Snapshot.Fields.ToList().FindIndex(field => field.Key == "priority");
@@ -72,7 +71,6 @@ public sealed class OwnerConsoleBoardFieldCopyTests
     public async Task ClickingSameCellAfterRemovalExplicitlySelectsReplacement()
     {
         using var scene = new OwnerConsoleFieldCopyScene();
-        await scene.View.HandleKeyAsync(Key.Tab);
         var table = scene.View.BoardPane;
         table.SetSelection(2, 0, false);
         scene.View.Render(scene.Model with { Board = [scene.Model.Board[1]] });

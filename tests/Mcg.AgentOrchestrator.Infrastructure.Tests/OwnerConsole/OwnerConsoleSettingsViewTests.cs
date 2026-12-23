@@ -58,7 +58,6 @@ public sealed class OwnerConsoleSettingsViewTests
         using IApplication app = Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, context.Controller, () => Task.CompletedTask);
         view.Render(OwnerConsoleSettingsTestContext.Model());
-        await view.HandleKeyAsync(Key.Tab);
         Assert.Equal(OwnerConsolePane.Board, view.FocusedPane);
         await view.ActAsync(_ => context.Controller.RunCommandAsync(":settings"));
         Assert.True(view.SettingsView.IsOpen);

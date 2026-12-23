@@ -28,14 +28,14 @@ internal static class OwnerConsoleKeyHints
     {
         OwnerConsolePane.Decisions => OwnerConsolePane.Board,
         OwnerConsolePane.Board => OwnerConsolePane.Activity,
-        OwnerConsolePane.Activity => OwnerConsolePane.Decisions,
+        OwnerConsolePane.Activity => OwnerConsolePane.Board,
         _ => throw new ArgumentOutOfRangeException(nameof(pane))
     };
 
     internal static OwnerConsolePane Previous(OwnerConsolePane pane) => pane switch
     {
         OwnerConsolePane.Decisions => OwnerConsolePane.Activity,
-        OwnerConsolePane.Board => OwnerConsolePane.Decisions,
+        OwnerConsolePane.Board => OwnerConsolePane.Activity,
         OwnerConsolePane.Activity => OwnerConsolePane.Board,
         _ => throw new ArgumentOutOfRangeException(nameof(pane))
     };

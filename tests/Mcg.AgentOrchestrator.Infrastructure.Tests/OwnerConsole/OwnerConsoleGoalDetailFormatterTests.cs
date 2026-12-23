@@ -38,7 +38,6 @@ public sealed class OwnerConsoleGoalDetailFormatterTests
         var builder = new OwnerConsoleViewModelBuilder(harness.State, harness.Questions, harness.Liveness, new Epics(), harness.Clock);
         view.Render(await builder.BuildAsync(new(harness.Clock.GetUtcNow(), null, [], 0)));
 
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.Enter);
 
         var text = Assert.Single(dialogs.Texts);
@@ -84,7 +83,6 @@ public sealed class OwnerConsoleGoalDetailFormatterTests
         using var view = new OwnerConsoleFullScreenView(app, controller, () => Task.CompletedTask);
         var builder = new OwnerConsoleViewModelBuilder(harness.State, harness.Questions, harness.Liveness, new Epics(), harness.Clock);
         view.Render(await builder.BuildAsync(new(harness.Clock.GetUtcNow(), null, [], 0)));
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.Enter);
         var text = Assert.Single(dialogs.Texts);
         Assert.Contains("Waiting on: Retry the export lane?", text);

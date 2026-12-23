@@ -46,7 +46,7 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
     private readonly OwnerConsoleScreenOperation _operation;
     private string? _completionHint;
     private bool _acting;
-    private OwnerConsolePane _focusedPane = OwnerConsolePane.Decisions;
+    private OwnerConsolePane _focusedPane = OwnerConsolePane.Board;
     private readonly OwnerConsoleBoardCollapse _collapse = new();
     internal IReadOnlySet<string> CollapsedProjects => _collapse.Snapshot();
     internal bool ActivityFollowing => _activityPane.Following;
@@ -74,6 +74,8 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
         _board.HasFocus ? OwnerConsolePane.Board : _activity.HasFocus ? OwnerConsolePane.Activity : _focusedPane;
 
     public bool EditingCommand { get; set; }
+    bool IOwnerConsoleKeySurface.DecisionsViewOpen => _layout.DecisionsViewOpen;
+    OwnerConsolePane IOwnerConsoleKeySurface.DecisionsReturnPane => _layout.ReturnPane;
     string? IOwnerConsoleKeySurface.CompletionHint { set => _completionHint = value; }
     public View? CommandReturnFocus { get; set; }
     int IOwnerConsoleKeySurface.HintWidth => _hints.Viewport.Width;
@@ -109,6 +111,7 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
             diagnostics, boardSource, clipboard, _layout, _previewPane, _trace, _selection, _paneRenderer, _operation,
             _activityPane, _board, _notice, _status, _hints, _epicHint, _state, _collapse, () => _completionHint, value => _completionHint = value);
         controller.CommandNotice = text => ShowNotice(text, OwnerConsoleNoticeSeverity.Success, OwnerConsoleNoticeSource.Action);
+        FocusPane(OwnerConsolePane.Board);
     }
 
     internal void Render(OwnerConsoleViewModel model) => Render(model, refreshPreview: true);
@@ -193,9 +196,7 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
     }
 
     public void StartAction() { NoticeStrip.ActionStarted(); RenderNotices(); }
-
     internal void FocusDecisions() => FocusPane(OwnerConsolePane.Decisions);
-
     public View PaneView(OwnerConsolePane pane) => pane switch
     {
         OwnerConsolePane.Decisions => _decisions,
@@ -203,14 +204,13 @@ internal sealed class OwnerConsoleFullScreenView : IDisposable, IOwnerConsoleKey
         OwnerConsolePane.Activity => _activity,
         _ => throw new ArgumentOutOfRangeException(nameof(pane))
     };
-
     public void FocusPane(OwnerConsolePane pane)
     {
+        _layout.ShowPane(pane, FocusedPane);
         _focusedPane = pane;
         PaneView(pane).SetFocus();
         RenderHints();
     }
-
     internal void PaneFocusChanged(View view, OwnerConsolePane pane)
     {
         if (view.HasFocus) _focusedPane = pane;

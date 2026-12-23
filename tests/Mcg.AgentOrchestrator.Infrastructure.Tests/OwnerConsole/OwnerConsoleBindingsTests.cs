@@ -149,7 +149,6 @@ public sealed class OwnerConsoleBindingsTests
         using IApplication app = Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, context.Controller, () => Task.CompletedTask);
         view.Render(OwnerConsoleSettingsTestContext.Model());
-        await view.HandleKeyAsync(Key.Tab);
         Assert.Equal(OwnerConsolePane.Board, view.FocusedPane);
 
         await view.HandleKeyAsync(new Key('s'));
@@ -355,7 +354,7 @@ public sealed class OwnerConsoleBindingsTests
     [Fact]
     public void PromptPreservesCommandOrderAndAdvertisesAliases()
     {
-        const string expected = "conductor start | conductor stop | conductor status | digest | metrics | bell on | bell off | sound list | sound play <tier> [<n|name>] | sound set <tier> <n|name|system> | goal <id-prefix> | [e] epics | fleet | scope [<name>[,<name>...]|all] | follow | [/] filter <text> | [l] landings | outcomes | [g] gate | [s] settings | news | [?] help | [q] quit | [a] accept | [r] answer";
+        const string expected = "conductor start | conductor stop | conductor status | digest | metrics | bell on | bell off | sound list | sound play <tier> [<n|name>] | sound set <tier> <n|name|system> | goal <id-prefix> | [d] decisions | [e] epics | fleet | scope [<name>[,<name>...]|all] | follow | [/] filter <text> | [l] landings | outcomes | [g] gate | [s] settings | news | [?] help | [q] quit | [a] accept | [r] answer";
         Assert.Equal(expected, OwnerConsoleBindings.CommandPrompt);
         Assert.Equal(expected.Split(" | "), OwnerConsoleBindings.PromptEntries);
         Assert.Equal(expected, OwnerConsoleKeyHints.CommandPrompt);
@@ -390,13 +389,15 @@ public sealed class OwnerConsoleBindingsTests
     {
         string[] expected =
         [
-            "Tab: Next pane (DECISIONS, BOARD, ACTIVITY).",
-            "Shift+Tab: Previous pane (ACTIVITY, BOARD, DECISIONS).",
+            "Tab: Next pane (BOARD, ACTIVITY).",
+            "Shift+Tab: Previous pane (ACTIVITY, BOARD).",
             "Up: Select the previous row in DECISIONS or BOARD; scroll ACTIVITY up.",
             "Down: Select the next row in DECISIONS or BOARD; scroll ACTIVITY down.",
             "Enter: Open detail in DECISIONS or BOARD, or What this means in ACTIVITY; submit a command or activate a dialog button.",
             ": (any pane): Open the command line.",
-            "Esc: Cancel command entry or close a dialog.",
+            "Esc: Cancel command entry, close a dialog or close the Decisions view.",
+            "d: Open the Decisions view (any pane).",
+            ":decisions: Open the Decisions view; Esc returns to the main view (same as d).",
             "e: Open the epic view (any pane).",
             ":epics: Open the epic view (same as e).",
             "Epic list Up: Select the previous epic.",
@@ -473,7 +474,8 @@ public sealed class OwnerConsoleBindingsTests
     [InlineData(2, false, "Following latest  Up/Down scroll  Enter what this means")]
     public void PaneHintsCombineSelectionActionsAndGlobalViews(int pane, bool answerable, string prefix)
     {
-        const string suffix = "  Home/End first/last  PgUp/PgDn page  Tab/Shift+Tab pane  e epics  / filter  l landings  g gate  s settings  : command  ? help  q quit";
+        var navigation = pane == (int)OwnerConsolePane.Decisions ? "Esc back" : "Tab/Shift+Tab pane";
+        var suffix = $"  Home/End first/last  PgUp/PgDn page  {navigation}  e epics  / filter  l landings  g gate  s settings  : command  ? help  q quit";
         Assert.Equal(prefix + suffix, OwnerConsoleBindings.PaneHint((OwnerConsolePane)pane, answerable));
         Assert.Equal(prefix + suffix, OwnerConsoleKeyHints.Hint((OwnerConsolePane)pane, answerable));
     }

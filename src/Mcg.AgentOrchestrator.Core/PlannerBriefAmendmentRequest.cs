@@ -117,7 +117,9 @@ internal sealed record PlannerBriefAmendmentRequest(
         }
 
         if (unresolved.Count > 0)
-            return Malformed($"proposed_text lists unresolved Scope entries ({string.Join("; ", unresolved)}); " + RestateScopePaths);
+            return Kind == PlannerBriefAmendmentKind.ScopeGrant
+                ? new(null, PlannerScopeGrantRecordCheck.DescribeUnresolvedEntries(CriterionIndex, unresolved))
+                : Malformed($"proposed_text lists unresolved Scope entries ({string.Join("; ", unresolved)}); " + RestateScopePaths);
 
         var rewritten = this with { ProposedText = PlannerBriefAmendmentBriefEditor.RewriteScopeEntries(payload, resolved) };
         return rewritten.ToDirective(resolutionLines);

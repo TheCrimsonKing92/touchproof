@@ -20,8 +20,6 @@ public sealed class OwnerConsoleGateDialogExpandTests
         ], 1, 0, 1, 1);
         var model = new OwnerConsoleViewModel(new(ConductorLiveness.Running, 0, 0, 0, null, 0), [], [], [], Gate: gate);
         view.Render(model);
-        view.FocusDecisions();
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(new Key('g'));
         Assert.True(view.GateView.IsOpen);
         Assert.False(view.GateView.Expanded);

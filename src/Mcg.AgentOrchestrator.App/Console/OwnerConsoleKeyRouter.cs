@@ -85,7 +85,11 @@ internal sealed class OwnerConsoleKeyRouter(IOwnerConsoleKeySurface _view,
         if (!key.IsCtrl && !key.IsAlt && OwnerConsoleBindings.ForKey(character, _view.FocusedPane) is { } keyBinding)
         {
             key.Handled = true;
-            await _view.RunBindingAsync(keyBinding, fromKey: true);
+            if (keyBinding == OwnerConsoleBindings.Decisions)
+            {
+                if (!_view.ActionRunning) _view.FocusPane(OwnerConsolePane.Decisions);
+            }
+            else await _view.RunBindingAsync(keyBinding, fromKey: true);
             return;
         }
         if (!key.IsCtrl && !key.IsAlt && OwnerConsoleBindings.IsTopLevelKey(character))
@@ -98,16 +102,17 @@ internal sealed class OwnerConsoleKeyRouter(IOwnerConsoleKeySurface _view,
             }
             return;
         }
-        if (key == Key.Tab.WithShift)
+        if (key == Key.Esc && _view.DecisionsViewOpen)
         {
             key.Handled = true;
-            if (!_view.ActionRunning) _view.FocusPane(OwnerConsoleKeyHints.Previous(_view.FocusedPane));
+            if (!_view.ActionRunning) _view.FocusPane(_view.DecisionsReturnPane);
             return;
         }
-        if (key == Key.Tab)
+        if (key == Key.Tab || key == Key.Tab.WithShift)
         {
             key.Handled = true;
-            if (!_view.ActionRunning) _view.FocusPane(OwnerConsoleKeyHints.Next(_view.FocusedPane));
+            if (!_view.ActionRunning && !_view.DecisionsViewOpen)
+                _view.FocusPane(key.IsShift ? OwnerConsoleKeyHints.Previous(_view.FocusedPane) : OwnerConsoleKeyHints.Next(_view.FocusedPane));
             return;
         }
         if (key == Key.Home && _view.FocusedPane == OwnerConsolePane.Activity)

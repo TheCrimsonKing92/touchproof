@@ -31,6 +31,7 @@ public sealed class OwnerConsoleAnswerTrackingTests
         view.Render(await new OwnerConsoleViewModelBuilder(harness.State, harness.Questions,
             harness.Liveness, new Epics(), clock).BuildAsync(new(clock.GetUtcNow(), null, [], 0)));
 
+        view.FocusDecisions();
         await view.HandleKeyAsync(new Key('r'));
 
         Assert.Equal(Queued, Assert.Single(view.NoticeStrip.Visible).Text);

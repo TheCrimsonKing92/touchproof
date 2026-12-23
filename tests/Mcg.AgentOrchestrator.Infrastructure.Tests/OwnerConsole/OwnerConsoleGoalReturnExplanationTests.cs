@@ -284,7 +284,6 @@ public sealed class OwnerConsoleGoalReturnExplanationTests
         var model = await new OwnerConsoleViewModelBuilder(harness.State, harness.Questions, harness.Liveness,
             new Lookup(), harness.Clock).BuildAsync(new(harness.Clock.GetUtcNow(), null, [], 0));
         view.Render(model);
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.Enter);
         return Assert.Single(dialogs.Goals).Current.Text;
     }
