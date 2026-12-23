@@ -80,6 +80,47 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         Assert.Contains("lists at least one path not yet in Scope", reason, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Recording_a_scope_grant_with_a_uniquely_tracked_bare_name_records_the_resolved_path()
+    {
+        var (kernel, planner) = DispatchScopeGrant(OwnedBrief, "Add FocusedTests.cs to Scope.",
+            ["tests/Unit/FocusedTests.cs"]);
+
+        Assert.Equal(WorkTaskStatus.WaitingForHuman, planner.Status);
+        var request = Assert.Single(kernel.HumanInputRequests);
+        Assert.Equal(HumanWaitKind.PlannerBriefAmendment, request.Kind);
+        Assert.Equal("Add tests/Unit/FocusedTests.cs to Scope.", request.Amendment!.ProposedText);
+        Assert.Contains("Scope entry FocusedTests.cs resolved to tests/Unit/FocusedTests.cs",
+            request.Question.Split(Environment.NewLine));
+    }
+
+    [Theory]
+    [InlineData("Missing.cs", "no tracked paths matched", new string[0])]
+    [InlineData("Dup.cs", "matches tests/A/Dup.cs, tests/B/Dup.cs", new[] { "tests/B/Dup.cs", "tests/A/Dup.cs" })]
+    public void Recording_a_scope_grant_with_an_unresolved_bare_name_rejects_it_without_creating_a_request(
+        string entry, string candidateDetail, string[] trackedFiles)
+    {
+        var reason = RecordRejectedScopeGrant(OwnedBrief, $"Add {entry} to Scope.", trackedFiles);
+
+        Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
+        Assert.Contains("criterion 1", reason, StringComparison.Ordinal);
+        Assert.Contains($"{entry}: {candidateDetail}", reason, StringComparison.Ordinal);
+        Assert.Contains("full repository-relative path", reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Recording_a_scope_grant_with_a_backslash_full_path_records_it()
+    {
+        const string proposal = @"Add tests\Unit\FocusedTests.cs to Scope.";
+        var (kernel, planner) = DispatchScopeGrant(OwnedBrief, proposal, []);
+
+        Assert.Equal(WorkTaskStatus.WaitingForHuman, planner.Status);
+        var request = Assert.Single(kernel.HumanInputRequests);
+        Assert.Equal(HumanWaitKind.PlannerBriefAmendment, request.Kind);
+        Assert.Equal(proposal, request.Amendment!.ProposedText);
+        Assert.DoesNotContain("resolved to", request.Question, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("Add `src/Existing.cs` and `tests/ScopedAnswer.cs` to Scope.")]
     [InlineData("Add `tests/New.cs` to Scope for input/output coverage.")]
@@ -130,7 +171,17 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         Assert.Contains("already declared in Scope", RecordRejectedScopeGrant(revised.Text, proposal), StringComparison.Ordinal);
     }
 
-    private static string RecordRejectedScopeGrant(string brief, string proposedText)
+    private static string RecordRejectedScopeGrant(string brief, string proposedText, string[]? trackedFiles = null)
+    {
+        var (kernel, planner) = DispatchScopeGrant(brief, proposedText, trackedFiles);
+
+        Assert.Empty(kernel.HumanInputRequests);
+        Assert.Equal(WorkTaskStatus.Failed, planner.Status);
+        return Assert.IsType<string>(planner.LastVerification?.OrchestratorFailureReason);
+    }
+
+    private static (AgentOrchestratorKernel Kernel, TaskSpec Planner) DispatchScopeGrant(
+        string brief, string proposedText, string[]? trackedFiles)
     {
         const string workerResult = """
             WORKER_RESULT:
@@ -162,6 +213,19 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         var root = InfrastructureTestSupport.CreateTempDirectory();
         try
         {
+            if (trackedFiles is not null)
+            {
+                foreach (var path in trackedFiles)
+                {
+                    var file = Path.Combine(root, path);
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                    File.WriteAllText(file, "// tracked");
+                }
+
+                File.WriteAllText(Path.Combine(root, "seed.txt"), "seed");
+                WorkerBuildNoBuildTestSupport.InitializeGit(root);
+            }
+
             var stdout = Path.Combine(root, "planner.out.log");
             var stderr = Path.Combine(root, "planner.err.log");
             var exit = Path.Combine(root, "planner.exit.txt");
@@ -177,9 +241,7 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
                 new TaskProcessRecord(4242, "planner.exe", root, stdout, stderr, exit, now, null, null));
             new BackgroundDispatchRunner(isStillRunning: _ => false).RefreshLatestProcess(kernel, goal.Id, planner.Id);
 
-            Assert.Empty(kernel.HumanInputRequests);
-            Assert.Equal(WorkTaskStatus.Failed, planner.Status);
-            return Assert.IsType<string>(planner.LastVerification?.OrchestratorFailureReason);
+            return (kernel, planner);
         }
         finally
         {

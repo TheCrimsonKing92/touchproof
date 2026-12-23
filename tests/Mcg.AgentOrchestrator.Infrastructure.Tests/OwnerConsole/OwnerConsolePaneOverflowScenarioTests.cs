@@ -15,6 +15,7 @@ public sealed class OwnerConsolePaneOverflowScenarioTests
         using var scene = new Scene();
         Populate(scene, 20);
         await scene.Render(Events(scene));
+        scene.View.FocusDecisions();
         SetFrames(scene, 5);
         Assert.True(scene.View.ActivityLines.Count > 5);
         var keys = new[] { Key.End, Key.Home, Key.CursorDown, Key.PageDown, Key.CursorUp, Key.PageUp, Key.End, Key.Home };
@@ -39,7 +40,7 @@ public sealed class OwnerConsolePaneOverflowScenarioTests
                     Assert.Equal(pane == 2 ? OwnerConsoleActivityTitle.Title(overflow, false, 196) : OwnerConsoleOverflow.Title(name, overflow, 196), scene.View.PaneTitle((OwnerConsolePane)pane));
                 }
             }
-            await scene.View.HandleKeyAsync(Key.Tab);
+            await scene.View.HandleKeyAsync(pane == 0 ? Key.Esc : Key.Tab);
         }
     }
 
@@ -49,6 +50,7 @@ public sealed class OwnerConsolePaneOverflowScenarioTests
         using var scene = new Scene();
         Populate(scene, 20);
         await scene.Render(Events(scene));
+        scene.View.FocusDecisions();
         SetFrames(scene, 5);
         await scene.View.HandleKeyAsync(Key.PageDown);
         var selected = scene.Controller.SelectedDecisionId;
@@ -72,12 +74,18 @@ public sealed class OwnerConsolePaneOverflowScenarioTests
         using var scene = new Scene();
         Populate(scene, 20);
         await scene.Render(Events(scene));
+        scene.View.FocusDecisions();
         SetFrames(scene, 5);
         Assert.True(scene.View.ActivityLines.Count > 5);
         for (var pane = 0; pane < 3; pane++)
         {
             await scene.View.HandleKeyAsync(Key.PageDown);
-            await scene.View.HandleKeyAsync(Key.Tab);
+            await scene.View.HandleKeyAsync(pane switch
+            {
+                0 => Key.Esc,
+                1 => Key.Tab,
+                _ => new Key('d')
+            });
         }
         SetFrames(scene, 10);
         for (var pane = 0; pane < 3; pane++)
@@ -112,6 +120,7 @@ public sealed class OwnerConsolePaneOverflowScenarioTests
         await Arrange(baseline, state);
         AssertBareTitles(scene, state);
         AssertContent(baseline, scene);
+        scene.View.FocusDecisions();
         for (var pane = 0; pane < 3; pane++)
         {
             foreach (var key in new[] { Key.PageDown, Key.End, Key.Home })
@@ -120,7 +129,7 @@ public sealed class OwnerConsolePaneOverflowScenarioTests
                 AssertBareTitles(scene, state);
                 AssertContent(baseline, scene);
             }
-            await scene.View.HandleKeyAsync(Key.Tab);
+            await scene.View.HandleKeyAsync(pane == 0 ? Key.Esc : Key.Tab);
         }
     }
 

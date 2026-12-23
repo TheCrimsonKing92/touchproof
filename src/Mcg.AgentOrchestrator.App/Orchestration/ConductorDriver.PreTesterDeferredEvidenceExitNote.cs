@@ -49,6 +49,14 @@ internal static class PreTesterDeferredEvidenceExitNote
         return $"pre-tester-deferred-evidence cost-unavailable: route=serial-launch reason={oneLineReason}";
     }
 
+    internal static string FormatParallelLanes(PreTesterSerialEvidenceCostGuard.Decision cost) =>
+        FormattableString.Invariant($"pre-tester-deferred-evidence route: route=parallel-lanes {FormatLanePrediction(cost)} serial_predicted_seconds={cost.PredictedSeconds:G} bound_seconds={cost.BoundSeconds:G}");
+
+    internal static string FormatLanePrediction(PreTesterSerialEvidenceCostGuard.Decision cost) =>
+        cost.ParallelPlan is { } plan
+            ? FormattableString.Invariant($"lanes={plan.LaneCount} slowest_lane_predicted_seconds={plan.SlowestSeconds:G}")
+            : $"lane_prediction=unavailable reason={cost.LanePredictionUnavailable}";
+
     public static string FormatSelected(PreTesterEvidenceEntry entry) =>
         $"pre-tester-deferred-evidence selected: diff={FormatOrigins(entry.DiffSelections)} " +
         $"declared={FormatOrigins(entry.DeclaredSelections)} receipt={entry.ReceiptId}";

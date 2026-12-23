@@ -41,7 +41,6 @@ public sealed class OwnerConsoleFailureReasonTests
                 Assert.DoesNotContain("second line", line);
                 Assert.DoesNotContain("has not been recorded", line);
                 await scene.View.HandleKeyAsync(Key.Tab);
-                await scene.View.HandleKeyAsync(Key.Tab);
                 await scene.View.HandleKeyAsync(Key.Enter);
                 Assert.Contains("Reason: AcceptanceLaneMembershipTests.ExistingRunnableClassesKeepTheirSubstringLaneMembership: found 1 offending test class(es)", scene.Dialogs.Messages[^1].Text);
             }

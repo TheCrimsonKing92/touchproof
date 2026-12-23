@@ -177,7 +177,6 @@ public sealed class OwnerConsoleActivityPresentationTests
             Assert.Equal(2, recent.Count);
             view.Render(await builder.BuildAsync(new(harness.Clock.GetUtcNow(), null, [escalation, diagnostic, passed], 0)));
             Assert.Equal(2, view.ActivityLines.Count);
-            await view.HandleKeyAsync(Key.Tab);
             await view.HandleKeyAsync(Key.Enter);
             Assert.DoesNotContain(escalation.Detail, Assert.Single(dialogs.Texts));
         }
@@ -241,7 +240,6 @@ public sealed class OwnerConsoleActivityPresentationTests
 
         Assert.Equal($"{item.Timestamp.ToLocalTime():HH:mm:ss} {phrase}", Assert.Single(view.ActivityLines));
         Assert.Equal(detail, Assert.Single(model.Activity).Detail);
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.Enter);
         Assert.DoesNotContain(detail, Assert.Single(dialogs.Texts));
     }
@@ -279,7 +277,6 @@ public sealed class OwnerConsoleActivityPresentationTests
         using IApplication app = Terminal.Gui.App.Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, controller, () => Task.CompletedTask);
         view.Render(await builder.BuildAsync(new(harness.Clock.GetUtcNow(), null, [first, second], 0)));
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.CursorDown);
         var viewed = view.ActivityLines[1];

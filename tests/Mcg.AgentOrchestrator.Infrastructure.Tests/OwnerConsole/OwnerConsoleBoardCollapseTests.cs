@@ -16,7 +16,7 @@ public sealed class OwnerConsoleBoardCollapseTests
     {
         using var scene = new Scene(10);
         await scene.FocusBoardAsync();
-        using var screen = new Screen(scene.View);
+        using var screen = new Screen(scene.View, height: 30);
         Assert.Equal(0, scene.View.BoardPane.RowOffset);
         Assert.DoesNotContain(screen.Lines(), line => line.Contains("eeeeeeee", StringComparison.Ordinal));
         Assert.Equal(13, scene.View.BoardTable.Rows.Count);
@@ -174,8 +174,7 @@ public sealed class OwnerConsoleBoardCollapseTests
         internal async Task FocusBoardAsync()
         {
             await TestHangGuard.WaitAsync(View.PreviewLoad, "collapse board preview publication");
-            View.FocusDecisions();
-            await View.HandleKeyAsync(Key.Tab);
+            View.FocusPane(OwnerConsolePane.Board);
             Assert.Equal(OwnerConsolePane.Board, View.FocusedPane);
         }
 
@@ -188,13 +187,13 @@ public sealed class OwnerConsoleBoardCollapseTests
         private readonly OwnerConsoleFullScreenView _view;
         private readonly SessionToken _session;
 
-        internal Screen(OwnerConsoleFullScreenView view)
+        internal Screen(OwnerConsoleFullScreenView view, int height = 40)
         {
             _view = view;
-            OwnerConsoleFrameOutputInstaller.RequireFactoryMember(_app.GetType()).SetValue(_app, new ScreenFactory());
+            OwnerConsoleFrameOutputInstaller.RequireFactoryMember(_app.GetType()).SetValue(_app, new ScreenFactory(height));
             _app.Init();
             Assert.NotNull(_app.Driver);
-            Assert.Equal(new Size(160, 40), _app.Driver.Screen.Size);
+            Assert.Equal(new Size(160, height), _app.Driver.Screen.Size);
             if (_app.Driver.AnsiStartupGate is { } startup)
                 foreach (var query in startup.PendingQueries.ToArray()) startup.MarkComplete(query);
             _session = _app.Begin(view.Window);
@@ -217,9 +216,9 @@ public sealed class OwnerConsoleBoardCollapseTests
         public void Dispose() { _app.End(_session); _app.Dispose(); }
     }
 
-    private sealed class ScreenFactory() : AnsiComponentFactory(
-        output: new OwnerConsoleFrameReproductionTests.RecordingOutput(160, 40) { RecordOnly = true },
-        sizeMonitor: new FixedSizeMonitor())
+    private sealed class ScreenFactory(int height) : AnsiComponentFactory(
+        output: new OwnerConsoleFrameReproductionTests.RecordingOutput(160, height) { RecordOnly = true },
+        sizeMonitor: new FixedSizeMonitor(height))
     {
         public override IInput<char> CreateInput() => new NoInput();
     }
@@ -232,12 +231,12 @@ public sealed class OwnerConsoleBoardCollapseTests
         public void Dispose() { }
     }
 
-    private sealed class FixedSizeMonitor : ISizeMonitor
+    private sealed class FixedSizeMonitor(int height) : ISizeMonitor
     {
         public bool InitialSizeReceived => true;
         public int InitialCursorRow => 0;
         public event EventHandler<SizeChangedEventArgs>? SizeChanged { add { } remove { } }
-        public void Initialize(IDriver driver) => driver.SetScreenSize(160, 40);
+        public void Initialize(IDriver driver) => driver.SetScreenSize(160, height);
         public bool Poll() => false;
     }
 

@@ -21,7 +21,6 @@ public sealed class OwnerConsoleFullScreenPaneTests
         using var view = new OwnerConsoleFullScreenView(app, controller, () => Task.CompletedTask);
         view.Render(await Model(harness));
 
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.CursorDown);
         await view.HandleKeyAsync(Key.Enter);
 
@@ -56,7 +55,6 @@ public sealed class OwnerConsoleFullScreenPaneTests
         using var view = new OwnerConsoleFullScreenView(app, Controller(harness, dialogs), () => Task.CompletedTask);
         var model = await Model(harness);
         view.Render(model);
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.CursorDown);
 
         view.Render(model with { Board = [model.Board[1], model.Board[0]] });
@@ -120,24 +118,25 @@ public sealed class OwnerConsoleFullScreenPaneTests
         using var view = new OwnerConsoleFullScreenView(app, Controller(harness, dialogs), () => Task.CompletedTask);
         view.Render(await Model(harness));
         const string common = "  Home/End first/last  PgUp/PgDn page  Tab/Shift+Tab pane  e epics  / filter  l landings  g gate  s settings  : command  ? help  q quit";
-        Assert.Equal("Enter detail" + common, view.HintText);
-        await view.HandleKeyAsync(Key.Tab);
         Assert.Equal(OwnerConsolePane.Board, view.FocusedPane);
         Assert.Equal("Enter goal detail" + common, view.HintText);
         await view.HandleKeyAsync(Key.Tab);
         Assert.Equal(OwnerConsolePane.Activity, view.FocusedPane);
         Assert.Equal("Following latest  Up/Down scroll  Enter what this means" + common, view.HintText);
         await view.HandleKeyAsync(Key.Tab);
-        Assert.Equal(OwnerConsolePane.Decisions, view.FocusedPane);
-        Assert.Equal("Enter detail" + common, view.HintText);
+        Assert.Equal(OwnerConsolePane.Board, view.FocusedPane);
+        Assert.Equal("Enter goal detail" + common, view.HintText);
+        await view.HandleKeyAsync(new Key('d'));
+        Assert.Equal("Enter detail" + common.Replace("Tab/Shift+Tab pane", "Esc back", StringComparison.Ordinal), view.HintText);
+        await view.HandleKeyAsync(Key.Esc);
 
         await view.HandleKeyAsync(new Key('?'));
 
         var help = Assert.Single(dialogs.Texts);
         Assert.Equal("Help", help.Title);
-        foreach (var binding in new[] { "Tab:", "Up:", "Down:", "Enter:", "a:", "r:", ": (any pane):", "?:", "q:", "Esc:" })
+        foreach (var binding in new[] { "Tab:", "Up:", "Down:", "Enter:", "d:", "a:", "r:", ": (any pane):", "?:", "q:", "Esc:" })
             Assert.Contains(binding, help.Text);
-        foreach (var command in new[] { "conductor start", "conductor stop", "conductor status", "digest", "metrics", "bell on", "bell off", "goal <id-prefix>" })
+        foreach (var command in new[] { "conductor start", "conductor stop", "conductor status", "digest", "metrics", "bell on", "bell off", "goal <id-prefix>", "decisions" })
             Assert.Contains(help.Text.Split('\n'), line => line.StartsWith(":" + command + ": ", StringComparison.Ordinal));
     }
 
@@ -148,9 +147,9 @@ public sealed class OwnerConsoleFullScreenPaneTests
         using IApplication app = Terminal.Gui.App.Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, Controller(harness, new Dialogs()), () => Task.CompletedTask);
         view.Render(await Model(harness));
-        Assert.Equal(OwnerConsolePane.Decisions, view.FocusedPane);
+        Assert.Equal(OwnerConsolePane.Board, view.FocusedPane);
 
-        foreach (var pane in new[] { OwnerConsolePane.Activity, OwnerConsolePane.Board, OwnerConsolePane.Decisions })
+        foreach (var pane in new[] { OwnerConsolePane.Activity, OwnerConsolePane.Board })
         {
             var key = Key.Tab.WithShift;
             await view.HandleKeyAsync(key);
@@ -170,7 +169,7 @@ public sealed class OwnerConsoleFullScreenPaneTests
 
         var tab = Key.Tab;
         await view.HandleKeyAsync(tab);
-        Assert.Equal(OwnerConsolePane.Board, view.FocusedPane);
+        Assert.Equal(OwnerConsolePane.Activity, view.FocusedPane);
         Assert.True(tab.Handled);
         var shiftTab = Key.Tab.WithShift;
         await view.HandleKeyAsync(shiftTab);
@@ -187,7 +186,7 @@ public sealed class OwnerConsoleFullScreenPaneTests
         using var view = new OwnerConsoleFullScreenView(app, Controller(harness, dialogs), () => Task.CompletedTask);
         view.Render(await Model(harness));
 
-        foreach (var pane in new[] { OwnerConsolePane.Decisions, OwnerConsolePane.Board, OwnerConsolePane.Activity })
+        foreach (var pane in new[] { OwnerConsolePane.Board, OwnerConsolePane.Activity })
         {
             Assert.Equal(pane, view.FocusedPane);
             Assert.Contains("Tab/Shift+Tab pane", view.HintText);
@@ -198,9 +197,9 @@ public sealed class OwnerConsoleFullScreenPaneTests
         var help = Assert.Single(dialogs.Texts);
         Assert.Equal("Help", help.Title);
         var lines = help.Text.Split('\n');
-        const string shiftTabLine = "Shift+Tab: Previous pane (ACTIVITY, BOARD, DECISIONS).";
+        const string shiftTabLine = "Shift+Tab: Previous pane (ACTIVITY, BOARD).";
         Assert.Equal(shiftTabLine, Assert.Single(lines.Where(line => line.StartsWith("Shift+Tab:", StringComparison.Ordinal))));
-        Assert.Equal(shiftTabLine, lines[Array.IndexOf(lines, "Tab: Next pane (DECISIONS, BOARD, ACTIVITY).") + 1]);
+        Assert.Equal(shiftTabLine, lines[Array.IndexOf(lines, "Tab: Next pane (BOARD, ACTIVITY).") + 1]);
     }
 
     [Fact]
@@ -214,7 +213,6 @@ public sealed class OwnerConsoleFullScreenPaneTests
         using IApplication app = Terminal.Gui.App.Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, Controller(harness, dialogs), () => Task.CompletedTask);
         view.Render(await Model(harness));
-        await view.HandleKeyAsync(Key.Tab);
         var action = view.HandleKeyAsync(Key.Enter);
         try
         {
@@ -250,7 +248,6 @@ public sealed class OwnerConsoleFullScreenPaneTests
         Assert.Equal(1, view.ActivityPane.Source!.Count);
         Assert.Equal(ownerQuestionLine, view.ActivityPane.Source.ToList()[0]);
         Assert.Equal("00:05:01 newer notice | 00:05:00 older notice", view.NoticeText);
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(new Key('a'));
         await view.HandleKeyAsync(new Key('r'));
         await view.HandleKeyAsync(Key.Tab);
@@ -280,7 +277,6 @@ public sealed class OwnerConsoleFullScreenPaneTests
         using var view = new OwnerConsoleFullScreenView(app, Controller(harness, dialogs), () => Task.CompletedTask);
         var model = await Model(harness);
         view.Render(model);
-        await view.HandleKeyAsync(Key.Tab);
         var action = view.HandleKeyAsync(Key.Enter);
         try
         {
@@ -356,7 +352,7 @@ public sealed class OwnerConsoleFullScreenPaneTests
         Assert.Contains("a accept default", view.HintText);
         Assert.Contains("r answer", view.HintText);
 
-        await view.HandleKeyAsync(Key.Tab);
+        await view.HandleKeyAsync(Key.Esc);
         Assert.Equal(OwnerConsolePane.Board, view.FocusedPane);
         Assert.Equal("Enter goal detail  Home/End first/last  PgUp/PgDn page  Tab/Shift+Tab pane  e epics  / filter  l landings  g gate  s settings  : command  ? help  q quit", view.HintText);
         Assert.DoesNotContain("a accept default", view.HintText);
@@ -373,10 +369,9 @@ public sealed class OwnerConsoleFullScreenPaneTests
         using IApplication app = Terminal.Gui.App.Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, Controller(harness, dialogs), () => Task.CompletedTask);
         view.Render(await Model(harness));
-        view.FocusDecisions();
         foreach (var pane in new[] { OwnerConsolePane.Board, OwnerConsolePane.Activity })
         {
-            await view.HandleKeyAsync(Key.Tab);
+            view.FocusPane(pane);
             Assert.Equal(pane, view.FocusedPane);
             foreach (var character in new[] { 'a', 'r' })
             {
@@ -409,8 +404,8 @@ public sealed class OwnerConsoleFullScreenPaneTests
         Assert.Contains("Reload", lines.Single(line => line.StartsWith("Epic view Ctrl+R", StringComparison.Ordinal)));
         Assert.Contains("e: Open the epic view (any pane).", lines);
         Assert.Contains(":epics: Open the epic view (same as e).", lines);
-        Assert.Contains("Tab: Next pane (DECISIONS, BOARD, ACTIVITY).", lines);
-        Assert.Contains("Shift+Tab: Previous pane (ACTIVITY, BOARD, DECISIONS).", lines);
+        Assert.Contains("Tab: Next pane (BOARD, ACTIVITY).", lines);
+        Assert.Contains("Shift+Tab: Previous pane (ACTIVITY, BOARD).", lines);
         foreach (var command in OwnerConsoleKeyHints.Commands)
             Assert.Contains(lines, line => line.StartsWith(":" + command.Command + ":", StringComparison.Ordinal));
     }
@@ -443,7 +438,7 @@ public sealed class OwnerConsoleFullScreenPaneTests
         view.RenderOverflow();
         view.ShowNotice("render coordinator notice", OwnerConsoleNoticeSeverity.Failure, OwnerConsoleNoticeSource.Refresh);
 
-        Assert.Equal("conductor: running | active: 20 | decisions: 20 | landed today: 0", view.StatusText);
+        Assert.Equal("conductor: running | active: 20 | ! decisions: 20 | landed today: 0", view.StatusText);
         Assert.Equal("00:05:00 render coordinator notice", view.NoticeText);
         Assert.Equal("DECISIONS · 15 below", view.PaneTitle(OwnerConsolePane.Decisions));
         Assert.Equal("BOARD · 15 below", view.PaneTitle(OwnerConsolePane.Board));

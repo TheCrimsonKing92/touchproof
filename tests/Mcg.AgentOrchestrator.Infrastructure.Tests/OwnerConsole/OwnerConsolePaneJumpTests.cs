@@ -23,6 +23,7 @@ public sealed class OwnerConsolePaneJumpTests
         var headers = 1 + (scene.View.BoardPane.Style.ShowHorizontalHeaderOverline ? 1 : 0) +
             (scene.View.BoardPane.Style.ShowHorizontalHeaderUnderline ? 1 : 0);
         scene.View.BoardPane.Frame = new Rectangle(0, 0, 200, 5 + headers);
+        scene.View.FocusDecisions();
         for (var pane = 0; pane < 3; pane++)
         {
             Assert.Contains("Home/End", scene.View.HintText);
@@ -48,7 +49,7 @@ public sealed class OwnerConsolePaneJumpTests
             else Assert.Contains(OwnerActivityLinePresentation.Line(scene.Controller.Model!.Activity[5]), text);
             await scene.View.HandleKeyAsync(Key.PageUp);
             Assert.Equal(0, Selection());
-            await scene.View.HandleKeyAsync(Key.Tab);
+            await scene.View.HandleKeyAsync(pane == 0 ? Key.Esc : Key.Tab);
         }
         await scene.View.HandleKeyAsync(new Key('?'));
         var help = scene.Dialogs.Messages[^1];

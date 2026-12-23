@@ -328,11 +328,11 @@ public sealed class OwnerConsoleProjectScopeBoardTests
             await View.HandleKeyAsync(Key.Enter);
         }
 
-        internal async Task FocusBoardAsync()
+        internal Task FocusBoardAsync()
         {
-            View.FocusDecisions();
-            await View.HandleKeyAsync(Key.Tab);
+            View.FocusPane(OwnerConsolePane.Board);
             Assert.Equal(OwnerConsolePane.Board, View.FocusedPane);
+            return Task.CompletedTask;
         }
 
         public void Dispose() { View.Dispose(); _app.Dispose(); Source.Dispose(); }

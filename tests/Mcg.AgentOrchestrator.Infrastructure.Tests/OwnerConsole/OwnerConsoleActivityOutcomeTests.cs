@@ -98,7 +98,6 @@ public sealed class OwnerConsoleActivityOutcomeTests
         scene.AddGoals();
         await scene.Render([new(scene.Harness.Clock.GetUtcNow(), "acceptance", "11111111", "result=passed")]);
         await scene.View.HandleKeyAsync(Key.Tab);
-        await scene.View.HandleKeyAsync(Key.Tab);
         await scene.View.HandleKeyAsync(Key.Enter);
         var dialog = Assert.Single(scene.Dialogs.Messages);
         Assert.Equal("What this means", dialog.Title);
@@ -158,7 +157,6 @@ public sealed class OwnerConsoleActivityOutcomeTests
             new(time.AddSeconds(2), "acceptance", "33333333", "result=passed")]);
         Assert.Equal(3, scene.View.ActivityLines.Count);
         scene.View.ShowNotice("questions unavailable", OwnerConsoleNoticeSeverity.Failure, OwnerConsoleNoticeSource.Refresh);
-        await scene.View.HandleKeyAsync(Key.Tab);
         await scene.View.HandleKeyAsync(Key.Tab);
         foreach (var row in new[] { 0, scene.View.ActivityLines.Count / 2, scene.View.ActivityLines.Count - 1 })
         {

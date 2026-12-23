@@ -56,7 +56,6 @@ public sealed class OwnerConsoleActivityHistoryTests
         scene.Harness.Kernel.ReplaceWithSnapshot(snapshot with { Goals = snapshot.Goals.Select(value => value with
             { CurrentHold = new GoalHoldSnapshot("hold", "owner-review-hold", "waiting_for_approval", time) }).ToArray() });
         await scene.Render([]);
-        await scene.View.HandleKeyAsync(Key.Tab);
         await scene.View.HandleKeyAsync(Key.Enter);
         var detail = Assert.Single(scene.Dialogs.Messages).Text;
         var lines = detail.Split(Environment.NewLine);

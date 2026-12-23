@@ -42,6 +42,7 @@ public sealed class OwnerConsoleFullScreenTests
         using var view = new OwnerConsoleFullScreenView(app, controller, () => Task.CompletedTask);
         view.Render(await Model(harness));
 
+        view.FocusDecisions();
         await view.HandleKeyAsync(new Key('a'));
 
         Assert.Equal(1, dialogs.ConfirmCalls);
@@ -70,6 +71,7 @@ public sealed class OwnerConsoleFullScreenTests
         using var view = new OwnerConsoleFullScreenView(app, controller,
             () => { refreshCalls++; return Task.CompletedTask; }, clock: clock);
         view.Render(await Model(harness));
+        view.FocusDecisions();
         var action = view.HandleKeyAsync(new Key(key));
         try
         {

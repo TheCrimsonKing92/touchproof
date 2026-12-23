@@ -29,7 +29,6 @@ public sealed class OwnerConsoleGoalDialogTests
         using IApplication app = Terminal.Gui.App.Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, controller, () => Task.CompletedTask);
         view.Render(await Model(harness));
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.CursorDown);
         await view.HandleKeyAsync(Key.Enter);
 
@@ -148,7 +147,6 @@ public sealed class OwnerConsoleGoalDialogTests
             Assert.Contains("Open question (d)", dialog.Actions);
             Assert.True(await dialog.HandleKeyAsync('d'));
         };
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.Enter);
         Assert.Contains("Continue?", Assert.Single(dialogs.Texts).Text);
     }
@@ -192,7 +190,6 @@ public sealed class OwnerConsoleGoalDialogTests
         using IApplication app = Terminal.Gui.App.Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, controller, () => Task.CompletedTask);
         view.Render(await Model(harness));
-        await view.HandleKeyAsync(Key.Tab);
         await view.HandleKeyAsync(Key.Enter);
         await controller.RunCommandAsync(":goal 22222222");
         Assert.Equal(2, dialogs.Goals.Count);
@@ -236,7 +233,6 @@ public sealed class OwnerConsoleGoalDialogTests
         using IApplication app = Terminal.Gui.App.Application.Create();
         using var view = new OwnerConsoleFullScreenView(app, controller, () => Task.CompletedTask);
         view.Render(await Model(harness));
-        await view.HandleKeyAsync(Key.Tab);
         if (viaCommand)
         {
             await view.HandleKeyAsync(new Key(':'));

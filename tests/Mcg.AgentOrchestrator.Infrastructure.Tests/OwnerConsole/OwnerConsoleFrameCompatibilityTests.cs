@@ -44,8 +44,7 @@ public sealed class OwnerConsoleFrameCompatibilityTests
         var headers = 1 + (scene.View.BoardPane.Style.ShowHorizontalHeaderOverline ? 1 : 0) +
             (scene.View.BoardPane.Style.ShowHorizontalHeaderUnderline ? 1 : 0);
         scene.View.BoardPane.Frame = new Rectangle(0, 0, width, height + headers);
-        scene.View.FocusDecisions();
-        await scene.View.HandleKeyAsync(new Key(Key.Tab));
+        scene.View.FocusPane(OwnerConsolePane.Board);
         var native = new OwnerConsoleFrameReproductionTests.RecordingOutput(width, height);
         using var destination = OwnerConsoleFrameOutputInstaller.BufferOutput(native, TextWriter.Null);
         Key[] keys = [Key.Home, .. Enumerable.Repeat(Key.PageDown, 8), Key.CursorDown,

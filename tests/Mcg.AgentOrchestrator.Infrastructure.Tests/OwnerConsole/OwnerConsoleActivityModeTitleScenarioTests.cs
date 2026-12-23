@@ -15,19 +15,19 @@ public sealed class OwnerConsoleActivityModeTitleScenarioTests
         Populate(scene, 20);
         await scene.Render(Events(scene, 30));
         SetFrames(scene, 5);
-        Assert.Equal(OwnerConsolePane.Decisions, scene.View.FocusedPane);
+        Assert.Equal(OwnerConsolePane.Board, scene.View.FocusedPane);
         Assert.True(scene.View.ActivityLines.Count > 5);
         AssertStep(scene);
         Assert.Equal($"ACTIVITY · outcomes · following · {scene.View.ActivityLines.Count - 5} below",
             scene.View.PaneTitle(OwnerConsolePane.Activity));
 
         await Step(scene, Key.Tab);
-        await Step(scene, Key.Tab);
         Assert.Equal(OwnerConsolePane.Activity, scene.View.FocusedPane);
         await Step(scene, Key.CursorDown);
         Assert.False(scene.View.ActivityFollowing);
-        await Step(scene, Key.Tab);
+        await Step(scene, new Key('d'));
         Assert.Equal(OwnerConsolePane.Decisions, scene.View.FocusedPane);
+        await Step(scene, Key.Esc);
         await Step(scene, Key.Tab);
         Assert.Equal(OwnerConsolePane.Board, scene.View.FocusedPane);
         Assert.Equal($"ACTIVITY · outcomes · inspecting · {scene.View.ActivityLines.Count - 5} below",
@@ -45,10 +45,11 @@ public sealed class OwnerConsoleActivityModeTitleScenarioTests
             scene.View.PaneTitle(OwnerConsolePane.Activity));
 
         await Step(scene, Key.End);
-        await Step(scene, Key.Tab);
+        await Step(scene, new Key('d'));
         Assert.Equal(OwnerConsolePane.Decisions, scene.View.FocusedPane);
         await scene.Render(Events(scene, 33));
         AssertStep(scene);
+        await Step(scene, Key.Esc);
         await Step(scene, Key.Tab);
         Assert.Equal(OwnerConsolePane.Board, scene.View.FocusedPane);
     }
@@ -60,7 +61,6 @@ public sealed class OwnerConsoleActivityModeTitleScenarioTests
         Populate(scene, 20);
         await scene.Render(Events(scene, 30));
         SetFrames(scene, 5);
-        await Step(scene, Key.Tab);
         await Step(scene, Key.Tab);
         await Step(scene, Key.CursorDown);
         await Step(scene, Key.PageDown);
@@ -90,17 +90,17 @@ public sealed class OwnerConsoleActivityModeTitleScenarioTests
         await scene.Render(Events(scene, 30));
         SetFrames(scene, 5);
         AssertControl(scene);
-        await Step(scene, Key.Tab);
+        await Step(scene, new Key('d'));
         AssertControl(scene);
-        await Step(scene, Key.Tab.WithShift);
+        await Step(scene, Key.Esc);
         AssertControl(scene);
-        await Step(scene, Key.Tab);
+        await Step(scene, new Key('d'));
         AssertControl(scene);
-        await Step(scene, Key.Tab.WithShift);
+        await Step(scene, Key.Esc);
         AssertControl(scene);
         await scene.Render(Events(scene, 33));
         AssertControl(scene);
-        await Step(scene, Key.Tab);
+        await Step(scene, new Key('d'));
         AssertControl(scene);
     }
 

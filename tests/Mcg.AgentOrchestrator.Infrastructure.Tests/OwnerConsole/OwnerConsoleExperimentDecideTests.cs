@@ -16,6 +16,7 @@ public sealed class OwnerConsoleExperimentDecideTests
     {
         var form = new OwnerExperimentDecisionForm("confirmed", " receipt:chosen \n", " Keep this result \n");
         using var scene = await Scene.CreateAsync(form);
+        scene.View.FocusDecisions();
         await scene.View.HandleKeyAsync(new Key('r'));
 
         Assert.Equal("experiment-show:1a2b3c4d", Assert.Single(scene.Dialogs.Defaults));
@@ -41,6 +42,7 @@ public sealed class OwnerConsoleExperimentDecideTests
     public async Task OwnerExperimentDecisionFlow_InvalidForm_RefusesBeforeSubmit(string outcome, string evidence, string action, string refusal)
     {
         using var scene = await Scene.CreateAsync(new OwnerExperimentDecisionForm(outcome, evidence, action));
+        scene.View.FocusDecisions();
         await scene.View.HandleKeyAsync(new Key('r'));
         var notice = Assert.Single(scene.View.NoticeStrip.Visible);
         Assert.Equal(refusal, notice.Text);
@@ -55,6 +57,7 @@ public sealed class OwnerConsoleExperimentDecideTests
     public async Task OwnerExperimentDecisionFlow_CancelledDialog_DoesNotSubmit()
     {
         using var scene = await Scene.CreateAsync(null);
+        scene.View.FocusDecisions();
         await scene.View.HandleKeyAsync(new Key('r'));
         Assert.Single(scene.Dialogs.Defaults);
         Assert.Empty(scene.Answers.Decisions);
@@ -71,6 +74,7 @@ public sealed class OwnerConsoleExperimentDecideTests
             malformed: scenario == "malformed");
         if (scenario == "gone") scene.Harness.Questions.Items.Clear();
         if (scenario == "changed") scene.Harness.Questions.Items[0] = scene.Harness.Questions.Items[0] with { Text = "changed" };
+        scene.View.FocusDecisions();
         await scene.View.HandleKeyAsync(new Key('r'));
         Assert.Equal("question 1 is no longer open", Assert.Single(scene.View.NoticeStrip.Visible).Text);
         Assert.Empty(scene.Dialogs.Defaults);
@@ -82,6 +86,7 @@ public sealed class OwnerConsoleExperimentDecideTests
     {
         using var scene = await Scene.CreateAsync(new OwnerExperimentDecisionForm("confirmed", "receipt", "Keep"));
         scene.Dialogs.OnPrompt = () => scene.Harness.Questions.Items.Clear();
+        scene.View.FocusDecisions();
         await scene.View.HandleKeyAsync(new Key('r'));
         Assert.Single(scene.Dialogs.Defaults);
         Assert.Equal("question 1 is no longer open", Assert.Single(scene.View.NoticeStrip.Visible).Text);
@@ -93,6 +98,7 @@ public sealed class OwnerConsoleExperimentDecideTests
     {
         using var scene = await Scene.CreateAsync(new OwnerExperimentDecisionForm("confirmed", "receipt", "Keep"));
         scene.Answers.Status = new(OperatorIntentStatus.Rejected, "Rejected experiment-decide: experiment-decided");
+        scene.View.FocusDecisions();
         await scene.View.HandleKeyAsync(new Key('r'));
         Assert.Equal(Queued, Assert.Single(scene.View.NoticeStrip.Visible).Text);
         scene.Answers.ReleaseStatus.TrySetResult();

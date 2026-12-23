@@ -47,14 +47,14 @@ public sealed class OwnerConsoleEpicViewListAndWindowTests
     }
 
     [Theory]
-    [InlineData(0, 0)]
-    [InlineData(1, 1)]
-    [InlineData(2, 2)]
-    public async Task CommandAndKeyRestorePreviousPane(int paneValue, int tabs)
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task CommandAndKeyRestorePreviousPane(int paneValue)
     {
         var pane = (OwnerConsolePane)paneValue;
         using var fixture = new Fixture();
-        for (var i = 0; i < tabs; i++) await fixture.View.HandleKeyAsync(Key.Tab);
+        fixture.View.FocusPane(pane);
         Assert.Equal(pane, fixture.View.FocusedPane);
         await fixture.View.HandleKeyAsync(new Key('e'));
         var keyLines = fixture.View.EpicView.Lines.ToArray();
