@@ -42,7 +42,7 @@ public sealed class ConductorBatchLoopTestsVerifyingStageDecision : ConductorBat
 
         var held = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
         Assert.Equal(GoalLifecycleState.Verifying, held.State);
-        Assert.Equal(ConductorHoldOwner.None, held.Owner);
+        Assert.Equal(ConductorHoldOwner.AcceptanceQueue, held.Owner);
         Assert.Equal(reason, held.Reason);
         Assert.Equal(GoalStatus.Verifying, goal.Status);
         Assert.Empty(fixture.Attempts(goal));
