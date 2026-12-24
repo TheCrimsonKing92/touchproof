@@ -2,7 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 public sealed class ReusedFindingEvidenceRequestReceiptTests
 {

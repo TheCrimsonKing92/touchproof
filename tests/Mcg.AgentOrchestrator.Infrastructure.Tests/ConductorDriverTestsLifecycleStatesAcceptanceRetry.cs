@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Xml.Linq;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 public sealed partial class ConductorDriverTestsLifecycleStates
 {

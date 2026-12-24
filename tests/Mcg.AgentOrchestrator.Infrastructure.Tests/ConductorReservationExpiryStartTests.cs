@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // The workspace and the stdin-gated process are private to each case.
 public sealed class ConductorReservationExpiryStartTests

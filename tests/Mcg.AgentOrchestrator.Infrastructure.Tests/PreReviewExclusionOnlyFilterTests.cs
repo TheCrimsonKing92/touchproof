@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: in-memory plans and kernel; all driver effects and logging are injected.
 public sealed class PreReviewExclusionOnlyFilterTests

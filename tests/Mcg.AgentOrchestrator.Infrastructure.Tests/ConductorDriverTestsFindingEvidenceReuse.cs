@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 [Xunit.Collection("IsolatedProcessSpawningShardA")]
 public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable

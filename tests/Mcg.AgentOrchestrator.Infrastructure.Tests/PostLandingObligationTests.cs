@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel safe: owns a unique real repository and stores; LandingExecutor git overrides are flow-local.
 // The class fixture retains build-root isolation; verdicts do not depend on wall-clock timing.

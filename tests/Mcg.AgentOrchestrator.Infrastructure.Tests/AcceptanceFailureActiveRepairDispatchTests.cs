@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using static AttributedFailureDeveloperRouteTests;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: the kernel, revision inputs and dispatch boundary are in-memory and test-owned.
 public sealed class AcceptanceFailureActiveRepairDispatchTests

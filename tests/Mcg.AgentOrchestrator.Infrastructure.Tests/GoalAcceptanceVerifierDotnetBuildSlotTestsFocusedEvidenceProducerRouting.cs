@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Unique repositories, databases and coordinator roots; JobAccounting isolates stable build-slot leases.
 [Xunit.Collection(TestCollections.GoalAcceptanceLaneScheduling)] // Focused execution scheduling and evidence delivery.

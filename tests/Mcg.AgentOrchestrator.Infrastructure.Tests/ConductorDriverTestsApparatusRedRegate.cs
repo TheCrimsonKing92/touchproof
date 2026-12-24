@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Xml.Linq;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 /// <summary>
 /// The apparatus-RED classification contract at the acceptance failure handler: a RED whose failing

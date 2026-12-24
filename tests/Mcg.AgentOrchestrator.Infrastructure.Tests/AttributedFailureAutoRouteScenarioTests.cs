@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Fixture = RepositoryTestReachTests.RepositoryFixture;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 using static AttributedFailureDeveloperRouteTests;
 
 // Parallel-safe: each train owns its repository, worktrees, database and cleanup hooks.

@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: files, kernel, and coordinators are scenario-owned; process launch is seamed.
 public sealed class ConductorDriverTestsPreTesterChangedFileGuards
