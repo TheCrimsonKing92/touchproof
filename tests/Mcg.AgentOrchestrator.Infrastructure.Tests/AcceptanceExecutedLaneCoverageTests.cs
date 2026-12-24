@@ -56,7 +56,10 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         }
 
         const string handoff = "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorBatchLoopTestsSelfHandoff";
-        Assert.Empty(AcceptanceLaneMembership.LanesIncluding(lanes, handoff));
+        Assert.DoesNotContain(classes, test => test.FullName == handoff);
+        // The residual filter matches every name outside the root assembly's census.
+        var residual = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, handoff));
+        Assert.Equal(settings.BalancedLanePool!.ResidualLaneName, residual.Name);
         var conductor = Assert.Single(settings.DeclaredDotnetTestChecks,
             check => check.Project == DeclaredTestProjectCatalog.ConductorPath);
         Assert.Equal("conductor tests", conductor.Name);
