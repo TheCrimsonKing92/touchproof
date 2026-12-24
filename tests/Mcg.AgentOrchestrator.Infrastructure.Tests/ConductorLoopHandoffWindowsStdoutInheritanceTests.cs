@@ -1,22 +1,21 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorLoopHandoffTestConditions;
 
-[Xunit.Collection("DotnetBuildSlotsHostOnly")]
-[Xunit.Trait("Isolation", "DotnetBuildSlotsHostOnly")]
-public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffStdout : ConductorBatchLoopTests
+[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
+public sealed class ConductorLoopHandoffWindowsStdoutInheritanceTests : ConductorBatchLoopTests
 {
-    public DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffStdout(ITestOutputHelper output)
+    public ConductorLoopHandoffWindowsStdoutInheritanceTests(ITestOutputHelper output)
         : base(output)
     {
     }
 
-    [Xunit.Trait("Category", "LocalHostOnly")]
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
     [Xunit.Fact(
         DisplayName = "ConductorLoopHandoff_windows_launcher_inherits_redirected_stdout_handle",
-        Skip = "requires a breakaway-permitted job; the acceptance gate runs this test",
-        SkipType = typeof(ConductorLoopHandoffTestConditions),
-        SkipUnless = nameof(IsWindowsBreakawayPermitted))]
+        Skip = "Requires Windows process semantics.",
+        SkipUnless = nameof(IsWindows))]
     public void ConductorLoopHandoffWindowsLauncherInheritsRedirectedStdoutHandle()
     {
         var root = CreateTempDirectory("mcg-conduct-loop-stdout-handoff");
@@ -42,6 +41,8 @@ public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSt
                     "/c",
                     scriptPath
                 ],
+                createProcess: (flags, native) =>
+                    (flags & 0x01000000) != 0 ? new(false, IntPtr.Zero, IntPtr.Zero, 0, 5) : native(flags),
                 acquireConsoleSuppression: () =>
                 {
                     suppressionScopeActive = true;
@@ -53,11 +54,12 @@ public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSt
                     suppressionScopeActive,
                     "Hidden-console suppression was disposed before CreateProcessW."));
 
+            successorIdentity = result.SuccessorIdentity;
             Assert.True(result.ProcessId > 0);
-            Assert.Contains("breakawaySucceeded=true", result.LaunchDetail, StringComparison.Ordinal);
+            Assert.Contains("breakawaySucceeded=false", result.LaunchDetail, StringComparison.Ordinal);
+            Assert.Contains("fallback=inherit-job", result.LaunchDetail, StringComparison.Ordinal);
             Assert.Matches("residualJobMembership=(true|false)", result.LaunchDetail);
             Assert.False(suppressionScopeActive);
-            successorIdentity = result.SuccessorIdentity;
             processId = result.ProcessId;
             var conductEventsPath = Path.Combine(root, ConductEventLogWriter.CurrentFileName);
             Assert.True(File.Exists(conductEventsPath), "Windows handoff did not journal its pre-spawn diagnostic.");

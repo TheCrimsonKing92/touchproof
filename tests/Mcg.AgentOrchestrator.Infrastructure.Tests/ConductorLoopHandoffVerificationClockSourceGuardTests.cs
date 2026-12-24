@@ -5,8 +5,8 @@ public sealed class ConductorLoopHandoffVerificationClockSourceGuardTests
 {
     private static readonly (string File, string Method)[] GuardedMethods =
     [
-        ("ConductorBatchLoopTestsSelfHandoff.cs", "ConductorLoopHandoffDoesNotRetryWhileSuccessorIsAlive"),
-        ("ConductorBatchLoopTestsSelfHandoff.cs", "ConductorLoopHandoffSlowBootSuccessorSucceedsWithoutRetry"),
+        ("ConductorSelfHandoffPolicyTests.cs", "ConductorLoopHandoffDoesNotRetryWhileSuccessorIsAlive"),
+        ("ConductorSelfHandoffPolicyTests.cs", "ConductorLoopHandoffSlowBootSuccessorSucceedsWithoutRetry"),
         ("ConductorLoopHandoffTests.cs", "AliveSuccessorWaitsPastLegacyTimeoutUntilLoopStart"),
         ("ConductorLoopHandoffTests.cs", "AliveSuccessorHardCeilingReportsAliveTimeout")
     ];
