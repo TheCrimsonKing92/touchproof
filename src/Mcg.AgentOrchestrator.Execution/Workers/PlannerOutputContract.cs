@@ -37,9 +37,10 @@ internal static partial class PlannerOutputContract
 
     internal static HumanInputDirectiveParseResult ParseEvidenceRequests(
         string standardOutput, AgentRole role, bool completeOutputAvailable,
-        Func<string, IReadOnlyList<string>?>? trackedFileLookup = null)
+        Func<string, IReadOnlyList<string>?>? trackedFileLookup = null,
+        string? briefText = null)
     {
-        var batch = AgentOutputDirectives.ParseHumanInputRequest(standardOutput, role, trackedFileLookup);
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(standardOutput, role, trackedFileLookup, briefText);
         return batch.Directives.Any(item => item.PlannerEvidence is not null) && !completeOutputAvailable
             ? new(null, "Cannot validate Planner evidence without the complete authoritative worker decision stream; replan.")
             : batch;
