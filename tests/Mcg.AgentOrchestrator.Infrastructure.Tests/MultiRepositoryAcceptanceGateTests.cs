@@ -164,13 +164,13 @@ public sealed class MultiRepositoryAcceptanceGateTests
             GoalRepositoryWorktreeProvisionerFixture.CommitChange(fixture.SecondaryWorktree);
         }
         var calls = fixture.Calls.Count;
-        var head = fixture.Repositories.Home.Git("rev-parse", "HEAD");
+        var head = FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "HEAD");
 
         Assert.True(CliCommandHandlers.Execute(["land", fixture.Goal.Id.Value], fixture.Context()));
 
         Assert.Equal(calls, fixture.Calls.Count);
         Assert.DoesNotContain(MultiRepositoryGoal.Route, fixture.Goal.LandingBlocker?.Kind ?? "");
-        Assert.Equal(head, fixture.Repositories.Home.Git("rev-parse", "HEAD"));
+        Assert.Equal(head, FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "HEAD"));
         Assert.True(Directory.Exists(fixture.HomeWorktree));
         Assert.True(Directory.Exists(fixture.SecondaryWorktree));
     }
@@ -204,11 +204,11 @@ public sealed class MultiRepositoryAcceptanceGateTests
     public void Execute_AcceptanceCommand_GatesSetWithoutMerging(string command)
     {
         using var fixture = new MultiRepositoryAcceptanceGateFixture();
-        var before = fixture.Repositories.Home.Git("rev-parse", "HEAD");
+        var before = FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "HEAD");
         CliCommandHandlers.Execute([command, fixture.Goal.Id.Value, "--no-record", "--autonomy", AutonomyPolicy.SupervisedAuto.Name], fixture.Context());
         Assert.True(fixture.Gate.Store.TryRead(fixture.Goal.Id)!.Passed);
         Assert.Equal(2, fixture.Calls.Count);
-        Assert.Equal(before, fixture.Repositories.Home.Git("rev-parse", "HEAD"));
+        Assert.Equal(before, FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "HEAD"));
         Assert.True(Directory.Exists(fixture.HomeWorktree));
         Assert.Equal("multi-repository-landing/" + MultiRepositoryGoal.Route, fixture.Goal.LandingBlocker!.Kind);
     }

@@ -239,7 +239,7 @@ internal sealed partial class ConductorDriver
         return RouteUnconfirmedCandidateRed(
             goal, requestingTask, policy, batch, candidateSha, findingRoundFingerprint,
             requestContext, receiptId, guard, stageRerunSuppressions, out decision,
-            repeatedRed: reason == RepeatedRedWithoutBaseline, baselineArm: baselineArm);
+            repeatedRed: reason == RepeatedRedWithoutBaseline, baselineArm: baselineArm, publishedReceipt: receipt);
     }
 
     private bool RouteUnconfirmedCandidateRed(
@@ -255,7 +255,8 @@ internal sealed partial class ConductorDriver
         Action<FindingRoundRedCoverage.Delivery>? stageRerunSuppressions,
         out FailedGoalFindingObservation decision,
         bool repeatedRed = false,
-        FindingEvidenceArmReceipt? baselineArm = null)
+        FindingEvidenceArmReceipt? baselineArm = null,
+        FindingEvidenceReceipt? publishedReceipt = null)
     {
         var rerunGuard = FindingEvidenceRequestReceipt.BuildRerunGuard(guard);
         var (terminal, hasRequest) = FindingEvidenceRequestTimeline.ReadRerun(
@@ -294,7 +295,8 @@ internal sealed partial class ConductorDriver
         if (repeatedRed || HasBoundedBaselineAbsence(goal, requestingTask.Id, guard, originalReceiptId))
         {
             RecordTerminal(FindingEvidenceRequestReceiptDecision.CandidateRerunRed, "red");
-            decision = BuildBaselineExecutionFailureEscalation(candidateSha, batch, originalReceiptId, null);
+            decision = FindingUnavailableBaselineOutcome.RouteBoundedRed(this, goal, requestingTask, candidateSha, batch,
+                findingRoundFingerprint, baselineArm, originalReceiptId, rerunReceiptId, publishedReceipt);
             return false;
         }
 
@@ -403,11 +405,7 @@ internal sealed partial class ConductorDriver
 
     internal static FailedGoalFindingObservation BuildBaselineExecutionFailureEscalation(
         string candidateSha, FindingEvidenceBatch batch, string candidateReceiptId, string? baselineReceiptId) =>
-        FailedGoalFindingObservation.Observed(
-            FailedGoalFindingObservationKind.FindingOperatorEvidenceRequired,
-            $"Baseline execution failure for candidate RED finding(s) " +
-            $"{string.Join(',', batch.Findings.Select(finding => finding.StableId))} at candidate {candidateSha}; " +
-            $"candidate_receipt_id={candidateReceiptId}; baseline_receipt_id={baselineReceiptId ?? "none"}. No worker was dispatched.");
+        FindingUnavailableBaselineOutcome.BuildBaselineExecutionFailureEscalation(candidateSha, batch, candidateReceiptId, baselineReceiptId);
 
     private static string BuildFindingEvidenceRequestIdentity(IReadOnlyList<ReviewFinding> findings)
     {

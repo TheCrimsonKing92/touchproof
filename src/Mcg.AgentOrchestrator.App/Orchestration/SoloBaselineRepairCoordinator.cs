@@ -112,6 +112,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (current is { BranchRevision: { } observedCandidate, MainRevision: { } observedMain })
         {
             var mainDiffs = new Dictionary<string, IReadOnlyList<string>?>(StringComparer.Ordinal);
+            // Reuse a transient failure within this pass and let the next pass retry it.
             var integrationOnly = new Dictionary<string, bool>(StringComparer.Ordinal);
             var carried = false;
             foreach (var finding in retained.Concat(introducedFindings))

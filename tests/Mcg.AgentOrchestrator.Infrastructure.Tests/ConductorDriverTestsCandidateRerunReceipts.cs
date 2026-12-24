@@ -9,11 +9,15 @@ using TestResult = Mcg.AgentOrchestrator.Infrastructure.TestResult;
 [Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class ConductorDriverTestsCandidateRerunReceipts
 {
-    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    private const string CandidateRerunRedPrefix = "finding-evidence disposition=candidate-rerun-red;";
+
+    [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [InlineData("tests/receipts", true)]
+    [InlineData("docs/operator-runbook.md", false)]
     [Trait("Category", "CrossTick")]
-    public void IdenticalRedWithUnstartedBaselineRoutesWithinTwoAttempts()
+    public void IdenticalRedWithUnstartedBaselineRoutesWithinTwoAttempts(string findingPath, bool developerOwned)
     {
-        using var fixture = new UnstartedBaselineFixture();
+        using var fixture = new UnstartedBaselineFixture(findingPath);
         fixture.Tick();
         Assert.Equal(1, fixture.Runs);
         Assert.Empty(BaselineAbsences(fixture.Goal));
@@ -23,12 +27,50 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
         Assert.Equal(2, fixture.Runs);
         Assert.Equal(2, fixture.RefusedLaunches);
         var absent = Assert.Single(BaselineAbsences(fixture.Goal));
-        Assert.Contains("receipt_id=", absent.Message, StringComparison.Ordinal);
-        var finding = Assert.Single(fixture.Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer)
-            .VerificationHistory.Last().MergedReviewFindings!);
-        var receiptId = Assert.IsType<string>(finding.EvidenceOutcome?.ReceiptId);
-        Assert.Contains(receiptId, fixture.Escalation, StringComparison.Ordinal);
+        Assert.Single(fixture.Goal.Timeline, evt => evt.Message.StartsWith(CandidateRerunRedPrefix, StringComparison.Ordinal));
+        var receipt = fixture.CandidateReceipt();
+        Assert.Contains($"receipt_id={receipt.ReceiptId};", absent.Message, StringComparison.Ordinal);
+        var candidate = Assert.Single(receipt.Arms!);
+        Assert.Equal(FindingEvidenceArm.Candidate, candidate.Arm);
+        Assert.True(receipt.Accepted);
+        Assert.True(candidate.Accepted);
+        Assert.Equal(fixture.Head, candidate.Sha);
+        Assert.Equal(FindingEvidenceArmDisposition.Red, candidate.Disposition);
+        Assert.Equal(fixture.Failure, Assert.Single(candidate.FailingTestIdentities!));
+        if (developerOwned)
+        {
+            AssertDeveloperRoute(fixture, receipt.ReceiptId);
+            return;
+        }
+
+        Assert.Null(fixture.RetriedTaskId);
+        Assert.Equal(0, fixture.Dispatches);
         Assert.Contains("Baseline execution failure", fixture.Escalation, StringComparison.Ordinal);
+        Assert.Contains($"candidate_receipt_id={receipt.ReceiptId}; baseline_receipt_id=none.", fixture.Escalation,
+            StringComparison.Ordinal);
+        Assert.Contains("No worker was dispatched.", fixture.Escalation, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void IdenticalRedWithUnstartedBaselineReplaysDeveloperRoute()
+    {
+        using var fixture = new UnstartedBaselineFixture(captureRedTerminal: true);
+        fixture.Tick(2);
+        var receiptId = fixture.CandidateReceipt().ReceiptId;
+        AssertDeveloperRoute(fixture, receiptId);
+        var attempts = fixture.AttemptFiles();
+        Assert.Equal(2, attempts.Length);
+
+        // Resume after the terminal was written, before batch settlement or Developer retry.
+        fixture.Reconstruct(Assert.IsType<OrchestratorSnapshot>(fixture.RedTerminalSnapshot));
+        fixture.Tick();
+
+        AssertDeveloperRoute(fixture, receiptId);
+        Assert.Equal(2, fixture.Runs);
+        Assert.Equal(2, fixture.RefusedLaunches);
+        Assert.Equal(attempts, fixture.AttemptFiles());
+        Assert.Single(fixture.Goal.Timeline, evt => evt.Message.StartsWith(CandidateRerunRedPrefix, StringComparison.Ordinal));
     }
 
     [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -95,8 +137,7 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
         Assert.Equal(2, fixture.Runs);
         Assert.Equal(attempts, fixture.AttemptFiles());
         Assert.Single(BaselineAbsences(fixture.Goal));
-        Assert.Single(fixture.Goal.Timeline, evt =>
-            evt.Message.StartsWith("finding-evidence disposition=candidate-rerun-red;", StringComparison.Ordinal));
+        Assert.Single(fixture.Goal.Timeline, evt => evt.Message.StartsWith(CandidateRerunRedPrefix, StringComparison.Ordinal));
     }
 
     [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -125,7 +166,7 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
         fixture.Tick();
         Assert.Equal(4, fixture.Runs);
         Assert.Single(BaselineAbsences(fixture.Goal));
-        Assert.Contains("Baseline execution failure", fixture.Escalation, StringComparison.Ordinal);
+        AssertDeveloperRoute(fixture, fixture.CandidateReceipt().ReceiptId);
     }
 
     [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
@@ -262,14 +303,26 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
     private static bool IsUnstartedBaseline(ProgressEvent evt) =>
         evt.Message.StartsWith("finding-baseline-unstarted ", StringComparison.Ordinal);
 
-    private static (AgentOrchestratorKernel Kernel, Goal Goal) FailedReviewerWithBaselineRequest()
+    private static void AssertDeveloperRoute(UnstartedBaselineFixture fixture, string receiptId)
+    {
+        var developer = fixture.Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
+        Assert.Equal(developer.Id, fixture.RetriedTaskId);
+        Assert.StartsWith("ACTIONABLE_CANDIDATE_RED ", fixture.RetryMessage, StringComparison.Ordinal);
+        Assert.Contains($"receipt_id={receiptId};", fixture.RetryMessage, StringComparison.Ordinal);
+        Assert.Contains($"failing_tests={fixture.Failure}", fixture.RetryMessage, StringComparison.Ordinal);
+        Assert.Contains("Baseline unavailable;", fixture.RetryMessage, StringComparison.Ordinal);
+        Assert.Null(fixture.Escalation);
+    }
+
+    private static (AgentOrchestratorKernel Kernel, Goal Goal) FailedReviewerWithBaselineRequest(string findingPath = "tests/receipts")
     {
         var (kernel, goal) = SoftwareGoal();
         var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
         foreach (var task in goal.Tasks.Where(task => task.Id != reviewer.Id))
             PassVerification(kernel, goal, task, hasCommittedChanges: task.RequiredRole == AgentRole.Developer);
+        var finding = EvidenceFindingWithRequest("Run focused evidence", "bounded-baseline", classes: ["OutsideTests"]);
         FailReviewerNeedsWork(kernel, goal, reviewer, "candidate RED needs a usable baseline",
-            findings: [EvidenceFindingWithRequest("Run focused evidence", "bounded-baseline", classes: ["ConductorDriverTests"])]);
+            findings: [finding with { Location = finding.Location with { File = findingPath } }]);
         return (kernel, goal);
     }
 
@@ -310,15 +363,17 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
     {
         private const string CandidateAddedPath = "src/CandidateAddedReader.cs";
         private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+        private readonly bool _captureRedTerminal;
         private AgentOrchestratorKernel _kernel;
         private ConductorDriver _driver;
         private bool _refuseNextLaunch;
         private string? _candidateTrxPath;
         private string? _candidateNormalizedPath;
 
-        internal UnstartedBaselineFixture()
+        internal UnstartedBaselineFixture(string findingPath = "tests/receipts", bool captureRedTerminal = false)
         {
-            (_kernel, Goal) = FailedReviewerWithBaselineRequest();
+            _captureRedTerminal = captureRedTerminal;
+            (_kernel, Goal) = FailedReviewerWithBaselineRequest(findingPath);
             _driver = CreateDriver();
         }
 
@@ -327,6 +382,8 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
         internal string Failure { get; set; } = "OutsideTests.FailingMethod";
         internal int Runs { get; private set; }
         internal int RefusedLaunches { get; private set; }
+        internal int Dispatches { get; private set; }
+        internal OrchestratorSnapshot? RedTerminalSnapshot { get; private set; }
         internal string? Escalation { get; private set; }
         internal TaskId? RetriedTaskId { get; private set; }
         internal string? RetryMessage { get; private set; }
@@ -371,11 +428,20 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
                 _driver.AdvanceOnce(Goal, ConductorAutonomyPolicy.Permissive);
         }
 
-        internal void Reconstruct()
+        internal void Reconstruct(OrchestratorSnapshot? snapshot = null)
         {
-            _kernel = AgentOrchestratorKernel.FromSnapshot(_kernel.ExportSnapshot());
+            _kernel = AgentOrchestratorKernel.FromSnapshot(snapshot ?? _kernel.ExportSnapshot());
             Goal = _kernel.GetGoal(Goal.Id);
+            Escalation = RetryMessage = null;
+            RetriedTaskId = null;
             _driver = CreateDriver();
+        }
+
+        internal FindingEvidenceReceipt CandidateReceipt()
+        {
+            var verification = Goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer).VerificationHistory.Last();
+            var receiptId = Assert.Single(verification.MergedReviewFindings!).EvidenceOutcome?.ReceiptId;
+            return Assert.Single(verification.FindingEvidenceReceipts!, receipt => receipt.ReceiptId == receiptId);
         }
 
         internal string[] AttemptFiles() =>
@@ -384,6 +450,11 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
         public void Dispose() => Directory.Delete(_root, recursive: true);
 
         private ConductorDriver CreateDriver() => MakeDriver(
+            dispatchAndStart: _ =>
+            {
+                Dispatches++;
+                return DispatchStartOutcome.Started();
+            },
             getPreReviewEvidenceContext: _ => NoPreReviewContext(Head),
             resolveAcceptanceHeads: _ => (Head, "feed123"),
             focusedEvidenceAttemptCoordinator: new ConductorParallelAcceptanceAttemptCoordinator(
@@ -422,7 +493,11 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
                 return _kernel.RetryTask(goalId, taskId, message, retryRoundKind: roundKind);
             },
             recordFindingEvidenceRequest: (goalId, taskId, message) =>
-                _kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
+            {
+                _kernel.RecordFindingEvidenceRequest(goalId, taskId, message);
+                if (_captureRedTerminal && message.StartsWith(CandidateRerunRedPrefix, StringComparison.Ordinal))
+                    RedTerminalSnapshot = _kernel.ExportSnapshot();
+            },
             recordFindingEvidenceOutcome: (goalId, taskId, stableId, outcome, receipt) =>
                 _kernel.RecordFindingEvidenceOutcome(goalId, taskId, stableId, outcome, receipt),
             writeEscalation: (_, _, message) => Escalation = message);

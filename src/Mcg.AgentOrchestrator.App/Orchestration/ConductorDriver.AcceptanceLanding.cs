@@ -347,7 +347,7 @@ internal sealed partial class ConductorDriver
             facts = facts with { AdmissionAdmitted = admission.IsAdmitted, AdmissionReason = admission.Reason };
             if (!admission.IsAdmitted)
             {
-                return Hold(callerState, facts);
+                return Hold(callerState, facts, admission.Owner);
             }
         }
 

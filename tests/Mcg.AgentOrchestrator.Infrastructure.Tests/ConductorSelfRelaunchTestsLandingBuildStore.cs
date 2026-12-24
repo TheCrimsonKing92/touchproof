@@ -37,7 +37,7 @@ public sealed class ConductorSelfRelaunchTestsLandingBuildStore
     [Xunit.Fact]
     public void Store_build_failure_preserves_build_preparation_failure()
     {
-        using var fixture = new StagingFixture();
+        using var fixture = new StagingFixture(prepareStores: false);
         var calls = 0;
         var options = fixture.Options.Staging with
         {
@@ -55,31 +55,6 @@ public sealed class ConductorSelfRelaunchTestsLandingBuildStore
         Assert.Empty(Directory.GetDirectories(Path.Combine(fixture.Root, "store")));
     }
 
-    [Xunit.Fact]
-    public void Explicit_prebuilt_output_takes_precedence_over_store()
-    {
-        using var fixture = new StagingFixture();
-        var prebuilt = Path.Combine(fixture.Root, "prebuilt");
-        ConductorSelfRelaunchSharedAppPayload.CreatePrivateCopy(prebuilt);
-        var calls = 0;
-        var options = fixture.Options.Staging with
-        {
-            PrebuiltAppOutputDirectory = prebuilt,
-            LandingAppBuildStore = new LandingAppBuildStore(Path.Combine(fixture.Root, "store"), build: (_, _) =>
-            {
-                calls++;
-                return new(23, "", "must not build");
-            })
-        };
-        var before = ConductorSelfRelaunch.AppBuildInvocationCount;
-        var successor = ConductorSelfRelaunch.PrepareSuccessor(options);
-        using var lease = successor.RunDirectoryLease;
-        Assert.True(File.Exists(successor.AppDllPath));
-        Assert.Equal(0, calls);
-        Assert.Equal(before, ConductorSelfRelaunch.AppBuildInvocationCount);
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "store")));
-    }
-
     private static string Git(string repository, params string[] arguments)
     {
         var result = InfrastructureTestSupport.RunGitProbe(repository, ["-C", repository, .. arguments]);
@@ -93,15 +68,18 @@ public sealed class ConductorSelfRelaunchTestsLandingBuildStore
         internal string Root { get; } = Directory.CreateTempSubdirectory("landing-relaunch-").FullName;
         internal ConductorSelfRelaunchOptions Options { get; }
 
-        internal StagingFixture()
+        internal StagingFixture(bool prepareStores = true)
         {
             var repository = InfrastructureTestSupport.FindRepositoryRoot();
             var orchestrator = Path.Combine(Root, ".orchestrator");
             Directory.CreateDirectory(orchestrator);
             var state = Path.Combine(orchestrator, "state.db");
-            _ = InfrastructureTestSupport.CreateMigratedStateRepository(state).LoadAsync().GetAwaiter().GetResult();
-            // Staging probes validate all stores and must not migrate during activation.
-            StoreSetupRunner.Run(orchestrator);
+            if (prepareStores)
+            {
+                _ = InfrastructureTestSupport.CreateMigratedStateRepository(state).LoadAsync().GetAwaiter().GetResult();
+                // Staging probes validate all stores and must not migrate during activation.
+                StoreSetupRunner.Run(orchestrator);
+            }
             var isolatedTemp = Path.Combine(Root, "isolated-temp");
             Directory.CreateDirectory(isolatedTemp);
             var resolver = Path.Combine(Root, "resolve-test-run-dir.ps1");

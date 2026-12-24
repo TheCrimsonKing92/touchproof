@@ -57,6 +57,21 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var hostHandoffLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorBatchLoopTestsSelfHandoff).FullName!));
         Assert.StartsWith("DotnetBuildSlotsHostOnly ", hostHandoffLane.Name, StringComparison.Ordinal);
+        (Type Class, string Lane)[] movedHandoffClasses =
+        [
+            (typeof(ConductorSelfHandoffPolicyTests), "Balanced "),
+            (typeof(ConductorSelfHandoffBatchNameEnvTests), "EnvMutation "),
+            (typeof(ConductorSelfHandoffRealProcessTests), "ProcessSpawningSerialized "),
+            (typeof(ConductorLoopHandoffWindowsStdoutInheritanceTests), "ProcessSpawningSerialized "),
+            (typeof(ConductorLoopHandoffWindowsSuppressionFailureTests), "ProcessSpawningSerialized "),
+            (typeof(ConductorLoopHandoffWindowsBreakawayFallbackTests), "ProcessSpawningSerialized ")
+        ];
+        foreach (var (testClass, expectedLane) in movedHandoffClasses)
+        {
+            var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, testClass.FullName!));
+            Assert.StartsWith(expectedLane, lane.Name, StringComparison.Ordinal);
+        }
+
         var drainCapLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(ConductorBatchLoopTestsSelfHandoffDrainCap).FullName!));
         Assert.StartsWith("Balanced ", drainCapLane.Name, StringComparison.Ordinal);
@@ -138,6 +153,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var operationParityLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(GitInProgressOperationParityTests).FullName!));
         Assert.StartsWith("Balanced ", operationParityLane.Name, StringComparison.Ordinal);
+        var inventoryScanLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ContentKeyedProjectInventoryScanTests).FullName!));
+        Assert.StartsWith("Balanced ", inventoryScanLane.Name, StringComparison.Ordinal);
         var revertedLandingRefileLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(RevertedLandingRefileIntentTests).FullName!));
         Assert.StartsWith("Balanced ", revertedLandingRefileLane.Name, StringComparison.Ordinal);

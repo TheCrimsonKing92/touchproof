@@ -50,6 +50,8 @@ internal sealed partial class OperatorIntentCoordinator
             if (intent is null) break;
             bool replayed;
             string? outcomeSummary = null;
+            string? refiledGoalId = null;
+            string? refiledEvent = null;
             try
             {
                 if (Lessons is null && intent.Verb is OperatorIntentVerbs.LessonRecord or OperatorIntentVerbs.LessonRetire or OperatorIntentVerbs.EscapeRecord)
@@ -59,7 +61,7 @@ internal sealed partial class OperatorIntentCoordinator
                     OperatorIntentVerbs.GoalCreate => ApplyGoalCreation(kernel, intent, out outcomeSummary),
                     OperatorIntentVerbs.RevertedLandingRefile =>
                         (RevertedLandingRefile ?? throw new InvalidOperationException("Reverted landing re-file intent services are unavailable."))
-                            .Apply(kernel, intent, out outcomeSummary),
+                            .Apply(kernel, intent, out outcomeSummary, out refiledGoalId, out refiledEvent),
                     OperatorIntentVerbs.MainFix =>
                         (MainFix ?? throw new InvalidOperationException("Main-fix intent services are unavailable."))
                             .Apply(kernel, intent, out outcomeSummary),
@@ -123,7 +125,10 @@ internal sealed partial class OperatorIntentCoordinator
                     ? $"Applied {intent.Verb}; tier=Mutate; replayed={replayed}."
                     : replayed ? $"Applied; recovered lesson intent {intent.Id}." : $"Applied {intent.Verb}.",
                 _utcNow()).GetAwaiter().GetResult();
-            lines.Add($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} scope=workspace result={(replayed ? "applied-recovered" : "applied")}");
+            var goalField = refiledGoalId is null ? "" : $" goal={refiledGoalId}";
+            lines.Add($"OPERATOR_INTENT id={intent.Id} verb={intent.Verb} scope=workspace result={(replayed ? "applied-recovered" : "applied")}{goalField}");
+            if (refiledEvent is not null)
+                lines.Add(refiledEvent);
         }
         return lines;
     }
