@@ -215,6 +215,33 @@ public sealed class GoalGitColdFactReaderTests
         AssertSameFacts(git.Snapshot, cold.Snapshot);
     }
 
+    [Fact]
+    public void Build_AvailableColdReaderWithFailedMergedQuery_KeepsEvidenceUnavailable()
+    {
+        using var repo = new Repository();
+        const string branch = "goal/topic";
+        repo.Git("branch", branch);
+        var tip = repo.Git("rev-parse", "refs/heads/main").Trim();
+        var calls = new List<string>();
+        GitCli.GitResult FailFirstMergedQuery(string directory, IReadOnlyList<string> args)
+        {
+            var command = string.Join(' ', args);
+            calls.Add(command);
+            return command == MergedQuery && calls.Count == 1
+                ? new GitCli.GitResult(1, branch + "\n", "Merged query failed")
+                : RunGit(directory, args);
+        }
+
+        using var index = GoalGitFactIndex.Build(repo.Root, "main", FailFirstMergedQuery,
+            coldFactReader: new GoalGitColdFactReader());
+        Assert.Equal(new[] { MergedQuery }, calls.ToArray());
+        Assert.False(index.IsAvailable);
+        Assert.Empty(index.Snapshot.MergedGoalBranches);
+        Assert.Equal(tip, index.MainSha);
+        Assert.Equal(tip, index.Snapshot.GoalBranchTips[branch]);
+        Assert.Contains(repo.Root, (IReadOnlySet<string>)index.Snapshot.RegisteredWorktreePaths);
+    }
+
     private static GitCli.GitResult RunGit(string directory, IReadOnlyList<string> arguments)
     {
         using var realGit = InProcessGitFunnel.Observe(realOnly: true);

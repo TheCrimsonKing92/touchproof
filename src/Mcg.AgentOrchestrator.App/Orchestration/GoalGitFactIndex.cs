@@ -95,12 +95,14 @@ internal sealed class GoalGitFactIndex(
 
         var coldFacts = coldFactReader?.Read(fullExecutionDirectory, integrationBranch);
         GoalGitFactIndex index;
-        if (coldFacts is GoalGitColdFactReader.Result.Available facts &&
-            ReadMergedGoalBranches() is { ExitCode: 0 } merged)
+        if (coldFacts is GoalGitColdFactReader.Result.Available facts)
         {
-            index = new GoalGitFactIndex(fullExecutionDirectory, true, facts.GoalTips, ParseLines(merged.Output),
+            var mergedResult = ReadMergedGoalBranches();
+            var mergedSucceeded = mergedResult.ExitCode == 0;
+            index = new GoalGitFactIndex(fullExecutionDirectory, true, facts.GoalTips,
+                mergedSucceeded ? ParseLines(mergedResult.Output) : EmptySet(),
                 facts.WorktreePaths.Select(NormalizePath).ToHashSet(StringComparer.OrdinalIgnoreCase), facts.IntegrationTip,
-                evidenceAvailable: true, gitRunner, branchContentStateCache, objectReaderFactory);
+                evidenceAvailable: mergedSucceeded, gitRunner, branchContentStateCache, objectReaderFactory);
         }
         else
         {
