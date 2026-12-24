@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -10,6 +11,10 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal sealed class RevertedLandingRefileApplier(
     OrchestratorWorkspace workspace, GoalCreationOperatorIntentHandler goalCreation)
 {
+    private static readonly Regex OpeningBacklogReference = new(
+        @"\A\s*\(?\s*backlog\s+([0-9a-f]{8,64})\s*\)?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     [JsonConverter(typeof(JsonStringEnumConverter<RejectionCode>))]
     internal enum RejectionCode
     {
@@ -56,10 +61,19 @@ internal sealed class RevertedLandingRefileApplier(
             {
                 File.WriteAllText(briefPath, objective);
                 IReadOnlyList<string> arguments = ["goal", "--brief-file", briefPath, "--request-key", requestKey];
-                if (source.SourceBacklogItemId is { } sourceBacklogItemId)
+                var sourceBacklogItemId = source.SourceBacklogItemId;
+                BacklogItem? backlogItem;
+                if (!string.IsNullOrWhiteSpace(sourceBacklogItemId))
+                {
                     arguments = [.. arguments, "--backlog-item", sourceBacklogItemId];
+                    backlogItem = BacklogItemIdPrefixResolver.Resolve(workspace.BacklogStorePath, sourceBacklogItemId, explicitFlag: true);
+                }
+                else
+                {
+                    var briefBacklogPrefix = OpeningBacklogReference.Match(objective).Groups[1].Value;
+                    backlogItem = BacklogItemIdPrefixResolver.Resolve(workspace.BacklogStorePath, briefBacklogPrefix, explicitFlag: false);
+                }
 
-                var backlogItem = CliCommandHandlers.ResolveSourceBacklogItem(workspace, arguments, objective);
                 if (backlogItem is not null)
                 {
                     var coverage = source.SourceBacklogCoverage ?? SourceBacklogCoverage.Full;
