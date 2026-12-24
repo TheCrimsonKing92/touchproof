@@ -37,7 +37,7 @@ internal static class FindingEvidenceArmReceiptFactory
             TryGetExecutedTestCount(arm.Checks),
             testResultPaths,
             receiptArtifacts, arm.RestoredPaths, arm.DroppedPaths, arm.NotRunSelections,
-            normalizedPaths.Count > 0 ? normalizedPaths : null);
+            normalizedPaths.Count > 0 ? normalizedPaths : null, arm.ExecutionReceipt);
     }
 
     private static IReadOnlyList<string> NormalizeFindingEvidenceTestResultPaths(IEnumerable<string> paths)

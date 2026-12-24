@@ -70,7 +70,7 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
                 (goal, owner) => RemoteFocusedEvidenceShadow.Start(scenario.Overrides, scenario.Clock, path, checks, goal, owner, default),
                 async (goal, owner, runLocal) => outcome = await RemoteFirstFocusedEvidence.RunAsync(
                     scenario.Overrides, scenario.Clock, path, checks, goal, owner, false, runLocal, default));
-            return (Assert.IsType<RemoteFirstFocusedEvidence.ArmReceipt>(outcome?.Receipt), Assert.Single(results));
+            return (Assert.IsType<RemoteFirstFocusedEvidence.ArmReceipt>(outcome?.Receipt), Assert.Single(results.Results));
         }
 
         void AssertArmReceipt(RemoteFirstFocusedEvidence.ArmReceipt receipt, AcceptanceCheckResult result, string arm)
@@ -116,7 +116,7 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
         try
         {
             var runCandidate = FocusedEvidenceExecution.BindFocusedArmRouting(routeArm, null);
-            await runCandidate(FindingEvidenceArm.Candidate, candidateSha, scenario.Root, scenario.Goal,
+            var candidate = await runCandidate(FindingEvidenceArm.Candidate, candidateSha, scenario.Root, scenario.Goal,
                 checks, coverage, null, null, null, default, executionOwner: context);
             var baseline = await RunBaselineEntryPointAsync(scenario, baselineSha, checks, coverage, () => baselineRoot,
                 FocusedEvidenceExecution.BindFocusedArmRouting(routeArm, scenario.Goal), context);
@@ -138,6 +138,16 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
             Assert.Equal(baselineRoot, Path.GetDirectoryName(arms[FindingEvidenceArm.Baseline].WorktreePath));
             Assert.Equal(FindingEvidenceArm.Baseline, baseline.Arm);
             Assert.Equal(baselineSha, baseline.Sha);
+            var candidateExecution = Assert.IsType<FindingEvidenceExecutionReceipt>(candidate.ExecutionReceipt);
+            var baselineExecution = Assert.IsType<FindingEvidenceExecutionReceipt>(baseline.ExecutionReceipt);
+            Assert.NotEqual(candidateExecution.ReceiptId, baselineExecution.ReceiptId);
+            Assert.NotEqual(candidateExecution.CommitSha, baselineExecution.CommitSha);
+            Assert.Equal(candidate.Sha, candidateExecution.CommitSha);
+            Assert.Equal(baseline.Sha, baselineExecution.CommitSha);
+            Assert.Equal(new FindingEvidenceExecutionReceipt(candidateReceipt.ReceiptId, candidateReceipt.CommitSha,
+                candidateReceipt.TreeSha), candidateExecution);
+            Assert.Equal(new FindingEvidenceExecutionReceipt(baselineReceipt.ReceiptId, baselineReceipt.CommitSha,
+                baselineReceipt.TreeSha), baselineExecution);
         }
         finally
         {
@@ -151,21 +161,28 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
             var label = arm == FindingEvidenceArm.Baseline ? "baseline" : "candidate";
             var armView = new AcceptanceRunExecutionContextView(Assert.IsAssignableFrom<IAcceptanceRunExecutionContext>(executionOwner),
                 scenario.Prefix + "-" + label, evidenceKind: label);
-            var results = await FocusedEvidenceExecution.RunRoutedChecksAsync(null, armChecks, goal, remoteGoal, armView,
-                _ => throw new InvalidOperationException($"Expected {label} evidence to run remotely."),
-                (routedGoal, routedOwner) => RemoteFocusedEvidenceShadow.Start(
-                    scenario.Overrides, scenario.Clock, path, armChecks, routedGoal, routedOwner, token),
-                async (routedGoal, routedOwner, runLocal) =>
-                {
-                    var outcome = await RemoteFirstFocusedEvidence.RunAsync(scenario.Overrides, scenario.Clock, path,
-                        armChecks, routedGoal, routedOwner, keepGoing, runLocal, token);
-                    arms.Add(arm, (path, Assert.IsType<RemoteFirstFocusedEvidence.ArmReceipt>(outcome.Receipt)));
-                    return outcome;
-                });
-            var checkResult = Assert.Single(results);
+            var result = await FocusedEvidenceExecution.RunFocusedEvidenceArmWithReceiptAsync(
+                _ => UnexpectedBaselineExecution, (_, _, _, _, _, _, _, _, _) => RunChecksAsync(),
+                _ => string.Empty, arm, sha, path, goal, armChecks, coverage, null, null, null, token,
+                keepGoing);
+            var checkResult = Assert.Single(result.Checks);
             Assert.True(checkResult.Passed, checkResult.ResultSummary ?? checkResult.OutputTail);
-            return new(arm, sha, FindingEvidenceArmDisposition.Green, Accepted: true, Passed: true,
-                "focused evidence passed", results);
+            return result;
+
+            Task<RemoteFirstFocusedEvidence.Outcome> RunChecksAsync()
+            {
+                return FocusedEvidenceExecution.RunRoutedChecksAsync(null, armChecks, goal, remoteGoal, armView,
+                    _ => throw new InvalidOperationException($"Expected {label} evidence to run remotely."),
+                    (routedGoal, routedOwner) => RemoteFocusedEvidenceShadow.Start(
+                        scenario.Overrides, scenario.Clock, path, armChecks, routedGoal, routedOwner, token),
+                    async (routedGoal, routedOwner, runLocal) =>
+                    {
+                        var batch = await RemoteFirstFocusedEvidence.RunAsync(scenario.Overrides, scenario.Clock, path,
+                            armChecks, routedGoal, routedOwner, keepGoing, runLocal, token);
+                        arms.Add(arm, (path, Assert.IsType<RemoteFirstFocusedEvidence.ArmReceipt>(batch.Receipt)));
+                        return batch;
+                    });
+            }
         }
 
         static RemoteFirstFocusedEvidence.ArmReceipt ReadArmReceipt(RemoteFirstFocusedEvidence.ArmReceipt receipt)
@@ -275,6 +292,131 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
         Assert.Equal(BaselineSha, baseline.Sha);
         Assert.Equal(FindingEvidenceArmDisposition.Green, baseline.Disposition);
         Assert.Empty(requests);
+    }
+
+    [Fact]
+    public void StoredArm_PreservesExecutionReceipt()
+    {
+        var arm = CandidateRedFindingEvidence("request", CandidateSha).Arms!.Single(a => a.Arm == FindingEvidenceArm.Baseline);
+        var execution = new FindingEvidenceExecutionReceipt("run-id", CandidateSha, "executed-tree");
+        var stored = ConductorDriver.CreateFindingEvidenceArmReceipt(arm with { Sha = BaselineSha, ExecutionReceipt = execution });
+        Assert.Equal(BaselineSha, stored.Sha);
+        Assert.Equal(execution, stored.ExecutionReceipt);
+        Assert.Equal(execution, JsonSerializer.Deserialize<FindingEvidenceArmReceipt>(JsonSerializer.Serialize(stored))!.ExecutionReceipt);
+        var legacy = JsonSerializer.Serialize(ConductorDriver.CreateFindingEvidenceArmReceipt(arm));
+        Assert.DoesNotContain("ExecutionReceipt", legacy);
+        Assert.Null(JsonSerializer.Deserialize<FindingEvidenceArmReceipt>(legacy)!.ExecutionReceipt);
+    }
+
+    [Theory]
+    [InlineData(CandidateSha, "matches candidate commit")]
+    [InlineData("  AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA  ", "matches candidate commit")]
+    [InlineData("third", "differs from baseline arm commit")]
+    [InlineData(" ", "commit is empty")]
+    [InlineData(null, "commit is empty")]
+    [InlineData(BaselineSha, null)]
+    [InlineData(" BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB ", null)]
+    public void BaselineBinding_ChecksExecutionCommit(string? commit, string? expected)
+    {
+        var arm = CandidateRedFindingEvidence("request", CandidateSha).Arms!.Single(a => a.Arm == FindingEvidenceArm.Baseline);
+        var stored = ConductorDriver.CreateFindingEvidenceArmReceipt(arm with
+        {
+            Sha = BaselineSha,
+            ExecutionReceipt = new("run-id", commit!, "tree")
+        });
+        var reason = FindingBaselineArmBinding.GetMissingReason(CandidateSha, stored);
+        if (expected is null)
+            Assert.Null(reason);
+        else
+            Assert.Contains(expected, reason);
+    }
+
+    [Theory]
+    [InlineData(FindingEvidenceArmDisposition.Green)]
+    [InlineData(FindingEvidenceArmDisposition.Red)]
+    public void CandidateBoundReceipt_RoutesConfirmedRedToDeveloper(FindingEvidenceArmDisposition baselineDisposition)
+    {
+        const string testClass = "OutsideTests";
+        const string failingTest = testClass + ".FailingMethod";
+        var root = ConductorDriverTests.CreateTempDirectory();
+        try
+        {
+            var (kernel, goal) = SoftwareGoal();
+            var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
+            var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
+            foreach (var task in goal.Tasks.Where(task => task.Id != reviewer.Id))
+                PassVerification(kernel, goal, task, hasCommittedChanges: task.Id == developer.Id);
+            var finding = EvidenceFindingWithRequest("Check the failure", "needs-baseline", classes: [testClass]);
+            FailReviewerNeedsWork(kernel, goal, reviewer, "The candidate failure needs a baseline", findings: [finding]);
+            var runs = 0;
+            var retries = new List<(TaskId TaskId, string Message)>();
+            string? escalation = null;
+            var driver = MakeDriver(
+                getPreReviewEvidenceContext: _ => NoPreReviewContext(CandidateSha),
+                focusedEvidenceAttemptCoordinator: new(Path.Combine(root, "attempts"), TrunkBranchName.Default,
+                    runInline: true, acquireStableSlotLease: (_, _) => null),
+                executionDirectory: root,
+                getLandingFileScopes: _ => [],
+                runFocusedEvidence: (_, request) =>
+                {
+                    var red = CandidateRedFindingEvidence(request, CandidateSha, failingTest);
+                    var candidate = red.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate);
+                    var baseline = red.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Baseline);
+                    if (baselineDisposition == FindingEvidenceArmDisposition.Red)
+                    {
+                        baseline = baseline with
+                        {
+                            Disposition = baselineDisposition,
+                            Passed = false,
+                            Summary = "baseline reproduced the candidate failure",
+                            Checks = [Assert.Single(candidate.Checks) with
+                            {
+                                Name = "baseline focused evidence",
+                                ArtifactsPath = @"C:\receipts\baseline",
+                                TestResultPaths = [@"C:\receipts\baseline\result.trx"]
+                            }]
+                        };
+                    }
+                    baseline = baseline with
+                    {
+                        Sha = BaselineSha,
+                        ExecutionReceipt = new("wrong-arm", CandidateSha, "tree")
+                    };
+                    return ++runs == 2 ? red with { Arms = [candidate, baseline] } : red with { Arms = [candidate] };
+                },
+                retryTaskWithRoundKind: (goalId, taskId, message, roundKind) =>
+                {
+                    retries.Add((taskId, message));
+                    return kernel.RetryTask(goalId, taskId, message, retryRoundKind: roundKind);
+                },
+                recordFindingEvidenceOutcome: (goalId, taskId, stableId, outcome, receipt) =>
+                    kernel.RecordFindingEvidenceOutcome(goalId, taskId, stableId, outcome, receipt),
+                recordFindingEvidenceRequest: (goalId, taskId, message) =>
+                    kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
+                recordFindingEvidenceRequestDispositions: (goalId, taskId, dispositions) =>
+                    kernel.RecordFindingEvidenceRequestDispositions(goalId, taskId, dispositions),
+                writeEscalation: (_, _, message) => escalation = message);
+            driver.FindingEvidenceRequestReceiptRecorder = (goalId, taskId, receipt, message) =>
+                kernel.RecordFindingEvidenceRequest(goalId, taskId, receipt, message);
+
+            driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+
+            Assert.Equal(3, runs);
+            var absence = Assert.Single(goal.Timeline, evt =>
+                evt.FindingEvidenceRequest?.Decision == FindingEvidenceRequestReceiptDecision.BaselineArmAbsent);
+            Assert.Contains("execution receipt wrong-arm commit matches candidate commit", absence.Message);
+            Assert.Contains(goal.Timeline, evt =>
+                evt.FindingEvidenceRequest?.Decision == FindingEvidenceRequestReceiptDecision.CandidateRerunRed);
+            var retry = Assert.Single(retries);
+            Assert.Equal(developer.Id, retry.TaskId);
+            Assert.StartsWith("ACTIONABLE_CANDIDATE_RED ", retry.Message, StringComparison.Ordinal);
+            Assert.Contains("Baseline unavailable;", retry.Message);
+            Assert.Null(escalation);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     private static (bool Accepted, IReadOnlyList<FindingEvidenceArmReceipt> Arms,
