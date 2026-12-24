@@ -26,23 +26,12 @@ internal static class HostAttributionTrim
         if (!dropped && skip == 0)
             return;
 
-        write ??= AtomicFile.Write;
-        var copied = false;
-        try
+        write ??= Publish;
+        write(path, stream =>
         {
-            write(path, stream =>
-            {
-                using (var writer = new StreamWriter(stream, leaveOpen: true))
-                    Scan(writer);
-                copied = true;
-            });
-        }
-        catch (IOException error) when (copied && OperatingSystem.IsWindows() &&
-            (error.HResult & 0xFFFF) is 5 or 32 or 33)
-        {
-            // A reader can block replacement after AtomicFile's retries. The next hourly trim retries.
-            return;
-        }
+            using var writer = new StreamWriter(stream, leaveOpen: true);
+            Scan(writer);
+        });
 
         void Scan(StreamWriter? writer)
         {
@@ -151,6 +140,24 @@ internal static class HostAttributionTrim
             }
             if (length > 0)
                 FinishLine();
+        }
+    }
+
+    internal static void Publish(string path, Action<Stream> copy)
+    {
+        var copied = false;
+        try
+        {
+            AtomicFile.Write(path, stream =>
+            {
+                copy(stream);
+                copied = true;
+            });
+        }
+        catch (IOException error) when (copied && OperatingSystem.IsWindows() &&
+            (error.HResult & 0xFFFF) is 5 or 32 or 33)
+        {
+            // A reader can block replacement after AtomicFile's retries. The next hourly trim retries.
         }
     }
 

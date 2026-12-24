@@ -24,7 +24,7 @@ public sealed class HostAttributionTrimTests : IDisposable
     private static string Row(DateTimeOffset time, int pid = 1) =>
         JsonSerializer.Serialize(Sample(time, pid), Options);
 
-    private static IEnumerable<string> Reference(IEnumerable<string> lines)
+    private static IEnumerable<string> Reference(IEnumerable<string> lines, DateTimeOffset cutoff)
     {
         var queue = new Queue<string>();
         const string prefix = "{\"observedAt\":\"";
@@ -38,16 +38,16 @@ public sealed class HostAttributionTrimTests : IDisposable
         }
         return queue;
 
-        static bool Recent(string line)
+        bool Recent(string line)
         {
             if (!line.StartsWith(prefix, StringComparison.Ordinal))
-                return HostAttributionStore.Parse(line)?.ObservedAt >= Cutoff;
+                return HostAttributionStore.Parse(line)?.ObservedAt >= cutoff;
             var end = line.AsSpan(prefix.Length).IndexOf('"');
             if (end <= 0)
                 return false;
             try
             {
-                return JsonSerializer.Deserialize<DateTimeOffset>(line.AsSpan(prefix.Length - 1, end + 2)) >= Cutoff;
+                return JsonSerializer.Deserialize<DateTimeOffset>(line.AsSpan(prefix.Length - 1, end + 2)) >= cutoff;
             }
             catch (JsonException)
             {
@@ -65,7 +65,7 @@ public sealed class HostAttributionTrimTests : IDisposable
         new HostAttributionStore(Ledger).Append(sample);
         var actual = SharedJsonlFile.ReadAllLines(Ledger);
         Assert.Equal(3, HostAttributionStore.Read(Ledger).Last().ConductorPid);
-        Assert.Equal(Reference(seed.Append(Row(sample.ObservedAt, 3))), actual);
+        Assert.Equal(Reference(seed.Append(Row(sample.ObservedAt, 3)), Cutoff), actual);
     }
 
     [Theory]
@@ -93,7 +93,7 @@ public sealed class HostAttributionTrimTests : IDisposable
         File.WriteAllText(Ledger, string.Join("\r\n", lines) + "\rfoo\n" + row, Encoding.UTF8);
         using (var file = new FileStream(Ledger, FileMode.Append))
             file.WriteByte(0xff);
-        var expected = Reference(SharedJsonlFile.ReadLines(Ledger));
+        var expected = Reference(SharedJsonlFile.ReadLines(Ledger), Cutoff);
         HostAttributionTrim.Run(Ledger, Cutoff, bufferSize: bufferSize);
         Assert.Equal(expected, SharedJsonlFile.ReadAllLines(Ledger));
     }
@@ -110,7 +110,7 @@ public sealed class HostAttributionTrimTests : IDisposable
                 writer.WriteLine("{\"observedAt\":\"2026-12-10T00:00:00Z\",\"id\":" + i + "}");
             }
         }
-        var expected = Reference(SharedJsonlFile.ReadLines(Ledger));
+        var expected = Reference(SharedJsonlFile.ReadLines(Ledger), Cutoff);
         HostAttributionTrim.Run(Ledger, Cutoff);
         Assert.Equal(expected, SharedJsonlFile.ReadAllLines(Ledger));
     }
@@ -133,7 +133,7 @@ public sealed class HostAttributionTrimTests : IDisposable
         File.WriteAllLines(Ledger, new[] { "expired", Row(Cutoff) });
         var original = File.ReadAllBytes(Ledger);
         var failure = new IOException("Interrupted copy", unchecked((int)0x80070005));
-        void Interrupt(string path, Action<Stream> copy) => AtomicFile.Write(path, stream =>
+        void Interrupt(string path, Action<Stream> copy) => HostAttributionTrim.Publish(path, stream =>
         {
             copy(stream);
             Assert.InRange(stream.Length, 1L, original.LongLength - 1);
@@ -169,12 +169,12 @@ public sealed class HostAttributionTrimTests : IDisposable
             var deferred = File.ReadAllBytes(Ledger).AsSpan().SequenceEqual(intact);
             if (blockReplacement)
                 Assert.True(deferred);
-            AssertRows(deferred ? appended : Reference(appended));
+            AssertRows(deferred ? appended : Reference(appended, Cutoff));
         }
 
         var later = now.AddHours(2);
         store.Append(Sample(later, 12));
-        AssertRows(Reference(appended.Append(Row(later, 12))));
+        AssertRows(Reference(appended.Append(Row(later, 12)), later.AddDays(-7)));
 
         void WriteWithReader(string path, Action<Stream> copy)
         {
@@ -183,7 +183,7 @@ public sealed class HostAttributionTrimTests : IDisposable
                 ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
                 : null;
             blockNextWrite = false;
-            AtomicFile.Write(path, copy);
+            HostAttributionTrim.Publish(path, copy);
         }
 
         void AssertRows(IEnumerable<string> expected)
