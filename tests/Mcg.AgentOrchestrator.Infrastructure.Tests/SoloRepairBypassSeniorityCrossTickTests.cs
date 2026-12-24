@@ -217,13 +217,14 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
     }
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
-    public async Task SeniorReleasedBySoloReplay_StillNamesBlockingSeniorForWaitingTrain()
+    public async Task SeniorReleasedBySoloReplay_StillNamesBlockingSeniorForUnobservedTrain()
     {
         await using var scenario = new Scenario(enableTrains: true, enableReceiptJournal: true);
         var first = scenario.StartProtection();
         var second = scenario.EnableTrainWith(first);
         scenario.PassRecheck();
         scenario.SeedPassedReceipt(scenario.Oldest);
+        // The train override skips selection, so this receipt still needs the fallback decline.
         var receipt = scenario.SeedWaitingTrain(first, second);
 
         var lines = scenario.Tick();
