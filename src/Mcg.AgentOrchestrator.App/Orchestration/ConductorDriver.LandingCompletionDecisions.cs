@@ -105,12 +105,12 @@ internal sealed partial class ConductorDriver
             decision.EscalationKind, decision.ToRecord());
     }
 
-    private ConductorAdvanceResult CreateLandingMutationCompletionHold(
-        Goal goal, string goalPrefix, ConductorAutonomyPolicy policy, AcceptanceVerificationSummary acceptance, string mutationBlockReason)
+    private ConductorAdvanceResult CreateLandingMutationCompletionHold(Goal goal, string goalPrefix, ConductorAutonomyPolicy policy,
+        AcceptanceVerificationSummary acceptance, string mutationBlockReason, ConductorHoldOwner owner)
     {
         var decision = LandingCompletionPolicy.Evaluate(ObserveLandingCompletion(acceptance) with { MutationBlockReason = mutationBlockReason });
         return MakeResult(goal.Id.Value, goalPrefix, policy,
-            new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, decision.Reason) { Decision = decision.ToRecord() });
+            new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, decision.Reason) { Owner = owner, Decision = decision.ToRecord() });
     }
 
     // Single landing-result mapping seam shared with the next landing-decision slice.

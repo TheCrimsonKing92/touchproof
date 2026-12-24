@@ -3,7 +3,8 @@ using static Mcg.AgentOrchestrator.App.OwnerConsole.OwnerEventFields;
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
 // One session's evidence reads and supersession sequence, shared by startup and refresh.
-internal sealed class OwnerActivityEvidenceLoader(Func<OwnerConductEvent, OwnerActivityTestEvidence?>? read)
+internal sealed class OwnerActivityEvidenceLoader(Func<OwnerConductEvent, OwnerActivityTestEvidence?>? read,
+    Func<OwnerConductEvent, OwnerJointGateEvidenceStore.Observation>? observe = null)
 {
     private long _sequence;
     private readonly OwnerActivityEvidenceCache _cache = new();
@@ -16,8 +17,14 @@ internal sealed class OwnerActivityEvidenceLoader(Func<OwnerConductEvent, OwnerA
         IEnumerable<OwnerConductEvent> events)
     {
         var resolved = new Dictionary<OwnerConductEvent, OwnerActivityTestEvidence?>();
-        if (read is not null)
-            foreach (var item in events.Where(NeedsEvidence).Distinct()) resolved.Add(item, _cache.Read(item, read));
+        if (read is null && observe is null) return resolved;
+        foreach (var item in events.Where(NeedsEvidence).Distinct())
+        {
+            if (observe is not null && item.EventKind is "acceptance" or "canary-gate")
+                resolved.Add(item, _cache.Observe(item, observe));
+            else if (read is not null)
+                resolved.Add(item, _cache.Read(item, read));
+        }
         return resolved;
     }
 

@@ -53,6 +53,7 @@ internal sealed class OwnerJointGateEvidenceStore(
     internal sealed class SourceSnapshot
     {
         private readonly List<Stamp?> _files = [];
+        private (string Root, string Prefix, string[] Paths)? _attemptDirectories;
         private string[]? _trainFiles;
         internal string? TrainDirectory { get; set; }
 
@@ -65,19 +66,41 @@ internal sealed class OwnerJointGateEvidenceStore(
 
         internal string[] TrainFiles() => _trainFiles = Listing(TrainDirectory!);
 
+        internal string[] Directories(string root, string prefix)
+        {
+            var paths = AttemptDirectories(root, prefix);
+            _attemptDirectories = (root, prefix, paths);
+            return paths;
+        }
+
+        internal void Invalidate() => _files.Add(null);
+
         internal bool Matches()
         {
             try
             {
                 return _files.All(stamp => stamp is not null && stamp == Stamp.Read(stamp.Path)) &&
                     (TrainDirectory is null || (_trainFiles is not null &&
-                        _trainFiles.SequenceEqual(Listing(TrainDirectory), StringComparer.Ordinal)));
+                        _trainFiles.SequenceEqual(Listing(TrainDirectory), StringComparer.Ordinal))) &&
+                    (_attemptDirectories is not { } attempts || attempts.Paths.SequenceEqual(
+                        AttemptDirectories(attempts.Root, attempts.Prefix), StringComparer.Ordinal));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
         }
 
         private static string[] Listing(string directory) => Directory.Exists(directory)
             ? Directory.EnumerateFiles(directory, "*.trx").Order(StringComparer.Ordinal).ToArray() : [];
+
+        private static string[] AttemptDirectories(string root, string prefix)
+        {
+            try
+            {
+                return Directory.EnumerateDirectories(root).Where(path =>
+                    Path.GetFileName(path).StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    .Order(StringComparer.Ordinal).ToArray();
+            }
+            catch (DirectoryNotFoundException) { return []; }
+        }
 
         private sealed record Stamp(string Path, long Length, DateTime LastWriteTimeUtc)
         {
