@@ -60,6 +60,7 @@ public interface IGoalLifecycleEventWriter
     void AppendGoalEscalated(GoalId goalId, GoalLifecycleState state, GoalStatus status, string reason, string source) =>
         AppendGoalEscalated(goalId, state, reason, source);
     void AppendGoalEvictedFromConductor(GoalId goalId, GoalStatus status, string trigger) { }
+    void AppendGoalLandingReverted(GoalId goalId, string failedLandingCommit, string revertCommit, GoalId replacementGoalId) { }
     void AppendCleanedUp(GoalId goalId);
     void AppendProgressiveReviewGlanceReceipt(
         GoalId goalId,

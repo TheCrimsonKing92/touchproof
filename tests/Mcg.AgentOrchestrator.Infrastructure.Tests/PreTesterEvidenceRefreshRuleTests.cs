@@ -1,5 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Pure rule and scenario-owned kernel; parallel-safe.
 public sealed class PreTesterEvidenceRefreshRuleTests

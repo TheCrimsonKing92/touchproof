@@ -414,7 +414,8 @@ public sealed class MergeTrainAcceptanceStore
         return decision.State.Stage == Stage.Passed;
     }
 
-    internal (IReadOnlySet<Generation> Waiting, IReadOnlyList<Generation> Prepared) ReconcilePassedReceipts(
+    internal (IReadOnlySet<Generation> Waiting, IReadOnlyList<Generation> Prepared,
+        IReadOnlyList<(string Train, Generation Generation)> Expired) ReconcilePassedReceipts(
         Guid pass, IReadOnlySet<Generation> activeHolds)
     {
         using var connection = Open();
@@ -441,6 +442,7 @@ public sealed class MergeTrainAcceptanceStore
                     waiting.Add((reader.GetString(0), dto));
             }
         }
+        var expired = new List<(string, Generation)>();
         var stillWaiting = new HashSet<Generation>();
         var now = _clock.GetUtcNow();
         foreach (var (train, dto) in waiting)
@@ -450,9 +452,27 @@ public sealed class MergeTrainAcceptanceStore
                 new WaitTick(pass, activeHolds.Contains(generation)), now);
             WriteDisposition(connection, transaction, train, dto, decision, now);
             if (decision.State.Stage == Stage.Passed) stillWaiting.Add(generation);
+            if (decision.Invalidation == MergeTrainInvalidationReason.UnusedPassedExpired)
+                expired.Add((train, generation));
         }
         transaction.Commit();
-        return (stillWaiting, prepared);
+        return (stillWaiting, prepared, expired);
+    }
+
+    internal IReadOnlyList<MergeTrainReceipt> ReadWaitingPassedReceipts()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT r.payload_json FROM merge_train_receipts r
+            LEFT JOIN merge_train_landings l ON l.train_id=r.train_id
+            WHERE {PassReconciliationPredicate} AND l.train_id IS NULL;
+            """;
+        using var reader = command.ExecuteReader();
+        var waiting = new List<MergeTrainReceipt>();
+        while (reader.Read())
+            waiting.Add(FromDto(JsonSerializer.Deserialize<ReceiptDto>(reader.GetString(0), JsonOptions)!));
+        return waiting;
     }
 
     public IReadOnlyList<MergeTrainReceipt> ReadReceiptsSince(DateTimeOffset since)

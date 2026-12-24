@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static RecurringUnrelatedTestRuleTests;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: fake stores, clocks and driver effects are owned by each test.
 public sealed class RecurringUnrelatedTestDispositionTests

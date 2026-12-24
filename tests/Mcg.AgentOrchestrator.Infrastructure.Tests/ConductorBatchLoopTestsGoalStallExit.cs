@@ -193,7 +193,7 @@ public sealed class ConductorBatchLoopTestsGoalStallExit : ConductorBatchLoopTes
                 .ToArray()
         });
         kernel.MarkKnownDependencyGoalStatuses([
-            new KeyValuePair<GoalId, string>(dependencyId, GoalStatus.Parked.ToString())
+            new KeyValuePair<GoalId, string>(dependencyId, GoalStatus.WaitingForHuman.ToString())
         ]);
 
         var summary = new ConductorBatchLoop().Run(

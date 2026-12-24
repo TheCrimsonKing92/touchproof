@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: each case owns its in-memory kernel and clock; driver I/O uses injected callbacks.
 public sealed class ReviewerAdvisoryAnchorMoveRoundSalvageTests

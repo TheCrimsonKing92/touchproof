@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe. Dispatch and focused execution are faked, and evidence files use a private directory.
 public sealed class TesterDeveloperOwnedFindingRouteTests

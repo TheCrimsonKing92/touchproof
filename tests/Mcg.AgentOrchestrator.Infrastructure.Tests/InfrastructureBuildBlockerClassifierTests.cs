@@ -1,5 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // In-memory kernels and typed observations only; no filesystem or child processes.
 public sealed class InfrastructureBuildBlockerClassifierTests
