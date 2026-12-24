@@ -71,11 +71,13 @@ internal sealed class BoardFillCliGoalIntake(
             System.IO.File.WriteAllText(briefPath, source.Objective);
             IReadOnlyList<string> arguments = ["goal", "--brief-file", briefPath, "--request-key", requestKey];
             if (!string.IsNullOrWhiteSpace(source.BacklogItemId))
-                arguments = [.. arguments, "--backlog-item", source.BacklogItemId];
+            {
+                var coverage = source.Coverage ?? SourceBacklogCoverage.Full;
+                arguments = [.. arguments, "--backlog-item", source.BacklogItemId,
+                    "--backlog-coverage", coverage.ToString().ToLowerInvariant()];
+            }
 
             var backlogItem = CliCommandHandlers.ResolveSourceBacklogItem(workspace, arguments, source.Objective);
-            if (backlogItem is not null)
-                arguments = [.. arguments, "--backlog-coverage", source.Coverage.ToString().ToLowerInvariant()];
 
             var portfolio = System.IO.File.Exists(workspace.PortfolioStorePath)
                 ? PortfolioStore.OpenReadOnly(workspace.PortfolioStorePath)

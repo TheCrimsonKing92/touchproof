@@ -19,7 +19,7 @@ internal interface IRevertedLandingGoalIntake
 }
 
 internal sealed record RevertedLandingIntakeSource(string GoalId, string Objective, string? BacklogItemId,
-    SourceBacklogCoverage Coverage);
+    SourceBacklogCoverage? Coverage);
 
 internal sealed record BoardFillIntakeRequest(string DraftId, string BriefPath, string BacklogItemId,
     string Coverage = "full")

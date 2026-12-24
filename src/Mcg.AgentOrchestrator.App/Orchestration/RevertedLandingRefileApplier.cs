@@ -42,8 +42,7 @@ internal sealed class RevertedLandingRefileApplier(
                 var source = ResolveSource(kernel, payload.RevertedGoalPrefix);
                 var objective = source.Objective + "\n\n## Reusable commits" +
                     string.Concat(payload.ReusableCommits.Select(commit => $"\n- {commit}"));
-                return new(source.Id.Value, objective, source.SourceBacklogItemId,
-                    source.SourceBacklogCoverage ?? SourceBacklogCoverage.Full);
+                return new(source.Id.Value, objective, source.SourceBacklogItemId, source.SourceBacklogCoverage);
             }, out summary);
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)

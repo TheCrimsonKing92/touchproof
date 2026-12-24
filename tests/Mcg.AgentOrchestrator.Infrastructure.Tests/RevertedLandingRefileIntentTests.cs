@@ -97,20 +97,18 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
     }
 
     [Theory]
-    [InlineData(false, SourceBacklogCoverage.Slice, true, true)]
-    [InlineData(true, SourceBacklogCoverage.Full, true, true)]
-    [InlineData(false, null, true, true)]
-    [InlineData(false, SourceBacklogCoverage.Slice, false, true)]
-    [InlineData(false, null, true, false)]
+    [InlineData(false, SourceBacklogCoverage.Slice, true)]
+    [InlineData(true, SourceBacklogCoverage.Full, true)]
+    [InlineData(false, null, true)]
+    [InlineData(false, SourceBacklogCoverage.Slice, false)]
     public async Task Apply_UsesCompletedBriefAndOrdinaryEpicAndRecordsNewGoalId(
-        bool emptyReusableCommits, SourceBacklogCoverage? sourceCoverage, bool briefNamesBacklogItem, bool recordedBacklogLink)
+        bool emptyReusableCommits, SourceBacklogCoverage? sourceCoverage, bool briefNamesBacklogItem)
     {
         using var root = new TemporaryDirectory();
         var workspace = CreateRefinedWorkspace(root.Path);
         var (backlogBrief, itemId, intakeEpicId) = await SeedBacklogBrief(workspace);
         var brief = briefNamesBacklogItem ? backlogBrief : Objective;
-        var repository = await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)],
-            recordedBacklogLink ? (itemId, sourceCoverage) : null);
+        var repository = await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)], (itemId, sourceCoverage));
         var sourceBefore = Assert.IsType<GoalSnapshot>(await repository.LoadGoalAsync(new GoalId(SourceId)));
         // Ordinary sibling filing checks the landing journal for a Completed full-coverage owner.
         GoalOperationJournal.Completed(workspace.ExecutionDirectory, Goal.FromSnapshot(sourceBefore),
@@ -145,6 +143,28 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         Assert.Equal(sourceCoverage, source.SourceBacklogCoverage);
         Assert.Equal(2, (await repository.ListGoalIdStatusesAsync()).Count);
         Assert.Empty(await store.ListUnfinishedByVerbAsync(OperatorIntentScopes.Workspace, OperatorIntentVerbs.GoalCreate));
+    }
+
+    [Fact]
+    public async Task Apply_BriefOnlyBacklogReferenceDoesNotClaimCoverage()
+    {
+        using var root = new TemporaryDirectory();
+        var workspace = CreateRefinedWorkspace(root.Path);
+        var (brief, _, _) = await SeedBacklogBrief(workspace);
+        var repository = await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)]);
+        var store = OpenInbox(workspace);
+        var intent = QueueRefile(store, SourcePrefix, []);
+        var working = new AgentOrchestratorKernel();
+
+        using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
+        Assert.Contains("result=rejected", Assert.Single(CreateCoordinator(workspace).ExecuteWorkspacePending(working)),
+            StringComparison.Ordinal);
+        var rejected = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
+        Assert.Contains("A source backlog item link requires --backlog-coverage full or slice.", rejected.Outcome,
+            StringComparison.Ordinal);
+        Assert.Empty(working.Goals);
+        Assert.Equal(SourceId, Assert.Single(await repository.ListGoalIdStatusesAsync()).Id);
     }
 
     [Theory]
@@ -246,8 +266,9 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
     {
         using var root = new TemporaryDirectory();
         var workspace = CreateRefinedWorkspace(root.Path);
-        var (brief, _, _) = await SeedBacklogBrief(workspace);
-        var repository = await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)]);
+        var (brief, itemId, _) = await SeedBacklogBrief(workspace);
+        var repository = await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)],
+            (itemId, SourceBacklogCoverage.Slice));
         var store = OpenInbox(workspace);
         var intent = QueueRefile(store, SourcePrefix, ["reusable"]);
         var working = new AgentOrchestratorKernel();
