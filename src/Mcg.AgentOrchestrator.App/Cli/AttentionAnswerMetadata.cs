@@ -31,7 +31,7 @@ internal static class AttentionAnswerMetadata
                 continue;
             }
             if (reason is not null || file is not null)
-                throw new ArgumentException("Specify only one --reason or --reason-file.");
+                throw new ArgumentException("Use --supersede with exactly one of --reason or --reason-file.");
             if (equals < 0 && (index + 1 == parts.Count || parts[index + 1].StartsWith("--", StringComparison.Ordinal)))
                 throw new ArgumentException($"{flag} requires a value with --supersede.");
             var value = equals < 0 ? parts[++index] : part[(equals + 1)..];
