@@ -371,6 +371,8 @@ public sealed record FindingEvidenceOutcome(
     [property: JsonPropertyName("decision_reason")] string? DecisionReason = null,
     [property: JsonPropertyName("source_receipt_ids")] IReadOnlyList<string>? SourceReceiptIds = null);
 
+public sealed record FindingEvidenceExecutionReceipt(string ReceiptId, string CommitSha, string TreeSha);
+
 public sealed record FindingEvidenceArmReceipt(
     FindingEvidenceArm Arm,
     string Sha,
@@ -386,7 +388,8 @@ public sealed record FindingEvidenceArmReceipt(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? RestoredPaths = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? DroppedPaths = null,
     IReadOnlyList<FindingEvidenceSelection>? NotRunSelections = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? NormalizedTestResultPaths = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? NormalizedTestResultPaths = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FindingEvidenceExecutionReceipt? ExecutionReceipt = null)
 {
     public IReadOnlyList<FindingEvidenceSelection> NotRunSelections { get; init; } = NotRunSelections ?? [];
 }

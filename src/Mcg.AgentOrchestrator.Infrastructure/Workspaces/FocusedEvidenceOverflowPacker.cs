@@ -233,7 +233,7 @@ internal static class FocusedEvidenceOverflowPacker
 
 internal static class FocusedEvidenceLaneExecution
 {
-    internal static Task<IReadOnlyList<AcceptanceCheckResult>> RunFocusedEvidenceChecksAsync(
+    internal static async Task<RemoteFirstFocusedEvidence.Outcome> RunFocusedEvidenceChecksAsync(
         GoalAcceptanceVerifier verifier,
         AcceptanceFocusedRunBinding? binding,
         string worktreePath,
@@ -270,9 +270,9 @@ internal static class FocusedEvidenceLaneExecution
                 executionOwner).ConfigureAwait(false)).Results;
 
         if (explicitLanes)
-            return RunLocal(focusedChecks);
+            return new(await RunLocal(focusedChecks).ConfigureAwait(false));
 
-        return FocusedEvidenceExecution.RunRoutedChecksAsync(
+        return await FocusedEvidenceExecution.RunRoutedChecksAsync(
             binding, focusedChecks, goalId, remoteRoutingGoalId, executionOwner,
             RunLocal,
             (routingGoalId, owner) => RemoteFocusedEvidenceShadow.Start(
@@ -282,7 +282,7 @@ internal static class FocusedEvidenceLaneExecution
                 cancellationToken, releaseExecutionLock,
                 runTakeoverLocal: async (check, token, claim, superseded) => (await verifier.RunCheckWithPartitionVerdictCacheAsync(
                     check, null, worktreePath, goalId, stableSlotIndex, stableSlotLease, dotnetTestBuildPhase, token,
-                    claimExecution: claim, executionSuperseded: superseded).ConfigureAwait(false)).Result));
+                    claimExecution: claim, executionSuperseded: superseded).ConfigureAwait(false)).Result)).ConfigureAwait(false);
     }
 
     internal static bool IsParallelFocusedEvidenceCheck(AcceptanceManifestCheck check) =>
