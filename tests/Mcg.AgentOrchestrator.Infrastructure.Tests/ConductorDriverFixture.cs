@@ -326,13 +326,13 @@ public class ConductorDriverFixture
 
     private static string ReadGit(string workingDirectory, params string[] args)
     {
-        var result = GitCli.Run(workingDirectory, args);
+        var result = InfrastructureTestSupport.RunGitProbe(workingDirectory, args);
         if (!result.Succeeded)
         {
-            throw new InvalidOperationException($"git {string.Join(' ', args)} failed: {result.Error}");
+            throw new InvalidOperationException($"git {string.Join(' ', args)} failed: {result.StandardError}");
         }
 
-        return result.Output.Trim();
+        return result.StandardOutput.Trim();
     }
 
     internal sealed record SeededGitRepository(string WorkingDirectory, string Head) : IDisposable
