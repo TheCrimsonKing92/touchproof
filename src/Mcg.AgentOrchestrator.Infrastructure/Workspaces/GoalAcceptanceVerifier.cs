@@ -213,7 +213,7 @@ public sealed record FocusedEvidenceArmRunResult(
     [property: System.Text.Json.Serialization.JsonConverter(typeof(FindingEvidenceRevertPathsRejectionJsonConverter))]
     FindingEvidenceRevertPathsRejection? RevertPathsRejection = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? RestoredPaths = null, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? DroppedPaths = null,
-    IReadOnlyList<FindingEvidenceSelection>? NotRunSelections = null);
+    IReadOnlyList<FindingEvidenceSelection>? NotRunSelections = null, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FindingEvidenceExecutionReceipt? ExecutionReceipt = null);
 
 public interface IGoalAcceptanceVerifier
 {
@@ -1173,7 +1173,7 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         IAcceptanceRunExecutionContext? executionOwner = null,
         bool armContextApplied = false,
         GoalId? remoteRoutingGoalId = null) =>
-        FocusedEvidenceExecution.RunFocusedEvidenceArmAsync(
+        FocusedEvidenceExecution.RunFocusedEvidenceArmWithReceiptAsync(
             armContext => FocusedEvidenceExecution.BindFocusedArmRouting(
                 new GoalAcceptanceVerifier(this, armContext).RunFocusedEvidenceArmAsync, remoteRoutingGoalId),
             (path, checks, buildGoalId, slotIndex, lease, environment, token, keepGoing, owner) =>
