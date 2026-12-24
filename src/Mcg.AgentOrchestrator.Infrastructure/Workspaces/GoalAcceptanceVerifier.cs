@@ -572,9 +572,9 @@ public sealed partial class GoalAcceptanceVerifier : IGoalAcceptanceVerifier
         phaseAccountant.TransitionTo(AcceptanceGatePhaseNames.PlanConstruction);
         var shardCoreBudget =
             _testOverrides.ResolveShardCoreBudgetForTests?.Invoke() ?? Math.Max(1, Environment.ProcessorCount / 2);
-        var shardConcurrencyBudget = Math.Min(
-            engineSettings.MaxConcurrentShards,
-            shardCoreBudget);
+        var shardConcurrencyBudget = AcceptanceShardConcurrencyBudget.Resolve(
+            engineSettings.MaxConcurrentShards, shardCoreBudget,
+            AcceptanceShardConcurrencyBudget.HalfHostFromEnvironment());
         var selectedExecution = await AcceptanceSelectedExecutionSession.CreateAsync(engineSettings, worktreePath, changedFiles,
             executionOwner.AttributionLaneScope is not null, _testOverrides, executionOwner.ProjectHomeDirectory, executionOwner.GateTestObligationSelectors, IntegrationBranch).ConfigureAwait(false);
         var effectivePlan = CreateEffectiveGatePlan(worktreePath, changedFiles, engineSettings,
