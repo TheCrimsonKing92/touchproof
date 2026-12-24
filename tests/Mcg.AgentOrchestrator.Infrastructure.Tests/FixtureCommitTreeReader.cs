@@ -13,10 +13,56 @@ internal static class FixtureCommitTreeReader
             (basis.Length is 40 or 64 && basis.All(Uri.IsHexDigit)) ||
             !FixtureRefFileReader.TryRead(repository, basis, out var commit)) return false;
 
-        // The shared loose-object resolver follows commondir, checks object sizes and hashes,
-        // and rejects replacements. Prove the type first since Git also peels a tree to itself.
-        return GitRefFileResolver.TryResolve(repository, commit + "^{commit}", out var verified) &&
-               verified == commit &&
-               GitRefFileResolver.TryResolve(repository, commit + suffix, out treeId);
+        try
+        {
+            if (GitPathQuery.RefusingEnvironmentVariables.Any(name => Environment.GetEnvironmentVariable(name) is not null))
+                return false;
+
+            var common = Path.Combine(repository, ".git");
+            if (File.Exists(common))
+            {
+                var pointer = File.ReadAllText(common).TrimEnd();
+                if (!pointer.StartsWith("gitdir: ", StringComparison.Ordinal)) return false;
+                var git = Path.GetFullPath(pointer[8..], repository);
+                common = Path.GetFullPath(File.ReadAllText(Path.Combine(git, "commondir")).TrimEnd(), git);
+            }
+
+            if (Directory.Exists(Path.Combine(common, "refs", "replace")) ||
+                File.Exists(Path.Combine(common, "info", "grafts")) ||
+                !GitRevisionReader.TryReadPackedRefs(common, out var packed) ||
+                packed.Any(entry => entry.Name.StartsWith("refs/replace/", StringComparison.Ordinal))) return false;
+
+            // The object reader checks the decompressed type, size and content hash.
+            var objects = Path.Combine(common, "objects");
+            const int limit = 1_048_576;
+            if (!GitRefFileResolver.TryReadLooseObjectInStore(objects, commit, "commit", limit, out var bytes))
+                return false;
+
+            var end = bytes.AsSpan().IndexOf("\n\n"u8);
+            if (end < 0) return false;
+            var headers = System.Text.Encoding.ASCII.GetString(bytes, 0, end).Split('\n');
+            if (!headers[0].StartsWith("tree ", StringComparison.Ordinal)) return false;
+            var id = headers[0][5..];
+            if (id.Length != commit.Length || !id.All(Uri.IsHexDigit)) return false;
+
+            var index = 1;
+            while (index < headers.Length && headers[index].StartsWith("parent ", StringComparison.Ordinal))
+            {
+                var parent = headers[index++][7..];
+                if (parent.Length != commit.Length || !parent.All(Uri.IsHexDigit)) return false;
+            }
+            if (headers.Length != index + 2 ||
+                !headers[index].StartsWith("author ", StringComparison.Ordinal) ||
+                !headers[index + 1].StartsWith("committer ", StringComparison.Ordinal) ||
+                !GitRefFileResolver.TryReadLooseObjectInStore(objects, id, "tree", limit, out _)) return false;
+
+            treeId = id;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                                      ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
     }
 }
