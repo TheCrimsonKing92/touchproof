@@ -62,7 +62,7 @@ public sealed class MultiRepositoryLandingStaleBaseTests
         using var fixture = new MultiRepositoryAcceptanceGateFixture();
         var home = fixture.Repositories.Home;
         var other = fixture.Repositories.Crosswalk;
-        var beforeTree = other.Git("rev-parse", "main^{tree}");
+        var beforeTree = other.ReadTree("main^{tree}");
         string? moved = null;
         using var git = LandingExecutor.UseGitRunner((root, args) =>
         {
@@ -83,7 +83,7 @@ public sealed class MultiRepositoryLandingStaleBaseTests
         Assert.Equal(MultiRepositoryLandingFailedHold.Kind, hold.Decision!.DiscriminatingEvidence);
         Assert.Contains("default: integration branch moved after preflight", hold.Reason);
         Assert.Equal(moved, FixtureRefFileReader.Read(home.CheckoutPath, "main"));
-        Assert.Equal(beforeTree, other.Git("rev-parse", "main^{tree}"));
+        Assert.Equal(beforeTree, other.ReadTree("main^{tree}"));
         Assert.Equal(0, fixture.LandingCalls);
     }
 }
