@@ -11,11 +11,6 @@ internal static class PlannerEvidenceBriefSection
         if (plannerEvidenceLines.Count > 0)
         {
             plannerEvidenceLines.Insert(0, "## Independent Planner Evidence Requirements");
-            if (compact)
-            {
-                var goalPrefix = goal.Id.Value[..Math.Min(8, goal.Id.Value.Length)];
-                plannerEvidenceLines.Insert(1, $"Resolve evidence ids with planner-evidence {goalPrefix}.");
-            }
             plannerEvidenceLines.Add("Historical answers authorize only their bound requirement; future requirements do not block active work.");
         }
         return plannerEvidenceLines;
