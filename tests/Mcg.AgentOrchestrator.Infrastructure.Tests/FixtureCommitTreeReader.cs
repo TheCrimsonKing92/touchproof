@@ -15,7 +15,9 @@ internal static class FixtureCommitTreeReader
 
         try
         {
-            if (GitPathQuery.RefusingEnvironmentVariables.Any(name => Environment.GetEnvironmentVariable(name) is not null))
+            if (GitPathQuery.RefusingEnvironmentVariables.Any(name => Environment.GetEnvironmentVariable(name) is not null) ||
+                Environment.GetEnvironmentVariable("GIT_REPLACE_REF_BASE") is not null ||
+                Environment.GetEnvironmentVariable("GIT_NO_REPLACE_OBJECTS") is not null)
                 return false;
 
             var common = Path.Combine(repository, ".git");
@@ -43,7 +45,7 @@ internal static class FixtureCommitTreeReader
             var headers = System.Text.Encoding.ASCII.GetString(bytes, 0, end).Split('\n');
             if (!headers[0].StartsWith("tree ", StringComparison.Ordinal)) return false;
             var id = headers[0][5..];
-            if (id.Length != commit.Length || !id.All(Uri.IsHexDigit)) return false;
+            if (id.Length != commit.Length || !id.All(char.IsAsciiHexDigitLower)) return false;
 
             var index = 1;
             while (index < headers.Length && headers[index].StartsWith("parent ", StringComparison.Ordinal))
