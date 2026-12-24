@@ -1537,21 +1537,27 @@ function Assert-MtpClosureShape {
         throw "MTP closure is missing dependency manifest '$depsLeaf': $Path"
     }
     $deps = Get-Content -LiteralPath $depsPath -Raw | ConvertFrom-Json
+    $repositoryLeaves = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    [void]$repositoryLeaves.Add($ManagedAssemblyLeaf)
     foreach ($library in @($deps.libraries.PSObject.Properties)) {
-        $assemblyName = ([string]$library.Name -split '/', 2)[0]
-        if (-not $assemblyName.StartsWith('Mcg.AgentOrchestrator.', [System.StringComparison]::Ordinal)) {
+        if ($library.Value.type -ne 'project') {
             continue
         }
-        $dependencyLeaf = "$assemblyName.dll"
-        if (-not (Test-Path -LiteralPath (Join-Path $Path $dependencyLeaf) -PathType Leaf)) {
-            throw "MTP closure dependency manifest requires missing repository assembly '$dependencyLeaf': $Path"
-        }
+        $assemblyName = ([string]$library.Name -split '/', 2)[0]
+        [void]$repositoryLeaves.Add("$assemblyName.dll")
     }
 
-    $repositoryAssemblies = @(Get-ChildItem -LiteralPath $Path -Force -File -Filter 'Mcg.AgentOrchestrator*.dll')
-    if ($repositoryAssemblies.Count -eq 0) {
+    if ($repositoryLeaves.Count -eq 0) {
         throw "MTP closure contains no repository assemblies: $Path"
     }
+    $repositoryAssemblies = foreach ($dependencyLeaf in $repositoryLeaves) {
+        $dependencyPath = Join-Path $Path $dependencyLeaf
+        if (-not (Test-Path -LiteralPath $dependencyPath -PathType Leaf)) {
+            throw "MTP closure dependency manifest requires missing repository assembly '$dependencyLeaf': $Path"
+        }
+        Get-Item -LiteralPath $dependencyPath -Force
+    }
+
     $productVersions = [System.Collections.Generic.List[string]]::new()
     foreach ($assembly in $repositoryAssemblies) {
         $productVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($assembly.FullName).ProductVersion
