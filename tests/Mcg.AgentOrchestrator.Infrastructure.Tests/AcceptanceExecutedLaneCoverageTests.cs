@@ -93,6 +93,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var methodSelectorLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(MtpTestRunnerScriptTestsMethodSelectors).FullName!));
         Assert.StartsWith("Balanced ", methodSelectorLane.Name, StringComparison.Ordinal);
+        var closureShapeLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(MtpTestRunnerClosureShapeTests).FullName!));
+        Assert.StartsWith("Balanced ", closureShapeLane.Name, StringComparison.Ordinal);
         var zeroSelectionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(SoloRepairZeroSelectionTests).FullName!));
         Assert.StartsWith("Balanced ", zeroSelectionLane.Name, StringComparison.Ordinal);

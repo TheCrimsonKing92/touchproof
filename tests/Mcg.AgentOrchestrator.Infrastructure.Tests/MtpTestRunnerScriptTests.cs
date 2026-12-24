@@ -2954,14 +2954,21 @@ public sealed class MtpTestRunnerScriptTests
                 "Mcg.AgentOrchestrator.Infrastructure.Tests",
                 "Debug");
             Directory.CreateDirectory(outputDirectory);
-            foreach (var source in Directory.EnumerateFiles(
-                AppContext.BaseDirectory,
-                "Mcg.AgentOrchestrator*.dll",
-                SearchOption.TopDirectoryOnly))
-            {
-                File.Copy(source, Path.Combine(outputDirectory, Path.GetFileName(source)), overwrite: true);
-            }
             var depsLeaf = "Mcg.AgentOrchestrator.Infrastructure.Tests.deps.json";
+            using var deps = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, depsLeaf)));
+            foreach (var library in deps.RootElement.GetProperty("libraries").EnumerateObject())
+            {
+                if (!string.Equals(library.Value.GetProperty("type").GetString(), "project", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var assemblyLeaf = library.Name.Split('/', 2)[0] + ".dll";
+                File.Copy(
+                    Path.Combine(AppContext.BaseDirectory, assemblyLeaf),
+                    Path.Combine(outputDirectory, assemblyLeaf),
+                    overwrite: true);
+            }
             File.Copy(
                 Path.Combine(AppContext.BaseDirectory, depsLeaf),
                 Path.Combine(outputDirectory, depsLeaf),
