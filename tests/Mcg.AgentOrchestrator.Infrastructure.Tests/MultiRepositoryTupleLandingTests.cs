@@ -12,7 +12,7 @@ public sealed class MultiRepositoryTupleLandingTests
         using var fixture = new MultiRepositoryAcceptanceGateFixture();
         var receipt = fixture.Gate.Run(fixture.Goal, GoalLifecycleState.Verified, fixture.RunHome).Landable!;
         var original = fixture.Repositories.Crosswalk;
-        var originalBase = original.Git("rev-parse", "main");
+        var originalBase = FixtureRefFileReader.Read(original.CheckoutPath, "main");
         var target = Path.Combine(fixture.Repositories.Home.Root, "landing-target");
         fixture.Repositories.Home.Git("clone", "--no-hardlinks", original.CheckoutPath, target);
         var branch = GoalRepositoryWorktreeLayout.BranchName(fixture.Goal.Id, "crosswalk");
@@ -32,9 +32,9 @@ public sealed class MultiRepositoryTupleLandingTests
         Assert.Null(result.Hold);
         Assert.NotNull(result.Record);
         Assert.Equal("fixture secondary change", GoalRepositoryWorktreeProvisionerFixture.Run(target, "show", "main:example.txt"));
-        Assert.Equal(originalBase, original.Git("rev-parse", "main"));
+        Assert.Equal(originalBase, FixtureRefFileReader.Read(original.CheckoutPath, "main"));
         Assert.NotEqual(0, GitCli.Run(target, "merge-base", "--is-ancestor", wrong, "main").ExitCode);
-        Assert.Equal(GoalRepositoryWorktreeProvisionerFixture.Run(target, "rev-parse", "main"), result.Record.LandedCommits["crosswalk"]);
+        Assert.Equal(FixtureRefFileReader.Read(target, "main"), result.Record.LandedCommits["crosswalk"]);
     }
 
     [Fact]
@@ -45,8 +45,8 @@ public sealed class MultiRepositoryTupleLandingTests
         Assert.NotNull(receipt);
         var home = fixture.Repositories.Home;
         var crosswalk = fixture.Repositories.Crosswalk;
-        var homeCandidate = GoalRepositoryWorktreeProvisionerFixture.Run(fixture.HomeWorktree, "rev-parse", "HEAD");
-        var otherCandidate = GoalRepositoryWorktreeProvisionerFixture.Run(fixture.SecondaryWorktree, "rev-parse", "HEAD");
+        var homeCandidate = FixtureRefFileReader.Read(fixture.HomeWorktree, "HEAD");
+        var otherCandidate = FixtureRefFileReader.Read(fixture.SecondaryWorktree, "HEAD");
         var order = new List<string>();
         using var git = fixture.ObserveLandingOrder(order);
 
@@ -65,8 +65,8 @@ public sealed class MultiRepositoryTupleLandingTests
         Assert.Equal(receipt.TupleCanonical, record.TupleCanonical);
         Assert.Equal(order, record.Order);
         Assert.Equal(2, record.LandedCommits.Count);
-        Assert.Equal(home.Git("rev-parse", "main"), record.LandedCommits["default"]);
-        Assert.Equal(crosswalk.Git("rev-parse", "main"), record.LandedCommits["crosswalk"]);
+        Assert.Equal(FixtureRefFileReader.Read(home.CheckoutPath, "main"), record.LandedCommits["default"]);
+        Assert.Equal(FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main"), record.LandedCommits["crosswalk"]);
         Assert.NotEqual(homeCandidate, record.LandedCommits["default"]);
         Assert.NotEqual(otherCandidate, record.LandedCommits["crosswalk"]);
         Assert.Equal(receipt.IntegrationBases.OrderBy(pair => pair.Key), record.PreLandingTips.OrderBy(pair => pair.Key));

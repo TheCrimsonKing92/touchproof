@@ -17,9 +17,9 @@ public sealed class MultiRepositoryLandingStaleBaseTests
         File.WriteAllText(Path.Combine(moved.CheckoutPath, "unrelated.txt"), "other goal\n");
         moved.Git("add", "unrelated.txt");
         moved.Git("commit", "-m", "Advance integration after acceptance");
-        Assert.NotEqual(receipt.IntegrationBases[key], moved.Git("rev-parse", "main"));
-        var homeBefore = fixture.Repositories.Home.Git("rev-parse", "main");
-        var otherBefore = fixture.Repositories.Crosswalk.Git("rev-parse", "main");
+        Assert.NotEqual(receipt.IntegrationBases[key], FixtureRefFileReader.Read(moved.CheckoutPath, "main"));
+        var homeBefore = FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "main");
+        var otherBefore = FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main");
         var driver = fixture.Driver();
 
         var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(driver.AdvanceOnce(fixture.Goal,
@@ -28,8 +28,8 @@ public sealed class MultiRepositoryLandingStaleBaseTests
         Assert.Equal("multi-repository-acceptance-stale", hold.Decision!.DiscriminatingEvidence);
         Assert.Contains(key, hold.Reason);
         Assert.Contains("re-gate every declared repository", hold.Reason);
-        Assert.Equal(homeBefore, fixture.Repositories.Home.Git("rev-parse", "main"));
-        Assert.Equal(otherBefore, fixture.Repositories.Crosswalk.Git("rev-parse", "main"));
+        Assert.Equal(homeBefore, FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "main"));
+        Assert.Equal(otherBefore, FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main"));
         Assert.Equal(0, fixture.LandingCalls);
         Assert.Equal(2, fixture.Calls.Count);
         Assert.Null(fixture.Gate.Store.TryRead(fixture.Goal.Id));
@@ -73,7 +73,7 @@ public sealed class MultiRepositoryLandingStaleBaseTests
                 File.WriteAllText(Path.Combine(home.CheckoutPath, "unrelated.txt"), "other landing\n");
                 home.Git("add", "unrelated.txt");
                 home.Git("commit", "-m", "Move home after tuple preflight");
-                moved = home.Git("rev-parse", "main");
+                moved = FixtureRefFileReader.Read(home.CheckoutPath, "main");
             }
             return result;
         });
@@ -82,7 +82,7 @@ public sealed class MultiRepositoryLandingStaleBaseTests
         Assert.NotNull(moved);
         Assert.Equal(MultiRepositoryLandingFailedHold.Kind, hold.Decision!.DiscriminatingEvidence);
         Assert.Contains("default: integration branch moved after preflight", hold.Reason);
-        Assert.Equal(moved, home.Git("rev-parse", "main"));
+        Assert.Equal(moved, FixtureRefFileReader.Read(home.CheckoutPath, "main"));
         Assert.Equal(beforeTree, other.Git("rev-parse", "main^{tree}"));
         Assert.Equal(0, fixture.LandingCalls);
     }

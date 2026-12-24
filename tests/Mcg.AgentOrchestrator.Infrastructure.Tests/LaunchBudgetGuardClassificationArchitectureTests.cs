@@ -85,6 +85,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(MergeTrainWorkspaceRemovalLaunchTests), "Pins worktree removal commands for a single cleanup, including the missing-backlink repair."),
         new(typeof(MultiRepositoryAcceptanceGateSeedTemplateTests), "Pins the probes remaining when reusing the acceptance gate's fixture seed."),
         new(typeof(MultiRepositoryBranchTipReaderTests), "Pins the exact fallback commands for a single branch tip read."),
+        new(typeof(MultiRepositoryPlainRefReadRatchetTests), "Checks zero Git launches for in-process plain-ref reads on the acceptance-gate fixture against real rev-parse."),
         new(typeof(ProgressiveReviewSteeringRepositoryTemplateTests), "Pins the probe savings of copying the progressive-review steering fixture."),
         new(typeof(ProspectiveEvidenceGateResolverClassLineageTests), "Pins cat-file, grep and merge-base launches for one extraction rewrite and read, plus the lineage fixture setup ceiling."),
         new(typeof(RegistryAwareMergeFixtureSetupBudgetTests), "Bounds setup of the registry-aware merge fixture and its small merge cases."),
