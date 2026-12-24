@@ -37,7 +37,7 @@ internal static class PlannerEvidenceCompactBriefRenderer
         var selectors = string.Join(",", obligation.Selectors.Select(value => Escape(value).Replace(",", "\\,")));
         const string state = "owner=acceptance-gate; state=awaiting-acceptance";
         if (payload is null)
-            return $"- obligation criterion={criterion}; {state}; id={id}; selectors={selectors}";
+            return $"- obligation criterion={criterion}; {state}; availability=post-implementation; id={id}; selectors={selectors}";
 
         var line = $"- obligation criterion={criterion}; key={Escape(payload.EvidenceKey)}; {state}; " +
             $"availability={Escape(payload.Availability)}; id={id}; selectors={selectors}";
