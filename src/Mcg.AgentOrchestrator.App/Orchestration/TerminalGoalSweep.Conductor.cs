@@ -18,7 +18,8 @@ internal static partial class TerminalGoalSweep
         IReadOnlyDictionary<string, GoalStatus> evictedGoals,
         IReadOnlySet<string> checkpointHeldGoalIds,
         BackgroundDispatchRunner dispatchRunner,
-        SweepReceiptDigestMetrics receiptDigests)
+        SweepReceiptDigestMetrics receiptDigests,
+        bool inProcessColdFacts = false)
     {
         // Retained for the existing caller. Build-root admission depends on state changes.
         _ = buildRootReapIntervalSeconds;
@@ -47,7 +48,7 @@ internal static partial class TerminalGoalSweep
                 kernel, workspace.ExecutionDirectory, workspace.IntegrationBranch, cache: cache,
                 cleanupHooks: cleanupHooks, dispatchRunner: dispatchRunner, workspace: workspace,
                 reclaimGoalRoots: true, buildRootGoalObservation: buildRootGoals,
-                receiptDigests: earlierDigests));
+                receiptDigests: earlierDigests, inProcessColdFacts: inProcessColdFacts));
 
         var terminalSweep = Sweep(receiptDigests);
         var remediation = ConductorTickStepLedger.Measure("reconcile-remediation", () => coordinator.Process(terminalSweep, admitRemedies));

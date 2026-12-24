@@ -32,7 +32,7 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ShippingSourceChangeSelectsAllFourLaunchBudgetClassesAndLogsFirstPath(bool includesDocumentation)
+    public void ShippingSourceChangeSelectsEveryLaunchBudgetClassAndLogsFirstPath(bool includesDocumentation)
     {
         string[] paths = ["src/Mcg.AgentOrchestrator.Infrastructure/Other.cs", AppSource];
         var guards = Select(includesDocumentation ? ["README.md", .. paths] : paths);

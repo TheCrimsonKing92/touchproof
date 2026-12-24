@@ -61,6 +61,95 @@ public sealed class DependencyHoldOwnershipTests
         Assert.Empty(fixture.Escalations());
     }
 
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void SoloFallbackWidthDenied_PastThreshold_AcceptanceQueueOwnsHoldWhileOwnerlessHoldEscalates()
+    {
+        var root = ConductorDriverTests.CreateTempDirectory();
+        var previousWriter = ConductorBatchLoop.CurrentConductEventLogWriter.Value;
+        try
+        {
+            using var probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
+            var now = DateTimeOffset.UnixEpoch;
+            var conduct = new ConductEventLogWriter(Path.Combine(root, "conduct.log"), utcNow: () => now);
+            var timeline = new GoalLifecycleEventWriter(Path.Combine(root, "timeline"));
+            ConductorBatchLoop.CurrentConductEventLogWriter.Value = conduct;
+
+            var kernel = new AgentOrchestratorKernel();
+            var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
+                Path.Combine(root, "attempts"), TrunkBranchName.Default,
+                isProcessAlive: _ => true,
+                launchOwnedProcess: _ => new ConductorParallelAcceptanceOwnedProcessLaunchResult(9801));
+            var driver = SoloFallbackFixture.CreateDriver(coordinator);
+            driver.HoldEscalationEventWriter = timeline;
+            var policy = ConductorAutonomyPolicy.Conservative with { AcceptanceWidth = 1 };
+
+            var occupant = SoloFallbackFixture.CreateVerifiedGoal(kernel, "Occupy the acceptance slot");
+            driver.BeginTick(kernel, 0);
+            var started = Assert.IsType<ConductorAdvanceOutcome.Held>(driver.AdvanceOnce(occupant, policy).Outcome);
+            Assert.Equal(GoalLifecycleState.Verifying, started.State);
+            Assert.Single(coordinator.GetCapacityReservingAttempts([occupant.Id.Value]));
+
+            var waiter = SoloFallbackFixture.CreateVerifiedGoal(kernel, "Wait for the acceptance slot");
+            var control = SoloFallbackFixture.CreateVerifiedGoal(kernel, "Track an ownerless acceptance hold");
+            driver.BeginTick(kernel, 1);
+            var held = Assert.IsType<ConductorAdvanceOutcome.Held>(driver.AdvanceOnce(waiter, policy).Outcome);
+            Assert.Equal(GoalLifecycleState.Verified, held.State);
+            Assert.Equal(
+                $"acceptance width 1 reached; live acceptance occupants goal:{occupant.Id.Value[..8]}; retry on next conduct tick",
+                held.Reason);
+            var decision = Assert.IsType<PolicyDecisionRecord>(held.Decision);
+            Assert.Equal(6, decision.Rung);
+            Assert.Equal("acceptance-width-admission", decision.DiscriminatingEvidence);
+
+            var ownerless = new ConductorAdvanceOutcome.Held(
+                GoalLifecycleState.Verified, "acceptance capacity state unavailable; retry on next conduct tick: fixture");
+            var threshold = TimeSpan.FromMinutes(10);
+            var changed = new HashSet<GoalId>();
+            var lines = new List<string>();
+            var start = now;
+            foreach (var minutes in new[] { 0, 11, 22 })
+            {
+                now = start.AddMinutes(minutes);
+                ConductorBatchLoop.TrackGoalOutcome(kernel, driver, waiter, held, now, threshold, changed, lines, conduct);
+                ConductorBatchLoop.TrackGoalOutcome(kernel, driver, control, ownerless, now, threshold, changed, lines, conduct);
+            }
+
+            Assert.Equal(ConductorHoldOwner.AcceptanceQueue, held.Owner);
+            Assert.Null(waiter.CurrentHold);
+            Assert.Empty(ReadEvents(timeline.EventFilePath(waiter.Id), "eventType", "GoalEscalated"));
+
+            Assert.NotNull(control.CurrentHold?.StalledAt);
+            var escalation = Assert.Single(ReadEvents(conduct.CurrentPath, "eventKind", "goal-escalation"));
+            Assert.Equal(control.Id.Value, escalation.GetProperty("goalId").GetString());
+            Assert.StartsWith("ownerless-hold-stalled ", escalation.GetProperty("detail").GetString()!);
+            var timelineEscalation = Assert.Single(ReadEvents(timeline.EventFilePath(control.Id), "eventType", "GoalEscalated"));
+            Assert.Equal(escalation.GetProperty("detail").GetString(), timelineEscalation.GetProperty("reason").GetString());
+            var stalledEvent = Assert.Single(ReadEvents(conduct.CurrentPath, "eventKind", "goal-stalled"));
+            Assert.Equal(control.Id.Value[..8], stalledEvent.GetProperty("goalId").GetString());
+            Assert.StartsWith($"GOAL_STALLED goal={control.Id.Value[..8]} ",
+                Assert.Single(lines, line => line.StartsWith("GOAL_STALLED ", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            ConductorBatchLoop.CurrentConductEventLogWriter.Value = previousWriter;
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private abstract class SoloFallbackFixture(ITestOutputHelper output) : ConductorBatchLoopTests(output)
+    {
+        internal static ConductorDriver CreateDriver(ConductorParallelAcceptanceAttemptCoordinator coordinator) =>
+            MakeDriver(
+                getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
+                runAcceptanceWithSlot: (_, _) => AcceptanceVerificationSummary.PassedWithNoUnmetCriteria,
+                getLandingFileScopes: _ => ["docs/test-audit/critical-lanes-2026-10.md"],
+                parallelAcceptanceAttemptCoordinator: coordinator);
+
+        internal static Goal CreateVerifiedGoal(AgentOrchestratorKernel kernel, string objective) =>
+            CreateVerifiedSimpleGoal(kernel, objective);
+    }
+
     private sealed class DependencyFixture : IDisposable
     {
         private readonly string _root = ConductorDriverTests.CreateTempDirectory();

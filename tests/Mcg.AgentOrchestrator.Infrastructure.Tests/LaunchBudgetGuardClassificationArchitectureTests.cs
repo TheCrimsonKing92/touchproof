@@ -27,6 +27,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(ChaosGateSeededRepositoryTemplateTests), "Pins the probe savings from copying the chaos-gate fixture seed."),
         new(typeof(CliAcceptanceGitRepositoryTemplateTests), "Pins the probe savings from copying the CLI acceptance fixture repository."),
         new(typeof(CliCommandResourceHelperCoverageTests), "Checks the Git probes made by the CLI resource helpers on their test inputs."),
+        new(typeof(CliCommandTestsTerminalSweepCommands), "HeavyFixtureBaselineGuardClasses selects this class for qualifying changes."),
         new(typeof(CliProcessEnvironmentWorkerBuildSeedTests), "Pins the seed-construction verbs for a checkout using the Git time-zone fallback."),
         new(typeof(CohortCandidateTemplateTests), "Pins update-index refreshes when copying a warm candidate template."),
         new(typeof(ConductorConflictIntegrationInProcessRefTests), "Pins rev-parse launches for individual conflict-integration ref lookups and fallbacks."),
