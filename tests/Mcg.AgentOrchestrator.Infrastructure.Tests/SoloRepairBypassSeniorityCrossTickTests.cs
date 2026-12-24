@@ -217,6 +217,26 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
     }
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    public async Task SeniorReleasedBySoloReplay_StillNamesBlockingSeniorForWaitingTrain()
+    {
+        await using var scenario = new Scenario(enableTrains: true, enableReceiptJournal: true);
+        var first = scenario.StartProtection();
+        var second = scenario.EnableTrainWith(first);
+        scenario.PassRecheck();
+        scenario.SeedPassedReceipt(scenario.Oldest);
+        var receipt = scenario.SeedWaitingTrain(first, second);
+
+        var lines = scenario.Tick();
+
+        Assert.Equal(GoalStatus.Completed, scenario.Oldest.Status);
+        Assert.Contains(lines, line => IsAdmission(line, $"{Released} cause=admitted senior={Prefix(scenario.Oldest)}"));
+        var decline = Assert.Single(lines, line => line.Contains("TRAIN_RECEIPT_DECLINED ", StringComparison.Ordinal) &&
+            line.Contains($"receipt={receipt.ReceiptId} ", StringComparison.Ordinal));
+        Assert.Contains($"reason=SeniorityBlock senior={Prefix(scenario.Oldest)}", decline);
+        Assert.Empty(scenario.Trains);
+    }
+
+    [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     public async Task HoldsAReadyMergeTrainUntilSeniorityClears()
     {
         await using var scenario = new Scenario(enableTrains: true);
@@ -503,6 +523,18 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
             finally { hold.Release(_loopDirectory.FullName); }
         }
 
+        private string WritePassingTrx()
+        {
+            var trx = Path.Combine(Root, "full-pass.trx");
+            File.WriteAllText(trx, """
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <Results><UnitTestResult testId="1" testName="Passes" outcome="Passed" /></Results>
+                  <ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>
+                </TestRun>
+                """);
+            return trx;
+        }
+
         internal ConductorParallelAcceptanceAttempt SeedPassedReceipt(Goal goal, bool requiresOperatorEvidence = false)
         {
             const string criterion = "The acceptance gate passes.";
@@ -515,16 +547,7 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
                     "operator observation", expectedCandidateSha: Branch(goal.Id));
             string[]? resultPaths = null;
             if (requiresOperatorEvidence || _trainPaths.ContainsKey(goal.Id))
-            {
-                var trx = Path.Combine(Root, "full-pass.trx");
-                File.WriteAllText(trx, """
-                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
-                      <Results><UnitTestResult testId="1" testName="Passes" outcome="Passed" /></Results>
-                      <ResultSummary outcome="Completed"><Counters total="1" executed="1" passed="1" failed="0" /></ResultSummary>
-                    </TestRun>
-                    """);
-                resultPaths = [trx];
-            }
+                resultPaths = [WritePassingTrx()];
             var bypass = Assert.IsType<ConductorParallelAcceptanceAttempt>(Attempts.AttemptCoordinator.TryReadLatest(_bypass.Id.Value));
             var attemptRoot = Path.GetDirectoryName(Path.GetDirectoryName(bypass.MetadataPath))!;
             var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(attemptRoot, TrunkBranchName.Default,
@@ -539,6 +562,21 @@ public sealed class SoloRepairBypassSeniorityCrossTickTests
             coordinator.MarkReconciled(seed.Attempt);
             Assert.True(Attempts.AttemptCoordinator.HasPassedReconciledReceipt(goal.Id.Value));
             return seed.Attempt;
+        }
+
+        internal MergeTrainReceipt SeedWaitingTrain(Goal first, Goal second)
+        {
+            var store = new MergeTrainAcceptanceStore(Path.Combine(Root, "merge-train-acceptance.db"));
+            var field = typeof(ConductorDriver).GetField("_mergeTrainAcceptanceStore",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            field.SetValue(_driver, store);
+            MergeTrainMemberBinding Member(Goal goal) => new(
+                goal.Id, Branch(goal.Id), Main, _trainPaths[goal.Id], [], ChangeRiskTier.DocsOnly,
+                ConductorTransitionDecision.Auto, "Clean", "NoConflictsDetected", Branch(goal.Id));
+            var identity = MergeTrainIdentity.Create([Member(first), Member(second)], Main, new string('c', 40), "manifest");
+            return store.SaveGateReceipt(new MergeTrainReceipt("waiting-train", identity, MergeTrainGateOutcome.Passed,
+                UtcNow, 1, [], 0, [WritePassingTrx()], ValidForLanding: true));
         }
 
         internal void RecordOldestRefusedCarry()

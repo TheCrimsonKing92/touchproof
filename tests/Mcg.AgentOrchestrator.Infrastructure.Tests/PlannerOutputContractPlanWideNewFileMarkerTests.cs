@@ -41,10 +41,6 @@ public sealed class PlannerOutputContractPlanWideNewFileMarkerTests : WorkerDisp
         - Verify the implementation in `src/Planned.cs`.
         - Inspect `src/Unmarked.cs`.
         """)]
-    [Xunit.InlineData("""
-        - Inspect `src/Unmarked.cs`.
-        - `src/Unmarked.cs` (new file)
-        """)]
     public void Resolve_RejectsMissingPathWithoutApplicableMarker(string targetLines)
     {
         var workingDirectory = CreateTempDirectory();
@@ -55,6 +51,80 @@ public sealed class PlannerOutputContractPlanWideNewFileMarkerTests : WorkerDisp
         Xunit.Assert.False(result.Succeeded);
         Xunit.Assert.Contains("target citation 'src/Unmarked.cs' does not exist and is not marked as a new file",
             result.Diagnostic, StringComparison.Ordinal);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("""
+        - Inspect `src/Unmarked.cs`.
+        - `src/Unmarked.cs` (new file)
+        """, "src/Unmarked.cs")]
+    [Xunit.InlineData("""
+        - Inspect `PlanWideShortFixture.cs`.
+        - `src/PlanWideShortFixture.cs` (new file)
+        - `src/PlanWideShortFixture.cs` (new file)
+        """, "src/PlanWideShortFixture.cs")]
+    [Xunit.InlineData("""
+        - `src/PlanWideMemberFixture.cs` (new file)
+        - Inspect `src/PlanWideMemberFixture.cs::Get`.
+        """, "src/PlanWideMemberFixture.cs")]
+    [Xunit.InlineData("""
+        - Inspect `src/PlanWideMemberFixture.cs::Get`.
+        - `src/PlanWideMemberFixture.cs` (new file)
+        """, "src/PlanWideMemberFixture.cs")]
+    [Xunit.InlineData("""
+        - `src/PlanWideAnchorFixture.cs` (new file)
+        - Inspect `src/PlanWideAnchorFixture.cs`.
+        - Verify `src/PlanWideAnchorFixture.cs#L10`.
+        """, "src/PlanWideAnchorFixture.cs")]
+    public void Resolve_SameFileMarkedAnywhere_AcceptsCitation(string targets, string path)
+    {
+        var workingDirectory = CreateTempDirectory();
+        Xunit.Assert.False(File.Exists(Path.Combine(workingDirectory, path)));
+        Xunit.Assert.False(File.Exists(Path.Combine(workingDirectory, Path.GetFileName(path))));
+
+        var result = PlannerOutputContract.Resolve(PlanWithTargets(targets), string.Empty, workingDirectory);
+
+        Xunit.Assert.True(result.Succeeded, result.Diagnostic);
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData("""
+        - `PlanWideMappedFixture.cs` (new file)
+        - Inspect `src/Feature/PlanWideMappedFixture.cs::Get`.
+        """)]
+    [Xunit.InlineData("""
+        - Inspect `src/Feature/PlanWideMappedFixture.cs::Get`.
+        - `PlanWideMappedFixture.cs` (new file)
+        """)]
+    public void Resolve_MarkedShortNameUsesPrecedingPathInEitherOrder(string targets)
+    {
+        var workingDirectory = CreateTempDirectory();
+        Xunit.Assert.False(File.Exists(Path.Combine(workingDirectory, "PlanWideMappedFixture.cs")));
+        Xunit.Assert.False(File.Exists(Path.Combine(workingDirectory, "src/Feature/PlanWideMappedFixture.cs")));
+        var plan = PlanWithTargets(targets).Replace(
+            "## Target seams and symbols",
+            "- Map `src/Feature/PlanWideMappedFixture.cs`.\n\n## Target seams and symbols",
+            StringComparison.Ordinal);
+
+        var result = PlannerOutputContract.Resolve(plan, string.Empty, workingDirectory);
+
+        Xunit.Assert.True(result.Succeeded, result.Diagnostic);
+    }
+
+    [Xunit.Fact]
+    public void Resolve_TwoMarkedPathsWithSameName_RejectsShortCitation()
+    {
+        var workingDirectory = CreateTempDirectory();
+        var plan = PlanWithTargets("""
+            - Inspect `PlanWideSharedFixture.cs`.
+            - `src/PlanWideSharedFixture.cs` (new file)
+            - `tests/PlanWideSharedFixture.cs` (new file)
+            """);
+
+        var result = PlannerOutputContract.Resolve(plan, string.Empty, workingDirectory);
+
+        Xunit.Assert.False(result.Succeeded);
+        Xunit.Assert.Contains("target citation 'PlanWideSharedFixture.cs'", result.Diagnostic, StringComparison.Ordinal);
     }
 
     private static string PlanWithTargets(string targetLines)
