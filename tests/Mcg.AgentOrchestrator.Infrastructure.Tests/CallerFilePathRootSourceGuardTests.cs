@@ -18,7 +18,7 @@ public sealed class CallerFilePathRootSourceGuardTests
     private static readonly HashSet<string> HelperPaths =
     [
         "tests/Mcg.AgentOrchestrator.Core.Tests/VerifiedRepositoryRoot.cs",
-        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/VerifiedRepositoryRoot.cs",
+        "tests/Mcg.AgentOrchestrator.TestSupport/VerifiedRepositoryRoot.cs",
         "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/CliVerifiedRepositoryRoot.cs"
     ];
 
@@ -74,7 +74,7 @@ public sealed class CallerFilePathRootSourceGuardTests
     {
         var repositoryRoot = VerifiedRepositoryRoot.Find();
         var snapshot = RepositorySourceSnapshotCache.Get(repositoryRoot);
-        var expected = snapshot.GetText(Path.Combine(repositoryRoot, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "VerifiedRepositoryRoot.cs"))
+        var expected = snapshot.GetText(Path.Combine(repositoryRoot, "tests", "Mcg.AgentOrchestrator.TestSupport", "VerifiedRepositoryRoot.cs"))
             .Replace("\r\n", "\n", StringComparison.Ordinal);
         foreach (var path in new[]
                  {

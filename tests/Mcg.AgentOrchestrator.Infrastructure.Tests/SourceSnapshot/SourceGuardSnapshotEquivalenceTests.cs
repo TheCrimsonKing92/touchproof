@@ -149,7 +149,7 @@ public sealed class SourceGuardSnapshotEquivalenceTests
             var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
             if (guard == "CallerPath" && new[]
                 {
-                    "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/VerifiedRepositoryRoot.cs",
+                    "tests/Mcg.AgentOrchestrator.TestSupport/VerifiedRepositoryRoot.cs",
                     "tests/Mcg.AgentOrchestrator.Core.Tests/VerifiedRepositoryRoot.cs",
                     "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/CliVerifiedRepositoryRoot.cs"
                 }.Contains(relative)) continue;

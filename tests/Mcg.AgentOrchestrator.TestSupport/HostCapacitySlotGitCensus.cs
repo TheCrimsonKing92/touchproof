@@ -7,8 +7,6 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[assembly: InternalsVisibleTo("Mcg.AgentOrchestrator.Infrastructure.Tests")]
-
 /// <summary>Test-only cumulative counts with independent snapshots for each slot hold.</summary>
 public sealed class HostCapacitySlotGitCensus(Func<string> currentTestName)
 {

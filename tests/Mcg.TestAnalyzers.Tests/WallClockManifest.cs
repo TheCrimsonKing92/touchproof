@@ -9,6 +9,9 @@ namespace Mcg.TestAnalyzers.Tests;
 
 internal sealed class WallClockManifest(string root, string dotnet, string configuration, string? artifacts)
 {
+    private const string TestSupportProject = "tests/Mcg.AgentOrchestrator.TestSupport/Mcg.AgentOrchestrator.TestSupport.csproj";
+    private const string InfrastructureTestsProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
+
     internal static WallClockManifest ForTestHost(string root)
     {
         var ownOutput = new DirectoryInfo(AppContext.BaseDirectory);
@@ -40,6 +43,7 @@ internal sealed class WallClockManifest(string root, string dotnet, string confi
                     throw new InvalidDataException($"Expected a C# project for manifest dotnet-test entry '{path}'.");
                 return relative;
             })
+            .Append(TestSupportProject)
             .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
@@ -155,7 +159,17 @@ internal sealed class WallClockManifest(string root, string dotnet, string confi
         if (!Directory.Exists(referenceDirectory))
             throw new DirectoryNotFoundException($"Missing framework reference pack '{referenceDirectory}'.");
 
-        var references = References(targetPath, referenceDirectory);
+        // The consuming test host copies package dependencies (including Xunit.Assert) to its output.
+        var referenceTarget = targetPath;
+        if (project == TestSupportProject)
+        {
+            using var host = await EvaluateProject(Path.Combine(root, InfrastructureTestsProject), null, cancellationToken);
+            referenceTarget = Read(host.RootElement.GetProperty("Properties"), "TargetPath");
+            if (!File.Exists(referenceTarget))
+                throw new FileNotFoundException($"Build the Infrastructure test host before analyzing TestSupport. Missing '{referenceTarget}'.");
+        }
+
+        var references = References(referenceTarget, referenceDirectory, Path.GetFileName(targetPath));
         var compilation = CSharpCompilation.Create(Path.GetFileNameWithoutExtension(project), trees, references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
         return await WallClockDiagnostics.Collect(compilation, RepositoryPath, cancellationToken);
@@ -163,7 +177,7 @@ internal sealed class WallClockManifest(string root, string dotnet, string confi
 
     private readonly Dictionary<string, PortableExecutableReference[]> packs = new(StringComparer.OrdinalIgnoreCase);
 
-    private IEnumerable<MetadataReference> References(string targetPath, string referenceDirectory)
+    private IEnumerable<MetadataReference> References(string targetPath, string referenceDirectory, string compiledFileName)
     {
         if (!packs.TryGetValue(referenceDirectory, out var framework))
         {
@@ -180,7 +194,8 @@ internal sealed class WallClockManifest(string root, string dotnet, string confi
         var output = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var path in Directory.EnumerateFiles(Path.GetDirectoryName(targetPath)!, "*.dll").Order(StringComparer.Ordinal))
         {
-            if (StringComparer.OrdinalIgnoreCase.Equals(path, targetPath))
+            if (StringComparer.OrdinalIgnoreCase.Equals(path, targetPath) ||
+                StringComparer.OrdinalIgnoreCase.Equals(Path.GetFileName(path), compiledFileName))
                 continue;
 
             AssemblyName identity;
