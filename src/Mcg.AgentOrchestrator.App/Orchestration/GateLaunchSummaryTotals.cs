@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
-using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -9,6 +8,7 @@ internal static class GateLaunchSummaryTotals
 {
     internal const string SoloAttemptDirectory = "acceptance-gate-attempts";
     internal const string SummarySuffix = ".launch-lock-summary.txt";
+    internal static IReadOnlyList<string> ImageFields { get; } = ["git", "powershell", "pwsh", "icacls", "cmd", "dotnet", "other"];
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
     private static readonly Regex Token = new(
@@ -44,7 +44,7 @@ internal static class GateLaunchSummaryTotals
                 }
                 else if (line.StartsWith("LAUNCH_LOCK_BY_IMAGE ", StringComparison.Ordinal))
                 {
-                    if (!CliGateStatsLaunchesCommand.TryParseImage(line, out var name, out var counts) || !classes.Add(name))
+                    if (!TryParseImage(line, out var name, out var counts) || !classes.Add(name))
                         imageValid = false;
                     else
                         git = (git ?? 0) + counts[0]; // git is the first column of the shared image parser.
@@ -60,6 +60,32 @@ internal static class GateLaunchSummaryTotals
         if (!imageValid || git > total) git = null;
         if (total is null || git is null) warn(path, "total and/or git launch count unavailable");
         return new(total, git);
+    }
+
+    internal static bool TryParseImage(string line, out string name, out long[] counts)
+    {
+        name = "";
+        counts = new long[ImageFields.Count];
+        var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length == 0 || tokens[0] != "LAUNCH_LOCK_BY_IMAGE") return false;
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var token in tokens.Skip(1))
+        {
+            var separator = token.IndexOf('=');
+            if (separator <= 0 || separator == token.Length - 1 || token.Any(char.IsWhiteSpace)) return false;
+            var field = token[..separator];
+            // Only required fields participate in validation; future metadata is ignored.
+            if (field is "pid" or "class" || ImageFields.Contains(field, StringComparer.Ordinal))
+                if (!fields.TryAdd(field, token[(separator + 1)..])) return false;
+        }
+        if (!fields.TryGetValue("pid", out var pid) ||
+            !int.TryParse(pid, NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
+            !fields.TryGetValue("class", out var className)) return false;
+        for (var i = 0; i < ImageFields.Count; i++)
+            if (!fields.TryGetValue(ImageFields[i], out var count) || !CostGoalLaunchSampleReader.Count(count, out counts[i]))
+                return false;
+        name = className;
+        return true;
     }
 
     private static decimal? SumAvailable(IEnumerable<decimal?> counts)
