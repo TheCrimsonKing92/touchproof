@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe. Each case owns its kernel, receipt store, repository, and worktree.
 public sealed class MainDriftBuildProofTests

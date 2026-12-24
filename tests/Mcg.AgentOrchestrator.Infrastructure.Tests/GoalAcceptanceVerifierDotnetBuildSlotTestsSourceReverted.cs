@@ -3,7 +3,7 @@ using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 using static ConductorDriverTestsGreenTesterReceiptClosure;
 
 [Xunit.Collection(TestCollections.GoalAcceptanceBaselineWorktrees)]

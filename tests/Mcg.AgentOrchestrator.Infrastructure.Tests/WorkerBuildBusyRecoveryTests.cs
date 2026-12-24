@@ -1,6 +1,6 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: in-memory kernel snapshots; every effect is injected and forbidden.
 public sealed class WorkerBuildBusyRecoveryTests

@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: in-memory goals and per-test owned artifact roots; no processes or global state.
 public sealed class FailedGateClassSelectionTests

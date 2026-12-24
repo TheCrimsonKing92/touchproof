@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Every fixture owns its kernel and temporary paths; no shared process or repository state.
 public sealed class AttributedFailureDeveloperRouteTests

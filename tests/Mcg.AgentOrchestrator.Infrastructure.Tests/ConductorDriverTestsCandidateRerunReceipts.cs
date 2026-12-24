@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 using TestResult = Mcg.AgentOrchestrator.Infrastructure.TestResult;
 
 [Xunit.Collection("IsolatedProcessSpawningShardD")]

@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using static AdditiveConflictGitFixture;
 using static ConductorConflictIntegrationRecordTests;
 using static ConductorConflictIntegrationValidateTests;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: each case owns its repository, worktree, kernel and journal. Git callbacks
 // inject branch movements at command boundaries; no timing or shared process state is used.

@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: a unique fixture repository per class, and unique index/prompt directories per fact.
 // PrepareTask writes a brief only; no worker or test process is started by these facts.

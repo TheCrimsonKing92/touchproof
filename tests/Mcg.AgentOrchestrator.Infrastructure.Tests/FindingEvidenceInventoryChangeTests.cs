@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 using static CheckDeclaredFocusedEvidenceProjectTests;
 
 // Parallel-safe: each case owns its temporary directories and in-memory kernel; no processes.
