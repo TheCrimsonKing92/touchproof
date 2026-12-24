@@ -432,7 +432,8 @@ internal static partial class TerminalGoalSweep
         OrchestratorWorkspace? workspace = null,
         IEnumerable<(GoalId Id, GoalStatus Status)>? buildRootGoalObservation = null,
         SweepReceiptDigestMetrics? receiptDigests = null,
-        bool deferCompletedGoalAttentionResolution = false)
+        bool deferCompletedGoalAttentionResolution = false,
+        bool inProcessColdFacts = false)
     {
         var runTiming = System.Diagnostics.Stopwatch.StartNew();
         var setupTiming = System.Diagnostics.Stopwatch.StartNew();
@@ -474,7 +475,9 @@ internal static partial class TerminalGoalSweep
             beginConductorStartup: reclaimGoalRoots && buildRootGoalObservation is null));
         ownedRootTiming.Stop();
         var gitIndexTiming = System.Diagnostics.Stopwatch.StartNew();
-        using var branchFactIndex = GoalGitFactIndex.Build(executionDirectory, integrationBranch, gitRunner, cache?.BranchContentStates, cache?.GitFactSnapshots);
+        using var branchFactIndex = GoalGitFactIndex.Build(executionDirectory, integrationBranch, gitRunner,
+            cache?.BranchContentStates, cache?.GitFactSnapshots,
+            coldFactReader: inProcessColdFacts ? new GoalGitColdFactReader() : null);
         gitIndexTiming.Stop();
         var evidenceTiming = System.Diagnostics.Stopwatch.StartNew();
         integrationEvidenceResolver ??= cache?.GetIntegrationEvidenceResolver(executionDirectory, integrationBranch, branchFactIndex.MainSha, gitRunnerIdentity, gitRunner)
