@@ -23,7 +23,9 @@ internal sealed class OwnerActivityEvidenceLoader(Func<OwnerConductEvent, OwnerA
             if (observe is not null && item.EventKind is "acceptance" or "canary-gate")
                 resolved.Add(item, _cache.Observe(item, observe));
             else if (read is not null)
-                resolved.Add(item, _cache.Read(item, read));
+                // The full-screen reader composes independently tracked receipt and joint sources.
+                // Caching its result as an immutable receipt would hide changes to either snapshot.
+                resolved.Add(item, observe is null ? _cache.Read(item, read) : read(item));
         }
         return resolved;
     }
