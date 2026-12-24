@@ -191,10 +191,7 @@ internal sealed partial class OperatorIntentCoordinator
             return;
         }
 
-        var firstLine = payload.Text.ReplaceLineEndings("\n").Trim().Split('\n')[0].Trim();
-        if (string.Equals(firstLine, FrozenFactRuling.Header, StringComparison.Ordinal) &&
-            FrozenFactRuling.TryParse(payload.Text) is null)
-            throw new InvalidOperationException("frozen-fact-ruling-malformed: answer must contain every structured ruling field.");
+        ValidateFrozenFactRuling(payload.Text);
 
         var routeOnly = false;
         string? revisedBrief = null;
@@ -739,10 +736,20 @@ internal sealed partial class OperatorIntentCoordinator
         }
     }
 
+    private static bool HasFrozenFactHeader(string text) =>
+        text.ReplaceLineEndings("\n").Trim().Split('\n')[0].Trim() == FrozenFactRuling.Header;
+
+    private static void ValidateFrozenFactRuling(string text)
+    {
+        if (HasFrozenFactHeader(text) && FrozenFactRuling.TryParse(text) is null)
+            throw new InvalidOperationException("frozen-fact-ruling-malformed: answer must contain every structured ruling field.");
+    }
+
     private void ApplySupersedeAnswer(AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent,
         AnswerOperatorIntentPayload payload, string reason)
     {
         var decisions = _decisions ?? throw new InvalidOperationException("Answer decision store is not configured.");
+        ValidateFrozenFactRuling(payload.Text);
         var text = $"{payload.Text.Trim()}\n\nSupersede reason (operator intent {intent.Id}):\n{reason.Trim()}";
         var prior = decisions.GetDecisionStateAsync($"answer-{intent.Id}").GetAwaiter().GetResult();
         // The collaboration store and the kernel checkpoint can survive a crash independently.
@@ -753,7 +760,13 @@ internal sealed partial class OperatorIntentCoordinator
                 var item = ResolveAnswerClarification(decisions, goal, payload.TargetId);
                 if (!CollaborationItemLifecycle.IsTerminal(item.Status) || item.AuthoritativeAnswer is not { } answer)
                     throw new InvalidOperationException("The clarification has no answer to supersede.");
-                FeasibilityAnswerForm.RequireSubmittable(item, payload.Text, false);
+                var question = goal.RefinedSpec?.OpenQuestions.FirstOrDefault(candidate => candidate.Id == item.CorrelationKey);
+                // The reason block would invalidate a disposition or become part of its value.
+                if (HasFrozenFactHeader(payload.Text) || HasFrozenFactHeader(answer.Text))
+                    throw new InvalidOperationException("Frozen-fact rulings cannot use --supersede.");
+                if (FeasibilityAnswerForm.IsFeasibilityClarification(item) ||
+                    string.Equals(question?.ForkKind, AcceptanceCriterionFeasibility.ForkKind, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Feasibility clarifications cannot use --supersede.");
                 if (answer.Text != text)
                 {
                     var store = decisions as CollaborationItemStore
@@ -769,6 +782,8 @@ internal sealed partial class OperatorIntentCoordinator
                     throw new InvalidOperationException("The human-input request has no answer to supersede.");
                 if (ConductorConflictIntegration.IsScopeRequirement(request) || PlannerBriefAmendmentWaitSpec.IsAmendmentWait(request))
                     throw new InvalidOperationException("This request requires a typed disposition and cannot use --supersede.");
+                if (HasFrozenFactHeader(payload.Text) || HasFrozenFactHeader(previous.Text))
+                    throw new InvalidOperationException("Frozen-fact rulings cannot use --supersede.");
                 if (previous.Text != text)
                     kernel.SupersedeHumanInput(goal.Id, request.Id, text, HumanInputAnswerOrigin.Operator);
                 break;

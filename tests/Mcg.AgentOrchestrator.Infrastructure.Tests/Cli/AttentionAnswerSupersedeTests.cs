@@ -125,7 +125,38 @@ public sealed class AttentionAnswerSupersedeTests : CliTaskQueryTestSupport
         Assert.Contains("New evidence", (await fixture.HistoryAsync()).Text, StringComparison.Ordinal);
     }
 
-    private static async Task<Fixture> CreateAsync(bool human)
+    [Theory]
+    [InlineData("OPERATOR-OWNED")]
+    [InlineData("re-scope: Check the mapper")]
+    public async Task Feasibility_supersede_preserves_the_original_disposition(string replacement)
+    {
+        using var fixture = await CreateAsync(false, "OPERATOR-OWNED", "Question: Which scope?\nFork kind: feasibility");
+        fixture.Answer(replacement, "--supersede", "--reason", "New evidence");
+        fixture.Drain();
+        var intent = Assert.Single(await fixture.Intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(OperatorIntentStatus.Rejected, intent.Status);
+        Assert.Contains("Feasibility", intent.Outcome, StringComparison.Ordinal);
+        Assert.Equal((1, "OPERATOR-OWNED"), await fixture.HistoryAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Frozen_fact_supersede_preserves_the_original_ruling(bool malformed)
+    {
+        var original = new FrozenFactRuling(["ScopeTests"], [new FrozenFactAmendment("Scope", "Scope.cs", "Rename")],
+            "Prior evidence", "Other tests", "Check diff", ["report"]).Render();
+        using var fixture = await CreateAsync(true, original);
+        var replacement = malformed ? FrozenFactRuling.Header : original.Replace("Prior evidence", "New evidence", StringComparison.Ordinal);
+        fixture.Answer(replacement, "--supersede", "--reason", "Updated report");
+        fixture.Drain();
+        var intent = Assert.Single(await fixture.Intents.ListForGoalAsync(fixture.Goal.Id.Value));
+        Assert.Equal(OperatorIntentStatus.Rejected, intent.Status);
+        Assert.Contains(malformed ? "frozen-fact-ruling-malformed" : "Frozen-fact rulings", intent.Outcome, StringComparison.Ordinal);
+        Assert.Equal((1, original), await fixture.HistoryAsync());
+    }
+
+    private static async Task<Fixture> CreateAsync(bool human, string original = "Original", string body = "Which scope?")
     {
         var workspace = OrchestratorWorkspace.ForDirectory(CreateTempDirectory());
         var kernel = new AgentOrchestratorKernel();
@@ -135,15 +166,15 @@ public sealed class AttentionAnswerSupersedeTests : CliTaskQueryTestSupport
         if (human)
         {
             var request = kernel.RequestHumanInput(goal.Id, task.Id, "Which scope?");
-            kernel.SubmitHumanInput(request.Id, "Original");
+            kernel.SubmitHumanInput(request.Id, original);
             target = request.Id.Value;
         }
         else
         {
             var store = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
             var key = $"spec-clarification:{goal.Id.Value}:scope:replacement";
-            var item = await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value, "Scope", "Which scope?", key);
-            Assert.True(await store.TryResolveAsync(key, "Original"));
+            var item = await store.RaiseAsync(CollaborationItemType.Clarification, goal.Id.Value, "Scope", body, key);
+            Assert.True(await store.TryResolveAsync(key, original));
             target = item.Id;
         }
         return new Fixture(workspace, kernel, goal, target, human);
