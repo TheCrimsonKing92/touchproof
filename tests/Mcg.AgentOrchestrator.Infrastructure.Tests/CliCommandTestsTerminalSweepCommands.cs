@@ -1979,6 +1979,7 @@ public sealed class CliCommandTestsTerminalSweepCommands(WorktreeSetupTemplate s
             }
 
             var batchedGitCalls = new List<string>();
+            var indexQueryLaunches = 0;
             GitCli.GitResult GitRunner(string workingDirectory, IReadOnlyList<string> args)
             {
                 if (Path.GetFullPath(workingDirectory).Equals(Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase) &&
@@ -1986,6 +1987,11 @@ public sealed class CliCommandTestsTerminalSweepCommands(WorktreeSetupTemplate s
                     (args[0] is "for-each-ref" or "rev-parse" || args.SequenceEqual(["worktree", "list", "--porcelain"])))
                 {
                     batchedGitCalls.Add(string.Join(" ", args));
+                    if (args[0] != "rev-parse")
+                    {
+                        using var observer = FixtureGitLaunchBudget.ObserveThreadStarts(_ => indexQueryLaunches++);
+                        return StableGitRunner(workingDirectory, args);
+                    }
                 }
 
                 return StableGitRunner(workingDirectory, args);
@@ -1998,6 +2004,7 @@ public sealed class CliCommandTestsTerminalSweepCommands(WorktreeSetupTemplate s
             Assert.Equal(1, batchedGitCalls.Count(call => call == "for-each-ref --format=%(refname:short) --merged HEAD refs/heads/goal/"));
             Assert.Equal(1, batchedGitCalls.Count(call => call == "worktree list --porcelain"));
             Assert.Equal(0, batchedGitCalls.Count(call => call == "rev-parse --verify refs/heads/main"));
+            Assert.Equal(3, indexQueryLaunches);
         }
         finally
         {
@@ -2253,7 +2260,8 @@ public sealed class CliCommandTestsTerminalSweepCommands(WorktreeSetupTemplate s
             integrationEvidenceResolver,
             attentionStore,
             gitRunner ?? StableGitRunner,
-            cleanupHooks ?? StableCleanupHooks);
+            cleanupHooks ?? StableCleanupHooks,
+            inProcessColdFacts: gitRunner is null);
 
     private static TerminalGoalSweepResult DiagnoseSweep(
         AgentOrchestratorKernel kernel,
