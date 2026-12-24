@@ -513,16 +513,20 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
 
     [Theory]
     [InlineData("apparatus")]
+    [InlineData("apparatus-with-identity")]
+    [InlineData("empty")]
+    [InlineData("timeout")]
     [InlineData("missing-trx")]
     [InlineData("wrong-class")]
     [InlineData("missing-count")]
-    public void IdenticalRelaunch_UnverifiedRed_StillLaunches(string fault)
+    public void IdenticalRelaunch_NonPassingResultWithoutVerifiedRed_RefusedWithoutLaunch(string fault)
     {
         using var harness = new RetainedHarness();
         var red = harness.Evidence;
         var check = Assert.Single(red.Checks);
         harness.Evidence = fault switch
         {
+            "apparatus-with-identity" or "empty" or "timeout" => Evidence(fault),
             "apparatus" => red with { Arms = [
                 new(FindingEvidenceArm.Candidate, "branch-1", FindingEvidenceArmDisposition.Red, true, false, "red", red.Checks),
                 new(FindingEvidenceArm.Baseline, "main-1", FindingEvidenceArmDisposition.ApparatusFailure, true, false, "fault", [])] },
@@ -535,11 +539,29 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
 
         var third = harness.Evaluate();
 
-        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, third.Kind);
-        Assert.NotEqual(second.AttemptId, third.Attempt.AttemptId);
-        harness.CompleteAndReconcile();
-        Assert.Equal(3, harness.Executions);
-        Assert.Empty(harness.RefusalEvents());
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.TerminalWithoutRun, third.Kind);
+        Assert.Equal("identical-relaunch-refused", third.TerminalReason);
+        Assert.Equal(second.AttemptId, third.Attempt.AttemptId);
+        Assert.Equal(2, harness.Executions);
+    }
+
+    [Fact]
+    public void IdenticalRelaunch_CancelledRetry_RefusedWithoutLaunch()
+    {
+        using var harness = new RetainedHarness();
+        var first = harness.CompleteFirst(cancelled: true);
+        var second = harness.CompleteFirst(cancelled: true);
+        Assert.NotEqual(first.AttemptId, second.AttemptId);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Cancelled, second.Outcome);
+        Assert.Equal(PreReviewEvidenceRelaunchTrigger.DidNotRunRetry, second.RelaunchProvenance?.Trigger);
+
+        var third = harness.Evaluate();
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.TerminalWithoutRun, third.Kind);
+        Assert.Equal("identical-relaunch-refused", third.TerminalReason);
+        Assert.Equal(second.AttemptId, third.Attempt.AttemptId);
+        Assert.Equal(2, harness.Executions);
+        Assert.Contains("prior_result_class=did-not-run", Assert.Single(harness.RefusalEvents()).GetProperty("detail").GetString());
     }
 
     [Fact]
@@ -647,6 +669,7 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
 
         internal ConductorParallelAcceptanceAttempt CompleteFirst(bool cancelled = false)
         {
+            var executionsBefore = Executions;
             var coordinator = Reload();
             FocusedEvidenceRunResult RunFirst(Goal goal, string request, DotnetBuildEnvironmentLease? lease, CancellationToken token)
             {
@@ -660,7 +683,7 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
             coordinator.MarkReconciled(coordinator.TryReadLatest(Goal.Id.Value)!);
             var completed = coordinator.TryReadLatest(Goal.Id.Value)!;
             Assert.NotNull(completed.ReconciledAt);
-            Assert.Equal(1, Executions);
+            Assert.Equal(executionsBefore + 1, Executions);
             return completed;
         }
 

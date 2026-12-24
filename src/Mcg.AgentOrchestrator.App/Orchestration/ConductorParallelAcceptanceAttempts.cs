@@ -1198,7 +1198,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     requestContext,
                     stableSlotExhaustionPolicy,
                     BuildRelaunchProvenance(current, candidate, dispatchKind, focusedEvidenceRequest,
-                        requestContext, PreReviewEvidenceRelaunchTrigger.RegateSupersession, out _),
+                        requestContext, PreReviewEvidenceRelaunchTrigger.RegateSupersession),
                     supersededAttempt: current);
                 return Launch(
                     candidate,
@@ -1219,11 +1219,11 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             relaunchProvenance = BuildRelaunchProvenance(current, candidate, dispatchKind, focusedEvidenceRequest,
                 requestContext, IsTerminalWithoutRunOutcome(current.Outcome)
                     ? PreReviewEvidenceRelaunchTrigger.DidNotRunRetry
-                    : PreReviewEvidenceRelaunchTrigger.ReconciledFallthrough, out var evidence) is { } built
+                    : PreReviewEvidenceRelaunchTrigger.ReconciledFallthrough) is { } built
                 ? built with { ReuseRefusal = reuseRefusal.ToWireValue() }
                 : null;
             if (relaunchProvenance is { } proposed &&
-                IdenticalEvidenceRelaunchGuard.ShouldRefuse(current.RelaunchProvenance, proposed, evidence))
+                IdenticalEvidenceRelaunchGuard.ShouldRefuse(current.RelaunchProvenance, proposed))
             {
                 const string reason = IdenticalEvidenceRelaunchGuard.RefusalReason;
                 _conductEventLogWriter?.AppendRequired(reason, current.GoalId,
@@ -1344,7 +1344,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         var provenance = BuildRelaunchProvenance(attempt, candidate, dispatchKind, focusedEvidenceRequest,
             requestContext, IsTerminalWithoutRunOutcome(attempt.Outcome)
                 ? PreReviewEvidenceRelaunchTrigger.TerminalWithoutRunReplaced
-                : PreReviewEvidenceRelaunchTrigger.StaleReplaced, out _);
+                : PreReviewEvidenceRelaunchTrigger.StaleReplaced);
         MarkStale(attempt, cause);
         if (!string.Equals(dispatchKind, PreReviewEvidenceDispatchKind, StringComparison.Ordinal))
         {
@@ -1393,13 +1393,12 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         string dispatchKind,
         string? focusedEvidenceRequest,
         ConductorFocusedEvidenceRequestContext? requestContext,
-        PreReviewEvidenceRelaunchTrigger trigger,
-        out FocusedEvidenceRunResult? evidence)
+        PreReviewEvidenceRelaunchTrigger trigger)
     {
-        evidence = null;
         if (!string.Equals(dispatchKind, PreReviewEvidenceDispatchKind, StringComparison.Ordinal))
             return null;
 
+        FocusedEvidenceRunResult? evidence = null;
         try
         {
             var artifact = JsonSerializer.Deserialize<ConductorParallelAcceptanceRunArtifact>(
