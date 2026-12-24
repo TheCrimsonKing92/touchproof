@@ -138,7 +138,8 @@ internal sealed class CompletedProcessOutcomeBuilder
             authoritativeStandardOutput, task.RequiredRole, fullStandardOutput.Content is not null,
             task.RequiredRole == AgentRole.Planner
                 ? PlannerOutputContract.CreateTrackedFileLookup(processRecord.WorkingDirectory)
-                : null);
+                : null,
+            goal.AuthoritativeBrief.Text);
         var hasRoleCapability = DispatchRoleOutputCapabilities.TryGet(task.RequiredRole, out var dispatchRoleCapability);
         var requiresTerminalContract = task.RequiredRole is AgentRole.Reviewer or AgentRole.Tester &&
             SubscriptionLimitEvidence.IsSubscriptionProviderCliDispatch(task);
