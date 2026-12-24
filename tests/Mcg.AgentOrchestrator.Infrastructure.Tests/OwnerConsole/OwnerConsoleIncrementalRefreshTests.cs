@@ -240,6 +240,8 @@ public sealed class OwnerConsoleIncrementalRefreshTests
     [Fact]
     public async Task BuildBoard_ThreeCycles_MatchesFreshModelsAndCliTicks()
     {
+        // Live acceptance jobs on the host can change between otherwise identical board reads.
+        using var occupants = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
         using var fixture = new BoardFixture();
         var builder = fixture.Builder(fixture.ConductTail, fixture.DurationTail);
         var tickReader = new OwnerConsoleLatestTickReader(fixture.ConductTail, fixture.Workspace.RunEventStorePath);
