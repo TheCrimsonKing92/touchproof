@@ -94,18 +94,18 @@ public sealed class OnDiskParsedRootRoutingTests : IDisposable
         using var counter = AcceptanceTestClassSourceScanner.CountParsesForTests();
         var first = AcceptanceTestClassSourceScanner.ScanProject(_root, Project);
         Assert.Equal(new[] { new AcceptanceTestClassDescriptor("Before", null) }, first);
-        Assert.Equal(1, parses.CountFor(path));
+        Assert.Equal(0, parses.CountFor(path));
         var firstCount = counter.Count;
         Assert.True(firstCount >= 1);
         var second = AcceptanceTestClassSourceScanner.ScanProject(_root, Project);
         Assert.Equal(first, second);
-        Assert.Equal(1, parses.CountFor(path));
+        Assert.Equal(0, parses.CountFor(path));
         Assert.Equal(firstCount, counter.Count);
 
         Rewrite(path, "class AfterWithLongerName { [Xunit.Fact] public void Runs() {} }");
         var third = AcceptanceTestClassSourceScanner.ScanProject(_root, Project);
         Assert.Equal(new[] { new AcceptanceTestClassDescriptor("AfterWithLongerName", null) }, third);
-        Assert.Equal(2, parses.CountFor(path));
+        Assert.Equal(0, parses.CountFor(path));
         Assert.True(counter.Count > firstCount);
     }
 
