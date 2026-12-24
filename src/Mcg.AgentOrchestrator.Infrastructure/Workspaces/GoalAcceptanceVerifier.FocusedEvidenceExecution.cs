@@ -365,9 +365,9 @@ internal static class FocusedEvidenceExecution
                 ? TimeSpan.FromSeconds(seconds) : null;
     }
 
-    internal static Task<FocusedEvidenceArmRunResult> RunFocusedEvidenceArmAsync(
+    internal static async Task<FocusedEvidenceArmRunResult> RunFocusedEvidenceArmWithReceiptAsync(
         Func<IAcceptanceRunExecutionContext, FocusedEvidenceArmRunner> scopeFocusedEvidenceArm,
-        Func<string, IReadOnlyList<AcceptanceManifestCheck>, GoalId?, int?, DotnetBuildEnvironmentLease?, DotnetBuildEnvironment?, CancellationToken, bool, IAcceptanceRunExecutionContext?, Task<IReadOnlyList<AcceptanceCheckResult>>> runFocusedEvidenceChecks,
+        Func<string, IReadOnlyList<AcceptanceManifestCheck>, GoalId?, int?, DotnetBuildEnvironmentLease?, DotnetBuildEnvironment?, CancellationToken, bool, IAcceptanceRunExecutionContext?, Task<RemoteFirstFocusedEvidence.Outcome>> runFocusedEvidenceChecks,
         Func<AcceptanceCheckResult, string> captureLimitDetail,
         FindingEvidenceArm arm,
         string sha,
@@ -381,18 +381,35 @@ internal static class FocusedEvidenceExecution
         CancellationToken cancellationToken,
         bool continueAfterFailure = false,
         IAcceptanceRunExecutionContext? executionOwner = null,
-        bool armContextApplied = false) =>
-        RunFocusedEvidenceArmWithReceiptAsync(
-            scopeFocusedEvidenceArm,
-            async (path, checks, goal, slot, lease, environment, token, keepGoing, owner) =>
-                new(await runFocusedEvidenceChecks(path, checks, goal, slot, lease, environment, token, keepGoing, owner)
-                    .ConfigureAwait(false)),
-            captureLimitDetail, arm, sha, worktreePath, goalId, focusedChecks, coverage, stableSlotIndex,
-            stableSlotLease, executionEnvironment, cancellationToken, continueAfterFailure, executionOwner, armContextApplied);
+        bool armContextApplied = false)
+    {
+        RemoteFirstFocusedEvidence.ArmReceipt? receipt = null;
+        var result = await RunFocusedEvidenceArmAsync(
+            scopeFocusedEvidenceArm, RunChecksAsync, captureLimitDetail, arm, sha, worktreePath, goalId,
+            focusedChecks, coverage, stableSlotIndex, stableSlotLease, executionEnvironment, cancellationToken,
+            continueAfterFailure, executionOwner, armContextApplied).ConfigureAwait(false);
 
-    internal static async Task<FocusedEvidenceArmRunResult> RunFocusedEvidenceArmWithReceiptAsync(
+        // A scoped arm returns its own receipt when execution recurses into its context.
+        return receipt is null ? result : result with
+        {
+            ExecutionReceipt = new(receipt.ReceiptId, receipt.CommitSha, receipt.TreeSha)
+        };
+
+        async Task<IReadOnlyList<AcceptanceCheckResult>> RunChecksAsync(
+            string path, IReadOnlyList<AcceptanceManifestCheck> checks, GoalId? goal, int? slot,
+            DotnetBuildEnvironmentLease? lease, DotnetBuildEnvironment? environment, CancellationToken token,
+            bool keepGoing, IAcceptanceRunExecutionContext? owner)
+        {
+            var outcome = await runFocusedEvidenceChecks(path, checks, goal, slot, lease, environment, token,
+                keepGoing, owner).ConfigureAwait(false);
+            receipt = outcome.Receipt;
+            return outcome.Results;
+        }
+    }
+
+    internal static async Task<FocusedEvidenceArmRunResult> RunFocusedEvidenceArmAsync(
         Func<IAcceptanceRunExecutionContext, FocusedEvidenceArmRunner> scopeFocusedEvidenceArm,
-        Func<string, IReadOnlyList<AcceptanceManifestCheck>, GoalId?, int?, DotnetBuildEnvironmentLease?, DotnetBuildEnvironment?, CancellationToken, bool, IAcceptanceRunExecutionContext?, Task<RemoteFirstFocusedEvidence.Outcome>> runFocusedEvidenceChecks,
+        Func<string, IReadOnlyList<AcceptanceManifestCheck>, GoalId?, int?, DotnetBuildEnvironmentLease?, DotnetBuildEnvironment?, CancellationToken, bool, IAcceptanceRunExecutionContext?, Task<IReadOnlyList<AcceptanceCheckResult>>> runFocusedEvidenceChecks,
         Func<AcceptanceCheckResult, string> captureLimitDetail,
         FindingEvidenceArm arm,
         string sha,
@@ -432,10 +449,10 @@ internal static class FocusedEvidenceExecution
         }
 
         using var toolResolution = GateToolResolutionPreflight.EnterFocusedArm(worktreePath);
-        var outcome = await runFocusedEvidenceChecks(
+        var results = await runFocusedEvidenceChecks(
             worktreePath, focusedChecks, goalId, stableSlotIndex, stableSlotLease,
             executionEnvironment, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false);
-        var checks = GoPackageFocusedEvidence.AnnotateResults(focusedChecks, outcome.Results);
+        var checks = GoPackageFocusedEvidence.AnnotateResults(focusedChecks, results);
         var checksByName = focusedChecks.ToLookup(check => check.Name, StringComparer.Ordinal);
         checks = checks.Select(AcceptanceMissingToolClassifier.Attach).ToArray();
         checks = checks.Select(check => checksByName[check.Name].ToArray() is [var planned]
@@ -468,10 +485,7 @@ internal static class FocusedEvidenceExecution
             Accepted: true,
             Passed: disposition == FindingEvidenceArmDisposition.Green,
             summary,
-            checks, NotRunSelections: notRun.Selections,
-            ExecutionReceipt: outcome.Receipt is { } receipt
-                ? new(receipt.ReceiptId, receipt.CommitSha, receipt.TreeSha)
-                : null);
+            checks, NotRunSelections: notRun.Selections);
     }
 
     internal static AcceptanceCheckResult AttachZeroTestFilter(
