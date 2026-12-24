@@ -57,7 +57,7 @@ public sealed class OwnedRunRootTestBindingGuardTests
         var hasBaselineBinding = AssemblyDotnetBuildStorageRootIsolation.BaselineRoot is not null;
 
         var compilation = LiveCompilation(repository);
-        Assert.Equal(mainTrees.Select(tree => Path.GetFullPath(tree.FilePath)),
+        Assert.Equal(ReachableSourceTreeSelector.Select(mainTrees.ToArray()).Select(tree => Path.GetFullPath(tree.FilePath)),
             ProjectSourceCompilationCache.GetProjectTreePaths(compilation));
         var violations = FindViolations(sources, FindRootMutators(compilation, hasBaselineBinding),
             hasBaselineBinding, AllowList);
@@ -325,7 +325,7 @@ public sealed class OwnedRunRootTestBindingGuardTests
     private static HashSet<string> FindRootMutators(IEnumerable<SyntaxTree> trees, bool hasBaselineBinding) =>
         FindRootMutators(IsolatedRootSetterCollectionScanner.CreateCompilation(trees), hasBaselineBinding);
 
-    private static HashSet<string> FindRootMutators(CSharpCompilation compilation, bool hasBaselineBinding)
+    internal static HashSet<string> FindRootMutators(CSharpCompilation compilation, bool hasBaselineBinding)
     {
         var rootKeyNames = compilation.SyntaxTrees.SelectMany(tree => tree.GetRoot().DescendantNodes()
                 .OfType<VariableDeclaratorSyntax>().Where(variable => variable.Parent?.Parent is

@@ -36,6 +36,6 @@ internal static class ProjectSourceCompilationCache
             .Select(path => Path.GetFullPath(Path.Combine(project, path.Replace('\\', Path.DirectorySeparatorChar))));
         var trees = files.Concat(includes).Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(path => snapshot.GetSyntaxTree(path)).ToArray();
-        return SharedTestSourcesCompilation.Base.AddSyntaxTrees(trees);
+        return SharedTestSourcesCompilation.Base.AddSyntaxTrees(ReachableSourceTreeSelector.Select(trees));
     }
 }
