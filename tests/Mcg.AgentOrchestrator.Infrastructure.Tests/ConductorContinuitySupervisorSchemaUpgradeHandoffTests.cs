@@ -580,7 +580,13 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
     public async Task UnavailablePlan_RequiresQuiescenceAndRecordsUnknownCompatibility(
         string output, string drainLog, string expectedReason)
     {
-        using var fixture = new Fixture { PlanOverride = output, DrainLog = drainLog };
+        using var fixture = new Fixture
+        {
+            PlanOverride = output,
+            PlanExitCode = 3,
+            PlanStderr = "fixture plan failed\r\nat line two",
+            DrainLog = drainLog
+        };
         Assert.Equal(0, await fixture.RunAsync());
 
         Assert.Single(fixture.Steps, step => step == "plan");
@@ -590,7 +596,10 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         Assert.DoesNotContain("self-check", fixture.Steps);
         Assert.Equal(2, fixture.Host.Requests.Count);
         Assert.Null(fixture.Host.Requests[1].CommandPrefix);
-        Assert.Contains(fixture.Events, e => e.StartsWith("LOOP_HANDOFF_SCHEMA_PLAN_UNAVAILABLE ", StringComparison.Ordinal));
+        var unavailable = Assert.Single(fixture.Events,
+            line => line.StartsWith("LOOP_HANDOFF_SCHEMA_PLAN_UNAVAILABLE ", StringComparison.Ordinal));
+        Assert.Equal("LOOP_HANDOFF_SCHEMA_PLAN_UNAVAILABLE attempt=1 successor=commit-b planExitCode=3 planStderr=fixture plan failed at line two",
+            unavailable);
         const string fields = "stores= compatibility=unknown breaking_steps=unknown";
         var upgrade = Assert.Single(fixture.Events, line => line.StartsWith("LOOP_HANDOFF_SCHEMA_UPGRADE ", StringComparison.Ordinal));
         Assert.Contains($"{fields} backup=none attempt=1 path=failed-before-setup result=failed", upgrade, StringComparison.Ordinal);
@@ -627,6 +636,8 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
         internal bool Crash { get; init; }
         internal bool AllowRestore { get; init; }
         internal string? PlanOverride { get; init; }
+        internal int? PlanExitCode { get; init; }
+        internal string PlanStderr { get; init; } = "";
         internal string? PlanCompatibility { get; init; }
         internal string? Classification { get; init; }
         internal string DrainLog { get; init; } = "LOOP_RELAUNCH_DRAIN active=1 liveGates=1\nLOOP_RELAUNCH_REBUILD active=0 admitting=false";
@@ -699,7 +710,8 @@ public sealed class ConductorContinuitySupervisorSchemaUpgradeHandoffTests
                     return $"{entry.StoreName}: recorded {entry.RecordedVersion}; required {entry.RequiredVersion}; action {entry.Action} ({entry.DatabasePath}){suffix}";
                 });
                 if (Classification is not null) lines = lines.Append(entries.Any(entry => entry.RequiresMigration) ? Classification : BreakingLine);
-                return new(entries.Any(entry => entry.IsNewer) ? 1 : 0, PlanOverride ?? string.Join("\n", lines), "");
+                return new(PlanExitCode ?? (entries.Any(entry => entry.IsNewer) ? 1 : 0),
+                    PlanOverride ?? string.Join("\n", lines), PlanStderr);
             }
             Steps.Add("setup");
             SetupCalls++;

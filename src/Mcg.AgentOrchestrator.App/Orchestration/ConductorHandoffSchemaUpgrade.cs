@@ -13,9 +13,17 @@ internal sealed class ConductorHandoffSchemaUpgrade(
     string? dotnetPath = null,
     TimeProvider? timeProvider = null,
     TimeSpan? setupTimeout = null,
-    ConductorHandoffRehearsal? rehearsal = null)
+    ConductorHandoffRehearsal? rehearsal = null,
+    TimeSpan? planRetryDelay = null)
 {
     internal const string StateCompatibilityKey = "state-schema-compatibility";
+    private const int MaxPlanAttempts = 3;
+    private const int MaxPlanStderrLength = 2048;
+    private const string LineBreakPattern = @"[\r\n\v\f\u0085\u2028\u2029]+";
+
+    private readonly TimeSpan _planRetryDelay = planRetryDelay < TimeSpan.Zero
+        ? throw new ArgumentOutOfRangeException(nameof(planRetryDelay))
+        : planRetryDelay ?? TimeSpan.FromMilliseconds(100);
 
     // An injected live runner owns only the live plan and setup calls.
     private readonly ConductorHandoffRehearsal? _rehearsal = rehearsal ?? (run is null
@@ -23,12 +31,17 @@ internal sealed class ConductorHandoffSchemaUpgrade(
         : null);
 
     internal sealed record ProcessOutput(int ExitCode, string Stdout, string Stderr,
-        bool TerminationConfirmed = true);
+        bool TerminationConfirmed = true)
+    {
+        internal bool ExitCodeObserved { get; init; } = true;
+    }
+
+    private sealed record PlanFailure(int? ExitCode, string Stderr);
 
     internal sealed record Outcome(bool Applied, bool Failed, bool SetupStarted,
         bool TerminationConfirmed, string Reason, string BackupDirectory,
         IReadOnlyList<StoreSetupPlanEntry>? Before, IReadOnlyList<StoreSetupPlanEntry>? After,
-        string Detail, bool Online = false)
+        string Detail, bool Online = false, int? PlanExitCode = null, string? PlanStderr = null)
     {
         internal string Result => Applied ? "applied" : Failed ? "failed" : "unchanged";
 
@@ -74,7 +87,8 @@ internal sealed class ConductorHandoffSchemaUpgrade(
     internal Outcome Execute(string successorDll, string commit, IReadOnlyList<string> bindingArguments,
         bool previousChildExited, string stdoutPath, CancellationToken cancellationToken)
     {
-        var before = TryPlan(successorDll, bindingArguments, cancellationToken, out var stateSchemaExpand);
+        var before = TryPlan(successorDll, bindingArguments, cancellationToken, out var stateSchemaExpand,
+            out var planFailure, retrySharingFailures: true);
         if (before is not null && (before.Any(e => e.IsNewer) || !before.Any(e => e.RequiresMigration)))
             return new(false, false, false, true, "unchanged", "none", before, null, "");
 
@@ -118,7 +132,8 @@ internal sealed class ConductorHandoffSchemaUpgrade(
                 }
                 if (before is null)
                     return new(false, true, false, true, "plan-unavailable", "none", null, null,
-                        "Successor setup plan is unavailable. The stores requiring backup could not be determined.");
+                        "Successor setup plan is unavailable. The stores requiring backup could not be determined.",
+                        PlanExitCode: planFailure?.ExitCode, PlanStderr: planFailure?.Stderr);
 
                 reason = "backup";
                 var safeCommit = string.Concat(commit.Where(c => char.IsAsciiLetterOrDigit(c) || c == '-'));
@@ -155,7 +170,7 @@ internal sealed class ConductorHandoffSchemaUpgrade(
             if (terminationConfirmed)
             {
                 replanned = true;
-                after = TryPlan(successorDll, bindingArguments, cancellationToken, out _);
+                after = TryPlan(successorDll, bindingArguments, cancellationToken, out _, out _);
             }
             if (setup.ExitCode != 0 || !terminationConfirmed)
                 throw new InvalidOperationException($"exit={setup.ExitCode} terminationConfirmed={terminationConfirmed} {setup.Stderr} {setup.Stdout}");
@@ -168,8 +183,9 @@ internal sealed class ConductorHandoffSchemaUpgrade(
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             if (setupStarted && terminationConfirmed && !replanned)
-                after = TryPlan(successorDll, bindingArguments, cancellationToken, out _);
-            return new(false, true, setupStarted, terminationConfirmed, reason, backup, before, after, ex.Message, Online: online);
+                after = TryPlan(successorDll, bindingArguments, cancellationToken, out _, out _);
+            return new(false, true, setupStarted, terminationConfirmed, reason, backup, before, after, ex.Message,
+                Online: online, PlanExitCode: planFailure?.ExitCode, PlanStderr: planFailure?.Stderr);
         }
     }
 
@@ -186,18 +202,85 @@ internal sealed class ConductorHandoffSchemaUpgrade(
     }
 
     private IReadOnlyList<StoreSetupPlanEntry>? TryPlan(string dll, IReadOnlyList<string> arguments,
-        CancellationToken token, out bool stateSchemaExpand)
+        CancellationToken token, out bool stateSchemaExpand, out PlanFailure? failure, bool retrySharingFailures = false)
     {
         stateSchemaExpand = false;
+        failure = null;
+        ProcessOutput? lastOutput = null;
         try
         {
-            var output = RunChild(dll, ["conductor", "setup", "--plan", .. arguments], token);
-            return output.TerminationConfirmed ? ParsePlan(output.Stdout, out stateSchemaExpand) : null;
+            IReadOnlyList<string> planArguments = ["conductor", "setup", "--plan", .. arguments];
+            for (var attempt = 1; ; attempt++)
+            {
+                token.ThrowIfCancellationRequested();
+                lastOutput = RunChild(dll, planArguments, token, out var timedOut);
+                token.ThrowIfCancellationRequested();
+                if (!lastOutput.TerminationConfirmed)
+                    break;
+
+                if (retrySharingFailures && attempt < MaxPlanAttempts && !timedOut &&
+                    lastOutput is { ExitCodeObserved: true, ExitCode: not 0 } && IsStoreSharingFailure(lastOutput.Stderr))
+                {
+                    if (_planRetryDelay > TimeSpan.Zero)
+                        Task.Delay(_planRetryDelay, timeProvider ?? TimeProvider.System, token).GetAwaiter().GetResult();
+                    continue;
+                }
+
+                var plan = ParsePlan(lastOutput.Stdout, out stateSchemaExpand);
+                if (plan is not null)
+                    return plan;
+                break;
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
         {
-            return null;
+            // An exception without child output leaves the most recent captured output in place.
         }
+
+        if (lastOutput is not null)
+            failure = new(lastOutput.ExitCodeObserved ? lastOutput.ExitCode : null, NormalizeStderr(lastOutput.Stderr));
+        return null;
+    }
+
+    private static bool IsStoreSharingFailure(string stderr)
+    {
+        const string suffix = @"-(?:shm|wal)";
+        const string quotedSidecar = $$"""(?: '[^']+{{suffix}}' | "[^"]+{{suffix}}" | `[^`]+{{suffix}}` )""";
+        // An unquoted enclosure can hold a dotted directory with spaces. The diagnostic
+        // phrase "while inspecting" after a file extension introduces a separate target.
+        // A pipe separates diagnostic fields outside quoted paths.
+        const string enclosedSidecar = $$"""
+            (?: {{quotedSidecar}} | (?:[a-z]:)? (?:(?! \.[\w-]+\s+while\s+inspecting\s+ ) [^'"`()[\]:;,!?|])+?{{suffix}} )
+            """;
+        // Bare paths occupy a single token. Quotes and enclosures can identify paths with spaces.
+        const string sidecar = $$"""
+            (?: {{quotedSidecar}} | \(\s* {{enclosedSidecar}} \s*\) | \[\s* {{enclosedSidecar}} \s*\]
+                | (?:[a-z]:)? [^\s'"`()[\]:;,!?|]+?{{suffix}} )
+            """;
+        const string fileInUse = @"(?:(?:being\s+)?used|in\s+use)\s+by\s+another\s+process";
+        const string failure = @"(?:access(?:\s+is)?[ -]denied|permission[ -]denied|sharing[ -]violation|" + fileInUse + ")";
+        // Match the path in the diagnostic's file position.
+        const string diagnostic = $$"""
+            \b access\s+to\s+(?:the\s+)?path\s+ {{sidecar}} \s+is\s+denied\b
+            | \b cannot\s+access\s+the\s+(?:file|path)\s+ {{sidecar}} \s+because\s+it\s+is\s+ {{fileInUse}} \b
+            | \b {{failure}} \b (?:\s*:\s*|\s+(?:(?:on|for)\s+(?:the\s+)?(?:(?:file|path)\s+)?)?|(?=[(\[]))
+                {{sidecar}} (?=\s*(?:$|[),:;\]}!?|]|\.(?=$|\s)))
+            | (?<![\w'"`.:/\\-]) {{sidecar}} (?:\s*:\s*|\s+(?:is\s+)?) {{failure}} \b
+            """;
+        return Regex.Split(stderr, LineBreakPattern).Any(line => Regex.IsMatch(line, diagnostic,
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace));
+    }
+
+    private static string NormalizeStderr(string stderr)
+    {
+        var singleLine = Regex.Replace(stderr, LineBreakPattern, " ").Trim();
+        if (singleLine.Length <= MaxPlanStderrLength)
+            return singleLine;
+
+        var prefixLength = MaxPlanStderrLength - 1;
+        if (char.IsHighSurrogate(singleLine[prefixLength - 1]) && char.IsLowSurrogate(singleLine[prefixLength]))
+            prefixLength--;
+        return singleLine[..prefixLength] + "…";
     }
 
     internal IReadOnlyList<StoreSetupPlanEntry>? ParsePlan(string text) => ParsePlan(text, out _);
@@ -256,23 +339,38 @@ internal sealed class ConductorHandoffSchemaUpgrade(
 
     private ProcessOutput RunChild(string dll, IReadOnlyList<string> arguments, CancellationToken token)
     {
-        using var timeout = new CancellationTokenSource(setupTimeout ?? TimeSpan.FromMinutes(10));
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
-        if (run is not null) return run(dll, arguments, linked.Token);
-        var prefix = Path.Combine(orchestratorDirectory, "continuity", $"schema-{Guid.NewGuid():N}");
-        var request = new ConductorSupervisorProcessRequest(arguments, workingDirectory, prefix + ".json",
-            prefix + ".out.log", prefix + ".err.log",
-            [dotnetPath ?? Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_DOTNET_PATH") ?? "dotnet", dll]);
         try
         {
-            var result = new SystemConductorSupervisorProcessHost().RunAsync(request, linked.Token).GetAwaiter().GetResult();
-            token.ThrowIfCancellationRequested();
-            return new(result.ExitCode, File.ReadAllText(request.StdoutPath), File.ReadAllText(request.StderrPath), result.TerminationConfirmed);
+            return RunChild(dll, arguments, token, out _);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
+        catch (Exception ex) when (run is null && (ex is not OperationCanceledException || !token.IsCancellationRequested))
         {
             // A process-host exception cannot prove a started setup child has stopped.
-            return new(-1, "", ex.Message, TerminationConfirmed: false);
+            return new(-1, "", ex.Message, TerminationConfirmed: false) { ExitCodeObserved = false };
+        }
+    }
+
+    private ProcessOutput RunChild(string dll, IReadOnlyList<string> arguments, CancellationToken token, out bool timedOut)
+    {
+        using var timeout = new CancellationTokenSource(setupTimeout ?? TimeSpan.FromMinutes(10));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
+        try
+        {
+            if (run is not null) return run(dll, arguments, linked.Token);
+            var prefix = Path.Combine(orchestratorDirectory, "continuity", $"schema-{Guid.NewGuid():N}");
+            var request = new ConductorSupervisorProcessRequest(arguments, workingDirectory, prefix + ".json",
+                prefix + ".out.log", prefix + ".err.log",
+                [dotnetPath ?? Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_DOTNET_PATH") ?? "dotnet", dll]);
+            var result = new SystemConductorSupervisorProcessHost().RunAsync(request, linked.Token).GetAwaiter().GetResult();
+            token.ThrowIfCancellationRequested();
+            return new(result.ExitCode, File.ReadAllText(request.StdoutPath), File.ReadAllText(request.StderrPath), result.TerminationConfirmed)
+            {
+                ExitCodeObserved = result.ExitCodeObserved
+            };
+        }
+        finally
+        {
+            timedOut = timeout.IsCancellationRequested;
         }
     }
 }
