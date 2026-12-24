@@ -51,8 +51,18 @@ internal sealed class FocusedEvidenceTraitExclusionDiscovery
         IReadOnlyList<(string Key, string Value)> exclusions) =>
         ProveTraits(selector, tokens, exclusions, allowTestFreeBaseChain: false);
 
-    internal bool ProveTraitOnEveryTest(string selector, string key, string value) =>
-        ProveTraits(selector, [], [(key, value)], allowTestFreeBaseChain: true) is not null;
+    internal bool ProveTraitOnEveryTest(string selector, string key, string value)
+    {
+        try
+        {
+            return ProveTraits(selector, [], [(key, value)], allowTestFreeBaseChain: true) is not null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The lazy checkout scan can fail after project discovery succeeded.
+            return false;
+        }
+    }
 
     private IReadOnlyList<string>? ProveTraits(string selector, IReadOnlyList<FocusedEvidenceFilterToken> tokens,
         IReadOnlyList<(string Key, string Value)> exclusions, bool allowTestFreeBaseChain)

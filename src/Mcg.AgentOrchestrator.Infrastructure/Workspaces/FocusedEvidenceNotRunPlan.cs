@@ -81,25 +81,25 @@ internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNo
                 {
                     // One requested target can span multiple checks. Only results mapped to that
                     // same target can demonstrate one of its selectors.
-                    var remainder = selected.GroupBy(item => item.Target)
-                        .SelectMany(group =>
+                    var remainder = new List<(FocusedEvidenceTargetCoverage Target, FindingEvidenceSelection Selection, string ContainingClass)>();
+                    foreach (var group in selected.GroupBy(item => item.Target))
+                    {
+                        var mapped = group.Key.CheckNames.SelectMany(name => resultsByName[name]).ToArray();
+                        var executed = mapped.SelectMany(ResultIdentities).ToArray();
+                        var paths = mapped.SelectMany(result => result.TestResultPaths ?? []).ToArray();
+                        foreach (var item in group)
                         {
-                            var mapped = group.Key.CheckNames.SelectMany(name => resultsByName[name]).ToArray();
-                            var executed = mapped.SelectMany(ResultIdentities).ToArray();
-                            var paths = mapped.SelectMany(result => result.TestResultPaths ?? []).ToArray();
-                            return group.Where(item =>
-                            {
-                                if (executed.Any(identity =>
-                                    GoalAcceptanceVerifierTestTelemetry.IsFocusedEvidenceIdentityMatch(identity, item.Value)))
-                                    return false;
-                                if (!item.IsClass || paths.Length == 0 ||
-                                    !FocusedEvidenceDeferredByDesignClass.IsDeferred(item.Value, paths, () => Discovery(check.Project)))
-                                    return true;
+                            if (executed.Any(identity =>
+                                GoalAcceptanceVerifierTestTelemetry.IsFocusedEvidenceIdentityMatch(identity, item.Value)))
+                                continue;
+                            if (item.IsClass && paths.Length > 0 &&
+                                FocusedEvidenceDeferredByDesignClass.IsDeferred(item.Value, paths, () => Discovery(check.Project)))
                                 deferred.Add(item.Selection);
-                                return false;
-                            });
-                        }).ToArray();
-                    if (remainder.Length > 0)
+                            else
+                                remainder.Add((item.Target, item.Selection, item.ContainingClass));
+                        }
+                    }
+                    if (remainder.Count > 0)
                     {
                         var receiptSelections = remainder.GroupBy(item => item.Target)
                             .SelectMany(group => ReceiptSelections(group.Key, group.Select(item => item.Selection)))

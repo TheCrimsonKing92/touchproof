@@ -33,6 +33,28 @@ public sealed class FocusedEvidenceDeferredByDesignClassTests
     }
 
     [Fact]
+    public void AmbiguousSelectorKeepsRemainder()
+    {
+        AssertUndemonstrated(Compare(ambiguous: true));
+    }
+
+    [Fact]
+    public void MissingTrxKeepsRemainder()
+    {
+        var plan = Compare(missingTrx: true);
+
+        Assert.Empty(plan.Deferred!);
+        Assert.Contains(Probe, Assert.Single(plan.Checks).UndemonstratedSelections!);
+    }
+
+    [Fact]
+    public void UnreadableCheckoutSourceKeepsRemainder()
+    {
+        AssertUndemonstrated(Compare(ancestors: "public class Parent : System.IDisposable { public void Dispose() {} }",
+            lockCheckoutSource: true));
+    }
+
+    [Fact]
     public void PassedRowDemonstratesExecutionEvenWithASkip()
     {
         var plan = Compare(outcome: "Passed");
@@ -69,11 +91,18 @@ public sealed class FocusedEvidenceDeferredByDesignClassTests
     }
 
     private static FocusedEvidenceNotRunPlan Compare(string secondTrait = HostTrait, string? outcome = "NotExecuted",
-        string ancestors = "", string classTrait = "")
+        string ancestors = "", string classTrait = "", bool ambiguous = false, bool missingTrx = false,
+        bool lockCheckoutSource = false)
     {
         using var worktree = new Worktree();
         worktree.Declare(InfrastructureTestsProject, "OrdinaryTests");
         var directory = Path.GetDirectoryName(Path.Combine(worktree.Root, InfrastructureTestsProject))!;
+        if (ambiguous)
+            File.WriteAllText(Path.Combine(directory, "Other.cs"),
+                $$"""namespace Other; {{HostTrait}} public class ProbeTests { [Xunit.Fact] public void Test() {} }""");
+        using var lockedSource = lockCheckoutSource
+            ? File.Open(Path.Combine(worktree.Root, "Unrelated.cs"), FileMode.CreateNew, FileAccess.Write, FileShare.None)
+            : null;
         var inheritance = ancestors.Length == 0 ? "" : ": Parent";
         File.WriteAllText(Path.Combine(directory, "ProbeTests.cs"), $$"""
             namespace Fixture;
@@ -101,7 +130,8 @@ public sealed class FocusedEvidenceDeferredByDesignClassTests
             Name = "selection", Type = "dotnet-test", Runner = "vstest", Project = InfrastructureTestsProject
         };
         var coverage = new FocusedEvidenceCoverage([new("Infrastructure.Tests:OrdinaryTests|ProbeTests", [check.Name])]);
-        var result = new AcceptanceCheckResult(check.Name, true, 0, "", TestResultPaths: [trx],
+        string[] paths = missingTrx ? [trx, Path.Combine(worktree.Root, "missing.trx")] : [trx];
+        var result = new AcceptanceCheckResult(check.Name, true, 0, "", TestResultPaths: paths,
             ExecutedTestCount: outcome == "Passed" ? 2 : 1);
         return FocusedEvidenceNotRunPlan.Compare([check], [result], coverage, true, worktree.Root);
     }
