@@ -10,7 +10,9 @@ public sealed class PlannerEvidenceApiBatchTests
         """;
 
     [Fact]
-    public async Task ApiBatch_RecordsFutureSiblingsBeforeBlockingOnHistory()
+    public Task ApiBatch_RecordsFutureSiblingsBeforeBlockingOnHistory() => AssertCurrentBriefBatchAsync();
+
+    private static async Task AssertCurrentBriefBatchAsync()
     {
         var (kernel, goal, planner, agents) = Create();
         var provider = new ControlledProvider();
@@ -26,18 +28,76 @@ public sealed class PlannerEvidenceApiBatchTests
     }
 
     [Fact]
-    public async Task ApiCompletion_CannotBorrowBriefRevisedWhileProviderWasRunning()
+    public async Task ApiCompletion_BriefRevisedWhileProviderWasRunning_RequeuesPlannerOnCurrentBrief()
     {
         var (kernel, goal, planner, agents) = Create();
-        var provider = new ControlledProvider(() => kernel.ReviseGoalBrief(goal.Id, "New authoritative planning brief"));
+        const string revised = "New authoritative planning brief";
+        var provider = new ControlledProvider(() =>
+        {
+            Assert.Equal(GoalStatus.Active, goal.Status);
+            kernel.ReviseGoalBrief(goal.Id, revised);
+            Assert.Equal(GoalStatus.Active, goal.Status);
+        });
         var runner = new AgentTaskRunner(kernel, agents, new InMemoryModelProviderRegistry([provider]));
         await runner.RunAsync(goal.Id, planner.Id, TestContext.Current.CancellationToken);
         Assert.Equal(1, provider.Calls);
         Assert.Equal(2, goal.AuthoritativeBrief.Version);
         Assert.Empty(kernel.HumanInputRequests);
         Assert.Empty(goal.GateTestObligations);
-        Assert.Equal(WorkTaskStatus.Failed, planner.Status);
-        Assert.Contains(goal.Timeline, item => item.Message.Contains("obsolete dispatch brief", StringComparison.Ordinal));
+        Assert.Equal(WorkTaskStatus.Assigned, planner.Status);
+        Assert.Null(planner.LastVerification);
+        Assert.Equal(GoalStatus.Active, goal.Status);
+        Assert.DoesNotContain(goal.Timeline, item => item.TaskId == planner.Id && item.Kind is ProgressKind.TaskFailed or ProgressKind.TaskRetried);
+        Assert.Contains(goal.Timeline, item => item.TaskId == planner.Id && item.Kind == ProgressKind.TaskNote &&
+            item.Message == "Planner must re-plan: dispatch brief v1 was superseded by current brief v2.");
+
+        kernel.RecordTaskDispatch(goal.Id, planner.Id, new TaskDispatchRecord("fixture", "plan", @"C:\fixture", DateTimeOffset.UtcNow));
+        Assert.Equal(2, planner.LastDispatch!.BriefVersion);
+        Assert.Equal(revised, planner.LastDispatch.BriefSnapshot);
+        Assert.Equal(GoalStatus.Active, goal.Status);
+    }
+
+    [Fact]
+    public async Task Revision_WithoutInFlightPlannerRound_LeavesTaskRecordsUnchanged()
+    {
+        await AssertCurrentBriefBatchAsync();
+
+        var (kernel, goal, planner, _) = Create();
+        var start = DateTimeOffset.UtcNow;
+        kernel.RecordTaskDispatch(goal.Id, planner.Id, new TaskDispatchRecord("fixture", "plan", @"C:\fixture", start));
+        const string output = """
+            WORKER_RESULT:
+            files: none
+            commands: inspect
+            tests: not-run - Planner
+            commit: none
+            blockers: none
+            model_fit: fixture/model - adequate
+            skills: none
+            confidence: high
+            END_WORKER_RESULT
+            """;
+        kernel.RecordDispatchExecutionResult(goal.Id, planner.Id, new TaskVerificationRecord(
+            "plan", @"C:\fixture", 0, output,
+            "", start.AddTicks(1), WorkerResultPresent: true, DispatchAttemptAt: start));
+        Assert.Equal(WorkTaskStatus.Completed, planner.Status);
+        Assert.NotNull(planner.LastVerification);
+        var before = goal.Tasks.Select(task => (task.Id, task.Status, task.LastDispatch, task.LastVerification,
+            Dispatches: task.DispatchHistory.Count, Verifications: task.VerificationHistory.Count)).ToArray();
+
+        kernel.ReviseGoalBrief(goal.Id, "Revised after planning finished");
+
+        Assert.Equal(2, goal.AuthoritativeBrief.Version);
+        Assert.Equal(before.Length, goal.Tasks.Count);
+        foreach (var prior in before)
+        {
+            var task = kernel.GetTask(goal.Id, prior.Id);
+            Assert.Equal(prior.Status, task.Status);
+            Assert.Same(prior.LastDispatch, task.LastDispatch);
+            Assert.Same(prior.LastVerification, task.LastVerification);
+            Assert.Equal(prior.Dispatches, task.DispatchHistory.Count);
+            Assert.Equal(prior.Verifications, task.VerificationHistory.Count);
+        }
     }
 
     [Fact]
