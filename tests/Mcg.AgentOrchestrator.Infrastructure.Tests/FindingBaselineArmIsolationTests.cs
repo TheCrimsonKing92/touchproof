@@ -164,7 +164,7 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
             var result = await FocusedEvidenceExecution.RunFocusedEvidenceArmWithReceiptAsync(
                 _ => UnexpectedBaselineExecution, (_, _, _, _, _, _, _, _, _) => RunChecksAsync(),
                 _ => string.Empty, arm, sha, path, goal, armChecks, coverage, null, null, null, token,
-                keepGoing, armView, armContextApplied: true);
+                keepGoing);
             var checkResult = Assert.Single(result.Checks);
             Assert.True(checkResult.Passed, checkResult.ResultSummary ?? checkResult.OutputTail);
             return result;
