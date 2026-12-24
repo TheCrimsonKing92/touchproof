@@ -19,13 +19,13 @@ internal static class PassedMergeTrainReceiptAdmission
         Action<MergeTrainReceipt, Decline> onDeclined);
 
     internal static void DeclineWaiting(MergeTrainAcceptanceStore? store, PassedMergeTrainReceiptHolds holds,
-        GoalId? senior, bool drainAdmissionOnly, int tick, List<string> changedGoalLines, Action<string, List<string>> recordProgress)
+        GoalId? senior, bool drainAdmissionOnly, int tick, List<string> changedGoalLines, Action<string, List<string>> recordProgress,
+        IReadOnlySet<string>? addressed = null)
     {
         if (store is null) return;
-        var decline = senior switch
+        var decline = drainAdmissionOnly ? new Decline(DeclineReason.DrainAdmissionOnly, "drainAdmissionOnly=true") : senior switch
         {
             { } goal => new Decline(DeclineReason.SeniorityBlock, $"senior={goal.Value[..8]}"),
-            null when drainAdmissionOnly => new Decline(DeclineReason.DrainAdmissionOnly, "drainAdmissionOnly=true"),
             _ => throw new InvalidOperationException("Missing train receipt admission block.")
         };
         IReadOnlyList<MergeTrainReceipt> waiting;
@@ -39,7 +39,8 @@ internal static class PassedMergeTrainReceiptAdmission
             return;
         }
         foreach (var receipt in waiting)
-            recordProgress(holds.RecordDecline(receipt, decline, tick), changedGoalLines);
+            if (addressed?.Contains(receipt.ReceiptId) != true)
+                recordProgress(holds.RecordDecline(receipt, decline, tick), changedGoalLines);
     }
 
     // The admission policy owns holds; the driver owns external observation and landing.
@@ -67,8 +68,16 @@ internal static class PassedMergeTrainReceiptAdmission
         HashSet<string> reportedStaleReceiptIds,
         Action<string> emitProgress,
         Action<string, List<string>> recordProgress,
-        Func<Goal, string, ConductorAdvanceResult> heldResult, AgentOrchestratorKernel kernel)
-        => Apply(new Operations(
+        Func<Goal, string, ConductorAdvanceResult> heldResult, AgentOrchestratorKernel kernel,
+        GoalId? senior = null, bool drainAdmissionOnly = false)
+    {
+        if (drainAdmissionOnly)
+        {
+            DeclineWaiting(driver.MergeTrainReceiptStore, holds, senior, drainAdmissionOnly, tick, changedGoalLines, recordProgress);
+            return (eligible, candidates);
+        }
+
+        var operations = new Operations(
                 (ready, ineligible, stale, blocked, scopedGoals, observed, declined) =>
                     driver.FindLandablePassedMergeTrainSelections(ready, ineligible, stale, blocked, scopedGoals, observed, onDeclined: declined),
                 (goal, autonomy) => driver.ProjectGroupedAdmissionCandidate(goal, autonomy, kernel),
@@ -82,9 +91,10 @@ internal static class PassedMergeTrainReceiptAdmission
                     "merge-train-acceptance.db")).ReadAttemptEjections(attemptId),
                 (goalId, reason) => kernel.RecordGoalPolicyDecision(goalId, reason),
                 (goal, autonomy) => driver.TryHoldRepeatSoloAcceptance(goal, autonomy, bindingOnly: true),
-                driver.MergeTrainReceiptStore),
-            policy, eligible, candidates, scopedGoals, results, tick, changedGoalLines, holds,
-            reportedStaleReceiptIds, emitProgress, recordProgress, heldResult);
+                driver.MergeTrainReceiptStore);
+        return Apply(operations, policy, eligible, candidates, scopedGoals, results, tick, changedGoalLines, holds,
+            reportedStaleReceiptIds, emitProgress, recordProgress, heldResult, senior);
+    }
 
     internal static (Goal[] Eligible, ConductorSpeculativeAcceptanceCandidate[] Candidates) Apply(
         Operations operations,
@@ -99,8 +109,10 @@ internal static class PassedMergeTrainReceiptAdmission
         HashSet<string> reportedStaleReceiptIds,
         Action<string> emitProgress,
         Action<string, List<string>> recordProgress,
-        Func<Goal, string, ConductorAdvanceResult> heldResult)
+        Func<Goal, string, ConductorAdvanceResult> heldResult,
+        GoalId? senior = null)
     {
+        HashSet<string>? addressed = senior is null ? null : new(StringComparer.Ordinal);
         foreach (var expired in holds.BeginPass())
         {
             recordProgress($"PENDING_LANDING_HOLD_EXPIRED tick={tick} receipt={expired.ReceiptId} " +
@@ -111,8 +123,11 @@ internal static class PassedMergeTrainReceiptAdmission
         var ineligibleGoalIds = ConductorBatchLoop.TrainIneligibleCriterionEvidenceGoalIds(eligible);
         var heldMembers = new Dictionary<GoalId, MergeTrainReceipt>();
         var heldReceipts = new Dictionary<string, MergeTrainReceipt>(StringComparer.Ordinal);
-        void Declined(MergeTrainReceipt receipt, Decline decline) =>
+        void Declined(MergeTrainReceipt receipt, Decline decline)
+        {
+            addressed?.Add(receipt.ReceiptId);
             recordProgress(holds.RecordDecline(receipt, decline, tick), changedGoalLines);
+        }
 
         void ReportStale(MergeTrainReceipt receipt, string moved)
         {
@@ -207,6 +222,7 @@ internal static class PassedMergeTrainReceiptAdmission
                 Declined(receipt, new(DeclineReason.MemberDecidedThisTick, $"member={decided.GoalId.Value[..8]}"));
                 continue;
             }
+            addressed?.Add(receipt.ReceiptId);
             var run = operations.Land(selection, eligible, policy);
             if (run is { LandingOutcome: GroupedLandingOutcome.RetryableHold, Receipt: { } pending })
                 holds.PendingLandings.Observe(pending);
@@ -234,7 +250,7 @@ internal static class PassedMergeTrainReceiptAdmission
             }
         }
         holds.EndPass();
-        foreach (var goal in eligible.Where(goal => heldMembers.ContainsKey(goal.Id) &&
+        foreach (var goal in eligible.Where(goal => goal.Id != senior && heldMembers.ContainsKey(goal.Id) &&
                      !results.ContainsKey(goal.Id.Value)))
         {
             var receipt = heldMembers[goal.Id];
@@ -251,7 +267,7 @@ internal static class PassedMergeTrainReceiptAdmission
                 line => recordProgress($"{line} tick={tick}", changedGoalLines));
         foreach (var consumed in holds.PendingLandings.ConsumeReservations(
                      PendingLandingAdmissionHold.Evaluate(
-                         eligible.Where(goal => !results.ContainsKey(goal.Id.Value)).ToArray(),
+                         eligible.Where(goal => goal.Id != senior && !results.ContainsKey(goal.Id.Value)).ToArray(),
                          candidates, heldReceipts.Values.Concat(activePendingLandings),
                          goal => operations.Project(goal, policy)),
                      heldReceipts))
@@ -265,6 +281,9 @@ internal static class PassedMergeTrainReceiptAdmission
                 $"receipt={decision.Receipt.ReceiptId} goal={goal.Id.Value[..8]}", changedGoalLines);
         }
         holds.PendingLandings.EndPass();
+        // Only receipts outside this pass still need a seniority decline.
+        if (senior is not null)
+            DeclineWaiting(operations.ReceiptStore, holds, senior, false, tick, changedGoalLines, recordProgress, addressed);
         return ExcludeResults(eligible, candidates, results);
     }
 

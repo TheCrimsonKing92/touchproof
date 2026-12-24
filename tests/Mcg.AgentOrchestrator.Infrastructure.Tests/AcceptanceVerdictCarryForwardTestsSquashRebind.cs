@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 using static LandingExecutorTests;
 
 public sealed class AcceptanceVerdictCarryForwardTestsSquashRebind : HostCapacityBoundTestBase

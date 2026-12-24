@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 using static Mcg.AgentOrchestrator.App.Orchestration.TestFirstScopeCheck;
 
 [Collection("IsolatedProcessSpawningShardE")]

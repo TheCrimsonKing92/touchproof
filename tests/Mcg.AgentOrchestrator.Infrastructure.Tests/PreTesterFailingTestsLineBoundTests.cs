@@ -1,5 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: each test owns its kernel and goal timeline.
 public sealed class PreTesterFailingTestsLineBoundTests

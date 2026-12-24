@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static CheckDeclaredFocusedEvidenceProjectTests;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 public sealed class FocusedEvidenceAttemptDeadlineTests
 {

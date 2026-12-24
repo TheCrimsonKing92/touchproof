@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Xml.Linq;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: scenario-owned files and coordinators; dispatch and evidence execution are seamed.
 public sealed class PreTesterRedLoopSignatureScenarioTests
