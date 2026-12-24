@@ -7,7 +7,6 @@ internal sealed class OwnerJointGateEvidenceStore(
     Func<OwnerConductEvent, OwnerJointGateEvidenceStore.Observation> observe, TimeProvider clock)
 {
     private const int Capacity = 512;
-    private static readonly TimeSpan ReceiptRefresh = TimeSpan.FromSeconds(60);
     private readonly object _gate = new();
     private readonly Dictionary<Key, Entry> _entries = new();
     private readonly Queue<Key> _oldest = new();
@@ -19,9 +18,7 @@ internal sealed class OwnerJointGateEvidenceStore(
             Field(item, "attempt"), Field(item, "kind"));
         lock (_gate)
         {
-            var now = clock.GetUtcNow();
-            if (_entries.TryGetValue(key, out var cached) && now >= cached.ObservedAt &&
-                now - cached.ObservedAt < ReceiptRefresh && cached.Observation.Sources.Matches())
+            if (_entries.TryGetValue(key, out var cached) && cached.Observation.Sources.Matches())
                 return Compose(cached.Observation, recorded);
             var observation = observe(item);
             if (!_entries.ContainsKey(key))
@@ -29,7 +26,7 @@ internal sealed class OwnerJointGateEvidenceStore(
                 if (_entries.Count == Capacity) _entries.Remove(_oldest.Dequeue());
                 _oldest.Enqueue(key);
             }
-            _entries[key] = new(observation, now);
+            _entries[key] = new(observation, clock.GetUtcNow());
             return Compose(observation, recorded);
         }
     }
