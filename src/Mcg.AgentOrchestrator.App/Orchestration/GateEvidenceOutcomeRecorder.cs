@@ -49,7 +49,8 @@ internal sealed class GateEvidenceOutcomeRecorder(string portfolioPath, string o
                 }
                 catch (Exception ex)
                 {
-                    var detail = ex.Message.Replace('\r', ' ').Replace('\n', ' ');
+                    var detail = OneLineText.Flatten(ex.Message,
+                        new OneLineTextOptions(CollapseCrLf: false, ReplaceTab: false, ReplaceNel: false));
                     progress($"GATE_EVIDENCE_OUTCOME result=failed epic={epic.Id} requirement={requirement.Id} attempt={attemptId} maximum={gate.Maximum} detail={detail}");
                 }
             }
