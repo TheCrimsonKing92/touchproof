@@ -56,7 +56,7 @@ public sealed class HeavyFixtureGitLaunchReductionTests : IDisposable
             }
             Assert.Equal(entry.Rows, rows); // A smaller selection must never masquerade as savings.
         }
-        Assert.Equal(169, HeavyFixtureGitLaunchBoundCheck.Baselines.Sum(entry => entry.Rows));
+        Assert.Equal(173, HeavyFixtureGitLaunchBoundCheck.Baselines.Sum(entry => entry.Rows));
         Assert.Equal(5810, HeavyFixtureGitLaunchBoundCheck.Baselines.Sum(entry => entry.Launches));
     }
 
@@ -71,7 +71,7 @@ public sealed class HeavyFixtureGitLaunchReductionTests : IDisposable
         Assert.False(result.Advisory);
         Assert.Equal(passed ? 0 : 1, result.ExitCode);
         Assert.StartsWith(passed ? "status=passed" : "status=failed", result.ResultSummary);
-        Assert.Contains($"launches={launches}; historical=5810; maximum=4357; rows=169", result.ResultSummary);
+        Assert.Contains($"launches={launches}; historical=5810; maximum=4357; rows=173", result.ResultSummary);
         foreach (var baseline in HeavyFixtureGitLaunchBoundCheck.Baselines)
             Assert.Contains(baseline.ClassName, result.OutputTail);
     }
@@ -86,7 +86,7 @@ public sealed class HeavyFixtureGitLaunchReductionTests : IDisposable
         Assert.True(result.Passed);
         Assert.False(result.Advisory);
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("launches=4357; historical=5810; maximum=4357; rows=169", result.ResultSummary);
+        Assert.Contains("launches=4357; historical=5810; maximum=4357; rows=173", result.ResultSummary);
         Assert.Contains($"{group}: rows=31/31, launches=4357", result.OutputTail);
         var baseline = Assert.Single(HeavyFixtureGitLaunchBoundCheck.Baselines, entry => entry.ClassName == group);
         Assert.Equal(1349, baseline.Launches);
@@ -124,7 +124,7 @@ public sealed class HeavyFixtureGitLaunchReductionTests : IDisposable
         var rows = Rows().ToArray();
         var result = Evaluate(Write("duplicate", rows.Skip(1).Append(rows[1]), 0));
         AssertSkipped(result, "missing rows");
-        Assert.Contains("rows=168", result.ResultSummary);
+        Assert.Contains("rows=172", result.ResultSummary);
     }
 
     [Fact]
@@ -211,7 +211,7 @@ public sealed class HeavyFixtureGitLaunchReductionTests : IDisposable
         Assert.False(result.Advisory);
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("launches=4000", result.ResultSummary);
-        Assert.Contains("rows=169", result.ResultSummary);
+        Assert.Contains("rows=173", result.ResultSummary);
         Assert.Contains("duplicated=AcceptanceCohortWorkflowTestsTrainRedAttribution", result.OutputTail);
     }
 
@@ -222,7 +222,7 @@ public sealed class HeavyFixtureGitLaunchReductionTests : IDisposable
         var retry = Write("partial-retry", Rows().Skip(1), 0);
         var result = Assert.IsType<AcceptanceCheckResult>(HeavyFixtureGitLaunchBoundCheck.Evaluate([Check(first), Check(retry)]));
         AssertSkipped(result, "missing rows");
-        Assert.Contains("rows=168", result.ResultSummary);
+        Assert.Contains("rows=172", result.ResultSummary);
     }
 
     [Fact]

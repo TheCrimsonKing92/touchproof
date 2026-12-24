@@ -15,7 +15,8 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
         BudgetClass,
         nameof(HeavyFixtureGitLaunchReductionTests),
         nameof(MergeTrainWorkspaceGitLaunchBudgetTests),
-        nameof(GoalWorktreeEnsureLaunchBudgetTests)
+        nameof(GoalWorktreeEnsureLaunchBudgetTests),
+        nameof(CliCommandTestsTerminalSweepCommands)
     ];
     private readonly string _root = ConductorDriverTests.CreateTempDirectory();
     private readonly List<string> _lines = [];
@@ -32,7 +33,7 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ShippingSourceChangeSelectsAllFourLaunchBudgetClassesAndLogsFirstPath(bool includesDocumentation)
+    public void ShippingSourceChangeSelectsEveryLaunchBudgetClassAndLogsFirstPath(bool includesDocumentation)
     {
         string[] paths = ["src/Mcg.AgentOrchestrator.Infrastructure/Other.cs", AppSource];
         var guards = Select(includesDocumentation ? ["README.md", .. paths] : paths);

@@ -11,6 +11,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 
+[LiveTreeStructural]
 public sealed class CliCommandTestsTerminalSweepCommands(WorktreeSetupTemplate setupTemplate)
     : CliCommandTestBase, IClassFixture<WorktreeSetupTemplate>
 {
@@ -2107,7 +2108,7 @@ public sealed class CliCommandTestsTerminalSweepCommands(WorktreeSetupTemplate s
         var root = CreateAcceptanceRepository();
         try
         {
-            var workspace = OrchestratorWorkspace.ForDirectory(root);
+            var workspace = InfrastructureTestSupport.CreateSetUpWorkspace(root);
             var coordinator = new ReconcileSweepRemediationCoordinator(
                 new ReconcileSweepRemediationStore(workspace.SqliteStatePath), ReconcileSweepOptions.Default,
                 _ => throw new InvalidOperationException("Remediation is disabled for this sweep."), _ => null);

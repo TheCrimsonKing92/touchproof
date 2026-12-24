@@ -87,8 +87,7 @@ public sealed class GoalGitColdFactReaderTests
         var captured = new Dictionary<string, GitCli.GitResult>(StringComparer.Ordinal);
         GitCli.GitResult Capture(string directory, IReadOnlyList<string> args)
         {
-            var result = GitCli.Run(directory, args.ToArray());
-            Assert.Equal(0, result.ExitCode);
+            var result = RunGit(directory, args);
             captured.Add(string.Join(' ', args), result);
             return result;
         }
@@ -170,7 +169,7 @@ public sealed class GoalGitColdFactReaderTests
         using var index = GoalGitFactIndex.Build(repo.Root, "main", (directory, args) =>
         {
             Assert.Equal(MergedQuery, string.Join(' ', args));
-            return GitCli.Run(directory, args.ToArray());
+            return RunGit(directory, args);
         }, coldFactReader: new GoalGitColdFactReader());
 
         Assert.True(index.IsAvailable);
@@ -203,7 +202,7 @@ public sealed class GoalGitColdFactReaderTests
         GitCli.GitResult Count(string directory, IReadOnlyList<string> args)
         {
             calls.Add(string.Join(' ', args));
-            return GitCli.Run(directory, args.ToArray());
+            return RunGit(directory, args);
         }
 
         using var cold = GoalGitFactIndex.Build(repo.Root, "main", Count, coldFactReader: new GoalGitColdFactReader());
@@ -214,6 +213,15 @@ public sealed class GoalGitColdFactReaderTests
         using var git = GoalGitFactIndex.Build(repo.Root, "main", Count);
         Assert.Equal(ColdQueries, calls.ToArray());
         AssertSameFacts(git.Snapshot, cold.Snapshot);
+    }
+
+    private static GitCli.GitResult RunGit(string directory, IReadOnlyList<string> arguments)
+    {
+        using var realGit = InProcessGitFunnel.Observe(realOnly: true);
+        var result = InfrastructureTestSupport.RunGitProbe(directory, arguments);
+        InfrastructureTestSupport.RequireCompleteGitOutput(result);
+        Assert.True(result.Succeeded, $"git {string.Join(' ', arguments)}: {result.StandardError}; {result}");
+        return new GitCli.GitResult(0, result.StandardOutput, result.StandardError);
     }
 
     private static void AssertSameFacts(GoalGitFactSnapshot expected, GoalGitFactSnapshot actual)
@@ -244,12 +252,7 @@ public sealed class GoalGitColdFactReaderTests
         internal string Root { get; }
         internal string Metadata(string path) => Path.Combine(Root, ".git", path);
 
-        internal string Git(params string[] args)
-        {
-            var result = GitCli.Run(Root, args);
-            Assert.True(result.ExitCode == 0, $"git {string.Join(' ', args)}: {result.Error}");
-            return result.Output;
-        }
+        internal string Git(params string[] args) => RunGit(Root, args).Output;
 
         public void Dispose() => SharedTestSupport.RemoveTempDirectory(Parent);
     }
