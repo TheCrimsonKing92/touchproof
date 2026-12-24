@@ -243,6 +243,14 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
             obj["source"] = source;
         });
 
+    public void AppendGoalLandingReverted(GoalId goalId, string failedLandingCommit, string revertCommit, GoalId replacementGoalId) =>
+        Append(goalId, "goal-landing-reverted", obj =>
+        {
+            obj["failedLandingCommit"] = failedLandingCommit;
+            obj["revertCommit"] = revertCommit;
+            obj["replacementGoalId"] = replacementGoalId.Value;
+        });
+
     public void AppendGoalEvictedFromConductor(GoalId goalId, GoalStatus status, string trigger) =>
         Append(goalId, "GoalEvictedFromConductor", obj =>
         {

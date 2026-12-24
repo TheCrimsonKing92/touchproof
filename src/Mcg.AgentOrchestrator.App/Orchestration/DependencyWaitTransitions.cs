@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -41,7 +42,7 @@ internal static class DependencyWaitTransitions
     internal abstract record Event
     {
         internal sealed record DependencyObserved(Binding Binding, string Reason, bool RequiresPerson = false,
-            bool TrackWait = true) : Event;
+            bool TrackWait = true, ConductorHoldOwner Owner = ConductorHoldOwner.None) : Event;
         internal sealed record DependencyLanded : Event;
         internal sealed record DependencyFailedOrRetired(Binding Binding, string Status) : Event;
         internal sealed record DependencyCancelledOrSuperseded(Binding Binding, string Status) : Event;
@@ -57,7 +58,7 @@ internal static class DependencyWaitTransitions
     }
 
     internal sealed record Decision(Result Result, State State, Stage Stage, string? HoldReason,
-        bool RequiresPerson, Effect? Effect = null);
+        bool RequiresPerson, Effect? Effect = null, ConductorHoldOwner Owner = ConductorHoldOwner.None);
 
     internal static Decision Apply(State state, Event change, DateTimeOffset now)
     {
@@ -98,15 +99,17 @@ internal static class DependencyWaitTransitions
                 return new(Result.Rejected, state, ended.Stage, ended.Reason, true);
 
             if (current?.Binding == observed.Binding)
-                return new(Result.Replay, state, Stage.Waiting, observed.Reason, observed.RequiresPerson);
+                return new(Result.Replay, state, Stage.Waiting, observed.Reason, observed.RequiresPerson,
+                    Owner: observed.Owner);
 
             if (!observed.TrackWait)
                 return current is null
-                    ? new(Result.Replay, state, Stage.Absent, observed.Reason, observed.RequiresPerson)
+                    ? new(Result.Replay, state, Stage.Absent, observed.Reason, observed.RequiresPerson, Owner: observed.Owner)
                     : new(Result.Applied, RetireCurrent(), Stage.Released, observed.Reason, observed.RequiresPerson,
-                        new Effect.ClearWait(current));
+                        new Effect.ClearWait(current), observed.Owner);
 
-            return Record(new(observed.Binding, Stage.Waiting, now, observed.Reason), observed.RequiresPerson);
+            return Record(new(observed.Binding, Stage.Waiting, now, observed.Reason), observed.RequiresPerson,
+                observed.Owner);
         }
 
         Decision Terminal(Binding binding, string status, bool canDrop)
@@ -143,11 +146,11 @@ internal static class DependencyWaitTransitions
             return Record(current with { Stage = Stage.AgedOut, Reason = reason }, requiresPerson: true);
         }
 
-        Decision Record(Wait wait, bool requiresPerson)
+        Decision Record(Wait wait, bool requiresPerson, ConductorHoldOwner owner = default)
         {
             var next = current?.Binding == wait.Binding ? state : RetireCurrent();
             return new(Result.Applied, next with { Current = wait }, wait.Stage, wait.Reason, requiresPerson,
-                new Effect.ObserveWait(wait));
+                new Effect.ObserveWait(wait), owner);
         }
     }
 }

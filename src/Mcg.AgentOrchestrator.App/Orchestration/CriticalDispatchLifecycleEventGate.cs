@@ -109,6 +109,7 @@ internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWrit
     public void AppendGoalEscalated(GoalId goalId, GoalLifecycleState state, string reason, string source) => inner.AppendGoalEscalated(goalId, state, reason, source);
     public void AppendGoalEscalated(GoalId goalId, GoalLifecycleState state, GoalStatus status, string reason, string source) => inner.AppendGoalEscalated(goalId, state, status, reason, source);
     public void AppendGoalEvictedFromConductor(GoalId goalId, GoalStatus status, string trigger) => inner.AppendGoalEvictedFromConductor(goalId, status, trigger);
+    public void AppendGoalLandingReverted(GoalId goalId, string failedLandingCommit, string revertCommit, GoalId replacementGoalId) => inner.AppendGoalLandingReverted(goalId, failedLandingCommit, revertCommit, replacementGoalId);
     public void AppendCleanedUp(GoalId goalId) => inner.AppendCleanedUp(goalId);
     public void AppendProgressiveReviewGlanceReceipt(GoalId goalId, TaskId taskId, string trigger, string inputsHash, string verdict, string note, int inputTokens, int outputTokens, int totalTokens, TimeSpan wallTime, string? model, string? profile) => inner.AppendProgressiveReviewGlanceReceipt(goalId, taskId, trigger, inputsHash, verdict, note, inputTokens, outputTokens, totalTokens, wallTime, model, profile);
     public void AppendProgressiveReviewGlanceGuardReceipt(GoalId goalId, TaskId taskId, ProgressiveReviewGlanceGuardReceipt receipt) => inner.AppendProgressiveReviewGlanceGuardReceipt(goalId, taskId, receipt);

@@ -501,11 +501,11 @@ internal sealed partial class ConductorBatchLoop
             }
             // Dependency ordering is a dispatch-start gate. Do not interrupt a worker that is
             // currently in flight, but re-evaluate the edge before any later dispatch starts.
-            var dependencyRequiresPerson = true;
-            var depHoldReason = HasStartedGoalWork(goal)
+            var dependency = HasStartedGoalWork(goal)
                 ? null
-                : ConductorDependencyEdgeReconciler.Evaluate(goal, completedGoals, escalatedGoals, kernel, out dependencyRequiresPerson, dependencyEscalatedGoals, pass.ChangedGoalIds, observedAt: _utcNow());
-            if (depHoldReason is not null)
+                : ConductorDependencyEdgeReconciler.Evaluate(goal, completedGoals, escalatedGoals, kernel,
+                    dependencyEscalatedGoals, pass.ChangedGoalIds, _utcNow());
+            if (dependency?.HoldReason is { } depHoldReason)
             {
                 var progressLine = $"GOAL goal={label} result=held reason={SanitizeReason(depHoldReason)}";
                 if (ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(goal.Id.Value, progressLine, lastGoalDisposition, pass.ChangedGoalLines)))
@@ -527,7 +527,7 @@ internal sealed partial class ConductorBatchLoop
                 }
                 else
                 {
-                    if (dependencyRequiresPerson)
+                    if (dependency.RequiresPerson && dependency.Owner == ConductorHoldOwner.None)
                     {
                         TrackGoalHold(
                             kernel,

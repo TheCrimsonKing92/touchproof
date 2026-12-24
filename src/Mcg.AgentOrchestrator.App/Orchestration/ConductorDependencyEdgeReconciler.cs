@@ -16,22 +16,35 @@ internal static class ConductorDependencyEdgeReconciler
         HashSet<GoalId> changedGoalIds,
         DateTimeOffset? observedAt = null)
     {
-        var now = observedAt ?? DateTimeOffset.UtcNow;
+        var decision = Evaluate(goal, completedGoals, escalatedGoals, kernel, dependencyEscalatedGoals,
+            changedGoalIds, observedAt ?? DateTimeOffset.UtcNow);
+        requiresPerson = decision.RequiresPerson;
+        return decision.HoldReason;
+    }
+
+    internal static Decision Evaluate(
+        Goal goal,
+        HashSet<string> completedGoals,
+        HashSet<string> escalatedGoals,
+        AgentOrchestratorKernel kernel,
+        IReadOnlySet<string> dependencyEscalatedGoals,
+        HashSet<GoalId> changedGoalIds,
+        DateTimeOffset now)
+    {
         var state = State.FromPersisted(goal.Id, goal.LandingBlocker);
         while (true)
         {
             var decision = ConductorDependencyHoldEvaluator.Decide(
                 goal, completedGoals, escalatedGoals, kernel, state, dependencyEscalatedGoals, now);
 
-            requiresPerson = decision.RequiresPerson;
             switch (decision.Effect)
             {
                 case Effect.ObserveWait observe:
                     ConductorLandingBlockerRecorder.ObserveDependencyWait(kernel, goal, observe, changedGoalIds);
-                    return decision.HoldReason;
+                    return decision;
                 case Effect.ClearWait clear:
                     ConductorLandingBlockerRecorder.ClearDependencyWait(kernel, goal, clear, changedGoalIds);
-                    return decision.HoldReason;
+                    return decision;
                 case Effect.DropEdge drop:
                     try
                     {
@@ -39,7 +52,7 @@ internal static class ConductorDependencyEdgeReconciler
                     }
                     catch (Exception exception) when (exception is InvalidOperationException or KeyNotFoundException)
                     {
-                        return decision.HoldReason;
+                        return decision;
                     }
 
                     kernel.RecordGoalPolicyDecision(goal.Id,
@@ -49,7 +62,7 @@ internal static class ConductorDependencyEdgeReconciler
                     goal = kernel.GetGoal(goal.Id);
                     break;
                 default:
-                    return decision.HoldReason;
+                    return decision;
             }
         }
     }
