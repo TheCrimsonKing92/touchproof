@@ -5,6 +5,15 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 // Owns receipt observation and selection; storage, git and identity validation stay with the driver.
 internal static class PassedMergeTrainReceiptSelector
 {
+    internal enum DeclineReason
+    {
+        UnresolvedMain, TooFewMembers, EarlierSelectionKept, StaleMain, StaleMember,
+        SuppressedPair, IdentityCheckFailed, MemberNotReady, RefusedCarryHold,
+        MemberDecidedThisTick, SeniorityBlock, DrainAdmissionOnly
+    }
+
+    internal sealed record Decline(DeclineReason Reason, string Facts);
+
     internal enum OmissionReason
     {
         SelectionExcluded,
@@ -42,7 +51,8 @@ internal static class PassedMergeTrainReceiptSelector
         IReadOnlyCollection<Goal>? kernelGoals,
         Func<GoalId, IReadOnlyList<MergeTrainReceipt>> readPassedReceipts,
         Func<IReadOnlySet<string>> readSuppressedPairs,
-        Func<ConductorMergeTrainSelection, MergeTrainReceipt, bool> hasCurrentIdentity, string integrationBranch)
+        Func<ConductorMergeTrainSelection, MergeTrainReceipt, bool> hasCurrentIdentity, string integrationBranch,
+        Action<MergeTrainReceipt, Decline>? onDeclined = null)
     {
         var ready = candidates
             .Where(candidate => candidate.ProjectionResult is GateReadyCandidateProjectionResult.Ready)
@@ -75,13 +85,19 @@ internal static class PassedMergeTrainReceiptSelector
                 resolveHeads(observationGoal).MainHeadSha);
             if (observedMain is null)
             {
+                // A peer may still resolve main and select this receipt.
+                foreach (var waiting in receipts.Where(item => !seen.Contains(item.ReceiptId)))
+                    onDeclined?.Invoke(waiting, new(DeclineReason.UnresolvedMain,
+                        $"goal={goalId.Value[..8]} branch={integrationBranch}"));
                 continue;
             }
             foreach (var receipt in receipts)
             {
-                if (!seen.Add(receipt.ReceiptId) ||
-                    receipt.Identity.Members.Count < ConductorMergeTrainSelector.MinimumCompositionMembers)
+                if (!seen.Add(receipt.ReceiptId)) continue;
+                if (receipt.Identity.Members.Count < ConductorMergeTrainSelector.MinimumCompositionMembers)
                 {
+                    onDeclined?.Invoke(receipt, new(DeclineReason.TooFewMembers,
+                        $"members={receipt.Identity.Members.Count} minimum={ConductorMergeTrainSelector.MinimumCompositionMembers}"));
                     continue;
                 }
                 var notReady = receipt.Identity.Members.Where(member =>
@@ -107,12 +123,16 @@ internal static class PassedMergeTrainReceiptSelector
                 }
                 if (selections.Count > 0)
                 {
+                    onDeclined?.Invoke(receipt, new(DeclineReason.EarlierSelectionKept,
+                        $"kept={selections[0].Item2.ReceiptId}"));
                     // Keep observing blocked receipts, but preserve the first landable selection.
                     continue;
                 }
                 if (!string.Equals(receipt.Identity.ObservedMainRevision, observedMain,
                         StringComparison.Ordinal))
                 {
+                    onDeclined?.Invoke(receipt, new(DeclineReason.StaleMain,
+                        $"branch={integrationBranch} expected={receipt.Identity.ObservedMainRevision} current={observedMain}"));
                     onStale(receipt, integrationBranch);
                     continue;
                 }
@@ -121,19 +141,29 @@ internal static class PassedMergeTrainReceiptSelector
                         StringComparison.Ordinal));
                 if (movedMember is not null)
                 {
+                    onDeclined?.Invoke(receipt, new(DeclineReason.StaleMember,
+                        $"member={movedMember.GoalId.Value[..8]} expected={movedMember.CandidateRevision} current={ready[movedMember.GoalId].CandidateRevision}"));
                     onStale(receipt, $"member:{movedMember.GoalId.Value[..8]}");
                     continue;
                 }
                 var members = receipt.Identity.Members.Select(member => ready[member.GoalId]).ToArray();
-                if (suppressed.Count > 0 && members.SelectMany((member, index) => members.Skip(index + 1).Select(peer =>
-                        GroupedPairFingerprint.Compute(member, peer)))
-                    .Any(suppressed.Contains))
+                if (suppressed.Count > 0)
                 {
-                    continue;
+                    var pair = members.SelectMany((member, index) => members.Skip(index + 1)
+                        .Select(peer => (Member: member, Peer: peer)))
+                        .FirstOrDefault(p => suppressed.Contains(GroupedPairFingerprint.Compute(p.Member, p.Peer)));
+                    if (pair.Member is not null)
+                    {
+                        onDeclined?.Invoke(receipt, new(DeclineReason.SuppressedPair,
+                            $"pair={pair.Member.GoalId.Value[..8]},{pair.Peer.GoalId.Value[..8]}"));
+                        continue;
+                    }
                 }
                 var selection = new ConductorMergeTrainSelection(members);
                 if (!hasCurrentIdentity(selection, receipt))
                 {
+                    onDeclined?.Invoke(receipt, new(DeclineReason.IdentityCheckFailed,
+                        $"members={string.Join(",", members.Select(m => $"{m.GoalId.Value[..8]}:{m.CandidateRevision}"))} main={observedMain}"));
                     continue;
                 }
                 selections.Add((selection, receipt));

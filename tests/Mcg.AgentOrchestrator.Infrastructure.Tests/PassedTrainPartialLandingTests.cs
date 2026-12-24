@@ -193,11 +193,11 @@ public sealed class PassedTrainPartialLandingTests
             var candidates = Projections.Select(projection => new ConductorSpeculativeAcceptanceCandidate(
                 projection.GoalId, new GateReadyCandidateProjectionResult.Ready(projection))).ToArray();
             var operations = new PassedMergeTrainReceiptAdmission.Operations(
-                (ready, ineligible, stale, blocked, scopedGoals, observed) => useSelector
+                (ready, ineligible, stale, blocked, scopedGoals, observed, declined) => useSelector
                     ? PassedMergeTrainReceiptSelector.Find(ready, ineligible, stale, blocked, scopedGoals, observed,
                         _ => (Revision, Main), Goals, _ => [Receipt], () => new HashSet<string>(),
                         (actual, receipt) => actual.Members.Select(member => member.GoalId)
-                            .SequenceEqual(receipt.Identity.Members.Select(member => member.GoalId)), TrunkBranchName.Default)
+                            .SequenceEqual(receipt.Identity.Members.Select(member => member.GoalId)), TrunkBranchName.Default, declined)
                     : [(selection, Receipt)],
                 (goal, _) => new GateReadyCandidateProjectionResult.Ready(
                     Projections.Single(projection => projection.GoalId == goal.Id)),
