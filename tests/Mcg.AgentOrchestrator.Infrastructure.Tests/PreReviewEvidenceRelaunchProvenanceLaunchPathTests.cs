@@ -511,6 +511,37 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
         Assert.Equal(3, harness.Executions);
     }
 
+    [Theory]
+    [InlineData("apparatus")]
+    [InlineData("missing-trx")]
+    [InlineData("wrong-class")]
+    [InlineData("missing-count")]
+    public void IdenticalRelaunch_UnverifiedRed_StillLaunches(string fault)
+    {
+        using var harness = new RetainedHarness();
+        var red = harness.Evidence;
+        var check = Assert.Single(red.Checks);
+        harness.Evidence = fault switch
+        {
+            "apparatus" => red with { Arms = [
+                new(FindingEvidenceArm.Candidate, "branch-1", FindingEvidenceArmDisposition.Red, true, false, "red", red.Checks),
+                new(FindingEvidenceArm.Baseline, "main-1", FindingEvidenceArmDisposition.ApparatusFailure, true, false, "fault", [])] },
+            "missing-trx" => red with { Checks = [check with { TestResultPaths = [] }] },
+            "wrong-class" => FailedTrxEvidence(RetainedHarness.Request, harness.TrxPath, "OtherTests"),
+            "missing-count" => red with { Checks = [check with { ExecutedTestCount = null }] },
+            _ => throw new ArgumentOutOfRangeException(nameof(fault))
+        };
+        var second = harness.CompleteIdenticalRelaunch();
+
+        var third = harness.Evaluate();
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, third.Kind);
+        Assert.NotEqual(second.AttemptId, third.Attempt.AttemptId);
+        harness.CompleteAndReconcile();
+        Assert.Equal(3, harness.Executions);
+        Assert.Empty(harness.RefusalEvents());
+    }
+
     [Fact]
     public void IdenticalRelaunchRefusal_AppendsOneEventAndCreatesNoAttempt()
     {
