@@ -477,9 +477,9 @@ internal sealed partial class ConductorDriver
             IReadOnlySet<string> ineligibleGoalIds,
             Action<MergeTrainReceipt, string> onStale,
             Action<MergeTrainReceipt, PassedMergeTrainReceiptHolds.Observation>? onBlocked = null,
-            IReadOnlyList<Goal>? observationGoals = null,
-            IReadOnlySet<GoalId>? receiptObservationGoalIds = null,
-            Func<Goal, (string? BranchHeadSha, string? MainHeadSha)>? resolveReceiptHeads = null)
+            IReadOnlyList<Goal>? observationGoals = null, IReadOnlySet<GoalId>? receiptObservationGoalIds = null,
+            Func<Goal, (string? BranchHeadSha, string? MainHeadSha)>? resolveReceiptHeads = null,
+            Action<MergeTrainReceipt, PassedMergeTrainReceiptSelector.Decline>? onDeclined = null)
     {
         if (_runMergeTrainOverride is not null || _mergeTrainAcceptanceStore is null ||
             _cohortWorkspace is null || _cohortAcceptanceVerifier is null)
@@ -492,7 +492,7 @@ internal sealed partial class ConductorDriver
             receiptObservationGoalIds, resolveReceiptHeads ?? _resolveAcceptanceHeads,
             (_cohortKernel ?? _conductorTickKernel)?.Goals,
             _mergeTrainAcceptanceStore.ReadReplayCandidatesForGoal, ReadSuppressedGroupedPairs,
-            HasCurrentPassedMergeTrainIdentity, _integrationBranch);
+            HasCurrentPassedMergeTrainIdentity, _integrationBranch, onDeclined);
     }
 
     private bool HasCurrentPassedMergeTrainIdentity(

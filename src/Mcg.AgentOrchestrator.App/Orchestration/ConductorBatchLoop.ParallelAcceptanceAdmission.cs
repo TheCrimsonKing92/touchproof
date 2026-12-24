@@ -235,17 +235,14 @@ internal sealed partial class ConductorBatchLoop
 
     private void PrepareGroupedAcceptanceAdmission(
         ParallelAcceptanceBatchState state,
-        IReadOnlyList<Goal> eligible,
-        IReadOnlyList<Goal> scopedGoals,
+        IReadOnlyList<Goal> eligible, IReadOnlyList<Goal> scopedGoals,
         IReadOnlySet<GoalId> verifiedGoalIdsAtTickStart,
         IReadOnlySet<GoalId> preWalkIntentChangedGoalIds,
         AgentOrchestratorKernel kernel,
         ConductorDriver driver,
         ConductorAutonomyPolicy policy,
-        HashSet<string> completedGoals,
-        HashSet<string> escalatedGoals,
-        int tick,
-        List<string> changedGoalLines,
+        HashSet<string> completedGoals, HashSet<string> escalatedGoals,
+        int tick, List<string> changedGoalLines,
         HashSet<GoalId> changedGoalIds,
         Func<bool> suppressNewAcceptanceAdmission,
         bool drainAdmissionOnly)
@@ -287,8 +284,11 @@ internal sealed partial class ConductorBatchLoop
                 _preLandingMergeConflictLedger.EscalateExcludedGoals(state.CohortEligible, speculativeCandidates,
                     driver, policy, state.Results, tick, changedGoalLines.Add));
         var trainAdmission = DecideLiveAcceptanceAdmission(state.AcceptanceCensus, state.ConfiguredAcceptanceWidth);
-        if (!drainAdmissionOnly)
-            (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-train-receipts", () => BypassSeniority.BlocksGroupedAdmissionThisTick ? (state.CohortEligible, state.ProductionCandidates) :
+        if (BypassSeniority.BlocksGroupedAdmissionThisTick || drainAdmissionOnly)
+            PassedMergeTrainReceiptAdmission.DeclineWaiting(driver.MergeTrainReceiptStore, _passedMergeTrainReceiptHolds,
+                BypassSeniority.GoalId, tick, changedGoalLines, RecordParallelAcceptanceProgress);
+        else
+            (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-train-receipts", () =>
                 LandPassedMergeTrainReceiptsBeforeAdmission(driver, policy, state.CohortEligible, state.ProductionCandidates, scopedGoals, state.Results, tick, changedGoalLines, kernel));
         state.OrderedEligible = PassedAcceptanceReceiptReplay.ExcludeRefusedCarryHolds(state.OrderedEligible, state.Results);
         state.OldestWaiterObservation = ObserveOldestWaiterForAdmission(state, driver, suppressNewAcceptanceAdmission(), tick, changedGoalLines);
