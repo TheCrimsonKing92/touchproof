@@ -490,7 +490,11 @@ internal sealed partial class ConductorConflictIntegration(
                 var fields = record.Split('\t', 3);
                 return new PathDiff(fields[2], fields[0], fields[1]);
             }).ToArray();
-        var admitted = mergePaths.ToHashSet(StringComparer.Ordinal);
+        // Anchor the goal paths to the recorded original head so the candidate cannot widen its own scope.
+        var mergeBase = Run(worktree, "merge-base", round.OriginalHead, round.MainSha).Trim();
+        var goalPaths = Run(worktree, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", mergeBase, round.OriginalHead)
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        var admitted = mergePaths.Concat(goalPaths).ToHashSet(StringComparer.Ordinal);
         var outside = changes.Where(change => !admitted.Contains(change.Path) &&
             !IsWithinBriefScope(change.Path, briefScope)).ToArray();
         return new(mergePaths, changes, outside);

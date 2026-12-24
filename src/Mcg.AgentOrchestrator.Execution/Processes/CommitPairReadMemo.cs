@@ -64,7 +64,7 @@ internal sealed class CommitPairReadMemo
             {
                 var id = result.Output?.Trim() ?? string.Empty;
                 return (result.Succeeded && IsFullCommitId(id), id);
-            });
+            }, static baseline => baseline);
 
     internal string? ResolveMergeBaseScalar(string directory, string first, string second)
     {
@@ -89,20 +89,20 @@ internal sealed class CommitPairReadMemo
             {
                 var parsed = int.TryParse(result.Output?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var count);
                 return (result.Succeeded && parsed, count);
-            });
+            }, static _ => 0);
 
     private Answer<T> Read<T>(string directory, string first, string second, Operation operation,
         Func<string, string[], GitCli.GitResult> run, Func<string, string, string[]> arguments,
-        Func<GitCli.GitResult, (bool Valid, T Value)> decode) =>
+        Func<GitCli.GitResult, (bool Valid, T Value)> decode, Func<string, T>? singleParentAnswer = null) =>
         Read(directory, first, second, operation, (left, right) =>
         {
             var command = run(directory, arguments(left, right));
             var (valid, value) = decode(command);
             return new Answer<T>(value, valid && command.ProcessStarted && !command.DrainTimedOut ? null : command);
-        });
+        }, run == GitCli.Run ? singleParentAnswer : null);
 
     private Answer<T> Read<T>(string directory, string first, string second, Operation operation,
-        Func<string, string, Answer<T>> execute)
+        Func<string, string, Answer<T>> execute, Func<string, T>? singleParentAnswer = null)
     {
         var checkAttributes = operation is Operation.ChangedFilesBetweenCommits or Operation.StablePatchId;
         var common = EligibleCommonDirectory(directory, operation, checkAttributes, out var objectIdLength, out var git);
@@ -138,12 +138,24 @@ internal sealed class CommitPairReadMemo
             if (!_inFlight.TryGetValue(key, out pending!))
             {
                 pending = new(attributes, new Lazy<object>(() => ExecuteAndPublish(key, attributes,
-                    () => execute(firstId, secondId),
+                    ReadOnMiss,
                     () => !checkAttributes || ReadDiffAttributes(directory, common, git) == attributes)));
                 _inFlight.Add(key, pending);
             }
         }
         return pending.Attributes == attributes ? (Answer<T>)pending.Answer.Value : execute(first, second);
+
+        Answer<T> ReadOnMiss()
+        {
+            // Test the original operands. Resolving a symbolic revision is only for the memo key and Git fallback.
+            if (singleParentAnswer is not null &&
+                first.Length == objectIdLength && IsFullCommitId(first) &&
+                second.Length == objectIdLength && IsFullCommitId(second) &&
+                LinearCommitPairReader.IsSingleParentEdge(common, first, second))
+                return new Answer<T>(singleParentAnswer(first), null);
+
+            return execute(firstId, secondId);
+        }
     }
 
     private static bool HasDiffOperandPath(string directory, string revision, string resolvedId) =>

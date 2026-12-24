@@ -10,12 +10,14 @@ public sealed class MergeCommitsOutsideBaseMemoTests : HostCapacityBoundTestBase
     {
         using var repo = new CommitFactMemoRepository();
         var tip = containsMerge ? repo.MergeTip() : repo.Commit("linear.txt", "linear");
+        var gitHasMerges = repo.Git("rev-list", "--merges", "--count", $"{repo.Base}..{tip}") != "0";
         using var observer = new Launches();
         Assert.Equal(containsMerge, GoalWorktrees.HasMergeCommitsOutsideBase(repo.Root, repo.Base, tip));
-        Assert.Equal(new[] { "rev-list" }, observer.Commands);
+        Assert.Equal(containsMerge ? ["rev-list"] : Array.Empty<string>(), observer.Commands);
         observer.Commands.Clear();
         Assert.Equal(containsMerge, GoalWorktrees.HasMergeCommitsOutsideBase(repo.Root, repo.Base, tip));
         Assert.Empty(observer.Commands);
+        Assert.Equal(gitHasMerges, GoalWorktrees.HasMergeCommitsOutsideBase(repo.Root, repo.Base, tip));
     }
 
     [Fact]
