@@ -146,6 +146,7 @@ internal sealed partial class OperatorIntentCoordinator
             })
         {
             GoalCreation = goalCreation,
+            RevertedLandingRefile = goalCreation is null ? null : new(workspace, new BoardFillCliGoalIntake(workspace, goalCreation)),
             ScopeGrantCheckout = goal => workspace.ResolveExecutionDirectory(goal.Id),
             IntegrationScopeOwner = kernel => new ConductorConflictIntegration(kernel, workspace.ExecutionDirectory,
                 workspace.IntegrationBranch, (g, t, n, k, c) => throw new InvalidOperationException("Intent application cannot retry integration."),
