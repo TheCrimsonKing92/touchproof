@@ -7,6 +7,64 @@ namespace Mcg.AgentOrchestrator.App.Cli;
 // Owns the flags excluded from answer text and repeated evidence arguments.
 internal static class AttentionAnswerMetadata
 {
+    internal static IReadOnlyList<string> StripSupersede(IReadOnlyList<string> parts, out string? reason)
+    {
+        reason = null;
+        var requested = false;
+        string? file = null;
+        var filtered = new List<string>();
+        for (var index = 0; index < parts.Count; index++)
+        {
+            var part = parts[index];
+            var equals = part.IndexOf('=');
+            var flag = (equals < 0 ? part : part[..equals]).ToLowerInvariant();
+            if (flag == "--supersede")
+            {
+                if (requested || equals >= 0)
+                    throw new ArgumentException("Specify --supersede once without a value.");
+                requested = true;
+                continue;
+            }
+            if (flag is not ("--reason" or "--reason-file"))
+            {
+                filtered.Add(part);
+                continue;
+            }
+            if (reason is not null || file is not null)
+                throw new ArgumentException("Specify only one --reason or --reason-file.");
+            if (equals < 0 && (index + 1 == parts.Count || parts[index + 1].StartsWith("--", StringComparison.Ordinal)))
+                throw new ArgumentException($"{flag} requires a value with --supersede.");
+            var value = equals < 0 ? parts[++index] : part[(equals + 1)..];
+            if (flag == "--reason-file") file = value;
+            else reason = value;
+        }
+
+        if (!requested)
+        {
+            if (reason is not null || file is not null)
+                throw new ArgumentException("--reason or --reason-file requires --supersede.");
+            return parts;
+        }
+        if (filtered.Any(part => part.Split('=')[0].ToLowerInvariant() is
+            "--route" or "--cause" or "--amendment" or "--verdict" or "--grant-file" or "--grant-purpose" or
+            "--grant-new" or "--grant-all-listed" or "--map-criterion" or "--map-owner"))
+            throw new ArgumentException("--supersede cannot be combined with routing, amendments, verdicts, grants or mappings.");
+        if (file is not null)
+        {
+            try
+            {
+                reason = File.ReadAllText(file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                throw new ArgumentException($"Cannot read --reason-file: {ex.Message}", ex);
+            }
+        }
+        if (string.IsNullOrWhiteSpace(reason))
+            throw new ArgumentException("--supersede requires non-empty --reason or --reason-file.");
+        return filtered;
+    }
+
     internal static IReadOnlyList<string> StripBriefEdits(IReadOnlyList<string> parts,
         out OperatorScopeGrant? grant, out OperatorScopeGrantAllListed? allListed, out OperatorCriterionOwnerMapping? mapping)
     {
@@ -188,9 +246,13 @@ internal static class AttentionAnswerMetadata
         return ("developer", parsedCause.ToString());
     }
 
-    internal static bool IsVerdictFlag(string part) =>
-        part.Equals("--verdict", StringComparison.OrdinalIgnoreCase) ||
-        part.StartsWith("--verdict=", StringComparison.OrdinalIgnoreCase);
+    // NormalizeArgs uses this predicate to preserve individual tokens before answer text is joined.
+    internal static bool IsVerdictFlag(string part) => IsAnswerOption(part, "--verdict") ||
+        IsAnswerOption(part, "--supersede") || IsAnswerOption(part, "--reason") || IsAnswerOption(part, "--reason-file");
+
+    private static bool IsAnswerOption(string part, string option) =>
+        part.Equals(option, StringComparison.OrdinalIgnoreCase) ||
+        part.StartsWith(option + "=", StringComparison.OrdinalIgnoreCase);
 
     internal static IReadOnlyList<string> WithoutAnswerMetadataFlags(IReadOnlyList<string> parts,
         out OperatorEvidenceVerdict? verdict)
@@ -200,7 +262,7 @@ internal static class AttentionAnswerMetadata
         for (var index = 0; index < parts.Count; index++)
         {
             var part = parts[index];
-            if (IsVerdictFlag(part))
+            if (IsAnswerOption(part, "--verdict"))
             {
                 var inlineVerdict = part.Contains('=');
                 if (!inlineVerdict && (index + 1 == parts.Count || parts[index + 1].StartsWith("--", StringComparison.Ordinal)))
