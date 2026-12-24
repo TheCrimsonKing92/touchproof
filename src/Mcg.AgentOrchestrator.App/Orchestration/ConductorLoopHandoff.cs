@@ -403,6 +403,7 @@ internal static partial class ConductorLoopHandoff
     public static readonly TimeSpan DefaultVerificationTimeout = TimeSpan.FromSeconds(120);
     public static readonly TimeSpan DefaultVerificationHardTimeout = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan VerificationPollInterval = TimeSpan.FromMilliseconds(250);
+    private static readonly BoundedWindowsConsoleStateProbe ConsoleStateProbe = new(ReadWindowsConsoleStateUnbounded);
     private const string BatchNameEnvironmentVariable = "MCG_ORCHESTRATOR_CONDUCT_BATCH_NAME";
     private const string RenewalCountEnvironmentVariable = "MCG_ORCHESTRATOR_HANDOFF_RENEWALS";
     private const string ReadyPathEnvironmentVariable = "MCG_ORCHESTRATOR_HANDOFF_READY_PATH";
@@ -961,8 +962,10 @@ internal static partial class ConductorLoopHandoff
         IReadOnlyList<string> command,
         Func<ProcessTreeGuiSuppression.ConsoleSpawnScope>? acquireConsoleSuppression = null,
         Action? beforeCreateProcess = null,
-        Func<uint, Func<uint, DetachedProcessCreationOutcome>, DetachedProcessCreationOutcome>? createProcess = null)
+        Func<uint, Func<uint, DetachedProcessCreationOutcome>, DetachedProcessCreationOutcome>? createProcess = null,
+        BoundedWindowsConsoleStateProbe? consoleStateProbe = null)
     {
+        var probe = consoleStateProbe ?? ConsoleStateProbe;
         var nativeCommand = ResolveWindowsNativeCommand(command, request.WorkingDirectory);
         var commandLine = BuildWindowsProcessCommandLine(nativeCommand);
         var environment = BuildWindowsEnvironmentBlock(request);
@@ -974,7 +977,7 @@ internal static partial class ConductorLoopHandoff
         {
             stdoutHandle = WindowsHandleListProcessLauncher.CreateInheritedOutputFile(request.StdoutPath);
             stderrHandle = WindowsHandleListProcessLauncher.CreateInheritedOutputFile(request.StderrPath);
-            var incumbentConsole = ProbeWindowsConsoleState();
+            var incumbentConsole = ProbeWindowsConsoleState(probe);
             ProcessTreeGuiSuppression.ConsoleSpawnScope? suppressionScope = null;
             Exception? suppressionFailure = null;
             try
@@ -996,7 +999,7 @@ internal static partial class ConductorLoopHandoff
 
             try
             {
-                var spawnConsole = ProbeWindowsConsoleState();
+                var spawnConsole = ProbeWindowsConsoleState(probe);
                 var suppression = suppressionFailure is not null
                     ? "acquisition-failed"
                     : suppressionScope?.ChildConsolePolicyApplied == true
@@ -1355,12 +1358,18 @@ internal static partial class ConductorLoopHandoff
     private static string ConductEventsPath(ConductLoopHandoffOptions options) =>
         Path.Combine(options.LogDirectory, ConductEventLogWriter.CurrentFileName);
 
-    private static WindowsConsoleState ProbeWindowsConsoleState()
+    private static WindowsConsoleState ProbeWindowsConsoleState(BoundedWindowsConsoleStateProbe probe)
+    {
+        var observation = probe.Read();
+        return new WindowsConsoleState(observation.WindowPresent ? "present" : "absent", observation.Attached, observation.Visible);
+    }
+
+    private static WindowsConsoleObservation ReadWindowsConsoleStateUnbounded()
     {
         var consoleWindow = GetConsoleWindow();
         var consoleProcessIds = new uint[1];
-        return new WindowsConsoleState(
-            consoleWindow == IntPtr.Zero ? "absent" : "present",
+        return new WindowsConsoleObservation(
+            consoleWindow != IntPtr.Zero,
             GetConsoleProcessList(consoleProcessIds, 1) > 0,
             consoleWindow != IntPtr.Zero && IsWindowVisible(consoleWindow));
     }
