@@ -8,6 +8,135 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class CommitPairReadMemoTests
 {
     [Fact]
+    public void CommitPairReads_LinearEdge_MatchGitWithoutLaunching()
+    {
+        using var repo = new Repository();
+        var tip = repo.Commit("linear.txt");
+
+        AssertCommitPairMatchesGit(repo, repo.Base, tip, expectGit: false);
+    }
+
+    [Theory]
+    [InlineData("two parents")]
+    [InlineData("divergent")]
+    [InlineData("different parent")]
+    [InlineData("no parents")]
+    public void CommitPairReads_OtherHistoryShapes_MatchGitThroughRunner(string shape)
+    {
+        using var repo = new Repository();
+        var baseline = repo.Base;
+        string tip;
+        if (shape == "no parents")
+        {
+            tip = repo.Base;
+        }
+        else
+        {
+            var middle = repo.Commit("middle.txt");
+            if (shape == "different parent")
+            {
+                tip = repo.Commit("tip.txt");
+            }
+            else
+            {
+                baseline = middle;
+                repo.Git("checkout", "-b", "side", repo.Base);
+                tip = repo.Commit("side.txt");
+                if (shape == "two parents")
+                {
+                    repo.Git("checkout", "main");
+                    repo.Git("merge", "--no-ff", "--no-edit", "side");
+                    tip = repo.Git("rev-parse", "HEAD");
+                }
+            }
+        }
+
+        AssertCommitPairMatchesGit(repo, baseline, tip, expectGit: true);
+    }
+
+    [Theory]
+    [InlineData("packed")]
+    [InlineData("shallow")]
+    [InlineData("replace ref")]
+    [InlineData("grafts")]
+    [InlineData("abbreviated")]
+    [InlineData("symbolic")]
+    [InlineData("failed read")]
+    public void CommitPairReads_UnsupportedLinearEdge_MatchGitThroughRunner(string shape)
+    {
+        using var source = shape == "shallow" ? new Repository() : null;
+        source?.Commit("shallow-boundary.txt");
+        using var repo = new Repository(source?.Root);
+        var baseline = repo.Commit("baseline.txt");
+        var tip = repo.Commit("linear.txt");
+        var objects = Path.Combine(repo.Root, ".git", "objects");
+        var loose = Path.Combine(objects, tip[..2], tip[2..]);
+        Assert.True(File.Exists(loose), loose);
+        switch (shape)
+        {
+            case "packed":
+                repo.Git("repack", "-a", "-d");
+                Assert.False(File.Exists(loose));
+                break;
+            case "shallow":
+                Assert.Equal("true", repo.Git("rev-parse", "--is-shallow-repository"));
+                break;
+            case "replace ref":
+                repo.Git("replace", "--graft", tip, repo.Base);
+                Assert.Equal(repo.Base, repo.Git("merge-base", baseline, tip));
+                break;
+            case "grafts":
+                var info = Path.Combine(repo.Root, ".git", "info");
+                Directory.CreateDirectory(info);
+                File.WriteAllText(Path.Combine(info, "grafts"), $"{tip} {repo.Base}\n");
+                Assert.Equal(repo.Base, repo.Git("merge-base", baseline, tip));
+                break;
+            case "abbreviated":
+                tip = repo.Git("rev-parse", "--short=12", tip);
+                break;
+            case "symbolic":
+                tip = "HEAD";
+                break;
+            case "failed read":
+                File.SetAttributes(loose, File.GetAttributes(loose) & ~FileAttributes.ReadOnly);
+                File.WriteAllText(loose, "invalid loose object");
+                break;
+        }
+
+        AssertCommitPairMatchesGit(repo, baseline, tip, expectGit: true, expectFailure: shape == "failed read");
+    }
+
+    private static void AssertCommitPairMatchesGit(Repository repo, string baseline, string tip, bool expectGit,
+        bool expectFailure = false)
+    {
+        var expectedBase = repo.GitResult("merge-base", baseline, tip);
+        var expectedCount = repo.GitResult("rev-list", "--merges", "--count", $"{baseline}..{tip}");
+        Assert.Equal(!expectFailure, expectedBase.Succeeded);
+        Assert.Equal(!expectFailure, expectedCount.Succeeded);
+        repo.Launches.Clear();
+
+        var memo = new CommitPairReadMemo(8);
+        var mergeBase = memo.MergeBase(repo.Root, baseline, tip);
+        var mergeCount = memo.MergeCommitCount(repo.Root, baseline, tip);
+
+        Assert.Equal(expectedBase.Output.Trim(), mergeBase.Value);
+        Assert.Equal(int.TryParse(expectedCount.Output.Trim(), out var count) ? count : 0, mergeCount.Value);
+        if (expectFailure)
+        {
+            Assert.Equal(expectedBase.ExitCode, Assert.IsType<GitCli.GitResult>(mergeBase.UncacheableCommand).ExitCode);
+            Assert.Equal(expectedCount.ExitCode, Assert.IsType<GitCli.GitResult>(mergeCount.UncacheableCommand).ExitCode);
+        }
+        else
+        {
+            Assert.Null(mergeBase.UncacheableCommand);
+            Assert.Null(mergeCount.UncacheableCommand);
+        }
+
+        Assert.Equal(expectGit ? ["merge-base", "rev-list"] : Array.Empty<string>(),
+            repo.Launches.Select(args => args[0]));
+    }
+
+    [Fact]
     public void ChangeRiskAndWorktrees_SamePair_ShareOneDiffAndEqualFiles()
     {
         using var config = CommitFactMemoRepository.UseDefaultGitConfig();
@@ -72,6 +201,7 @@ public sealed class CommitPairReadMemoTests
         using var remote = new Repository();
         remote.Git("fetch", local.Root, "main");
         remote.Git("reset", "--hard", "FETCH_HEAD");
+        remote.Commit("intermediate.txt");
         var tip = remote.Commit("remote.txt");
         var memo = new CommitPairReadMemo(8);
         Assert.Equal(local.Base, memo.MergeBase(remote.Root, local.Base, tip).Value);
@@ -118,6 +248,7 @@ public sealed class CommitPairReadMemoTests
     public void MergeBase_LinkedWorktreeAndRoot_ShareOneLaunch()
     {
         using var repo = new Repository();
+        repo.Commit("intermediate.txt");
         var tip = repo.Commit("tip.txt");
         var worktree = Path.Combine(repo.Root, "linked");
         repo.Git("worktree", "add", "--detach", worktree, tip);
@@ -204,6 +335,7 @@ public sealed class CommitPairReadMemoTests
     public void Read_AtCapacity_EvictsLeastRecentlyUsedAcrossOperations()
     {
         using var repo = new Repository();
+        repo.Commit("intermediate.txt");
         var tip = repo.Commit("tip.txt");
         var memo = new CommitPairReadMemo(2);
         repo.Launches.Clear();
@@ -244,7 +376,7 @@ public sealed class CommitPairReadMemoTests
         internal List<string[]> Launches { get; } = [];
         internal string Base { get; }
 
-        internal Repository()
+        internal Repository(string? shallowSource = null)
         {
             GitCli.StartedInfoObserver = info =>
             {
@@ -255,11 +387,14 @@ public sealed class CommitPairReadMemoTests
             };
             try
             {
-                Git("init", "--initial-branch=main");
+                if (shallowSource is null)
+                    Git("init", "--initial-branch=main", "--template=");
+                else
+                    Git("clone", "--depth=1", new Uri(shallowSource).AbsoluteUri, ".");
                 Git("config", "user.name", "Memo fixture");
                 Git("config", "user.email", "memo@example.test");
                 Git("config", "commit.gpgSign", "false");
-                Git("commit", "--allow-empty", "-m", "base");
+                if (shallowSource is null) Git("commit", "--allow-empty", "-m", "base");
                 Base = Git("rev-parse", "HEAD");
             }
             catch
@@ -271,13 +406,20 @@ public sealed class CommitPairReadMemoTests
 
         internal string Git(params string[] arguments)
         {
+            var result = GitResult(arguments);
+            Assert.True(result.Succeeded, result.Error);
+            return result.Output.Trim();
+        }
+
+        internal GitCli.GitResult GitResult(params string[] arguments)
+        {
             string[] protectedArguments = ["-c", $"core.hooksPath={Path.Combine(Root, "no-hooks")}", .. arguments];
             var before = Launches.Count;
             var result = GitCli.RunDirect(Root, protectedArguments);
-            Assert.True(result.ProcessStarted && result.Succeeded && !result.DrainTimedOut, result.Error);
+            Assert.True(result.ProcessStarted && !result.DrainTimedOut, result.Error);
             Assert.Equal(before + 1, Launches.Count);
             Assert.Equal(protectedArguments, Launches[^1]);
-            return result.Output.Trim();
+            return result;
         }
 
         internal string Commit(string relativePath)

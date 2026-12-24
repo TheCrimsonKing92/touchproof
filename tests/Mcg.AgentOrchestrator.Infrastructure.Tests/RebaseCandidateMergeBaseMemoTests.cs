@@ -19,7 +19,8 @@ public sealed class RebaseCandidateMergeBaseMemoTests : HostCapacityBoundTestBas
         Assert.Single(first.Where(IsMergeBase));
         Assert.Equal(new[] { repo.Base, repo.Base }, rebases.Select(args => args[^2]));
         var changed = CommitFactMemoRepository.Capture(() => Step(repo, middle, tip, rebases));
-        Assert.Single(changed.Where(IsMergeBase));
+        Assert.Empty(changed.Where(IsMergeBase));
+        Assert.Equal(repo.Git("merge-base", middle, tip), rebases[^1][^2]);
         Assert.Equal(middle, rebases[^1][^2]);
         Assert.Equal(3, rebases.Count); // Memoization must never skip the rebase itself.
     }
@@ -52,6 +53,7 @@ public sealed class RebaseCandidateMergeBaseMemoTests : HostCapacityBoundTestBas
         using var remote = new CommitFactMemoRepository();
         remote.Git("fetch", local.Root, "main");
         remote.Git("reset", "--hard", "FETCH_HEAD");
+        remote.Commit("intermediate.txt", "intermediate");
         var tip = remote.Commit("remote.txt", "remote");
         Step(remote, local.Base, tip, []);
         var rebases = new List<string[]>();
