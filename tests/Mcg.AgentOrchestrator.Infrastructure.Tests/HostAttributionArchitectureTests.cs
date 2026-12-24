@@ -18,6 +18,7 @@ public sealed class HostAttributionArchitectureTests
             "Infrastructure/Workspaces/HostAttributionReader.cs",
             "Infrastructure/Workspaces/HostAttributionSession.cs",
             "Infrastructure/Workspaces/HostAttributionStore.cs",
+            "Infrastructure/Workspaces/HostAttributionTrim.cs",
             "Execution/Processes/ProcessOwnerRegistry.cs",
             "Execution/Processes/ProcessOwnerJobReader.cs"
         })
