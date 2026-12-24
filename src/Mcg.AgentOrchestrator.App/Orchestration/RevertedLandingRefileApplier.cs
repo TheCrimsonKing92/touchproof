@@ -31,24 +31,41 @@ internal sealed class RevertedLandingRefileApplier(
         internal RejectionCode Code { get; } = code;
     }
 
-    internal bool Apply(AgentOrchestratorKernel kernel, OperatorIntentRecord intent, out string summary)
+    internal bool Apply(AgentOrchestratorKernel kernel, OperatorIntentRecord intent,
+        out string summary, out string goalId, out string refiledEvent)
     {
         var payload = ReadPayload(intent);
         var requestKey = $"{OperatorIntentVerbs.RevertedLandingRefile}-{payload.FailedLandingCommit.Trim().ToLowerInvariant()}";
         try
         {
-            return intake.Apply(kernel, requestKey, () =>
+            var replayed = intake.Apply(kernel, requestKey, () =>
             {
                 var source = ResolveSource(kernel, payload.RevertedGoalPrefix);
                 var objective = source.Objective + "\n\n## Reusable commits" +
                     string.Concat(payload.ReusableCommits.Select(commit => $"\n- {commit}"));
                 return new(source.Id.Value, objective, source.SourceBacklogItemId, source.SourceBacklogCoverage);
             }, out summary);
+            goalId = ReadGoalId(summary);
+            refiledEvent = $"ACTIVATION_MAIN_REVERT_REFILED failedCommit={payload.FailedLandingCommit} revertedGoal={payload.RevertedGoalPrefix} newGoal={goalId}";
+            return replayed;
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
             throw new GoalCreationIntentDeferredException(ex);
         }
+    }
+
+    private static string ReadGoalId(string summary)
+    {
+        const string prefix = "goal=";
+        var token = summary.AsSpan().TrimStart();
+        var separator = token.IndexOfAny(" ;\t\r\n");
+        if (separator >= 0)
+            token = token[..separator];
+        if (token.Length <= prefix.Length || !token.StartsWith(prefix, StringComparison.Ordinal))
+            throw new InvalidOperationException("REVERTED_LANDING_REFILE_GOAL_ID_MISSING");
+
+        return token[prefix.Length..].ToString();
     }
 
     private Goal ResolveSource(AgentOrchestratorKernel kernel, string prefix)
