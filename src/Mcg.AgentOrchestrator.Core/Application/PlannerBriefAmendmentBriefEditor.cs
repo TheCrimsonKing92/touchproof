@@ -17,6 +17,14 @@ internal static class PlannerBriefAmendmentBriefEditor
         ListedPath + @"))*\s*[.!?]?|(?:" + ScopeBullet + @")+)?)?\s*\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex ScopePathToken = new(ListedPath);
+    private static readonly Regex GrantPrefix = new(
+        @"^\s*(?:[-+*]\s+)?(?:(?:add(?:\s+(?:(?:these\s+)?files?\s+)?to\s+(?:the\s+)?scope)?|" +
+        // Older saved grants use the "Unchanged criterion text" introduction.
+        @"scope\s+(?:also\s+)?(?:adds?|additions?)|scope|unchanged criterion text; scope additionally authorizes a minimal edit to)" +
+        @"(?:\s*[:–—-]\s*|\s+))?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex GrantSeparator = new(@"\G\s*(?:,\s*(?:and\s+)?|\band\s+)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     internal static readonly StringComparer ScopePathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
@@ -138,19 +146,70 @@ internal static class PlannerBriefAmendmentBriefEditor
     }
 
     internal static IEnumerable<string>? GetScopeOnlyEntries(PlannerBriefAmendmentPayload amendment) =>
-        GetScopeText(amendment) is { } scope
-            ? ReadScopeEntries(scope.Text).Select(match => match.Value.Trim('`'))
-            : null;
+        ReadScopeEntryMatches(amendment)?.Select(match => match.Entry);
+
+    internal sealed record ScopeEntryMatch(string Value, int Index, string Source)
+    {
+        internal string Entry => Value.Trim('`');
+    }
+
+    internal static IEnumerable<ScopeEntryMatch>? ReadScopeEntryMatches(PlannerBriefAmendmentPayload amendment)
+    {
+        if (GetScopeText(amendment) is not { } scope)
+            return null;
+        if (amendment.Kind == PlannerBriefAmendmentKind.ScopeGrant)
+            return ReadGrantEntries(scope.Text);
+
+        return ReadScopeEntries(scope.Text)
+            .Select(match => new ScopeEntryMatch(match.Value, scope.Offset + match.Index, match.Value));
+    }
+
+    private static IEnumerable<ScopeEntryMatch> ReadGrantEntries(string text)
+    {
+        foreach (Match line in Regex.Matches(text, @"[^\r\n]+"))
+        {
+            var content = line.Value;
+            var start = GrantPrefix.Match(content).Length;
+            while (start < content.Length)
+            {
+                var token = ScopePathToken.Match(content, start);
+                if (!token.Success || token.Index != start || !IsScopeEntry(token.Value))
+                    break;
+
+                // Only a balanced note can be followed by another inline entry.
+                var end = start + token.Length;
+                var depth = 0;
+                while (end < content.Length)
+                {
+                    var ch = content[end];
+                    if (ch == '(')
+                        depth++;
+                    else if (depth == 0 && !char.IsWhiteSpace(ch))
+                        break;
+                    else if (ch == ')')
+                        depth--;
+                    end++;
+                }
+
+                var separator = GrantSeparator.Match(content, end);
+                var itemEnd = separator.Success ? end : content.Length;
+                yield return new(token.Value, line.Index + start, content[start..itemEnd].TrimEnd());
+                if (!separator.Success)
+                    break;
+                start = separator.Index + separator.Length;
+            }
+        }
+    }
 
     internal static string RewriteScopeEntries(
         PlannerBriefAmendmentPayload amendment, IReadOnlyDictionary<string, string> resolved)
     {
         var proposed = amendment.ProposedText ?? string.Empty;
-        if (GetScopeText(amendment) is not { } scope)
+        if (ReadScopeEntryMatches(amendment) is not { } matches)
             return proposed;
 
         var rewritten = new StringBuilder(proposed);
-        foreach (var match in ReadScopeEntries(scope.Text).Reverse())
+        foreach (var match in matches.Reverse())
         {
             if (!resolved.TryGetValue(match.Value.Trim('`'), out var path))
                 continue;
@@ -158,8 +217,7 @@ internal static class PlannerBriefAmendmentBriefEditor
             var replacement = match.Value.StartsWith('`') || ScopePathToken.Match(path).Length != path.Length
                 ? $"`{path}`"
                 : path;
-            rewritten.Remove(scope.Offset + match.Index, match.Length)
-                .Insert(scope.Offset + match.Index, replacement);
+            rewritten.Remove(match.Index, match.Value.Length).Insert(match.Index, replacement);
         }
         return rewritten.ToString();
     }

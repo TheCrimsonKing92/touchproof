@@ -53,10 +53,13 @@ internal static class PlannerScopeGrantRecordCheck
         return null;
     }
 
-    internal static string DescribeUnresolvedEntries(int criterionIndex, IReadOnlyList<string> unresolved) =>
-        $"Planner, the Scope grant for criterion {criterionIndex.ToString(CultureInfo.InvariantCulture)} " +
-        $"lists file names that do not match exactly one tracked file ({string.Join("; ", unresolved)}). " +
-        "List each file as a full repository-relative path.";
+    internal static string DescribeUnresolvedEntries(int criterionIndex, IReadOnlyList<(string Detail, string Source)> unresolved)
+    {
+        var items = unresolved.Select(item => $"{item.Detail}, read from \"{item.Source}\"");
+        return $"Planner, the Scope grant for criterion {criterionIndex.ToString(CultureInfo.InvariantCulture)} " +
+            $"lists file names that do not match exactly one tracked file ({string.Join("; ", items)}). " +
+            "List each file as a full repository-relative path.";
+    }
 
     private static IEnumerable<string> ReadUnquotedListPaths(string proposal)
     {
@@ -82,7 +85,7 @@ internal static class PlannerScopeGrantRecordCheck
         return !Path.HasExtension(entry.AsSpan(separator + 1));
     }
 
-    private static IEnumerable<string> ReadDeclaredPaths(string briefText)
+    internal static IEnumerable<string> ReadDeclaredPaths(string briefText)
     {
         var lines = briefText.ReplaceLineEndings("\n").Split('\n');
         var heading = Array.FindIndex(lines, line => line.StartsWith('#') &&
@@ -104,7 +107,9 @@ internal static class PlannerScopeGrantRecordCheck
 
             // Read a bare declaration as a whole token, including punctuation within a file name.
             var token = trimmed is ['-', ' ' or '\t', ..] ? trimmed[2..].Trim() : trimmed;
-            if (token.AsSpan().IndexOfAny('/', '\\') >= 0 && token.IndexOfAny(['`', '\'', '"']) < 0 &&
+            if (token.EndsWith(" (new)", StringComparison.OrdinalIgnoreCase))
+                token = token[..^6].TrimEnd();
+            if (token.Length > 0 && token.IndexOfAny(['`', '\'', '"']) < 0 &&
                 !token.Any(char.IsWhiteSpace) && !IsDirectoryEntry(token))
                 yield return PlannerBriefAmendmentBriefEditor.NormalizeScopePath(token);
 
