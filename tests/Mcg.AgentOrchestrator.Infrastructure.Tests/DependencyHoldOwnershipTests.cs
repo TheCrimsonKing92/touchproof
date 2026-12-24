@@ -29,14 +29,38 @@ public sealed class DependencyHoldOwnershipTests
         Assert.DoesNotContain(fixture.Lines, line => line.StartsWith("GOAL_STALLED ", StringComparison.Ordinal));
     }
 
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void Tick_ParkedDependencyPastThreshold_OperatorOwnsWaitWithoutStall()
+    {
+        using var fixture = new DependencyFixture(GoalStatus.Parked);
+        fixture.Run();
+        var disposition = $"GOAL goal={fixture.Goal.Id.Value[..8]} result=held reason={ConductorBatchLoop.SanitizeReason(fixture.Blocker)}";
+        Assert.Contains(fixture.Lines, line => line.StartsWith($"{disposition} ts=", StringComparison.Ordinal));
+        fixture.AssertNoStall();
+    }
+
+    [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
+    [Trait("Category", "CrossTick")]
+    public void Tick_ParkedDependencyUnparked_ClearsHoldWithoutEscalation()
+    {
+        using var fixture = new DependencyFixture(GoalStatus.Parked);
+        fixture.Run();
+        fixture.AssertNoStall();
+        fixture.SetStatus(GoalStatus.Active);
+        fixture.Now = fixture.Now.AddMinutes(11);
+        fixture.Run(ticks: 1);
+        fixture.AssertNoStall();
+    }
+
     [Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
-    [InlineData(GoalStatus.Parked)]
     [InlineData(GoalStatus.WaitingForHuman)]
     [InlineData(null)]
-    public void Tick_HumanOrUnknownDependencyPastThreshold_EscalatesOnce(GoalStatus? status)
+    [InlineData(GoalStatus.Parked, true)]
+    public void Tick_HumanOrUnknownDependencyPastThreshold_EscalatesOnce(GoalStatus? status, bool additionalUnknown = false)
     {
-        using var fixture = new DependencyFixture(status);
+        using var fixture = new DependencyFixture(status, additionalUnknown);
         fixture.Run();
         Assert.NotNull(fixture.Goal.CurrentHold?.StalledAt);
         var escalation = Assert.Single(fixture.Events("goal-escalation"));
@@ -45,14 +69,14 @@ public sealed class DependencyHoldOwnershipTests
         Assert.Contains("ownerless-hold-stalled", Assert.Single(fixture.Escalations()).GetProperty("reason").GetString()!,
             StringComparison.Ordinal);
         Assert.Single(fixture.Events("goal-stalled"));
-        Assert.Contains(fixture.Lines, line => line.StartsWith("GOAL_STALLED ", StringComparison.Ordinal));
+        Assert.Single(fixture.Lines, line => line.StartsWith("GOAL_STALLED ", StringComparison.Ordinal));
     }
 
     [Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Trait("Category", "CrossTick")]
     public void Tick_DependencyResumes_ClearsPreviouslyTrackedHold()
     {
-        using var fixture = new DependencyFixture(GoalStatus.Parked);
+        using var fixture = new DependencyFixture(GoalStatus.WaitingForHuman);
         fixture.Run(ticks: 1);
         Assert.NotNull(fixture.Goal.CurrentHold);
         fixture.SetStatus(GoalStatus.Active);
@@ -246,14 +270,15 @@ public sealed class DependencyHoldOwnershipTests
         internal string Blocker => $"waiting on dependency {_dependency.Value[..8]}";
         internal List<string> Lines { get; } = [];
 
-        internal DependencyFixture(GoalStatus? status)
+        internal DependencyFixture(GoalStatus? status, bool additionalUnknown = false)
         {
             var (kernel, goal) = SimpleGoal();
             var snapshot = kernel.ExportSnapshot();
             kernel.ReplaceWithSnapshot(snapshot with
             {
                 Goals = snapshot.Goals.Select(item => item.Id == goal.Id.Value
-                    ? item with { DependsOn = [_dependency.Value] } : item).ToArray()
+                    ? item with { DependsOn = additionalUnknown ? [_dependency.Value, GoalId.New().Value] : [_dependency.Value] }
+                    : item).ToArray()
             });
             _kernel = kernel;
             Goal = kernel.GetGoal(goal.Id);
@@ -279,6 +304,15 @@ public sealed class DependencyHoldOwnershipTests
             Assert.Equal(ticks, summary.Ticks);
             Assert.True(summary.Held >= 1);
             Assert.Contains(Goal.Timeline, item => item.Message.Contains(Blocker, StringComparison.Ordinal));
+        }
+
+        internal void AssertNoStall()
+        {
+            Assert.Null(Goal.CurrentHold);
+            Assert.Empty(Events("goal-escalation"));
+            Assert.Empty(Events("goal-stalled"));
+            Assert.Empty(Escalations());
+            Assert.DoesNotContain(Lines, line => line.StartsWith("GOAL_STALLED ", StringComparison.Ordinal));
         }
 
         internal List<JsonElement> Events(string kind) => ReadEvents(_conduct.CurrentPath, "eventKind", kind);
