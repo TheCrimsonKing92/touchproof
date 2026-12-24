@@ -25,9 +25,9 @@ public sealed class IsolatedRootSetterCollectionGuardTests
             .Descendants().Where(element => element.Name.LocalName == "Compile")
             .Select(element => (string?)element.Attribute("Include")).OfType<string>()
             .Select(path => Path.GetFullPath(Path.Combine(project, path.Replace('\\', Path.DirectorySeparatorChar))));
-        var trees = files.Concat(includes).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(path => snapshot.GetSyntaxTree(path)).ToArray();
-        var compilation = IsolatedRootSetterCollectionScanner.CreateCompilation(trees);
+        var compilation = ProjectSourceCompilationCache.Get(repository);
+        Assert.Equal(files.Concat(includes).Distinct(StringComparer.OrdinalIgnoreCase),
+            ProjectSourceCompilationCache.GetProjectTreePaths(compilation));
         var result = IsolatedRootSetterCollectionScanner.Scan(compilation, requireFixtureExemption: true);
         Assert.True(result.SetterCount > 0, "No direct isolated-root setter sites were scanned.");
         Assert.True(result.ExemptedCount > 0, "The exact IsolatedDotnetRootFixture exemption is stale.");
@@ -42,6 +42,26 @@ public sealed class IsolatedRootSetterCollectionGuardTests
             var attribute = type!.GetCustomAttributes(inherit: true).OfType<Xunit.v3.ICollectionAttribute>().SingleOrDefault();
             Assert.Equal(collectionName, attribute?.Type is { } definitionType ? "type:" + definitionType.FullName : attribute?.Name);
         }
+    }
+
+    [Fact]
+    public async Task Project_source_compilation_is_one_instance_per_repository_root()
+    {
+        var repository = VerifiedRepositoryRoot.Find();
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+        {
+            await start.Task;
+            return ProjectSourceCompilationCache.Get(repository);
+        })).ToArray();
+
+        start.SetResult();
+        var compilations = await Task.WhenAll(requests);
+        var cached = ProjectSourceCompilationCache.Get(repository);
+        Assert.All(compilations, compilation => Assert.Same(cached, compilation));
+        Assert.Same(cached, ProjectSourceCompilationCache.Get(repository + Path.DirectorySeparatorChar));
+        Assert.NotSame(SharedTestSourcesCompilation.Base, cached);
+        Assert.Single(SharedTestSourcesCompilation.Base.SyntaxTrees);
     }
 
     [Theory]

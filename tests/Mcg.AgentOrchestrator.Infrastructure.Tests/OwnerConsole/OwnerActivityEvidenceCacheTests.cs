@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
+using Mcg.AgentOrchestrator.Infrastructure;
 
-// Parallel-safe: each test owns its loader, receipt values and counting reader.
+// Parallel-safe: each test owns its loader, counting reader and any temporary files.
 public sealed class OwnerActivityEvidenceCacheTests
 {
     [Fact]
@@ -57,15 +59,110 @@ public sealed class OwnerActivityEvidenceCacheTests
         Assert.Equal(2, reads[events[0]]);
     }
 
-    [Fact]
-    public void Resolve_ReceiptlessEvent_ReadsOnEveryRefresh()
+    [Theory]
+    [InlineData("acceptance")]
+    [InlineData("canary-gate")]
+    public void Resolve_ReceiptlessEventWithUnchangedSources_ReadsSourcesOnce(string eventKind)
     {
-        var reads = 0;
-        var loader = new OwnerActivityEvidenceLoader(_ => new(["Read" + ++reads], []));
-        var item = new OwnerConductEvent(DateTimeOffset.UnixEpoch, "acceptance", "goal", "result=failed");
-        Assert.Equal("Read1", Assert.Single(loader.Resolve([item])[item]!.Tests));
-        Assert.Equal("Read2", Assert.Single(loader.Resolve([item])[item]!.Tests));
-        Assert.Equal(2, reads);
+        using var gate = new GateFixture();
+        gate.WriteFailure("first failure");
+        var first = gate.Resolve(eventKind);
+        Assert.Equal("GateTests.Fails: first failure", first?.FirstFailure);
+        Assert.Same(first, gate.Resolve(eventKind));
+        Assert.Same(first, gate.Resolve(eventKind));
+        Assert.Equal(1, gate.Reads);
+    }
+
+    [Theory]
+    [InlineData("result-file-appears")]
+    [InlineData("metadata-rewritten")]
+    public void Resolve_AbsentEvidence_RereadsWhenSourceAppearsOrIsRewritten(string change)
+    {
+        using var gate = new GateFixture();
+        if (change == "metadata-rewritten")
+        {
+            gate.WriteMetadata(includeResult: false);
+            gate.WriteFailure("late failure");
+        }
+        Assert.Null(gate.Resolve());
+        Assert.Null(gate.Resolve());
+        Assert.Equal(1, gate.Reads);
+
+        if (change == "metadata-rewritten") gate.WriteMetadata(includeResult: true);
+        else gate.WriteFailure("late failure");
+        Assert.Equal("GateTests.Fails: late failure", gate.Resolve()?.FirstFailure);
+        Assert.Equal(2, gate.Reads);
+    }
+
+    [Theory]
+    [InlineData("a1.attempt.json", "length")]
+    [InlineData("a1.attempt.json", "time")]
+    [InlineData("a1.result.json", "length")]
+    [InlineData("a1.result.json", "time")]
+    [InlineData("a1.exit.txt", "length")]
+    [InlineData("a1.exit.txt", "time")]
+    [InlineData("failure.trx", "length")]
+    [InlineData("failure.trx", "time")]
+    [InlineData("11111111-retry", "listing")]
+    public void Resolve_ConsultedSourceIdentityChanges_Rereads(string source, string change)
+    {
+        using var gate = new GateFixture();
+        gate.WriteFailure("first failure");
+        var first = gate.Resolve();
+        Assert.Equal("GateTests.Fails: first failure", first?.FirstFailure);
+        Assert.Same(first, gate.Resolve());
+        Assert.Equal(1, gate.Reads);
+
+        if (change == "listing")
+        {
+            Directory.CreateDirectory(Path.Combine(gate.Attempts, source));
+            Assert.Null(gate.Resolve());
+        }
+        else
+        {
+            var path = Path.Combine(gate.Attempt, source);
+            var time = File.GetLastWriteTimeUtc(path);
+            if (change == "length") File.AppendAllText(path, " ");
+            File.SetLastWriteTimeUtc(path, change == "time" ? time.AddMinutes(1) : time);
+            Assert.Equal(first!.FirstFailure, gate.Resolve()?.FirstFailure);
+        }
+        Assert.Equal(2, gate.Reads);
+    }
+
+    [Fact]
+    public void Resolve_GateReaderOverUnchangedFiles_SkipsParseAndRereadsRewrittenResult()
+    {
+        using var gate = new GateFixture();
+        gate.WriteFailure("old failure");
+        Assert.Equal("GateTests.Fails: old failure", gate.Resolve()?.FirstFailure);
+        Assert.Equal("GateTests.Fails: old failure", gate.Resolve()?.FirstFailure);
+        Assert.Equal(1, gate.Reads);
+        Assert.Equal(1, gate.Parses);
+
+        var time = File.GetLastWriteTimeUtc(gate.ResultPath);
+        gate.WriteFailure("new failure");
+        File.SetLastWriteTimeUtc(gate.ResultPath, time);
+        Assert.Equal("GateTests.Fails: old failure", gate.Resolve()?.FirstFailure);
+        Assert.Equal(1, gate.Parses);
+
+        gate.WriteFailure("rewritten failure message");
+        Assert.Equal("GateTests.Fails: rewritten failure message", gate.Resolve()?.FirstFailure);
+        Assert.Equal(2, gate.Reads);
+        Assert.Equal(2, gate.Parses);
+    }
+
+    [Fact]
+    public void Resolve_UnreadableResult_RetriesEvenWhenFilesAreUnchanged()
+    {
+        var unreadable = true;
+        using var gate = new GateFixture(path => unreadable
+            ? new(path, AcceptanceTrxReadStatus.Unreadable, [])
+            : AcceptanceTrxFailureReader.Read(path));
+        gate.WriteFailure("recovered failure");
+        Assert.Null(gate.Resolve());
+        unreadable = false;
+        Assert.Equal("GateTests.Fails: recovered failure", gate.Resolve()?.FirstFailure);
+        Assert.Equal(2, gate.Reads);
     }
 
     [Theory]
@@ -95,4 +192,52 @@ public sealed class OwnerActivityEvidenceCacheTests
     private static OwnerConductEvent Item(string receipt, string extra = "") =>
         new(DateTimeOffset.UnixEpoch, "acceptance-cohort", "goal",
             $"outcome=failed result=failed receipt={receipt} {extra}");
+
+    private sealed class GateFixture : IDisposable
+    {
+        private readonly string _root = SharedTestSupport.CreateTempDirectory();
+        private readonly OwnerActivityEvidenceLoader _loader;
+
+        internal string Attempts => Path.Combine(_root, "acceptance-gate-attempts");
+        internal string Attempt => Path.Combine(Attempts, "11111111-full");
+        internal string ResultPath => Path.Combine(Attempt, "failure.trx");
+        internal int Reads { get; private set; }
+        internal int Parses { get; private set; }
+
+        internal GateFixture(Func<string, AcceptanceTrxReadResult>? readTrx = null)
+        {
+            Directory.CreateDirectory(Attempt);
+            WriteMetadata(includeResult: true);
+            File.WriteAllText(Path.Combine(Attempt, "a1.result.json"), """{"kind":"rejected","acceptance":{"passed":false}}""");
+            File.WriteAllText(Path.Combine(Attempt, "a1.exit.txt"), "1");
+            var reader = new OwnerGateFailureEvidence(_root, path =>
+            {
+                Parses++;
+                return (readTrx ?? AcceptanceTrxFailureReader.Read)(path);
+            });
+            _loader = new OwnerActivityEvidenceLoader(null, item =>
+            {
+                Reads++;
+                return reader.Observe(item);
+            });
+        }
+
+        internal OwnerActivityTestEvidence? Resolve(string eventKind = "acceptance")
+        {
+            var item = new OwnerConductEvent(DateTimeOffset.UnixEpoch, eventKind, "11111111", "result=failed attempt=a1");
+            return _loader.Resolve([item])[item];
+        }
+
+        internal void WriteMetadata(bool includeResult) => File.WriteAllText(Path.Combine(Attempt, "a1.attempt.json"),
+            includeResult ? JsonSerializer.Serialize(new { attemptId = "a1", testResultPaths = new[] { "failure.trx" } })
+                          : JsonSerializer.Serialize(new { attemptId = "a1" }));
+
+        internal void WriteFailure(string message) => File.WriteAllText(ResultPath, $"""
+            <TestRun><Results><UnitTestResult testName="Tests.GateTests.Fails" outcome="Failed">
+            <Output><ErrorInfo><Message>{message}</Message></ErrorInfo></Output>
+            </UnitTestResult></Results></TestRun>
+            """);
+
+        public void Dispose() => SharedTestSupport.RemoveTempDirectory(_root);
+    }
 }
