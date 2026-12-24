@@ -365,6 +365,48 @@ internal static class FocusedEvidenceExecution
                 ? TimeSpan.FromSeconds(seconds) : null;
     }
 
+    internal static async Task<FocusedEvidenceArmRunResult> RunFocusedEvidenceArmWithReceiptAsync(
+        Func<IAcceptanceRunExecutionContext, FocusedEvidenceArmRunner> scopeFocusedEvidenceArm,
+        Func<string, IReadOnlyList<AcceptanceManifestCheck>, GoalId?, int?, DotnetBuildEnvironmentLease?, DotnetBuildEnvironment?, CancellationToken, bool, IAcceptanceRunExecutionContext?, Task<RemoteFirstFocusedEvidence.Outcome>> runFocusedEvidenceChecks,
+        Func<AcceptanceCheckResult, string> captureLimitDetail,
+        FindingEvidenceArm arm,
+        string sha,
+        string worktreePath,
+        GoalId? goalId,
+        IReadOnlyList<AcceptanceManifestCheck> focusedChecks,
+        FocusedEvidenceCoverage coverage,
+        int? stableSlotIndex,
+        DotnetBuildEnvironmentLease? stableSlotLease,
+        DotnetBuildEnvironment? executionEnvironment,
+        CancellationToken cancellationToken,
+        bool continueAfterFailure = false,
+        IAcceptanceRunExecutionContext? executionOwner = null,
+        bool armContextApplied = false)
+    {
+        RemoteFirstFocusedEvidence.ArmReceipt? receipt = null;
+        var result = await RunFocusedEvidenceArmAsync(
+            scopeFocusedEvidenceArm, RunChecksAsync, captureLimitDetail, arm, sha, worktreePath, goalId,
+            focusedChecks, coverage, stableSlotIndex, stableSlotLease, executionEnvironment, cancellationToken,
+            continueAfterFailure, executionOwner, armContextApplied).ConfigureAwait(false);
+
+        // A scoped arm returns its own receipt when execution recurses into its context.
+        return receipt is null ? result : result with
+        {
+            ExecutionReceipt = new(receipt.ReceiptId, receipt.CommitSha, receipt.TreeSha)
+        };
+
+        async Task<IReadOnlyList<AcceptanceCheckResult>> RunChecksAsync(
+            string path, IReadOnlyList<AcceptanceManifestCheck> checks, GoalId? goal, int? slot,
+            DotnetBuildEnvironmentLease? lease, DotnetBuildEnvironment? environment, CancellationToken token,
+            bool keepGoing, IAcceptanceRunExecutionContext? owner)
+        {
+            var outcome = await runFocusedEvidenceChecks(path, checks, goal, slot, lease, environment, token,
+                keepGoing, owner).ConfigureAwait(false);
+            receipt = outcome.Receipt;
+            return outcome.Results;
+        }
+    }
+
     internal static async Task<FocusedEvidenceArmRunResult> RunFocusedEvidenceArmAsync(
         Func<IAcceptanceRunExecutionContext, FocusedEvidenceArmRunner> scopeFocusedEvidenceArm,
         Func<string, IReadOnlyList<AcceptanceManifestCheck>, GoalId?, int?, DotnetBuildEnvironmentLease?, DotnetBuildEnvironment?, CancellationToken, bool, IAcceptanceRunExecutionContext?, Task<IReadOnlyList<AcceptanceCheckResult>>> runFocusedEvidenceChecks,
@@ -407,9 +449,10 @@ internal static class FocusedEvidenceExecution
         }
 
         using var toolResolution = GateToolResolutionPreflight.EnterFocusedArm(worktreePath);
-        var checks = GoPackageFocusedEvidence.AnnotateResults(focusedChecks, await runFocusedEvidenceChecks(
+        var results = await runFocusedEvidenceChecks(
             worktreePath, focusedChecks, goalId, stableSlotIndex, stableSlotLease,
-            executionEnvironment, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false));
+            executionEnvironment, cancellationToken, continueAfterFailure, executionOwner).ConfigureAwait(false);
+        var checks = GoPackageFocusedEvidence.AnnotateResults(focusedChecks, results);
         var checksByName = focusedChecks.ToLookup(check => check.Name, StringComparer.Ordinal);
         checks = checks.Select(AcceptanceMissingToolClassifier.Attach).ToArray();
         checks = checks.Select(check => checksByName[check.Name].ToArray() is [var planned]
@@ -648,7 +691,7 @@ internal static class FocusedEvidenceExecution
         return fallbackRoot;
     }
 
-    internal static async Task<IReadOnlyList<AcceptanceCheckResult>> RunRoutedChecksAsync(
+    internal static async Task<RemoteFirstFocusedEvidence.Outcome> RunRoutedChecksAsync(
         AcceptanceFocusedRunBinding? focusedRunBinding,
         IReadOnlyList<AcceptanceManifestCheck> checks,
         GoalId? goalId,
@@ -662,7 +705,7 @@ internal static class FocusedEvidenceExecution
     {
         // A reproduction owns its fresh output root. Its local build must produce the loaded assembly.
         if (focusedRunBinding is not null)
-            return await runLocal(checks).ConfigureAwait(false);
+            return new(await runLocal(checks).ConfigureAwait(false));
 
         var remoteGoalId = remoteRoutingGoalId ?? goalId;
         var remoteOwner = remoteRoutingGoalId is not null && executionOwner is not null
@@ -671,7 +714,7 @@ internal static class FocusedEvidenceExecution
         await using var shadow = startShadow(remoteGoalId, remoteOwner);
         var batch = await runRemoteFirst(remoteGoalId, remoteOwner, runLocal).ConfigureAwait(false);
         await shadow.CompleteAsync(batch.Results).ConfigureAwait(false);
-        return batch.Results;
+        return batch;
     }
 
     // Keep separate remote routing run ids for the candidate and baseline.
