@@ -127,9 +127,7 @@ internal sealed partial class ConductorDriver
                         OwnerReviewHold = true, OwnerReviewSha = ownerSha, OwnerReviewReason = ownerReceipt!.Reason,
                         OwnerReviewFingerprint = ownerReceipt.Fingerprint ?? "none"
                     }));
-            facts = facts with { OwnerReviewHold = false };
-
-            facts = facts with { CohortAttribution = false };
+            facts = facts with { OwnerReviewHold = false, CohortAttribution = false };
             if (HasActiveApparatusHold(goal, out _))
             {
                 var failure = goal.LatestAcceptanceFailure!;
@@ -141,6 +139,9 @@ internal sealed partial class ConductorDriver
                 });
             }
             facts = facts with { ApparatusHold = false };
+
+            if (PendingLandingApprovalHold.ReadResult(_executionDirectory, goal, policy, _parallelAcceptanceAttemptCoordinator.HasLiveAttempt,
+                    _resolveAcceptanceHeads, _getLandingFileScopes) is { } approvalHold) return approvalHold;
 
             var sharedAcceptance = TryRunFallbackAcceptance(goal, goalPrefix, policy, GoalLifecycleState.Verified, out var fallbackFacts, out var declineReason);
             if (sharedAcceptance is not null) return sharedAcceptance;
@@ -168,7 +169,9 @@ internal sealed partial class ConductorDriver
                 return AdmissionHeld(facts with { AllTasksPassed = false });
             facts = facts with { AllTasksPassed = true };
 
-            var early = RebaseBeforeAcceptance(goal, goalPrefix, policy, applySideEffects: true, out _);
+            var early = RebaseBeforeAcceptance(goal, goalPrefix, policy, applySideEffects: true, out _) ??
+                PendingLandingApprovalHold.ReadResult(_executionDirectory, goal, policy, _parallelAcceptanceAttemptCoordinator.HasLiveAttempt,
+                    _resolveAcceptanceHeads, _getLandingFileScopes);
             if (early is not null) return early;
             if (TryHoldRepeatSoloAcceptance(goal, policy, bindingOnly: true) is { } bindingHold) return bindingHold;
             if (_soloBaselineRepair?.HoldIfUnprepared(goal, goalPrefix, policy) is { } repairHold) return repairHold;
@@ -298,7 +301,7 @@ internal sealed partial class ConductorDriver
         }
 
         ConductorParallelAcceptanceCandidate? candidate;
-        ConductorAdvanceResult? integrationOutcome;
+        ConductorAdvanceResult? admissionOutcome;
         try
         {
             var replay = VerifyingAttemptExecutor.ExecuteReplay(
@@ -312,7 +315,7 @@ internal sealed partial class ConductorDriver
                 return replay;
 
             candidate = BuildParallelAcceptanceCandidate(goal, policy, slotIndex: 0, integrateMain: true,
-                out declineReason, out integrationOutcome);
+                out declineReason, out admissionOutcome);
         }
         catch (EvidenceMutationLeaseUnavailableException)
         {
@@ -326,7 +329,7 @@ internal sealed partial class ConductorDriver
         facts = facts with { ReplacementLeaseAvailable = candidate is null ? null : true, CandidateBuilt = candidate is not null };
         if (candidate is null)
         {
-            return integrationOutcome;
+            return admissionOutcome;
         }
 
         if (_isConductorTick &&
