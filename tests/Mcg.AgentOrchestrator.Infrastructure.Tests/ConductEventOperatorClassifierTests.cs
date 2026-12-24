@@ -234,6 +234,35 @@ public sealed class ConductEventOperatorClassifierTests
         Assert.False(row.TryGetProperty("operator", out _));
     }
 
+    private const string FailedCommit = "0123456789abcdef0123456789abcdef01234567";
+    private const string HeldRevert = "ACTIVATION_MAIN_REVERT_HELD failedCommit=" + FailedCommit + " reason=";
+    private const string HeldNonMerge = HeldRevert + "failed commit is not a two-parent merge";
+    private const string Reverted = "ACTIVATION_MAIN_REVERTED failedCommit=" + FailedCommit
+        + " revertCommit=abcdef0123456789abcdef0123456789abcdef01";
+
+    [Theory]
+    [InlineData("loop-handoff", HeldNonMerge, "decision")]
+    [InlineData("loop-handoff", HeldRevert + "fixture hold", "decision")]
+    [InlineData("loop-handoff", HeldRevert + "compensation failed (InvalidOperationException)", "decision")]
+    [InlineData("loop-handoff", "ACTIVATION_MAIN_REVERT_HELD_EXTRA failedCommit=a", null)]
+    [InlineData("loop-handoff", " " + HeldNonMerge, null)]
+    [InlineData("other", HeldNonMerge, null)]
+    [InlineData("loop-handoff", Reverted, null)]
+    [InlineData("loop-handoff", Reverted + " goal=2f3771a0 reusableCommits=" + FailedCommit, null)]
+    [InlineData("loop-handoff", "ACTIVATION_MAIN_REVERT_REFILED failedCommit=a revertedGoal=2f3771a0 newGoal=b", null)]
+    public void Classify_ActivationMainRevertEvent_ReturnsOperatorClass(string eventKind, string detail, string? expected)
+    {
+        Assert.Equal(expected, ConductEventOperatorClassifier.Classify(eventKind, detail));
+    }
+
+    [Fact]
+    public void Classify_HeldActivationMainRevertLog_IsDecision()
+    {
+        using var log = new TestLog();
+        log.Writer.Append("loop-handoff", null, HeldNonMerge);
+        AssertLoggedClass(log.Writer.CurrentPath, "loop-handoff", HeldNonMerge, "decision");
+    }
+
     [Fact]
     public void Classify_PushHoldFromAdoptedBuildPushTrigger_IsDecision()
     {
