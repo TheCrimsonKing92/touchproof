@@ -3,8 +3,11 @@ using System.Security.Cryptography;
 internal static class ConductorSelfRelaunchSharedAppPayload
 {
     private static readonly Lazy<string> SharedDirectory = new(Build, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<IReadOnlyDictionary<string, string>> Baseline =
+        new(SnapshotHashes, LazyThreadSafetyMode.ExecutionAndPublication);
 
     internal static string DirectoryPath => SharedDirectory.Value;
+    internal static IReadOnlyDictionary<string, string> BaselineHashes => Baseline.Value;
 
     internal static IReadOnlyDictionary<string, string> SnapshotHashes()
     {

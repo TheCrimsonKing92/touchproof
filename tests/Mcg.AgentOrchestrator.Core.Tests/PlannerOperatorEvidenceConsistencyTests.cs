@@ -401,10 +401,41 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletionRejection_ObsoleteBrief_RequeuesPlannerWithoutFailure(bool useDispatch)
+    {
+        var f = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
+        const string revised = "Replace the brief before the Planner finishes.";
+        await f.CompletePlanAsync(useDispatch, Request, () =>
+        {
+            Assert.Equal(GoalStatus.Active, f.Goal.Status);
+            f.Kernel.ReviseGoalBrief(f.Goal.Id, revised);
+            Assert.Equal(GoalStatus.Active, f.Goal.Status);
+        });
+
+        Assert.Equal(GoalStatus.Active, f.Goal.Status);
+        Assert.Equal(WorkTaskStatus.Assigned, f.Planner.Status);
+        Assert.Null(f.Planner.LastVerification);
+        if (useDispatch) Assert.Single(f.Planner.VerificationHistory);
+        Assert.Empty(f.PlannerEvents(ProgressKind.TaskFailed));
+        Assert.Empty(f.PlannerEvents(ProgressKind.TaskRetried));
+        Assert.Empty(f.CompletionMismatchNotes());
+        Assert.Empty(f.Kernel.HumanInputRequests);
+        Assert.Empty(f.Goal.GateTestObligations);
+        Assert.Single(f.PlannerEvents(ProgressKind.TaskNote), note =>
+            note.Message == "Planner must re-plan: dispatch brief v1 was superseded by current brief v2.");
+
+        var next = f.Planner.LastDispatch?.DispatchedAt.AddTicks(1) ?? DateTimeOffset.UtcNow;
+        f.Kernel.RecordTaskDispatch(f.Goal.Id, f.Planner.Id, new TaskDispatchRecord("fixture", "plan", @"C:\fixture", next));
+        Assert.Equal(2, f.Planner.LastDispatch!.BriefVersion);
+        Assert.Equal(revised, f.Planner.LastDispatch.BriefSnapshot);
+        Assert.Equal(GoalStatus.Active, f.Goal.Status);
+    }
+
+    [Theory]
     [InlineData(false, "out-of-range")]
     [InlineData(true, "out-of-range")]
-    [InlineData(false, "obsolete")]
-    [InlineData(true, "obsolete")]
     [InlineData(false, "precedence")]
     [InlineData(true, "precedence")]
     public async Task CompletionRejection_OtherDiagnostic_FailsWithoutRetry(bool useDispatch, string scenario)
@@ -412,23 +443,16 @@ public sealed class PlannerOperatorEvidenceConsistencyTests
         var f = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);
         var futureIndex = Request.Replace("\"criterion_index\":1", "\"criterion_index\":2", StringComparison.Ordinal)
             .Replace("\"corpus\"", "\"second\"", StringComparison.Ordinal);
-        var batch = scenario switch
-        {
-            "out-of-range" => futureIndex,
-            "precedence" => Request + "\n" + futureIndex,
-            _ => Request
-        };
-        void ReviseBrief() => f.Kernel.ReviseGoalBrief(f.Goal.Id, "Replace the brief before the Planner finishes.");
+        var batch = scenario == "precedence" ? Request + "\n" + futureIndex : futureIndex;
 
-        await f.CompletePlanAsync(useDispatch, batch, scenario == "obsolete" ? ReviseBrief : null);
+        await f.CompletePlanAsync(useDispatch, batch);
 
         Assert.Equal(WorkTaskStatus.Failed, f.Planner.Status);
         Assert.Empty(f.PlannerEvents(ProgressKind.TaskRetried));
         Assert.Empty(f.CompletionMismatchNotes());
         Assert.Empty(f.Kernel.HumanInputRequests);
         var failure = Assert.Single(f.PlannerEvents(ProgressKind.TaskFailed));
-        Assert.Contains(scenario == "obsolete" ? "obsolete dispatch brief" :
-            "criterion 2 is outside the authoritative criteria", failure.Message);
+        Assert.Contains("criterion 2 is outside the authoritative criteria", failure.Message);
         if (useDispatch) Assert.Equal(failure.Message, f.Planner.LastVerification!.OrchestratorFailureReason);
 
         var eligible = new Fixture(criterion: ReviewerCriterion, dispatchPlanner: useDispatch);

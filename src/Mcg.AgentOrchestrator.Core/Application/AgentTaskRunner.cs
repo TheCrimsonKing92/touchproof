@@ -144,6 +144,9 @@ public sealed class AgentTaskRunner
             {
                 lock (_kernel.PlannerEvidenceRequestLock)
                 {
+                    if (PlannerRoundRecovery.TryRequeueObsoleteBriefCompletion(_kernel, goal, task, executionBriefVersion))
+                        return new AgentTaskRunResult(goal, task, execution);
+
                     var ownerMismatch = PlannerEvidenceRecorder.ResolveWorkerOwnedOperatorRefusal(goal, humanInputDirective, executionBriefVersion, diagnostic);
                     _kernel.ReportWorkerTaskProgress(goal.Id, task.Id, WorkTaskStatus.Failed, diagnostic);
                     if (ownerMismatch is not null)

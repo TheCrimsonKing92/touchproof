@@ -1,5 +1,7 @@
+using System.Collections.Immutable;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Outcome = Mcg.AgentOrchestrator.App.Orchestration.SoloRepairIntegrationOnlyMemo.Outcome;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -41,7 +43,11 @@ internal static class SoloRepairOperatorResolutionCarryForward
         return source.Main == main ? Decision.NotApplicable : Decision.Recheck;
     }
 
-    internal static bool IsIntegrationOnly(string directory, string source, string candidate, string main)
+    internal static bool IsIntegrationOnly(string directory, string source, string candidate, string main) =>
+        IsIntegrationOnly(directory, source, candidate, main, GitCli.RunDirect);
+
+    internal static bool IsIntegrationOnly(string directory, string source, string candidate, string main,
+        Func<string, string[], GitCli.GitResult> runner)
     {
         if (source == candidate) return true;
         if (!GitRevisionReader.IsBranchObjectId(source) || !GitRevisionReader.IsBranchObjectId(candidate) ||
@@ -49,34 +55,150 @@ internal static class SoloRepairOperatorResolutionCarryForward
 
         try
         {
-            var head = candidate;
-            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            while (!head.Equals(source, StringComparison.OrdinalIgnoreCase))
-            {
-                if (!visited.Add(head)) return false;
-                var listed = GitCli.Run(directory, "rev-list", "--parents", "-n", "1", head);
-                if (!listed.Succeeded || listed.DrainTimedOut) return false;
-                var parents = listed.Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                if (parents.Length != 3 || !parents[0].Equals(head, StringComparison.OrdinalIgnoreCase) ||
-                    parents.Any(parent => !GitRevisionReader.IsBranchObjectId(parent))) return false;
+            var key = SoloRepairIntegrationOnlyMemo.Key.Create(directory, source, candidate, main);
+            var memo = SoloRepairIntegrationOnlyMemo.Shared;
+            if (memo.TryGet(key, out var definitive)) return definitive;
 
-                var ancestor = GitCli.Run(directory, "merge-base", "--is-ancestor", parents[2], main);
-                if (!ancestor.Succeeded || ancestor.DrainTimedOut ||
-                    !GitRevisionReader.Shared.TryResolve(directory, $"{head}^{{tree}}", out var recordedTree))
-                    return false;
-
-                var merge = GitCli.Run(directory, "merge-tree", "--write-tree", parents[1], parents[2]);
-                var tree = merge.Output.Split(['\r', '\n'], 2)[0];
-                if (!merge.Succeeded || merge.DrainTimedOut || merge.Output.Contains('\uFFFD') ||
-                    !GitRevisionReader.IsBranchObjectId(tree) ||
-                    !recordedTree.Equals(tree, StringComparison.OrdinalIgnoreCase)) return false;
-
-                head = parents[1];
-            }
-            return true;
+            var outcome = Evaluate(directory, source, candidate, main, runner);
+            memo.Publish(key, outcome);
+            return outcome == Outcome.IntegrationOnly;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+            ArgumentException or NotSupportedException or System.ComponentModel.Win32Exception)
         {
+            return false;
+        }
+    }
+
+    private static Outcome Evaluate(string directory, string source, string candidate, string main,
+        Func<string, string[], GitCli.GitResult> runner)
+    {
+        var common = EligibleCommonDirectory(directory, candidate.Length);
+        var ancestry = common is not null && main.Length == candidate.Length ? new MainAncestry(common, main) : null;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var head = candidate;
+        while (!head.Equals(source, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!visited.Add(head)) return Outcome.NotIntegrationOnly;
+            var (parents, listedTree) = ReadParents(directory, common, head, runner);
+            if (parents.IsDefault) return Outcome.Unknown;
+            if (parents is not [var first, var second]) return Outcome.NotIntegrationOnly;
+
+            if (ancestry?.ProvesAncestor(second) != true)
+            {
+                var answer = CommitPairReadMemo.Shared.IsAncestor(directory, second, main, runner);
+                if (answer.UncacheableCommand is not null) return Outcome.Unknown;
+                if (!answer.Value) return Outcome.NotIntegrationOnly;
+            }
+
+            var recordedTree = listedTree;
+            if (recordedTree is null && !TryReadRecordedTree(directory, head, runner, out recordedTree))
+                return Outcome.Unknown;
+
+            var merge = runner(directory, ["merge-tree", "--write-tree", first, second]);
+            if (!Completed(merge)) return Outcome.Unknown;
+            var tree = merge.Output.Split(['\r', '\n'], 2)[0];
+            if (!GitRevisionReader.IsBranchObjectId(tree)) return Outcome.Unknown;
+            if (!tree.Equals(recordedTree, StringComparison.OrdinalIgnoreCase)) return Outcome.NotIntegrationOnly;
+            head = first;
+        }
+        return Outcome.IntegrationOnly;
+    }
+
+    private static (ImmutableArray<string> Parents, string? Tree) ReadParents(string directory, string? common,
+        string head, Func<string, string[], GitCli.GitResult> runner)
+    {
+        if (common is not null && LinearCommitPairReader.TryReadParents(common, head, out var parents) &&
+            parents.Length is 0 or 2)
+            return (parents, null);
+
+        // Git checks the parent objects before a non-merge is treated as a definitive negative.
+        // Check the recorded root tree in the same launch. A %T field alone can name a missing tree.
+        var listed = runner(directory, ["rev-list", "--parents", "-n", "1", "--format=%T",
+            "--objects", "--filter=tree:1", "--no-object-names", head]);
+        if (!Completed(listed)) return default;
+        var fields = listed.Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (fields.Length < 4 || fields[0] != "commit" ||
+            !fields[1].Equals(head, StringComparison.OrdinalIgnoreCase) ||
+            fields[^2] != fields[^1] ||
+            fields.Skip(1).Any(field => field.Length != head.Length || !GitRevisionReader.IsBranchObjectId(field)))
+            return default;
+        return (ImmutableArray.Create(fields, 2, fields.Length - 4), fields[^1]);
+    }
+
+    private static bool TryReadRecordedTree(string directory, string head,
+        Func<string, string[], GitCli.GitResult> runner, out string tree)
+    {
+        var revision = $"{head}^{{tree}}";
+        if (GitRefFileResolver.TryResolve(directory, revision, out tree)) return true;
+        var parsed = runner(directory, ["rev-parse", "--verify", revision]);
+        if (!Completed(parsed)) return false;
+        tree = parsed.Output.Trim();
+        return tree.Length == head.Length && GitRevisionReader.IsBranchObjectId(tree);
+    }
+
+    private static bool Completed(GitCli.GitResult result) =>
+        result is { ProcessStarted: true, Succeeded: true, DrainTimedOut: false } && !result.Output.Contains('\uFFFD');
+
+    private static string? EligibleCommonDirectory(string directory, int objectIdLength)
+    {
+        // Match CommitPairReadMemo's treatment of inherited editor, pager and lock controls.
+        var environment = new Dictionary<string, string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            var name = (string)entry.Key;
+            var canonical = OperatingSystem.IsWindows() ? name.ToUpperInvariant() : name;
+            if (canonical.StartsWith("GIT_", StringComparison.Ordinal) &&
+                canonical is not ("GIT_EDITOR" or "GIT_ASKPASS" or "GIT_PAGER" or "GIT_OPTIONAL_LOCKS"))
+                environment[name] = (string)entry.Value!;
+        }
+        var common = GitRevisionReader.ResolveCommonDirectoryFromEnvironment(directory, environment);
+        if (common is null) return null;
+        try
+        {
+            if (GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "shallow")) ||
+                GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "info", "grafts")) ||
+                GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "refs", "replace")) ||
+                GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "reftable")) ||
+                GitRefStoreReader.IsPackedRefsLocked(common) ||
+                !GitRefStoreReader.TryReadPackedRefs(common, out var packed) ||
+                packed.Any(entry => entry.Name.StartsWith("refs/replace/", StringComparison.Ordinal)) ||
+                !GitRevisionReader.HasConclusiveWorkTreeConfig(Path.Combine(common, "config"), out var length) ||
+                length != objectIdLength)
+                return null;
+
+            return common;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    private sealed class MainAncestry(string common, string main)
+    {
+        private readonly HashSet<string> _proven = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Stack<string> _pending = new([main]);
+        private int _remaining = 4096;
+
+        internal bool ProvesAncestor(string ancestor)
+        {
+            if (_proven.Contains(ancestor)) return true;
+            while (_remaining > 0 && _pending.TryPop(out var head))
+            {
+                if (_proven.Contains(head)) continue;
+                _remaining--;
+                if (!LinearCommitPairReader.TryReadParents(common, head, out var parents))
+                {
+                    _pending.Clear();
+                    return false;
+                }
+                _proven.Add(head);
+                // Visit first-parent history first and keep the frontier for the next chain step.
+                for (var index = parents.Length - 1; index >= 0; index--) _pending.Push(parents[index]);
+                if (head.Equals(ancestor, StringComparison.OrdinalIgnoreCase)) return true;
+            }
             return false;
         }
     }

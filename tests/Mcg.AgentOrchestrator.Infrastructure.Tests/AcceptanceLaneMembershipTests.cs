@@ -1,6 +1,7 @@
 using System.Reflection;
 using Mcg.AgentOrchestrator.Infrastructure;
 
+[LiveTreeStructural]
 public sealed class AcceptanceLaneMembershipTests
 {
     [Fact]
@@ -43,4 +44,39 @@ public sealed class AcceptanceLaneMembershipTests
     private static bool HasLocalHostTrait(MemberInfo member) =>
         member.GetCustomAttributes<Xunit.TraitAttribute>(inherit: true)
             .Any(trait => trait.Name == "Category" && trait.Value == "LocalHostOnly");
+
+    [Fact]
+    public void ClassificationRestrictsHostOnlyTraitsAndLaneMembership()
+    {
+        var repository = InfrastructureTestSupport.FindRepositoryRoot();
+        var rows = DotnetBuildSlotsHostOnlyClassificationTests.ReadClassification(repository);
+        var tests = DotnetBuildSlotsHostOnlyClassificationTests.DiscoverTests()
+            .ToLookup(test => (test.Class.FullName!, test.Method.Name));
+        foreach (var row in rows.Where(row => row.Verdict == DotnetBuildSlotsHostOnlyClassificationTests.Ordinary))
+        {
+            var test = Assert.Single(tests[(row.CurrentClass, row.Test)]);
+            Assert.False(DotnetBuildSlotsHostOnlyClassificationTests.HasHostOnlyCollection(test.Class));
+            Assert.False(HasLocalHostTrait(test.Class) || HasLocalHostTrait(test.Method), row.Test);
+            Assert.False(HasHostOnlyIsolation(test.Class) || HasHostOnlyIsolation(test.Method), row.Test);
+        }
+
+        var settings = AcceptanceGateEngineSettings.Load(repository);
+        var plan = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, repository);
+        var hostLanes = plan.Lanes.Where(lane =>
+            lane.Name.StartsWith(DotnetBuildSlotsHostOnlyClassificationTests.HostOnly + " ", StringComparison.Ordinal)).ToArray();
+        var retained = rows.Where(row => row.Verdict is DotnetBuildSlotsHostOnlyClassificationTests.BreakawayRequired
+                or DotnetBuildSlotsHostOnlyClassificationTests.HostToolRequired)
+            .ToLookup(row => row.CurrentClass, StringComparer.Ordinal);
+        var members = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, repository)
+            .Where(test => AcceptanceLaneMembership.LanesIncluding(hostLanes, test.FullName).Count > 0)
+            .Select(test => test.FullName).ToHashSet(StringComparer.Ordinal);
+
+        Assert.Equal(retained.Select(group => group.Key).Order(StringComparer.Ordinal), members.Order(StringComparer.Ordinal));
+        Assert.All(rows.Where(row => members.Contains(row.CurrentClass)),
+            row => Assert.NotEqual(DotnetBuildSlotsHostOnlyClassificationTests.Ordinary, row.Verdict));
+    }
+
+    private static bool HasHostOnlyIsolation(MemberInfo member) =>
+        member.GetCustomAttributes<Xunit.TraitAttribute>(inherit: true)
+            .Any(trait => trait.Name == "Isolation" && trait.Value == DotnetBuildSlotsHostOnlyClassificationTests.HostOnly);
 }

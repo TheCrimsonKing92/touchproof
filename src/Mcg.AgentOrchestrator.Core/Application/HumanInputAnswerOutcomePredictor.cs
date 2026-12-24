@@ -98,6 +98,10 @@ internal static class HumanInputAnswerRouting
             if (diagnostic is null)
             {
                 diagnostic = kernel.RecordPlannerEvidenceBatch(goal, task, batch, briefVersion, out blocked);
+                if (diagnostic is not null && !batch.IsMalformed &&
+                    PlannerRoundRecovery.TryRequeueObsoleteBriefCompletion(kernel, goal, task, briefVersion))
+                    return true;
+
                 if (diagnostic is not null)
                     ownerMismatch = PlannerEvidenceRecorder.ResolveWorkerOwnedOperatorRefusal(goal, batch, briefVersion, diagnostic);
             }

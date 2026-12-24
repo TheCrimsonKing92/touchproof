@@ -276,14 +276,3 @@ public sealed class HeldProviderLaunchGateTests
         public void Dispose() => SharedTestSupport.RemoveTempDirectory(_root);
     }
 }
-
-internal sealed class TestDispatchLaunchGates : IDispatchLaunchGate
-{
-    internal static IDispatchLaunchGate AllowAll { get; } = new TestDispatchLaunchGates();
-
-    private TestDispatchLaunchGates() { }
-
-    public DispatchLaunchDecision Evaluate(
-        AgentOrchestratorKernel kernel, GoalId goalId, TaskId taskId, TaskDispatchRecord dispatch) =>
-        DispatchLaunchDecision.Allow;
-}

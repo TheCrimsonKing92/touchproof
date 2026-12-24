@@ -1,21 +1,20 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorLoopHandoffTestConditions;
 
-[Xunit.Collection("DotnetBuildSlotsHostOnly")]
-[Xunit.Trait("Isolation", "DotnetBuildSlotsHostOnly")]
-public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSuppressionFailure : ConductorBatchLoopTests
+[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
+public sealed class ConductorLoopHandoffWindowsSuppressionFailureTests : ConductorBatchLoopTests
 {
-    public DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSuppressionFailure(ITestOutputHelper output)
+    public ConductorLoopHandoffWindowsSuppressionFailureTests(ITestOutputHelper output)
         : base(output)
     {
     }
 
-    [Xunit.Trait("Category", "LocalHostOnly")]
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
     [Xunit.Fact(
-        Skip = "requires a breakaway-permitted job; the acceptance gate runs this test",
-        SkipType = typeof(ConductorLoopHandoffTestConditions),
-        SkipUnless = nameof(IsWindowsBreakawayPermitted))]
+        Skip = "Requires Windows process semantics.",
+        SkipUnless = nameof(IsWindows))]
     public void ConductorLoopHandoffSuppressionFailureStillStartsSuccessor()
     {
         var root = CreateTempDirectory("mcg-conduct-loop-suppression-failure");
@@ -34,12 +33,15 @@ public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSu
             var result = ConductorLoopHandoff.LaunchDetachedWindows(
                 new ConductLoopLaunchRequest("batch1", [], stdoutPath, stderrPath, root, 0),
                 [cmdPath, "/d", "/c", scriptPath],
+                createProcess: (flags, native) =>
+                    (flags & 0x01000000) != 0 ? new(false, IntPtr.Zero, IntPtr.Zero, 0, 5) : native(flags),
                 acquireConsoleSuppression: () => throw new System.ComponentModel.Win32Exception(5, "synthetic suppression failure"));
 
-            Assert.True(result.ProcessId > 0);
-            Assert.Contains("breakawaySucceeded=true", result.LaunchDetail, StringComparison.Ordinal);
-            Assert.Matches("residualJobMembership=(true|false)", result.LaunchDetail);
             successorIdentity = result.SuccessorIdentity;
+            Assert.True(result.ProcessId > 0);
+            Assert.Contains("breakawaySucceeded=false", result.LaunchDetail, StringComparison.Ordinal);
+            Assert.Contains("fallback=inherit-job", result.LaunchDetail, StringComparison.Ordinal);
+            Assert.Matches("residualJobMembership=(true|false)", result.LaunchDetail);
             Assert.True(WaitUntil(
                 () => File.Exists(stdoutPath) && ReadAllTextShared(stdoutPath).Contains(marker, StringComparison.Ordinal),
                 TimeSpan.FromSeconds(10)),

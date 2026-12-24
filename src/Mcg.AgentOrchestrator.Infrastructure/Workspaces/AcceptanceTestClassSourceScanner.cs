@@ -47,31 +47,20 @@ internal static class AcceptanceTestClassSourceScanner
             throw new InvalidDataException($"Invalid test project '{project}'.");
         var files = FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(root, projectPath).ToArray();
         if (files.Length == 0) throw new InvalidDataException($"No test sources in '{project}'.");
-        ValidateSources(files);
-        var referencedProjects = ReadReferencedProjects(root, projectPath, document);
         var cache = AcceptanceTestClassSourceCache.Current;
+        var extracts = cache.ExtractValidated(root, files, sourceTexts: null, retainValidatedExtracts: false);
+        var referencedProjects = ReadReferencedProjects(root, projectPath, document);
         var referencedConstants = new Lazy<IReadOnlyDictionary<string, string[]>>(() =>
         {
             var paths = referencedProjects.SelectMany(path =>
                     FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(root, path))
                 .Except(files, SourcePathComparer).ToArray();
             if (paths.Length == 0) return IndexConstants([]);
-            ValidateSources(paths);
-            return IndexConstants(cache.Extract(root, [.. files, .. paths]).Skip(files.Length));
+            return IndexConstants(cache.ExtractValidated(root, [.. files, .. paths], sourceTexts: null,
+                retainValidatedExtracts: false).Skip(files.Length));
         });
-        var classes = ScanExtracts(cache.Extract(root, files), referencedConstants: referencedConstants);
+        var classes = ScanExtracts(extracts, referencedConstants: referencedConstants);
         return classes.Count > 0 ? classes : throw new InvalidDataException($"No runnable test classes in '{project}'.");
-    }
-
-    private static void ValidateSources(IEnumerable<string> files)
-    {
-        var counter = ParseCounter.Value;
-        foreach (var file in files)
-        {
-            var syntax = CSharpSourceFileRootReader.Read(file, counter is null ? null : counter.Record);
-            if (syntax.GetDiagnostics().Any(item => item.Severity == DiagnosticSeverity.Error))
-                throw new InvalidDataException($"Cannot parse test source '{file}'.");
-        }
     }
 
     private static StringComparer SourcePathComparer =>

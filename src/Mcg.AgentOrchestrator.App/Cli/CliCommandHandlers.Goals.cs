@@ -1598,7 +1598,7 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                         TerminalGoalSweep.RunForConductor(loopKernel, context.Workspace,
                             terminalSweepCache, context.CleanupContext.Hooks, reconcileSweepCoordinator, admitRemedies,
                             activePolicy.BuildRootReapIntervalSeconds, intentGoalReloadObservations, evictedGoalStatuses, checkpointHeldGoalIds,
-                            loopReaper, new SweepReceiptDigestMetrics(TimeProvider.System)));
+                            loopReaper, new SweepReceiptDigestMetrics(TimeProvider.System), inProcessColdFacts: true));
                     terminalSweep = ConductorTickStepLedger.Measure("sweep-progress-watches", () =>
                         terminalSweep.AppendProgressEvents(remediation.Events,
                             unappliedExitWatch.Observe(loopKernel), consoleCodePageWatch.Observe()) with { ReloadBaseline = reloadBaseline });

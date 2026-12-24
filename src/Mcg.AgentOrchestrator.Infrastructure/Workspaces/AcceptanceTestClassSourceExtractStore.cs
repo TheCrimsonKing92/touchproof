@@ -9,9 +9,9 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 internal sealed class AcceptanceTestClassSourceExtractStore(string directory)
 {
     internal const string DirectoryName = "acceptance-test-class-source-extracts";
-    // Bump on changes to serialized extract/ancestry records OR extraction semantics in
+    // Bump on changes to the stored envelope (including syntax status), extract/ancestry records, or extraction semantics in
     // AcceptanceTestClassSourceScanner and AcceptanceTestClassSourceScannerFactAncestry.
-    internal const int ExtractorVersion = 3;
+    internal const int ExtractorVersion = 4;
 
     internal static AcceptanceTestClassSourceExtractStore? Resolve(string worktreePath)
     {
@@ -31,21 +31,30 @@ internal sealed class AcceptanceTestClassSourceExtractStore(string directory)
     internal string EntryPath(string hash) => Path.Combine(directory,
         ExtractorVersion.ToString(CultureInfo.InvariantCulture), hash + ".json");
 
-    internal bool TryRead(string hash, out AcceptanceTestClassSourceScanner.FileExtract extract)
+    internal bool TryRead(string hash, out AcceptanceTestClassSourceScanner.FileExtract extract) =>
+        TryRead(hash, requireSyntaxClean: false, out extract);
+
+    internal bool TryRead(string hash, bool requireSyntaxClean, out AcceptanceTestClassSourceScanner.FileExtract extract)
     {
         extract = null!;
         try
         {
             var entry = JsonSerializer.Deserialize<Envelope>(Mcg.AgentOrchestrator.Core.SelectionFileReadProbe.ReadAllText(EntryPath(hash)));
             if (entry is null || entry.ExtractorVersion != ExtractorVersion || entry.ContentHash != hash ||
-                !IsUsable(entry.Extract)) return false;
+                (requireSyntaxClean && !entry.SyntaxClean) || !IsUsable(entry.Extract)) return false;
             extract = entry.Extract!;
             return true;
         }
         catch (Exception error) when (error is not OutOfMemoryException) { return false; }
     }
 
-    internal void Write(string hash, AcceptanceTestClassSourceScanner.FileExtract extract)
+    internal void Write(string hash, AcceptanceTestClassSourceScanner.FileExtract extract) =>
+        Write(hash, extract, syntaxClean: false);
+
+    internal void WriteSyntaxClean(string hash, AcceptanceTestClassSourceScanner.FileExtract extract) =>
+        Write(hash, extract, syntaxClean: true);
+
+    private void Write(string hash, AcceptanceTestClassSourceScanner.FileExtract extract, bool syntaxClean)
     {
         string? temporary = null;
         try
@@ -53,7 +62,7 @@ internal sealed class AcceptanceTestClassSourceExtractStore(string directory)
             var destination = EntryPath(hash);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(new Envelope(ExtractorVersion, hash, extract)));
+            File.WriteAllText(temporary, JsonSerializer.Serialize(new Envelope(ExtractorVersion, hash, extract, syntaxClean)));
             // Closed, complete JSON is published by a rename on the same filesystem.
             File.Move(temporary, destination, overwrite: true);
         }
@@ -94,5 +103,5 @@ internal sealed class AcceptanceTestClassSourceExtractStore(string directory)
         item is not null && item.Target is not null;
 
     private sealed record Envelope(int ExtractorVersion, string ContentHash,
-        AcceptanceTestClassSourceScanner.FileExtract? Extract);
+        AcceptanceTestClassSourceScanner.FileExtract? Extract, bool SyntaxClean = false);
 }

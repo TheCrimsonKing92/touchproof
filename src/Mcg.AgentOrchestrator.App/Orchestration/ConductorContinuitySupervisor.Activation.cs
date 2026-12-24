@@ -676,6 +676,24 @@ internal sealed partial class ConductorContinuitySupervisor
         if (result.Status != ActivationFailedMainRevert.Outcome.Reverted || result.RevertCommit is not { } revert)
             return;
 
+        if (!string.IsNullOrWhiteSpace(result.RevertedGoalPrefix))
+        {
+            try
+            {
+                var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory,
+                    Path.Combine(workspace.OrchestratorDirectory, "logs"));
+                RevertedLandingRefileIntent.Enqueue(store,
+                    new(result.RevertedGoalPrefix, failedCommit, revert, result.ReusableCommits ?? []),
+                    _timeProvider.GetUtcNow());
+            }
+            catch (Exception ex)
+            {
+                TryAppendConductEvent(Sanitize(
+                    $"REVERTED_LANDING_REFILE_ENQUEUE_FAILED failedCommit={failedCommit} " +
+                    $"goal={result.RevertedGoalPrefix} reason={ex.GetType().Name}: {ex.Message}"));
+            }
+        }
+
         AdoptedBuildPublicationReporting.Try(() =>
         {
             var pushResult = RevertPushPolicyGate.Push(workspace.OrchestratorDirectory, root, revert, branch,

@@ -220,6 +220,18 @@ internal sealed class PlannerEvidenceRecorder(
 
 internal static class PlannerRoundRecovery
 {
+    internal static bool TryRequeueObsoleteBriefCompletion(AgentOrchestratorKernel kernel, Goal goal,
+        TaskSpec task, int? dispatchBriefVersion)
+    {
+        var currentVersion = goal.AuthoritativeBrief.Version;
+        if (task.RequiredRole != AgentRole.Planner || dispatchBriefVersion is not int version || version >= currentVersion)
+            return false;
+
+        // API rounds capture their brief at execution start and have no dispatch record.
+        Requeue(goal, task, kernel.LifecycleEventWriter, kernel.LifecycleClock, SupersededNote(version, currentVersion));
+        return true;
+    }
+
     internal static void RequeueAfterRevision(Goal goal, IEnumerable<HumanInputRequest> requests,
         IGoalLifecycleEventWriter eventWriter, IClock clock)
     {
@@ -299,7 +311,10 @@ internal static class PlannerRoundRecovery
              (request.Kind == HumanWaitKind.PlannerBriefAmendment && !request.AmendmentReplanRouted)));
 
     private static string SupersededNote(Goal goal, TaskSpec task) =>
-        $"Planner must re-plan: dispatch brief v{task.LastDispatch!.BriefVersion} was superseded by current brief v{goal.AuthoritativeBrief.Version}.";
+        SupersededNote(task.LastDispatch!.BriefVersion, goal.AuthoritativeBrief.Version);
+
+    private static string SupersededNote(int dispatchVersion, int currentVersion) =>
+        $"Planner must re-plan: dispatch brief v{dispatchVersion} was superseded by current brief v{currentVersion}.";
 
     private static void Requeue(Goal goal, TaskSpec task, IGoalLifecycleEventWriter eventWriter, IClock clock, string note)
     {

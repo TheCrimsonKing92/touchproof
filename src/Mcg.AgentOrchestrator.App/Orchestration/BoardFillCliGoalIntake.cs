@@ -5,7 +5,9 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-internal sealed class BoardFillCliGoalIntake(OrchestratorWorkspace workspace) : IBoardFillGoalIntake
+internal sealed class BoardFillCliGoalIntake(
+    OrchestratorWorkspace workspace, GoalCreationOperatorIntentHandler? goalCreation = null)
+    : IBoardFillGoalIntake, IRevertedLandingGoalIntake
 {
     public string? FindCreatedGoal(string requestKey)
     {
@@ -46,6 +48,59 @@ internal sealed class BoardFillCliGoalIntake(OrchestratorWorkspace workspace) : 
             return new("pending", null, stdout, "", 0, "intake-pending");
         return new("failed", null, stdout, failure?.ToString() ?? receipt?.FailureDetail ?? "No completed goal intake receipt.",
             1, "intake-failed");
+    }
+
+    bool IRevertedLandingGoalIntake.Apply(AgentOrchestratorKernel kernel, string requestKey,
+        Func<RevertedLandingIntakeSource> resolveSource, out string summary)
+    {
+        // The workspace intent is already claimed by the tick. Submit its keyed creation
+        // directly to the handler so it can commit and acknowledge the goal in this tick.
+        var handler = goalCreation ?? throw new InvalidOperationException("Goal creation intent services are unavailable.");
+        var requests = new GoalIntakeRequestStore(workspace.SqliteStatePath);
+        if (requests.Get(requestKey) is { State: GoalIntakeRequestStates.Created or GoalIntakeRequestStates.Failed } receipt)
+        {
+            return handler.Apply(kernel, new(requestKey, receipt.Fingerprint, "full", "", null,
+                ["goal", "--request-key", requestKey], null, [], true), out summary);
+        }
+
+        var source = resolveSource();
+        var agents = AgentCatalogStore.Load(workspace.AgentCatalogPath).Agents;
+        var briefPath = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("goal-creation"), $"{Guid.NewGuid():N}.txt");
+        try
+        {
+            System.IO.File.WriteAllText(briefPath, source.Objective);
+            IReadOnlyList<string> arguments = ["goal", "--brief-file", briefPath, "--request-key", requestKey];
+            if (!string.IsNullOrWhiteSpace(source.BacklogItemId))
+            {
+                var coverage = source.Coverage ?? SourceBacklogCoverage.Full;
+                arguments = [.. arguments, "--backlog-item", source.BacklogItemId,
+                    "--backlog-coverage", coverage.ToString().ToLowerInvariant()];
+            }
+
+            var backlogItem = CliCommandHandlers.ResolveSourceBacklogItem(workspace, arguments, source.Objective);
+
+            var portfolio = System.IO.File.Exists(workspace.PortfolioStorePath)
+                ? PortfolioStore.OpenReadOnly(workspace.PortfolioStorePath)
+                : null;
+            if (backlogItem is null || portfolio?.GetBacklogMembershipAsync(backlogItem.Id).GetAwaiter().GetResult() is null)
+            {
+                var epicId = portfolio?.GetGoalMembershipAsync(source.GoalId).GetAwaiter().GetResult()?.EpicId;
+                if (epicId is null)
+                    throw new RevertedLandingRefileApplier.RejectedException(
+                        RevertedLandingRefileApplier.RejectionCode.SourceGoalEpicMissing,
+                        $"goal={source.GoalId} backlogItem={backlogItem?.Id ?? "none"}");
+                arguments = [.. arguments, "--epic", epicId];
+            }
+
+            var request = GoalIntakeRequestMapper.Map(arguments, workspace, agents)!;
+            request.Reserve(requests);
+            return handler.Apply(kernel, new(requestKey, request.Fingerprint, request.Mode, request.Objective,
+                request.RequestedEpicId, arguments, null, agents, true), out summary);
+        }
+        finally
+        {
+            System.IO.File.Delete(briefPath);
+        }
     }
 
     public BoardFillIntakeResult Depend(string goalId, string dependencyGoalId, CancellationToken token)

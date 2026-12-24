@@ -236,11 +236,11 @@ internal sealed partial class ConductorDriver
         }
 
         // Gate 3: land via integration branch (the branch is already rebased onto main by Gate 1).
-        var mutationBlockReason = LandingMutationBlocker?.Invoke() is { } blocked && !string.IsNullOrWhiteSpace(blocked) ? blocked : InFlightTrainLandingHold.Describe(goal.Id, GetActiveAcceptanceCohortCapacity());
+        var (mutationBlockReason, holdOwner) = LandingMutationBlocker?.Invoke() is { } blocked && !string.IsNullOrWhiteSpace(blocked)
+            ? (blocked, ConductorHoldOwner.None)
+            : (InFlightTrainLandingHold.Describe(goal.Id, GetActiveAcceptanceCohortCapacity()), ConductorHoldOwner.AcceptanceQueue);
         if (!string.IsNullOrWhiteSpace(mutationBlockReason))
-        {
-            return CreateLandingMutationCompletionHold(goal, goalPrefix, policy, acceptance, mutationBlockReason);
-        }
+            return CreateLandingMutationCompletionHold(goal, goalPrefix, policy, acceptance, mutationBlockReason, holdOwner);
 
         var landResult = _land(goal, policy);
         if (CreateLandingResultCompletionOutcome(goal, goalPrefix, policy, acceptance, landResult) is { } landingOutcome)
