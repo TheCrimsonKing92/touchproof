@@ -835,8 +835,6 @@ internal static partial class PlannerOutputContract
         resolvedPlan = plan;
         diagnostic = string.Empty;
         var substitutions = new List<CitationSubstitution>();
-        string? contextualDirectory = null;
-        var contextualLineStart = -2;
         var targetHeading = TargetSeamsHeading().Match(plan);
         if (!targetHeading.Success)
         {
@@ -853,52 +851,33 @@ internal static partial class PlannerOutputContract
         var markedTargetPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rewrittenTargets = revalidateDurablePlan ? ReadRewrittenTargetCitations(plan) : [];
         var targetCitations = BacktickedCitation().Matches(targetSection);
-        for (var citationIndex = 0; citationIndex < targetCitations.Count; citationIndex++)
+        var resolvedTargets = new List<ResolvedTargetCitation>();
+        string? contextualDirectory = null;
+        var contextualLineStart = -2;
+        for (var index = 0; index < targetCitations.Count; index++)
         {
-            var match = targetCitations[citationIndex];
-            var lineStart = targetSection.LastIndexOf('\n', match.Index);
-            if (repairLine is { } screening)
-            {
-                if (lineStart < screening.Start)
-                    continue;
-                if (lineStart > screening.Start)
-                    break;
-            }
+            var match = targetCitations[index];
+            var citation = match.Groups["citation"].Value.Trim();
+            if (NormalizeCitedPath(citation) is not { } citedPath)
+                continue;
 
+            var lineStart = targetSection.LastIndexOf('\n', match.Index);
             if (lineStart != contextualLineStart)
             {
                 contextualDirectory = null;
                 contextualLineStart = lineStart;
             }
 
-            var citationGroup = match.Groups["citation"];
-            var citation = citationGroup.Value.Trim();
-            var citationStart = targetHeading.Index + citationGroup.Index +
-                (citationGroup.Length - citationGroup.Value.TrimStart().Length);
-            var citedPath = NormalizeCitedPath(citation);
-            if (citedPath is null)
-            {
-                continue;
-            }
-
-            var hasExplicitDirectory = citedPath.Contains('/') || citedPath.Contains('\\');
-            var isFullyQualifiedCitation = Path.IsPathFullyQualified(citedPath);
-            var candidateCasingRoot = isFullyQualifiedCitation
-                ? null
-                : hasExplicitDirectory || contextualDirectory is null
-                    ? workingDirectory
-                    : contextualDirectory;
-            var candidate = isFullyQualifiedCitation
+            var hasDirectory = citedPath.Contains('/') || citedPath.Contains('\\');
+            var root = hasDirectory || contextualDirectory is null ? workingDirectory : contextualDirectory;
+            var fullyQualified = Path.IsPathFullyQualified(citedPath);
+            var candidate = fullyQualified
                 ? citedPath
-                : hasExplicitDirectory || contextualDirectory is null
-                    ? Path.Combine(workingDirectory, citedPath.Replace('/', Path.DirectorySeparatorChar))
-                    : Path.Combine(contextualDirectory, citedPath);
-
-            var inheritedNewFileMarker = false;
-            if (!hasExplicitDirectory &&
-                contextualDirectory is null &&
-                !File.Exists(candidate) &&
-                !Directory.Exists(candidate) &&
+                : Path.Combine(root, citedPath.Replace('/', Path.DirectorySeparatorChar));
+            string? casingRoot = fullyQualified ? null : root;
+            var fromPreceding = false;
+            if (!hasDirectory && contextualDirectory is null &&
+                !File.Exists(candidate) && !Directory.Exists(candidate) &&
                 precedingCitations.TryGetValue(Path.GetFileName(citedPath), out var precedingMatches))
             {
                 var distinctMatches = precedingMatches
@@ -907,25 +886,54 @@ internal static partial class PlannerOutputContract
                 if (distinctMatches.Length == 1)
                 {
                     candidate = distinctMatches[0].Path;
-                    candidateCasingRoot = Path.GetDirectoryName(candidate);
-                    inheritedNewFileMarker = distinctMatches[0].IsNewFile;
+                    casingRoot = Path.GetDirectoryName(candidate);
+                    fromPreceding = true;
                 }
             }
 
             // A normalized short citation did not set the directory for its original siblings.
-            if (hasExplicitDirectory && !rewrittenTargets.Contains((citationIndex, citation)))
+            if (hasDirectory && !rewrittenTargets.Contains((index, citation)))
             {
-                var citesDirectory = Directory.Exists(candidate) ||
-                    citedPath.EndsWith('/') ||
-                    citedPath.EndsWith('\\');
-                var candidateDirectory = citesDirectory ? candidate : Path.GetDirectoryName(candidate);
-                contextualDirectory = candidateDirectory is not null && Directory.Exists(candidateDirectory)
-                    ? candidateDirectory
-                    : null;
+                var citesDirectory = Directory.Exists(candidate) || citedPath.EndsWith('/') || citedPath.EndsWith('\\');
+                var directory = citesDirectory ? candidate : Path.GetDirectoryName(candidate);
+                contextualDirectory = Directory.Exists(directory) ? directory : null;
+            }
+
+            resolvedTargets.Add(new ResolvedTargetCitation(
+                index, match, lineStart, citation, citedPath, candidate, casingRoot, hasDirectory, fullyQualified, fromPreceding));
+        }
+
+        var planWide = PlannerPlanWideNewFilePaths.Collect(targetSection, resolvedTargets, IsMarkedAsNewFile);
+        foreach (var target in resolvedTargets)
+        {
+            var (citationIndex, match, lineStart, citation, citedPath, candidate, candidateCasingRoot,
+                hasExplicitDirectory, isFullyQualifiedCitation, fromPreceding) = target;
+            if (repairLine is { } screening)
+            {
+                if (lineStart < screening.Start)
+                    continue;
+                if (lineStart > screening.Start)
+                    break;
+            }
+
+            var citationGroup = match.Groups["citation"];
+            var citationStart = targetHeading.Index + citationGroup.Index +
+                (citationGroup.Length - citationGroup.Value.TrimStart().Length);
+            var inheritedNewFileMarker = false;
+            if (!hasExplicitDirectory && !isFullyQualifiedCitation && !fromPreceding &&
+                planWide.UniquePathForFileName(citedPath) is { } markedPath &&
+                !File.Exists(candidate) && !Directory.Exists(candidate) &&
+                (trackedFiles.Value is not { } repositoryPaths ||
+                 ResolveRepositoryFilesByName(repositoryPaths, citedPath).Length == 0))
+            {
+                candidate = markedPath;
+                candidateCasingRoot = Path.GetDirectoryName(markedPath);
+                inheritedNewFileMarker = true;
             }
 
             inheritedNewFileMarker = inheritedNewFileMarker ||
                 markedTargetPaths.Contains(candidate) ||
+                planWide.Contains(candidate) ||
                 precedingCitations.TryGetValue(Path.GetFileName(candidate), out var priorMatches) &&
                 priorMatches.Any(item =>
                     item.IsNewFile &&
@@ -1414,6 +1422,10 @@ internal static partial class PlannerOutputContract
             ? Path.GetRelativePath(workingDirectory, distinctMatches[0]).Replace(Path.DirectorySeparatorChar, '/')
             : Path.GetFileName(distinctMatches[0]);
     }
+
+    internal readonly record struct ResolvedTargetCitation(
+        int Index, Match Match, int LineStart, string Citation, string CitedPath, string Candidate,
+        string? CasingRoot, bool HasDirectory, bool FullyQualified, bool FromPreceding);
 
     private sealed record CitationSubstitution(
         int Start,
