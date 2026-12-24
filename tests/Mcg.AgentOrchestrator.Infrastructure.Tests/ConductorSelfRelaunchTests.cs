@@ -245,12 +245,23 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
     {
         using var fixture = RealRelaunchFixture.Create(usePrebuiltPayload: true);
         var expectedHead = Git(fixture.Options.RepositoryRoot, "rev-parse", "HEAD").Trim();
+        var storeDirectory = Path.Combine(fixture.Root, "landing-store");
+        var storeBuildCalls = 0;
+        var store = new LandingAppBuildStore(storeDirectory, build: (_, _) =>
+        {
+            storeBuildCalls++;
+            throw new Xunit.Sdk.XunitException("Landing build store must not be reached when prebuilt output is explicit.");
+        });
+        var options = fixture.OptionsWithCapturedSuccessorIdentity with { LandingAppBuildStore = store };
+        Assert.Same(store, options.Staging.LandingAppBuildStore);
+        var buildsBefore = ConductorSelfRelaunch.AppBuildInvocationCount;
 
-        var result = ConductorSelfRelaunch.Create(fixture.OptionsWithCapturedSuccessorIdentity)(
+        var result = ConductorSelfRelaunch.Create(options)(
             new ConductorSelfRelaunchRequest("goal-real-success", 7));
 
         Assert.True(result.HandedOff, result.Reason);
         Assert.NotNull(result.Successor);
+        Assert.True(File.Exists(result.Successor!.AppDllPath));
         Assert.Equal(expectedHead, result.Successor!.RepositoryHead);
         Assert.Equal(expectedHead, result.Successor.StagedSourceCommit);
         Assert.False(Directory.Exists(Path.GetDirectoryName(fixture.Options.AppDllPath)));
@@ -274,6 +285,9 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
             successorOutput.IndexOf("LOOP_START ", StringComparison.Ordinal) <
             successorOutput.IndexOf("LOOP_STOP tick=", StringComparison.Ordinal),
             $"Successor output did not preserve start-before-first-decision ordering: {successorOutput}");
+        Assert.Equal(0, storeBuildCalls);
+        Assert.Equal(buildsBefore, ConductorSelfRelaunch.AppBuildInvocationCount);
+        Assert.False(Directory.Exists(storeDirectory));
     }
 
     [Xunit.Fact(DisplayName = "ConductorSelfRelaunch_real_handoff_failure_stops_successor_and_reacquires_incumbent_lease")]
@@ -377,7 +391,8 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
     [Xunit.Fact]
     public void Missing_prebuilt_output_fails_build_without_fallback()
     {
-        using var fixture = RealRelaunchFixture.Create(usePrebuiltPayload: true);
+        using var fixture = RealRelaunchFixture.Create(expectNoAppBuild: true);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "prebuilt-app")));
         var missingOutput = Path.Combine(fixture.Root, "missing-prebuilt-app");
 
         var result = ConductorSelfRelaunch.Create(
@@ -642,21 +657,21 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
     private sealed class RealRelaunchFixture : IDisposable
     {
         private readonly int _appBuildInvocationCountAtStart;
-        private readonly IReadOnlyDictionary<string, string>? _sharedPayloadHashesAtStart;
-        private readonly bool _usePrebuiltPayload;
+        private readonly IReadOnlyDictionary<string, string>? _sharedPayloadBaseline;
+        private readonly bool _expectNoAppBuild;
 
         private RealRelaunchFixture(
             string root,
             ConductorLoopLeaseController lease,
             ConductorSelfRelaunchOptions options,
-            bool usePrebuiltPayload,
-            IReadOnlyDictionary<string, string>? sharedPayloadHashesAtStart)
+            bool expectNoAppBuild,
+            IReadOnlyDictionary<string, string>? sharedPayloadBaseline)
         {
             Root = root;
             Lease = lease;
             Options = options;
-            _usePrebuiltPayload = usePrebuiltPayload;
-            _sharedPayloadHashesAtStart = sharedPayloadHashesAtStart;
+            _expectNoAppBuild = expectNoAppBuild;
+            _sharedPayloadBaseline = sharedPayloadBaseline;
             _appBuildInvocationCountAtStart = ConductorSelfRelaunch.AppBuildInvocationCount;
         }
 
@@ -681,8 +696,10 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
             TimeSpan verificationTimeout = default,
             TimeSpan verificationHardTimeout = default,
             IReadOnlyList<string>? loopArgs = null,
-            bool usePrebuiltPayload = false)
+            bool usePrebuiltPayload = false,
+            bool expectNoAppBuild = false)
         {
+            var expectsNoAppBuild = usePrebuiltPayload || expectNoAppBuild;
             var root = CreateTempDirectory();
             var repositoryRoot = InfrastructureTestSupport.FindRepositoryRoot();
             var orchestratorDirectory = Path.Combine(root, ".orchestrator");
@@ -737,12 +754,12 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
                 PowerShellPath: "powershell",
                 HandoffOptions: handoffOptions,
                 // Build duration is not part of the verdict; a hung build is caught by the lane timeout.
-                BuildTimeout: usePrebuiltPayload ? TimeSpan.FromMinutes(3) : default,
+                BuildTimeout: expectsNoAppBuild ? TimeSpan.FromMinutes(3) : default,
                 SelfCheckTimeout: TimeSpan.FromSeconds(30));
-            IReadOnlyDictionary<string, string>? sharedPayloadHashes = null;
+            IReadOnlyDictionary<string, string>? sharedPayloadBaseline = null;
             if (usePrebuiltPayload)
             {
-                sharedPayloadHashes = ConductorSelfRelaunchSharedAppPayload.SnapshotHashes();
+                sharedPayloadBaseline = ConductorSelfRelaunchSharedAppPayload.BaselineHashes;
                 var privateCopy = Path.Combine(root, "prebuilt-app");
                 ConductorSelfRelaunchSharedAppPayload.CreatePrivateCopy(privateCopy);
                 Assert.NotEqual(ConductorSelfRelaunchSharedAppPayload.DirectoryPath, privateCopy);
@@ -758,7 +775,7 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
                 Assert.Null(options.Staging.PrebuiltAppOutputDirectory);
             }
 
-            return new RealRelaunchFixture(root, lease, options, usePrebuiltPayload, sharedPayloadHashes);
+            return new RealRelaunchFixture(root, lease, options, expectsNoAppBuild, sharedPayloadBaseline);
         }
 
         public void Dispose()
@@ -768,11 +785,11 @@ public sealed class ConductorSelfRelaunchTests(ITestOutputHelper output) : Condu
             Lease.Dispose();
             TryDeleteDirectory(Root);
             Assert.Equal(
-                _usePrebuiltPayload ? 0 : 1,
+                _expectNoAppBuild ? 0 : 1,
                 ConductorSelfRelaunch.AppBuildInvocationCount - _appBuildInvocationCountAtStart);
-            if (_sharedPayloadHashesAtStart is not null)
+            if (_sharedPayloadBaseline is not null)
             {
-                ConductorSelfRelaunchSharedAppPayload.AssertHashesEqual(_sharedPayloadHashesAtStart);
+                ConductorSelfRelaunchSharedAppPayload.AssertHashesEqual(_sharedPayloadBaseline);
             }
         }
     }

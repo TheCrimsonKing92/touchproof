@@ -138,6 +138,12 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var operationParityLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(GitInProgressOperationParityTests).FullName!));
         Assert.StartsWith("Balanced ", operationParityLane.Name, StringComparison.Ordinal);
+        var inventoryScanLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(ContentKeyedProjectInventoryScanTests).FullName!));
+        Assert.StartsWith("Balanced ", inventoryScanLane.Name, StringComparison.Ordinal);
+        var revertedLandingRefileLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(RevertedLandingRefileIntentTests).FullName!));
+        Assert.StartsWith("Balanced ", revertedLandingRefileLane.Name, StringComparison.Ordinal);
     }
 
     private static string[] CoverageErrors(IReadOnlyList<AcceptanceTestLane> lanes,

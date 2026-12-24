@@ -32,7 +32,7 @@ public sealed class MultiRepositoryGateHoldTests
         ConductorDriverTests.PassVerification(fixture.Kernel, goal, goal.Tasks.Single());
         var worktree = fixture.CreateHomeWorktree(goal);
         var candidate = GoalRepositoryWorktreeProvisionerFixture.CommitChange(worktree);
-        var main = fixture.Home.Git("rev-parse", "HEAD");
+        var main = FixtureRefFileReader.Read(fixture.Home.CheckoutPath, "HEAD");
 
         Assert.False(CliCommandHandlers.Execute(["accept", goal.Id.Value, "--skip-verify",
             "--no-record", "--autonomy", AutonomyPolicy.SupervisedAuto.Name], fixture.Context()));
@@ -40,8 +40,8 @@ public sealed class MultiRepositoryGateHoldTests
         Assert.Equal(GoalStatus.Verified, goal.Status);
         Assert.DoesNotContain(MultiRepositoryGoal.Route, goal.LandingBlocker?.Kind ?? "");
         Assert.Null(new MultiRepositoryAcceptanceReceiptStore(fixture.Workspace.OrchestratorDirectory).TryRead(goal.Id));
-        Assert.Equal(main, fixture.Home.Git("rev-parse", "HEAD"));
-        Assert.Equal(candidate, GoalRepositoryWorktreeProvisionerFixture.Run(worktree, "rev-parse", "HEAD"));
+        Assert.Equal(main, FixtureRefFileReader.Read(fixture.Home.CheckoutPath, "HEAD"));
+        Assert.Equal(candidate, FixtureRefFileReader.Read(worktree, "HEAD"));
         Assert.False(Directory.Exists(Path.Combine(fixture.Workspace.OrchestratorDirectory, "acceptance-gate-attempts")));
     }
 
@@ -55,7 +55,7 @@ public sealed class MultiRepositoryGateHoldTests
         ConductorDriverTests.PassVerification(fixture.Kernel, goal, goal.Tasks.Single());
         var worktree = fixture.CreateHomeWorktree(goal);
         var candidate = GoalRepositoryWorktreeProvisionerFixture.CommitChange(worktree);
-        var main = fixture.Home.Git("rev-parse", "HEAD");
+        var main = FixtureRefFileReader.Read(fixture.Home.CheckoutPath, "HEAD");
         Assert.NotEqual(main, candidate);
         fixture.Home.Git("merge-base", "--is-ancestor", "HEAD", GoalWorktrees.BranchName(goal.Id));
 
@@ -72,8 +72,8 @@ public sealed class MultiRepositoryGateHoldTests
         CliCommandHandlers.Execute(["acceptance-queue", "--apply", "--confirm-acceptance-queue",
             "--autonomy", AutonomyPolicy.SupervisedAuto.Name], fixture.Context());
         Assert.Equal(GoalStatus.Verified, goal.Status);
-        Assert.Equal(main, fixture.Home.Git("rev-parse", "HEAD"));
-        Assert.Equal(candidate, GoalRepositoryWorktreeProvisionerFixture.Run(worktree, "rev-parse", "HEAD"));
+        Assert.Equal(main, FixtureRefFileReader.Read(fixture.Home.CheckoutPath, "HEAD"));
+        Assert.Equal(candidate, FixtureRefFileReader.Read(worktree, "HEAD"));
         Assert.False(Directory.Exists(Path.Combine(fixture.Workspace.OrchestratorDirectory, "acceptance-gate-attempts")));
     }
 

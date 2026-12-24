@@ -76,7 +76,8 @@ internal sealed class GoalGitFactIndex(
         Func<string, IReadOnlyList<string>, GitCli.GitResult>? gitRunner = null,
         GoalBranchContentStateCache? branchContentStateCache = null,
         GoalGitFactSnapshotCache? snapshotCache = null,
-        Func<string, GoalBranchObjectReader>? objectReaderFactory = null)
+        Func<string, GoalBranchObjectReader>? objectReaderFactory = null,
+        GoalGitColdFactReader? coldFactReader = null)
     {
         gitRunner ??= RunGitCli;
         var fullExecutionDirectory = Path.GetFullPath(executionDirectory);
@@ -89,34 +90,51 @@ internal sealed class GoalGitFactIndex(
             return FromSnapshot(snapshot, fullExecutionDirectory, gitRunner, branchContentStateCache, objectReaderFactory);
         }
 
-        var branchResult = RunGit(gitRunner, fullExecutionDirectory, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", GoalBranchRefPrefix, $"refs/heads/{integrationBranch}");
-        if (branchResult.ExitCode != 0)
+        GitCli.GitResult ReadMergedGoalBranches() => RunGit(gitRunner, fullExecutionDirectory,
+            "for-each-ref", "--format=%(refname:short)", "--merged", "HEAD", GoalBranchRefPrefix);
+
+        var coldFacts = coldFactReader?.Read(fullExecutionDirectory, integrationBranch);
+        GoalGitFactIndex index;
+        if (coldFacts is GoalGitColdFactReader.Result.Available facts)
         {
-            return new GoalGitFactIndex(fullExecutionDirectory, false, EmptyTipMap(), EmptySet(), EmptyPathSet(), null, evidenceAvailable: false, gitRunner, branchContentStateCache);
+            var mergedResult = ReadMergedGoalBranches();
+            var mergedSucceeded = mergedResult.ExitCode == 0;
+            index = new GoalGitFactIndex(fullExecutionDirectory, true, facts.GoalTips,
+                mergedSucceeded ? ParseLines(mergedResult.Output) : EmptySet(),
+                facts.WorktreePaths.Select(NormalizePath).ToHashSet(StringComparer.OrdinalIgnoreCase), facts.IntegrationTip,
+                evidenceAvailable: mergedSucceeded, gitRunner, branchContentStateCache, objectReaderFactory);
         }
+        else
+        {
+            var branchResult = RunGit(gitRunner, fullExecutionDirectory, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", GoalBranchRefPrefix, $"refs/heads/{integrationBranch}");
+            if (branchResult.ExitCode != 0)
+            {
+                return new GoalGitFactIndex(fullExecutionDirectory, false, EmptyTipMap(), EmptySet(), EmptyPathSet(), null, evidenceAvailable: false, gitRunner, branchContentStateCache);
+            }
 
-        var mergedResult = RunGit(gitRunner, fullExecutionDirectory, "for-each-ref", "--format=%(refname:short)", "--merged", "HEAD", GoalBranchRefPrefix);
-        var worktreeResult = RunGit(gitRunner, fullExecutionDirectory, "worktree", "list", "--porcelain");
-        var branchTips = ParseBranchTips(branchResult.Output);
-        var resolvedMainSha = branchTips.GetValueOrDefault(integrationBranch);
-        var goalTips = branchTips
-            .Where(tip => tip.Key.StartsWith("goal/", StringComparison.Ordinal) &&
-                          !tip.Key.Equals(integrationBranch, StringComparison.Ordinal))
-            .ToFrozenDictionary(StringComparer.Ordinal);
+            var mergedResult = ReadMergedGoalBranches();
+            var worktreeResult = RunGit(gitRunner, fullExecutionDirectory, "worktree", "list", "--porcelain");
+            var branchTips = ParseBranchTips(branchResult.Output);
+            var resolvedMainSha = branchTips.GetValueOrDefault(integrationBranch);
+            var goalTips = branchTips
+                .Where(tip => tip.Key.StartsWith("goal/", StringComparison.Ordinal) &&
+                              !tip.Key.Equals(integrationBranch, StringComparison.Ordinal))
+                .ToFrozenDictionary(StringComparer.Ordinal);
 
-        var index = new GoalGitFactIndex(
-            fullExecutionDirectory,
-            true,
-            goalTips,
-            mergedResult.ExitCode == 0 ? ParseLines(mergedResult.Output) : EmptySet(),
-            worktreeResult.ExitCode == 0 ? ParseWorktreePaths(worktreeResult.Output) : EmptyPathSet(),
-            resolvedMainSha,
-            evidenceAvailable: mergedResult.ExitCode == 0 &&
-                               worktreeResult.ExitCode == 0 &&
-                               resolvedMainSha is not null,
-            gitRunner,
-            branchContentStateCache,
-            objectReaderFactory);
+            index = new GoalGitFactIndex(
+                fullExecutionDirectory,
+                true,
+                goalTips,
+                mergedResult.ExitCode == 0 ? ParseLines(mergedResult.Output) : EmptySet(),
+                worktreeResult.ExitCode == 0 ? ParseWorktreePaths(worktreeResult.Output) : EmptyPathSet(),
+                resolvedMainSha,
+                evidenceAvailable: mergedResult.ExitCode == 0 &&
+                                   worktreeResult.ExitCode == 0 &&
+                                   resolvedMainSha is not null,
+                gitRunner,
+                branchContentStateCache,
+                objectReaderFactory);
+        }
         if (snapshotCache is not null && fingerprint is not null)
         {
             snapshotCache.Store(fullExecutionDirectory, integrationBranch, fingerprint, index.Snapshot);

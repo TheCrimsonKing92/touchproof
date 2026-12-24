@@ -84,7 +84,7 @@
     "count": 1
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CliCommandTests.TerminalSweepCommands.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CliCommandTestsTerminalSweepCommands.cs",
     "member": "CliCommandTestsTerminalSweepCommands.SweepTelemetry_CountsGitSpawnsAndTimesEachPhase()",
     "id": "MCG0001",
     "count": 1

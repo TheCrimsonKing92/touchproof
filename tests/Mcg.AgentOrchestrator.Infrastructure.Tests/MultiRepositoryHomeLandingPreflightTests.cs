@@ -62,8 +62,8 @@ public sealed class MultiRepositoryHomeLandingPreflightTests
         Assert.Equal(order, result.Record.Order);
         Assert.Equal("fixture secondary change", crosswalk.Git("show", "main:example.txt"));
         Assert.Equal("fixture home change", home.Git("show", "main:example.txt"));
-        Assert.Equal(crosswalk.Git("rev-parse", "main"), result.Record.LandedCommits["crosswalk"]);
-        Assert.Equal(home.Git("rev-parse", "main"), result.Record.LandedCommits["default"]);
+        Assert.Equal(FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main"), result.Record.LandedCommits["crosswalk"]);
+        Assert.Equal(FixtureRefFileReader.Read(home.CheckoutPath, "main"), result.Record.LandedCommits["default"]);
         Assert.NotNull(landing.Store.ReadLanding(fixture.Goal.Id));
         Assert.Null(landing.Store.ReadFailure(fixture.Goal.Id));
     }
@@ -73,8 +73,8 @@ public sealed class MultiRepositoryHomeLandingPreflightTests
     {
         using var fixture = new MultiRepositoryAcceptanceGateFixture();
         var receipt = PassingReceipt(fixture);
-        var homeBefore = fixture.Repositories.Home.Git("rev-parse", "main");
-        var secondaryBefore = fixture.Repositories.Crosswalk.Git("rev-parse", "main");
+        var homeBefore = FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "main");
+        var secondaryBefore = FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main");
         var landing = Landing(fixture);
         var preflights = 0;
         var mutations = 0;
@@ -86,7 +86,7 @@ public sealed class MultiRepositoryHomeLandingPreflightTests
             {
                 Assert.Equal(1, preflights);
                 if (++mutations == 1) return null;
-                Assert.NotEqual(secondaryBefore, fixture.Repositories.Crosswalk.Git("rev-parse", "main"));
+                Assert.NotEqual(secondaryBefore, FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main"));
                 return "fixture later mutation blocker";
             }, () =>
             {
@@ -106,8 +106,8 @@ public sealed class MultiRepositoryHomeLandingPreflightTests
     {
         using var fixture = new MultiRepositoryAcceptanceGateFixture();
         var receipt = PassingReceipt(fixture);
-        var homeBefore = fixture.Repositories.Home.Git("rev-parse", "main");
-        var secondaryBefore = fixture.Repositories.Crosswalk.Git("rev-parse", "main");
+        var homeBefore = FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "main");
+        var secondaryBefore = FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main");
         var landing = Landing(fixture);
         var kernel = fixture.Repositories.Kernel;
         var preflights = 0;
@@ -116,7 +116,7 @@ public sealed class MultiRepositoryHomeLandingPreflightTests
         var result = landing.Execute(fixture.Goal, GoalLifecycleState.Verified, receipt,
             () =>
             {
-                Assert.NotEqual(secondaryBefore, fixture.Repositories.Crosswalk.Git("rev-parse", "main"));
+                Assert.NotEqual(secondaryBefore, FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main"));
                 homeResult = LandingExecutor.Execute(kernel, fixture.Goal, fixture.Repositories.Workspace);
                 return homeResult;
             }, () => null, () =>
@@ -171,8 +171,8 @@ public sealed class MultiRepositoryHomeLandingPreflightTests
     private static void AssertBlocked(MultiRepositoryAcceptanceGateFixture fixture, AgentOrchestratorKernel kernel,
         Goal goal, MultiRepositoryAcceptanceReceipt receipt, string detail, Func<string?>? preflight = null)
     {
-        var homeBefore = fixture.Repositories.Home.Git("rev-parse", "main");
-        var secondaryBefore = fixture.Repositories.Crosswalk.Git("rev-parse", "main");
+        var homeBefore = FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "main");
+        var secondaryBefore = FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main");
         var landing = Landing(fixture);
         var preflights = 0;
         var mutations = 0;
@@ -193,8 +193,8 @@ public sealed class MultiRepositoryHomeLandingPreflightTests
         Assert.Equal("multi-repository-landing-blocked-by-home", hold.Decision!.DiscriminatingEvidence);
         Assert.Contains(detail, hold.Reason);
         Assert.Contains(hold.Decision.Facts, fact => fact.Name == "blocker" && fact.Value.Contains(detail));
-        Assert.Equal(homeBefore, fixture.Repositories.Home.Git("rev-parse", "main"));
-        Assert.Equal(secondaryBefore, fixture.Repositories.Crosswalk.Git("rev-parse", "main"));
+        Assert.Equal(homeBefore, FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "main"));
+        Assert.Equal(secondaryBefore, FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main"));
         Assert.Null(result.Record);
         Assert.Null(landing.Store.ReadAttempt(goal.Id));
         Assert.Null(landing.Store.ReadFailure(goal.Id));
@@ -211,11 +211,11 @@ public sealed class MultiRepositoryHomeLandingPreflightTests
         Assert.Equal("default", failure.FailingKey);
         Assert.Contains(error, failure.Error);
         var revert = Assert.Single(failure.CompensatingCommits["crosswalk"]);
-        Assert.Equal(revert, fixture.Repositories.Crosswalk.Git("rev-parse", "main"));
+        Assert.Equal(revert, FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main"));
         Assert.NotEqual(secondaryBefore, revert);
         Assert.Equal(fixture.Repositories.Crosswalk.Git("rev-parse", secondaryBefore + "^{tree}"),
             fixture.Repositories.Crosswalk.Git("rev-parse", "main^{tree}"));
-        Assert.Equal(homeBefore, fixture.Repositories.Home.Git("rev-parse", "main"));
+        Assert.Equal(homeBefore, FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "main"));
         Assert.Empty(failure.ManualRepairKeys);
         Assert.Null(landing.Store.ReadLanding(fixture.Goal.Id));
         Assert.Null(fixture.Gate.Store.TryRead(fixture.Goal.Id));
