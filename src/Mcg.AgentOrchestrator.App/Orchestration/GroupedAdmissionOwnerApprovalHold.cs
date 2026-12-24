@@ -1,5 +1,4 @@
 using Mcg.AgentOrchestrator.Core;
-using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -13,23 +12,9 @@ internal static class GroupedAdmissionOwnerApprovalHold
         if (projection is not GateReadyCandidateProjectionResult.Ready ready || executionDirectory is null)
             return projection;
 
-        LandingDenylist denylist;
-        try
-        {
-            denylist = LandingExecutor.LoadLandingDenylist(executionDirectory, ready.Projection.MainRevision).Denylist;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            // An unavailable observation cannot establish an owner-approval hold. Landing still
-            // owns its independent, fail-closed policy check before any mutation.
-            return projection;
-        }
-
-        var decisions = CollaborationItemStore.ForDirectory(
-            OrchestratorWorkspace.ForDirectory(executionDirectory).OrchestratorDirectory);
-        var approval = LandingDenylistOwnerGate.Evaluate(executionDirectory, denylist, decisions,
+        var approval = PendingLandingApprovalHold.Evaluate(executionDirectory,
             goal.Id.Value, ready.Projection.MainRevision, ready.Projection.CandidateRevision, ready.Projection.LandingPaths);
-        return ApplyEvaluation(projection, goal.Id, approval, observe);
+        return approval is null ? projection : ApplyEvaluation(projection, goal.Id, approval, observe);
     }
 
     internal static GateReadyCandidateProjectionResult ApplyEvaluation(
