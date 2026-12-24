@@ -9,6 +9,7 @@ using Mcg.AgentOrchestrator.Infrastructure.Tests;
 public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
 {
     private const string Verb = OperatorIntentVerbs.RevertedLandingRefile;
+    private const string RefiledEventPrefix = "ACTIVATION_MAIN_REVERT_REFILED ";
     private const string SourceId = "abcde123000000000000000000000001";
     private const string SourcePrefix = "abcde123";
     private const string Objective = "Add a smoke check for conductor continuity.\n\n## Reusable commits\n- earlier";
@@ -123,7 +124,8 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
 
         var coordinator = CreateCoordinator(workspace);
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
-        var result = Assert.Single(coordinator.ExecuteWorkspacePending(working));
+        var result = Assert.Single(coordinator.ExecuteWorkspacePending(working),
+            line => line.StartsWith("OPERATOR_INTENT ", StringComparison.Ordinal));
         var applied = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
         Assert.True(result.Contains("result=applied", StringComparison.Ordinal), $"{result}{Environment.NewLine}{applied.Outcome}");
         Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
@@ -143,6 +145,47 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         Assert.Equal(sourceCoverage, source.SourceBacklogCoverage);
         Assert.Equal(2, (await repository.ListGoalIdStatusesAsync()).Count);
         Assert.Empty(await store.ListUnfinishedByVerbAsync(OperatorIntentScopes.Workspace, OperatorIntentVerbs.GoalCreate));
+    }
+
+    [Fact]
+    public async Task Apply_EmitsOneRefiledEventNamingFailedCommitPrefixAndNewGoal()
+    {
+        using var root = new TemporaryDirectory();
+        var workspace = CreateRefinedWorkspace(root.Path);
+        var (brief, itemId, _) = await SeedBacklogBrief(workspace);
+        await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)], (itemId, SourceBacklogCoverage.Slice));
+        var prefix = SourcePrefix.ToUpperInvariant();
+        QueueRefile(OpenInbox(workspace), prefix, []);
+        var working = new AgentOrchestratorKernel();
+
+        using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
+        var lines = CreateCoordinator(workspace).ExecuteWorkspacePending(working);
+
+        var created = Assert.Single(working.Goals);
+        var refiled = Assert.Single(lines, line => line.StartsWith(RefiledEventPrefix, StringComparison.Ordinal));
+        Assert.Equal($"{RefiledEventPrefix}failedCommit={FailedCommit} revertedGoal={prefix} newGoal={created.Id.Value}", refiled);
+    }
+
+    [Fact]
+    public async Task Apply_AppliedOutcomeAndResultLineNameNewGoal()
+    {
+        using var root = new TemporaryDirectory();
+        var workspace = CreateRefinedWorkspace(root.Path);
+        var (brief, itemId, _) = await SeedBacklogBrief(workspace);
+        await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)], (itemId, SourceBacklogCoverage.Slice));
+        var store = OpenInbox(workspace);
+        var intent = QueueRefile(store, SourcePrefix, []);
+        var working = new AgentOrchestratorKernel();
+
+        using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
+        var lines = CreateCoordinator(workspace).ExecuteWorkspacePending(working);
+
+        var created = Assert.Single(working.Goals);
+        var applied = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
+        Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
+        Assert.Contains($"goal={created.Id.Value}.", applied.Outcome, StringComparison.Ordinal);
+        var result = Assert.Single(lines, line => line.StartsWith("OPERATOR_INTENT ", StringComparison.Ordinal));
+        Assert.Equal($"OPERATOR_INTENT id={intent.Id} verb={Verb} scope=workspace result=applied goal={created.Id.Value}", result);
     }
 
     [Fact]
@@ -188,8 +231,9 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         var working = new AgentOrchestratorKernel();
 
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
-        Assert.Contains("result=applied", Assert.Single(CreateCoordinator(workspace).ExecuteWorkspacePending(working)),
-            StringComparison.Ordinal);
+        var result = Assert.Single(CreateCoordinator(workspace).ExecuteWorkspacePending(working),
+            line => line.StartsWith("OPERATOR_INTENT ", StringComparison.Ordinal));
+        Assert.Contains("result=applied", result, StringComparison.Ordinal);
         var created = Assert.Single(working.Goals);
         var applied = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
         Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
@@ -223,7 +267,9 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         var coordinator = CreateCoordinator(workspace);
 
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
-        Assert.Contains("result=rejected", Assert.Single(coordinator.ExecuteWorkspacePending(working)), StringComparison.Ordinal);
+        var lines = coordinator.ExecuteWorkspacePending(working);
+        Assert.DoesNotContain(lines, line => line.StartsWith(RefiledEventPrefix, StringComparison.Ordinal));
+        Assert.Contains("result=rejected", Assert.Single(lines), StringComparison.Ordinal);
         var rejected = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
         Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
         using var outcome = JsonDocument.Parse(rejected.Outcome!);
@@ -251,7 +297,9 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
 
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
         var working = new AgentOrchestratorKernel();
-        CreateCoordinator(workspace).ExecuteWorkspacePending(working);
+        var lines = CreateCoordinator(workspace).ExecuteWorkspacePending(working);
+        Assert.DoesNotContain(lines, line => line.StartsWith(RefiledEventPrefix, StringComparison.Ordinal));
+        Assert.Contains("result=rejected", Assert.Single(lines), StringComparison.Ordinal);
         var rejected = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
         Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
         using var outcome = JsonDocument.Parse(rejected.Outcome!);
@@ -259,6 +307,30 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         Assert.Equal(diagnostic, outcome.RootElement.GetProperty("diagnostic").GetString());
         Assert.Empty(working.Goals);
         Assert.Equal(SourceId, Assert.Single(await repository.ListGoalIdStatusesAsync()).Id);
+    }
+
+    [Theory]
+    [InlineData("other-goal=1234")]
+    [InlineData("goal= ; detail=missing")]
+    public async Task Apply_RejectsIntakeSummaryWithoutGoalId(string summary)
+    {
+        using var root = new TemporaryDirectory();
+        var workspace = CreateRefinedWorkspace(root.Path);
+        var store = OpenInbox(workspace);
+        var intent = QueueRefile(store, SourcePrefix, []);
+        var coordinator = new OperatorIntentCoordinator(store)
+        {
+            RevertedLandingRefile = new(workspace, new FixedSummaryIntake(summary))
+        };
+
+        using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
+        var lines = coordinator.ExecuteWorkspacePending(new AgentOrchestratorKernel());
+
+        Assert.Equal(
+            $"OPERATOR_INTENT id={intent.Id} verb={Verb} scope=workspace result=rejected reason=REVERTED_LANDING_REFILE_GOAL_ID_MISSING",
+            Assert.Single(lines));
+        var rejected = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected.Status);
     }
 
     [Fact]
@@ -276,7 +348,9 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         using (GoalCreationSideEffectDelivery.UseBeforeEffectDelivery(_ => throw new IOException("interrupted acknowledgement")))
         {
             var coordinator = CreateCoordinator(workspace);
-            Assert.Contains("result=deferred", Assert.Single(coordinator.ExecuteWorkspacePending(working)), StringComparison.Ordinal);
+            var lines = coordinator.ExecuteWorkspacePending(working);
+            Assert.DoesNotContain(lines, line => line.StartsWith(RefiledEventPrefix, StringComparison.Ordinal));
+            Assert.Contains("result=deferred", Assert.Single(lines), StringComparison.Ordinal);
         }
         var firstId = Assert.Single(working.Goals).Id.Value;
         Assert.Equal(OperatorIntentStatus.Claimed, (await store.GetAsync(intent.Id))?.Status);
@@ -288,14 +362,31 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
         var recoveredKernel = new AgentOrchestratorKernel();
         var recovered = CreateCoordinator(workspace);
-        Assert.Contains("result=applied-recovered",
-            Assert.Single(recovered.ExecuteWorkspacePending(recoveredKernel)), StringComparison.Ordinal);
-        Assert.Empty(recovered.ExecuteWorkspacePending(recoveredKernel));
+        var recoveredLines = recovered.ExecuteWorkspacePending(recoveredKernel);
+        var refiled = Assert.Single(recoveredLines, line => line.StartsWith(RefiledEventPrefix, StringComparison.Ordinal));
+        Assert.Equal($"{RefiledEventPrefix}failedCommit={FailedCommit} revertedGoal={SourcePrefix} newGoal={firstId}", refiled);
+        var result = Assert.Single(recoveredLines, line => line.StartsWith("OPERATOR_INTENT ", StringComparison.Ordinal));
+        Assert.Equal($"OPERATOR_INTENT id={intent.Id} verb={Verb} scope=workspace result=applied-recovered goal={firstId}", result);
         Assert.Equal(firstId, Assert.Single(recoveredKernel.Goals).Id.Value);
         var applied = Assert.IsType<OperatorIntentRecord>(await store.GetAsync(intent.Id));
         Assert.Equal(OperatorIntentStatus.Applied, applied.Status);
         Assert.Contains($"goal={firstId}.", applied.Outcome, StringComparison.Ordinal);
+        Assert.Empty(recovered.ExecuteWorkspacePending(recoveredKernel));
+        var replay = QueueRefile(store, SourcePrefix, ["reusable"]);
+        Assert.Equal(applied.Id, replay.Id);
+        Assert.Equal(applied.Outcome, replay.Outcome);
+        Assert.Empty(recovered.ExecuteWorkspacePending(recoveredKernel));
         Assert.Equal(firstId, Assert.Single(await repository.ListGoalIdStatusesAsync(), goal => goal.Id != SourceId).Id);
+    }
+
+    private sealed class FixedSummaryIntake(string summaryText) : IRevertedLandingGoalIntake
+    {
+        public bool Apply(AgentOrchestratorKernel kernel, string requestKey,
+            Func<RevertedLandingIntakeSource> resolveSource, out string summary)
+        {
+            summary = summaryText;
+            return false;
+        }
     }
 
     private static OperatorIntentCoordinator CreateCoordinator(OrchestratorWorkspace workspace) =>
