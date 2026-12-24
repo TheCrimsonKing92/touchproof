@@ -19,7 +19,8 @@ public sealed class ProviderHoldFactExtractorTests
             Row(4, refusal with { DispatchAttemptAt = at.AddHours(-1) }),
             Row(5, refusal with { OrchestratorFailureReason = "dispatch failed" }),
             Row(6, refusal, refusal with { CompletedAt = at.AddMinutes(3) }),
-            Row(7, refusal with { DispatchStartedAt = at, DispatchAttemptAt = at.AddSeconds(1) })
+            Row(7, refusal with { DispatchStartedAt = at, DispatchAttemptAt = at.AddSeconds(1) }),
+            Row(8, refusal with { DispatchStartedAt = at, DispatchAttemptAt = null })
         };
         var goals = AgentOrchestratorKernel.FromSnapshot(new(rows.Select(row =>
         {
@@ -58,7 +59,9 @@ public sealed class ProviderHoldFactExtractorTests
         Assert.Equal(2, facts[5].Exhaustions.Length);
         Assert.Equal(2, facts[5].SeedAttempts.Length);
         Assert.Empty(facts[6].SeedAttempts);
-        Assert.Single(facts[6].Exhaustions);
+        Assert.Empty(facts[6].Exhaustions);
+        Assert.Single(facts[7].SeedAttempts);
+        Assert.Equal(at, Assert.Single(facts[7].Exhaustions).DispatchedAt);
 
         ProviderUsageGoalEvidence Row(int number, params TaskVerificationSnapshot[] receipts)
         {
