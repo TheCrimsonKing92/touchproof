@@ -10,7 +10,7 @@ internal sealed class HostAttributionStore(string path)
         Converters = { new HostAttributionCounterConverter(), new HostAttributionTimestampConverter() }
     };
     private static readonly TimeSpan Retention = TimeSpan.FromDays(7);
-    private const int MaxRetainedSamples = 7 * 24 * 60 * 12;
+    internal const int MaxRetainedSamples = 7 * 24 * 60 * 12;
     private DateTimeOffset _nextTrim;
 
     internal static string Beside(string gateStorePath) =>
@@ -34,7 +34,7 @@ internal sealed class HostAttributionStore(string path)
                 yield return sample;
     }
 
-    private static HostAttributionSample? Parse(string line)
+    internal static HostAttributionSample? Parse(string line)
     {
         try
         {
@@ -49,56 +49,6 @@ internal sealed class HostAttributionStore(string path)
         }
     }
 
-    private void Trim(DateTimeOffset oldest)
-    {
-        var retained = new Queue<string>();
-        var dropped = false;
-        foreach (var line in SharedJsonlFile.ReadLines(path))
-        {
-            // Retention only needs the timestamp. Avoid deserializing the per-owner counters.
-            if (!IsRecent(line, oldest))
-            {
-                dropped = true;
-                continue;
-            }
-            if (retained.Count == MaxRetainedSamples)
-            {
-                retained.Dequeue();
-                dropped = true;
-            }
-            retained.Enqueue(line);
-        }
-
-        if (!dropped)
-            return;
-
-        AtomicFile.Write(path, stream =>
-        {
-            using var writer = new StreamWriter(stream, leaveOpen: true);
-            foreach (var line in retained)
-                writer.WriteLine(line);
-        });
-    }
-
-    private static bool IsRecent(string line, DateTimeOffset oldest)
-    {
-        const string prefix = "{\"observedAt\":\"";
-        if (!line.StartsWith(prefix, StringComparison.Ordinal))
-            return Parse(line)?.ObservedAt >= oldest;
-        var value = line.AsSpan(prefix.Length);
-        var end = value.IndexOf('"');
-        if (end <= 0)
-            return false;
-
-        try
-        {
-            // Decode the quoted timestamp because the JSON writer can escape the UTC offset's plus sign.
-            var quotedTimestamp = line.AsSpan(prefix.Length - 1, end + 2);
-            return JsonSerializer.Deserialize<DateTimeOffset>(quotedTimestamp) >= oldest;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
+    private void Trim(DateTimeOffset oldest) =>
+        HostAttributionTrim.Run(path, oldest);
 }
