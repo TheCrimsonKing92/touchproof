@@ -6,14 +6,15 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 
-public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTemplate template, WorktreeSetupTemplate setupTemplate)
-    : AcceptanceCohortWorkflowTests, IClassFixture<CohortCandidateTemplate>, IClassFixture<WorktreeSetupTemplate>
+public sealed class AcceptanceCohortWorkflowTestsMergeTrain(
+    MergeTrainFixtureSnapshot<AcceptanceCohortWorkflowTestsMergeTrain> snapshot)
+    : AcceptanceCohortWorkflowTests, IClassFixture<MergeTrainFixtureSnapshot<AcceptanceCohortWorkflowTestsMergeTrain>>
 {
 
     [Fact]
     public void MergeTrain_ConflictingMemberIsEjected_AndRemainingTrainContinues()
     {
-        var repo = CreateAcceptanceCohortRepository();
+        var repo = snapshot.OpenSeed("full-seed", CreateAcceptanceCohortRepository);
         try
         {
             var main = RunGitOutput(repo, "rev-parse", "main").Trim();
@@ -60,14 +61,7 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTempl
     [InlineData("submission-failure")]
     public void ExactTestedMergeTrainCommit_LandsThreeGoalsWithPerGoalCoverage(string scenario)
     {
-        var copy = template.Copy("exact-train", 3, (preparedRepo, ids) =>
-        {
-            AddAcceptanceManifest(preparedRepo, setupTemplate);
-            AddSourceSizeAuthority(preparedRepo, ("tests/Mcg.AgentOrchestrator.Core.Tests/TrainFirst.cs", 1));
-            CreateWorktreeCandidate(preparedRepo, ids[0], "tests/Mcg.AgentOrchestrator.Core.Tests/TrainFirst.cs", "first");
-            CreateWorktreeCandidate(preparedRepo, ids[1], "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TrainSecond.cs", "second");
-            CreateWorktreeCandidate(preparedRepo, ids[2], "tests/Mcg.AgentOrchestrator.Dashboard.Tests/TrainThird.cs", "third");
-        });
+        var copy = OpenThreeMemberTrain();
         var repo = copy.Repo;
         var cleanupContext = CreateIsolatedCleanupContext(repo);
         try
@@ -306,10 +300,9 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTempl
     [InlineData(true)]
     public void ExactTestedMergeTrainCommit_OperatorOwnedObligationHoldsWholeTrainBeforeMutation(bool missingObligations)
     {
-        var repo = CreateAcceptanceCohortRepository();
+        var repo = snapshot.OpenSeed("full-manifest", CreateAcceptanceCohortRepository, preparedRepo => AddAcceptanceManifest(preparedRepo));
         try
         {
-            AddAcceptanceManifest(repo, setupTemplate);
             var kernel = new AgentOrchestratorKernel();
             var goals = new[]
             {
@@ -415,7 +408,7 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTempl
     [Fact]
     public void PreparedMergeTrainLanding_RecoversUntilPostLandingEffectsComplete()
     {
-        var repo = CreateAcceptanceCohortRepository();
+        var repo = snapshot.OpenSeed("full-seed", CreateAcceptanceCohortRepository);
         try
         {
             var main = RunGitOutput(repo, "rev-parse", "main").Trim();
@@ -467,32 +460,16 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTempl
     [Fact]
     public void ProductionMergeTrain_OneGateAttemptLandsThreeMembers()
     {
-        var repo = CreateReducedAcceptanceCohortRepository();
+        var copy = OpenThreeMemberTrain();
+        var repo = copy.Repo;
         var cleanupContext = CreateIsolatedCleanupContext(repo);
         try
         {
-            AddAcceptanceManifest(repo, setupTemplate);
-            AddSourceSizeAuthority(repo, ("tests/Mcg.AgentOrchestrator.Core.Tests/TrainFirst.cs", 1));
             var kernel = new AgentOrchestratorKernel();
-            var firstGoal = CreateCompletedGoal(kernel, "First production train member", repo);
-            var secondGoal = CreateCompletedGoal(kernel, "Second production train member", repo);
-            var thirdGoal = CreateCompletedGoal(kernel, "Third production train member", repo);
+            var firstGoal = copy.CreateCompletedGoal(kernel, 0, "First production train member");
+            var secondGoal = copy.CreateCompletedGoal(kernel, 1, "Second production train member");
+            var thirdGoal = copy.CreateCompletedGoal(kernel, 2, "Third production train member");
             RecordTrainAcceptanceOwnership(kernel, firstGoal, secondGoal, thirdGoal);
-            _ = CreateWorktreeCandidate(
-                repo,
-                firstGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Core.Tests/TrainFirst.cs",
-                "first");
-            _ = CreateWorktreeCandidate(
-                repo,
-                secondGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TrainSecond.cs",
-                "second");
-            _ = CreateWorktreeCandidate(
-                repo,
-                thirdGoal.Id,
-                "tests/Mcg.AgentOrchestrator.Dashboard.Tests/TrainThird.cs",
-                "third");
             var verifier = new SequenceAcceptanceVerifier(
             [
                 new AcceptanceVerificationResult(
@@ -552,11 +529,10 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTempl
     [Fact]
     public void ProductionMergeTrain_InconclusiveRedFallsBackWithoutLanding()
     {
-        var repo = CreateReducedAcceptanceCohortRepository();
+        var repo = OpenReducedRepositoryWithManifest();
         var cleanupContext = CreateIsolatedCleanupContext(repo);
         try
         {
-            AddAcceptanceManifest(repo, setupTemplate);
             var kernel = new AgentOrchestratorKernel();
             var firstGoal = CreateCompletedGoal(kernel, "First RED train member", repo);
             var secondGoal = CreateCompletedGoal(kernel, "Second RED train member", repo);
@@ -643,6 +619,19 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTempl
         }
     }
 
+    private CohortCandidateTemplate.PreparedRepository OpenThreeMemberTrain() =>
+        snapshot.Open("exact-train", 3, (repo, ids) =>
+        {
+            AddAcceptanceManifest(repo);
+            AddSourceSizeAuthority(repo, ("tests/Mcg.AgentOrchestrator.Core.Tests/TrainFirst.cs", 1));
+            CreateWorktreeCandidate(repo, ids[0], "tests/Mcg.AgentOrchestrator.Core.Tests/TrainFirst.cs", "first");
+            CreateWorktreeCandidate(repo, ids[1], "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TrainSecond.cs", "second");
+            CreateWorktreeCandidate(repo, ids[2], "tests/Mcg.AgentOrchestrator.Dashboard.Tests/TrainThird.cs", "third");
+        });
+
+    private string OpenReducedRepositoryWithManifest() =>
+        snapshot.OpenSeed("reduced-manifest", () => CreateReducedAcceptanceCohortRepository(), repo => AddAcceptanceManifest(repo));
+
     private static void RecordTrainAcceptanceOwnership(AgentOrchestratorKernel kernel, params Goal[] goals)
     {
         foreach (var goal in goals)
@@ -662,10 +651,9 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTempl
     [Fact]
     public void ProductionMergeTrain_StaleMaterializationReturnsTypedFallback()
     {
-        var repo = CreateReducedAcceptanceCohortRepository();
+        var repo = OpenReducedRepositoryWithManifest();
         try
         {
-            AddAcceptanceManifest(repo, setupTemplate);
             var kernel = new AgentOrchestratorKernel();
             var firstGoal = CreateCompletedGoal(kernel, "First stale train member", repo);
             var secondGoal = CreateCompletedGoal(kernel, "Second stale train member", repo);
@@ -719,10 +707,9 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTempl
     [Fact]
     public void ProductionMergeTrain_ManifestFailureReturnsTypedFallback()
     {
-        var repo = CreateReducedAcceptanceCohortRepository();
+        var repo = OpenReducedRepositoryWithManifest();
         try
         {
-            AddAcceptanceManifest(repo, setupTemplate);
             var kernel = new AgentOrchestratorKernel();
             var firstGoal = CreateCompletedGoal(kernel, "First manifest-failure train member", repo);
             var secondGoal = CreateCompletedGoal(kernel, "Second manifest-failure train member", repo);
@@ -771,10 +758,9 @@ public sealed class AcceptanceCohortWorkflowTestsMergeTrain(CohortCandidateTempl
     [Fact]
     public void ProductionMergeTrain_RatchetBreach_SkipsGateLease()
     {
-        var repo = CreateReducedAcceptanceCohortRepository();
+        var repo = OpenReducedRepositoryWithManifest();
         try
         {
-            AddAcceptanceManifest(repo, setupTemplate);
             AddSourceSizeAuthority(repo, ("tests/Mcg.AgentOrchestrator.Core.Tests/TrainFirst.cs", 2));
             // Ejecting the oversized member must restore a compliant guarded file,
             // otherwise the shorter train correctly fails for missing source too.
