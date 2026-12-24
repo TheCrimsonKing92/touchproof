@@ -17,6 +17,8 @@ internal sealed class OwnerQuestionReadModel(
     private OwnerQuestionStateSnapshot? _stateQuestions;
     private string? _stateVersion;
     private long _stateRevision = -1;
+    private long _factsRevision = -1;
+    internal IReadOnlyCollection<string> RetainedGoalFactIds => _stateReader.RetainedGoalFactIds;
     internal (int Goals, int Candidates, int TerminalHolds) RetainedState =>
         (_stateQuestions?.Goals.Count ?? 0, _stateQuestions?.Candidates.Count ?? 0, _stateReader.TerminalHoldCount);
 
@@ -41,9 +43,13 @@ internal sealed class OwnerQuestionReadModel(
         {
             _stateQuestions = null;
             _stateVersion = null;
-            // UpdatedAt alone cannot validate request rows or a write retaining its timestamp.
             if (changeMarker is not null || stateMarker is not null)
                 _stateReader.ClearTerminalHolds();
+            if (revision != _factsRevision)
+            {
+                _stateReader.ClearGoalFacts();
+                _factsRevision = revision;
+            }
             stateQuestions = await _stateReader.ReadAsync(
                 await state.ListGoalBoardRowsAsync(new(null, 0, null), cancellationToken), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
