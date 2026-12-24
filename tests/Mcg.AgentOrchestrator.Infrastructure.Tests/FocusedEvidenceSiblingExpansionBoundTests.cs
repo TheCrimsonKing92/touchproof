@@ -201,19 +201,21 @@ public sealed class FocusedEvidenceSiblingExpansionBoundTests
         var siblings = FocusedEvidenceSiblingClassResolver.ResolveSiblingTestClassNames(
             root, RepositoryProject, "GoalWorktreeReducedFixtureTests",
             snapshot.GetText, (path, _) => snapshot.GetSyntaxTree(path));
-        Assert.True(siblings.Count > 16);
-        Assert.Contains("AcceptanceCohortWorkflowTestsMergeTrain", siblings);
+        Assert.Equal(new[] { "GoalWorktreeAcceptanceContentionTests", "GoalWorktreeTestsAcceptanceRetry" }, siblings);
         var bound = new FocusedEvidenceSiblingExpansionBound(2);
 
-        Assert.Empty(bound.Decide(root, RepositoryProject, siblings, IncidentChangedPaths()).KeptSiblings);
-        Assert.Equal(new[] { "GoalWorktreeTestsRebaseMerge" },
-            bound.Decide(root, RepositoryProject, siblings,
-                [RepositoryDirectory + "GoalWorktreeTestsRebaseMerge.cs"]).KeptSiblings);
-        foreach (var file in new[] { "GoalWorktreeTests.cs", "AcceptanceCohortWorkflowTests.cs" })
+        foreach (var paths in new IReadOnlyList<string>[]
         {
-            var result = bound.Decide(root, RepositoryProject, siblings, [RepositoryDirectory + file]);
+            IncidentChangedPaths(),
+            [RepositoryDirectory + "GoalWorktreeTestsRebaseMerge.cs"],
+            [RepositoryDirectory + "GoalWorktreeTests.cs"],
+            [RepositoryDirectory + "GoalWorktreeTestBase.cs"],
+            [RepositoryDirectory + "AcceptanceCohortWorkflowTests.cs"]
+        })
+        {
+            var result = bound.Decide(root, RepositoryProject, siblings, paths);
             Assert.Same(siblings, result.KeptSiblings);
-            Assert.Equal("abstract-layer-changed", result.Reason);
+            Assert.Equal("within-bound", result.Reason);
         }
     }
 
@@ -231,9 +233,11 @@ public sealed class FocusedEvidenceSiblingExpansionBoundTests
         Assert.Equal(filters, bounded.Selections.Select(selection => selection.TestClass));
         Assert.All(bounded.Selections, selection => Assert.Equal("Infrastructure.Tests", selection.TestProject));
 
-        var expanded = Normalize(root, request, [RepositoryDirectory + "GoalWorktreeTests.cs"]);
-        Assert.Contains(expanded.Selections,
-            selection => selection.TestClass == "FullyQualifiedName~AcceptanceCohortWorkflowTestsMergeTrain");
+        foreach (var file in new[] { "GoalWorktreeTests.cs", "GoalWorktreeTestBase.cs" })
+        {
+            var normalized = Normalize(root, request, [RepositoryDirectory + file]);
+            Assert.Equal(filters, normalized.Selections.Select(selection => selection.TestClass));
+        }
     }
 
     private static FindingEvidenceRequest Normalize(
