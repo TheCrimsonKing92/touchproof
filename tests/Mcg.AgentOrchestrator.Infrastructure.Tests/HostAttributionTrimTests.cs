@@ -132,7 +132,7 @@ public sealed class HostAttributionTrimTests : IDisposable
     {
         File.WriteAllLines(Ledger, new[] { "expired", Row(Cutoff) });
         var original = File.ReadAllBytes(Ledger);
-        var failure = new IOException();
+        var failure = new IOException("Interrupted copy", unchecked((int)0x80070005));
         void Interrupt(string path, Action<Stream> copy) => AtomicFile.Write(path, stream =>
         {
             copy(stream);
@@ -145,23 +145,55 @@ public sealed class HostAttributionTrimTests : IDisposable
         Assert.Equal(new[] { Ledger }, Directory.GetFiles(_root));
     }
 
-    [Fact]
-    public void OpenReaderKeepsOrderedSnapshotDuringReplacement()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AppendTrimsOrDefersWhileReaderIsOpen(bool blockReplacement)
     {
+        if (blockReplacement && !OperatingSystem.IsWindows())
+            return;
+
         var rows = Enumerable.Range(1, 10).Select(i => Row(Cutoff.AddSeconds(i - 4), i)).ToArray();
         File.WriteAllLines(Ledger, rows);
-        using var reader = SharedJsonlFile.ReadLines(Ledger).GetEnumerator();
-        Assert.True(reader.MoveNext());
-        Assert.Equal(Enumerable.Range(1, 10), HostAttributionStore.Read(Ledger).Select(x => x.ConductorPid));
-        HostAttributionTrim.Run(Ledger, Cutoff);
-        Assert.Equal(Enumerable.Range(4, 7), HostAttributionStore.Read(Ledger).Select(x => x.ConductorPid));
-        foreach (var row in rows)
+        var now = Cutoff.AddDays(7);
+        var appended = rows.Append(Row(now, 11)).ToArray();
+        var intact = Encoding.UTF8.GetBytes(string.Join(Environment.NewLine, appended) + Environment.NewLine);
+        var blockNextWrite = blockReplacement;
+        var store = new HostAttributionStore(Ledger, WriteWithReader);
+        using (var reader = SharedJsonlFile.ReadLines(Ledger).GetEnumerator())
         {
-            Assert.Equal(row, reader.Current);
-            if (row != rows[^1])
-                Assert.True(reader.MoveNext());
+            Assert.True(reader.MoveNext());
+            Assert.Equal(rows[0], reader.Current);
+            AssertRows(rows);
+            store.Append(Sample(now, 11));
+            var deferred = File.ReadAllBytes(Ledger).AsSpan().SequenceEqual(intact);
+            if (blockReplacement)
+                Assert.True(deferred);
+            AssertRows(deferred ? appended : Reference(appended));
         }
-        Assert.False(reader.MoveNext());
+
+        var later = now.AddHours(2);
+        store.Append(Sample(later, 12));
+        AssertRows(Reference(appended.Append(Row(later, 12))));
+
+        void WriteWithReader(string path, Action<Stream> copy)
+        {
+            // FileShare.Read would block the append itself. Hold it only for the first publication.
+            using var handle = blockNextWrite
+                ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
+                : null;
+            blockNextWrite = false;
+            AtomicFile.Write(path, copy);
+        }
+
+        void AssertRows(IEnumerable<string> expected)
+        {
+            var lines = expected.ToArray();
+            Assert.Equal(lines, SharedJsonlFile.ReadAllLines(Ledger));
+            Assert.Equal(lines.Select(line => HostAttributionStore.Parse(line)!.ConductorPid),
+                HostAttributionStore.Read(Ledger).Select(sample => sample.ConductorPid));
+            Assert.Equal(new[] { Ledger }, Directory.GetFiles(_root));
+        }
     }
 
     [Fact]

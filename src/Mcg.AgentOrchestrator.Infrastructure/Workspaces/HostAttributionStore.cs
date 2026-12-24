@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal sealed class HostAttributionStore(string path)
+internal sealed class HostAttributionStore(string path, Action<string, Action<Stream>>? trimWrite = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -50,5 +50,5 @@ internal sealed class HostAttributionStore(string path)
     }
 
     private void Trim(DateTimeOffset oldest) =>
-        HostAttributionTrim.Run(path, oldest);
+        HostAttributionTrim.Run(path, oldest, write: trimWrite);
 }

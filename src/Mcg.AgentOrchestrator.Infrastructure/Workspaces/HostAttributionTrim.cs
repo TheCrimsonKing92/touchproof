@@ -27,11 +27,22 @@ internal static class HostAttributionTrim
             return;
 
         write ??= AtomicFile.Write;
-        write(path, stream =>
+        var copied = false;
+        try
         {
-            using var writer = new StreamWriter(stream, leaveOpen: true);
-            Scan(writer);
-        });
+            write(path, stream =>
+            {
+                using (var writer = new StreamWriter(stream, leaveOpen: true))
+                    Scan(writer);
+                copied = true;
+            });
+        }
+        catch (IOException error) when (copied && OperatingSystem.IsWindows() &&
+            (error.HResult & 0xFFFF) is 5 or 32 or 33)
+        {
+            // A reader can block replacement after AtomicFile's retries. The next hourly trim retries.
+            return;
+        }
 
         void Scan(StreamWriter? writer)
         {
