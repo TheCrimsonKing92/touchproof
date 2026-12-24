@@ -114,7 +114,7 @@ internal static class OwnerConsoleFullScreenHost
             refresh = new(clock, token, builder, boardSource, snapshots, timings, refreshFilter, diagnostics,
                 activityLoader.ReadNew, new OwnerConsoleLandedTodayScan(workspace.GoalLifecycleEventsDirectory, clock).Current,
                 timingsFile.Write, action => app.Invoke(() => { backoff.OnRender(); action(); }), Post, () => view!, evidence);
-            coalescer = new((items, scope) => refresh.RefreshAsync(items, scope: scope));
+            coalescer = new((items, scope) => refresh.RefreshAsync(items, scope: scope), timeProvider: clock);
 
             refresh.HoldForStartup();
             try

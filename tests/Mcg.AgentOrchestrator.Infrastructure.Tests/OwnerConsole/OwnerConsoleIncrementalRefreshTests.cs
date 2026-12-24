@@ -10,6 +10,99 @@ public sealed class OwnerConsoleIncrementalRefreshTests
 {
     private const string GateGoal = "57cf8f07be1944ce91efaa1b16dd85e0";
 
+    private sealed class SettleClock : TimeProvider
+    {
+        private readonly ManualStewardTimeProvider _timers = new();
+        private long _ticks;
+        internal Task TimerArmed => _timers.TimerCreated.Task;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            => _timers.CreateTimer(callback, state, dueTime, period);
+
+        internal void Advance(TimeSpan by)
+        {
+            Interlocked.Add(ref _ticks, by.Ticks);
+            _timers.Advance(by);
+        }
+    }
+
+    [Fact]
+    public async Task Request_BurstAfterFinishedRefresh_RunsOneSettledBatch()
+    {
+        var clock = new SettleClock();
+        var calls = new List<(OwnerConductEvent[] Items, OwnerConsoleRefreshScope Scope)>();
+        var coalescer = new OwnerConsoleRefreshCoalescer((items, scope) =>
+        {
+            calls.Add((items.ToArray(), scope));
+            return Task.CompletedTask;
+        }, timeProvider: clock);
+        coalescer.Request(Item(-1), OwnerConsoleRefreshScope.None);
+        Assert.True(coalescer.Completion.IsCompletedSuccessfully);
+        var pending = Enumerable.Range(0, 50).Select(Item).ToArray();
+        foreach (var item in pending)
+            coalescer.Request(item, OwnerConsoleRefreshScope.For([item == pending[0] ? "57cf8f07" : "22222222"]));
+
+        clock.Advance(TimeSpan.FromMilliseconds(199));
+        Assert.Single(calls);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await AwaitEvent(coalescer.Completion, "settled burst drained");
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(pending, calls[1].Items);
+        Assert.Equal([GateGoal, "22222222abcdef"], calls[1].Scope.Resolve([GateGoal, "22222222abcdef"]));
+    }
+
+    [Fact]
+    public void Request_IdleOutsideSettle_StartsBeforeReturn_PendingWaitsAtMostSettle()
+    {
+        var clock = new SettleClock();
+        var settle = TimeSpan.FromMilliseconds(320);
+        var calls = new List<IReadOnlyList<OwnerConductEvent>>();
+        var coalescer = new OwnerConsoleRefreshCoalescer((items, _) =>
+        {
+            calls.Add(items);
+            return Task.CompletedTask;
+        }, settle, clock);
+        coalescer.Request(Item(0), OwnerConsoleRefreshScope.None);
+        clock.Advance(settle);
+        coalescer.Request(Item(1), OwnerConsoleRefreshScope.None);
+        Assert.Equal(2, calls.Count);
+        Assert.Equal([Item(1)], calls[1]);
+
+        clock.Advance(settle / 2);
+        coalescer.Request(Item(2), OwnerConsoleRefreshScope.None);
+        clock.Advance(settle / 2 - TimeSpan.FromTicks(1));
+        coalescer.Request(Item(3), OwnerConsoleRefreshScope.None);
+        Assert.Equal(2, calls.Count);
+        clock.Advance(TimeSpan.FromTicks(1));
+        Assert.Equal(3, calls.Count);
+        Assert.Equal([Item(2), Item(3)], calls[2]);
+    }
+
+    [Fact]
+    public async Task Request_PendingAfterFailedRefresh_DrainsAfterSettleAndCompletes()
+    {
+        var clock = new SettleClock();
+        var calls = new List<IReadOnlyList<OwnerConductEvent>>();
+        var coalescer = new OwnerConsoleRefreshCoalescer((items, _) =>
+        {
+            calls.Add(items);
+            return calls.Count == 1 ? Task.FromException(new InvalidOperationException()) : Task.CompletedTask;
+        }, timeProvider: clock);
+        coalescer.Request(Item(1), OwnerConsoleRefreshScope.None);
+        await AwaitEvent(coalescer.Completion, "failed refresh finished");
+        coalescer.Request(Item(2), OwnerConsoleRefreshScope.None);
+        coalescer.Request(Item(3), OwnerConsoleRefreshScope.None);
+        var drain = coalescer.Completion;
+        Assert.False(drain.IsCompleted);
+        Assert.Single(calls);
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        await AwaitEvent(drain, "pending work after failure drained");
+        Assert.Equal(2, calls.Count);
+        Assert.Equal([Item(2), Item(3)], calls[1]);
+    }
+
     [Theory]
     [InlineData("success")]
     [InlineData("failure")]
@@ -17,6 +110,8 @@ public sealed class OwnerConsoleIncrementalRefreshTests
     public async Task Request_BurstDuringRefresh_DrainsOneOrderedBatch(string outcome)
     {
         var firstRelease = Signal();
+        var clock = new SettleClock();
+        var settle = TimeSpan.FromMilliseconds(100);
         var secondRelease = Signal();
         var secondStarted = Signal();
         var calls = new List<(OwnerConductEvent[] Items, OwnerConsoleRefreshScope Scope)>();
@@ -34,7 +129,7 @@ public sealed class OwnerConsoleIncrementalRefreshTests
                 secondStarted.SetResult();
                 await secondRelease.Task;
             }
-        });
+        }, settle, clock);
         var first = Item(-1);
         coalescer.Request(first, OwnerConsoleRefreshScope.None);
         Assert.Single(calls); // Invocation starts before Request returns.
@@ -47,6 +142,9 @@ public sealed class OwnerConsoleIncrementalRefreshTests
         Assert.False(coalescer.Completion.IsCompleted);
 
         firstRelease.SetResult();
+        await AwaitEvent(clock.TimerArmed, "first refresh armed settle timer");
+        Assert.Single(calls);
+        clock.Advance(settle);
         await AwaitEvent(secondStarted.Task, "second invocation started");
         Assert.Equal(2, calls.Count);
         Assert.Equal(pending, calls[1].Items);
@@ -55,6 +153,7 @@ public sealed class OwnerConsoleIncrementalRefreshTests
         await AwaitEvent(coalescer.Completion, "pending refresh drained");
         Assert.Equal(2, calls.Count);
 
+        clock.Advance(settle);
         coalescer.Request(Item(51), OwnerConsoleRefreshScope.None);
         Assert.Equal(3, calls.Count);
         await AwaitEvent(coalescer.Completion, "third invocation completed");
