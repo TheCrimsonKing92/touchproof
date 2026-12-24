@@ -8,7 +8,8 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // A recorded result establishes execution only when that check ran tests.
 internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNotRunPlan.NotRunCheck> Checks,
-    IReadOnlyList<string>? Skipped = null)
+    IReadOnlyList<string>? Skipped = null,
+    IReadOnlyList<FindingEvidenceSelection>? Deferred = null)
 {
     internal const string ApparatusStoppedAfterFailure = "apparatus-stopped-after-failure";
     internal const string NoResultRecorded = "no-result-recorded";
@@ -30,6 +31,16 @@ internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNo
         string? worktreePath = null)
     {
         var missing = new List<NotRunCheck>();
+        var deferred = new List<FindingEvidenceSelection>();
+        var discoveries = new Dictionary<string, FocusedEvidenceTraitExclusionDiscovery?>(StringComparer.Ordinal);
+        FocusedEvidenceTraitExclusionDiscovery? Discovery(string project)
+        {
+            if (string.IsNullOrWhiteSpace(worktreePath) || string.IsNullOrWhiteSpace(project)) return null;
+            if (!discoveries.TryGetValue(project, out var discovery))
+                discoveries[project] = discovery = FocusedEvidenceTraitExclusionDiscovery.Read(worktreePath, project);
+            return discovery;
+        }
+
         var resultsByName = results.ToLookup(result => result.Name, StringComparer.Ordinal);
         var targetsByCheck = coverage.TargetToChecks
             .SelectMany(target => target.CheckNames.Select(checkName => (checkName, target)))
@@ -73,10 +84,20 @@ internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNo
                     var remainder = selected.GroupBy(item => item.Target)
                         .SelectMany(group =>
                         {
-                            var executed = group.Key.CheckNames.SelectMany(name => resultsByName[name])
-                                .SelectMany(ResultIdentities).ToArray();
-                            return group.Where(item => !executed.Any(identity =>
-                                GoalAcceptanceVerifierTestTelemetry.IsFocusedEvidenceIdentityMatch(identity, item.Value)));
+                            var mapped = group.Key.CheckNames.SelectMany(name => resultsByName[name]).ToArray();
+                            var executed = mapped.SelectMany(ResultIdentities).ToArray();
+                            var paths = mapped.SelectMany(result => result.TestResultPaths ?? []).ToArray();
+                            return group.Where(item =>
+                            {
+                                if (executed.Any(identity =>
+                                    GoalAcceptanceVerifierTestTelemetry.IsFocusedEvidenceIdentityMatch(identity, item.Value)))
+                                    return false;
+                                if (!item.IsClass || paths.Length == 0 ||
+                                    !FocusedEvidenceDeferredByDesignClass.IsDeferred(item.Value, paths, () => Discovery(check.Project)))
+                                    return true;
+                                deferred.Add(item.Selection);
+                                return false;
+                            });
                         }).ToArray();
                     if (remainder.Length > 0)
                     {
@@ -112,7 +133,7 @@ internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNo
                 go ? GoPackageFocusedEvidence.UndemonstratedSelections(check, recorded, selections) : undemonstrated));
         }
         return new(missing, results.SelectMany(result => result.SkippedTestIdentities ?? [])
-            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray());
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(), deferred.Distinct().ToArray());
 
         IEnumerable<string> ResultIdentities(AcceptanceCheckResult result)
         {
@@ -151,7 +172,7 @@ internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNo
             ? result.Records.Where(record => record.Status != TestResultStatus.Skipped).Select(record => record.Id).ToArray()
             : [];
 
-    private static IEnumerable<(FocusedEvidenceTargetCoverage Target, FindingEvidenceSelection Selection, string Value, string ContainingClass)>
+    private static IEnumerable<(FocusedEvidenceTargetCoverage Target, FindingEvidenceSelection Selection, string Value, string ContainingClass, bool IsClass)>
         ClassSelections(AcceptanceManifestCheck check, FocusedEvidenceTargetCoverage target, IReadOnlyList<FocusedEvidenceFilterToken> selectedTokens)
     {
         var parts = target.Target.Split(':', 2, StringSplitOptions.TrimEntries);
@@ -168,7 +189,8 @@ internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNo
             var token = selectedTokens.FirstOrDefault(token => token.Value.Equals(value, StringComparison.OrdinalIgnoreCase) ||
                 token.OriginalToken.Trim().Equals(part, StringComparison.OrdinalIgnoreCase));
             if (token is not null || selectedTokens.Count == 0)
-                yield return (target, new(project, part), token?.Value ?? value, token?.ContainingClass ?? value);
+                yield return (target, new(project, part), token?.Value ?? value, token?.ContainingClass ?? value,
+                    token is null || token.Kind == FocusedEvidenceTokenKind.Class);
         }
     }
 
@@ -205,6 +227,8 @@ internal sealed record FocusedEvidenceNotRunPlan(IReadOnlyList<FocusedEvidenceNo
                 .Concat((check.UndemonstratedSelections ?? []).Select(selection =>
                     $"undemonstrated {selection.TestProject}:{selection.TestClass} {check.Reason}" +
                     (check.Causes?.TryGetValue(selection, out var cause) == true ? $" cause={cause.Label}" : ""))))
+            .Concat((Deferred ?? []).Select(selection =>
+                $"deferred {selection.TestProject}:{selection.TestClass} {FocusedEvidenceDeferredByDesignClass.Reason}"))
             .Concat((Skipped ?? []).Select(identity => $"skipped: {identity}")).ToArray();
         return lines.Length == 0 ? summary : summary + Environment.NewLine + string.Join(Environment.NewLine, lines);
     }

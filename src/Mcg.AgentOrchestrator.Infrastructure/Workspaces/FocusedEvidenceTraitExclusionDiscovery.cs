@@ -48,10 +48,20 @@ internal sealed class FocusedEvidenceTraitExclusionDiscovery
         _declarations.Where(declaration => declaration.Type.QualifiedName.Contains(selector, StringComparison.OrdinalIgnoreCase));
 
     internal IReadOnlyList<string>? ProveExcluded(string selector, IReadOnlyList<FocusedEvidenceFilterToken> tokens,
-        IReadOnlyList<(string Key, string Value)> exclusions)
+        IReadOnlyList<(string Key, string Value)> exclusions) =>
+        ProveTraits(selector, tokens, exclusions, allowTestFreeBaseChain: false);
+
+    internal bool ProveTraitOnEveryTest(string selector, string key, string value) =>
+        ProveTraits(selector, [], [(key, value)], allowTestFreeBaseChain: true) is not null;
+
+    private IReadOnlyList<string>? ProveTraits(string selector, IReadOnlyList<FocusedEvidenceFilterToken> tokens,
+        IReadOnlyList<(string Key, string Value)> exclusions, bool allowTestFreeBaseChain)
     {
         var matched = MatchingDeclarations(selector).GroupBy(declaration => declaration.Type.QualifiedName).ToArray();
         if (matched.Length == 0) return null;
+        if (allowTestFreeBaseChain && (matched.Length != 1 ||
+            !matched[0].Key.Equals(selector, StringComparison.OrdinalIgnoreCase) &&
+            !matched[0].Key.EndsWith("." + selector, StringComparison.OrdinalIgnoreCase))) return null;
         var reasons = new SortedSet<string>(StringComparer.Ordinal);
         var discovered = 0;
         foreach (var type in matched)
@@ -78,9 +88,58 @@ internal sealed class FocusedEvidenceTraitExclusionDiscovery
                 foreach (var exclusion in removing)
                     reasons.Add($"excluded-by-trait:{exclusion.Key}={exclusion.Value}");
             }
-            if (type.Any(part => part.Type.HasBaseList && !HasOnlyTestFreeInterfaces(part))) return null;
+            if (allowTestFreeBaseChain)
+            {
+                if (!HasTestFreeBaseChain(type, new(StringComparer.Ordinal))) return null;
+            }
+            else if (type.Any(part => part.Type.HasBaseList && !HasOnlyTestFreeInterfaces(part))) return null;
         }
         return discovered > 0 ? reasons.ToArray() : null;
+    }
+
+    private bool HasTestFreeBaseChain(IGrouping<string, Declaration> type, HashSet<string> visited)
+    {
+        if (!visited.Add(type.Key)) return false;
+        foreach (var part in type.Where(part => part.Type.HasBaseList))
+        {
+            if (HasUsingAlias(part.File) || part.Type.Shape.BaseTypeNames.IsEmpty) return false;
+            foreach (var name in part.Type.Shape.BaseTypeNames)
+            {
+                if (name == "object") continue;
+                if (name is "System.Object" or "global::System.Object")
+                {
+                    if (_declarations.Any(candidate => candidate.Type.QualifiedName == "System.Object")) return false;
+                    continue;
+                }
+                if (TestFreeInterfaceName(SyntaxFactory.ParseTypeName(name)) is { } known &&
+                    !_checkoutTypeNames.Value.Contains(known)) continue;
+
+                var qualified = name.StartsWith("global::", StringComparison.Ordinal) ? name[8..] : name;
+                var candidates = _declarations.Where(candidate => candidate.Type.QualifiedName == qualified ||
+                    (name == qualified && candidate.Type.QualifiedName.EndsWith("." + name, StringComparison.Ordinal)))
+                    .GroupBy(candidate => candidate.Type.QualifiedName).ToArray();
+                if (candidates.Length != 1) return false;
+                var ancestor = candidates[0];
+                var namespaceEnd = type.Key.LastIndexOf('.');
+                var currentNamespace = namespaceEnd < 0 ? "" : type.Key[..namespaceEnd];
+                if (ancestor.Key != qualified && ancestor.Key != currentNamespace + "." + name &&
+                    !part.File.Usings.Concat(_globalUsings).Any(import => ancestor.Key == import.Name + "." + name))
+                    return false;
+                foreach (var declaration in ancestor)
+                {
+                    var shape = declaration.Type.Shape;
+                    if (!declaration.Type.IsClassOrNonStructRecord || shape.HasTypeParameters || shape.IsNested ||
+                        declaration.File.ContainsDirectives || !ReadAttributes(shape.Attributes, declaration.File, [], out _))
+                        return false;
+                    foreach (var method in shape.Methods)
+                        if (!ReadAttributes(method.Attributes, declaration.File, [], out var isTest) || isTest)
+                            return false;
+                }
+                if (!HasTestFreeBaseChain(ancestor, visited)) return false;
+            }
+        }
+        visited.Remove(type.Key);
+        return true;
     }
 
     private bool HasOnlyTestFreeInterfaces(Declaration part)
