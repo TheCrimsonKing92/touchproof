@@ -118,6 +118,130 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
         Assert.Equal(["orphan-wait"], state.Loaded);
     }
 
+    [Fact]
+    public async Task UnchangedBoard_SecondReadPassesNoFactIds_AndOneChangedGoalPassesOnlyItsId()
+    {
+        using var directory = new TestDirectory();
+        var scenario = ManyGoals();
+        var state = new Probe(scenario);
+        var model = new OwnerQuestionReadModel(state, directory.Path, stateMarker: () => state.Marker);
+        await model.ReadAsync(Token);
+        Assert.Equal(scenario.Goals.Select(goal => goal.Id).Order(), state.FactIds.Order());
+
+        state.FactIds.Clear();
+        state.Marker = "second";
+        await model.ReadAsync(Token);
+        Assert.Empty(state.FactIds);
+
+        state.Versions["regular-02"] = Now.AddMinutes(-1).ToString("O");
+        state.Marker = "third";
+        await model.ReadAsync(Token);
+        Assert.Equal(["regular-02"], state.FactIds);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetainedFacts_MatchFreshReadModel_AcrossStewardHoldAndUnversionedRequestTransitions(bool sqlite)
+    {
+        using var directory = new TestDirectory();
+        var goal = Goal("wait", GoalStatus.WaitingForHuman, WorkTaskStatus.WaitingForHuman);
+        var taskId = goal.Tasks.Single().Id;
+        goal = goal with { Timeline = [new(goal.Id, taskId, ProgressKind.HumanInputRequested, "Continue?", Now)] };
+        var scenario = new OrchestratorSnapshot([Goal("owner"), goal], []);
+        var state = await CreateProbeAsync(scenario, directory.Path, sqlite);
+        var model = new OwnerQuestionReadModel(state, directory.Path, stateMarker: () => state.Marker);
+
+        async Task<string[]> CompareAsync(string marker)
+        {
+            state.Marker = marker;
+            var actual = await model.ReadAsync(Token);
+            var fresh = await new OwnerQuestionReadModel(state, directory.Path).ReadAsync(Token);
+            Assert.Equal(fresh.Live.ToArray(), actual.Live.ToArray());
+            Assert.Equal(fresh.Hidden.ToArray(), actual.Hidden.ToArray());
+            return fresh.Live.Select(question => question.ItemId).ToArray();
+        }
+
+        var initial = await CompareAsync("initial");
+        var repaired = Assert.Single(initial);
+        if (!sqlite)
+        {
+            state.Snapshot = scenario with { Goals = [Goal("owner", hold: "review"), goal] };
+            state.Versions["owner"] = Now.AddMinutes(1).ToString("O");
+            Assert.Contains("review", await CompareAsync("held"));
+            state.Snapshot = scenario;
+            state.Versions["owner"] = Now.AddMinutes(2).ToString("O");
+            Assert.Equal(initial, await CompareAsync("cleared"));
+        }
+
+        // Only request rows change. Completion exposes the interrupted wait again.
+        var request = new HumanInputRequestSnapshot("explicit", goal.Id, taskId, "Proceed?", Now);
+        async Task CheckOpenAsync()
+        {
+            Assert.Equal("explicit", Assert.Single(await CompareAsync("open")));
+            state.FactIds.Clear();
+            state.Marker = "still-open";
+            Assert.Equal("explicit", Assert.Single((await model.ReadAsync(Token)).Live).ItemId);
+            Assert.Empty(state.FactIds);
+        }
+
+        if (sqlite)
+        {
+            await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(directory.Path, "state.db"), Pooling = false
+            }.ToString());
+            await connection.OpenAsync(Token);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO human_input_requests (id, goal_id, snapshot_json) VALUES ($id, $goal, $json)";
+            command.Parameters.AddWithValue("$id", request.Id);
+            command.Parameters.AddWithValue("$goal", goal.Id);
+            command.Parameters.AddWithValue("$json", System.Text.Json.JsonSerializer.Serialize(request));
+            Assert.Equal(1, await command.ExecuteNonQueryAsync(Token));
+            await CheckOpenAsync();
+            command.CommandText = """
+                UPDATE human_input_requests
+                SET snapshot_json = json_set(snapshot_json, '$.IsCompleted', json('true'))
+                WHERE id = $id
+                """;
+            Assert.Equal(1, await command.ExecuteNonQueryAsync(Token));
+        }
+        else
+        {
+            state.Snapshot = scenario with { HumanInputRequests = [request] };
+            await CheckOpenAsync();
+            state.Snapshot = scenario with { HumanInputRequests = [request with { IsCompleted = true }] };
+        }
+        Assert.Equal(repaired, Assert.Single(await CompareAsync("completed")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TerminalOrDepartedGoalsKeepNoFact_AndInvalidateRereadsEveryNonTerminalGoal(bool marked)
+    {
+        using var directory = new TestDirectory();
+        var scenario = new OrchestratorSnapshot([Goal("a"), Goal("b"), Goal("c")], []);
+        var state = new Probe(scenario);
+        var model = new OwnerQuestionReadModel(state, directory.Path, stateMarker: marked ? () => state.Marker : null);
+        await model.ReadAsync(Token);
+        state.FactIds.Clear();
+        state.Snapshot = scenario with { Goals = [Goal("a", GoalStatus.Completed), Goal("c")] };
+        state.Marker = "removed";
+        await model.ReadAsync(Token);
+        Assert.Equal("c", Assert.Single(model.RetainedGoalFactIds));
+        Assert.Empty(state.FactIds);
+
+        state.Snapshot = scenario;
+        state.Marker = "returned";
+        await model.ReadAsync(Token);
+        Assert.Equal(["a", "b"], state.FactIds.Order());
+        state.FactIds.Clear();
+        model.Invalidate();
+        await model.ReadAsync(Token);
+        Assert.Equal(["a", "b", "c"], state.FactIds.Order());
+    }
+
     private static async Task<Probe> CreateProbeAsync(OrchestratorSnapshot scenario, string directory, bool sqlite)
     {
         if (!sqlite) return new Probe(scenario);
@@ -227,6 +351,10 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
         : IOrchestratorStateQueries
     {
         internal List<string> Loaded { get; } = [];
+        internal OrchestratorSnapshot Snapshot { get; set; } = snapshot;
+        internal Dictionary<string, string> Versions { get; } = new(StringComparer.Ordinal);
+        internal List<string> FactIds { get; } = [];
+        internal string Marker { get; set; } = "first";
 
         public Task<IReadOnlyList<GoalSummary>> ListGoalMetadataAsync(CancellationToken cancellationToken = default) =>
             ListGoalBoardRowsAsync(new(null, 0, null), cancellationToken);
@@ -234,24 +362,28 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
         public Task<IReadOnlyList<GoalSummary>> ListGoalBoardRowsAsync(
             GoalBoardRowQuery query, CancellationToken cancellationToken = default) =>
             inner?.ListGoalBoardRowsAsync(query, cancellationToken) ?? Task.FromResult<IReadOnlyList<GoalSummary>>(
-                snapshot.Goals.Select(goal => new GoalSummary(goal.Id, goal.Status.ToString(), goal.Objective, Now.ToString("O"))).ToArray());
+                Snapshot.Goals.Select(goal => new GoalSummary(goal.Id, goal.Status.ToString(), goal.Objective,
+                    Versions.GetValueOrDefault(goal.Id, Now.ToString("O")))).ToArray());
 
         public Task<IReadOnlyList<HumanInputRequestSnapshot>> ListOpenHumanInputRequestsAsync(
             CancellationToken cancellationToken = default) =>
             inner?.ListOpenHumanInputRequestsAsync(cancellationToken) ?? Task.FromResult<IReadOnlyList<HumanInputRequestSnapshot>>(
-                snapshot.HumanInputRequests.Where(request => !request.IsCompleted).ToArray());
+                Snapshot.HumanInputRequests.Where(request => !request.IsCompleted).ToArray());
 
         public Task<IReadOnlyList<TerminalOwnerQuestionHold>> ListTerminalOwnerQuestionHoldsAsync(
             IReadOnlyCollection<GoalId> ids, CancellationToken cancellationToken = default) =>
             inner?.ListTerminalOwnerQuestionHoldsAsync(ids, cancellationToken) ?? Task.FromResult<IReadOnlyList<TerminalOwnerQuestionHold>>(
-                snapshot.Goals.Where(goal => ids.Contains(new GoalId(goal.Id)) && goal.CurrentHold?.State == "steward-owner-question")
+                Snapshot.Goals.Where(goal => ids.Contains(new GoalId(goal.Id)) && goal.CurrentHold?.State == "steward-owner-question")
                     .Select(goal => new TerminalOwnerQuestionHold(goal.Id, goal.CurrentHold!.Identity,
                         goal.CurrentHold.State, goal.CurrentHold.Blocker, goal.CurrentHold.StartedAt)).ToArray());
 
         public Task<IReadOnlyList<OwnerQuestionGoalFact>?> ListOwnerQuestionGoalFactsAsync(
-            IReadOnlyCollection<GoalId> ids, CancellationToken cancellationToken = default) =>
-            inner?.ListOwnerQuestionGoalFactsAsync(ids, cancellationToken) ?? Task.FromResult<IReadOnlyList<OwnerQuestionGoalFact>?>(
-                snapshot.Goals.Where(goal => ids.Contains(new GoalId(goal.Id))).Select(ProjectGoalFact).ToArray());
+            IReadOnlyCollection<GoalId> ids, CancellationToken cancellationToken = default)
+        {
+            FactIds.AddRange(ids.Select(id => id.Value));
+            return inner?.ListOwnerQuestionGoalFactsAsync(ids, cancellationToken) ?? Task.FromResult<IReadOnlyList<OwnerQuestionGoalFact>?>(
+                Snapshot.Goals.Where(goal => ids.Contains(new GoalId(goal.Id))).Select(ProjectGoalFact).ToArray());
+        }
 
         private OwnerQuestionGoalFact ProjectGoalFact(GoalSnapshot goal)
         {
@@ -259,7 +391,8 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
             var fact = new OwnerQuestionGoalFact(goal.Id, hasHold, false,
                 goal.Tasks.All(task => task.Status == WorkTaskStatus.Completed));
             if (!goal.Tasks.Any(task => task.Status == WorkTaskStatus.WaitingForHuman)) return fact;
-            var requests = snapshot.HumanInputRequests.Where(request => request.GoalId == goal.Id).ToArray();
+            var requests = Snapshot.HumanInputRequests.Where(request => request.GoalId == goal.Id).ToArray();
+            if (requests.Any(request => !request.IsCompleted)) return fact;
             var repaired = AgentOrchestratorKernel.FromSnapshot(new([goal], requests));
             var repairedGoal = Assert.Single(repaired.Goals);
             return fact with
@@ -275,8 +408,8 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
         {
             Loaded.AddRange(ids.Select(id => id.Value));
             return inner?.LoadGoalsAsync(ids, cancellationToken) ?? Task.FromResult(AgentOrchestratorKernel.FromSnapshot(new(
-                snapshot.Goals.Where(goal => ids.Contains(new GoalId(goal.Id))).ToArray(),
-                snapshot.HumanInputRequests.Where(request => ids.Contains(new GoalId(request.GoalId))).ToArray())));
+                Snapshot.Goals.Where(goal => ids.Contains(new GoalId(goal.Id))).ToArray(),
+                Snapshot.HumanInputRequests.Where(request => ids.Contains(new GoalId(request.GoalId))).ToArray())));
         }
     }
 

@@ -17,6 +17,10 @@ internal sealed class OwnerQuestionReadModelState(
     private readonly Dictionary<string, string> _terminalUpdatedAt = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, OwnerQuestionCandidate> _terminalHolds = new(StringComparer.OrdinalIgnoreCase);
     internal int TerminalHoldCount => _terminalHolds.Count;
+    private sealed record RetainedGoalFact(string UpdatedAt, bool HadOpenRequest, OwnerQuestionGoalFact Fact);
+    private Dictionary<string, RetainedGoalFact> _goalFacts = new(StringComparer.Ordinal);
+    internal IReadOnlyCollection<string> RetainedGoalFactIds => _goalFacts.Keys;
+    internal void ClearGoalFacts() => _goalFacts.Clear();
 
     internal void ClearTerminalHolds()
     {
@@ -30,12 +34,13 @@ internal sealed class OwnerQuestionReadModelState(
         IReadOnlyList<GoalSummary> metadata, CancellationToken cancellationToken)
     {
         var terminal = metadata.Where(item => IsTerminal(item.Status)).ToArray();
-        var ids = metadata.Where(item => !IsTerminal(item.Status)).Select(item => new GoalId(item.Id)).ToArray();
+        var active = metadata.Where(item => !IsTerminal(item.Status)).ToDictionary(item => item.Id, StringComparer.Ordinal);
         var requests = await state.ListOpenHumanInputRequestsAsync(cancellationToken);
+        var requestGoals = requests.Select(request => request.GoalId).ToHashSet(StringComparer.Ordinal);
         await RefreshTerminalHoldsAsync(terminal, cancellationToken);
-        var projected = await state.ListOwnerQuestionGoalFactsAsync(ids, cancellationToken);
-        var facts = projected?.ToDictionary(fact => fact.GoalId, StringComparer.Ordinal);
-        var eligible = facts is null ? ids : SelectGoalIds(metadata, requests, facts);
+        var facts = await ReadGoalFactsAsync(active, requestGoals, cancellationToken);
+        var eligible = facts is null ? active.Keys.Select(id => new GoalId(id)).ToArray() :
+            SelectGoalIds(metadata, requestGoals, facts);
         var kernel = snapshots is not null ? null : eligible.Length == 0 ? new AgentOrchestratorKernel() :
             await state.LoadGoalsAsync(eligible, cancellationToken);
         if (kernel is not null && eligible.Length > 0)
@@ -67,7 +72,7 @@ internal sealed class OwnerQuestionReadModelState(
         // supply terminal and orphan requests, while retaining main's stable request order and ties.
         var detached = requests.Where(request => !loadedIds.Contains(request.GoalId)).ToArray();
         var detachedKernel = AgentOrchestratorKernel.FromSnapshot(new OrchestratorSnapshot([], detached));
-        var authorHolds = ReadAuthorHolds(loadedGoals, projected);
+        var authorHolds = ReadAuthorHolds(loadedGoals, facts?.Values);
         var open = (loaded?.Requests ?? kernel!.HumanInputRequests).Where(request => !request.IsCompleted && loadedIds.Contains(request.GoalId.Value))
             .Concat(detachedKernel.HumanInputRequests.Where(request => !request.IsCompleted))
             .Select(request => RequestCandidate(request, authorHolds.GetValueOrDefault(request.GoalId.Value),
@@ -97,10 +102,46 @@ internal sealed class OwnerQuestionReadModelState(
         return holds;
     }
 
-    private GoalId[] SelectGoalIds(IReadOnlyList<GoalSummary> metadata,
-        IReadOnlyList<HumanInputRequestSnapshot> requests, IReadOnlyDictionary<string, OwnerQuestionGoalFact> facts)
+    private async Task<Dictionary<string, OwnerQuestionGoalFact>?> ReadGoalFactsAsync(
+        Dictionary<string, GoalSummary> active, HashSet<string> requestGoals, CancellationToken cancellationToken)
     {
-        var requestGoals = requests.Select(request => request.GoalId).ToHashSet(StringComparer.Ordinal);
+        // Rebuild from current membership so departed, terminal and missing rows leave no entry.
+        var retained = new Dictionary<string, RetainedGoalFact>(StringComparer.Ordinal);
+        var changed = new List<GoalId>();
+        foreach (var (id, row) in active)
+        {
+            // An open request masks a waiting task in the SQLite projection.
+            if (_goalFacts.TryGetValue(id, out var entry) && entry.UpdatedAt == row.UpdatedAt &&
+                entry.HadOpenRequest == requestGoals.Contains(id))
+                retained.Add(id, entry);
+            else
+                changed.Add(new GoalId(id));
+        }
+
+        var facts = retained.ToDictionary(pair => pair.Key, pair => pair.Value.Fact, StringComparer.Ordinal);
+        if (changed.Count > 0)
+        {
+            var projected = await state.ListOwnerQuestionGoalFactsAsync(changed, cancellationToken);
+            if (projected is null)
+            {
+                ClearGoalFacts();
+                return null;
+            }
+            foreach (var fact in projected)
+            {
+                facts.Add(fact.GoalId, fact);
+                // Repair uses completed requests too, which the open list cannot validate.
+                if (fact.StatusAfterWaitRepair is null)
+                    retained.Add(fact.GoalId, new(active[fact.GoalId].UpdatedAt, requestGoals.Contains(fact.GoalId), fact));
+            }
+        }
+        _goalFacts = retained;
+        return facts;
+    }
+
+    private GoalId[] SelectGoalIds(IReadOnlyList<GoalSummary> metadata,
+        HashSet<string> requestGoals, IReadOnlyDictionary<string, OwnerQuestionGoalFact> facts)
+    {
         return metadata.Where(item => requestGoals.Contains(item.Id) || _terminalHolds.ContainsKey(item.Id) ||
                 facts.TryGetValue(item.Id, out var fact) && (fact.HasStewardOwnerQuestion || fact.HasRepairableHumanWait))
             .Select(item => new GoalId(item.Id)).Distinct().ToArray();
