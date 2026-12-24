@@ -86,7 +86,7 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
         Assert.Equal(["open-request", "terminal-hold"], facts.Candidates.Select(candidate => candidate.Question.ItemId));
         Assert.Equal(GoalStatus.Completed, facts.Goals["terminal"]);
         Assert.Equal(["awaiting"], facts.AwaitingVerification);
-        Assert.Equal(["request", "terminal"], state.Loaded.Order(StringComparer.Ordinal));
+        Assert.Equal("request", Assert.Single(state.Loaded));
 
         using var directory = new TestDirectory();
         var questions = await new OwnerQuestionReadModel(state, directory.Path).ReadAsync(Token);
@@ -201,7 +201,7 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
             await CheckOpenAsync();
             command.CommandText = """
                 UPDATE human_input_requests
-                SET snapshot_json = json_set(snapshot_json, '$.IsCompleted', json('true'))
+                SET snapshot_json = json_set(snapshot_json, '$.IsCompleted', json('true'), '$.Answer', 'Yes')
                 WHERE id = $id
                 """;
             Assert.Equal(1, await command.ExecuteNonQueryAsync(Token));
@@ -210,7 +210,7 @@ public sealed class OwnerQuestionDecisionLoadNarrowingTests
         {
             state.Snapshot = scenario with { HumanInputRequests = [request] };
             await CheckOpenAsync();
-            state.Snapshot = scenario with { HumanInputRequests = [request with { IsCompleted = true }] };
+            state.Snapshot = scenario with { HumanInputRequests = [request with { IsCompleted = true, Answer = "Yes" }] };
         }
         Assert.Equal(repaired, Assert.Single(await CompareAsync("completed")));
     }
