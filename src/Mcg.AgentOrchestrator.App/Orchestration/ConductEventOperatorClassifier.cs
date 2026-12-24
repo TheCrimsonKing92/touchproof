@@ -59,6 +59,7 @@ internal static class ConductEventOperatorClassifier
             "sweep-blocker" => HasToken(ReconcileSweepRemediationCoordinator.AcceptanceQueueOwnerField)
                 ? null : Decision,
             "loop-handoff" when StartsWithToken("ACTIVATION_REVERTED")
+                || StartsWithToken("ACTIVATION_MAIN_REVERT_HELD")
                 || StartsWithToken("ACTIVATION_FAILED_BOTH")
                 || StartsWithToken("LOOP_HANDOFF_FAILED")
                 || StartsWithToken("SUPERVISOR_ESCALATED") => Decision,
