@@ -164,6 +164,9 @@ public sealed class CliCommandTestsTerminalSweepColdFacts : CliCommandTestBase
         return (result, calls.ToArray());
     }
 
-    private static readonly Func<string, IReadOnlyList<string>, GitCli.GitResult> StableGitRunner =
-        static (workingDirectory, args) => GitCli.Run(workingDirectory, args.ToArray());
+    private static GitCli.GitResult StableGitRunner(string workingDirectory, IReadOnlyList<string> args)
+    {
+        using var realGit = InProcessGitFunnel.Observe(realOnly: true);
+        return InfrastructureTestSupport.RunFixtureGit(workingDirectory, args.ToArray());
+    }
 }
