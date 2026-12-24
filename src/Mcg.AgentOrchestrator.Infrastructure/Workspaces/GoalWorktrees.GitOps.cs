@@ -255,7 +255,7 @@ public static partial class GoalWorktrees
     private static string CliFastForwardRef(GoalId id) => $"refs/mcg/cli-fast-forward/{id.Value}";
 
     private static bool IsCheckoutOnRef(string directory, string reference) =>
-        GitCli.Run(directory, "symbolic-ref", "--quiet", "HEAD") is
+        GitMetadataLookup.Run(directory, ["symbolic-ref", "--quiet", "HEAD"], GitCli.Run) is
             { Succeeded: true, DrainTimedOut: false } head && head.Output.Trim() == reference;
 
     private static bool CompletedGitCommand(GitCli.GitResult command) => command is { Succeeded: true, DrainTimedOut: false };

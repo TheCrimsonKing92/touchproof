@@ -11,6 +11,9 @@ public sealed class ConductorConflictIntegrationValidateTests
     private const string FindingsDirectory = "tests/Findings";
     private const string FindingTest = FindingsDirectory + "/WidgetFindingTests.cs";
     private const string VerificationPlanFile = "tests/WidgetVerificationTests.cs";
+    private const string GoalOwnedPath = "src/GoalOwned.cs";
+    private const string MainOwnedPath = "src/MainOwned.cs";
+    private const string CandidateNewPath = "src/CandidateNew.cs";
 
     [Fact]
     public void Validate_CommittedResolution_CompletesRoundAfterBuild()
@@ -55,6 +58,43 @@ public sealed class ConductorConflictIntegrationValidateTests
         Assert.Equal(builds, fixture.BuildCalls);
         Assert.Equal(kind == "outside" ? GoalOperationStatus.Begin : GoalOperationStatus.Failed, fixture.Entry.Status);
         Assert.False(File.Exists(MarkerPath(fixture.GitFixture.Worktree)));
+    }
+
+    [Fact]
+    public void Validate_GoalDiffPath_AdmittedWithoutScopeWait()
+    {
+        using var fixture = new Fixture(files: GoalDiffFiles());
+        AdmitWithOnlyWidgetConflict(fixture);
+        var candidate = ResolveWithBriefScopeChanges(fixture, GoalOwnedPath);
+
+        Assert.Null(fixture.Coordinator.Validate(fixture.Goal));
+
+        Assert.Equal(GoalOperationStatus.Completed, fixture.Entry.Status);
+        Assert.DoesNotContain(fixture.Kernel.HumanInputRequests, ConductorConflictIntegration.IsScopeRequirement);
+        Assert.Equal(1, fixture.BuildCalls);
+        Assert.Equal(candidate, Git(fixture.GitFixture.Worktree, "rev-parse", "HEAD").Trim());
+    }
+
+    [Fact]
+    public void Validate_PathOutsideGoalDiff_StillRaisesScopeWait()
+    {
+        using var fixture = new Fixture(files: GoalDiffFiles());
+        AdmitWithOnlyWidgetConflict(fixture);
+        var candidate = ResolveWithBriefScopeChanges(fixture, GoalOwnedPath, MainOwnedPath);
+
+        AssertOutsideGoalDiff(fixture, candidate, MainOwnedPath);
+    }
+
+    [Fact]
+    public void Validate_CandidateAddedPath_NotAdmittedByGoalDiff()
+    {
+        using var fixture = new Fixture(files: GoalDiffFiles());
+        AdmitWithOnlyWidgetConflict(fixture);
+        var git = fixture.GitFixture;
+        Assert.Empty(Git(git.Worktree, "ls-tree", "--name-only", git.OriginalHead, "--", CandidateNewPath));
+        var candidate = ResolveWithBriefScopeChanges(fixture, GoalOwnedPath, CandidateNewPath);
+
+        AssertOutsideGoalDiff(fixture, candidate, CandidateNewPath);
     }
 
     [Theory]
@@ -395,6 +435,43 @@ public sealed class ConductorConflictIntegrationValidateTests
         var recorded = fixture.Coordinator.TryRecord(goal);
         Assert.True(recorded.Started, recorded.Detail);
         return goal;
+    }
+
+    private static ConflictFile[] GoalDiffFiles() =>
+    [
+        new(WidgetPath, "base\n", "main\n", "goal\n"),
+        new(GoalOwnedPath, "base\n", "base\n", "goal\n"),
+        new(MainOwnedPath, "base\n", "main\n", "base\n")
+    ];
+
+    private static void AdmitWithOnlyWidgetConflict(Fixture fixture)
+    {
+        fixture.Admit();
+        using var round = JsonDocument.Parse(fixture.Entry.Detail!);
+        var root = round.RootElement;
+        Assert.Equal(new[] { WidgetPath }, root.GetProperty("ConflictPaths").EnumerateArray().Select(item => item.GetString()));
+        var admission = root.GetProperty("Admission");
+        Assert.Empty(admission.GetProperty("Paths").EnumerateArray());
+        Assert.Empty(admission.GetProperty("BriefScope").EnumerateArray());
+    }
+
+    private static void AssertOutsideGoalDiff(Fixture fixture, string candidate, string path)
+    {
+        var reference = ExpectedPreservationRef(fixture, candidate);
+
+        var failure = fixture.Coordinator.Validate(fixture.Goal);
+
+        Assert.Contains($"scope check: changed outside recorded paths: {path};", failure);
+        var wait = Assert.Single(fixture.Kernel.HumanInputRequests.Where(ConductorConflictIntegration.IsScopeRequirement));
+        Assert.Equal(fixture.Goal.Id, wait.GoalId);
+        Assert.False(wait.IsCompleted);
+        var pathLine = Assert.Single(wait.Question.ReplaceLineEndings("\n").Split('\n')
+            .Where(line => line.StartsWith("- ", StringComparison.Ordinal)));
+        Assert.StartsWith($"- {path} |", pathLine);
+        Assert.EndsWith("brief scope: outside", pathLine);
+        Assert.Equal(GoalOperationStatus.Begin, fixture.Entry.Status);
+        Assert.Equal(candidate, Git(fixture.GitFixture.Repository, "rev-parse", "--verify", reference).Trim());
+        fixture.GitFixture.AssertRestored();
     }
 
     private static string ResolveWithBriefScopeChanges(Fixture fixture, params string[] paths)
