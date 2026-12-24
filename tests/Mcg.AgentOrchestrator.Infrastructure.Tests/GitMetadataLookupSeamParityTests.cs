@@ -1,9 +1,41 @@
 using System.Text;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: unique repositories, synchronous thread-local observation and keyed census.
 public sealed class GitMetadataLookupSeamParityTests
 {
+    [Theory]
+    [InlineData("main", "refs/heads/main")]
+    [InlineData("other", "refs/heads/other")]
+    [InlineData("--detach", "")]
+    public void FastForwardLanding_CheckoutRef_MatchesGitWithoutSymbolicRefLaunch(string checkout, string expectedRef)
+    {
+        using var fixture = new GitWorkspaceLaunchFixture();
+        var repo = fixture.CreateRepository();
+        var goal = GoalId.New();
+        const string target = "refs/heads/main";
+        var revision = GitWorkspaceLaunchFixture.Git(repo, "rev-parse", "HEAD");
+        GitWorkspaceLaunchFixture.Git(repo, "branch", GoalWorktrees.BranchName(goal), revision);
+        GitWorkspaceLaunchFixture.Git(repo, "branch", "other", revision);
+        GitWorkspaceLaunchFixture.Git(repo, "checkout", checkout);
+        var expected = RunGitProbe(repo, ["symbolic-ref", "--quiet", "HEAD"]);
+        RequireCompleteGitOutput(expected);
+        Assert.Equal(expectedRef.Length == 0 ? 1 : 0, expected.ExitCode);
+        Assert.Equal(expectedRef, expected.StandardOutput.Trim());
+        var onTarget = expected.Succeeded && expected.StandardOutput.Trim() == target;
+
+        using var recording = new GitWorkspaceLaunchFixture.Recording();
+        var result = GoalWorktrees.TryAdvanceFastForwardRefs(repo, goal, target, revision, revision,
+            () => null, new SystemClock(), fromAcceptance: true);
+        recording.Close(null);
+
+        Assert.Equal(onTarget, result.FastForwarded);
+        Assert.Equal(!onTarget, result.RevisionPairChanged);
+        Assert.DoesNotContain(recording.Arguments, args => args[0] == "symbolic-ref");
+        Assert.Equal(onTarget ? 1 : 0, recording.Arguments.Count(args => args[0] == "update-ref"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
