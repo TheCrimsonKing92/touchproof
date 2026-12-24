@@ -575,10 +575,7 @@ internal sealed partial class ConductorDriver
                 routedReceiptId, candidateSha, request, evidence.Accepted, evidence.IsValidEvidence,
                 evidence.Summary, resolvedArms, requestDispositions, findingRoundFingerprint,
                 executionBasisIdentity, VerifierIdentity: CaptureReceiptVerifierIdentity(), CandidateIdentity: receipt.CandidateIdentity);
-            _recordFindingEvidenceOutcome(
-                goal.Id,
-                requestingTask.Id,
-                finding.StableId,
+            _recordFindingEvidenceOutcome(goal.Id, requestingTask.Id, finding.StableId,
                 new FindingEvidenceOutcome(
                     Honoured: true,
                     ReceiptId: routedReceiptId,
@@ -587,17 +584,20 @@ internal sealed partial class ConductorDriver
                     DecisionReason: "reused-red-baseline-attribution",
                     SourceReceiptIds: [receipt.ReceiptId, routedReceiptId]),
                 resolvedReceipt);
-            _recordFindingEvidenceRequest(
-                goal.Id,
-                requestingTask.Id,
+            _recordFindingEvidenceRequest(goal.Id, requestingTask.Id,
                 $"finding-evidence disposition=reused-red-baseline; role={requestingTask.RequiredRole}; " +
                 $"task_id={requestingTask.Id}; finding_id={finding.StableId}; candidate_sha={candidateSha}; " +
                 $"source_receipt_id={receipt.ReceiptId}; receipt_id={routedReceiptId}");
             arms = resolvedArms;
         }
 
-        var attribution = Attribute(routedReceiptId, arms);
-        if (attribution is not null)
+        // TryResolveMissingBaseline only retains a candidate-only red here when every failure is inside the changes.
+        if (FindingEvidenceCandidateAttribution.IsCandidateOnlyRed(candidateSha, arms, out var candidate))
+        {
+            decision = Route(routedReceiptId, new(batch.Findings, candidate.FailingTestIdentities!, candidate.TestResultPaths ?? []));
+            return true;
+        }
+        if (Attribute(routedReceiptId, arms) is { } attribution)
         {
             decision = Route(routedReceiptId, attribution);
             return true;
@@ -613,7 +613,7 @@ internal sealed partial class ConductorDriver
         decision = FailedGoalFindingObservation.Observed(
             FailedGoalFindingObservationKind.FindingOperatorEvidenceRequired,
             $"Reusable candidate RED receipt {routedReceiptId} at candidate {candidateSha} for finding {finding.StableId} " +
-            "could not be attributed without Baseline evidence. No paid worker was dispatched.");
+            "could not be attributed to a Developer-owned finding. No paid worker was dispatched.");
         FindingRoundBatchCoordinator.RecordOutcome(this, goal, requestingTask, candidateSha,
             findingRoundFingerprint, batchBasisIdentity, batch, "unavailable", routedReceiptId, decision.Evidence);
         return true;
