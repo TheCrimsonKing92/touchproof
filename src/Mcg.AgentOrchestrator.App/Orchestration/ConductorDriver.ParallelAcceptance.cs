@@ -62,48 +62,45 @@ internal sealed partial class ConductorDriver
         BuildParallelAcceptanceCandidate(goal, policy, slotIndex, integrateMain: true, out reason, out _);
 
     private ConductorParallelAcceptanceCandidate? BuildParallelAcceptanceCandidate(
-        Goal goal,
-        ConductorAutonomyPolicy policy,
-        int slotIndex,
-        bool integrateMain,
-        out string? reason,
-        out ConductorAdvanceResult? integrationOutcome)
+        Goal goal, ConductorAutonomyPolicy policy, int slotIndex, bool integrateMain,
+        out string? reason, out ConductorAdvanceResult? admissionOutcome)
     {
-        integrationOutcome = null;
+        admissionOutcome = null;
+        // Receipt replay (integrateMain: false) already has a gate result.
         reason = ParallelAcceptanceEligibility.GetDeclineReason(goal, policy.GetTransitionDecision(GoalLifecycleState.Verified),
             GetFacts,
-            subject => HasActiveApparatusHold(subject, out _) || HasActiveOwnerReviewHold(subject, out _, out _));
+            subject => HasActiveApparatusHold(subject, out _) || HasActiveOwnerReviewHold(subject, out _, out _) ||
+                (integrateMain && PendingLandingApprovalHold.ReadResult(_executionDirectory, subject, policy,
+                    _parallelAcceptanceAttemptCoordinator.HasLiveAttempt, _resolveAcceptanceHeads, _getLandingFileScopes) is not null));
         if (reason is not null) return null;
 
-        (string? BranchHeadSha, string? MainHeadSha) acceptanceHeads;
+        (string? BranchHeadSha, string? MainHeadSha) heads;
         if (integrateMain && !_parallelAcceptanceAttemptCoordinator.HasLiveAttempt(goal.Id.Value))
         {
             using var mutation = _tryAcquireEvidenceMutationLease(goal, "conductor:pre-acceptance-integration")
                 ?? throw new EvidenceMutationLeaseUnavailableException(
                     $"Unable to acquire the evidence mutation lease for pre-acceptance integration of goal {goal.Id.Value[..8]}.");
-            integrationOutcome = RebaseBeforeAcceptance(goal, goal.Id.Value[..8], policy, applySideEffects: true, out _);
-            if (integrationOutcome is not null)
+            admissionOutcome = RebaseBeforeAcceptance(goal, goal.Id.Value[..8], policy, applySideEffects: true, out _);
+            if (admissionOutcome is not null)
             {
                 reason = CandidateDeclinePreAdmissionIntegration;
                 return null;
             }
-            acceptanceHeads = _resolveAcceptanceHeads(goal);
+            heads = _resolveAcceptanceHeads(goal);
         }
         else
         {
-            acceptanceHeads = _resolveAcceptanceHeads(goal);
+            heads = _resolveAcceptanceHeads(goal);
         }
 
-        if (_soloBaselineRepair?.TryDeclineAdmission(goal, acceptanceHeads.BranchHeadSha, acceptanceHeads.MainHeadSha, out reason) == true) return null;
+        if (_soloBaselineRepair?.TryDeclineAdmission(goal, heads.BranchHeadSha, heads.MainHeadSha, out reason) == true) return null;
         ParallelAcceptanceEligibility.ValidateSlot(goal, slotIndex, _parallelAcceptanceAttemptCoordinator.HasLiveAttempt,
             TryGetActiveEvidenceMutationLease, GetAcceptanceSlotCount);
-
-        return ConductorParallelAcceptanceCandidate.Create(
-            goal,
-            slotIndex,
-            _getLandingFileScopes(goal),
-            acceptanceHeads.BranchHeadSha,
-            acceptanceHeads.MainHeadSha);
+        var scopePaths = _getLandingFileScopes(goal);
+        if (integrateMain && !_parallelAcceptanceAttemptCoordinator.HasLiveAttempt(goal.Id.Value))
+            admissionOutcome = PendingLandingApprovalHold.ReadResult(_executionDirectory, goal, policy, heads, scopePaths);
+        reason = admissionOutcome is null ? null : CandidateDeclineHoldActive;
+        return reason is null ? ConductorParallelAcceptanceCandidate.Create(goal, slotIndex, scopePaths, heads.BranchHeadSha, heads.MainHeadSha) : null;
     }
 
     internal GateReadyCandidateProjectionResult ProjectGateReadyCandidate(

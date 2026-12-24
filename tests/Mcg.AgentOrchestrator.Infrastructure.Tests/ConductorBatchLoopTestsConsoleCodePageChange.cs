@@ -72,4 +72,116 @@ public sealed class ConductorBatchLoopTestsConsoleCodePageChange(ITestOutputHelp
         Assert.Empty(watch.Observe());
         Assert.Empty(readings);
     }
+
+    [Fact]
+    public void Observe_BlockedReadStartsNoSecondReadAndReportsOneFreshChange()
+    {
+        var held = new HeldRead();
+        var watch = new ConductorConsoleCodePageWatch(
+            () => held.Read(call => call == 1 ? (437u, 437u) : (437u, 65001u)),
+            new FrozenReadClock(), held.WaitForCompletion);
+
+        held.Hold = true;
+        try
+        {
+            Assert.Empty(watch.Observe());
+            Assert.Equal(1, held.ExpiredWaits);
+            Assert.Empty(watch.Observe());
+            Assert.Equal(1, held.ExpiredWaits);
+            Assert.Equal(2, held.Reads);
+        }
+        finally
+        {
+            held.ReleaseAndJoin();
+        }
+
+        Assert.Equal("CONSOLE_CODE_PAGE_CHANGED detail=\"input=437->437 output=437->65001\"", Assert.Single(watch.Observe()));
+        Assert.Empty(watch.Observe());
+        Assert.Equal(4, held.Reads);
+    }
+
+    [Fact]
+    public void Startup_BlockedBaselineLetsNextReadingEstablishBaselineSilently()
+    {
+        var held = new HeldRead { Hold = true };
+        ConductorConsoleCodePageWatch watch;
+        try
+        {
+            watch = new ConductorConsoleCodePageWatch(
+                () => held.Read(call => call == 2 ? (437u, 65001u) : (1252u, 65001u)),
+                new FrozenReadClock(), held.WaitForCompletion);
+
+            Assert.Equal(1, held.ExpiredWaits);
+            Assert.Empty(watch.Observe());
+            Assert.Equal(1, held.ExpiredWaits);
+            Assert.Equal(1, held.Reads);
+        }
+        finally
+        {
+            held.ReleaseAndJoin();
+        }
+
+        Assert.Empty(watch.Observe());
+        Assert.Equal("CONSOLE_CODE_PAGE_CHANGED detail=\"input=437->1252 output=65001->65001\"", Assert.Single(watch.Observe()));
+        Assert.Empty(watch.Observe());
+        Assert.Equal(4, held.Reads);
+    }
+
+    private sealed class FrozenReadClock : TimeProvider
+    {
+        public override long GetTimestamp() => 0;
+    }
+
+    private sealed class HeldRead
+    {
+        private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(10);
+        private readonly TaskCompletionSource<Thread> _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _reads;
+
+        internal bool Hold { get; set; }
+        internal int Reads => Volatile.Read(ref _reads);
+        internal int ExpiredWaits { get; private set; }
+
+        internal (uint Input, uint Output) Read(Func<int, (uint Input, uint Output)> freshReading)
+        {
+            var call = Interlocked.Increment(ref _reads);
+            if (!Hold)
+                return freshReading(call);
+
+            _entered.TrySetResult(Thread.CurrentThread);
+            Assert.True(_release.Task.Wait(HangLimit), "The blocked code-page reader was never released.");
+            return (65001, 65001);
+        }
+
+        internal bool WaitForCompletion(ManualResetEventSlim completion, TimeSpan remaining)
+        {
+            if (!Hold)
+            {
+                Assert.True(completion.Wait(HangLimit), "The fresh code-page read did not complete.");
+                return true;
+            }
+
+            Assert.True(_entered.Task.Wait(HangLimit), "The blocked code-page reader did not enter.");
+            var worker = _entered.Task.GetAwaiter().GetResult();
+            Assert.NotSame(Thread.CurrentThread, worker);
+            Assert.True(worker.IsBackground);
+            Assert.False(completion.IsSet);
+            Assert.Equal(TimeSpan.FromMilliseconds(100), remaining);
+            ExpiredWaits++;
+            return false;
+        }
+
+        internal void ReleaseAndJoin()
+        {
+            _release.TrySetResult();
+            if (_entered.Task.IsCompletedSuccessfully)
+            {
+                var worker = _entered.Task.GetAwaiter().GetResult();
+                if (worker != Thread.CurrentThread)
+                    Assert.True(worker.Join(HangLimit), "The blocked code-page reader did not exit after release.");
+            }
+            Hold = false;
+        }
+    }
 }
