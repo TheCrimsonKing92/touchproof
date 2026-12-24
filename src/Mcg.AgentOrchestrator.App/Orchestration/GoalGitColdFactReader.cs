@@ -70,8 +70,9 @@ internal sealed class GoalGitColdFactReader
             var objectIdLength = ReadObjectIdLength(commonDirectory);
             ValidateHead(localDirectory, objectIdLength);
             if (localDirectory != commonDirectory) ValidateHead(commonDirectory, objectIdLength);
-            var packed = ReadPackedRefs(commonDirectory, objectIdLength);
+            // Enumerate loose refs first so concurrent pack-refs cannot move a ref out of both views.
             var loose = ReadLooseGoalPaths(commonDirectory);
+            var packed = ReadPackedRefs(commonDirectory, objectIdLength);
             var goalTips = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var name in packed.Keys.Concat(loose.Keys).Distinct(StringComparer.Ordinal))
             {
