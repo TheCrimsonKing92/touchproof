@@ -1,10 +1,21 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [LiveTreeStructural]
 public sealed class DotnetBuildSlotsHostOnlyClassificationTests
 {
+    private static readonly Assembly RootAssembly = typeof(DotnetBuildSlotsHostOnlyClassificationTests).Assembly;
+    private static readonly Lazy<Assembly> ConductorAssembly = new(() =>
+    {
+        var name = Path.GetFileNameWithoutExtension(DeclaredTestProjectCatalog.ConductorPath);
+        var configuration = RootAssembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
+        var location = TestBuildOutputLocator.Locate(name, configuration, requiredFileName: name + ".dll");
+        Assert.True(location.Directory is not null, string.Join(Environment.NewLine, location.TriedPaths));
+        return Assembly.LoadFrom(Path.Combine(location.Directory, name + ".dll"));
+    });
+
     internal const string HostOnly = "DotnetBuildSlotsHostOnly";
     internal const string Ordinary = "ordinary";
     internal const string BreakawayRequired = "breakaway-required";
@@ -26,7 +37,10 @@ public sealed class DotnetBuildSlotsHostOnlyClassificationTests
     [Fact]
     public void ClassificationMatchesBreakawaySkipAndCurrentExecution()
     {
-        var rows = ReadClassification(InfrastructureTestSupport.FindRepositoryRoot());
+        var root = InfrastructureTestSupport.FindRepositoryRoot();
+        var rows = ReadClassification(root);
+        var check = Assert.Single(AcceptanceGateEngineSettings.Load(root).DeclaredDotnetTestChecks,
+            item => item.Project == DeclaredTestProjectCatalog.ConductorPath);
         var tests = DiscoverTests().ToLookup(test => (test.Class.FullName!, test.Method.Name));
         foreach (var row in rows.Where(row => row.Verdict != HostToolRequired))
         {
@@ -38,7 +52,10 @@ public sealed class DotnetBuildSlotsHostOnlyClassificationTests
                 continue;
             }
 
-            Assert.Equal(requiresBreakaway ? NoRunner : OwnedParentExecution, row.CurrentExecution);
+            var execution = testClass.Assembly == ConductorAssembly.Value
+                ? $"runner=acceptance gate check {check.Name}; parent-job=OwnedProcessGroup.Attach"
+                : OwnedParentExecution;
+            Assert.Equal(requiresBreakaway ? NoRunner : execution, row.CurrentExecution);
             if (!requiresBreakaway)
             {
                 Assert.True(fact.Skip is null ||
@@ -122,7 +139,8 @@ public sealed class DotnetBuildSlotsHostOnlyClassificationTests
     }
 
     internal static IEnumerable<(Type Class, MethodInfo Method, FactAttribute Fact)> DiscoverTests() =>
-        from type in typeof(DotnetBuildSlotsHostOnlyClassificationTests).Assembly.GetTypes()
+        from assembly in new[] { RootAssembly, ConductorAssembly.Value }
+        from type in assembly.GetTypes()
         where !type.IsAbstract
         from method in type.GetMethods()
         let fact = method.GetCustomAttribute<FactAttribute>(inherit: true)
@@ -178,7 +196,7 @@ public sealed class DotnetBuildSlotsHostOnlyClassificationTests
                  current.Name == "get_" + nameof(ConductorLoopHandoffTestConditions.IsWindowsBreakawayPermitted)))
                 return true;
 
-            if (current.DeclaringType?.Assembly == typeof(DotnetBuildSlotsHostOnlyClassificationTests).Assembly)
+            if (current.DeclaringType?.Assembly == RootAssembly || current.DeclaringType?.Assembly == ConductorAssembly.Value)
             {
                 foreach (var target in ReferencedMethods(current))
                     pending.Push(target);

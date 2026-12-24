@@ -21,6 +21,8 @@ internal sealed class DeclaredTestProjectCatalog
         "ProviderEnvironment/Mcg.AgentOrchestrator.Infrastructure.ProviderEnvironment.Tests.csproj";
     internal const string OwnerConsolePath = InfrastructureRoot +
         "OwnerConsole/Mcg.AgentOrchestrator.Infrastructure.OwnerConsole.Tests.csproj";
+    internal const string ConductorPath = InfrastructureRoot +
+        "Conductor/Mcg.AgentOrchestrator.Infrastructure.Conductor.Tests.csproj";
     internal const string StorageRetentionPath = InfrastructureRoot +
         "StorageRetention/Mcg.AgentOrchestrator.Infrastructure.StorageRetention.Tests.csproj";
     internal const string TestSupportPath = "tests/Mcg.AgentOrchestrator.TestSupport/Mcg.AgentOrchestrator.TestSupport.csproj";
@@ -79,6 +81,8 @@ internal sealed class DeclaredTestProjectCatalog
         new(StorageRetentionPath, RepositoryTestProject.StorageRetention, "storage retention tests", "focused changed storage retention tests",
             "storage retention tests", PolicyShardCheck: true, ExtractedInfrastructure: true, PartitionChangedSources: true,
             ShardInputs: AppTests | ShardDependencies.TestSupport),
+        new(ConductorPath, PolicyShardCheck: true, ExtractedInfrastructure: true,
+            ShardInputs: WorkerTests | ShardDependencies.TestSupport),
         new(ExecutionPath, PolicyShardCheck: true, ExtractedInfrastructure: true, ShardInputs: ShardDependencies.Core | ShardDependencies.Execution),
         new("tests/Mcg.TestAnalyzers.Tests/Mcg.TestAnalyzers.Tests.csproj"),
         new("tests/Mcg.ConductorHeapOwnerReport.Tests/Mcg.ConductorHeapOwnerReport.Tests.csproj"),

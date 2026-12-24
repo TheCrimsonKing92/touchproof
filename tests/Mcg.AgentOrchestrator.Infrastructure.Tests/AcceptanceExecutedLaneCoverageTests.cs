@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
@@ -54,9 +55,16 @@ public sealed class AcceptanceExecutedLaneCoverageTests
             Assert.StartsWith("Balanced ", lane.Name, StringComparison.Ordinal);
         }
 
-        var hostHandoffLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
-            lanes, "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorBatchLoopTestsSelfHandoff"));
-        Assert.StartsWith("DotnetBuildSlotsHostOnly ", hostHandoffLane.Name, StringComparison.Ordinal);
+        const string handoff = "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorBatchLoopTestsSelfHandoff";
+        Assert.Empty(AcceptanceLaneMembership.LanesIncluding(lanes, handoff));
+        var conductor = Assert.Single(settings.DeclaredDotnetTestChecks,
+            check => check.Project == DeclaredTestProjectCatalog.ConductorPath);
+        Assert.Equal("conductor tests", conductor.Name);
+        Assert.Equal("mtp", conductor.Runner);
+        Assert.Contains("host:DotnetBuildSlotsHostOnly", conductor.ExclusiveResourceKeys);
+        Assert.Contains("xunit:DotnetBuildSlots", conductor.ExclusiveResourceKeys);
+        var moved = AcceptanceTestClassSourceScanner.ScanProject(root, DeclaredTestProjectCatalog.ConductorPath);
+        Assert.Single(moved, test => test.FullName == handoff);
         (string Class, string Lane)[] movedHandoffClasses =
         [
             ("Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorSelfHandoffPolicyTests", "Balanced "),

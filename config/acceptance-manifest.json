@@ -244,6 +244,26 @@
         ]
       },
       {
+        "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/Mcg.AgentOrchestrator.Infrastructure.Conductor.Tests.csproj",
+        "executablePathTemplate": "bin/{projectName}/{configuration}/{projectName}{executableExtension}",
+        "firewallExecutablePathTemplate": "bin/{projectName}/{configuration}/{projectName}.exe",
+        "arguments": [
+          "{executable}",
+          "--no-ansi",
+          "--progress",
+          "off",
+          "--results-directory",
+          "{resultsDirectory}",
+          "--report-trx",
+          "--report-trx-filename",
+          "{trxFileName}",
+          "--long-running",
+          "120",
+          "--minimum-expected-tests",
+          "1"
+        ]
+      },
+      {
         "project": "tests/Mcg.TestAnalyzers.Tests/Mcg.TestAnalyzers.Tests.csproj",
         "executablePathTemplate": "bin/{projectName}/{configuration}/{projectName}{executableExtension}",
         "firewallExecutablePathTemplate": "bin/{projectName}/{configuration}/{projectName}.exe",
@@ -366,6 +386,14 @@
       "type": "dotnet-test",
       "runner": "mtp",
       "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/StorageRetention/Mcg.AgentOrchestrator.Infrastructure.StorageRetention.Tests.csproj",
+      "arguments": [ "--verbosity", "minimal" ]
+    },
+    {
+      "name": "conductor tests",
+      "type": "dotnet-test",
+      "runner": "mtp",
+      "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/Mcg.AgentOrchestrator.Infrastructure.Conductor.Tests.csproj",
+      "exclusiveResourceKeys": [ "xunit:DotnetBuildSlots", "host:DotnetBuildSlotsHostOnly" ],
       "arguments": [ "--verbosity", "minimal" ]
     },
     {
