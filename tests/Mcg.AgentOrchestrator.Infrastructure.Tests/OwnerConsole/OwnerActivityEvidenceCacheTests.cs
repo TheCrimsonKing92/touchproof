@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -189,6 +190,69 @@ public sealed class OwnerActivityEvidenceCacheTests
         Assert.Equal(2, reads);
     }
 
+    [Fact]
+    public void Resolve_UnchangedFailuresAcrossAllRoutes_PerformsNoMoreContentReads()
+    {
+        using var gate = new GateFixture();
+        gate.WriteFailure("initial failure");
+        var database = Path.Combine(gate.Root, "cohort-acceptance.db");
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = database, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE cohort_receipts(receipt_id TEXT, failed_checks_json TEXT,
+                    gate_test_result_paths_json TEXT, attributed_members_json TEXT);
+                INSERT INTO cohort_receipts VALUES ('one','[]',$paths,'[]');
+                """;
+            command.Parameters.AddWithValue("$paths", JsonSerializer.Serialize(new[] { gate.ResultPath }));
+            command.ExecuteNonQuery();
+        }
+
+        var reads = 0;
+        var receipt = new OwnerActivityEvidenceReader(database, () => reads++);
+        var joint = new OwnerJointGateEvidenceStore(new OwnerJointGateFailureEvidence(gate.Root).Observe, TimeProvider.System);
+        var loader = new OwnerActivityEvidenceLoader(item => joint.Read(item, receipt.Read(item)), gate.Observe);
+        OwnerConductEvent[] events = [GateFixture.Event("acceptance"), GateFixture.Event("canary-gate"), Item("one")];
+        var first = loader.Resolve(events);
+        Assert.All(events, item => Assert.Equal("GateTests.Fails: initial failure", first[item]?.FirstFailure));
+        Assert.Equal(2, gate.Parses);
+        Assert.Equal(2, reads);
+        var second = loader.Resolve(events);
+        Assert.All(events, item => Assert.Same(first[item], second[item]));
+        Assert.Equal(2, gate.Reads);
+        Assert.Equal(2, gate.Parses);
+        Assert.Equal(2, reads);
+
+        gate.WriteFailure("updated receipt failure");
+        Assert.Equal("GateTests.Fails: updated receipt failure", loader.Resolve([events[2]])[events[2]]?.FirstFailure);
+        Assert.Equal(4, reads);
+    }
+
+    [Fact]
+    public void Resolve_ReceiptlessTrain_ReusesAbsenceUntilResultAppears()
+    {
+        using var gate = new GateFixture();
+        var observations = 0;
+        var joint = new OwnerJointGateFailureEvidence(gate.Root);
+        var store = new OwnerJointGateEvidenceStore(item =>
+        {
+            observations++;
+            return joint.Observe(item);
+        }, TimeProvider.System);
+        var loader = new OwnerActivityEvidenceLoader(item => store.Read(item), gate.Observe);
+        var item = new OwnerConductEvent(default, "acceptance-cohort", null, "outcome=failed kind=train identity=t1");
+        Assert.Null(loader.Resolve([item])[item]);
+        Assert.Null(loader.Resolve([item])[item]);
+        Assert.Equal(1, observations);
+        var directory = Directory.CreateDirectory(Path.Combine(gate.Root, "merge-train-evidence", "t1"));
+        gate.WriteFailure("late failure");
+        File.Copy(gate.ResultPath, Path.Combine(directory.FullName, "late.trx"));
+        Assert.Equal("GateTests.Fails: late failure", loader.Resolve([item])[item]?.FirstFailure);
+        Assert.Equal(2, observations);
+    }
+
     private static OwnerConductEvent Item(string receipt, string extra = "") =>
         new(DateTimeOffset.UnixEpoch, "acceptance-cohort", "goal",
             $"outcome=failed result=failed receipt={receipt} {extra}");
@@ -198,6 +262,8 @@ public sealed class OwnerActivityEvidenceCacheTests
         private readonly string _root = SharedTestSupport.CreateTempDirectory();
         private readonly OwnerActivityEvidenceLoader _loader;
 
+        internal string Root => _root;
+        internal Func<OwnerConductEvent, OwnerJointGateEvidenceStore.Observation> Observe { get; }
         internal string Attempts => Path.Combine(_root, "acceptance-gate-attempts");
         internal string Attempt => Path.Combine(Attempts, "11111111-full");
         internal string ResultPath => Path.Combine(Attempt, "failure.trx");
@@ -215,16 +281,20 @@ public sealed class OwnerActivityEvidenceCacheTests
                 Parses++;
                 return (readTrx ?? AcceptanceTrxFailureReader.Read)(path);
             });
-            _loader = new OwnerActivityEvidenceLoader(null, item =>
+            Observe = item =>
             {
                 Reads++;
                 return reader.Observe(item);
-            });
+            };
+            _loader = new OwnerActivityEvidenceLoader(null, Observe);
         }
+
+        internal static OwnerConductEvent Event(string eventKind) =>
+            new(DateTimeOffset.UnixEpoch, eventKind, "11111111", "result=failed attempt=a1");
 
         internal OwnerActivityTestEvidence? Resolve(string eventKind = "acceptance")
         {
-            var item = new OwnerConductEvent(DateTimeOffset.UnixEpoch, eventKind, "11111111", "result=failed attempt=a1");
+            var item = Event(eventKind);
             return _loader.Resolve([item])[item];
         }
 
