@@ -1413,7 +1413,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         return new PreReviewEvidenceRelaunchProvenance(prior.AttemptId, prior.Outcome, prior.BranchHeadSha,
             !string.IsNullOrWhiteSpace(prior.BranchHeadSha) && !string.IsNullOrWhiteSpace(candidate.BranchHeadSha) &&
                 string.Equals(prior.BranchHeadSha, candidate.BranchHeadSha, StringComparison.OrdinalIgnoreCase),
-            SameFocusedEvidenceRequest(prior, focusedEvidenceRequest, requestContext), trigger,
+            // Candidate and baseline launches can select the same tests on the same candidate.
+            SameFocusedEvidenceRequest(prior, focusedEvidenceRequest, requestContext) &&
+                prior.RunsFocusedEvidenceBaselineArm == (requestContext?.RunBaselineArm ?? false), trigger,
             PreReviewEvidenceRelaunchProvenance.Classify(prior, evidence, IsTerminalWithoutRunOutcome(prior.Outcome)));
     }
 

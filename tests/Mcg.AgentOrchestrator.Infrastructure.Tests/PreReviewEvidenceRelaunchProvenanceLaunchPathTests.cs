@@ -146,6 +146,30 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void IdenticalRelaunch_SwitchingArmsAllowsOneRepeatOnNewArm(bool runBaseline)
+    {
+        using var harness = new RetainedHarness();
+        harness.Context = harness.Context with { RunBaselineArm = !runBaseline };
+        harness.CompleteIdenticalRelaunch();
+
+        harness.Context = harness.Context with { RunBaselineArm = runBaseline };
+        var switched = harness.Evaluate();
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, switched.Kind);
+        Assert.False(switched.Attempt.RelaunchProvenance!.SameFocusedEvidenceRequest);
+        harness.CompleteAndReconcile();
+
+        var repeat = harness.Evaluate();
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, repeat.Kind);
+        Assert.True(repeat.Attempt.RelaunchProvenance!.SameFocusedEvidenceRequest);
+        harness.CompleteAndReconcile();
+
+        Assert.Equal("identical-relaunch-refused", harness.Evaluate().TerminalReason);
+        Assert.Equal(4, harness.Executions);
+    }
+
+    [Theory]
     [InlineData("apparatus")]
     [InlineData("zero-executed")]
     [InlineData("no-identities")]
