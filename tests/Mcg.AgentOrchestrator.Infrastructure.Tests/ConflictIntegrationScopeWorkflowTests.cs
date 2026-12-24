@@ -176,6 +176,101 @@ public sealed class ConflictIntegrationScopeWorkflowTests
         Assert.Equal(GoalOperationStatus.Completed, fixture.Base.Entry.Status);
     }
 
+    [Fact]
+    public async Task PendingAdoptionWithMovedMain_RetiresRoundAndAppliesSuccessorScope()
+    {
+        using var fixture = new IntegrationScopeFixture();
+        var git = fixture.Base.GitFixture;
+        var goal = fixture.Goal;
+        var task = fixture.Base.Developer;
+        var owner = fixture.Owner;
+        var oldRoundId = fixture.RoundId;
+        var oldIdentityApproval = fixture.Intent();
+        Assert.Equal(OperatorIntentStatus.Applied, (await fixture.Apply(fixture.Intent(paths: ["src/Unused.cs"]))).Status);
+        Assert.True(owner.IntegrateMainBeforeDeveloperDispatch(goal).CanDispatch);
+        var oldCandidate = fixture.Base.Resolve(outside: true);
+        PassVerification(fixture.Kernel, goal, task, hasCommittedChanges: true);
+        Assert.NotNull(owner.Validate(goal));
+
+        var oldWait = Assert.Single(fixture.Kernel.HumanInputRequests.Where(item => !item.IsCompleted));
+        Assert.Contains($"integration-scope {goal.Id.Value} {oldRoundId} {git.OriginalHead} {git.MainHead}", oldWait.Question);
+        Assert.Equal(GoalOperationStatus.Begin, fixture.Base.Entry.Status);
+        Assert.Equal(WorkTaskStatus.Completed, task.Status);
+        using var pending = JsonDocument.Parse(fixture.Base.Entry.Detail!);
+        Assert.True(pending.RootElement.GetProperty("Admitted").GetBoolean());
+        var admission = pending.RootElement.GetProperty("Admission");
+        Assert.Equal(task.DispatchHistory.Count, admission.GetProperty("DispatchOrdinal").GetInt32());
+        Assert.Equal(task.LatestRetryAt, admission.GetProperty("RetryAt").GetDateTimeOffset());
+        var preservedRef = pending.RootElement.GetProperty("Adoption").GetProperty("PreservedRef").GetString()!;
+
+        File.WriteAllText(Path.Combine(git.Repository, "src/MainLater.cs"), "later main\n");
+        Commit(git.Repository, "Advance main while adoption is pending");
+        var newMain = Git(git.Repository, "rev-parse", "HEAD").Trim();
+        Assert.NotEqual(git.MainHead, newMain);
+        // Hold downstream stages while the driver reconciles the open round.
+        var driver = MakeDriver(getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true, IsBlocked: true),
+            dispatchAndStart: _ => throw new InvalidOperationException("Scope reconciliation should not dispatch a worker."),
+            executionDirectory: git.Repository);
+        driver.ConfigureDeveloperCompletionStructuralPreflightRetry(fixture.Kernel, fixture.Reload());
+        driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative);
+
+        Assert.True(oldWait.IsCompleted);
+        Assert.Contains("no path authority transferred", oldWait.Answer);
+        Assert.Equal(HumanInputAnswerOrigin.Worker, oldWait.AuthoritativeAnswer!.Origin);
+        Assert.Equal(GoalOperationStatus.Failed, fixture.Base.Entry.Status);
+        Assert.Equal(oldRoundId, fixture.RoundId);
+        using var retired = JsonDocument.Parse(fixture.Base.Entry.Detail!);
+        Assert.True(retired.RootElement.GetProperty("MainDriftRetired").GetBoolean());
+        Assert.Contains(goal.Timeline, evt => evt.Message.StartsWith(
+            $"conflict-round-main-drift round={oldRoundId} main={git.MainHead} current={newMain}", StringComparison.Ordinal));
+        git.AssertRestored();
+        Assert.Equal(oldCandidate, Git(git.Worktree, "rev-parse", preservedRef).Trim());
+
+        // Use the same recording entry point as landing and main-drift routing.
+        var recorded = owner.TryRecord(goal);
+        Assert.True(recorded.Started, recorded.Detail);
+        var successorId = fixture.RoundId;
+        Assert.NotEqual(oldRoundId, successorId);
+        using var successor = JsonDocument.Parse(fixture.Base.Entry.Detail!);
+        Assert.Equal(git.OriginalHead, successor.RootElement.GetProperty("OriginalHead").GetString());
+        Assert.Equal(newMain, successor.RootElement.GetProperty("MainSha").GetString());
+        Assert.Equal(JsonValueKind.Null, successor.RootElement.GetProperty("Admission").ValueKind);
+        Assert.Equal(JsonValueKind.Null, successor.RootElement.GetProperty("ScopeDecisions").ValueKind);
+        Assert.Equal(JsonValueKind.Null, successor.RootElement.GetProperty("Adoption").ValueKind);
+
+        Assert.True(owner.IntegrateMainBeforeDeveloperDispatch(goal).CanDispatch);
+        Assert.Equal(newMain, Git(git.Worktree, "rev-parse", "MERGE_HEAD").Trim());
+        var newCandidate = fixture.Base.Resolve(outside: true);
+        PassVerification(fixture.Kernel, goal, task, hasCommittedChanges: true);
+        Assert.NotNull(owner.Validate(goal));
+        var successorWait = Assert.Single(fixture.Kernel.HumanInputRequests.Where(item => !item.IsCompleted));
+        Assert.Equal("integration-scope:" + successorId, successorWait.QuestionFingerprint);
+        var command = successorWait.Question.Split('\n').Single(line => line.StartsWith(
+            "To adopt the candidate, use integration-scope ", StringComparison.Ordinal))
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var verbIndex = Array.IndexOf(command, "integration-scope");
+        var identity = command[(verbIndex + 1)..(verbIndex + 5)];
+        Assert.Equal(new[] { goal.Id.Value, successorId, git.OriginalHead, newMain }, identity);
+        Assert.Equal("approve", command[verbIndex + 5]);
+        Assert.Equal("--path", command[verbIndex + 6]);
+        var request = new IntegrationScopeAuthorization(identity[0], identity[1], identity[2], identity[3],
+            IntegrationScopeAction.Approve, [command[verbIndex + 7].Trim('\'')], "Adopt the rechecked candidate");
+        var successorApproval = fixture.Intent() with
+        {
+            PayloadJson = JsonSerializer.Serialize(request, OperatorIntentJson.Options)
+        };
+        Assert.Equal(OperatorIntentStatus.Rejected, (await fixture.Apply(oldIdentityApproval)).Status);
+        Assert.False(successorWait.IsCompleted);
+        Assert.Equal(OperatorIntentStatus.Applied, (await fixture.Apply(successorApproval)).Status);
+        Assert.True(successorWait.IsCompleted);
+        Assert.Equal(GoalOperationStatus.Completed, fixture.Base.Entry.Status);
+        Assert.Equal(newCandidate, Git(git.Worktree, "rev-parse", "HEAD").Trim());
+        Assert.Equal(oldCandidate, Git(git.Worktree, "rev-parse", preservedRef).Trim());
+        using var adopted = JsonDocument.Parse(fixture.Base.Entry.Detail!);
+        var decision = Assert.Single(adopted.RootElement.GetProperty("ScopeDecisions").EnumerateArray());
+        Assert.Equal(successorApproval.Id, decision.GetProperty("IntentId").GetString());
+    }
+
     private static TaskProcessRecord StartAttempt(IntegrationScopeFixture fixture)
     {
         var task = fixture.Base.Developer;

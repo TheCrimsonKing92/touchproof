@@ -323,24 +323,31 @@ internal sealed partial class ConductorConflictIntegration
             normalized.StartsWith(entry + "/", StringComparison.OrdinalIgnoreCase));
     }
 
-    private DeveloperBranchIntegrationResult RequireScope(Goal goal, Round round)
+    private DeveloperBranchIntegrationResult RequireScope(Goal goal, string worktree, Round round)
     {
         var save = !round.ScopeRequired || round.RoundId is null;
         round = round with { RoundId = round.RoundId ?? Guid.NewGuid().ToString("N"), ScopeRequired = true };
         if (save) Save(goal, round, GoalOperationStatus.Begin);
         var question = ScopeQuestion(goal, round);
-        RaiseScopeWait(goal, round, question);
-        return new(DeveloperBranchIntegrationStatus.Failed, question, round.ConflictPaths);
+        var published = RaiseScopeWait(goal, worktree, round, question);
+        return new(DeveloperBranchIntegrationStatus.Failed,
+            published ? question : "Conductor integration round retired before scope confirmation.", round.ConflictPaths);
     }
 
-    private void RaiseScopeWait(Goal goal, Round round, string question)
+    private bool RaiseScopeWait(Goal goal, string worktree, Round round, string question)
     {
+        if (RetireStaleRound(goal, worktree, "scope-publish", round, requireCurrentMain: true) is null)
+        {
+            ReconcileScopeRequirements(goal);
+            return false;
+        }
         kernel.RequestHumanInputDeduplicated(goal.Id, null, question, kind: HumanWaitKind.Other,
             isAutoDefaultable: false, isDismissible: false,
             questionFingerprint: ScopeRequirementPrefix + round.RoundId,
             blockerFingerprint: ScopeRequirementPrefix + round.RoundId + ":" +
                 (round.Adoption is { } adoption ? "adopt:" + adoption.CandidateSha :
                     round.ScopeDecisions?.LastOrDefault()?.IntentId ?? "initial"), recordDuplicateSuppression: false);
+        return true;
     }
 
     private static string ScopeQuestion(Goal goal, Round round) =>
@@ -351,10 +358,17 @@ internal sealed partial class ConductorConflictIntegration
     {
         var pending = kernel.HumanInputRequests.Where(item => item.GoalId == goal.Id && !item.IsCompleted &&
             IsScopeRequirement(item)).ToArray();
-        if (pending.Length == 0) return;
+        var round = OpenRound(goal);
+        // Adoption may have been recorded before its wait was published.
+        // Other rounds without a wait are still handled by dispatch and validation.
+        if (pending.Length == 0 && round?.Adoption is null) return;
         var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
-        var round = worktree is not null && Directory.Exists(worktree)
-            ? RetireStaleRound(goal, worktree, "scope-reconcile") : OpenRound(goal);
+        if (round is not null && worktree is not null && Directory.Exists(worktree))
+        {
+            var hasPublishedWait = pending.Any(item => item.QuestionFingerprint == ScopeRequirementPrefix + round.RoundId);
+            round = RetireStaleRound(goal, worktree, "scope-reconcile", round, requireCurrentMain: hasPublishedWait);
+        }
+        if (pending.Length == 0) return;
         var entries = GoalOperationJournal.Read(executionDirectory, goal.Id).Entries
             .Where(item => item.Operation == OperationName).ToArray();
         var latestId = entries.LastOrDefault() is { } latest ? ReadRound(latest).RoundId : null;
