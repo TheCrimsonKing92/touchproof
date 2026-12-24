@@ -12,7 +12,8 @@ internal sealed record PlannerBriefAmendmentRequest(
     private const int MaxScopeCandidates = 5;
 
     internal static HumanInputDirectiveParseResult? TryParse(
-        IReadOnlyList<string> lines, Func<string, IReadOnlyList<string>?>? trackedFileLookup = null)
+        IReadOnlyList<string> lines, Func<string, IReadOnlyList<string>?>? trackedFileLookup = null,
+        string? briefText = null)
     {
         var amendments = lines.Select(line => line.Trim())
             .Where(line => line.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -21,7 +22,7 @@ internal sealed record PlannerBriefAmendmentRequest(
         var indexes = new HashSet<int>();
         foreach (var amendment in amendments)
         {
-            var parsed = ParseLine(amendment, trackedFileLookup, out var index);
+            var parsed = ParseLine(amendment, trackedFileLookup, briefText, out var index);
             if (parsed.IsMalformed) return parsed;
             if (!indexes.Add(index))
                 return Malformed($"criterion_index {index.ToString(CultureInfo.InvariantCulture)} appears on more than one amendment line; emit at most one amendment line per criterion");
@@ -31,7 +32,8 @@ internal sealed record PlannerBriefAmendmentRequest(
     }
 
     private static HumanInputDirectiveParseResult ParseLine(
-        string amendment, Func<string, IReadOnlyList<string>?>? trackedFileLookup, out int criterionIndex)
+        string amendment, Func<string, IReadOnlyList<string>?>? trackedFileLookup,
+        string? briefText, out int criterionIndex)
     {
         criterionIndex = 0;
         try
@@ -74,16 +76,12 @@ internal sealed record PlannerBriefAmendmentRequest(
                 }
             }
             var payload = new PlannerBriefAmendmentPayload(index, 0, proposed, kind);
-            var scopeEntries = PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(payload);
-            var bareEntries = scopeEntries?.Where(entry => entry.IndexOfAny(['/', '\\']) < 0).ToArray() ?? [];
-            if (bareEntries.Length > 0 && trackedFileLookup is null)
-                return Malformed($"proposed_text lists Scope entries without a directory ({string.Join(", ", bareEntries)}); " +
-                    RestateScopePaths);
-
+            var bareEntries = PlannerBriefAmendmentBriefEditor.ReadScopeEntryMatches(payload)?
+                .Where(match => match.Entry.IndexOfAny(['/', '\\']) < 0).ToArray() ?? [];
             var request = new PlannerBriefAmendmentRequest(index, defect, evidence, proposed, fallback, kind);
             var parsed = bareEntries.Length == 0
                 ? request.ToDirective()
-                : request.ResolveScopeEntries(payload, bareEntries, trackedFileLookup!);
+                : request.ResolveScopeEntries(payload, bareEntries, trackedFileLookup, briefText);
 
             criterionIndex = index;
             return parsed;
@@ -95,17 +93,38 @@ internal sealed record PlannerBriefAmendmentRequest(
     }
 
     private HumanInputDirectiveParseResult ResolveScopeEntries(
-        PlannerBriefAmendmentPayload payload, string[] bareEntries, Func<string, IReadOnlyList<string>?> trackedFileLookup)
+        PlannerBriefAmendmentPayload payload, PlannerBriefAmendmentBriefEditor.ScopeEntryMatch[] bareEntries,
+        Func<string, IReadOnlyList<string>?>? trackedFileLookup, string? briefText)
     {
+        var declared = Kind == PlannerBriefAmendmentKind.ScopeGrant && briefText is not null
+            ? PlannerScopeGrantRecordCheck.ReadDeclaredPaths(briefText).ToHashSet(PlannerBriefAmendmentBriefEditor.ScopePathComparer)
+            : null;
+        bool IsDeclared(string entry) => declared?.Contains(PlannerBriefAmendmentBriefEditor.NormalizeScopePath(entry)) == true;
+        if (trackedFileLookup is null)
+        {
+            var missing = bareEntries.Select(match => match.Entry).Where(entry => !IsDeclared(entry)).ToArray();
+            if (missing.Length > 0)
+                return Malformed($"proposed_text lists Scope entries without a directory ({string.Join(", ", missing)}); " +
+                    RestateScopePaths);
+        }
+
         var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
         var resolutionLines = new List<string>();
-        var unresolved = new List<string>();
-        foreach (var entry in bareEntries.Distinct(StringComparer.Ordinal))
+        var unresolved = new List<(string Detail, string Source)>();
+        foreach (var match in bareEntries.DistinctBy(match => match.Entry, StringComparer.Ordinal))
         {
-            var candidates = trackedFileLookup(entry)?.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            var entry = match.Entry;
+            if (IsDeclared(entry))
+            {
+                resolved.Add(entry, "./" + entry);
+                resolutionLines.Add($"Scope entry {entry} resolved to ./{entry} (declared in Scope)");
+                continue;
+            }
+
+            var candidates = trackedFileLookup?.Invoke(entry)?.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             if (candidates is not { Length: 1 })
             {
-                unresolved.Add($"{entry}: {DescribeScopeCandidates(candidates)}");
+                unresolved.Add(($"{entry}: {DescribeScopeCandidates(candidates)}", match.Source));
                 continue;
             }
 
@@ -119,7 +138,7 @@ internal sealed record PlannerBriefAmendmentRequest(
         if (unresolved.Count > 0)
             return Kind == PlannerBriefAmendmentKind.ScopeGrant
                 ? new(null, PlannerScopeGrantRecordCheck.DescribeUnresolvedEntries(CriterionIndex, unresolved))
-                : Malformed($"proposed_text lists unresolved Scope entries ({string.Join("; ", unresolved)}); " + RestateScopePaths);
+                : Malformed($"proposed_text lists unresolved Scope entries ({string.Join("; ", unresolved.Select(item => item.Detail))}); " + RestateScopePaths);
 
         var rewritten = this with { ProposedText = PlannerBriefAmendmentBriefEditor.RewriteScopeEntries(payload, resolved) };
         return rewritten.ToDirective(resolutionLines);
