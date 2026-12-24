@@ -30,7 +30,7 @@ internal static class HeavyFixtureGitLaunchBoundCheck
         },
         new("AcceptanceCohortWorkflowTestsMergeTrain", 1042, 20),
         new("PullRequestTrunkDriftTests", 959, 20),
-        new("CliCommandTestsTerminalSweepCommands", 930, 59)
+        new("CliCommandTestsTerminalSweepCommands", 930, 55)
     });
 
     internal static AcceptanceCheckResult? Evaluate(IEnumerable<AcceptanceCheckResult> checks)

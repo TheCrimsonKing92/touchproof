@@ -12,7 +12,8 @@ internal static class LaunchBudgetGuardClasses
         new("HeavyFixtureGitLaunchReductionTests", "Enforce measured git launch baselines across heavy fixture rows."),
         new("MergeTrainWorkspaceGitLaunchBudgetTests", "Pin per-verb git launch counts across merge-train workspace operations."),
         new("GoalWorktreeEnsureLaunchBudgetTests", "Pin the total git launches for goal worktree creation and reuse."),
-        new("CliCommandTestsTerminalSweepCommands", "Pin cold terminal sweep git launches and verify the conductor enables in-process facts.")
+        new("CliCommandTestsTerminalSweepCommands", "Pin batched terminal sweep git launches and verify sweep spawn telemetry."),
+        new("CliCommandTestsTerminalSweepColdFacts", "Pin cold terminal sweep git launches and verify the conductor enables in-process facts.")
     ]);
 
     internal static IEnumerable<string> Select(IReadOnlyList<string> changedFiles,
