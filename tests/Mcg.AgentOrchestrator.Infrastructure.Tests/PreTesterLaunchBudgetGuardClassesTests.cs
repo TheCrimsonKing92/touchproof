@@ -15,8 +15,7 @@ public sealed class PreTesterLaunchBudgetGuardClassesTests : IDisposable
         BudgetClass,
         nameof(HeavyFixtureGitLaunchReductionTests),
         nameof(MergeTrainWorkspaceGitLaunchBudgetTests),
-        nameof(GoalWorktreeEnsureLaunchBudgetTests),
-        nameof(CliCommandTestsTerminalSweepCommands)
+        nameof(GoalWorktreeEnsureLaunchBudgetTests)
     ];
     private readonly string _root = ConductorDriverTests.CreateTempDirectory();
     private readonly List<string> _lines = [];

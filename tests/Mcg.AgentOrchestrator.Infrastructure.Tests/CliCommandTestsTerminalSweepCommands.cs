@@ -8,7 +8,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 
-[LiveTreeStructural]
 public sealed class CliCommandTestsTerminalSweepCommands(WorktreeSetupTemplate setupTemplate)
     : CliCommandTestBase, IClassFixture<WorktreeSetupTemplate>
 {
