@@ -18,10 +18,10 @@ internal static class PlannerBriefAmendmentBriefEditor
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex ScopePathToken = new(ListedPath);
     private static readonly Regex GrantPrefix = new(
-        @"^\s*(?:[-+*]\s+)?(?:(?:add(?:\s+(?:(?:these\s+)?files?\s+)?to\s+(?:the\s+)?scope)?|" +
+        @"^\s*(?:[-+*]\s+)?(?:(?:(?:also\s+)?add(?:\s+(?:(?:these\s+)?files?\s+)?to\s+(?:the\s+)?scope)?|" +
         // Older saved grants use the "Unchanged criterion text" introduction.
         @"scope\s+(?:also\s+)?(?:adds?|additions?)|scope|unchanged criterion text; scope additionally authorizes a minimal edit to)" +
-        @"(?:\s*[:–—-]\s*|\s+))?",
+        @"(?:\s*:\s*|\s+[–—-]\s+|\s+))?",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex GrantSeparator = new(@"\G\s*(?:,\s*(?:and\s+)?|\band\s+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

@@ -38,6 +38,17 @@ public sealed class PlannerScopeGrantEntryReadingTests
     }
 
     [Xunit.Theory]
+    [Xunit.InlineData("Also add `tests/X.cs` to Scope.", "tests/X.cs")]
+    [Xunit.InlineData("Also add to Scope: tests/X.cs (see Other.cs)", "tests/X.cs")]
+    [Xunit.InlineData("- scope-notes.md", "scope-notes.md")]
+    [Xunit.InlineData("add-ons/X.cs", "add-ons/X.cs")]
+    [Xunit.InlineData("Scope - tests/X.cs", "tests/X.cs")]
+    public void Grant_prefix_preserves_the_first_path(string proposal, string expected)
+    {
+        Xunit.Assert.Equal(expected, Xunit.Assert.Single(Entries(proposal)));
+    }
+
+    [Xunit.Theory]
     [Xunit.InlineData("(keeps NewRoot.md in sync)")]
     [Xunit.InlineData("for NewRoot.md and Other.cs")]
     [Xunit.InlineData("because NewRoot.md, Other.cs")]
