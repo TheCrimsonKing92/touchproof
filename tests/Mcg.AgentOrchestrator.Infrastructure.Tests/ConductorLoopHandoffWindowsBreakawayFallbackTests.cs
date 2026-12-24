@@ -3,16 +3,14 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection("DotnetBuildSlotsHostOnly")]
-[Trait("Category", "LocalHostOnly")]
-[Xunit.Trait("Isolation", "DotnetBuildSlotsHostOnly")]
-public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffBreakawayFallback(ITestOutputHelper output)
+[Xunit.Collection(TestCollections.ProcessSpawning)]
+[Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
+public sealed class ConductorLoopHandoffWindowsBreakawayFallbackTests(ITestOutputHelper output)
     : ConductorBatchLoopTests(output)
 {
     public static bool IsWindows => OperatingSystem.IsWindows();
     private const uint Breakaway = 0x01000000;
 
-    [Trait("Category", "LocalHostOnly")]
     [Fact(Skip = "Requires Windows native process creation.", SkipUnless = nameof(IsWindows))]
     public void BreakawayDeniedRetriesOnceWithoutBreakaway()
     {
@@ -69,11 +67,9 @@ public sealed class DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffBr
         }
     }
 
-    [Trait("Category", "LocalHostOnly")]
     [Fact(Skip = "Requires Windows native process creation.", SkipUnless = nameof(IsWindows))]
     public void OtherNativeErrorsAreNotRetried() => AssertFailedLaunch(2, 1);
 
-    [Trait("Category", "LocalHostOnly")]
     [Fact(Skip = "Requires Windows native process creation.", SkipUnless = nameof(IsWindows))]
     public void DeniedFallbackFailureRemovesOutputFiles() => AssertFailedLaunch(5, 2);
 

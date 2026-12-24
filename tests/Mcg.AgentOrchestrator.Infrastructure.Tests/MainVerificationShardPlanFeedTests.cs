@@ -552,8 +552,8 @@ public sealed class MainVerificationShardPlanFeedTests
         internal static IReadOnlyList<string> IncidentHostOnlyClasses { get; } =
         [
             typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyHandleProbe).FullName!,
-            typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffStdout).FullName!,
-            typeof(DotnetBuildEnvironmentManagerTestsLocalHostOnlyLoopHandoffSuppressionFailure).FullName!,
+            typeof(ConductorLoopHandoffWindowsStdoutInheritanceTests).FullName!,
+            typeof(ConductorLoopHandoffWindowsSuppressionFailureTests).FullName!,
         ];
         private readonly ConductorVerbStartTests.Fixture _root = new();
         private readonly List<(string Path, Guid Id)> _launches = [];
