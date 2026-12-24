@@ -168,5 +168,3 @@ internal static class TestHangGuard
         }
     }
 }
-
-internal sealed class TestHangGuardExpiredException(string message) : Exception(message);

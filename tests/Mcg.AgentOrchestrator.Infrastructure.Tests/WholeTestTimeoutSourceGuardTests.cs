@@ -137,7 +137,7 @@ public sealed class WholeTestTimeoutSourceGuardTests
     public void HangGuardDoesNotUseFixedDurationTaskWaits()
     {
         var path = Path.Combine(InfrastructureTestSupport.FindRepositoryRoot(), "tests",
-            "Mcg.AgentOrchestrator.Infrastructure.Tests", "TestHangGuard.cs");
+            "Mcg.AgentOrchestrator.TestSupport", "TestHangGuard.cs");
         Assert.True(File.Exists(path), $"Hang guard source missing: {path}");
         var source = File.ReadAllText(path);
         var methods = CSharpSyntaxTree.ParseText(source).GetRoot().DescendantNodes()

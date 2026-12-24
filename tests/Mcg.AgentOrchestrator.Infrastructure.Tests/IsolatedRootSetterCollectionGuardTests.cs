@@ -26,7 +26,12 @@ public sealed class IsolatedRootSetterCollectionGuardTests
             .Select(element => (string?)element.Attribute("Include")).OfType<string>()
             .Select(path => Path.GetFullPath(Path.Combine(project, path.Replace('\\', Path.DirectorySeparatorChar))));
         var compilation = ProjectSourceCompilationCache.Get(repository);
-        Assert.Equal(files.Concat(includes).Distinct(StringComparer.OrdinalIgnoreCase),
+        var candidates = files.Concat(includes).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(path => snapshot.GetSyntaxTree(path)).ToArray();
+        var selected = ReachableSourceTreeSelector.Select(candidates);
+        Assert.NotEmpty(selected);
+        Assert.True(selected.Count < candidates.Length, $"Selected {selected.Count} of {candidates.Length} project trees.");
+        Assert.Equal(selected.Select(tree => tree.FilePath),
             ProjectSourceCompilationCache.GetProjectTreePaths(compilation));
         var result = IsolatedRootSetterCollectionScanner.Scan(compilation, requireFixtureExemption: true);
         Assert.True(result.SetterCount > 0, "No direct isolated-root setter sites were scanned.");
@@ -42,6 +47,173 @@ public sealed class IsolatedRootSetterCollectionGuardTests
             var attribute = type!.GetCustomAttributes(inherit: true).OfType<Xunit.v3.ICollectionAttribute>().SingleOrDefault();
             Assert.Equal(collectionName, attribute?.Type is { } definitionType ? "type:" + definitionType.FullName : attribute?.Name);
         }
+    }
+
+    [Fact]
+    public void Narrowed_project_compilation_scans_like_all_trees_and_drops_unrelated_trees()
+    {
+        const string setter = """Environment.SetEnvironmentVariable("MCG_DOTNET_ISOLATED_ROOT", null);""";
+        SyntaxTree[] trees =
+        [
+            CSharpSyntaxTree.ParseText($$"""
+                public class IsolatedDotnetRootFixture { public void Dispose() { {{setter}} } }
+                """, path: "Exempt.cs"),
+            CSharpSyntaxTree.ParseText($$"""
+                public static class ReachRootHelper { public static void ResetRoot() { {{setter}} } }
+                """, path: "Helper.cs"),
+            CSharpSyntaxTree.ParseText("""
+                [Collection("ReachSerialLane")]
+                public class ReachHelperProbe { [Fact] public void Run() => ReachBridge.Restore(); }
+                """, path: "HelperProbe.cs"),
+            CSharpSyntaxTree.ParseText("""
+                public static class ReachBridge { public static void Restore() => ReachRootHelper.ResetRoot(); }
+                """, path: "Bridge.cs"),
+            CSharpSyntaxTree.ParseText($$"""
+                public abstract class ReachRootBase { protected ReachRootBase() { {{setter}} } }
+                """, path: "Base.cs"),
+            CSharpSyntaxTree.ParseText("""
+                [Collection("ReachParallelLane")]
+                public class ReachBaseProbe : ReachRootBase { [Fact] public void Run() {} }
+                """, path: "BaseProbe.cs"),
+            CSharpSyntaxTree.ParseText($$"""
+                public class ReachRootFixture : IDisposable { public void Dispose() { {{setter}} } }
+                """, path: "Fixture.cs"),
+            CSharpSyntaxTree.ParseText("""
+                [Collection("ReachSerialLane")]
+                public class ReachFixtureProbe : IClassFixture<ReachRootFixture> { [Fact] public void Run() {} }
+                """, path: "FixtureProbe.cs"),
+            CSharpSyntaxTree.ParseText($$"""
+                public class ReachLaneFixture : IDisposable { public void Dispose() { {{setter}} } }
+                """, path: "LaneFixture.cs"),
+            CSharpSyntaxTree.ParseText("""
+                [CollectionDefinition("ReachSerialLane", DisableParallelization = true)] public class ReachSerialDefinition {}
+                """, path: "SerialDefinition.cs"),
+            CSharpSyntaxTree.ParseText("""
+                [CollectionDefinition("ReachParallelLane")] public class ReachParallelDefinition {}
+                [CollectionDefinition("ReachFixtureLane", DisableParallelization = true)]
+                public class ReachFixtureDefinition : ICollectionFixture<ReachLaneFixture> {}
+                """, path: "Definitions.cs"),
+            CSharpSyntaxTree.ParseText("""
+                [Collection("ReachFixtureLane")]
+                public class ReachCollectionProbe { [Fact] public void Run() {} }
+                """, path: "CollectionProbe.cs"),
+            CSharpSyntaxTree.ParseText("public class OtherTests { [Fact] public void Unrelated() {} }", path: "Other.cs"),
+            CSharpSyntaxTree.ParseText("public record UnusedData(int Number);", path: "Data.cs")
+        ];
+
+        var full = IsolatedRootSetterCollectionScanner.CreateCompilation(trees);
+        Assert.Empty(full.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        var expected = IsolatedRootSetterCollectionScanner.Scan(full, requireFixtureExemption: true);
+        Assert.Equal(5, expected.SetterCount);
+        Assert.Equal(1, expected.ExemptedCount);
+        Assert.Equal(4, expected.Collections.Count);
+        Assert.Equal("ReachSerialLane", expected.Collections["ReachHelperProbe"]);
+        Assert.Equal("ReachParallelLane", expected.Collections["ReachBaseProbe"]);
+        Assert.Equal("ReachSerialLane", expected.Collections["ReachFixtureProbe"]);
+        Assert.Equal("ReachFixtureLane", expected.Collections["ReachCollectionProbe"]);
+        Assert.Contains("ReachBaseProbe", Assert.Single(expected.Violations));
+
+        var selected = ReachableSourceTreeSelector.Select(trees);
+        Assert.Equal(new[] { "Other.cs", "Data.cs" }, trees.Except(selected).Select(tree => tree.FilePath));
+        var actual = IsolatedRootSetterCollectionScanner.Scan(
+            IsolatedRootSetterCollectionScanner.CreateCompilation(selected), requireFixtureExemption: true);
+        Assert.Equal(expected.SetterCount, actual.SetterCount);
+        Assert.Equal(expected.ExemptedCount, actual.ExemptedCount);
+        Assert.Equal(expected.Collections, actual.Collections);
+        Assert.Equal(expected.Violations, actual.Violations);
+
+        foreach (var omitted in selected)
+        {
+            var reduced = IsolatedRootSetterCollectionScanner.Scan(
+                IsolatedRootSetterCollectionScanner.CreateCompilation(selected.Where(tree => tree != omitted)),
+                requireFixtureExemption: true);
+            Assert.True(expected.SetterCount != reduced.SetterCount || expected.ExemptedCount != reduced.ExemptedCount ||
+                !expected.Collections.SequenceEqual(reduced.Collections) || !expected.Violations.SequenceEqual(reduced.Violations),
+                $"Removing {omitted.FilePath} did not change the scan.");
+        }
+
+        SyntaxTree[] inherited =
+        [
+            trees[0], // Exempt fixture
+            trees.Single(tree => tree.FilePath == "SerialDefinition.cs"),
+            CSharpSyntaxTree.ParseText($$"""
+                public abstract class RootContractBase { [Fact] public void CheckInheritedRoot() { {{setter}} } }
+                """, path: "Contract.cs"),
+            CSharpSyntaxTree.ParseText("""
+                [Collection("ReachSerialLane")]
+                public class SerialChild : RootContractBase {}
+                """, path: "SerialChild.cs"),
+            CSharpSyntaxTree.ParseText("""
+                public abstract class IntermediateContract : RootContractBase {}
+                """, path: "Intermediate.cs"),
+            CSharpSyntaxTree.ParseText("""
+                public class ParallelChild : IntermediateContract {}
+                """, path: "ParallelChild.cs"),
+            trees[^2]
+        ];
+        var contract = IsolatedRootSetterCollectionScanner.CreateCompilation(inherited);
+        Assert.Empty(contract.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        var inheritedResult = IsolatedRootSetterCollectionScanner.Scan(contract, requireFixtureExemption: true);
+        Assert.Equal("ReachSerialLane", inheritedResult.Collections["SerialChild"]);
+        Assert.Null(inheritedResult.Collections["ParallelChild"]);
+        Assert.Contains("ParallelChild", Assert.Single(inheritedResult.Violations));
+        var children = ReachableSourceTreeSelector.Select(inherited);
+        Assert.Equal("Other.cs", Assert.Single(inherited.Except(children)).FilePath);
+        var filtered = IsolatedRootSetterCollectionScanner.CreateCompilation(children);
+        var filteredResult = IsolatedRootSetterCollectionScanner.Scan(filtered, requireFixtureExemption: true);
+        Assert.Equal(inheritedResult.Collections, filteredResult.Collections);
+        Assert.Equal(inheritedResult.Violations, filteredResult.Violations);
+        var inheritedMutators = OwnedRunRootTestBindingGuardTests.FindRootMutators(contract, hasBaselineBinding: true);
+        Assert.Contains("ParallelChild", inheritedMutators);
+        Assert.True(inheritedMutators.SetEquals(OwnedRunRootTestBindingGuardTests.FindRootMutators(filtered, hasBaselineBinding: true)));
+
+        SyntaxTree[] imports =
+        [
+            CSharpSyntaxTree.ParseText("""
+                public static class RootKeys { public const string Root = "MCG_DOTNET_ISOLATED_ROOT"; }
+                """, path: "RootKeys.cs"),
+            CSharpSyntaxTree.ParseText("""
+                using static RootKeys;
+                public static class StartInfoRoots {
+                    public static void UseTemporaryRoot(this System.Diagnostics.ProcessStartInfo info, string root)
+                        => info.Environment.Add(Root, root);
+                }
+                """, path: "Wrapper.cs"),
+            CSharpSyntaxTree.ParseText("""
+                public class WrapperProbe {
+                    [Fact] public void CheckWrapper() => new System.Diagnostics.ProcessStartInfo().UseTemporaryRoot("temp");
+                }
+                """, path: "WrapperProbe.cs"),
+            CSharpSyntaxTree.ParseText($$"""
+                public static class RootReset {
+                    public static readonly bool Applied = Apply();
+                    public static bool Restored { get; } = Apply();
+                    private static bool Apply() { {{setter}} return true; }
+                }
+                """, path: "Reset.cs"),
+            CSharpSyntaxTree.ParseText("""
+                using static RootReset;
+                public static class Gate {
+                    public static bool Ready() => Applied;
+                    public static bool Complete() => Restored;
+                }
+                """, path: "Gate.cs"),
+            CSharpSyntaxTree.ParseText("""
+                public class FieldProbe { [Fact] public void CheckField() => Gate.Ready(); }
+                """, path: "FieldProbe.cs"),
+            CSharpSyntaxTree.ParseText("""
+                public class PropertyProbe { [Fact] public void CheckProperty() => Gate.Complete(); }
+                """, path: "PropertyProbe.cs"),
+            trees[^2]
+        ];
+        var allImports = IsolatedRootSetterCollectionScanner.CreateCompilation(imports);
+        Assert.Empty(allImports.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        var mutators = OwnedRunRootTestBindingGuardTests.FindRootMutators(allImports, hasBaselineBinding: true);
+        Assert.True(mutators.SetEquals(["WrapperProbe", "FieldProbe", "PropertyProbe"]));
+        var retained = ReachableSourceTreeSelector.Select(imports);
+        Assert.Equal("Other.cs", Assert.Single(imports.Except(retained)).FilePath);
+        var narrowed = IsolatedRootSetterCollectionScanner.CreateCompilation(retained);
+        Assert.True(mutators.SetEquals(OwnedRunRootTestBindingGuardTests.FindRootMutators(narrowed, hasBaselineBinding: true)));
     }
 
     [Fact]

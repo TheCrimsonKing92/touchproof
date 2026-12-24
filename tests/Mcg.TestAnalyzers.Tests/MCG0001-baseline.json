@@ -780,7 +780,7 @@
     "count": 1
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/TestHangGuard.cs",
+    "file": "tests/Mcg.AgentOrchestrator.TestSupport/TestHangGuard.cs",
     "member": "TestHangGuard.SamplingThread.Run()",
     "id": "MCG0001",
     "count": 1
