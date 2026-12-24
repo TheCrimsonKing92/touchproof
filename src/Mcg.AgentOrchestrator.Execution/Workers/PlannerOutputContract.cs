@@ -37,9 +37,10 @@ internal static partial class PlannerOutputContract
 
     internal static HumanInputDirectiveParseResult ParseEvidenceRequests(
         string standardOutput, AgentRole role, bool completeOutputAvailable,
-        Func<string, IReadOnlyList<string>?>? trackedFileLookup = null)
+        Func<string, IReadOnlyList<string>?>? trackedFileLookup = null,
+        string? briefText = null)
     {
-        var batch = AgentOutputDirectives.ParseHumanInputRequest(standardOutput, role, trackedFileLookup);
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(standardOutput, role, trackedFileLookup, briefText);
         return batch.Directives.Any(item => item.PlannerEvidence is not null) && !completeOutputAvailable
             ? new(null, "Cannot validate Planner evidence without the complete authoritative worker decision stream; replan.")
             : batch;
@@ -853,6 +854,7 @@ internal static partial class PlannerOutputContract
         var targetCitations = BacktickedCitation().Matches(targetSection);
         var resolvedTargets = new List<ResolvedTargetCitation>();
         string? contextualDirectory = null;
+        PlannerProjectRelativeCitation? project = null;
         var contextualLineStart = -2;
         for (var index = 0; index < targetCitations.Count; index++)
         {
@@ -865,6 +867,8 @@ internal static partial class PlannerOutputContract
             if (lineStart != contextualLineStart)
             {
                 contextualDirectory = null;
+                project = PlannerProjectRelativeCitation.FindOnLine(
+                    targetSection, targetCitations, index, workingDirectory, NormalizeCitedPath);
                 contextualLineStart = lineStart;
             }
 
@@ -875,6 +879,8 @@ internal static partial class PlannerOutputContract
                 ? citedPath
                 : Path.Combine(root, citedPath.Replace('/', Path.DirectorySeparatorChar));
             string? casingRoot = fullyQualified ? null : root;
+            if (project is not null)
+                candidate = project.ResolveCandidate(index, citedPath, workingDirectory, candidate);
             var fromPreceding = false;
             if (!hasDirectory && contextualDirectory is null &&
                 !File.Exists(candidate) && !Directory.Exists(candidate) &&
