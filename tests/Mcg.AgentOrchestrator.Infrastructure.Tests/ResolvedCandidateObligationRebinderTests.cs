@@ -1,6 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: kernel-only state owned by each test.
 public sealed class ResolvedCandidateObligationRebinderTests

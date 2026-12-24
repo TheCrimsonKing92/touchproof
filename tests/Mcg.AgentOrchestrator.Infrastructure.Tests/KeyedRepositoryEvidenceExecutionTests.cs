@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 using GitFixture = GoalRepositoryWorktreeProvisionerFixture;
 
 // Parallel-safe: repositories, registry, stores and attempt artifacts belong to each fixture.

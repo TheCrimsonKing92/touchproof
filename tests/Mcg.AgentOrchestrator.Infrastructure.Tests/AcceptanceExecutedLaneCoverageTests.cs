@@ -55,55 +55,55 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         }
 
         var hostHandoffLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
-            lanes, typeof(ConductorBatchLoopTestsSelfHandoff).FullName!));
+            lanes, "Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorBatchLoopTestsSelfHandoff"));
         Assert.StartsWith("DotnetBuildSlotsHostOnly ", hostHandoffLane.Name, StringComparison.Ordinal);
-        (Type Class, string Lane)[] movedHandoffClasses =
+        (string Class, string Lane)[] movedHandoffClasses =
         [
-            (typeof(ConductorSelfHandoffPolicyTests), "Balanced "),
-            (typeof(ConductorSelfHandoffBatchNameEnvTests), "EnvMutation "),
-            (typeof(ConductorSelfHandoffRealProcessTests), "ProcessSpawningSerialized "),
-            (typeof(ConductorLoopHandoffWindowsStdoutInheritanceTests), "ProcessSpawningSerialized "),
-            (typeof(ConductorLoopHandoffWindowsSuppressionFailureTests), "ProcessSpawningSerialized "),
-            (typeof(ConductorLoopHandoffWindowsBreakawayFallbackTests), "ProcessSpawningSerialized ")
+            ("Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorSelfHandoffPolicyTests", "Balanced "),
+            ("Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorSelfHandoffBatchNameEnvTests", "EnvMutation "),
+            ("Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorSelfHandoffRealProcessTests", "ProcessSpawningSerialized "),
+            ("ConductorLoopHandoffWindowsStdoutInheritanceTests", "ProcessSpawningSerialized "),
+            ("ConductorLoopHandoffWindowsSuppressionFailureTests", "ProcessSpawningSerialized "),
+            ("ConductorLoopHandoffWindowsBreakawayFallbackTests", "ProcessSpawningSerialized ")
         ];
         foreach (var (testClass, expectedLane) in movedHandoffClasses)
         {
-            var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, testClass.FullName!));
+            var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, testClass));
             Assert.StartsWith(expectedLane, lane.Name, StringComparison.Ordinal);
         }
 
         var drainCapLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
-            lanes, typeof(ConductorBatchLoopTestsSelfHandoffDrainCap).FullName!));
+            lanes, "ConductorBatchLoopTestsSelfHandoffDrainCap"));
         Assert.StartsWith("Balanced ", drainCapLane.Name, StringComparison.Ordinal);
         var adjudicationLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(AdjudicationFocusedEvidenceReceiptResolutionTests).FullName!));
         Assert.StartsWith("Balanced ", adjudicationLane.Name, StringComparison.Ordinal);
         foreach (var balancedTest in new[]
                  {
-                     typeof(ProjectIdleStopMonitorTests), typeof(ProjectFleetRollingRestartTests),
-                     typeof(RemoteExecutorDiagnosticToolsTests), typeof(ConductorExecutorDiagnosticToolsEventTests)
+                     typeof(ProjectIdleStopMonitorTests).FullName!, typeof(ProjectFleetRollingRestartTests).FullName!,
+                     typeof(RemoteExecutorDiagnosticToolsTests).FullName!, "ConductorExecutorDiagnosticToolsEventTests"
                  })
         {
-            var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, balancedTest.FullName!));
+            var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, balancedTest));
             Assert.StartsWith("Balanced ", lane.Name, StringComparison.Ordinal);
         }
         var forcedStopLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
-            lanes, typeof(ConductorSupervisorForcedStopSparesGateTests).FullName!));
+            lanes, "ConductorSupervisorForcedStopSparesGateTests"));
         Assert.StartsWith("ProcessSpawning ", forcedStopLane.Name, StringComparison.Ordinal);
         var imageAccountingLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(GateJobImageAccountingTests).FullName!));
         Assert.StartsWith("ProcessSpawning ", imageAccountingLane.Name, StringComparison.Ordinal);
         var slowVisitLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
-            lanes, typeof(ConductorBatchLoopTestsSlowGoalVisitRecord).FullName!));
+            lanes, "ConductorBatchLoopTestsSlowGoalVisitRecord"));
         Assert.StartsWith("Balanced ", slowVisitLane.Name, StringComparison.Ordinal);
         var wakeDecisionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
-            lanes, typeof(ConductorBatchLoopTestsWakeSweepDecisionPersistence).FullName!));
+            lanes, "ConductorBatchLoopTestsWakeSweepDecisionPersistence"));
         Assert.StartsWith("Balanced ", wakeDecisionLane.Name, StringComparison.Ordinal);
         var heldVisitReuseLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
-            lanes, typeof(ConductorHeldVisitReuseTests).FullName!));
+            lanes, "ConductorHeldVisitReuseTests"));
         Assert.StartsWith("Balanced ", heldVisitReuseLane.Name, StringComparison.Ordinal);
         var heldVisitSkipPathLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
-            lanes, typeof(ConductorHeldVisitSkipPathServiceTests).FullName!));
+            lanes, "ConductorHeldVisitSkipPathServiceTests"));
         Assert.StartsWith("Balanced ", heldVisitSkipPathLane.Name, StringComparison.Ordinal);
         var methodSelectorLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(MtpTestRunnerScriptTestsMethodSelectors).FullName!));

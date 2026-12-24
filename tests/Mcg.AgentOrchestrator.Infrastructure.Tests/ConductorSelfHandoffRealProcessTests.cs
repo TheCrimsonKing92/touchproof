@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorBatchLoopTestsSelfHandoff;
+using static Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorSelfHandoffFixture;
 using static Mcg.AgentOrchestrator.Infrastructure.Tests.ConductorSelfHandoffPolicyTests;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;

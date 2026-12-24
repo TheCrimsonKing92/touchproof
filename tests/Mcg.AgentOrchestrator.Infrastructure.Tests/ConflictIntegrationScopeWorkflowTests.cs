@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static AdditiveConflictGitFixture;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: actual intent application and driver workflow with private Git, injected workers/builds.
 public sealed class ConflictIntegrationScopeWorkflowTests

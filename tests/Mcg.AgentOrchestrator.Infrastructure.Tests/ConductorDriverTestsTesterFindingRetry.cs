@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using System.Text.Json;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 [Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class ConductorDriverTestsTesterFindingRetry

@@ -7,7 +7,7 @@ using Microsoft.Data.Sqlite;
 using System.Text.Json;
 using System.Xml.Linq;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 [Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ConductorDriverTestsContractRepairBounds

@@ -1,5 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: isolated in-memory kernels and fixed fixture clocks; no processes or files.
 public sealed class TesterInconclusiveSubscriptionRoundReplayTests

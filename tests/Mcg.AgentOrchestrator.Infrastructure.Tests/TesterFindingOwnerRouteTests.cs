@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Xunit;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 public sealed class TesterFindingOwnerRouteTests
 {

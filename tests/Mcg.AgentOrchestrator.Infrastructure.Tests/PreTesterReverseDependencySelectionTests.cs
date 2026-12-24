@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
 
 // Parallel-safe: private candidate files/kernel/attempts; process launch and evidence execution are seamed.

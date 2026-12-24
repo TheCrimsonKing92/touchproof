@@ -9,7 +9,7 @@ using Microsoft.Data.Sqlite;
 using System.Text.Json;
 using System.Xml.Linq;
 
-public class ConductorDriverFixture
+public class ConductorDriverFixture : ConductorDriverSharedHelpers
 {
     // ── Helpers ──────────────────────────────────────────────────────────────
     internal static IReadOnlyList<AgentDefinition> DefaultAgents() => AgentCatalog.Default().Agents;

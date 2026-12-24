@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 using static ConductorDriverTestsGreenTesterReceiptClosure;
 
 // Parallel-safe: each fixture owns its temp directory and kernel; execution uses inline seams.

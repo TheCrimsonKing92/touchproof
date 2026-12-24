@@ -2,7 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: in-memory goal kernels, stub dispatch, and a unique path-scoped event writer.
 public sealed class ConductorDriverTestImpactDegradedEventTests : IDisposable

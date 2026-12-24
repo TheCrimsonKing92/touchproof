@@ -7,7 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure.Tests;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 using System.Xml.Linq;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 [Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class ConductorDriverTestsPreReviewEvidence
