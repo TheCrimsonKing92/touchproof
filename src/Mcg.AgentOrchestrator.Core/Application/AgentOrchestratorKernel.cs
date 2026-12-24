@@ -6,6 +6,8 @@ public sealed partial class AgentOrchestratorKernel
     private readonly Dictionary<HumanInputRequestId, HumanInputRequest> _humanInputRequests = [];
     private readonly object _humanInputRequestLock = new();
     internal object PlannerEvidenceRequestLock => _humanInputRequestLock;
+    internal IGoalLifecycleEventWriter LifecycleEventWriter => _eventWriter;
+    internal IClock LifecycleClock => _clock;
     private readonly HashSet<GoalId> _knownCompletedDependencyGoals = [];
     private readonly Dictionary<GoalId, string> _knownDependencyGoalStatuses = [];
     private readonly IClock _clock;
@@ -37,11 +39,9 @@ public sealed partial class AgentOrchestratorKernel
     public IReadOnlyCollection<Goal> Goals => _goals.Values;
     public ProviderHoldHistory ProviderHoldHistory { get; } = new();
     public IReadOnlyCollection<Goal> ProviderHoldScope => ProviderHoldHistory.Scope(_goals.Values);
-
     public IReadOnlyCollection<HumanInputRequest> HumanInputRequests => _humanInputRequests.Values;
 
     public IReadOnlyCollection<GoalId> KnownCompletedDependencyGoals => _knownCompletedDependencyGoals;
-
     public IReadOnlyDictionary<GoalId, string> KnownDependencyGoalStatuses => _knownDependencyGoalStatuses;
 
     public void MarkKnownCompletedDependencyGoals(IEnumerable<GoalId> goalIds)

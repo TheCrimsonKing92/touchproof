@@ -144,6 +144,15 @@ public sealed class PlannerAcceptanceOwnershipTests
         Assert.Empty(f.Goal.CriterionEvidenceObligations);
         f.Kernel.NormalizeGoalLifecycleState(f.Goal.Id, "reconcile current records");
         Assert.Empty(f.Goal.CriterionEvidenceObligations);
+        if (kind == "stale-brief")
+        {
+            Assert.Equal(WorkTaskStatus.Assigned, f.Planner.Status);
+            var error = Assert.Throws<InvalidOperationException>(() => f.Review());
+            Assert.Equal($"Task '{f.Reviewer.Id}' cannot dispatch with specification brief v1 and current brief v2 while Planner task '{f.Planner.Id}' is Assigned.",
+                error.Message);
+            return;
+        }
+
         f.Review();
         Assert.Equal(WorkTaskStatus.Failed, f.Reviewer.Status);
     }
