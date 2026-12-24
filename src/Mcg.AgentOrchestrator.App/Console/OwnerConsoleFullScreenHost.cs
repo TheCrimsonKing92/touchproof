@@ -86,8 +86,8 @@ internal static class OwnerConsoleFullScreenHost
             var cohortEvidence = new OwnerActivityEvidenceReader(Path.Combine(workspace.OrchestratorDirectory, "cohort-acceptance.db"));
             var gateEvidence = new OwnerGateFailureEvidence(workspace.OrchestratorDirectory);
             var jointEvidence = new OwnerJointGateEvidenceStore(new OwnerJointGateFailureEvidence(workspace.OrchestratorDirectory).Observe, clock);
-            var evidence = new OwnerActivityEvidenceLoader(item => item.EventKind == "acceptance-cohort"
-                ? jointEvidence.Read(item, cohortEvidence.Read(item)) : gateEvidence.Read(item) ?? jointEvidence.Read(item));
+            var evidence = new OwnerActivityEvidenceLoader(item => jointEvidence.Read(item, cohortEvidence.Read(item)),
+                gateEvidence.Observe);
             var conductTail = new OwnerConsoleJsonlTail(workspace.ConductEventsLogPath);
             var durationPath = AcceptanceLaneDurationStore.ResolveStorePath(workspace.RootDirectory);
             var durationTail = new OwnerConsoleJsonlTail(durationPath);

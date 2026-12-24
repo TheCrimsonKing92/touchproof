@@ -56,11 +56,24 @@ public sealed class OwnedRunRootTestBindingGuardTests
         // The initializer publishes BaselineRoot only after it has installed the private registrar.
         var hasBaselineBinding = AssemblyDotnetBuildStorageRootIsolation.BaselineRoot is not null;
 
-        var violations = FindViolations(sources, FindRootMutators(mainTrees, hasBaselineBinding),
+        var compilation = LiveCompilation(repository);
+        Assert.Equal(mainTrees.Select(tree => Path.GetFullPath(tree.FilePath)),
+            ProjectSourceCompilationCache.GetProjectTreePaths(compilation));
+        var violations = FindViolations(sources, FindRootMutators(compilation, hasBaselineBinding),
             hasBaselineBinding, AllowList);
 
         Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
     }
+
+    [Fact]
+    public void Live_path_uses_the_setter_guard_project_compilation()
+    {
+        var repository = VerifiedRepositoryRoot.Find();
+        Assert.Same(ProjectSourceCompilationCache.Get(repository), LiveCompilation(repository));
+    }
+
+    private static CSharpCompilation LiveCompilation(string repository) =>
+        ProjectSourceCompilationCache.Get(repository);
 
     [Theory]
     [InlineData("CreateAttempt(null, \"unbound\")")]
@@ -309,9 +322,11 @@ public sealed class OwnedRunRootTestBindingGuardTests
             _ => false
         };
 
-    private static HashSet<string> FindRootMutators(IEnumerable<SyntaxTree> trees, bool hasBaselineBinding)
+    private static HashSet<string> FindRootMutators(IEnumerable<SyntaxTree> trees, bool hasBaselineBinding) =>
+        FindRootMutators(IsolatedRootSetterCollectionScanner.CreateCompilation(trees), hasBaselineBinding);
+
+    private static HashSet<string> FindRootMutators(CSharpCompilation compilation, bool hasBaselineBinding)
     {
-        var compilation = IsolatedRootSetterCollectionScanner.CreateCompilation(trees);
         var rootKeyNames = compilation.SyntaxTrees.SelectMany(tree => tree.GetRoot().DescendantNodes()
                 .OfType<VariableDeclaratorSyntax>().Where(variable => variable.Parent?.Parent is
                     FieldDeclarationSyntax { Modifiers: var modifiers } && modifiers.Any(SyntaxKind.ConstKeyword) ||
