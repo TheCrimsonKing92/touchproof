@@ -12,7 +12,8 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
     [Fact]
     public async Task Read_BlockedWorker_TimesOutAndKeepsSlotUntilWorkerExits()
     {
-        var entered = new TaskCompletionSource<Thread>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource<(Thread Worker, bool IsThreadPoolThread)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var waitRequested = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
         var expireWait = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -23,7 +24,8 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
             if (Interlocked.Increment(ref reads) != 1)
                 return FreshObservation;
 
-            entered.SetResult(Thread.CurrentThread);
+            var worker = Thread.CurrentThread;
+            entered.SetResult((worker, worker.IsThreadPoolThread));
             release.Task.GetAwaiter().GetResult();
             return new(false, true, false);
         }, clock, (completion, remaining) =>
@@ -44,7 +46,7 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
         Task<WindowsConsoleObservation>? second = null;
         try
         {
-            var worker = await Observe(entered.Task, "The first console read did not enter.");
+            var (worker, _) = await Observe(entered.Task, "The first console read did not enter.");
             Assert.NotSame(caller, worker);
             Assert.True(worker.IsBackground);
             var remaining = await Observe(waitRequested.Task, "The caller did not request a bounded wait.");
@@ -145,7 +147,8 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
     public async Task LaunchDetachedWindows_BlockedRead_ReachesProcessCreationAndRecordsSpawn(
         bool blockIncumbent, string expectedIncumbent)
     {
-        var entered = new TaskCompletionSource<Thread>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource<(Thread Worker, bool IsThreadPoolThread)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var expireWait = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
@@ -157,7 +160,8 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
             var read = Interlocked.Increment(ref reads);
             if (read == (blockIncumbent ? 1 : 2))
             {
-                entered.SetResult(Thread.CurrentThread);
+                var worker = Thread.CurrentThread;
+                entered.SetResult((worker, worker.IsThreadPoolThread));
                 release.Task.GetAwaiter().GetResult();
             }
 
@@ -198,8 +202,8 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
 
         try
         {
-            var worker = await Observe(entered.Task, "The selected launch console read did not enter.");
-            Assert.False(worker.IsThreadPoolThread);
+            var (_, isThreadPoolThread) = await Observe(entered.Task, "The selected launch console read did not enter.");
+            Assert.False(isThreadPoolThread);
             expireWait.SetResult();
 
             var failure = await Observe(launch, "The launch did not reach process creation with the read blocked.");
@@ -230,10 +234,10 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
         }
     }
 
-    private static void JoinWorker(Task<Thread> entered)
+    private static void JoinWorker(Task<(Thread Worker, bool IsThreadPoolThread)> entered)
     {
         if (entered.IsCompletedSuccessfully && !entered.Result.IsThreadPoolThread)
-            Assert.True(entered.Result.Join(CleanupAllowance), "The blocked console worker did not exit after release.");
+            Assert.True(entered.Result.Worker.Join(CleanupAllowance), "The blocked console worker did not exit after release.");
     }
 
     private static async Task<T> Observe<T>(Task<T> signal, string timeoutMessage)
