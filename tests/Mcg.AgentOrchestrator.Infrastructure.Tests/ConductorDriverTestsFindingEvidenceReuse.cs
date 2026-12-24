@@ -307,6 +307,96 @@ public sealed class ConductorDriverTestsFindingEvidenceReuse : IDisposable
         Assert.Equal(2, focusedRuns);
     }
 
+    [Xunit.Fact]
+    public void ReusedCandidateOnlyRedInsideChangedFilesWithoutDeveloperOwnedFindingRoutesToDeveloper() =>
+        ReplayCandidateOnlyRedInsideChanges(hasDeveloper: true);
+
+    [Xunit.Fact]
+    public void ReusedCandidateOnlyRedInsideChangedFilesWithoutUpstreamDeveloperReportsRouteUnavailable() =>
+        ReplayCandidateOnlyRedInsideChanges(hasDeveloper: false);
+
+    private void ReplayCandidateOnlyRedInsideChanges(bool hasDeveloper)
+    {
+        const string candidateSha = "abc1234";
+        const string failingTest =
+            "ConductorDriverTestsFindingEvidenceReuse.ReusedCandidateOnlyRedInsideChangedFilesWithoutDeveloperOwnedFindingRoutesToDeveloper";
+        var kernel = new AgentOrchestratorKernel();
+        var developer = new TaskSpec(TaskId.New(), "Implement", AgentRole.Developer);
+        var tester = new TaskSpec(TaskId.New(), "Verify", AgentRole.Tester);
+        var goal = kernel.CreateGoal("Replay candidate evidence", hasDeveloper ? [developer, tester] : [tester]);
+        kernel.ActivateGoal(goal.Id, DefaultAgents());
+        if (hasDeveloper) PassVerification(kernel, goal, developer, hasCommittedChanges: true);
+
+        var seed = EvidenceFindingWithRequest("Verify the changed test.", id: "seed-red",
+            classes: [nameof(ConductorDriverTestsFindingEvidenceReuse)]);
+        var replay = seed with { StableId = "docs-red", Location = new ReviewFindingLocation("docs/guide.md", "usage") };
+        Assert.False(FindingEvidenceCandidateAttribution.IsDeveloperOwnedFindingAnchor(replay.Location.File));
+        var runs = 0;
+        TaskId? retried = null;
+        string? retryMessage = null;
+        string? escalation = null;
+        var driver = MakeDriver(
+            getPreReviewEvidenceContext: _ => NoPreReviewContext(candidateSha),
+            runFocusedEvidence: (_, request) =>
+            {
+                runs++;
+                return CandidateOnlyRedWithExecutedClasses(_artifactRoot, request, candidateSha, failingTest,
+                    [nameof(ConductorDriverTestsFindingEvidenceReuse)]);
+            },
+            retryTaskWithRoundKind: (goalId, taskId, message, roundKind) =>
+            {
+                retried = taskId;
+                retryMessage = message;
+                return kernel.RetryTask(goalId, taskId, message, retryRoundKind: roundKind);
+            },
+            recordFindingEvidenceRequest: (goalId, taskId, message) =>
+                kernel.RecordFindingEvidenceRequest(goalId, taskId, message),
+            recordFindingEvidenceOutcome: (goalId, taskId, stableId, outcome, receipt) =>
+                kernel.RecordFindingEvidenceOutcome(goalId, taskId, stableId, outcome, receipt),
+            getLandingFileScopes: _ =>
+                ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorDriverTestsFindingEvidenceReuse.cs"],
+            writeEscalation: (_, _, message) => escalation = message,
+            executionDirectory: InfrastructureTestSupport.FindRepositoryRoot());
+
+        RecordTesterEvidenceOnlyFinding(kernel, goal, tester, seed);
+        driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+        var receipt = Assert.Single(tester.VerificationHistory.SelectMany(record => record.FindingEvidenceReceipts ?? [])
+            .DistinctBy(item => item.ReceiptId));
+        Assert.True(FindingEvidenceCandidateAttribution.IsCandidateOnlyRed(candidateSha, receipt.Arms!, out _));
+        if (hasDeveloper) PassVerification(kernel, goal, developer, hasCommittedChanges: false);
+        kernel.RetryTask(goal.Id, tester.Id, "Check the same selection for the documentation finding.");
+        RecordTesterEvidenceOnlyFinding(kernel, goal, tester, replay);
+        var batch = FindingRoundBatchCoordinator.Identity(driver, goal, tester)!;
+        retried = null;
+        retryMessage = escalation = null;
+        driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+
+        Assert.Equal(1, runs);
+        Assert.Contains(goal.Timeline, item => item.Message.Contains("disposition=reused-red;", StringComparison.Ordinal));
+        const string legacy = "could not be attributed without Baseline evidence";
+        Assert.DoesNotContain(goal.Timeline, item => item.Message.Contains(legacy, StringComparison.Ordinal));
+        Assert.DoesNotContain(legacy, escalation ?? "", StringComparison.Ordinal);
+        var outcomes = FindingRoundBatchAccounting.Read(goal, batch);
+        Assert.DoesNotContain(outcomes, item => item.Kind == "unavailable");
+        Assert.Contains(outcomes, item => item.Kind == "covered" && item.ReceiptId == receipt.ReceiptId &&
+            item.FindingIds.Contains(replay.StableId));
+        if (hasDeveloper)
+        {
+            Assert.Null(escalation);
+            Assert.Equal(developer.Id, retried);
+            Assert.Contains("ACTIONABLE_CANDIDATE_RED", retryMessage, StringComparison.Ordinal);
+            Assert.Contains($"receipt_id={receipt.ReceiptId}", retryMessage, StringComparison.Ordinal);
+            Assert.Contains($"failing_tests={failingTest}", retryMessage, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Null(retried);
+            Assert.Contains("could not be routed because no upstream Developer task exists", escalation, StringComparison.Ordinal);
+            Assert.Contains(receipt.ReceiptId, escalation, StringComparison.Ordinal);
+            Assert.Contains(failingTest, escalation, StringComparison.Ordinal);
+        }
+    }
+
     [Xunit.Theory]
     [Xunit.InlineData("none")]
     [Xunit.InlineData("green")]
