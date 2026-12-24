@@ -730,12 +730,12 @@ internal static class SoloRepairCheckRunner
     }
 
     private static string LocalCheckoutPath(OrchestratorWorkspace workspace, string key) =>
-        Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("solo-repair-worktrees"),
-            SoloBaselineRepairStore.Key(workspace.SqliteStatePath, key));
+        SoloRepairCheckoutLayout.LocalPath(OrchestratorTempRoot.GetPurposeDirectory(SoloRepairCheckoutLayout.LocalPurpose),
+            workspace.SqliteStatePath, key);
 
     private static string RemoteCheckoutPath(OrchestratorWorkspace workspace, string key) =>
-        Path.Combine(AcceptancePartitionVerdictCache.ResolveHostStateRoot(workspace.ExecutionDirectory),
-            GoalWorktrees.DirectoryName, "solo-repair-" + SoloBaselineRepairStore.Key(workspace.SqliteStatePath, key));
+        SoloRepairCheckoutLayout.RemotePath(AcceptancePartitionVerdictCache.ResolveHostStateRoot(workspace.ExecutionDirectory),
+            workspace.SqliteStatePath, key);
 
     private static void RemovePreviousCheckouts(OrchestratorWorkspace workspace, string key)
     {

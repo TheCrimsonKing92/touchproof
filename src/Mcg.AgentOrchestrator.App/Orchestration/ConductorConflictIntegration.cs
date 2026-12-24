@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-// Owns one integration round per candidate head. The journal is authoritative; the git marker
+// Owns integration rounds for candidate heads. The journal is authoritative; the git marker
 // only allows the dispatcher to recognize the merge that this round has actually started.
 internal sealed partial class ConductorConflictIntegration(
     AgentOrchestratorKernel kernel, string executionDirectory, string integrationBranch,
@@ -24,7 +24,8 @@ internal sealed partial class ConductorConflictIntegration(
         string DeveloperTaskId, string[] LandingGoalPrefixes, DateTimeOffset? RetryAt = null, bool Admitted = false,
         string? BuildCheck = null, string? RoundId = null, ScopeDecision[]? ScopeDecisions = null,
         bool ScopeRequired = false, AdmissionScope? Admission = null, bool QueuedDispatch = false,
-        string? DriftNote = null, DateTimeOffset? DriftNoteRetryAt = null, PendingAdoption? Adoption = null);
+        string? DriftNote = null, DateTimeOffset? DriftNoteRetryAt = null, PendingAdoption? Adoption = null,
+        bool MainDriftRetired = false);
     private sealed record PendingAdoption(string CandidateSha, string PreservedRef, string[] OutsidePaths,
         string Question, string Escalation);
     private sealed record CandidateScope(string[] MergePaths, PathDiff[] Changes, PathDiff[] Outside);
@@ -47,14 +48,14 @@ internal sealed partial class ConductorConflictIntegration(
         if (!attached.Succeeded || attached.DrainTimedOut || attached.Output.Trim() != "refs/heads/" + GoalWorktrees.BranchName(goal.Id))
             return (false, "detached or unexpected branch");
         var original = ReadRevision(worktree, "HEAD").Trim();
-        var entries = GoalOperationJournal.Read(executionDirectory, goal.Id).Entries.Where(entry => entry.Operation == OperationName).ToArray();
-        if (entries.Any(entry => ReadRound(entry).OriginalHead == original))
+        var main = ReadRevision(worktree, integrationBranch + "^{commit}").Trim();
+        var journal = GoalOperationJournal.Read(executionDirectory, goal.Id);
+        if (PriorRoundsBlockingRetry(journal, original, main).Any(recorded => recorded.OriginalHead == original))
             return (false, "repeat conflict on unchanged candidate");
         var developer = goal.Tasks.LastOrDefault(task => task.RequiredRole == AgentRole.Developer && task.Status == WorkTaskStatus.Completed);
         if (developer is null) return (false, "no completed Developer task");
         if (!goal.Tasks.SkipWhile(task => task.Id != developer.Id).Skip(1).Any(task => task.RequiredRole == AgentRole.Tester))
             return (false, "no Tester task after completed Developer");
-        var main = ReadRevision(worktree, integrationBranch + "^{commit}").Trim();
         var tree = new WorkerGitContext().ReadReviewerMergeTreeStatus(worktree, main, original);
         if (tree.Truncated) return (false, "conflict path set truncated");
         if (tree.IsClean)
@@ -92,10 +93,11 @@ internal sealed partial class ConductorConflictIntegration(
         ReconcileScopeRequirements(goal);
         var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id);
         var round = worktree is null ? null : OpenRound(goal);
-        if (round?.Adoption is { } adoption)
+        if (round?.Adoption is { } adoption && worktree is not null)
         {
-            RaiseScopeWait(goal, round, adoption.Question);
-            return new(DeveloperBranchIntegrationStatus.Failed, adoption.Question, round.ConflictPaths);
+            if (RaiseScopeWait(goal, worktree, round, adoption.Question))
+                return new(DeveloperBranchIntegrationStatus.Failed, adoption.Question, round.ConflictPaths);
+            round = null;
         }
         var task = goal.Tasks.FirstOrDefault(item => item.RequiredRole == AgentRole.Developer && item.Status == WorkTaskStatus.Assigned);
         if (round is { Admitted: true, RoundId: { } roundId } && worktree is not null &&
@@ -109,7 +111,7 @@ internal sealed partial class ConductorConflictIntegration(
             var resumed = round with { RetryAt = retryAt, Admission = claim.Admission };
             if (!IsCurrentAdmission(resumed, task))
             {
-                if (NeedsScopeDecision(goal, round, task)) return RequireScope(goal, round);
+                if (NeedsScopeDecision(goal, round, task)) return RequireScope(goal, worktree, round);
                 resumed = resumed with { Admission = CaptureAdmissionScope(goal, task, round) };
                 SaveBlockerRetry(goal, roundId, claim with { Admission = resumed.Admission });
                 RecordAdmittedScopeNote(goal, task, round, resumed.Admission!);
@@ -125,7 +127,7 @@ internal sealed partial class ConductorConflictIntegration(
         {
             var captured = IsCurrentAdmission(round, task);
             if (!captured && NeedsScopeDecision(goal, round, task))
-                return RequireScope(goal, round);
+                return RequireScope(goal, worktree, round);
             if (!captured && round.RetryAt != task.LatestRetryAt && task.PendingRetryCause == RetryCause.MainDriftConflict && HasScopeDecision(round))
             {
                 round = round with { RetryAt = task.LatestRetryAt, Admitted = false, Admission = null };
@@ -143,7 +145,7 @@ internal sealed partial class ConductorConflictIntegration(
             if (task is null || worktree is null || TryRecordQueued(goal, task, worktree, guarded, receipt) is not { } queued)
                 return guarded;
             if (NeedsScopeDecision(goal, queued.Round, task))
-                return RequireScope(goal, queued.Round);
+                return RequireScope(goal, worktree, queued.Round);
             return StartAdmissionMerge(goal, task, worktree, queued.Round, guarded, receipt, queued.Notes);
         }
         if (ReadRef(worktree, "MERGE_HEAD") == round.MainSha)
@@ -295,7 +297,7 @@ internal sealed partial class ConductorConflictIntegration(
             return null;
 
         var journal = GoalOperationJournal.Read(executionDirectory, goal.Id);
-        foreach (var recorded in journal.Entries.Where(entry => entry.Operation == OperationName).Select(ReadRound))
+        foreach (var recorded in PriorRoundsBlockingRetry(journal, original, main))
         {
             if (recorded.OriginalHead == original)
                 return null;
@@ -322,6 +324,18 @@ internal sealed partial class ConductorConflictIntegration(
             RoundId: Guid.NewGuid().ToString("N"), QueuedDispatch: true);
         Save(goal, round, GoalOperationStatus.Begin);
         return (round, notes);
+    }
+
+    private static IEnumerable<Round> PriorRoundsBlockingRetry(GoalOperationJournalSummary journal, string original, string main)
+    {
+        var entries = journal.Entries.Where(entry => entry.Operation == OperationName)
+            .Select(entry => (entry.Status, Round: ReadRound(entry))).ToArray();
+        var driftRetired = entries
+            .Where(entry => entry.Status == GoalOperationStatus.Failed && entry.Round.MainDriftRetired &&
+                entry.Round.OriginalHead == original && entry.Round.MainSha != main && entry.Round.RoundId is not null)
+            .Select(entry => entry.Round.RoundId).ToHashSet(StringComparer.Ordinal);
+        // Begin records remain in the journal after retirement. Exempt the whole retired identity.
+        return entries.Select(entry => entry.Round).Where(round => !driftRetired.Contains(round.RoundId));
     }
 
     private DeveloperBranchIntegrationResult StartAdmissionMerge(
@@ -362,15 +376,12 @@ internal sealed partial class ConductorConflictIntegration(
     {
         var round = OpenRound(goal);
         if (round is null || !round.Admitted) return null;
-        if (round.Adoption is { } pending)
-        {
-            RaiseScopeWait(goal, round, pending.Question);
-            return pending.Escalation;
-        }
-        var task = goal.Tasks.FirstOrDefault(item => item.Id.Value == round.DeveloperTaskId);
-        if (task is not null) round = AdmissionForTask(goal, round, task);
         var worktree = GoalWorktrees.TryResolve(executionDirectory, goal.Id)
             ?? throw new InvalidOperationException("Admitted integration worktree disappeared.");
+        if (round.Adoption is { } pending)
+            return RaiseScopeWait(goal, worktree, round, pending.Question) ? pending.Escalation : null;
+        var task = goal.Tasks.FirstOrDefault(item => item.Id.Value == round.DeveloperTaskId);
+        if (task is not null) round = AdmissionForTask(goal, round, task);
         var candidate = ReadRevision(worktree, "HEAD").Trim();
         CandidateValidation validation;
         try { validation = ValidateCandidate(worktree, goal.Id.Value, round, candidate); }
@@ -405,8 +416,7 @@ internal sealed partial class ConductorConflictIntegration(
                 Adoption = new(candidate, preservedRef, outside.Select(path => path.Path).ToArray(), question, escalation)
             };
             Save(goal, round, GoalOperationStatus.Begin);
-            RaiseScopeWait(goal, round, question);
-            return escalation;
+            return RaiseScopeWait(goal, worktree, round, question) ? escalation : null;
         }
         if (restored.StaleHead is { } staleHead) Retire(goal, round, staleHead, "restore");
         else Save(goal, round, GoalOperationStatus.Failed);
@@ -614,18 +624,39 @@ internal sealed partial class ConductorConflictIntegration(
             ? null : round;
     }
 
-    private Round? RetireStaleRound(Goal goal, string worktree, string site, Round? observed = null)
+    private Round? RetireStaleRound(Goal goal, string worktree, string site, Round? observed = null,
+        bool requireCurrentMain = false)
     {
         var round = observed ?? OpenRound(goal);
         if (round is null) return null;
         var head = ReadRef(worktree, "refs/heads/" + GoalWorktrees.BranchName(goal.Id));
-        if (!OwnsHead(worktree, round, head)) Retire(goal, round, head ?? "missing", site);
-        else if (ReadRef(worktree, integrationBranch) != round.MainSha &&
-            !HasCurrentAdmission(goal, round))
-            Save(goal, round, GoalOperationStatus.Failed);
-        else return round;
-        ConductorConflictIntegrationMarker.Remove(worktree);
+        if (!OwnsHead(worktree, round, head))
+        {
+            Retire(goal, round, head ?? "missing", site);
+            ConductorConflictIntegrationMarker.Remove(worktree);
+        }
+        else
+        {
+            var main = ReadRef(worktree, integrationBranch);
+            // A captured attempt can settle against its recorded main. Pending adoption and
+            // scope publication require a decision applicable to the live integration branch.
+            if (main == round.MainSha || (!requireCurrentMain && round.Adoption is null && HasCurrentAdmission(goal, round)))
+                return round;
+            RetireMainDriftedRound(goal, worktree, round, main, site);
+        }
         return null;
+    }
+
+    private void RetireMainDriftedRound(Goal goal, string worktree, Round round, string? main, string site)
+    {
+        if (ReadRef(worktree, "MERGE_HEAD") is { } mergeHead &&
+            (mergeHead != round.MainSha || !Restore(worktree, goal, round, candidate: null).Restored))
+            throw new InvalidOperationException("Conductor integration admission failed to restore the candidate.");
+
+        Save(goal, round with { MainDriftRetired = true }, GoalOperationStatus.Failed);
+        kernel.RecordGoalPolicyDecision(goal.Id,
+            $"conflict-round-main-drift round={round.RoundId} main={round.MainSha} current={main ?? "missing"} site={site}");
+        ConductorConflictIntegrationMarker.Remove(worktree);
     }
 
     private bool HasCurrentAdmission(Goal goal, Round round)

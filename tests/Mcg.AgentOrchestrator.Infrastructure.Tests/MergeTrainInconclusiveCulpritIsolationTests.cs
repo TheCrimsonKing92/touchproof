@@ -8,8 +8,9 @@ using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
 using ReachFixture = RepositoryTestReachTests.RepositoryFixture;
 
-public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateTemplate template)
-    : AcceptanceCohortWorkflowTests, IClassFixture<CohortCandidateTemplate>
+public sealed class MergeTrainInconclusiveCulpritIsolationTests(
+    MergeTrainFixtureSnapshot<MergeTrainInconclusiveCulpritIsolationTests> snapshot)
+    : AcceptanceCohortWorkflowTests, IClassFixture<MergeTrainFixtureSnapshot<MergeTrainInconclusiveCulpritIsolationTests>>
 {
     private const string FailingTest = "UnownedTests.Fails";
     private const string ReachFailingTest = "IsolationReachTests.Fails";
@@ -461,7 +462,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
     private void WithInconclusiveReachFailure(bool bothReach, Action<ReachScenario> verify,
         Action<OrchestratorWorkspace>? beforeFailure = null, bool expectImplicationStoreFailure = false)
     {
-        var copy = template.Copy(bothReach ? "two-inconclusive-reachers" : "one-inconclusive-reacher", 4, (repo, ids) =>
+        var copy = snapshot.Open(bothReach ? "two-inconclusive-reachers" : "one-inconclusive-reacher", 4, (repo, ids) =>
         {
             RunGit(repo, "config", "--local", "core.autocrlf", "false");
             AddAcceptanceManifest(repo);
@@ -533,7 +534,7 @@ public sealed class MergeTrainInconclusiveCulpritIsolationTests(CohortCandidateT
             2 when convergeRenameSources => "inconclusive-isolation-converging-renames",
             _ => "inconclusive-isolation-duplicate-renames"
         };
-        var copy = template.Copy(recipe, projects.Length, (repo, ids) =>
+        var copy = snapshot.Open(recipe, projects.Length, (repo, ids) =>
         {
             // Keep checkout bytes consistent with the template's hermetic index refresh.
             RunGit(repo, "config", "--local", "core.autocrlf", "false");
