@@ -29,10 +29,14 @@ public sealed class MergeTrainWorkspaceGitLaunchBudgetTests : AcceptanceCohortWo
                 {
                     AssertBudget(creation, new()
                     {
-                        ["worktree add"] = 1, ["merge-base"] = 2, ["rev-list"] = 2,
+                        ["worktree add"] = 1, ["merge-base"] = 1, ["rev-list"] = 1,
                         ["log"] = 1, ["commit-tree"] = 1, ["rebase"] = 2,
                         ["show"] = 1, ["status"] = 1
                     });
+                    Assert.Equal(RunGitOutput(repo, "merge-base", main, secondRevision),
+                        CommitPairReadMemo.Shared.MergeBase(repo, main, secondRevision).Value);
+                    Assert.Equal(RunGitOutput(repo, "rev-list", "--merges", "--count", $"{main}..{secondRevision}"),
+                        CommitPairReadMemo.Shared.MergeCommitCount(repo, main, secondRevision).Value.ToString());
                     Assert.Empty(workspace.Ejections);
                     Assert.Equal(new[] { first.Goal, second }, workspace.Members.Select(member => member.GoalId));
                     Assert.Equal("0", RunGitOutput(repo, "rev-list", "--merges", "--count",
