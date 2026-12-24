@@ -46,9 +46,12 @@ internal sealed partial class AcceptanceTestClassSourceCache
         Extract(worktreePath, paths, extractFile, sourceTexts, parsedSources, extractText, requireSyntaxStatus: false);
 
     internal IReadOnlyList<AcceptanceTestClassSourceScanner.FileExtract> ExtractValidated(
-        string worktreePath, IReadOnlyList<string> paths, SelectionSourceTexts sourceTexts, bool retainValidatedExtracts) =>
-        Extract(worktreePath, paths, extractFile: null, sourceTexts, parsedSources: null, extractText: null,
+        string worktreePath, IReadOnlyList<string> paths, SelectionSourceTexts? sourceTexts, bool retainValidatedExtracts)
+    {
+        if (retainValidatedExtracts) ArgumentNullException.ThrowIfNull(sourceTexts);
+        return Extract(worktreePath, paths, extractFile: null, sourceTexts, parsedSources: null, extractText: null,
             requireSyntaxStatus: true, retainValidatedExtracts);
+    }
 
     private IReadOnlyList<AcceptanceTestClassSourceScanner.FileExtract> Extract(
         string worktreePath, IReadOnlyList<string> paths,
@@ -65,8 +68,11 @@ internal sealed partial class AcceptanceTestClassSourceCache
         }
         lock (gate)
         {
-            // The store and the path callback do not carry syntax status.
-            var store = requireSyntaxStatus || extractFile is not null ? null : _resolveStore(root);
+            // A path callback supplies extracts without the decoded text needed for a content key.
+            // Validated source-text handoffs bypass disk extracts to preserve the selection read budget.
+            var store = extractFile is not null || (requireSyntaxStatus && sourceTexts is not null)
+                ? null
+                : _resolveStore(root);
             WorktreeEntry? previous;
             WorktreeEntry? retainedValidated = null;
             lock (_sync)
@@ -178,9 +184,9 @@ internal sealed partial class AcceptanceTestClassSourceCache
             var text = sourceTexts is null ? SelectionFileReadProbe.ReadAllText(path)
                 : sourceTexts.Read(path, out length, out lastWriteUtc);
             var hash = store is null ? null : AcceptanceTestClassSourceExtractStore.HashText(text);
-            if (hash is not null && store!.TryRead(hash, out extract))
+            if (hash is not null && store!.TryRead(hash, requireSyntaxClean: requireSyntaxStatus, out extract))
                 return new CachedFile(length, lastWriteUtc, AcceptanceSourceExtractIdentifiers.Canonicalize(extract),
-                    parses, HasSyntaxErrors: null);
+                    parses, HasSyntaxErrors: requireSyntaxStatus ? false : null);
             // Hash and parse the same decoded string, even if the file changes during extraction.
             if (parsedSources is null && extractText is not null)
                 extract = AcceptanceSourceExtractIdentifiers.Canonicalize(extractText(text));
@@ -192,7 +198,11 @@ internal sealed partial class AcceptanceTestClassSourceCache
                     syntax.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
                 extract = AcceptanceTestClassSourceScanner.ExtractRoot(syntax);
             }
-            if (hash is not null) store!.Write(hash, extract);
+            if (hash is not null)
+            {
+                if (requireSyntaxStatus && hasSyntaxErrors == false) store!.WriteSyntaxClean(hash, extract);
+                else store!.Write(hash, extract);
+            }
         }
         Interlocked.Increment(ref _parsedFileCount);
         return new CachedFile(length, lastWriteUtc, extract, parses + 1, hasSyntaxErrors);

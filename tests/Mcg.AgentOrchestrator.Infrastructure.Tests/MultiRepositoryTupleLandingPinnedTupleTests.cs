@@ -36,8 +36,8 @@ public sealed class MultiRepositoryTupleLandingPinnedTupleTests
         Assert.Equal(order, result.Record.Order);
         Assert.Equal("fixture secondary change", repositories.Crosswalk.Git("show", "main:example.txt"));
         Assert.Equal("fixture home change", repositories.Home.Git("show", "main:example.txt"));
-        Assert.Equal(repositories.Crosswalk.Git("rev-parse", "main"), result.Record.LandedCommits["crosswalk"]);
-        Assert.Equal(repositories.Home.Git("rev-parse", "main"), result.Record.LandedCommits["default"]);
+        Assert.Equal(FixtureRefFileReader.Read(repositories.Crosswalk.CheckoutPath, "main"), result.Record.LandedCommits["crosswalk"]);
+        Assert.Equal(FixtureRefFileReader.Read(repositories.Home.CheckoutPath, "main"), result.Record.LandedCommits["default"]);
         Assert.NotNull(landing.Store.ReadLanding(goal.Id));
         Assert.Null(landing.Store.ReadFailure(goal.Id));
         Assert.Null(MultiRepositoryLandingTuplePin.For(goal.Id));
@@ -49,8 +49,8 @@ public sealed class MultiRepositoryTupleLandingPinnedTupleTests
         using var fixture = new MultiRepositoryAcceptanceGateFixture();
         var (_, goal, receipt) = Prepare(fixture);
         var repositories = fixture.Repositories;
-        var homeBefore = repositories.Home.Git("rev-parse", "main");
-        var secondaryBefore = repositories.Crosswalk.Git("rev-parse", "main");
+        var homeBefore = FixtureRefFileReader.Read(repositories.Home.CheckoutPath, "main");
+        var secondaryBefore = FixtureRefFileReader.Read(repositories.Crosswalk.CheckoutPath, "main");
         GoalRepositoryWorktreeProvisionerFixture.CommitChange(fixture.SecondaryWorktree, "new candidate\n");
         Assert.NotEqual(receipt.TupleCanonical, fixture.Tuple().Canonical);
         var homeCalls = 0;
@@ -69,8 +69,8 @@ public sealed class MultiRepositoryTupleLandingPinnedTupleTests
         Assert.Equal(0, homeCalls);
         Assert.Equal(0, mutationCalls);
         Assert.Equal(0, preflights);
-        Assert.Equal(homeBefore, repositories.Home.Git("rev-parse", "main"));
-        Assert.Equal(secondaryBefore, repositories.Crosswalk.Git("rev-parse", "main"));
+        Assert.Equal(homeBefore, FixtureRefFileReader.Read(repositories.Home.CheckoutPath, "main"));
+        Assert.Equal(secondaryBefore, FixtureRefFileReader.Read(repositories.Crosswalk.CheckoutPath, "main"));
         Assert.Null(landing.Store.ReadAttempt(goal.Id));
         Assert.Null(landing.Store.ReadFailure(goal.Id));
         Assert.Null(landing.Store.ReadLanding(goal.Id));
@@ -85,7 +85,7 @@ public sealed class MultiRepositoryTupleLandingPinnedTupleTests
         var (kernel, goal, receipt) = Prepare(fixture);
         // Exercise the pending-input evaluator with the same registry that owns the fixture's
         // receipt, so tuple computation never reads machine-owned project configuration.
-        var revision = GoalRepositoryWorktreeProvisionerFixture.Run(fixture.HomeWorktree, "rev-parse", "HEAD");
+        var revision = FixtureRefFileReader.Read(fixture.HomeWorktree, "HEAD");
         string? Evaluate() => LandingExecutor.EvaluatePendingHumanInput(kernel, goal,
             fixture.Repositories.Workspace, revision, fixture.Repositories.Registry).HoldDescription;
         Assert.Equal(receipt.TupleCanonical, fixture.Tuple().Canonical);
@@ -128,14 +128,14 @@ public sealed class MultiRepositoryTupleLandingPinnedTupleTests
         var home = store.WriteEvidence(goal.Id, attempt, "default", new { Passed = true, TestResultPaths = Array.Empty<string>() });
         var bases = new Dictionary<string, string>
         {
-            ["default"] = fixture.Repositories.Home.Git("rev-parse", "main"),
-            ["crosswalk"] = fixture.Repositories.Crosswalk.Git("rev-parse", "main")
+            ["default"] = FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "main"),
+            ["crosswalk"] = FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main")
         };
         var receipt = new MultiRepositoryAcceptanceReceipt(goal.Id, fixture.Tuple().Canonical,
             [new("default", true, home, null), new("crosswalk", true, secondary, null)], DateTimeOffset.UtcNow, bases);
         store.Write(receipt, goal.Repositories!.Repositories);
         GoalOperationJournal.AcceptancePassed(fixture.Repositories.Home.CheckoutPath, goal, "fixture:acceptance",
-            GoalRepositoryWorktreeProvisionerFixture.Run(fixture.HomeWorktree, "rev-parse", "HEAD"), bases["default"]);
+            FixtureRefFileReader.Read(fixture.HomeWorktree, "HEAD"), bases["default"]);
         return (kernel, goal, receipt);
     }
 }

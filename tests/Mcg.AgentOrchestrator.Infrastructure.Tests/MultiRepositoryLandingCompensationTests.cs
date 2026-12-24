@@ -13,7 +13,7 @@ public sealed class MultiRepositoryLandingCompensationTests
     {
         using var fixture = new MultiRepositoryAcceptanceGateFixture();
         var crosswalk = fixture.Repositories.Crosswalk;
-        var before = crosswalk.Git("rev-parse", "main");
+        var before = FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main");
         fixture.HomeLanding = () => throws ? throw new IOException("fixture landing failed")
             : new(fixture.Goal.Id.Value, fixture.Goal.Id.Value[..8], new LandingDecision.Escalate("fixture landing failed"),
                 "main", false, "fixture landing failed");
@@ -27,7 +27,7 @@ public sealed class MultiRepositoryLandingCompensationTests
         Assert.Equal("default", failure.FailingKey);
         Assert.Contains("fixture landing failed", failure.Error);
         var revert = Assert.Single(failure.CompensatingCommits["crosswalk"]);
-        Assert.Equal(revert, crosswalk.Git("rev-parse", "main"));
+        Assert.Equal(revert, FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main"));
         Assert.NotEqual(before, revert);
         Assert.Equal(crosswalk.Git("rev-parse", before + "^{tree}"), crosswalk.Git("rev-parse", "main^{tree}"));
         Assert.Contains("Revert", crosswalk.Git("log", "-1", "--format=%s"));
@@ -42,7 +42,7 @@ public sealed class MultiRepositoryLandingCompensationTests
         Assert.Equal(hold.Reason, again.Reason);
         Assert.Equal(2, fixture.Calls.Count);
         Assert.Equal(1, fixture.LandingCalls);
-        Assert.Equal(revert, crosswalk.Git("rev-parse", "main"));
+        Assert.Equal(revert, FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main"));
     }
 
     [Theory]
@@ -99,7 +99,7 @@ public sealed class MultiRepositoryLandingCompensationTests
             File.WriteAllText(Path.Combine(crosswalk.CheckoutPath, "unrelated.txt"), "preserve me\n");
             crosswalk.Git("add", "unrelated.txt");
             crosswalk.Git("commit", "-m", "Unrelated later change");
-            unrelated = crosswalk.Git("rev-parse", "main");
+            unrelated = FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main");
             throw new IOException("home failed");
         };
         var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(fixture.Driver().AdvanceOnce(fixture.Goal,
@@ -132,7 +132,7 @@ public sealed class MultiRepositoryLandingCompensationTests
         var failure = new MultiRepositoryLandingRecordStore(fixture.Repositories.Workspace.OrchestratorDirectory).ReadFailure(fixture.Goal.Id)!;
         Assert.Equal(2, syncs);
         var commit = Assert.Single(failure.CompensatingCommits["crosswalk"]);
-        Assert.Equal(commit, crosswalk.Git("rev-parse", "main"));
+        Assert.Equal(commit, FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main"));
         Assert.Equal(beforeTree, crosswalk.Git("rev-parse", "main^{tree}"));
         Assert.Equal(new[] { "crosswalk" }, failure.ManualRepairKeys);
         Assert.Contains(commit, hold.Reason);
