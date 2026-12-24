@@ -286,7 +286,7 @@ internal sealed partial class ConductorBatchLoop
         var trainAdmission = DecideLiveAcceptanceAdmission(state.AcceptanceCensus, state.ConfiguredAcceptanceWidth);
         if (BypassSeniority.BlocksGroupedAdmissionThisTick || drainAdmissionOnly)
             PassedMergeTrainReceiptAdmission.DeclineWaiting(driver.MergeTrainReceiptStore, _passedMergeTrainReceiptHolds,
-                BypassSeniority.GoalId, tick, changedGoalLines, RecordParallelAcceptanceProgress);
+                BypassSeniority.BlockingSeniorThisTick, drainAdmissionOnly, tick, changedGoalLines, RecordParallelAcceptanceProgress);
         else
             (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-train-receipts", () =>
                 LandPassedMergeTrainReceiptsBeforeAdmission(driver, policy, state.CohortEligible, state.ProductionCandidates, scopedGoals, state.Results, tick, changedGoalLines, kernel));

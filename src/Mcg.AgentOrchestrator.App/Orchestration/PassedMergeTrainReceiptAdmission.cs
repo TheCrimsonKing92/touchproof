@@ -19,13 +19,26 @@ internal static class PassedMergeTrainReceiptAdmission
         Action<MergeTrainReceipt, Decline> onDeclined);
 
     internal static void DeclineWaiting(MergeTrainAcceptanceStore? store, PassedMergeTrainReceiptHolds holds,
-        GoalId? senior, int tick, List<string> changedGoalLines, Action<string, List<string>> recordProgress)
+        GoalId? senior, bool drainAdmissionOnly, int tick, List<string> changedGoalLines, Action<string, List<string>> recordProgress)
     {
         if (store is null) return;
-        var decline = senior is null
-            ? new Decline(DeclineReason.DrainAdmissionOnly, "drainAdmissionOnly=true")
-            : new Decline(DeclineReason.SeniorityBlock, $"senior={senior.Value[..8]}");
-        foreach (var receipt in store.ReadWaitingPassedReceipts())
+        var decline = senior switch
+        {
+            { } goal => new Decline(DeclineReason.SeniorityBlock, $"senior={goal.Value[..8]}"),
+            null when drainAdmissionOnly => new Decline(DeclineReason.DrainAdmissionOnly, "drainAdmissionOnly=true"),
+            _ => throw new InvalidOperationException("Missing train receipt admission block.")
+        };
+        IReadOnlyList<MergeTrainReceipt> waiting;
+        try
+        {
+            waiting = ConductorTickStepLedger.Measure("prep-train-receipts", store.ReadWaitingPassedReceipts);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        {
+            recordProgress($"TRAIN_RECEIPT_READ_FAILED tick={tick} error={exception.GetType().Name} detail={exception.Message.ReplaceLineEndings(" ")}", changedGoalLines);
+            return;
+        }
+        foreach (var receipt in waiting)
             recordProgress(holds.RecordDecline(receipt, decline, tick), changedGoalLines);
     }
 

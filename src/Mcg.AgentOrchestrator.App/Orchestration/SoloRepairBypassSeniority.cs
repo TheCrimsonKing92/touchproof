@@ -17,7 +17,8 @@ internal sealed class SoloRepairBypassSeniority(Func<Goal, string?, bool>? isRep
     private bool _reservationConfirmedThisTick;
 
     internal GoalId? GoalId { get; private set; }
-    internal bool BlocksGroupedAdmissionThisTick { get; private set; }
+    internal GoalId? BlockingSeniorThisTick { get; private set; }
+    internal bool BlocksGroupedAdmissionThisTick => BlockingSeniorThisTick is not null;
 
     internal void BeginTick(IReadOnlyList<Goal> eligible, int tick, List<string> progress)
     {
@@ -26,7 +27,7 @@ internal sealed class SoloRepairBypassSeniority(Func<Goal, string?, bool>? isRep
         _lastTick = tick;
         _repairPendingOldest = null;
         _deferredSoloReceiptReplays.Clear();
-        BlocksGroupedAdmissionThisTick = false;
+        BlockingSeniorThisTick = null;
         _reservationConfirmedThisTick = false;
         if (_reservationWaiter is { } waiter)
         {
@@ -49,7 +50,7 @@ internal sealed class SoloRepairBypassSeniority(Func<Goal, string?, bool>? isRep
             ExpireIfDue(senior, tick, progress);
 
         // Once reconciliation can defer receipts, grouped admission waits until the next tick.
-        BlocksGroupedAdmissionThisTick = GoalId is not null;
+        BlockingSeniorThisTick = GoalId;
     }
 
     internal bool IsSenior(Goal goal) => GoalId == goal.Id;

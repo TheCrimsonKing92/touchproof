@@ -672,7 +672,7 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
         for (var tick = 1; tick <= 12; tick++)
         {
             var lines = new List<string>();
-            PassedMergeTrainReceiptAdmission.DeclineWaiting(store, holds, senior, tick, lines, (line, list) => list.Add(line));
+            PassedMergeTrainReceiptAdmission.DeclineWaiting(store, holds, senior, drainAdmissionOnly: false, tick, lines, (line, list) => list.Add(line));
             Assert.Equal(2, lines.Count);
             foreach (var receipt in new[] { fixture.Receipt, second })
                 Assert.Contains(lines, line => line.StartsWith($"TRAIN_RECEIPT_DECLINED tick={tick} ", StringComparison.Ordinal) &&
@@ -688,7 +688,7 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
         var store = Assert.IsType<MergeTrainAcceptanceStore>(fixture.Driver.MergeTrainReceiptStore);
         var holds = new PassedMergeTrainReceiptHolds();
         for (var index = 0; index < fixture.Goals.Length; index++)
-            PassedMergeTrainReceiptAdmission.DeclineWaiting(store, holds, fixture.Goals[index].Id,
+            PassedMergeTrainReceiptAdmission.DeclineWaiting(store, holds, fixture.Goals[index].Id, drainAdmissionOnly: false,
                 index + 1, [], (_, _) => { });
         AssertUnusedExpiry(store, holds, fixture.Receipt, $"SeniorityBlock senior={fixture.Goals[^1].Id.Value[..8]}");
     }
