@@ -154,8 +154,9 @@ public sealed class DotnetBuildSlotsHostOnlyClassificationTests
         var conditionType = fact.SkipType ?? testClass;
         foreach (var conditionName in new[] { fact.SkipUnless, fact.SkipWhen }.OfType<string>())
         {
-            var getter = conditionType.GetProperty(conditionName,
-                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.FlattenHierarchy)?.GetMethod;
+            var getter = conditionType
+                .GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.FlattenHierarchy)
+                .SingleOrDefault(property => property.Name == conditionName)?.GetMethod;
             if (getter is not null && UsesBreakawayProbe(getter))
                 return true;
         }
