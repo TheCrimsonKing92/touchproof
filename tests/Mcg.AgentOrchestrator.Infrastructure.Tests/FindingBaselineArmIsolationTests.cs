@@ -331,8 +331,10 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
             Assert.Contains(expected, reason);
     }
 
-    [Fact]
-    public void CandidateBoundReceipt_RoutesConfirmedRedToDeveloper()
+    [Theory]
+    [InlineData(FindingEvidenceArmDisposition.Green)]
+    [InlineData(FindingEvidenceArmDisposition.Red)]
+    public void CandidateBoundReceipt_RoutesConfirmedRedToDeveloper(FindingEvidenceArmDisposition baselineDisposition)
     {
         const string testClass = "OutsideTests";
         const string failingTest = testClass + ".FailingMethod";
@@ -359,7 +361,23 @@ public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenc
                 {
                     var red = CandidateRedFindingEvidence(request, CandidateSha, failingTest);
                     var candidate = red.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate);
-                    var baseline = red.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Baseline) with
+                    var baseline = red.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Baseline);
+                    if (baselineDisposition == FindingEvidenceArmDisposition.Red)
+                    {
+                        baseline = baseline with
+                        {
+                            Disposition = baselineDisposition,
+                            Passed = false,
+                            Summary = "baseline reproduced the candidate failure",
+                            Checks = [Assert.Single(candidate.Checks) with
+                            {
+                                Name = "baseline focused evidence",
+                                ArtifactsPath = @"C:\receipts\baseline",
+                                TestResultPaths = [@"C:\receipts\baseline\result.trx"]
+                            }]
+                        };
+                    }
+                    baseline = baseline with
                     {
                         Sha = BaselineSha,
                         ExecutionReceipt = new("wrong-arm", CandidateSha, "tree")
