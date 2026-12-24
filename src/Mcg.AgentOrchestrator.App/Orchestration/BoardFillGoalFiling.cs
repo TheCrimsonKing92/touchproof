@@ -1,3 +1,5 @@
+using Mcg.AgentOrchestrator.Core;
+
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 // Intake owns goal creation; this seam only supplies the verb's arguments and receipts.
@@ -9,6 +11,15 @@ internal interface IBoardFillGoalIntake
     BoardFillIntakeResult File(BoardFillIntakeRequest request, CancellationToken token);
     BoardFillIntakeResult Depend(string goalId, string dependencyGoalId, CancellationToken token);
 }
+
+internal interface IRevertedLandingGoalIntake
+{
+    bool Apply(AgentOrchestratorKernel kernel, string requestKey,
+        Func<RevertedLandingIntakeSource> resolveSource, out string summary);
+}
+
+internal sealed record RevertedLandingIntakeSource(string GoalId, string Objective, string? BacklogItemId,
+    SourceBacklogCoverage Coverage);
 
 internal sealed record BoardFillIntakeRequest(string DraftId, string BriefPath, string BacklogItemId,
     string Coverage = "full")

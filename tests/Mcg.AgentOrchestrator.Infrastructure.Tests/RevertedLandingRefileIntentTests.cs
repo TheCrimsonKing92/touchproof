@@ -97,18 +97,20 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
     }
 
     [Theory]
-    [InlineData(false, SourceBacklogCoverage.Slice, true)]
-    [InlineData(true, SourceBacklogCoverage.Full, true)]
-    [InlineData(false, null, true)]
-    [InlineData(false, SourceBacklogCoverage.Slice, false)]
+    [InlineData(false, SourceBacklogCoverage.Slice, true, true)]
+    [InlineData(true, SourceBacklogCoverage.Full, true, true)]
+    [InlineData(false, null, true, true)]
+    [InlineData(false, SourceBacklogCoverage.Slice, false, true)]
+    [InlineData(false, null, true, false)]
     public async Task Apply_UsesCompletedBriefAndOrdinaryEpicAndRecordsNewGoalId(
-        bool emptyReusableCommits, SourceBacklogCoverage? sourceCoverage, bool briefNamesBacklogItem)
+        bool emptyReusableCommits, SourceBacklogCoverage? sourceCoverage, bool briefNamesBacklogItem, bool recordedBacklogLink)
     {
         using var root = new TemporaryDirectory();
         var workspace = CreateRefinedWorkspace(root.Path);
         var (backlogBrief, itemId, intakeEpicId) = await SeedBacklogBrief(workspace);
         var brief = briefNamesBacklogItem ? backlogBrief : Objective;
-        var repository = await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)], (itemId, sourceCoverage));
+        var repository = await SaveGoals(workspace, brief, [(SourceId, GoalStatus.Completed)],
+            recordedBacklogLink ? (itemId, sourceCoverage) : null);
         var sourceBefore = Assert.IsType<GoalSnapshot>(await repository.LoadGoalAsync(new GoalId(SourceId)));
         // Ordinary sibling filing checks the landing journal for a Completed full-coverage owner.
         GoalOperationJournal.Completed(workspace.ExecutionDirectory, Goal.FromSnapshot(sourceBefore),
@@ -142,6 +144,7 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         Assert.Equal(brief, source.Objective);
         Assert.Equal(sourceCoverage, source.SourceBacklogCoverage);
         Assert.Equal(2, (await repository.ListGoalIdStatusesAsync()).Count);
+        Assert.Empty(await store.ListUnfinishedByVerbAsync(OperatorIntentScopes.Workspace, OperatorIntentVerbs.GoalCreate));
     }
 
     [Theory]
@@ -256,6 +259,10 @@ public sealed class RevertedLandingRefileIntentTests : CliCommandTestBase
         }
         var firstId = Assert.Single(working.Goals).Id.Value;
         Assert.Equal(OperatorIntentStatus.Claimed, (await store.GetAsync(intent.Id))?.Status);
+        var receipt = Assert.IsType<GoalIntakeRequestRecord>(
+            new GoalIntakeRequestStore(workspace.SqliteStatePath).Get($"reverted-landing-refile-{FailedCommit}"));
+        Assert.Equal(GoalIntakeRequestStates.Created, receipt.State);
+        Assert.Equal(firstId, receipt.GoalId);
 
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
         var recoveredKernel = new AgentOrchestratorKernel();

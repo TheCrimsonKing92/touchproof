@@ -1,7 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
-using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Microsoft.Data.Sqlite;
@@ -9,12 +7,8 @@ using Microsoft.Data.Sqlite;
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class RevertedLandingRefileApplier(
-    OrchestratorWorkspace workspace, GoalCreationOperatorIntentHandler goalCreation)
+    OrchestratorWorkspace workspace, IRevertedLandingGoalIntake intake)
 {
-    private static readonly Regex OpeningBacklogReference = new(
-        @"\A\s*\(?\s*backlog\s+([0-9a-f]{8,64})\s*\)?",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
     [JsonConverter(typeof(JsonStringEnumConverter<RejectionCode>))]
     internal enum RejectionCode
     {
@@ -41,69 +35,16 @@ internal sealed class RevertedLandingRefileApplier(
     {
         var payload = ReadPayload(intent);
         var requestKey = $"{OperatorIntentVerbs.RevertedLandingRefile}-{payload.FailedLandingCommit.Trim().ToLowerInvariant()}";
-        var requests = new GoalIntakeRequestStore(workspace.SqliteStatePath);
         try
         {
-            if (requests.Get(requestKey) is { State: GoalIntakeRequestStates.Created or GoalIntakeRequestStates.Failed } receipt)
+            return intake.Apply(kernel, requestKey, () =>
             {
-                // The standard replay path also restores the working goal and retries pending effects.
-                return goalCreation.Apply(kernel, new(requestKey, receipt.Fingerprint, "full", "", null,
-                    ["goal", "--request-key", requestKey], null, [], true), out summary);
-            }
-
-            var source = ResolveSource(kernel, payload.RevertedGoalPrefix);
-            var objective = source.Objective + "\n\n## Reusable commits" +
-                string.Concat(payload.ReusableCommits.Select(commit => $"\n- {commit}"));
-            var agents = AgentCatalogStore.Load(workspace.AgentCatalogPath).Agents;
-            // A brief can start with CLI flag syntax. Pass it through the ordinary brief-file path.
-            var briefPath = Path.Combine(OrchestratorTempRoot.GetPurposeDirectory("goal-creation"), $"{Guid.NewGuid():N}.txt");
-            try
-            {
-                File.WriteAllText(briefPath, objective);
-                IReadOnlyList<string> arguments = ["goal", "--brief-file", briefPath, "--request-key", requestKey];
-                var sourceBacklogItemId = source.SourceBacklogItemId;
-                BacklogItem? backlogItem;
-                if (!string.IsNullOrWhiteSpace(sourceBacklogItemId))
-                {
-                    arguments = [.. arguments, "--backlog-item", sourceBacklogItemId];
-                    backlogItem = BacklogItemIdPrefixResolver.Resolve(workspace.BacklogStorePath, sourceBacklogItemId, explicitFlag: true);
-                }
-                else
-                {
-                    var briefBacklogPrefix = OpeningBacklogReference.Match(objective).Groups[1].Value;
-                    backlogItem = BacklogItemIdPrefixResolver.Resolve(workspace.BacklogStorePath, briefBacklogPrefix, explicitFlag: false);
-                }
-
-                if (backlogItem is not null)
-                {
-                    var coverage = source.SourceBacklogCoverage ?? SourceBacklogCoverage.Full;
-                    arguments = [.. arguments, "--backlog-coverage", coverage.ToString().ToLowerInvariant()];
-                }
-
-                var portfolio = File.Exists(workspace.PortfolioStorePath)
-                    ? PortfolioStore.OpenReadOnly(workspace.PortfolioStorePath)
-                    : null;
-                var backlogMembership = backlogItem is null
-                    ? null
-                    : portfolio?.GetBacklogMembershipAsync(backlogItem.Id).GetAwaiter().GetResult();
-                if (backlogMembership is null)
-                {
-                    var sourceEpicId = portfolio?.GetGoalMembershipAsync(source.Id.Value).GetAwaiter().GetResult()?.EpicId;
-                    if (sourceEpicId is null)
-                        throw new RejectedException(RejectionCode.SourceGoalEpicMissing,
-                            $"goal={source.Id.Value} backlogItem={backlogItem?.Id ?? "none"}");
-                    arguments = [.. arguments, "--epic", sourceEpicId];
-                }
-
-                var request = GoalIntakeRequestMapper.Map(arguments, workspace, agents)!;
-                request.Reserve(requests);
-                return goalCreation.Apply(kernel, new(requestKey, request.Fingerprint, request.Mode, objective,
-                    request.RequestedEpicId, arguments, null, agents, true), out summary);
-            }
-            finally
-            {
-                File.Delete(briefPath);
-            }
+                var source = ResolveSource(kernel, payload.RevertedGoalPrefix);
+                var objective = source.Objective + "\n\n## Reusable commits" +
+                    string.Concat(payload.ReusableCommits.Select(commit => $"\n- {commit}"));
+                return new(source.Id.Value, objective, source.SourceBacklogItemId,
+                    source.SourceBacklogCoverage ?? SourceBacklogCoverage.Full);
+            }, out summary);
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
