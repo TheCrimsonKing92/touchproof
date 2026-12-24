@@ -854,6 +854,7 @@ internal static partial class PlannerOutputContract
         var targetCitations = BacktickedCitation().Matches(targetSection);
         var resolvedTargets = new List<ResolvedTargetCitation>();
         string? contextualDirectory = null;
+        PlannerProjectRelativeCitation? project = null;
         var contextualLineStart = -2;
         for (var index = 0; index < targetCitations.Count; index++)
         {
@@ -866,6 +867,8 @@ internal static partial class PlannerOutputContract
             if (lineStart != contextualLineStart)
             {
                 contextualDirectory = null;
+                project = PlannerProjectRelativeCitation.FindOnLine(
+                    targetSection, targetCitations, index, workingDirectory, NormalizeCitedPath);
                 contextualLineStart = lineStart;
             }
 
@@ -876,6 +879,8 @@ internal static partial class PlannerOutputContract
                 ? citedPath
                 : Path.Combine(root, citedPath.Replace('/', Path.DirectorySeparatorChar));
             string? casingRoot = fullyQualified ? null : root;
+            if (project is not null)
+                candidate = project.ResolveCandidate(index, citedPath, workingDirectory, candidate);
             var fromPreceding = false;
             if (!hasDirectory && contextualDirectory is null &&
                 !File.Exists(candidate) && !Directory.Exists(candidate) &&
