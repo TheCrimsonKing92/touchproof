@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -534,12 +535,12 @@ public sealed class PlannerEvidenceBatchLifecycleTests
         var section = EvidenceSection(brief);
         var id = obligation.PlannerIdentity!.StableId;
 
-        Assert.Contains($"Resolve evidence ids with planner-evidence {goal.Id.Value[..8]}.", section);
         Assert.Equal($"- obligation criterion=1; key=candidate-check; owner=acceptance-gate; state=awaiting-acceptance; " +
             $"availability=post-implementation; id={id}; selectors=AlphaTests,Beta\\,Case,Gamma\\nRow",
             Assert.Single(section, line => line.Contains($"id={id}", StringComparison.Ordinal)));
         Assert.All(section, line =>
         {
+            Assert.DoesNotContain("planner-evidence", line, StringComparison.Ordinal);
             Assert.DoesNotContain("identity={", line);
             Assert.DoesNotContain("payload=", line);
         });
@@ -548,6 +549,71 @@ public sealed class PlannerEvidenceBatchLifecycleTests
             Assert.DoesNotContain(JsonSerializer.Serialize(item.PlannerIdentity), brief);
             Assert.DoesNotContain(JsonSerializer.Serialize(item.PlannerEvidence), brief);
         }
+    }
+
+    [Theory]
+    [InlineData(AgentRole.Developer)]
+    [InlineData(AgentRole.Tester)]
+    [InlineData(AgentRole.Reviewer)]
+    public void WorkerBriefsRenderNoPayloadObligationsWithAvailability(AgentRole role)
+    {
+        var goal = PostImplementationObligationsFixture();
+        var section = PlannerEvidenceBriefSection.Build(goal, role, []);
+        var legacy = Assert.Single(goal.GateTestObligations, item => item.PlannerEvidence is null);
+
+        Assert.Contains($"- obligation criterion=6; owner=acceptance-gate; state=awaiting-acceptance; " +
+            $"availability=post-implementation; id={legacy.PlannerIdentity!.StableId}; selectors=DeltaTests,Epsilon\\,Row", section);
+        Assert.All(section, line => Assert.DoesNotContain("planner-evidence", line, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PlannerEvidenceSectionKeepsFullFormatForPlanner()
+    {
+        var goal = PostImplementationObligationsFixture();
+        var section = PlannerEvidenceBriefSection.Build(goal, AgentRole.Planner, []);
+
+        Assert.Equal("## Independent Planner Evidence Requirements", section[0]);
+        Assert.Equal("Historical answers authorize only their bound requirement; future requirements do not block active work.", section[^1]);
+        foreach (var item in goal.GateTestObligations)
+        {
+            var prefix = $"- identity={JsonSerializer.Serialize(item.PlannerIdentity)}; owner=acceptance-gate; availability=post-implementation;";
+            var line = Assert.Single(section, line => line.StartsWith(prefix, StringComparison.Ordinal));
+            Assert.EndsWith($"payload={JsonSerializer.Serialize(item.PlannerEvidence)}; selectors={string.Join(", ", item.Selectors)}", line);
+        }
+    }
+
+    [Theory]
+    [InlineData(AgentRole.Developer)]
+    [InlineData(AgentRole.Tester)]
+    [InlineData(AgentRole.Reviewer)]
+    public void WorkerEvidenceSectionsNeverNameAnOperatorCliVerb(AgentRole role)
+    {
+        var verbs = CliArgumentParser.RecognizedCommands.ToHashSet(StringComparer.Ordinal);
+        var section = PlannerEvidenceBriefSection.Build(PostImplementationObligationsFixture(), role, []);
+
+        Assert.Contains("planner-evidence", Words("Resolve evidence ids with planner-evidence 0226d167.").Where(verbs.Contains));
+        Assert.Equal(2, section.Count(line => line.StartsWith("- obligation ", StringComparison.Ordinal)));
+        foreach (var line in section)
+        {
+            foreach (var word in Words(line))
+                Assert.False(verbs.Contains(word), $"Operator verb '{word}' in {role} evidence line '{line}'");
+        }
+
+        static IEnumerable<string> Words(string line) => Regex.Matches(line, "[A-Za-z0-9-]+").Select(match => match.Value);
+    }
+
+    private static Goal PostImplementationObligationsFixture()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Present current acceptance obligations", [new TaskSpec(TaskId.New(), "Plan", AgentRole.Planner)]);
+        var version = goal.AuthoritativeBrief.Version;
+        var current = CreateObligation(goal, version, new(1, "candidate-check", "post-implementation", "acceptance-gate",
+            "Execute the selected tests", "The candidate build is ready", null, null, ["AlphaTests", "Beta,Case"]));
+        var taskId = goal.Tasks.Single().Id.Value;
+        var identity = new PlannerEvidenceIdentity(goal.Id.Value, taskId, version, 6, "legacy-check");
+        var legacy = new GateTestObligation(identity.StableId, version, ["DeltaTests", "Epsilon,Row"], taskId,
+            "Execute the selected tests", DateTimeOffset.UnixEpoch, identity);
+        return WithEvidence(kernel, [current, legacy]).GetGoal(goal.Id);
     }
 
     [Fact]
@@ -561,7 +627,7 @@ public sealed class PlannerEvidenceBatchLifecycleTests
         var unavailable = Assert.Single(goal.GateTestObligations, item => item.PlannerEvidence!.Availability == "never-recorded");
         var historical = Assert.Single(goal.GateTestObligations, item => item.BriefVersion < goal.AuthoritativeBrief.Version);
 
-        Assert.Equal(8, section.Length);
+        Assert.Equal(7, section.Length);
         Assert.Contains($"- request criterion=3; key=pending-check; owner=operator; state=pending; availability=retrievable; " +
             $"id={pending.PlannerIdentity!.StableId}; needed=Fetch the receipt\\r\\nfor this candidate; " +
             "reason=The store is offline\\; retry after maintenance; next=resume-evidence C:\\\\receipts\\n--latest", section);
