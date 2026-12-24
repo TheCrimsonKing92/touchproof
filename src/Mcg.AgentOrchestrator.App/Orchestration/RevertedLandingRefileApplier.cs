@@ -38,20 +38,91 @@ internal sealed class RevertedLandingRefileApplier(
         var requestKey = $"{OperatorIntentVerbs.RevertedLandingRefile}-{payload.FailedLandingCommit.Trim().ToLowerInvariant()}";
         try
         {
-            var replayed = intake.Apply(kernel, requestKey, () =>
+            var source = ResolveSource(kernel, payload.RevertedGoalPrefix);
+            var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch);
+            var replacement = FindReplacement(writer.EventFilePath(source.Id), payload.FailedLandingCommit);
+            bool replayed;
+            if (replacement is not null)
             {
-                var source = ResolveSource(kernel, payload.RevertedGoalPrefix);
-                var objective = source.Objective + "\n\n## Reusable commits" +
-                    string.Concat(payload.ReusableCommits.Select(commit => $"\n- {commit}"));
-                return new(source.Id.Value, objective, source.SourceBacklogItemId, source.SourceBacklogCoverage);
-            }, out summary);
-            goalId = ReadGoalId(summary);
+                goalId = replacement;
+                summary = $"goal={goalId}.";
+                replayed = true;
+            }
+            else
+            {
+                // A committed intake receipt skips this callback so a later tick can finish marking the source.
+                replayed = intake.Apply(kernel, requestKey, () =>
+                {
+                    if (source.Status != GoalStatus.Completed)
+                        throw new RejectedException(RejectionCode.SourceGoalNotCompleted, $"prefix={payload.RevertedGoalPrefix} status={source.Status}");
+                    var objective = source.Objective + "\n\n## Reusable commits" +
+                        string.Concat(payload.ReusableCommits.Select(commit => $"\n- {commit}"));
+                    return new(source.Id.Value, objective, source.SourceBacklogItemId, source.SourceBacklogCoverage);
+                }, out summary);
+                goalId = ReadGoalId(summary);
+                MarkSourceAwaitingDecision(kernel, writer, source.Id, payload, new GoalId(goalId));
+            }
             refiledEvent = $"ACTIVATION_MAIN_REVERT_REFILED failedCommit={payload.FailedLandingCommit} revertedGoal={payload.RevertedGoalPrefix} newGoal={goalId}";
             return replayed;
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
             throw new GoalCreationIntentDeferredException(ex);
+        }
+    }
+
+    private static string? FindReplacement(string path, string failedCommit)
+    {
+        if (!File.Exists(path))
+            return null;
+
+        foreach (var line in File.ReadLines(path))
+        {
+            if (!line.Contains("goal-landing-reverted", StringComparison.Ordinal))
+                continue;
+            using var document = JsonDocument.Parse(line);
+            var entry = document.RootElement;
+            if (entry.GetProperty("eventType").GetString() == "goal-landing-reverted" &&
+                string.Equals(entry.GetProperty("failedLandingCommit").GetString()?.Trim(), failedCommit.Trim(), StringComparison.OrdinalIgnoreCase))
+                return entry.GetProperty("replacementGoalId").GetString();
+        }
+        return null;
+    }
+
+    private void MarkSourceAwaitingDecision(AgentOrchestratorKernel kernel, IGoalLifecycleEventWriter writer,
+        GoalId sourceId, RevertedLandingRefilePayload payload, GoalId replacementId)
+    {
+        var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
+        var (state, change) = repository.TransactGoalStateAsync("RevertedLandingRefile", sourceId, MarkSource)
+            .GetAwaiter().GetResult();
+
+        if (kernel.Goals.Any(goal => goal.Id == sourceId))
+            kernel.ReplaceGoalStateWithSnapshot(state.Goal, state.HumanInputRequests);
+        if (change is { } committed)
+            GoalStatusTransitionRecorder.Record(writer, committed.Change, committed.Site);
+        if (state.Goal.Status == GoalStatus.WaitingForHuman)
+            writer.AppendGoalLandingReverted(sourceId, payload.FailedLandingCommit, payload.RevertCommit, replacementId);
+
+        Task<(bool, GoalStateSnapshot?, (GoalStateSnapshot, (GoalStatusChange Change, string Site)?))> MarkSource(
+            GoalStateSnapshot? current, CancellationToken _)
+        {
+            if (current is null)
+                throw new IOException("Reverted landing source disappeared during re-file.");
+
+            // WaitingForHuman lets the operator reopen for re-landing or cancel to abandon the goal.
+            (GoalStatusChange Change, string Site)? transition = null;
+            var updated = current;
+            if (current.Goal.Status == GoalStatus.Completed)
+            {
+                var goal = Goal.FromSnapshot(current.Goal);
+                var request = new HumanInputRequest(HumanInputRequestId.New(), sourceId, null,
+                    $"Landing {payload.FailedLandingCommit} was reverted by {payload.RevertCommit}. " +
+                    $"Re-land through replacement goal {replacementId.Value} or abandon this goal?",
+                    DateTimeOffset.UtcNow, HumanWaitKind.RecoveryChoice);
+                transition = (goal.SetStatus(GoalStatus.WaitingForHuman), GoalStatusTransitionRecorder.RevertedLandingRefileAwaitLandingDecision);
+                updated = new GoalStateSnapshot(goal.ToSnapshot(), [.. current.HumanInputRequests, request.ToSnapshot()]);
+            }
+            return Task.FromResult((transition.HasValue, (GoalStateSnapshot?)updated, (updated, transition)));
         }
     }
 
@@ -88,8 +159,6 @@ internal sealed class RevertedLandingRefileApplier(
             source = Goal.FromSnapshot(snapshot);
         if (source is null)
             throw new RejectedException(RejectionCode.SourceGoalMissing, $"prefix={prefix}");
-        if (source.Status != GoalStatus.Completed)
-            throw new RejectedException(RejectionCode.SourceGoalNotCompleted, $"prefix={prefix} status={source.Status}");
         return source;
     }
 

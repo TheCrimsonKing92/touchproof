@@ -33,6 +33,7 @@ internal static class GoalStatusTransitionRecorder
     internal const string RecordingRecordTaskProcessStarted = "Recording.RecordTaskProcessStarted";
     internal const string DefaultTasksConcludeInterruptedDispatchRecovery = "DefaultTasks.ConcludeInterruptedDispatchRecovery";
     internal const string TaskGraphRepairApply = "TaskGraphRepair.Apply";
+    internal const string RevertedLandingRefileAwaitLandingDecision = "RevertedLandingRefile.AwaitLandingDecision";
     internal const string ApplyExplicitDispositionPark = "ApplyExplicitDisposition.Park";
     internal const string ApplyExplicitDispositionUnpark = "ApplyExplicitDisposition.Unpark";
 

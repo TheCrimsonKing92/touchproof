@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.Core;
+using Mcg.AgentOrchestrator.Core.Conductor;
 using static Mcg.AgentOrchestrator.App.Orchestration.DependencyWaitTransitions;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -51,6 +52,7 @@ internal static class ConductorDependencyHoldEvaluator
         Wait? current,
         IReadOnlySet<string>? dependencyEscalatedGoals)
     {
+        var allBlockersParked = false;
         Event? firstBlocker = null;
         (GoalId Id, Event Event)? terminal = null;
         foreach (var depId in goal.DependsOn)
@@ -67,23 +69,30 @@ internal static class ConductorDependencyHoldEvaluator
                 continue;
 
             var binding = new Binding(goal.Id, depId.Value);
-            var blocker = ClassifyBlocker(depId, binding, status);
-            if (current is null)
-                return blocker;
+            var escalated = escalatedGoals.Contains(depId.Value) && dependencyEscalatedGoals?.Contains(depId.Value) != true;
+            var parked = string.Equals(status, "Parked", StringComparison.OrdinalIgnoreCase);
+            var blocker = ClassifyBlocker(depId, binding, status, escalated, parked);
+            allBlockersParked = (firstBlocker is null || allBlockersParked) && parked && !escalated;
+            firstBlocker ??= blocker;
+            // Preserve first-blocker precedence, but a parked first blocker alone cannot establish ownership.
+            if (current is null && !allBlockersParked)
+                return firstBlocker;
 
             // Retain an ended wait's set-aside while its binding still blocks.
-            if (current.Stage is Stage.Escalated or Stage.AgedOut && current.Binding == binding)
+            if (current?.Stage is Stage.Escalated or Stage.AgedOut && current.Binding == binding)
                 return blocker;
 
-            firstBlocker ??= blocker;
             if (blocker is Event.DependencyFailedOrRetired or Event.DependencyCancelledOrSuperseded &&
                 (terminal is null || StringComparer.Ordinal.Compare(depId.Value, terminal.Value.Id.Value) < 0))
                 terminal = (depId, blocker);
         }
 
+        if (allBlockersParked && firstBlocker is Event.DependencyObserved observed)
+            return observed with { Owner = ConductorHoldOwner.Operator };
+
         return terminal?.Event ?? firstBlocker ?? new Event.DependencyLanded();
 
-        Event ClassifyBlocker(GoalId id, Binding binding, string? status)
+        Event ClassifyBlocker(GoalId id, Binding binding, string? status, bool escalated, bool parked)
         {
             if (status is not null)
             {
@@ -96,12 +105,11 @@ internal static class ConductorDependencyHoldEvaluator
                     return new Event.DependencyFailedOrRetired(binding, status);
             }
 
-            if (escalatedGoals.Contains(id.Value) && dependencyEscalatedGoals?.Contains(id.Value) != true)
+            if (escalated)
                 return new Event.DependencyObserved(binding, $"dependency escalated: {id.Value[..8]}",
                     RequiresPerson: true, TrackWait: false);
 
-            var requiresPerson = status is null ||
-                status.Equals("Parked", StringComparison.OrdinalIgnoreCase) ||
+            var requiresPerson = status is null || parked ||
                 status.Equals("WaitingForHuman", StringComparison.OrdinalIgnoreCase);
             return new Event.DependencyObserved(binding, $"waiting on dependency {id.Value[..8]}", requiresPerson,
                 TrackWait: goal.Status is GoalStatus.Verified or GoalStatus.Verifying);

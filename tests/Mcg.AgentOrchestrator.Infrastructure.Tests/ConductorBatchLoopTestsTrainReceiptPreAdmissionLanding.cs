@@ -9,6 +9,37 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class ConductorBatchLoopTestsTrainReceiptPreAdmissionLanding : AcceptanceCohortWorkflowTests
 {
     [Fact]
+    public void PassedTrainReceipt_AdmissionOpen_LandsMembersWithoutSoloGate()
+    {
+        var fixture = CreatePassedTrain();
+        try
+        {
+            var pending = new BackgroundGateStartHarness();
+            pending.Capture(fixture.Driver);
+            var landings = new List<ConductorLandingReceipt>();
+            fixture.Driver.SuccessfulLandingSink = landings.Add;
+            var tick = RunOneTick(fixture.Repo, fixture.Kernel, fixture.Driver,
+                ConductorAutonomyPolicy.Permissive with { AcceptanceWidth = 3 });
+            var progress = tick.ProgressLines ?? [];
+            Assert.Contains(progress, line => line.Contains(
+                $"outcome=passed attempts=1 landings=3 receipt={fixture.Receipt.ReceiptId}", StringComparison.Ordinal));
+            Assert.Equal(3, landings.Count);
+            Assert.All(fixture.Goals, goal =>
+            {
+                Assert.Equal(GoalStatus.Completed, goal.Status);
+                Assert.DoesNotContain(progress, line => line.Contains("result=admitted", StringComparison.Ordinal) &&
+                    line.Contains($"goal={goal.Id.Value[..8]}", StringComparison.Ordinal));
+            });
+            Assert.Equal(1, fixture.Verifier.RunCount);
+            Assert.Equal(0, pending.StartCount);
+        }
+        finally
+        {
+            DeleteDirectory(fixture.Repo);
+        }
+    }
+
+    [Fact]
     public void PassedTrainReceipt_AdmissionFull_LandsBeforeAdmissionWithoutGate()
     {
         var fixture = CreatePassedTrain();

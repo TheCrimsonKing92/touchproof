@@ -157,12 +157,12 @@ public sealed class ConductorBatchLoopTestsLandingHeldReceiptRelease : Conductor
             var candidates = Goals.Where(goal => !omitThirdCandidate || goal.Id != Goals[2].Id)
                 .Select(goal => new ConductorSpeculativeAcceptanceCandidate(goal.Id, Project(goal))).ToArray();
             var operations = new PassedMergeTrainReceiptAdmission.Operations(
-                (ready, ineligible, stale, blocked, scopedGoals, observed) =>
+                (ready, ineligible, stale, blocked, scopedGoals, observed, declined) =>
                     PassedMergeTrainReceiptSelector.Find(ready, ineligible, stale, blocked, scopedGoals, observed,
                         _ => (_candidateRevision, _mainRevision), Goals, _ => [Receipt],
                         () => new HashSet<string>(),
                         (selection, receipt) => selection.Members.Select(member => member.GoalId)
-                            .SequenceEqual(receipt.Identity.Members.Select(member => member.GoalId)), TrunkBranchName.Default),
+                            .SequenceEqual(receipt.Identity.Members.Select(member => member.GoalId)), TrunkBranchName.Default, declined),
                 (goal, _) => Project(goal),
                 (selection, _, _) =>
                 {
