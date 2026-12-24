@@ -284,12 +284,12 @@ internal sealed partial class ConductorBatchLoop
                 _preLandingMergeConflictLedger.EscalateExcludedGoals(state.CohortEligible, speculativeCandidates,
                     driver, policy, state.Results, tick, changedGoalLines.Add));
         var trainAdmission = DecideLiveAcceptanceAdmission(state.AcceptanceCensus, state.ConfiguredAcceptanceWidth);
-        if (BypassSeniority.BlocksGroupedAdmissionThisTick || drainAdmissionOnly)
-            PassedMergeTrainReceiptAdmission.DeclineWaiting(driver.MergeTrainReceiptStore, _passedMergeTrainReceiptHolds,
-                BypassSeniority.BlockingSeniorThisTick, drainAdmissionOnly, tick, changedGoalLines, RecordParallelAcceptanceProgress);
-        else
-            (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-train-receipts", () =>
-                LandPassedMergeTrainReceiptsBeforeAdmission(driver, policy, state.CohortEligible, state.ProductionCandidates, scopedGoals, state.Results, tick, changedGoalLines, kernel));
+        (state.CohortEligible, state.ProductionCandidates) = ConductorTickStepLedger.Measure("prep-train-receipts", () =>
+            PassedMergeTrainReceiptAdmission.Apply(driver, policy, state.CohortEligible, state.ProductionCandidates,
+                scopedGoals, state.Results, tick, changedGoalLines, _passedMergeTrainReceiptHolds,
+                _reportedStaleMergeTrainReceiptIds, line => EmitProgress(line), RecordParallelAcceptanceProgress,
+                (goal, reason) => ParallelAcceptanceHeld(goal, policy, reason, ConductorHoldOwner.AcceptanceQueue),
+                kernel, BypassSeniority.BlockingSeniorThisTick, drainAdmissionOnly));
         state.OrderedEligible = PassedAcceptanceReceiptReplay.ExcludeRefusedCarryHolds(state.OrderedEligible, state.Results);
         state.OldestWaiterObservation = ObserveOldestWaiterForAdmission(state, driver, suppressNewAcceptanceAdmission(), tick, changedGoalLines);
         var selectorInventory = new GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass(

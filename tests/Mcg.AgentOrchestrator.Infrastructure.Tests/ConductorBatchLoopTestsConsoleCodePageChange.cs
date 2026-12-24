@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 [Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class ConductorBatchLoopTestsConsoleCodePageChange(ITestOutputHelper output) : ConductorBatchLoopTests(output)

@@ -2,7 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 using RepositoryFixture = RepositoryTestReachTests.RepositoryFixture;
 
 // Parallel-safe: unique fixture/log roots, independent kernels, injected heads/dispatch and fixed clocks.

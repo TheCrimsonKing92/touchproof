@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Parallel-safe: each scenario owns its kernel, temporary directory, and fake evidence runner.
 public sealed class DeferredNoChangeEvidenceOwnerFallbackTests

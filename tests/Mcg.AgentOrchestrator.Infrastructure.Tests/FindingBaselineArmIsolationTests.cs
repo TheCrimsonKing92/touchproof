@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 // Git worktrees, results, and conductor state are private to each test.
 public sealed class FindingBaselineArmIsolationTests : RemoteFirstFocusedEvidenceFixture

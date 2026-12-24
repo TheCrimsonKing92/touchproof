@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 public sealed class DispatchExitSweepEligibilityTests
 {

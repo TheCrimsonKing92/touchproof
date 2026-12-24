@@ -63,7 +63,7 @@ internal sealed class OwnerJointGateFailureEvidence(string orchestratorDirectory
         var receipt = OwnerEventFields.Field(item, "receipt");
         var identity = OwnerEventFields.Field(item, "identity");
         if (receipt is null && identity is null) return;
-        var rows = Rows("cohort-acceptance.db", receipt is not null ?
+        var rows = Rows(sources.Snapshot, "cohort-acceptance.db", receipt is not null ?
             "SELECT * FROM cohort_receipts WHERE receipt_id=$id;" :
             "SELECT * FROM cohort_receipts WHERE cohort_id=$id ORDER BY completed_at DESC LIMIT 1;", receipt ?? identity!);
         foreach (var row in rows)
@@ -72,7 +72,7 @@ internal sealed class OwnerJointGateFailureEvidence(string orchestratorDirectory
             AddRow(row, "gate_test_result_paths_json", sources);
             if (row.GetValueOrDefault("infrastructure_detail") is { } detail) sources.Details.Add(detail);
             if (row.GetValueOrDefault("cohort_id") is not { } cohort) continue;
-            foreach (var partition in Rows("cohort-acceptance.db",
+            foreach (var partition in Rows(sources.Snapshot, "cohort-acceptance.db",
                 "SELECT * FROM cohort_partition_receipts WHERE cohort_id=$id AND lower(outcome) <> 'passed' ORDER BY member_ordinal;", cohort))
                 AddRow(partition, "test_result_paths_json", sources);
         }
@@ -90,7 +90,7 @@ internal sealed class OwnerJointGateFailureEvidence(string orchestratorDirectory
         var receipt = OwnerEventFields.Field(item, "receipt");
         var identity = OwnerEventFields.Field(item, "identity");
         if (receipt is not null || identity is not null)
-            foreach (var row in Rows("merge-train-acceptance.db", receipt is not null ?
+            foreach (var row in Rows(sources.Snapshot, "merge-train-acceptance.db", receipt is not null ?
                 "SELECT * FROM merge_train_receipts WHERE receipt_id=$id;" :
                 "SELECT * FROM merge_train_receipts WHERE train_id=$id;", receipt ?? identity!))
             {
@@ -152,13 +152,17 @@ internal sealed class OwnerJointGateFailureEvidence(string orchestratorDirectory
         }
     }
 
-    private List<Dictionary<string, string?>> Rows(string database, string sql, string id)
+    private List<Dictionary<string, string?>> Rows(OwnerJointGateEvidenceStore.SourceSnapshot snapshot,
+        string database, string sql, string id)
     {
         var rows = new List<Dictionary<string, string?>>();
-        var path = Path.Combine(orchestratorDirectory, database);
+        var directory = Path.GetFullPath(orchestratorDirectory);
+        var path = snapshot.Track(database, directory);
+        snapshot.Track(database + "-wal", directory);
+        if (!File.Exists(path)) return rows;
+        var completed = false;
         TryRead(() =>
         {
-            if (!File.Exists(path)) return;
             using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
                 { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 1 }.ToString());
             connection.Open();
@@ -173,7 +177,9 @@ internal sealed class OwnerJointGateFailureEvidence(string orchestratorDirectory
                     row[reader.GetName(index)] = reader.IsDBNull(index) ? null : Convert.ToString(reader.GetValue(index), CultureInfo.InvariantCulture);
                 rows.Add(row);
             }
+            completed = true;
         });
+        if (!completed) snapshot.Invalidate();
         return rows;
     }
 

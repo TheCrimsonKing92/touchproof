@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 [Collection("IsolatedProcessSpawningShardF")]
 public sealed class ConductorDriverTestsDeferredNoChangeInterruption

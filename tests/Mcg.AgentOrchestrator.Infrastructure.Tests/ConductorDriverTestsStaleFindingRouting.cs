@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using System.Text.Json;
 
-using static ConductorDriverTests;
+using static ConductorDriverSharedHelpers;
 
 [Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ConductorDriverTestsStaleFindingRouting

@@ -11,6 +11,7 @@ public sealed class OwnerJointGateEvidenceStoreTests
         using var fixture = new Fixture();
         fixture.Train();
         var first = Assert.IsType<OwnerActivityTestEvidence>(fixture.Read());
+        fixture.Clock.Advance(TimeSpan.FromMinutes(10));
         var second = Assert.IsType<OwnerActivityTestEvidence>(fixture.Read());
         Assert.Equal(1, fixture.Observations);
         Assert.Equal(1, fixture.TrxReads);
@@ -82,20 +83,21 @@ public sealed class OwnerJointGateEvidenceStoreTests
     }
 
     [Fact]
-    public void Read_NullObservation_PicksUpNewReceiptAtSixtySeconds()
+    public void Read_UnchangedAbsenceSurvivesSixtySeconds_NewReceiptInvalidatesImmediately()
     {
         using var fixture = new Fixture();
         fixture.Sql("""
             CREATE TABLE cohort_receipts(cohort_id TEXT, receipt_id TEXT, completed_at TEXT,
                 gate_exit_code INTEGER);
+            CREATE TABLE cohort_partition_receipts(cohort_id TEXT, outcome TEXT, member_ordinal INTEGER);
             """);
         var item = Event("kind=cohort identity=c1");
         Assert.Null(fixture.Store.Read(item));
-        fixture.Sql("INSERT INTO cohort_receipts VALUES('c1','r1','2026-11-09',1);");
-        fixture.Clock.Advance(TimeSpan.FromSeconds(59));
+        fixture.Clock.Advance(TimeSpan.FromSeconds(61));
         Assert.Null(fixture.Store.Read(item));
         Assert.Equal(1, fixture.Observations);
-        fixture.Clock.Advance(TimeSpan.FromSeconds(1));
+        fixture.Sql("INSERT INTO cohort_receipts VALUES('c1','r1','2026-11-09',1);");
+        File.SetLastWriteTimeUtc(fixture.PathFor("cohort-acceptance.db"), DateTime.UtcNow.AddMinutes(1));
         Assert.Equal("gate exited 1", fixture.Store.Read(item)?.FirstFailure);
         Assert.Equal(2, fixture.Observations);
         Assert.Equal("gate exited 1", fixture.Store.Read(item)?.FirstFailure);
