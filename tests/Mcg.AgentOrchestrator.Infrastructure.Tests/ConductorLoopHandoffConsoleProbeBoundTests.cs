@@ -31,7 +31,7 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
         }, clock, (completion, remaining) =>
         {
             if (!waitRequested.TrySetResult(remaining))
-                return completion.Wait(CleanupAllowance);
+                return WaitForConsoleReadCompletion(completion);
 
             expireWait.Task.GetAwaiter().GetResult();
             return false;
@@ -82,7 +82,7 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
     {
         var observation = new WindowsConsoleObservation(window, attached, visible);
         var probe = new BoundedWindowsConsoleStateProbe(() => observation, new ProbeClock(),
-            static (completion, _) => completion.Wait(CleanupAllowance));
+            static (completion, _) => WaitForConsoleReadCompletion(completion));
 
         Assert.Equal(observation, probe.Read());
     }
@@ -101,8 +101,9 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
         {
             clock.AdvanceTo(TimeSpan.FromMilliseconds(100));
             release.SetResult();
-            observedCompletion = completion.Wait(CleanupAllowance);
-            return observedCompletion;
+            Assert.True(completion.Wait(CleanupAllowance), "The wait did not observe the late read complete.");
+            observedCompletion = true;
+            return true;
         });
 
         try
@@ -130,7 +131,7 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
             }
 
             return FreshObservation;
-        }, new ProbeClock(), static (completion, _) => completion.Wait(CleanupAllowance));
+        }, new ProbeClock(), static (completion, _) => WaitForConsoleReadCompletion(completion));
 
         Assert.Equal(default, probe.Read());
         Assert.NotNull(failedWorker);
@@ -173,7 +174,7 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
             : new BoundedWindowsConsoleStateProbe(ReadConsole, new ProbeClock(), (completion, _) =>
             {
                 if (!suppressionAcquired)
-                    return completion.Wait(CleanupAllowance);
+                    return WaitForConsoleReadCompletion(completion);
 
                 expireWait.Task.GetAwaiter().GetResult();
                 return false;
@@ -232,6 +233,12 @@ public sealed class ConductorLoopHandoffConsoleProbeBoundTests
                 root.Delete(recursive: true);
             }
         }
+    }
+
+    private static bool WaitForConsoleReadCompletion(ManualResetEventSlim completion)
+    {
+        Assert.True(completion.Wait(CleanupAllowance), "The console read never signalled completion.");
+        return true;
     }
 
     private static void JoinWorker(Task<(Thread Worker, bool IsThreadPoolThread)> entered)
