@@ -5,14 +5,16 @@ using Mcg.AgentOrchestrator.Infrastructure;
 namespace Mcg.AgentOrchestrator.App.ReadModels;
 
 internal sealed record ExperimentHostLedgers(
-    IReadOnlyList<GateLaneTimeLedgerRecord> GateLaneTimes, IReadOnlyList<TickCpuLedgerRecord> TickCpu)
+    IReadOnlyList<GateLaneTimeLedgerRecord> GateLaneTimes, IReadOnlyList<TickCpuLedgerRecord> TickCpu,
+    IEnumerable<ExperimentGateHostSummary>? HostSummaries = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     internal static ExperimentHostLedgers Empty { get; } = new([], []);
 
     internal static ExperimentHostLedgers Read(string executionDirectory) => new(
         ReadRecords<GateLaneTimeLedgerRecord>(GateLaneTimeLedger.ResolveStorePath(executionDirectory)),
-        ReadRecords<TickCpuLedgerRecord>(TickCpuLedger.ResolveStorePath(executionDirectory)));
+        ReadRecords<TickCpuLedgerRecord>(TickCpuLedger.ResolveStorePath(executionDirectory)),
+        ExperimentHostPreconditionReading.ReadSummaries(GateHostSampleLedger.ResolveStorePath(executionDirectory)));
 
     internal double? GateSeconds(DateTimeOffset since, DateTimeOffset until, double? minSeconds = null)
     {
