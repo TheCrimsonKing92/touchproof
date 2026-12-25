@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.App.OwnerConsole;
 using Mcg.AgentOrchestrator.Core;
@@ -225,10 +226,64 @@ public sealed class StalledEvidenceWaitAttentionTests
         Assert.Equal(first.Id, Assert.Single(await fixture.Open()).Id);
     }
 
-    [Fact]
-    public async Task Console_shows_nonanswerable_hold_only_for_verified_goal()
+    [Theory]
+    [InlineData(GoalStatus.WaitingForHuman)]
+    [InlineData(GoalStatus.AcceptanceFailed)]
+    public async Task Sweep_raises_stalled_wait_for_holding_goal(GoalStatus status)
     {
         using var fixture = new Fixture();
+        fixture.SetGoalStatus(status);
+        var attention = new StalledEvidenceWaitAttention(fixture.Store, _ => fixture.Pending());
+
+        attention.ReconcileAll([fixture.Goal]);
+
+        var item = Assert.Single(await fixture.Open());
+        Assert.Equal("evidence wait open after reviewer completed", item.Subject);
+    }
+
+    [Theory]
+    [InlineData(GoalStatus.Verified)]
+    [InlineData(GoalStatus.WaitingForHuman)]
+    [InlineData(GoalStatus.AcceptanceFailed)]
+    public async Task Each_stalled_wait_key_has_one_delivery_and_one_open_item_per_generation(GoalStatus status)
+    {
+        using var fixture = new Fixture();
+        fixture.SetGoalStatus(status);
+        var key = StalledEvidenceWaitAttention.Prefix + fixture.Goal.Id.Value;
+        var observedAt = fixture.Wait.RequestedAt.AddMinutes(1);
+
+        StalledEvidenceWaitAttention.Reconcile(fixture.Store, fixture.Goal, fixture.Pending(), observedAt);
+        var first = Assert.Single(await fixture.Open());
+        var rows = await fixture.Store.ListNotificationDeliveriesAsync(key);
+
+        StalledEvidenceWaitAttention.Reconcile(fixture.Store, fixture.Goal, fixture.Pending(), observedAt);
+
+        Assert.Equal(first.Id, Assert.Single(await fixture.Open()).Id);
+        Assert.Equal(first.Id, Assert.Single(await fixture.Store.ListAsync()).Id);
+        var replay = await fixture.Store.ListNotificationDeliveriesAsync(key);
+        Assert.Equal(rows.Count, replay.Count);
+        // The intent and its delivered revision share a generation.
+        var snapshots = replay.Where(row => row.Channel == "expiry-notice")
+            .Select(row => Assert.IsType<ExpiryNoticeDelivery.Snapshot>(
+                JsonSerializer.Deserialize<ExpiryNoticeDelivery.Snapshot>(row.ContentHash))).ToArray();
+        Assert.All(snapshots, snapshot =>
+        {
+            Assert.Equal(key, snapshot.Notice.Key.EscalationKey);
+            Assert.Equal(fixture.Wait.RequestedAt.UtcTicks, snapshot.Notice.Key.Generation);
+        });
+        var delivered = Assert.Single(snapshots, snapshot =>
+            snapshot.Notice.Conduct == NotificationDeliverySpec.Outcome.Delivered);
+        Assert.False(delivered.Notice.Undelivered);
+    }
+
+    [Theory]
+    [InlineData(GoalStatus.Verified)]
+    [InlineData(GoalStatus.WaitingForHuman)]
+    [InlineData(GoalStatus.AcceptanceFailed)]
+    public async Task Console_shows_nonanswerable_hold_for_holding_goal_until_active(GoalStatus status)
+    {
+        using var fixture = new Fixture();
+        fixture.SetGoalStatus(status);
         fixture.Reconcile();
         var item = Assert.Single(await fixture.Open());
         var source = new OwnerQuestionReadModel(new OwnerConsoleHarness.FakeState(fixture.Kernel), fixture.Root);
