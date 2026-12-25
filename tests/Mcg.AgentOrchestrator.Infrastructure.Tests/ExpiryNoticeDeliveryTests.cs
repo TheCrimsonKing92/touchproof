@@ -195,6 +195,227 @@ public sealed class ExpiryNoticeDeliveryTests
         Assert.Equal(f.Key, Assert.Single(await f.Store.GetAttentionQueueAsync()).CorrelationKey);
     }
 
+    [Theory]
+    [InlineData("evidence")]
+    [InlineData("hold")]
+    [InlineData("open")]
+    public async Task AlarmedRequestRecreatesResolvedDecisionOnNextPass(string kind)
+    {
+        using var f = new Scenario(kind);
+        f.Tick();
+        f.Now = f.Now.AddMinutes(15);
+        f.Tick();
+        Assert.Equal(State.Alarmed, f.Current.State);
+        Assert.True(await f.Store.TryResolveAsync(f.Key, "dismissed"));
+        f.Now = f.Now.AddMinutes(1);
+        f.Tick();
+        var item = Assert.Single(await f.Store.GetAttentionQueueAsync());
+        Assert.Equal(f.Key, item.CorrelationKey);
+        Assert.Equal(f.Goal.Id.Value, item.GoalId);
+        Assert.Equal(CollaborationItemType.Decision, item.Type);
+    }
+
+    private const string CanaryKey = AcceptanceEngineCircuitBreaker.StateUnavailableOperatorItemCorrelationKey;
+
+    [Fact]
+    public async Task CanaryHealthyReadRetriesInterruptedResolution()
+    {
+        using var f = new CanaryScenario();
+        f.Read();
+        var original = f.Current.Key;
+        var proxy = f.Proxy();
+        ((StoreProxy)proxy).Resolve = (_, _, _, _) => Task.FromException<bool>(new IOException("resolve failed"));
+        f.Now = f.Now.AddMinutes(1);
+        f.Read(proxy, healthy: true);
+        Assert.Equal(Closure.SourceRecovered, f.Current.ClosedBy);
+        Assert.Single(await f.Store.GetAttentionQueueAsync());
+
+        f.Now = f.Now.AddMinutes(1);
+        f.Read(healthy: true);
+        Assert.Equal(original, f.Current.Key);
+        Assert.Equal(CollaborationItemStatus.Resolved, Assert.Single(await f.Store.ListAsync()).Status);
+        Assert.Empty(await f.Store.GetAttentionQueueAsync());
+    }
+
+    [Fact]
+    public async Task CanaryHealthyReadResolvesLegacyQuestion()
+    {
+        using var f = new CanaryScenario();
+        await f.Store.RaiseAsync(CollaborationItemType.Verify, null, "Unavailable", "Read failed", CanaryKey);
+        f.Read(healthy: true);
+        Assert.Equal(CollaborationItemStatus.Resolved, Assert.Single(await f.Store.ListAsync()).Status);
+    }
+
+    [Fact]
+    public async Task CanaryFailedWriteRetriesSameCorrelation()
+    {
+        using var f = new CanaryScenario();
+        string? attempted = null;
+        var proxy = f.Proxy();
+        ((StoreProxy)proxy).Raise = (_, _, _, _, key, _) =>
+        {
+            attempted = key;
+            return Task.FromException<CollaborationItem>(new IOException("write failed"));
+        };
+        f.Read(proxy);
+        Assert.Equal(CanaryKey, attempted);
+        Assert.Empty(await f.Store.ListAsync());
+        var failed = f.Current;
+        Assert.True(failed.Undelivered);
+        Assert.Equal(Outcome.Failed, failed.Conduct);
+        Assert.Equal(1, failed.PassCount);
+
+        f.Now = f.Now.AddMinutes(1);
+        f.Read();
+        var item = Assert.Single(await f.Store.ListAsync());
+        Assert.Equal(attempted, item.CorrelationKey);
+        Assert.Equal(CollaborationItemType.Verify, item.Type);
+        Assert.Null(item.GoalId);
+        Assert.Equal(failed.Key, f.Current.Key);
+        Assert.Equal(Outcome.Delivered, f.Current.Conduct);
+        Assert.False(f.Current.Undelivered);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CanaryRestartKeepsSingleItemAndGeneration(bool committed)
+    {
+        using var f = new CanaryScenario();
+        var proxy = f.Proxy();
+        ((StoreProxy)proxy).Raise = async (type, goal, subject, body, key, token) =>
+        {
+            if (committed) await f.Store.RaiseAsync(type, goal, subject, body, key, token);
+            throw new OperationCanceledException("interrupted write");
+        };
+        f.Read(proxy);
+        var first = f.Current;
+        Assert.Equal(Outcome.Outstanding, first.Conduct);
+        Assert.True(first.Undelivered);
+        Assert.Equal(committed ? 1 : 0, (await f.Store.ListAsync()).Count);
+        f.Read();
+        var item = Assert.Single(await f.Store.GetAttentionQueueAsync());
+        Assert.Equal(CanaryKey, item.CorrelationKey);
+        Assert.Equal(Outcome.Delivered, f.Current.Conduct);
+        f.Read();
+        Assert.Equal(1, f.Current.PassCount);
+        f.Now = f.Now.AddMinutes(1);
+        f.Read();
+        Assert.Equal(2, f.Current.PassCount);
+        Assert.Equal(first.Key.Generation, f.Current.Key.Generation);
+        Assert.Equal(first.FirstDueAt, f.Current.FirstDueAt);
+        Assert.Equal(item.Id, Assert.Single(await f.Store.ListAsync()).Id);
+        Assert.Equal(item.Id, Assert.Single(await f.Store.GetAttentionQueueAsync()).Id);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(15)]
+    public async Task CanaryAlarmsOnceByPassOrElapsedTime(int minutes)
+    {
+        using var f = new CanaryScenario();
+        var first = f.Now;
+        f.Read();
+        if (minutes == 1)
+        {
+            f.Now = first.AddMinutes(1);
+            f.Read();
+        }
+        Assert.Empty(f.Messages);
+        Assert.Equal(State.Pending, f.Current.State);
+        f.Now = f.Now.AddMinutes(minutes);
+        f.Read();
+        Assert.Equal(minutes == 1 ? 3 : 2, f.Current.PassCount);
+        Assert.Equal(State.Alarmed, f.Current.State);
+        Assert.True(f.Current.Undelivered);
+        Assert.Contains($"correlation={CanaryKey} generation={first.UtcTicks}", Assert.Single(f.Messages));
+        f.Now = f.Now.AddMinutes(1);
+        f.Read();
+        Assert.Single(f.Messages);
+        Assert.True(f.Current.Undelivered);
+        Assert.Single(await f.Store.ListAsync());
+    }
+
+    [Fact]
+    public async Task CanaryRecoveryClosesGenerationAndIgnoresStaleClose()
+    {
+        using var f = new CanaryScenario();
+        f.Read();
+        var original = f.Current;
+        Assert.Single(await f.Store.GetAttentionQueueAsync());
+        f.Now = f.Now.AddMinutes(1);
+        f.Read(healthy: true);
+        Assert.Equal(Closure.SourceRecovered, f.Current.ClosedBy);
+        Assert.False(f.Current.Undelivered);
+        Assert.Equal(CollaborationItemStatus.Resolved, Assert.Single(await f.Store.ListAsync()).Status);
+        Assert.Empty(await f.Store.GetAttentionQueueAsync());
+
+        f.Now = f.Now.AddMinutes(1);
+        f.Read();
+        var next = f.Current;
+        Assert.NotEqual(original.Key.Generation, next.Key.Generation);
+        Assert.Equal(Closure.Open, next.ClosedBy);
+        var item = Assert.Single(await f.Store.GetAttentionQueueAsync());
+        new ExpiryNoticeDelivery(f.Store, f.Now.AddMinutes(1)).Close(CanaryKey, "late", _ => Input.Recover,
+            expected: original.Key);
+        Assert.Equal(next, f.Current);
+        Assert.Equal(item.Id, Assert.Single(await f.Store.GetAttentionQueueAsync()).Id);
+    }
+
+    [Fact]
+    public async Task CanaryAcknowledgementSuppressesQuestionsUntilRecovery()
+    {
+        using var f = new CanaryScenario();
+        f.Read();
+        var initial = f.Current.Key;
+        f.Now = f.Now.AddMinutes(1);
+        new ExpiryNoticeDelivery(f.Store, f.Now).Close(CanaryKey, "acknowledged", _ => Input.Acknowledge,
+            expected: initial);
+        f.Now = f.Now.AddMinutes(1);
+        f.Read();
+        Assert.Equal(Closure.OwnerAcknowledged, f.Current.ClosedBy);
+        Assert.Equal(initial, f.Current.Key);
+        Assert.Empty(await f.Store.GetAttentionQueueAsync());
+        f.Read(healthy: true);
+        f.Now = f.Now.AddMinutes(1);
+        f.Read();
+        Assert.NotEqual(initial.Generation, f.Current.Key.Generation);
+        Assert.Equal(CanaryKey, Assert.Single(await f.Store.GetAttentionQueueAsync()).CorrelationKey);
+    }
+
+    private sealed class CanaryScenario : IAcceptanceEngineStateReader, IDisposable
+    {
+        private readonly string root = SharedTestSupport.CreateTempDirectory();
+        internal DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+        internal List<string> Messages { get; } = [];
+        internal CollaborationItemStore Store => CollaborationItemStore.ForDirectory(root);
+        internal Notice Current => Assert.IsType<ExpiryNoticeDelivery.Snapshot>(
+            new ExpiryNoticeDelivery(Store, Now).Read(CanaryKey)).Notice;
+
+        internal ICollaborationItemStore Proxy()
+        {
+            var proxy = DispatchProxy.Create<ICollaborationItemStore, StoreProxy>();
+            ((StoreProxy)proxy).Store = Store;
+            return proxy;
+        }
+
+        internal void Read(ICollaborationItemStore? store = null, bool healthy = false)
+        {
+            var path = OrchestratorWorkspace.ForDirectory(root).RunEventStorePath;
+            var events = new PostLandingCanaryEventStore(new SqliteRunEventStore(path), path);
+            var circuit = new AcceptanceEngineCircuitBreaker(events, store ?? Store, () => Now,
+                stateReader: healthy ? events : this, stateReadTotalBudget: Timeout.InfiniteTimeSpan,
+                operatorItemWriteBudget: Timeout.InfiniteTimeSpan) { StateUnavailableAlarm = Messages.Add };
+            Assert.Equal(healthy ? AcceptanceEngineHealth.Healthy : AcceptanceEngineHealth.Unavailable, circuit.Read().Health);
+        }
+
+        public Task<IReadOnlyList<PostLandingCanaryEvent>> ReadProjectionEventsAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<IReadOnlyList<PostLandingCanaryEvent>>(new IOException("unreadable canary state"));
+
+        public void Dispose() => SharedTestSupport.RemoveTempDirectory(root);
+    }
+
     private sealed class Scenario : IDisposable
     {
         private readonly Planner? planner;

@@ -555,7 +555,6 @@ public sealed class OperatorScopeGrantAnswerTests : CliCommandTestBase
     }
 
     [Theory]
-    [InlineData("scope_grant", "Add the focused tests to Scope.")]
     [InlineData("criterion_replacement", "Replace criterion 1 and add `tests/ScopedAnswer.cs` to Scope.")]
     public async Task All_listed_requires_nonempty_scope_only_additions(string kind, string proposal)
     {

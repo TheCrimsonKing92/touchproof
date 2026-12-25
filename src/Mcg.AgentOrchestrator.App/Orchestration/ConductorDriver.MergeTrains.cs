@@ -246,7 +246,7 @@ internal sealed partial class ConductorDriver
                             detail, eventKind: "train-focused-recheck"))
                         ?? MergeTrainGateReceiptExecution.Run(_cohortAcceptanceVerifier, workspace.Path, identity, changedFiles,
                             _mergeTrainAcceptanceStore, stableSlotLease, policy, clock, _utcNow, cancellationToken, attemptId, _cohortCleanupHooks.BuildStorageRoot,
-                            CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId),
+                            MergeTrainRegateEvidenceBinding.Apply(_mergeTrainAcceptanceStore, identity, CreateMergeTrainGateExecutionOptions(identity, members, trainKey, goalsById, outerAttemptId ?? attemptId)),
                             MergeTrainFlakeLandingContext.CreateForConductor(_apparatusRedGate?.Index, goalsById[members[0].GoalId], () => RecurringUnrelatedHandler));
                 }
                 catch (AcceptanceInfrastructureDeferredException ex)

@@ -33,6 +33,7 @@ public sealed class PostLandingCanaryOperatorItemOwnershipTests
                 }
             }
         };
+        SeedUnavailableNotice(store);
         var expected = new AcceptanceEngineCircuitBreaker(fixture.Events).Read();
         var circuit = new AcceptanceEngineCircuitBreaker(fixture.Events, store);
 
@@ -73,6 +74,7 @@ public sealed class PostLandingCanaryOperatorItemOwnershipTests
                 return false;
             }
         };
+        SeedUnavailableNotice(store);
         var firstCircuit = new AcceptanceEngineCircuitBreaker(
             fixture.Events, store, operatorItemWriteBudget: Timeout.InfiniteTimeSpan);
         var secondCircuit = new AcceptanceEngineCircuitBreaker(
@@ -141,6 +143,14 @@ public sealed class PostLandingCanaryOperatorItemOwnershipTests
         var fallback = Xunit.Assert.Single(fallbackLines);
         Xunit.Assert.Contains("result=operator-item-error", fallback);
         Xunit.Assert.Contains("item-error=TimeoutException", fallback);
+    }
+
+    private static void SeedUnavailableNotice(ICollaborationItemStore store)
+    {
+        const string key = AcceptanceEngineCircuitBreaker.StateUnavailableOperatorItemCorrelationKey;
+        var now = DateTimeOffset.UnixEpoch;
+        new ExpiryNoticeDelivery(store, now).Raise(key, key, now, null, CollaborationItemType.Verify,
+            "Unavailable", "Read failed", _ => NotificationDeliverySpec.Input.Recover, continuous: true);
     }
 
     private static TaskCompletionSource Signal() =>

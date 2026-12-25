@@ -49,7 +49,7 @@ public sealed partial class GoalAcceptanceVerifier
                 resolveManifestIdentity,
                 () => EngineSettings.EnforceStructuralCoverage,
                 () => TempRootApparatusLossReceiptStore.Read(executionOwner.ApparatusReceiptPath), ResolveClosureHash: _testOverrides.ResolvePartitionVerdictClosureHashForTests, ResolveChangedFiles: _testOverrides.ResolvePartitionVerdictChangedFilesForTests, IdenticalTreeChecks: [.. effectiveChecks.Where(check => AcceptanceIdenticalTreeReuseRule.TryGetCheckIdentity(check, out _))], MemberGoalIds: executionOwner.AttemptMemberGoalIds?.Select(id => id.Value).ToArray(),
-                ResolvePreReviewEvidenceReceipts: () => executionOwner.PreReviewEvidenceReceipts),
+                ResolvePreReviewEvidenceReceipts: () => executionOwner.PreReviewEvidenceReceipts, ForceFullRerun: executionOwner.ForcePartitionVerdictFullRerun),
             out var unavailableReason);
         if (partitionVerdictCache is null)
         {
