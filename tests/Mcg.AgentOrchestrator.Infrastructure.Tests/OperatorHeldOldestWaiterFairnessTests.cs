@@ -71,7 +71,7 @@ public sealed class OperatorHeldOldestWaiterFairnessTests(ITestOutputHelper outp
         if (hold == "repair-pending")
         {
             scenario.SeedRepairHold(oldest, escalated: false);
-            scenario.AssertRepairDecline(oldest, SoloHoldReasons.RepairPending, ConductorHoldOwner.None);
+            scenario.AssertRepairDecline(oldest, SoloHoldReasons.RepairPending, ConductorHoldOwner.BackgroundAttempt);
         }
 
         var pass = scenario.RunAdmissionPass();

@@ -76,8 +76,161 @@ public sealed class SoloRepairAttributionHoldOwnerTests
         Assert.Contains(store.ReadFindings(goal.Id.Value), row => row.Inherited && row.Identity == finding.Identity);
         Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_dependency"));
         var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
-        Assert.NotEqual(ConductorHoldOwner.BackgroundAttempt, hold.Owner);
-        Assert.DoesNotContain(hold.Decision!.Facts, fact => fact.Name == "deadline");
+        Assert.Equal(ConductorHoldOwner.BackgroundAttempt, hold.Owner);
+        Assert.Single(hold.Decision!.Facts, fact => fact.Name == "deadline");
+    }
+
+    [Fact]
+    public void Missing_required_receipt_uses_the_driver_pending_hold()
+    {
+        using var scenario = AcceptanceCohortWorkflowTestsSoloMainSuspect.CreateScenario();
+        var summary = scenario.Summary(0, [AcceptanceCohortWorkflowTestsSoloMainSuspect.TestA]) with
+        {
+            RequiresSoloFailureReceipt = true
+        };
+        Pending(scenario.Complete(0, summary, expectLegacyHold: false), "required solo evidence receipt is missing");
+    }
+
+    [Fact]
+    public void Preparation_before_focused_attribution_has_a_deadline()
+    {
+        using var scenario = new Scenario();
+        var finding = scenario.Finding(scenario.Candidate, "unprepared");
+        scenario.Retain(finding);
+        scenario.MoveMain();
+        Pending(scenario.Advance(() => new(finding.Candidate, scenario.Main)), "Preparing the candidate for focused attribution");
+    }
+
+    [Fact]
+    public void Unrecorded_wait_keeps_the_first_deadline_even_after_expiry()
+    {
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        using var scenario = new Scenario(clock);
+        RetainFinding(scenario);
+        var expected = clock.GetUtcNow() + SoloBaselineRepairTransitions.AttributionBudget;
+        var first = Pending(scenario.Advance(), "FullyQualifiedName");
+        clock.Advance(TimeSpan.FromMinutes(70));
+        var second = Pending(scenario.Advance(), "FullyQualifiedName");
+        Assert.Equal(expected.ToString("O", CultureInfo.InvariantCulture), first);
+        Assert.Equal(first, second);
+    }
+
+    [Fact]
+    public void Changed_revisions_before_reactivation_and_pending_scope_include_deadlines()
+    {
+        using var scenario = new Scenario();
+        scenario.Scope = new(true, ["src/Changed.cs"], ReverseDependencyTestSelection.Resolved([]),
+            new Dictionary<string, IReadOnlyList<string>>
+            {
+                ["Sample.Tests.SoloTests"] = ["tests/Sample.Tests/SoloTests.cs"]
+            }) { Reason = "resolved" };
+        var resolved = scenario.Scope;
+        scenario.Retain(scenario.OlderFinding('1'));
+        scenario.Advance();
+        scenario.CompletePassingChecks();
+        scenario.Advance();
+        Assert.Single(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value));
+        scenario.MoveMain();
+        scenario.Scope = SoloRepairRecheckScope.Unknown with { Reason = SoloRepairRecheckScopeReader.BaseDiffPendingReason };
+        Pending(scenario.Advance(), "Waiting for the candidate scope read.");
+        scenario.Scope = resolved with { Selection = ReverseDependencyTestSelection.Resolved(["SoloTests"]) };
+        var reads = 0;
+        Pending(scenario.Advance(() => ++reads == 1 ? scenario.Pair : null), "Rechecking a changed revision pair.");
+        Assert.Single(scenario.Store.ReadRetiredFindings(scenario.Goal.Id.Value));
+    }
+
+    [Fact]
+    public void Main_move_rechecks_operator_resolution_before_carrying_it()
+    {
+        using var scenario = new Scenario();
+        var finding = scenario.Finding(scenario.Candidate, "resolved") with { Reason = null, Inherited = true };
+        var source = new SoloRepairAttributionPair(scenario.Goal.Id.Value,
+            SoloBaselineRepairStore.AttributionFindingKey(finding), scenario.Candidate, scenario.Main);
+        scenario.Retain(finding with { OperatorAttributionPair = source });
+        var moved = new GateReadyCandidateRevisionPair(scenario.Candidate, new string('2', 40));
+        var reads = 0;
+        Pending(scenario.Advance(() => ++reads == 1 ? moved : scenario.Pair), "Rechecking a changed revision pair.");
+    }
+
+    [Fact]
+    public void Changed_pair_after_focused_validation_rechecks_before_the_normal_gate()
+    {
+        using var scenario = new Scenario();
+        scenario.Retain(scenario.OlderFinding('1'));
+        scenario.Advance();
+        scenario.CompletePassingChecks();
+        var reads = 0;
+        Pending(scenario.Advance(() => ++reads == 1 ? scenario.Pair : null), "Rechecking a changed revision pair.");
+    }
+
+    [Fact]
+    public void Revalidation_and_uncovered_acceptance_share_an_episode_across_ticks()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = Workspace(fixture);
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        var goal = fixture.Goal;
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        store.Retain(goal.Id.Value, [SoloRepairReplayTests.Finding()]);
+        var pair = new GateReadyCandidateRevisionPair(fixture.Context.CandidateSha, fixture.Context.MainSha);
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, new ControlledVerifier(fixture.Root),
+            _ => pair, _ => null, () => throw new InvalidOperationException(),
+            _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+            (_, _) => throw new InvalidOperationException(), clock: clock);
+        var policy = ConductorAutonomyPolicy.Permissive;
+        string Tick() => Pending(coordinator.HoldIfUnprepared(goal, goal.Id.Value[..8], policy), "Revalidating");
+        var expected = clock.GetUtcNow() + SoloBaselineRepairTransitions.AttributionBudget;
+        var first = Tick();
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(expected.ToString("O", CultureInfo.InvariantCulture), first);
+        Assert.Equal(first, Tick());
+        var accepted = new AcceptanceVerificationSummary(true, [], BranchHeadSha: pair.BranchRevision, MainHeadSha: pair.MainRevision);
+        Assert.Equal(first, Pending(coordinator.ObserveAcceptedPair(goal, goal.Id.Value[..8], policy, accepted),
+            "does not cover the current candidate"));
+        pair = pair with { MainRevision = new string('3', 40) };
+        Assert.NotEqual(first, Tick());
+    }
+
+    [Fact]
+    public async Task Validated_repair_waits_for_normal_acceptance_and_rejected_acknowledgment()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true, singleRow: true);
+        fixture.Record(fixture.Summary);
+        var workspace = Workspace(fixture);
+        var goal = fixture.Goal;
+        var finding = Assert.Single(SoloRepairEvidenceTests.Read(fixture).Findings);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        store.Retain(goal.Id.Value, [finding]);
+        store.ReserveGroup(finding.GroupKey, "{}");
+        store.AcknowledgeRepair(finding.GroupKey, Guid.NewGuid().ToString("N"));
+        RecordPassedValidation(store, finding, finding.Main);
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, new ControlledVerifier(fixture.Root),
+            _ => new(finding.Candidate, finding.Main), _ => null, () => throw new InvalidOperationException(),
+            _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+            (_, _) => throw new InvalidOperationException());
+        var policy = ConductorAutonomyPolicy.Permissive;
+        var prefix = goal.Id.Value[..8];
+        Assert.True(store.TryClaimCheck(SoloBaselineRepairStore.NormalGateKey(goal.Id.Value,
+            finding.Candidate, finding.Main)));
+        var accepted = new AcceptanceVerificationSummary(true, [], BranchHeadSha: finding.Candidate, MainHeadSha: finding.Main);
+        Pending(coordinator.ObserveAcceptedPair(goal, prefix, policy, accepted), "Normal acceptance acknowledgment rejected");
+
+        // A replay of this admission on the same pair must wait for the normal gate.
+        fixture.Kernel.RecordGoalPolicyDecision(goal.Id,
+            $"SOLO_FRESH_GATE cause={SoloHoldReasons.RepairValidated} candidate_sha={finding.Candidate} main_sha={finding.Main} attempt=prior");
+        Pending(coordinator.TryAdvance(goal, prefix, policy), "Waiting for readiness to run normal acceptance.");
+    }
+
+    private static string Pending(ConductorAdvanceResult? result, string detail)
+    {
+        var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result?.Outcome);
+        Assert.Equal(SoloHoldReasons.RepairPending, hold.Decision?.DiscriminatingEvidence);
+        Assert.Contains(detail, hold.Reason);
+        Assert.Equal(ConductorHoldOwner.BackgroundAttempt, hold.Owner);
+        Assert.Contains("background attempt", hold.Reason);
+        Assert.Contains("deadline", hold.Reason);
+        return Deadline(hold);
     }
 
     private static SoloRepairAttributionPair RetainFinding(Scenario scenario)
