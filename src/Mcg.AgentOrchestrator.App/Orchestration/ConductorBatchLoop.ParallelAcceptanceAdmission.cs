@@ -335,7 +335,7 @@ internal sealed partial class ConductorBatchLoop
         if (!state.GroupedAdmissionOpen) return;
         var guard = PassedReceiptMemberAdmissionGuard.ReadCurrent(driver.MergeTrainReceiptStore,
             state.ProductionCandidates, tick, line => RecordParallelAcceptanceProgress(line, changedGoalLines));
-        var (eligible, candidates) = guard.Filter(state.CohortEligible, state.ProductionCandidates);
+        var (eligible, candidates) = guard.Filter(state.CohortEligible, state.ProductionCandidates, state.Results);
         var bound = MergeTrainOldestWaiterPassBound.For(this);
         if (eligible.Length >= ConductorMergeTrainSelector.MinimumMembers &&
             bound.Select(

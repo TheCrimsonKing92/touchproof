@@ -15,8 +15,14 @@ internal sealed class PassedReceiptMemberAdmissionGuard(IReadOnlyList<MergeTrain
         ordered.Where(goal => !attempts.Contains(goal.Id.Value) && !cohorts.Contains(goal.Id.Value)).ToArray();
 
     internal (Goal[] Goals, ConductorSpeculativeAcceptanceCandidate[] Candidates) Filter(
-        Goal[] goals, ConductorSpeculativeAcceptanceCandidate[] candidates) =>
-        Exclude(goals, candidates, ProtectedMembers(waiting));
+        Goal[] goals, ConductorSpeculativeAcceptanceCandidate[] candidates,
+        IReadOnlyDictionary<string, ParallelLandingOutcome> results)
+    {
+        // Match receipt replay's release of peers when a member cannot carry its evidence forward.
+        var protectedReceipts = waiting.Where(receipt => !receipt.Identity.Members.Any(member =>
+            PassedAcceptanceReceiptReplay.HasRefusedCarryHold(member.GoalId, results))).ToArray();
+        return Exclude(goals, candidates, ProtectedMembers(protectedReceipts));
+    }
 
     internal static (Goal[] Goals, ConductorSpeculativeAcceptanceCandidate[] Candidates) Exclude(
         Goal[] goals, ConductorSpeculativeAcceptanceCandidate[] candidates, IReadOnlySet<string> excluded)
