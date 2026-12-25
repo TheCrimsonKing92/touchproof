@@ -105,7 +105,8 @@ internal sealed record AcceptancePartitionVerdictCacheOptions(
     Func<DisjointLandingFactsRequest, DisjointLandingFacts?>? ResolveDisjointLandingFacts = null,
     IReadOnlyList<string>? MemberGoalIds = null,
     Action<string>? EmitDiagnostic = null,
-    Func<IReadOnlyList<PreReviewEvidenceReceipt>?>? ResolvePreReviewEvidenceReceipts = null);
+    Func<IReadOnlyList<PreReviewEvidenceReceipt>?>? ResolvePreReviewEvidenceReceipts = null,
+    bool ForceFullRerun = false);
 
 internal sealed partial class AcceptancePartitionVerdictCache
 {
@@ -280,8 +281,8 @@ internal sealed partial class AcceptancePartitionVerdictCache
         reusableGreenExists |= identicalTreeChecks.Any(check =>
             LatestGreenVerdict(journal, goalId,
                 BuildIdenticalTreeKey(goalId, candidateTreeSha, mainSha, manifestIdentity, check)) is not null);
-        var forceFullRerun = reusableGreenExists &&
-            priorReuseAttemptCount + 1 >= options.FullRerunEveryN;
+        var forceFullRerun = options.ForceFullRerun ||
+            (reusableGreenExists && priorReuseAttemptCount + 1 >= options.FullRerunEveryN);
         var attemptId = options.ResolveAttemptId();
 
         return new AcceptancePartitionVerdictCache(

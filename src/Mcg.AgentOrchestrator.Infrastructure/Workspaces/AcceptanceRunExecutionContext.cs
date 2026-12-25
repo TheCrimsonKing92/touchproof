@@ -88,6 +88,7 @@ public sealed record AcceptanceRunExecutionOptions(
     string? PinnedMainCommit = null)
 {
     internal Action<AcceptanceSelectedExecutionRecord?>? GateOutcomeSelectionSink { get; init; }
+    internal bool ForcePartitionVerdictFullRerun { get; init; }
     internal Action<IReadOnlyList<AcceptanceLaneWaitOccurrence>, AcceptanceFailureTimeline?>? LaneWaitTimelineSink { get; init; }
     internal Action? FailureTimelineFaultForTests { get; init; }
     internal bool RetainFocusedBaselineArtifacts { get; init; }
@@ -392,6 +393,7 @@ internal sealed class AcceptanceAttemptExecutionOwner : AcceptanceRunExecutionOw
         LaunchMeasurementEligible = launchMeasurementEligible;
         _writesResultRecord = writesResultRecord;
         _gateOutcomeSelectionSink = options?.GateOutcomeSelectionSink;
+        ForcePartitionVerdictFullRerun = options?.ForcePartitionVerdictFullRerun == true;
         _identityResolvers = identityResolvers ?? new AcceptanceAttemptIdentityResolvers(
             _ => identity.CandidateTreeSha,
             _ => identity.MainSha,
@@ -406,6 +408,7 @@ internal sealed class AcceptanceAttemptExecutionOwner : AcceptanceRunExecutionOw
     }
 
     internal AcceptanceAttemptIdentity Identity { get; }
+    internal bool ForcePartitionVerdictFullRerun { get; }
     internal bool LaunchMeasurementEligible { get; }
     public override string? TreeRevision => Identity.CandidateTreeSha;
     internal string? ArtifactResultsPrefix { get; }
