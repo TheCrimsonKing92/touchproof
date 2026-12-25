@@ -27,13 +27,13 @@ internal static partial class CliPersistentStateRunner
         var receipts = GoalWorkerTermination.Terminate(snapshot, "abandon");
         CliCommandHandlers.GoalLifecycleTransitionOutcome outcome;
         AgentOrchestratorKernel? committed;
-        string? pendingMessageId;
+        IReadOnlyList<string>? pendingMessageIds;
         string? pendingCleanupId;
         try
         {
             outcome = TransactGoalAbandonWithOutbox(repository, goalId, before.Reason, kernel =>
                 CliCommandHandlers.ApplyGoalAbandonStopAliasWithoutRendering(
-                    command, kernel, goalId, workspace, hooks, before, receipts), out committed, out pendingMessageId, out pendingCleanupId);
+                    command, kernel, goalId, workspace, hooks, before, receipts), out committed, out pendingMessageIds, out pendingCleanupId);
             if (outcome.Disposition == CliCommandHandlers.GoalLifecycleTransitionDisposition.ConflictExhausted)
                 throw CliCommandHandlers.CreateConflictExhaustedException("abandon-goal", goalId);
         }
@@ -44,8 +44,8 @@ internal static partial class CliPersistentStateRunner
 
         currentGoal = outcome.Goal;
         CliCommandHandlers.RenderGoalAbandonStopAliasOutcome(outcome, committed!, workspace, before.Reason, hooks,
-            pendingMessageId is null ? null : () => DeliverCommittedGoalLifecycleEvent(
-                (IOrchestratorStateOutboxRepository)repository, workspace, goalId, GoalStatus.Cancelled, pendingMessageId),
+            pendingMessageIds is null ? null : () => DeliverCommittedGoalLifecycleEvents(
+                (IOrchestratorStateOutboxRepository)repository, workspace, goalId, GoalStatus.Cancelled, pendingMessageIds),
             pendingCleanupId is null ? null : () => DeliverCommittedGoalAbandonCleanup(
                 (IOrchestratorStateOutboxRepository)repository, workspace, goalId, outcome.Goal!.Status,
                 pendingCleanupId, committed!, hooks));
