@@ -11,16 +11,21 @@ public sealed class RepositoryHazardAnswerKeyTests
     {
         var root = VerifiedRepositoryRoot.Find();
         var model = new DotnetProjectDiscoveryAdapter().Discover(root, RepositorySourceInventory.ExcludedDirectoryNames);
-        const string unit = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
-        var hazards = model.Hazards.Where(hazard => hazard.UnitId == unit).ToArray();
+        const string directory = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/";
+        var hazards = model.Hazards.Where(hazard => hazard.UnitId == DeclaredTestProjectCatalog.InfrastructurePath).ToArray();
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "config/acceptance-manifest.json")));
         var resourceKeys = ResourceKeys(manifest.RootElement).ToHashSet(StringComparer.Ordinal);
-        foreach (var key in new[] { "xunit:EnvMutation", "xunit:DotnetBuildSlots" })
+        // Discovery stops at nested project boundaries, even for definitions linked by the parent.
+        foreach (var (unit, key, file) in new[]
         {
-            var hazard = Assert.Single(hazards.Where(hazard => hazard.IsolationKey.Value == key));
+            (DeclaredTestProjectCatalog.InfrastructurePath, "xunit:EnvMutation", "AssemblyInfo.cs"),
+            (DeclaredTestProjectCatalog.ConductorPath, "xunit:DotnetBuildSlots", "Conductor/DotnetBuildSlotsCollection.cs")
+        })
+        {
+            var hazard = Assert.Single(model.Hazards.Where(hazard => hazard.UnitId == unit && hazard.IsolationKey.Value == key));
             Assert.Equal(FactConfidence.High, hazard.IsolationKey.Confidence);
             Assert.Contains(key, resourceKeys);
-            Assert.Equal("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/AssemblyInfo.cs", hazard.IsolationKey.Source.Path);
+            Assert.Equal(directory + file, hazard.IsolationKey.Source.Path);
             var source = hazard.IsolationKey.Source;
             Assert.Contains("CollectionDefinition", File.ReadAllLines(Path.Combine(root, source.Path!))[source.Line!.Value - 1]);
         }

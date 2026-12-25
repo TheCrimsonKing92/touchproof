@@ -85,7 +85,7 @@ Start with the [operator runbook](docs/operator-runbook.md) for setup, operation
 ## Projects
 
 The current project inventory is derived from `src/**/*.csproj` (5 production projects) and
-`tests/**/*.csproj` (18 test/support projects). See the
+`tests/**/*.csproj` (19 test/support projects). See the
 [architecture map](docs/architecture.md) for the dependency graph, state ownership, current seams,
 and the separately labelled modular-monolith target.
 
@@ -103,6 +103,7 @@ and the separately labelled modular-monolith target.
 | `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Execution/Mcg.AgentOrchestrator.Infrastructure.Execution.Tests.csproj` | Execution persistence, process identity, sandbox boundary, and build-log tests. | App, broad infrastructure, CLI, or provider-environment coverage. |
 | `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/OwnerConsole/Mcg.AgentOrchestrator.Infrastructure.OwnerConsole.Tests.csproj` | Owner console views, input, refresh, notifications, and question-dialog tests. | Broad infrastructure, CLI, execution, or provider-environment coverage. |
 | `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/StorageRetention/Mcg.AgentOrchestrator.Infrastructure.StorageRetention.Tests.csproj` | Storage retention maintenance, journal compression, resume cursor, attempt, and operator-log tests. | Broad infrastructure, CLI, execution, or provider-environment coverage. |
+| `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/Mcg.AgentOrchestrator.Infrastructure.Conductor.Tests.csproj` | Conductor activation, continuity, gate lifecycle, and successor handoff tests. | Broad infrastructure, CLI, execution, or provider-environment coverage. |
 | `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/Mcg.AgentOrchestrator.Infrastructure.Cli.Tests.csproj` | CLI parsing, command, and console-contract tests. | Executable hosting or non-CLI infrastructure coverage. |
 | `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProviderEnvironment/Mcg.AgentOrchestrator.Infrastructure.ProviderEnvironment.Tests.csproj` | Process-isolated provider environment and configuration tests. | General provider implementation ownership. |
 | `tests/Mcg.AgentOrchestrator.TestSupport/Mcg.AgentOrchestrator.TestSupport.csproj` | Shared test fixtures and helpers. | A runnable test suite or production behavior. |

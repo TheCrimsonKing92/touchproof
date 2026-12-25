@@ -3,7 +3,8 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class AcceptancePolicyShardPlannerTests
 {
     private const string AppEvidence =
-        "changed projects: App; dependency closure: App, Infrastructure.Acceptance.Tests, Infrastructure.Cli.Tests, Infrastructure.OwnerConsole.Tests, " +
+        "changed projects: App; dependency closure: App, Infrastructure.Acceptance.Tests, Infrastructure.Cli.Tests, " +
+        "Infrastructure.Conductor.Tests, Infrastructure.OwnerConsole.Tests, " +
         "Infrastructure.ProviderEnvironment.Tests, Infrastructure.StorageRetention.Tests, Infrastructure.Tests, TestSupport";
 
     [Fact]
@@ -32,7 +33,8 @@ public sealed class AcceptancePolicyShardPlannerTests
             Assert.Equal(
                 "build-system file changed: src/Mcg.AgentOrchestrator.Core/Mcg.AgentOrchestrator.Core.csproj; " +
                 "changed projects: Core; dependency closure: App, Core, Core.Tests, Execution, " +
-                "Infrastructure, Infrastructure.Acceptance.Tests, Infrastructure.Cli.Tests, Infrastructure.Execution.Tests, Infrastructure.OwnerConsole.Tests, " +
+                "Infrastructure, Infrastructure.Acceptance.Tests, Infrastructure.Cli.Tests, Infrastructure.Conductor.Tests, " +
+                "Infrastructure.Execution.Tests, Infrastructure.OwnerConsole.Tests, " +
                 "Infrastructure.ProviderEnvironment.Tests, Infrastructure.Providers, Infrastructure.StorageRetention.Tests, Infrastructure.Tests, TestSupport",
                 AcceptancePolicyShardPlanner.BuildPolicyShardPlan(
                     ["src/Mcg.AgentOrchestrator.Core/Mcg.AgentOrchestrator.Core.csproj"]).Evidence);

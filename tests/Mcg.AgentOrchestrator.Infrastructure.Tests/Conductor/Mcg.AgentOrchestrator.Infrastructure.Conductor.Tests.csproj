@@ -1,0 +1,67 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The root project already discovers the shared test injected by Directory.Build.props. -->
+    <Compile Remove="$(MSBuildThisFileDirectory)..\TieredPgoRuntimeConfigurationTests.cs" />
+    <Compile Include="..\AssemblyTempRedirect.cs" Link="AssemblyTempRedirect.cs" />
+    <Compile Include="..\AssemblyCleanupFailureDiagnostic.cs" Link="AssemblyCleanupFailureDiagnostic.cs" />
+    <Compile Include="..\AssemblyTempRootCleanupFixture.cs" Link="AssemblyTempRootCleanupFixture.cs" />
+    <Compile Include="..\AssemblyTestClassCpuActivity.cs" Link="AssemblyTestClassCpuActivity.cs" />
+    <Compile Include="..\AssemblyTempRootCleanupHolderDiagnostics.cs" Link="AssemblyTempRootCleanupHolderDiagnostics.cs" />
+    <Compile Include="..\InfrastructureTestSupport.cs" Link="InfrastructureTestSupport.cs" />
+    <Compile Include="..\InfrastructureTestSupportGitCommit.cs" Link="InfrastructureTestSupportGitCommit.cs" />
+    <Compile Include="..\InfrastructureTestSupportGitProbeSeam.cs" Link="InfrastructureTestSupportGitProbeSeam.cs" />
+    <Compile Include="..\GitProbeRefFileFastPath.cs" Link="GitProbeRefFileFastPath.cs" />
+    <Compile Include="..\FixtureRepositoryWriter.cs" Link="FixtureRepositoryWriter.cs" />
+    <Compile Include="..\InProcessGitFunnel.cs" Link="InProcessGitFunnel.cs" />
+    <Compile Include="..\InProcessGitRepositoryStateCauses.cs" Link="InProcessGitRepositoryStateCauses.cs" />
+    <Compile Include="..\InProcessGitShowReadForms.cs" Link="InProcessGitShowReadForms.cs" />
+    <Compile Include="..\InProcessGitMergeRevertForms.cs" Link="InProcessGitMergeRevertForms.cs" />
+    <Compile Include="..\InProcessGitRankedRemainderForms.cs" Link="InProcessGitRankedRemainderForms.cs" />
+    <Compile Include="..\InProcessGitConfigReadForms.cs" Link="InProcessGitConfigReadForms.cs" />
+    <Compile Include="..\InProcessGitEmptyStashForms.cs" Link="InProcessGitEmptyStashForms.cs" />
+    <Compile Include="..\InProcessGitHistoryReadForms.cs" Link="InProcessGitHistoryReadForms.cs" />
+    <Compile Include="..\InProcessGitRefListingForms.cs" Link="InProcessGitRefListingForms.cs" />
+    <Compile Include="..\InProcessGitRemoteConfigForms.cs" Link="InProcessGitRemoteConfigForms.cs" />
+    <Compile Include="..\InProcessGitRevParseOptionForms.cs" Link="InProcessGitRevParseOptionForms.cs" />
+    <Compile Include="..\InProcessGitSymbolicHeadQuietForms.cs" Link="InProcessGitSymbolicHeadQuietForms.cs" />
+    <Compile Include="..\InProcessGitTreeListingForms.cs" Link="InProcessGitTreeListingForms.cs" />
+    <Compile Include="..\InProcessGitWorktreeDoubleForceForms.cs" Link="InProcessGitWorktreeDoubleForceForms.cs" />
+    <Compile Include="..\ConsoleCapture.cs" Link="ConsoleCapture.cs" />
+    <Compile Include="..\WorkerDispatchTestsSeededRepositoryFactory.cs" Link="WorkerDispatchTestsSeededRepositoryFactory.cs" />
+    <Compile Include="..\WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs" Link="WorkerDispatchTestsSeededRepositoryFactory.TemplateCache.cs" />
+    <Compile Include="..\GlobalUsings.cs" Link="GlobalUsings.cs" />
+    <Compile Include="..\TestCollections.cs" Link="TestCollections.cs" />
+    <Compile Include="..\SharedIsolatedDotnetRoot.cs" Link="SharedIsolatedDotnetRoot.cs" />
+    <Compile Include="..\AssemblyDotnetBuildStorageRootIsolation.cs" Link="AssemblyDotnetBuildStorageRootIsolation.cs" />
+    <Compile Include="..\DiscoveryExitHandlerPolicy.cs" Link="DiscoveryExitHandlerPolicy.cs" />
+    <Compile Include="..\IsolatedProcessSpawningShardCollections.cs" Link="IsolatedProcessSpawningShardCollections.cs" />
+    <Compile Include="..\IsolatedProcessSpawningShardECollection.cs" Link="IsolatedProcessSpawningShardECollection.cs" />
+    <Compile Include="..\ConductorBatchLoopTests.cs" Link="ConductorBatchLoopTests.cs" />
+    <Compile Include="..\ConductorDriverFixture.cs" Link="ConductorDriverFixture.cs" />
+    <Compile Include="..\ConductorDriverSharedHelpers.cs" Link="ConductorDriverSharedHelpers.cs" />
+    <Compile Include="..\ConductorDriverTestHelpers.cs" Link="ConductorDriverTestHelpers.cs" />
+    <Compile Include="..\ConductorSelfHandoffFixture.cs" Link="ConductorSelfHandoffFixture.cs" />
+    <Compile Include="..\TestOwnedProcessStop.cs" Link="TestOwnedProcessStop.cs" />
+    <Compile Include="..\BatchLoopGitRepositoryTemplate.cs" Link="BatchLoopGitRepositoryTemplate.cs" />
+    <Compile Include="..\SeededGitRepositoryTemplate.cs" Link="SeededGitRepositoryTemplate.cs" />
+    <Compile Include="..\MainBranchGitRepositoryTemplate.cs" Link="MainBranchGitRepositoryTemplate.cs" />
+    <Compile Include="..\InfrastructureTestSupportStateSetup.cs" Link="InfrastructureTestSupportStateSetup.cs" />
+    <Compile Include="..\SeededStateDatabaseTemplate.cs" Link="SeededStateDatabaseTemplate.cs" />
+    <ProjectReference Include="..\..\..\src\Mcg.AgentOrchestrator.Core\Mcg.AgentOrchestrator.Core.csproj" />
+    <ProjectReference Include="..\..\..\src\Mcg.AgentOrchestrator.App\Mcg.AgentOrchestrator.App.csproj" />
+    <ProjectReference Include="..\..\..\src\Mcg.AgentOrchestrator.Infrastructure\Mcg.AgentOrchestrator.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\..\src\Mcg.AgentOrchestrator.Execution\Mcg.AgentOrchestrator.Execution.csproj" />
+    <ProjectReference Include="..\..\Mcg.AgentOrchestrator.TestSupport\Mcg.AgentOrchestrator.TestSupport.csproj" />
+    <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.3.2" />
+    <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
+  </ItemGroup>
+</Project>
