@@ -472,7 +472,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         // Finish synchronous attribution before reserving a brief. An unresolved check
         // retains its own hold, but only a pending check can still supply a result this pass.
         var inherited = new List<(SoloRepairFinding Original, SoloRepairFinding Finding)>();
-        var pendingAttribution = new List<SoloRepairFinding>();
+        var pendingAttribution = new List<(SoloRepairFinding Finding, SoloRepairAttributionPair Pair)>();
         foreach (var original in findings)
         {
             var recheckingAttribution = recheckPairs.Count > 0 && recheckPairs.Contains(RecheckSource(goal, original));
@@ -534,7 +534,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                     pending, runBaseline: true, allowCandidatePass: allowCandidatePass, gateGoal: goal);
                 if (result.Outcome == "pending")
                 {
-                    pendingAttribution.Add(finding);
+                    pendingAttribution.Add((finding, pair));
                     if (waiting is null)
                     {
                         waiting = finding.Request;
@@ -570,6 +570,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 if (observeRevisions(goal) != current)
                 {
                     const string detail = "The revision pair moved during attribution.";
+                    pendingAttribution.Add((finding, pair));
                     waiting ??= detail;
                     Observe(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
                         $"{detail} Check {finding.Check}, test {finding.Identity}."));
@@ -635,9 +636,11 @@ internal sealed class SoloBaselineRepairCoordinator(
                 .Where(row => row.Reason is null).Select(row => row.Identity);
             var repair = EnsureSoloRepair(goal, finding, group, reservationKey, pass, coFailures, () =>
             {
-                foreach (var sibling in pendingAttribution.Where(SameAttempt))
+                foreach (var (sibling, pair) in pendingAttribution)
                 {
-                    var state = SoloBaselineRepairTransitions.ReadAttribution(_store, AttributionPair(goal, sibling, candidate, main)).State;
+                    // The gate row keys the attribution, but the result belongs to the pair being checked.
+                    if (!SameAttempt(sibling with { Candidate = pair.Candidate, Main = pair.Main })) continue;
+                    var state = SoloBaselineRepairTransitions.ReadAttribution(_store, pair).State;
                     if (state is not (SoloRepairAttributionState.AttributionAccepted or SoloRepairAttributionState.AttributionEscalated))
                         return (true, $"Waiting for attribution of {sibling.Identity} in {sibling.Check}.");
                 }

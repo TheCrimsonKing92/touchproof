@@ -261,6 +261,80 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
         });
     }
 
+    [Fact]
+    public async Task TryAdvance_WaitsForPendingSiblingOnMovedMainBeforeReservingBrief()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true);
+        fixture.ReplaceProof(proof => proof with { Checks = proof.Checks.Select(check => check with { Artifacts = [] }).ToArray() });
+        fixture.Record(fixture.Summary);
+        var findings = SoloRepairEvidenceTests.Read(fixture).Findings;
+        Assert.Equal(2, findings.Count);
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(fixture.Kernel);
+        await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        var goal = fixture.Goal;
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        store.Retain(goal.Id.Value, findings);
+        var rows = store.ReadFindings(goal.Id.Value);
+        Assert.All(rows, row => Assert.False(row.Inherited));
+
+        fixture.Git("branch", "-f", "main", "HEAD");
+        fixture.Git("commit", "--allow-empty", "-m", "Advance candidate above moved main");
+        var main = fixture.Git("rev-parse", "main");
+        var candidate = fixture.Git("rev-parse", "HEAD");
+        Assert.NotEqual(rows[1].Main, main);
+        fixture.Context = fixture.Context with { CandidateSha = candidate, MainSha = main };
+        var verifier = new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root)
+        {
+            Finding = rows[0], AttributionBaselinePass = false
+        };
+        var intake = new RecordingRepairIntake(new CliSoloBaselineRepairIntake(workspace));
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, verifier,
+            _ => new(candidate, main), _ => fixture.Context,
+            () => throw new InvalidOperationException("The inherited failure must use repair intake."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, message, _) => throw new InvalidOperationException(message),
+            (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory),
+            repairIntake: intake);
+
+        // Hold the second check's execution mutex on another thread for exactly one pass.
+        var key = store.ResolveAttributionRequest(goal.Id.Value, rows[1], candidate, main).Key;
+        using var release = new ManualResetEventSlim();
+        var acquired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owner = Task.Run(() =>
+        {
+            using var mutex = SoloRepairCheckRunner.OpenOwnership(workspace.SqliteStatePath, key);
+            var held = SoloRepairCheckRunner.TryTakeOwnership(mutex);
+            acquired.SetResult(held);
+            if (!held) return;
+            try { release.Wait(); }
+            finally { mutex.ReleaseMutex(); }
+        });
+        try
+        {
+            Assert.True(await acquired.Task.WaitAsync(TimeSpan.FromSeconds(30)));
+            coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
+            Assert.Single(verifier.FocusedRuns);
+            Assert.Single(store.ReadFindings(goal.Id.Value), row => row.Inherited && row.Main == main);
+            Assert.Empty(intake.Objectives);
+        }
+        finally
+        {
+            release.Set();
+            await owner;
+        }
+
+        verifier.Finding = rows[1];
+        coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
+        Assert.NotEmpty(intake.Objectives);
+        Assert.All(intake.Objectives, objective =>
+        {
+            Assert.Contains(rows[0].Identity, objective, StringComparison.Ordinal);
+            Assert.Contains(rows[1].Identity, objective, StringComparison.Ordinal);
+        });
+    }
+
     private static HumanInputRequest RaisePlannerAmendment(
         AgentOrchestratorKernel kernel, Goal goal, TaskSpec planner, string root, string proposed)
     {
