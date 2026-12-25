@@ -105,8 +105,8 @@ public sealed class ProviderHoldFactScheduleParityTests
         var at = Start.AddMinutes(2);
         Dispatch(success, at);
         _clock.UtcNow = at.AddMinutes(1);
-        _kernel.RecordTaskVerification(success.Id, success.Tasks.Single().Id, new("fixture", ".", 0, "", "", _clock.UtcNow,
-            DispatchStartedAt: at, CompletionVerdictVerifiedSuccess: true));
+        success.Tasks.Single().RecordVerification(new("fixture", ".", 0, "", "", _clock.UtcNow,
+            DispatchStartedAt: at, EvidenceSource: VerificationEvidenceSource.Dispatch, CompletionVerdictVerifiedSuccess: true));
         Refuse(4);
         var expected = Expected();
         var facts = Persisted();
@@ -170,9 +170,11 @@ public sealed class ProviderHoldFactScheduleParityTests
         var goal = NewGoal();
         Dispatch(goal, at, model);
         _clock.UtcNow = at.AddMinutes(1);
-        _kernel.RecordTaskVerification(goal.Id, goal.Tasks.Single().Id, new("fixture", ".", 1,
+        // Manual verification suppresses unclassified diagnostics. Exercise dispatch text extraction.
+        goal.Tasks.Single().RecordVerification(new("fixture", ".", 1,
             model is null ? "" : "You've hit your sonnet limit",
-            model is null ? "ERROR: weekly usage limit reached" : "", _clock.UtcNow, DispatchStartedAt: at));
+            model is null ? "ERROR: weekly usage limit reached" : "", _clock.UtcNow,
+            DispatchStartedAt: at, EvidenceSource: VerificationEvidenceSource.Dispatch));
         return goal;
     }
 }
