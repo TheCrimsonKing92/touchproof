@@ -100,7 +100,7 @@ internal sealed class PlannerBriefAmendmentHoldStalledAttention(
     private static NotificationDeliverySpec.Input Closure(AgentOrchestratorKernel kernel, ExpiryNoticeDelivery.Snapshot source)
     {
         var request = kernel.HumanInputRequests.FirstOrDefault(candidate => candidate.Id.Value == source.RequestId);
-        return request is { WasDismissed: false, AnsweredAt: { } answer } &&
+        return request is { WasDismissed: false, IsSyntheticParkedHumanWaitCompletion: false, AnsweredAt: { } answer } &&
             answer.UtcTicks > source.Notice.Key.Generation
             ? NotificationDeliverySpec.Input.Acknowledge : NotificationDeliverySpec.Input.Recover;
     }
