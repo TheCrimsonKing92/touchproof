@@ -1387,6 +1387,31 @@ public sealed class WorkerContextPackageTests(Xunit.ITestOutputHelper output)
         Assert.Equal("evidence-identity-conflict", error.Reason);
     }
 
+    [Xunit.Fact]
+    public void ReviewReceiptPackagesOneFailureDetailPerFailingIdentityThroughReader()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "red-fixture.trx");
+        string[] identities = ["Tests.A", "Tests.B", "Tests.C"];
+        var receipt = RedFailureReceipt([path], identities);
+        var results = identities.Select(id => new Mcg.AgentOrchestrator.Infrastructure.TestResult(
+            id, id, null, [], TestResultStatus.Failed, null, $"Message for {id}",
+            $"First frame for {id}\nSecond frame", [], null, null, "fixture")).ToArray();
+        TestResultReadResult Read(string file) => new(file, TestResultReadStatus.Readable, results, null);
+
+        using var body = JsonDocument.Parse(ReviewFindingReceiptFailureDetailBuilder.Build(receipt, Read));
+
+        var arm = Assert.Single(body.RootElement.GetProperty("FailureDetail").EnumerateArray());
+        var failures = arm.GetProperty("Failures").EnumerateArray().ToArray();
+        Assert.Equal(3, failures.Length);
+        foreach (var id in identities)
+        {
+            var failure = Assert.Single(failures, item => item.GetProperty("TestIdentity").GetString() == id);
+            Assert.Equal($"Message for {id}", failure.GetProperty("Message").GetString());
+            Assert.Equal($"First frame for {id}", failure.GetProperty("StackLines")[0].GetString());
+            Assert.Equal(JsonValueKind.Null, failure.GetProperty("DetailUnavailable").ValueKind);
+        }
+    }
+
     private static FindingEvidenceReceipt RedFailureReceipt(IReadOnlyList<string> paths, IReadOnlyList<string>? identities = null) => new(
         "failure-receipt", "candidate-sha",
         new FindingEvidenceRequest([new FindingEvidenceSelection("tests/Tests.csproj", "Tests.Failure")]),

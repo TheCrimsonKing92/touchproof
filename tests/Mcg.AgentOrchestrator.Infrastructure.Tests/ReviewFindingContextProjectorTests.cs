@@ -1136,6 +1136,67 @@ public sealed class ReviewFindingContextProjectorTests
         return projectedFinding.GetProperty("evidence_summary").Clone();
     }
 
+    [Xunit.Fact]
+    public void CandidateRedFindingPackagesReceiptRetainedOnAnotherTaskRecord()
+    {
+        var tester = new TaskSpec(TaskId.New(), "Test", AgentRole.Tester);
+        var reviewer = new TaskSpec(TaskId.New(), "Review", AgentRole.Reviewer);
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Project retained failure", [tester, reviewer]);
+        var sha = new string('a', 40);
+        var time = DateTimeOffset.Parse("2026-09-22T00:00:00Z");
+        var request = new FindingEvidenceRequest([new FindingEvidenceSelection("tests/Tests.csproj", "Tests.Failure")]);
+        var receipt = new FindingEvidenceReceipt("red-retained", sha, request, true, false, "candidate failed",
+            Arms: [new FindingEvidenceArmReceipt(FindingEvidenceArm.Candidate, sha,
+                FindingEvidenceArmDisposition.Red, true, false, "test failed")]);
+        var finding = CandidateRedFinding(receipt.ReceiptId) with { EvidenceRequest = request };
+        kernel.RecordTaskVerification(goal.Id, tester.Id, Verification(time, sha, [], receipts: [receipt]));
+        kernel.RecordTaskVerification(goal.Id, reviewer.Id, Verification(time.AddMinutes(1), sha, [finding], receipts: []));
+
+        var projection = ReviewFindingContextProjector.Project(goal, reviewer, sha);
+
+        var hash = Assert.Single(projection.ReceiptBodies).Sha256;
+        var reportingRound = Assert.Single(projection.RoundBodies, body =>
+        {
+            using var round = JsonDocument.Parse(body.Bytes);
+            return round.RootElement.GetProperty("Findings").GetArrayLength() == 1;
+        });
+        using var roundBody = JsonDocument.Parse(reportingRound.Bytes);
+        var roundReceipt = Assert.Single(roundBody.RootElement.GetProperty("ReceiptBodies").EnumerateArray());
+        Assert.Equal(hash, roundReceipt.GetProperty("sha256").GetString());
+        using var ledger = JsonDocument.Parse(projection.LedgerBytes);
+        var entry = Assert.Single(ledger.RootElement.GetProperty("findings").EnumerateArray());
+        var reference = Assert.Single(entry.GetProperty("receipt_bodies").EnumerateArray());
+        Assert.Equal(hash, reference.GetProperty("sha256").GetString());
+    }
+
+    [Xunit.Fact]
+    public void CandidateRedFindingWithUnretainedReceiptRefusesProjection()
+    {
+        var reviewer = new TaskSpec(TaskId.New(), "Review", AgentRole.Reviewer);
+        var kernel = new AgentOrchestratorKernel();
+        var goal = kernel.CreateGoal("Require failure body", [reviewer]);
+        var sha = new string('a', 40);
+        const string receiptId = "red-receipt-not-retained";
+        var finding = CandidateRedFinding(receiptId);
+        kernel.RecordTaskVerification(goal.Id, reviewer.Id, Verification(
+            DateTimeOffset.Parse("2026-09-22T00:00:00Z"), sha, [finding]));
+
+        var error = Assert.Throws<WorkerContextPreparationException>(() =>
+            ReviewFindingContextProjector.Project(goal, reviewer, sha));
+
+        Assert.Equal("red-receipt-body-missing", error.Reason);
+        Assert.Equal("goal/review-finding-history.json", error.Identity.Value);
+        Assert.Contains(finding.StableId, error.Message, StringComparison.Ordinal);
+        Assert.Contains(receiptId, error.Message, StringComparison.Ordinal);
+    }
+
+    private static ReviewFinding CandidateRedFinding(string receiptId) =>
+        Finding("red-finding", new ReviewFindingLocation("src/One.cs", "One.Run"), "Candidate failed") with
+        {
+            EvidenceOutcome = new FindingEvidenceOutcome(true, receiptId, ResultReason: FindingEvidenceOutcomeReason.CandidateRed)
+        };
+
     private static ReviewFinding Finding(
         string stableId,
         ReviewFindingLocation location,

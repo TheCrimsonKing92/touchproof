@@ -106,8 +106,12 @@ internal static class ReviewFindingContextProjector
         var roundIndex = new List<ReviewFindingRoundIndexEntry>();
         foreach (var source in rounds)
         {
-            var receiptReferences = (source.Verification.FindingEvidenceReceipts ?? [])
+            var ownReferences = (source.Verification.FindingEvidenceReceipts ?? [])
                 .Select(receipt => receiptReferenceById[receipt.ReceiptId])
+                .ToArray();
+            var findings = source.Verification.MergedReviewFindings ?? [];
+            var receiptReferences = ownReferences
+                .Concat(CandidateRedReferences(findings, receiptReferenceById).Except(ownReferences))
                 .OrderBy(reference => reference.Sha256, StringComparer.Ordinal)
                 .ToArray();
             var verdictIdentity = BuildVerdictIdentity(source.Verification);
@@ -117,7 +121,7 @@ internal static class ReviewFindingContextProjector
             {
                 CandidateSha = source.Verification.ReviewedCommit,
                 VerdictIdentity = verdictIdentity,
-                Findings = source.Verification.MergedReviewFindings ?? [],
+                Findings = findings,
                 TouchedAnchors = source.Verification.ReviewFindingTouchedAnchors ?? [],
                 source.Verification.ReviewFindingTouchProofDiagnostic,
                 source.Verification.ReviewFindingContractViolation,
@@ -268,6 +272,27 @@ internal static class ReviewFindingContextProjector
             activeRoundHashes.Concat(activeReceiptHashes).ToHashSet(StringComparer.Ordinal));
     }
 
+    private static IEnumerable<ReviewFindingContentReference> CandidateRedReferences(
+        IEnumerable<ReviewFinding> findings,
+        IReadOnlyDictionary<string, ReviewFindingContentReference> receiptReferenceById)
+    {
+        foreach (var finding in findings)
+        {
+            if (finding.EvidenceOutcome is not { ResultReason: FindingEvidenceOutcomeReason.CandidateRed } outcome ||
+                string.IsNullOrWhiteSpace(outcome.ReceiptId))
+            {
+                continue;
+            }
+
+            if (!receiptReferenceById.TryGetValue(outcome.ReceiptId, out var reference))
+            {
+                throw PreparationFailure("red-receipt-body-missing",
+                    $"Candidate-red finding '{finding.StableId}' names receipt '{outcome.ReceiptId}' missing from all verification records in the goal.");
+            }
+            yield return reference;
+        }
+    }
+
     private static CanonicalEntryProjection BuildCanonicalEntry(
         IGrouping<string, FindingSource> group,
         string? currentCandidateSha,
@@ -318,6 +343,7 @@ internal static class ReviewFindingContextProjector
             .Where(receipt => referencedReceiptIds.Count == 0 ||
                 referencedReceiptIds.Contains(receipt.ReceiptId, StringComparer.Ordinal))
             .Select(receipt => receiptReferenceById[receipt.ReceiptId])
+            .Concat(CandidateRedReferences([finding], receiptReferenceById))
             .Distinct()
             .OrderBy(reference => reference.Sha256, StringComparer.Ordinal)
             .ToArray();
