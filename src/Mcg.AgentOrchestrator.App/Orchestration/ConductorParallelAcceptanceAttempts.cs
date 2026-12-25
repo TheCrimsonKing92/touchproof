@@ -1223,7 +1223,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                 ? built with { ReuseRefusal = reuseRefusal.ToWireValue() }
                 : null;
             if (relaunchProvenance is { } proposed &&
-                IdenticalEvidenceRelaunchGuard.ShouldRefuse(current.RelaunchProvenance, proposed))
+                IdenticalEvidenceRelaunchGuard.ShouldRefuse(current.RelaunchProvenance, proposed, candidate.Goal))
             {
                 const string reason = IdenticalEvidenceRelaunchGuard.RefusalReason;
                 _conductEventLogWriter?.AppendRequired(reason, current.GoalId,

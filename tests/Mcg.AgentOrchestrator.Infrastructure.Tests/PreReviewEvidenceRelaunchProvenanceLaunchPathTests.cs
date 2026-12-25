@@ -535,6 +535,29 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
         Assert.Equal(3, harness.Executions);
     }
 
+    [Fact]
+    public void IdenticalRelaunch_ChangedFailingSetWithUnstartedBaseline_AllowsOneFreshRerun()
+    {
+        using var harness = new RetainedHarness();
+        var second = harness.CompleteIdenticalRelaunch();
+        var task = new TaskId("review");
+        void RecordEpisode(string failingSet, string attemptId) =>
+            harness.Goal.Append(new ProgressEvent(harness.Goal.Id, task, ProgressKind.FindingEvidenceRequestRecorded,
+                $"finding-baseline-unstarted request_identity=req; candidate_sha=branch-1; finding_round=finding-round-1; " +
+                $"request_identity=req; execution_basis=basis-1; failing_set={failingSet}; attempt={attemptId}",
+                DateTimeOffset.UtcNow));
+
+        RecordEpisode("A", second.RelaunchProvenance!.PriorAttemptId);
+        RecordEpisode("B", second.AttemptId);
+        var third = harness.Evaluate();
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, third.Kind);
+        harness.CompleteAndReconcile();
+
+        var fourth = harness.Evaluate();
+        Assert.Equal("identical-relaunch-refused", fourth.TerminalReason);
+        Assert.Equal(3, harness.Executions);
+    }
+
     [Theory]
     [InlineData("apparatus")]
     [InlineData("apparatus-with-identity")]
