@@ -729,7 +729,7 @@ internal sealed partial class ConductorBatchLoop
                 && AuthorWaitEligibility.IsAuthorEligibleWait(result.Outcome, _author is { Enabled: true }, kernel.GetGoal(goal.Id),
                     kernel.HumanInputRequests, _utcNow());
             var goalProgressLine = FormatGoalProgressLine(label, result.Outcome, slotIndex, authorEligible);
-            pass.ProgressFields[goalProgressLine] = GoalProgressEventFields.From(goal.Id.Value, result.Outcome, slotIndex);
+            pass.ProgressFields[goalProgressLine] = GoalProgressEventFields.From(goal.Id.Value, result.Outcome, slotIndex, authorEligible);
             if (!AdmissionFactsPendingAdmission.IsPending(result) && ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(
                 goal.Id.Value,
                 goalProgressLine,

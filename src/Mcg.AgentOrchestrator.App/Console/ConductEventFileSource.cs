@@ -83,7 +83,8 @@ internal sealed class ConductEventFileSource(string path, TimeProvider clock) : 
         {
             var fields = value.Deserialize<GoalProgressEventFields>(JsonSerializerOptions.Web);
             if (fields is null || (fields.GoalId is null && fields.Result is null && fields.State is null &&
-                fields.Slot is null && fields.Reason is null && fields.Decision is null && fields.Failure is null)) return null;
+                fields.Slot is null && fields.Reason is null && fields.Decision is null && fields.Failure is null &&
+                fields.WaitsOn is null)) return null;
             if (fields.Failure is { } failure && (failure.Evidence is null || failure.Evidence.Any(entry => entry is null))) return null;
             if (fields.Decision is { } decision && (decision.Facts is null || decision.Facts.Any(fact => fact is null))) return null;
             return fields;

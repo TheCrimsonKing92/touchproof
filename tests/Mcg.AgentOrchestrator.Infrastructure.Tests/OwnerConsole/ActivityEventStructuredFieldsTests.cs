@@ -73,6 +73,52 @@ public sealed class ActivityEventStructuredFieldsTests
     }
 
     [Fact]
+    public void Builder_SetsWaitsOnFromOwnerAndAuthorEligibility()
+    {
+        var held = new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, "Wait for gate");
+        Assert.Equal("AcceptanceQueue", GoalProgressEventFields.From("id", held with { Owner = ConductorHoldOwner.AcceptanceQueue }, null)!.WaitsOn);
+        Assert.Equal("Operator", GoalProgressEventFields.From("id", held with { Owner = ConductorHoldOwner.Operator }, null)!.WaitsOn);
+        Assert.Null(GoalProgressEventFields.From("id", held, null)!.WaitsOn);
+        Assert.Equal("Operator", GoalProgressEventFields.From("id", Escalation(), null)!.WaitsOn);
+        Assert.Equal("Author", GoalProgressEventFields.From("id", Escalation(), null, authorEligible: true)!.WaitsOn);
+        Assert.Null(GoalProgressEventFields.From("id", new ConductorAdvanceOutcome.Executed(GoalLifecycleState.Verified, "Run"), null)!.WaitsOn);
+        Assert.Null(GoalProgressEventFields.From("id", new ConductorAdvanceOutcome.Done(GoalLifecycleState.Verified), null)!.WaitsOn);
+    }
+
+    [Fact]
+    public void WaitsOn_RoundTripsAndParticipatesInEquality()
+    {
+        var source = WriteRead(Escalation(), "GOAL goal=abcdef12 result=escalated");
+        Assert.Equal("Operator", source.GoalProgress!.WaitsOn);
+        var only = new GoalProgressEventFields(WaitsOn: "Author");
+        Assert.Equal(only, Read(source.Detail, only).GoalProgress);
+        Assert.NotEqual(only, only with { WaitsOn = "Operator" });
+
+        const string legacy = """{"timestamp":"1970-01-01T00:00:00Z","eventKind":"goal-escalation","detail":"GOAL goal=old result=escalated","goalProgress":{"result":"escalated"}}""";
+        Assert.True(ConductEventFileSource.TryParse(legacy, out var stored));
+        var progress = Assert.IsType<GoalProgressEventFields>(stored!.GoalProgress);
+        Assert.Equal("escalated", progress.Result);
+        Assert.Null(progress.WaitsOn);
+    }
+
+    [Fact]
+    public void ActivityDetail_ShowsFullWaitingPartyOnlyWhenPresent()
+    {
+        const string raw = "GOAL goal=abcdef12 result=held";
+        var value = new string('x', 700) + " review queue 日本語";
+        var progress = new GoalProgressEventFields(Result: "held", WaitsOn: value);
+        var source = Read(raw, progress);
+        var detail = OwnerActivityExplanation.ExplainWithFields(Assert.Single(OwnerActivityNarrator.Narrate([source], _ => "Title")));
+        Assert.Contains("\nWaiting on: " + value + "\n", detail.Text);
+        Assert.Equal(value, detail.Fields.Fields.Single(field => field.Label == "Waiting on").Value);
+
+        var absent = Read(raw, progress with { WaitsOn = null });
+        var missing = OwnerActivityExplanation.ExplainWithFields(Assert.Single(OwnerActivityNarrator.Narrate([absent], _ => "Title")));
+        Assert.DoesNotContain("Waiting on:", missing.Text);
+        Assert.DoesNotContain(missing.Fields.Fields, field => field.Label == "Waiting on");
+    }
+
+    [Fact]
     public void LegacyGoal_WithoutPayload_SplitsTokensAndRetainsRawText()
     {
         const string raw = "GOAL goal=abcdef12 result=escalated state=Failed reason=Goal_is_in_Failed_state;_rule=opaque empty= token=a=b";
