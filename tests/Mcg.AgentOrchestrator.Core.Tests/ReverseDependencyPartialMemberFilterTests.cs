@@ -6,12 +6,15 @@ public sealed class ReverseDependencyPartialMemberFilterTests
     private const string WidgetSibling = "src/Fixture/Widget.Extra.cs";
 
     [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void ChangedInitializer_SelectsAllReferencesAndReportsOnce(int lastLine)
+    [InlineData(3, 3)]
+    [InlineData(3, 4)]
+    [InlineData(1, 1)]
+    public void ChangedInitializer_SelectsAllReferencesAndReportsOnce(int firstLine, int lastLine)
     {
         using var repository = new Repository();
-        repository.Write(WidgetPart, """
+        repository.Write(WidgetPart, firstLine == 1
+            ? "internal partial class Widget { private static int value = 2; internal static int Alpha() => 0; }"
+            : """
             internal partial class Widget
             {
                 private static int value = 1;
@@ -24,7 +27,7 @@ public sealed class ReverseDependencyPartialMemberFilterTests
 
         var selection = repository.Read([WidgetPart], new Dictionary<string, IReadOnlyList<(int, int)>>
         {
-            [WidgetPart] = [(3, lastLine)]
+            [WidgetPart] = [(firstLine, lastLine)]
         });
 
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, selection.Outcome);

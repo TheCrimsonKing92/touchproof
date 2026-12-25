@@ -917,8 +917,14 @@ internal static class ReverseDependencyTestImpactReader
             return null;
 
         var names = MemberNames(declaration.Members.Where(member => OverlapsAnyRange(member.StartLine, member.EndLine, ranges)));
-        // A one-line partial declaration shares its braces and member on the same line.
-        var compactPartial = declaration.IsPartial && declaration.StartLine == declaration.EndLine;
+        // Ignore shared braces only when the remaining identifiers are type declaration syntax.
+        // A field on the same line can change independently of every scanned member.
+        var compactPartial = declaration.IsPartial && declaration.StartLine == declaration.EndLine &&
+            declaration.UnattributedIdentifiers is { } identifiers &&
+            identifiers.All(identifier => identifier is
+                "public" or "internal" or "protected" or "private" or "file" or
+                "abstract" or "sealed" or "static" or "unsafe" or "new" or "readonly" or "ref" or
+                "partial" or "class" or "struct" or "record" or "interface");
         if (names is null || declaration.UnattributedLines is not { } unattributedLines ||
             (!compactPartial && unattributedLines.Any(line => OverlapsAnyRange(line, line, ranges))) ||
             ranges.Any(range => range.StartLine <= declaration.EndLine && declaration.StartLine <= range.EndLine &&
