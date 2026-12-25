@@ -330,17 +330,11 @@ public sealed class ConductorBatchLoopTestsStepLedger(ITestOutputHelper output) 
         Assert.Contains("author:9:1", ledger.FormatSteps(ConductorTickStepLedger.PrewalkNames));
     }
 
-    internal static ConductorDriver FixtureDriver() => MakeDriver();
+    internal static ConductorDriver FixtureDriver() => ConductorLoopStepFixture.FixtureDriver();
 
-    internal static BatchTickSummary OneTick(ConductorBatchLoop loop, AgentOrchestratorKernel kernel, ConductorDriver driver)
-    {
-        BatchTickSummary? captured = null;
-        loop.Run(kernel, driver, ConductorAutonomyPolicy.Conservative, NoStopPath(), maxIterations: 1, onTick: tick => captured = tick);
-        return Assert.IsType<BatchTickSummary>(captured);
-    }
+    internal static BatchTickSummary OneTick(ConductorBatchLoop loop, AgentOrchestratorKernel kernel, ConductorDriver driver) => ConductorLoopStepFixture.OneTick(loop, kernel, driver);
 
-    internal static string Phase(BatchTickSummary tick, string phase) => Regex.Replace(
-        Assert.Single(tick.ProgressLines!, line => line.StartsWith($"PHASE_TIMING tick={tick.Tick} phase={phase} ", StringComparison.Ordinal)), @" ts=\S+$", "");
+    internal static string Phase(BatchTickSummary tick, string phase) => ConductorLoopStepFixture.Phase(tick, phase);
 
     private static void AssertBound(string line, string token)
     {
