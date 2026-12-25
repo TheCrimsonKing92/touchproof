@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
@@ -29,7 +30,8 @@ internal static partial class CliCommandHandlers
         ProgressEvent? CommittedTimelineEvent = null,
         string? RejectionReason = null,
         IReadOnlyList<GoalLiveDispatch>? LiveDispatches = null,
-        int? ResolvedHumanWaits = null)
+        int? ResolvedHumanWaits = null,
+        IReadOnlyList<ProgressEvent>? ClosureEvents = null)
     {
         internal bool ShouldSave => Disposition is
             GoalLifecycleTransitionDisposition.Applied or
@@ -136,24 +138,8 @@ internal static partial class CliCommandHandlers
     internal static void AppendCommittedLifecycleEvent(
         GoalLifecycleTransitionOutcome outcome,
         OrchestratorWorkspace workspace,
-        GoalStatus committedStatus)
-    {
-        if (outcome.CommittedTimelineEvent is null)
-        {
-            throw new InvalidOperationException("Committed lifecycle outcome is missing its timeline event.");
-        }
-
-        try
-        {
-            new Mcg.AgentOrchestrator.Infrastructure.GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory, integrationBranch: workspace.IntegrationBranch)
-                .AppendTimelineEvent(outcome.CommittedTimelineEvent);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new GoalLifecycleProjectionException(
-                $"Goal '{outcome.GoalId.Value[..8]}' is committed {committedStatus}, but lifecycle event projection failed: {ex.Message}", ex);
-        }
-    }
+        GoalStatus committedStatus) =>
+        LifecycleProjection.Append(outcome, workspace, committedStatus);
 
     internal static InvalidOperationException CreateConflictExhaustedException(string command, GoalId goalId) =>
         new($"{command} could not commit goal '{goalId.Value[..8]}' because concurrent updates exhausted the retry budget. " +
