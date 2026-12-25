@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
+using static Mcg.AgentOrchestrator.App.Orchestration.GateLaunchSummaryTotals;
 
 namespace Mcg.AgentOrchestrator.App.Cli;
 
@@ -11,9 +12,7 @@ internal static class CliGateStatsTrendCommand
     private const string TrendSchema = "mcg.gate-stats-trend";
     private const int TrendSchemaVersion = 1;
     private const string AdoptionEvent = "FLEET_BUILD_ADOPTED";
-    private const string SoloAttemptDirectory = "acceptance-gate-attempts";
     private const string AttemptSuffix = ".attempt.json";
-    private const string SummarySuffix = ".launch-lock-summary.txt";
     private const string HeartbeatSuffix = ".gate-heartbeat.json";
     private const int MinimumRoutineMilliseconds = 300_000;
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
@@ -21,12 +20,6 @@ internal static class CliGateStatsTrendCommand
     private static readonly Regex IsoTime = new(
         @"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]\d{2}:\d{2})\z",
         RegexOptions.CultureInvariant);
-    private static readonly Regex Token = new(
-        """(?:^| )(?<key>[A-Za-z_]+)=(?:"(?<quoted>(?:\\"|[^"])*)"|(?<plain>[^ "]+))(?= |$)""",
-        RegexOptions.CultureInvariant);
-    private static readonly Regex OperatorArtifact = new(
-        @"\A(?<id>operator-gate-(?<time>\d{17})-[0-9a-f]{32})(?:\.|\z)",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     internal static void Execute(IReadOnlyList<string> args, string orchestratorDirectory,
         string conductEventsLogPath, TextWriter output, TextWriter error, TimeProvider? clock = null,
@@ -41,10 +34,7 @@ internal static class CliGateStatsTrendCommand
 
         var soloRoot = Path.GetFullPath(Path.Combine(orchestratorDirectory, SoloAttemptDirectory));
         var groupedRoot = Path.Combine(orchestratorDirectory, "grouped-gate-attempts");
-        var summaryRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { soloRoot };
-        // The verifier's generated prefixes are repository-local even when project state is elsewhere.
-        if (repositoryDirectory is not null)
-            summaryRoots.Add(Path.GetFullPath(Path.Combine(repositoryDirectory, ".orchestrator", SoloAttemptDirectory)));
+        var summaryRoots = SummaryRoots(orchestratorDirectory, repositoryDirectory);
         var gates = ReadRoutineGates(soloRoot, groupedRoot, summaryRoots, since, error)
             .OrderBy(gate => gate.StartedAt).ThenBy(gate => gate.Identity, StringComparer.Ordinal).ToArray();
         var runs = ReadFullVerifications(events.OfType<FullEvent>(), summaryRoots, since, error);
@@ -180,7 +170,7 @@ internal static class CliGateStatsTrendCommand
             var lane = ReadMilliseconds(breakdown.Value.Fields.GetValueOrDefault("longest_lane_ms"));
             if (lane is null) Warn(error, identity, "longest_lane_ms unavailable");
             var prefixes = train && breakdown.Value.Prefixes.Length > 0 ? breakdown.Value.Prefixes : [prefix];
-            var launches = ReadLaunches(prefixes.SelectMany(SummaryFiles), identity, error);
+            var launches = ReadLaunches(prefixes.SelectMany(SummaryFiles), identity, (source, issue) => Warn(error, source, issue));
             yield return new RoutineGate(identity, start, train, total.Value, lane, launches);
         }
     }
@@ -239,56 +229,6 @@ internal static class CliGateStatsTrendCommand
             ? Directory.EnumerateFiles(Path.GetDirectoryName(prefix)!, Path.GetFileName(prefix) + ".*" + SummarySuffix)
             : [];
 
-    private static Launches ReadLaunches(IEnumerable<string> files, string identity, TextWriter error)
-    {
-        var paths = files.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (paths.Length == 0) Warn(error, identity, "launch-lock summaries unavailable");
-        var totals = paths.Select(path => ReadLaunchFile(path, error)).ToArray();
-        return new(SumAvailable(totals.Select(item => item.Total)), SumAvailable(totals.Select(item => item.Git)));
-    }
-
-    private static Launches ReadLaunchFile(string path, TextWriter error)
-    {
-        decimal? total = null;
-        decimal? git = null;
-        var summarySeen = false;
-        var imageValid = true;
-        var classes = new HashSet<string>(StringComparer.Ordinal);
-        try
-        {
-            foreach (var line in ConductEventLogGenerations.ReadFileLines(path))
-            {
-                if (line.StartsWith("LAUNCH_LOCK_SUMMARY ", StringComparison.Ordinal))
-                {
-                    total = summarySeen ? null : ReadCount(Fields(line).GetValueOrDefault("launches"));
-                    summarySeen = true;
-                }
-                else if (line.StartsWith("LAUNCH_LOCK_BY_IMAGE ", StringComparison.Ordinal))
-                {
-                    if (!CliGateStatsLaunchesCommand.TryParseImage(line, out var name, out var counts) || !classes.Add(name))
-                        imageValid = false;
-                    else
-                        git = (git ?? 0) + counts[0]; // git is the first column of the shared image parser.
-                }
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Warn(error, path, ex.Message);
-            return new(null, null);
-        }
-        if (total == 0 && imageValid && classes.Count == 0) git = 0;
-        if (!imageValid || git > total) git = null;
-        if (total is null || git is null) Warn(error, path, "total and/or git launch count unavailable");
-        return new(total, git);
-    }
-
-    private static decimal? SumAvailable(IEnumerable<decimal?> counts)
-    {
-        var values = counts.ToArray();
-        return values.Length > 0 && values.All(value => value.HasValue) ? values.Sum() : null;
-    }
-
     private static IEnumerable<FullRun> ReadFullVerifications(IEnumerable<FullEvent> events, IReadOnlySet<string> summaryRoots,
         DateTimeOffset? since, TextWriter error)
     {
@@ -302,7 +242,7 @@ internal static class CliGateStatsTrendCommand
             var artifact = matches.Length == 1 ? matches[0] : null;
             var id = artifact?.Id ?? $"{MainFullVerificationRunner.RunId(interval.Commit)}@{Utc(interval.Start)}";
             if (matches.Length > 1) Warn(error, id, "multiple operator attempts match the full-verification interval");
-            var launches = ReadLaunches(artifact?.Summaries ?? [], id, error);
+            var launches = ReadLaunches(artifact?.Summaries ?? [], id, (source, issue) => Warn(error, source, issue));
             var partial = interval.Outcome is "running" or "interrupted" or "incomplete" ||
                 launches.Total is null || launches.Git is null || artifact is { MissingSummary: true };
             yield return new FullRun(interval.Start,
@@ -329,25 +269,6 @@ internal static class CliGateStatsTrendCommand
         }
         foreach (var start in starts.Values)
             yield return new(start.Commit, start.At, start.At, DateTimeOffset.MaxValue, "running");
-    }
-
-    private static IEnumerable<OperatorAttempt> ReadOperatorArtifacts(string directory)
-    {
-        if (!Directory.Exists(directory)) yield break;
-        var groups = Directory.EnumerateFiles(directory, "operator-gate-*")
-            .Select(path => (Path: path, Match: OperatorArtifact.Match(Path.GetFileName(path))))
-            .Where(item => item.Match.Success).GroupBy(item => item.Match.Groups["id"].Value, StringComparer.OrdinalIgnoreCase);
-        foreach (var group in groups)
-        {
-            if (!DateTimeOffset.TryParseExact(group.First().Match.Groups["time"].Value, "yyyyMMddHHmmssfff",
-                    Invariant, DateTimeStyles.AssumeUniversal, out var start))
-                continue;
-            var files = group.Select(item => item.Path).ToArray();
-            var summaries = files.Where(path => path.EndsWith(SummarySuffix, StringComparison.OrdinalIgnoreCase)).ToArray();
-            var summaryStems = summaries.Select(path => path[..^SummarySuffix.Length]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var missing = files.Any(path => path.EndsWith(".trx", StringComparison.OrdinalIgnoreCase) && !summaryStems.Contains(path[..^4]));
-            yield return new OperatorAttempt(group.Key, start, summaries, missing);
-        }
     }
 
     private static int Attribute(List<Adoption> periods, DateTimeOffset start, string identity)
@@ -439,20 +360,8 @@ internal static class CliGateStatsTrendCommand
     private static decimal? ReadMilliseconds(string? text) =>
         ReadNumber(text) is { } value && value <= (decimal)TimeSpan.MaxValue.TotalMilliseconds ? value : null;
 
-    private static long? ReadCount(string? text) =>
-        long.TryParse(text, NumberStyles.None, Invariant, out var number) ? number : null;
-
     private static bool IsEvent(string detail, string name) =>
         detail == name || detail.StartsWith(name + " ", StringComparison.Ordinal);
-
-    private static Dictionary<string, string> Fields(string line)
-    {
-        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (Match token in Token.Matches(line))
-            fields.TryAdd(token.Groups["key"].Value, token.Groups["quoted"] is { Success: true } quoted
-                ? quoted.Value.Replace("\\\"", "\"", StringComparison.Ordinal) : token.Groups["plain"].Value);
-        return fields;
-    }
 
     private static JsonDocument ParseJson(string json, string source)
     {
@@ -482,8 +391,6 @@ internal static class CliGateStatsTrendCommand
     private sealed record Adoption(DateTimeOffset At, string Commit) : ConductEvent(At, Commit);
     private sealed record FullEvent(DateTimeOffset At, string Commit, string Outcome, DateTimeOffset EstimatedStart) : ConductEvent(At, Commit);
     private sealed record FullInterval(string Commit, DateTimeOffset Start, DateTimeOffset ArtifactStart, DateTimeOffset End, string Outcome);
-    private sealed record OperatorAttempt(string Id, DateTimeOffset StartedAt, string[] Summaries, bool MissingSummary);
-    private sealed record Launches(decimal? Total, decimal? Git);
     private sealed record RoutineGate(string Identity, DateTimeOffset StartedAt, bool Train, decimal TotalMs, decimal? LongestLaneMs, Launches Launches);
     private sealed record FullRun(DateTimeOffset StartedAt, FullVerification Report);
     private sealed record FullVerification(string AttemptId, string StartedAt, string Outcome, decimal? TotalLaunches, decimal? GitLaunches, bool Partial);
