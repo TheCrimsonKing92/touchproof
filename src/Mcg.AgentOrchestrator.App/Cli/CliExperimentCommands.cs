@@ -222,12 +222,14 @@ internal static class CliExperimentCommands
         foreach (var condition in spec.DecisionRule.HostPreconditions ?? [])
         {
             const string field = "decisionRule.hostPreconditions";
-            if (spec.Baseline.Kind != ExperimentBaselineKind.AlternatingGates)
+            if (spec.Baseline.Kind is not (ExperimentBaselineKind.AlternatingGates or ExperimentBaselineKind.BeforeAfterWindow))
                 throw new ArgumentException($"{field}: requires an alternating-gates baseline.");
+            var (first, second) = spec.Baseline.Kind == ExperimentBaselineKind.AlternatingGates
+                ? ("on", "off") : ("before", "after");
             if (condition is null || condition.Metric is not ("busy-cores" or "active-processes" or "launches-per-second") ||
-                condition.Statistic is not ("p95" or "peak") || condition.Arm is not ("on" or "off") ||
+                condition.Statistic is not ("p95" or "peak") || (condition.Arm != first && condition.Arm != second) ||
                 condition.Op is not ("<" or "<=" or ">" or ">=") || !double.IsFinite(condition.Threshold))
-                throw new ArgumentException($"{field}: expected a supported metric, statistic, arm, comparison operator and finite threshold.");
+                throw new ArgumentException($"{field}: expected a supported metric, statistic, arm ({first} or {second}), comparison operator and finite threshold.");
         }
         if (spec.EpicId is not null && string.IsNullOrWhiteSpace(spec.EpicId)) throw new ArgumentException("epicId: must be non-empty when supplied.");
     }
