@@ -46,6 +46,7 @@
     <Compile Include="..\IsolatedProcessSpawningShardCollections.cs" Link="IsolatedProcessSpawningShardCollections.cs" />
     <Compile Include="..\IsolatedProcessSpawningShardECollection.cs" Link="IsolatedProcessSpawningShardECollection.cs" />
     <Compile Include="..\ConductorBatchLoopTests.cs" Link="ConductorBatchLoopTests.cs" />
+    <Compile Include="..\ConductorBatchLoopTestsShared.cs" Link="ConductorBatchLoopTestsShared.cs" />
     <Compile Include="..\ConductorDriverFixture.cs" Link="ConductorDriverFixture.cs" />
     <Compile Include="..\ConductorDriverSharedHelpers.cs" Link="ConductorDriverSharedHelpers.cs" />
     <Compile Include="..\ConductorDriverTestHelpers.cs" Link="ConductorDriverTestHelpers.cs" />
