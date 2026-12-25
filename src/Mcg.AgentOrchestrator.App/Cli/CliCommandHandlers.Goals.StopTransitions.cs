@@ -71,12 +71,13 @@ internal static partial class CliCommandHandlers
         if (!PlanGoalAbandonStopAlias(command, kernel, updated, workspace, hooks).CanApply)
             throw new InvalidOperationException("abandon-goal could not apply because one or more steps are blocked.");
         GoalWorkerTermination.Replay(kernel, goalId, receipts);
-        ProgressEvent? committedEvent = null;
+        IReadOnlyList<ProgressEvent> committedEvents = [];
         if (updated.Status is not (GoalStatus.Completed or GoalStatus.Failed or GoalStatus.Cancelled or GoalStatus.Superseded))
         {
-            committedEvent = StoppedGoalTaskClosure.CloseOpenTasks(kernel, kernel.CancelGoal(goalId, before.Reason));
+            committedEvents = StoppedGoalTaskClosure.CloseOpenTasks(kernel, kernel.CancelGoal(goalId, before.Reason));
         }
-        return new(GoalLifecycleTransitionDisposition.Applied, goalId, updated.Status, updated, committedEvent);
+        return new(GoalLifecycleTransitionDisposition.Applied, goalId, updated.Status, updated,
+            committedEvents.FirstOrDefault(), ClosureEvents: committedEvents);
     }
 
     internal static void RenderGoalAbandonStopAliasOutcome(GoalLifecycleTransitionOutcome outcome,

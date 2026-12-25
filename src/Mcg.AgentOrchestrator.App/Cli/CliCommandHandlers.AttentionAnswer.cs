@@ -13,6 +13,7 @@ internal static partial class CliCommandHandlers
     internal static bool HandleAttentionAnswer(IReadOnlyList<string> parts, CollaborationItemStore store,
         Func<string, CollaborationItem?, CliExecutionContext> loadContext)
     {
+        parts = AttentionAnswerMetadata.StripSupersede(parts, out var reason);
         parts = AttentionAnswerMetadata.StripBriefEdits(parts, out var scopeGrant, out var allListed, out var criterionOwnerMapping);
         parts = OperatorIntentSubmissionOutput.StripJsonFlag(parts, out var emitAgentReadEnvelope);
         parts = OperatorIntentSubmissionWait.Strip(parts, out var waitSeconds);
@@ -24,7 +25,6 @@ internal static partial class CliCommandHandlers
         var (route, cause) = AttentionAnswerMetadata.GetAnswerRoute(parts);
         if (answerParts.Count < 4)
             throw new ArgumentException(CliCommandHelp.AttentionUsage);
-
         var idOrGoal = answerParts[2];
         var clarifications = OpenClarifications(store);
         var globalClarification = ResolveClarificationByExactShortId(
@@ -95,7 +95,7 @@ internal static partial class CliCommandHandlers
         var intentId = Guid.NewGuid().ToString("N");
         var payload = new AnswerOperatorIntentPayload(target.Kind, target.Id, goal!.Id.Value, answer,
             attribution.ActorKind, AttentionAnswerMetadata.GetAnswerEvidence(parts), GetFlagValue(parts, "--precedent"),
-            route, cause, amendmentDisposition, scopeGrant, criterionOwnerMapping, Verdict: verdict, ScopeGrantAllListed: allListed);
+            route, cause, amendmentDisposition, scopeGrant, criterionOwnerMapping, Verdict: verdict, ScopeGrantAllListed: allListed, SupersedeReason: reason);
         var intent = new OperatorIntentRecord(
             intentId, GetFlagValue(parts, "--idempotency-key") ?? intentId,
             OperatorIntentVerbs.Answer, goal.Id.Value, TaskId: null,

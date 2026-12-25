@@ -4,7 +4,9 @@ using System.Text.Json.Serialization;
 namespace Mcg.AgentOrchestrator.Core;
 
 // Portfolio policy and observations are independent of goal delivery and source-scope completion.
-public sealed record EpicOutcomeRequirement(string Id, string Statement, string SourceKind, string Authority);
+public sealed record EpicOutcomeGateEvidence(string MetricName, decimal Maximum);
+public sealed record EpicOutcomeRequirement(string Id, string Statement, string SourceKind, string Authority,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EpicOutcomeGateEvidence? GateEvidence = null);
 public sealed record EpicOutcomeDefinition(int SchemaVersion, long ExpectedVersion, string DisplayText,
     IReadOnlyList<EpicOutcomeRequirement> Requirements);
 public sealed record EpicOutcomeSource(string Kind, string Locator, string Authority, string Sha256);
@@ -31,6 +33,7 @@ public sealed record EpicOutcomeHistory(IReadOnlyList<EpicOutcomeRevision> Revis
 public static class EpicOutcomeContract
 {
     public const string FileSourceKind = "file-sha256";
+    public const string FullRunGitLaunchesMetric = "full-run-git-launches";
     public const int MaximumReceiptBytes = 1024 * 1024;
     public static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
     {
@@ -48,7 +51,8 @@ public static class EpicOutcomeContract
         foreach (var requirement in definition.Requirements)
             if (requirement is null || !Identifier(requirement.Id) || !ids.Add(requirement.Id) ||
                 string.IsNullOrWhiteSpace(requirement.Statement) || requirement.SourceKind != FileSourceKind ||
-                string.IsNullOrWhiteSpace(requirement.Authority))
+                string.IsNullOrWhiteSpace(requirement.Authority) ||
+                requirement.GateEvidence is { } gate && (gate.MetricName != FullRunGitLaunchesMetric || gate.Maximum <= 0))
                 throw new ArgumentException("outcome-requirement-invalid");
     }
 

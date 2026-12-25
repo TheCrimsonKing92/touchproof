@@ -44,12 +44,13 @@ internal static partial class CliCommandHandlers
         var reason = ResolveTextArgument(textParts, inlineIndex: 2,
             CliCommandHelp.SupersedeGoalUsage["Usage: ".Length..], "--text-file");
         var liveDispatches = CollectLiveDispatches(goal);
-        var committedEvent = StoppedGoalTaskClosure.CloseOpenTasks(kernel, kernel.SupersedeGoal(goalId, reason, allowLiveDispatches: true));
+        var committedEvents = StoppedGoalTaskClosure.CloseOpenTasks(kernel, kernel.SupersedeGoal(goalId, reason, allowLiveDispatches: true));
         return new GoalLifecycleTransitionOutcome(
             liveDispatches.Length == 0
                 ? GoalLifecycleTransitionDisposition.Applied
                 : GoalLifecycleTransitionDisposition.AppliedWithLiveDispatches,
-            goalId, goal.Status, goal, committedEvent, LiveDispatches: liveDispatches);
+            goalId, goal.Status, goal, committedEvents.FirstOrDefault(),
+            LiveDispatches: liveDispatches, ClosureEvents: committedEvents);
     }
 
     internal static void RenderGoalSupersedeOutcome(

@@ -8,6 +8,34 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class HalfHostGateWidthExperimentSpecTests
 {
     [Fact]
+    public async Task SubmittedSpecReadsZeroOfTwentyGatesOverEarlierLedgerGates()
+    {
+        using var fixture = new ExperimentFlagTestFixture();
+        string Execute(string[] args) => CaptureConsole(() =>
+        {
+            IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
+            var profiles = WorkerProfileCatalog.Default();
+            Goal? current = null;
+            Assert.False(CliCommandDispatcher.ExecuteCommand(args, new AgentOrchestratorKernel(), fixture.Workspace,
+                ref agents, new InMemoryModelProviderRegistry([]), ref profiles, ref current));
+        });
+
+        var ledger = GateLaneTimeLedger.ResolveStorePath(fixture.Workspace.ExecutionDirectory);
+        var beforeRegistration = DateTimeOffset.UtcNow;
+        for (var i = 1; i <= 38; i++)
+        {
+            var observed = beforeRegistration.AddMinutes(-i);
+            GateLaneTimeLedger.Append(ledger, new(observed, $"attempt-{i}", "earlier-goal", "completed", 1000, 1000, 0, 0));
+        }
+
+        var path = Path.Combine(FindRepositoryRoot(), "docs", "experiments", "half-host-gate-width.json");
+        Execute(["experiment-add", "--spec", path]);
+        var record = Assert.Single(await fixture.Experiments.ListOpenAsync());
+        var shown = Execute(["experiment-show", record.Id, "--as-of", record.CreatedAt.AddMinutes(5).ToString("O")]);
+        Assert.Contains("stop rule: 0 of 20 gates (not met)", shown);
+    }
+
+    [Fact]
     public async Task SubmittedSpecSupportsAlternatingReadingAndBothArmStamps()
     {
         using var fixture = new ExperimentFlagTestFixture();

@@ -1,13 +1,14 @@
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.App.ReadModels;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Xunit;
 
 // Parallel-safe: each test owns its database, ledgers and AsyncLocal console capture.
 public sealed class CliCommandTestsExperimentAlternatingGates
 {
-    private static readonly DateTimeOffset Since = new(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset Since = new(2099, 10, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset Until = Since.AddDays(1);
     private static readonly DateTimeOffset AsOf = Since.AddDays(2);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -143,6 +144,54 @@ public sealed class CliCommandTestsExperimentAlternatingGates
                 Show(workspace, record.Id));
         });
     }
+
+    [Fact]
+    public void Show_PastUntilCountsNoUnstampedGatesBeforeOrAfterRegistration()
+    {
+        CliCommandTestsExperiments.WithWorkspace(workspace =>
+        {
+            var until = DateTimeOffset.UtcNow.AddDays(-1);
+            var record = CliCommandTestsExperiments.Add(workspace, PastWindowSpec(until));
+            var gate = Gate(record.Id, null, 1000);
+            var earlier = Enumerable.Range(1, 25).Select(i => gate with { ObservedAt = until.AddMinutes(i) });
+            var later = Enumerable.Range(1, 5).Select(i => gate with { ObservedAt = record.CreatedAt.AddMinutes(i) });
+            WriteLedgers(workspace, earlier.Concat(later).ToArray(), []);
+
+            var output = CliCommandTestsExperiments.Execute(
+                ["experiment-show", record.Id, "--as-of", record.CreatedAt.AddHours(1).ToString("O")], workspace);
+            Assert.Contains("stop rule: 0 of 20 gates (not met)", output);
+        });
+    }
+
+    [Fact]
+    public void Show_StopRuleCountsOnlyStampedGatesAfterRegistration()
+    {
+        CliCommandTestsExperiments.WithWorkspace(workspace =>
+        {
+            var record = CliCommandTestsExperiments.Add(workspace, PastWindowSpec(DateTimeOffset.UtcNow.AddDays(-1)));
+            var asOf = record.CreatedAt.AddHours(1);
+            var after = record.CreatedAt.AddMinutes(10);
+            var gates = Gates(record.Id, "on", 3, 1000).Concat(Gates(record.Id, "off", 3, 1500))
+                .Select((gate, i) => gate with { ObservedAt = record.CreatedAt.AddMinutes(i + 1) }).ToList();
+            gates.Add(Gate(record.Id, "on", 1000) with { ObservedAt = record.CreatedAt.AddMinutes(-1) });
+            gates.Add(Gate(record.Id, null, 1000) with { ObservedAt = after });
+            gates.Add(Gate("other-experiment", "off", 1000) with { ObservedAt = after });
+            gates.Add(Gate(record.Id, "unknown", 1000) with { ObservedAt = after });
+            gates.Add(Gate(record.Id, "on", 1000) with { ObservedAt = after, Outcome = "failed" });
+            WriteLedgers(workspace, gates, []);
+
+            var output = CliCommandTestsExperiments.Execute(["experiment-show", record.Id, "--as-of", asOf.ToString("O")], workspace);
+            Assert.Contains("stop rule: 6 of 20 gates (not met)", output);
+            AssertMetric(output, "gate seconds", "1500", "1000");
+            Assert.Equal(6, ExperimentGateStopCount.Count(record, asOf, new(gates, []), () => []));
+        });
+    }
+
+    private static ExperimentSpec PastWindowSpec(DateTimeOffset until) => Spec() with
+    {
+        Baseline = new(ExperimentBaselineKind.AlternatingGates, until.AddDays(-2), until),
+        StopRule = new(20, ExperimentStopUnit.Gates)
+    };
 
     private static ExperimentSpec Spec() => CliCommandTestsExperiments.Spec() with
     {
