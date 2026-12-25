@@ -258,9 +258,11 @@ internal static class FocusedEvidenceLaneExecution
         var overrides = verifier.TestOverrides;
         var shardCoreBudget =
             overrides.ResolveShardCoreBudgetForTests?.Invoke() ?? Math.Max(1, Environment.ProcessorCount / 2);
-        var shardConcurrencyBudget = explicitLanes
-            ? verifier.EngineSettings.MaxConcurrentShards
-            : Math.Min(verifier.EngineSettings.MaxConcurrentShards, shardCoreBudget);
+        // Explicit lanes already have their own width and bypass the machine cap.
+        var shardConcurrencyBudget = AcceptanceShardConcurrencyBudget.Resolve(
+            verifier.EngineSettings.MaxConcurrentShards,
+            explicitLanes ? int.MaxValue : shardCoreBudget,
+            AcceptanceShardConcurrencyBudget.HalfHostFromEnvironment());
 
         async Task<IReadOnlyList<AcceptanceCheckResult>> RunLocal(IReadOnlyList<AcceptanceManifestCheck> checks) =>
             (await verifier.RunCheckBatchAsync(checks, cacheContext: null, worktreePath, goalId, stableSlotIndex, stableSlotLease,
