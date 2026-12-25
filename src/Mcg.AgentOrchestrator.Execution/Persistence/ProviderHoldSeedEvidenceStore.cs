@@ -185,6 +185,7 @@ internal static class ProviderHoldSeedEvidenceStore
             await command.ExecuteNonQueryAsync(token);
             began = true;
             await CreateSchemaAsync(connection, token);
+            await ProviderHoldFactStore.CreateSchemaAsync(connection, token);
             // Every miss has already been projected. Limit optional backfill to a prefix of
             // those misses so large histories can advance the cache over successive starts.
             var remainingJsonBytes = BackfillJsonByteLimit;
@@ -195,7 +196,7 @@ internal static class ProviderHoldSeedEvidenceStore
                 if (remainingJsonBytes < 0)
                     break;
 
-                await UpsertAsync(command, evidence.GoalId, marker, json, token);
+                await UpsertAsync(command, evidence, marker, json, token);
             }
             command.CommandText = "COMMIT";
             await command.ExecuteNonQueryAsync(token);
@@ -220,6 +221,14 @@ internal static class ProviderHoldSeedEvidenceStore
                 catch (SqliteException) { /* Best effort, like the cache write itself. */ }
             }
         }
+    }
+
+    private static async Task UpsertAsync(SqliteCommand command, ProviderUsageGoalEvidence evidence,
+        string marker, byte[] json, CancellationToken token)
+    {
+        var facts = ProviderHoldFactStore.TryExtract(evidence);
+        await UpsertAsync(command, evidence.GoalId, marker, json, token);
+        await ProviderHoldFactStore.ReplaceAsync(command, evidence.GoalId, marker, facts, token);
     }
 
     internal static async Task UpsertAsync(SqliteCommand command, string id, string marker, byte[] json,
