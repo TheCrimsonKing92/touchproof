@@ -155,6 +155,58 @@ public sealed class ProviderHoldFactStoreTests
         Assert.Single(facts[0].Exhaustions);
     }
 
+    [Fact]
+    public async Task Resolve_VersionOne_RebuildsScheduleAndBackfillsOnce()
+    {
+        using var fixture = new ProviderHoldSeedFixture();
+        using var db = Open(fixture);
+        var snapshot = Snapshot(1);
+        var ids = await InsertAsync(db, [snapshot]);
+        var id = Assert.Single(ids).Value;
+        await ProviderHoldSeedEvidenceStore.ReadAsync(db, ids, Options, Token);
+        var goal = Assert.Single(AgentOrchestratorKernel.FromSnapshot(new([snapshot], [])).Goals);
+        var expected = JsonSerializer.Serialize(ProviderHoldFactExtractor.Extract(goal));
+        Execute(db, """
+            UPDATE provider_hold_facts SET format_version=1, facts_json=json_remove(facts_json, '$.Schedule')
+            """);
+        var read = await ProviderHoldFactStore.ReadAsync(db, ids, Token);
+        Assert.Equal(id, Assert.Single(read.Stale));
+        Assert.Empty(read.Facts);
+        var reads = new List<GoalSnapshotReadObservation>();
+        var resolved = await ProviderHoldFactStore.ResolveAsync(db, ids, Options, Token, reads.Add);
+        Assert.Contains(reads, item => item.GoalId == id);
+        Assert.Equal(expected, JsonSerializer.Serialize(resolved.Facts[id]));
+        Assert.Single(resolved.Facts[id].Schedule.Observations);
+
+        Assert.Empty(await ProviderHoldFactStore.BackfillAsync(db, Options, Token));
+        Assert.Equal(2L, Scalar(db, "SELECT format_version FROM provider_hold_facts"));
+        Assert.Equal(expected, Scalar(db, "SELECT facts_json FROM provider_hold_facts"));
+        var stamp = ProviderHoldIndexStamp.TryRead(db, Token);
+        var before = Scalar(db, "SELECT marker || format_version || facts_json FROM provider_hold_facts");
+        Assert.Empty(await ProviderHoldFactStore.BackfillAsync(db, Options, Token,
+            materializing: (_, _) => Assert.Fail("Version two facts were projected again")));
+        Assert.Equal(before, Scalar(db, "SELECT marker || format_version || facts_json FROM provider_hold_facts"));
+        Assert.Equal(stamp, ProviderHoldIndexStamp.TryRead(db, Token));
+        Assert.Single((await ProviderHoldFactStore.ReadAsync(db, ids, Token)).Facts);
+    }
+
+    [Theory]
+    [InlineData("$.Schedule.Notes")]
+    [InlineData("$.Schedule.Observations")]
+    [InlineData("$.Schedule.Supersessions")]
+    [InlineData("$.Schedule.Dispatches")]
+    [InlineData("$.Schedule.Recoveries")]
+    public async Task Read_IncompleteSchedule_RejectsVersionTwo(string path)
+    {
+        using var fixture = new ProviderHoldSeedFixture();
+        using var db = Open(fixture);
+        var ids = await InsertAsync(db, [Snapshot(1)]);
+        await ProviderHoldSeedEvidenceStore.ReadAsync(db, ids, Options, Token);
+        Assert.Single((await ProviderHoldFactStore.ReadAsync(db, ids, Token)).Facts);
+        Execute(db, $"UPDATE provider_hold_facts SET facts_json=json_remove(facts_json, '{path}')");
+        Assert.Equal(ids[0].Value, Assert.Single((await ProviderHoldFactStore.ReadAsync(db, ids, Token)).Stale));
+    }
+
     private static SqliteConnection Open(ProviderHoldSeedFixture fixture) =>
         StateDbConnectionFactory.Open(fixture.Database, StateDbConnectionProfile.ReadWrite);
 
