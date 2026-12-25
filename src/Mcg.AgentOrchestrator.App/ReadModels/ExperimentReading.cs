@@ -126,7 +126,13 @@ internal static class ExperimentReading
             spec.Baseline.Kind == ExperimentBaselineKind.GoalCohort ? "cohort goals" : null, target, observedBasis);
     }
 
-    internal static DateTimeOffset ComparisonStart(ExperimentRecord record) => record.Spec.Baseline.Until ?? record.CreatedAt;
+    internal static DateTimeOffset ComparisonStart(ExperimentRecord record)
+    {
+        var start = record.Spec.Baseline.Until ?? record.CreatedAt;
+        return record.Spec.Baseline.Kind == ExperimentBaselineKind.AlternatingGates && start < record.CreatedAt
+            ? record.CreatedAt
+            : start;
+    }
 
     internal static bool IsWindowMetric(string metric) => metric is "landings-per-hour" or "gate-seconds" or "tick-cpu-ms";
 

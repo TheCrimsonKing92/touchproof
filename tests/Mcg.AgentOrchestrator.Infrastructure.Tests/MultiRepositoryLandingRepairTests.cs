@@ -470,8 +470,8 @@ public sealed class MultiRepositoryLandingRepairTests(MultiRepositoryLandingRepa
         Assert.Equal(expected.TupleCanonical, actual.TupleCanonical);
         Assert.Equal(expected.Steps.Select(step => (step.Key, step.Branch, step.PreTip, step.CandidateTip)),
             actual.Steps.Select(step => (step.Key, step.Branch, step.PreTip, step.CandidateTip)));
-        Assert.Equal(conductor.Repositories.Crosswalk.Git("rev-parse", "main^{tree}"),
-            direct.Repositories.Crosswalk.Git("rev-parse", "main^{tree}"));
+        Assert.Equal(conductor.Repositories.Crosswalk.ReadTree("main^{tree}"),
+            direct.Repositories.Crosswalk.ReadTree("main^{tree}"));
 
         static MultiRepositoryLandingAttempt AssertCompensatedState(MultiRepositoryAcceptanceGateFixture fixture)
         {
@@ -502,8 +502,8 @@ public sealed class MultiRepositoryLandingRepairTests(MultiRepositoryLandingRepa
                         step.PreTip, candidate, landed), step);
                     Assert.Equal($"{landed} {step.PreTip} {candidate}",
                         crosswalk.Git("rev-list", "--parents", "-n", "1", landed));
-                    Assert.Equal(crosswalk.Git("rev-parse", step.PreTip + "^{tree}"),
-                        crosswalk.Git("rev-parse", "main^{tree}"));
+                    Assert.Equal(crosswalk.ReadTree(step.PreTip + "^{tree}"),
+                        crosswalk.ReadTree("main^{tree}"));
                 },
                 step => Assert.Equal(new RepositoryLandingStep("default", home.CheckoutPath, "main",
                     FixtureRefFileReader.Read(home.CheckoutPath, "main"), FixtureRefFileReader.Read(fixture.HomeWorktree, "HEAD")), step));

@@ -35,8 +35,11 @@ internal static class ExperimentAlternatingGateReading
 
     internal static IEnumerable<GateLaneTimeLedgerRecord> SelectedGates(string experimentId,
         ExperimentHostLedgers ledgers, DateTimeOffset since, DateTimeOffset until, string arm) =>
-        ledgers.GatesInWindow(since, until).Where(row =>
-            ExclusionReason(row, experimentId) is null && ResolveArm(row, experimentId) == arm);
+        StampedGates(experimentId, ledgers, since, until).Where(row => ResolveArm(row, experimentId) == arm);
+
+    internal static IEnumerable<GateLaneTimeLedgerRecord> StampedGates(string experimentId,
+        ExperimentHostLedgers ledgers, DateTimeOffset since, DateTimeOffset until) =>
+        ledgers.GatesInWindow(since, until).Where(row => ExclusionReason(row, experimentId) is null);
 
     internal static string? ResolveArm(GateLaneTimeLedgerRecord row, string experimentId) =>
         row.ExperimentArms is not null && row.ExperimentArms.TryGetValue(experimentId, out var arm) ? arm : null;

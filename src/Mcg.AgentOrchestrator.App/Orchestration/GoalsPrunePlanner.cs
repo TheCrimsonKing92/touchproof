@@ -55,7 +55,7 @@ internal static class GoalsPrunePlanner
                 continue;
             }
 
-            StoppedGoalTaskClosure.CloseOpenTasks(kernel, kernel.CancelGoal(item.GoalId, PruneReason));
+            _ = StoppedGoalTaskClosure.CloseOpenTasks(kernel, kernel.CancelGoal(item.GoalId, PruneReason));
             GoalWorktrees.RemoveTerminal(executionDirectory, item.GoalId, kernel, cleanupHooks);
             applied.Add(item with { Disposition = GoalPruneDisposition.Pruned });
         }

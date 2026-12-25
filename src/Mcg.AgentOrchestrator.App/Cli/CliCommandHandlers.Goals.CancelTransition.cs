@@ -46,12 +46,13 @@ internal static partial class CliCommandHandlers
             "cancel-goal <goal-id-prefix> <reason> [--confirm-goal-stop] | cancel-goal <goal-id-prefix> --text-file <path> [--confirm-goal-stop]",
             "--text-file");
         var liveDispatches = CollectLiveDispatches(goal);
-        var committedEvent = StoppedGoalTaskClosure.CloseOpenTasks(kernel, kernel.CancelGoal(goalId, reason, allowLiveDispatches: true));
+        var committedEvents = StoppedGoalTaskClosure.CloseOpenTasks(kernel, kernel.CancelGoal(goalId, reason, allowLiveDispatches: true));
         return new GoalLifecycleTransitionOutcome(
             liveDispatches.Length == 0
                 ? GoalLifecycleTransitionDisposition.Applied
                 : GoalLifecycleTransitionDisposition.AppliedWithLiveDispatches,
-            goalId, goal.Status, goal, committedEvent, LiveDispatches: liveDispatches);
+            goalId, goal.Status, goal, committedEvents.FirstOrDefault(),
+            LiveDispatches: liveDispatches, ClosureEvents: committedEvents);
     }
 
     internal static void RenderGoalCancelOutcome(

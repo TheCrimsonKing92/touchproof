@@ -69,6 +69,29 @@ public abstract class CliGoalLifecycleOutboxTestSupport : CliGoalParkTestSupport
             Xunit.Assert.Equal(messageId, deliveryId);
     }
 
+    internal static void AssertClosureLines(string path, GoalId goalId, string stopType,
+        IReadOnlyList<OrchestratorStateOutboxMessage>? messages = null)
+    {
+        var lines = File.ReadAllLines(path);
+        string[] expected = [stopType, "TaskCancelled", "GoalLifecycleDecision"];
+        Xunit.Assert.Equal(expected.Length, lines.Length);
+        var ids = new HashSet<string>();
+        for (var i = 0; i < lines.Length; i++)
+        {
+            using var document = JsonDocument.Parse(lines[i]);
+            var entry = document.RootElement;
+            Xunit.Assert.Equal(expected[i], entry.GetProperty("eventType").GetString());
+            Xunit.Assert.Equal(goalId.Value, entry.GetProperty("goalId").GetString());
+            if (i == 2)
+                Xunit.Assert.Equal("GoalPolicyDecision", entry.GetProperty("progressKind").GetString());
+            var id = entry.GetProperty("deliveryId").GetString();
+            Xunit.Assert.True(Guid.TryParseExact(id, "N", out _));
+            Xunit.Assert.True(ids.Add(id!));
+            if (messages is not null)
+                Xunit.Assert.Equal(messages[i].Id, id);
+        }
+    }
+
     private protected sealed class Seed(string root, OrchestratorWorkspace workspace, SqliteOrchestratorStateRepository repository)
         : IDisposable
     {
