@@ -62,7 +62,10 @@ public sealed class CliGoalLifecycleOutboxStdoutParityTests : CliGoalLifecycleOu
         };
         Xunit.Assert.Equal(expected.ReplaceLineEndings(Environment.NewLine), result.Output);
         Xunit.Assert.Equal(memoryOutput, result.Output);
-        AssertOneLine(seed, EventType(command));
+        if (command == "unpark")
+            AssertOneLine(seed, EventType(command));
+        else
+            AssertClosureLines(seed.EventPath, seed.GoalId, EventType(command));
         Xunit.Assert.Equal(CommittedStatus(command), (await seed.Repository.LoadGoalAsync(seed.GoalId))!.Status);
         Xunit.Assert.Equal(0L, await CountOutboxRows(seed));
     }

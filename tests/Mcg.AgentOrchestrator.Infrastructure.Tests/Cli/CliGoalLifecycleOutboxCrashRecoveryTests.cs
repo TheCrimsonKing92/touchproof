@@ -11,18 +11,28 @@ public sealed class CliGoalLifecycleOutboxCrashRecoveryTests : CliGoalLifecycleO
         using var seed = await Seed.Create(command);
         Directory.CreateDirectory(seed.EventPath);
         Xunit.Assert.IsType<CliCommandHandlers.GoalLifecycleProjectionException>(Transition(seed, command).Error);
-        var message = Xunit.Assert.Single(await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind));
+        var messages = await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind);
+        Xunit.Assert.Equal(command == "unpark" ? 1 : 3, messages.Count);
         Directory.Delete(seed.EventPath);
 
         // External projection completes, but the process exits before finalizing the outbox row.
-        GoalLifecycleEventOutbox.AppendForMessage(seed.Workspace, message);
-        AssertOneLine(seed, EventType(command), message.Id);
-        Xunit.Assert.NotNull(await seed.Repository.GetOutboxStateAsync(message.Id));
+        foreach (var message in messages)
+            GoalLifecycleEventOutbox.AppendForMessage(seed.Workspace, message);
+        if (command == "unpark")
+            AssertOneLine(seed, EventType(command), Xunit.Assert.Single(messages).Id);
+        else
+            AssertClosureLines(seed.EventPath, seed.GoalId, EventType(command), messages);
+        foreach (var message in messages)
+            Xunit.Assert.NotNull(await seed.Repository.GetOutboxStateAsync(message.Id));
 
         Xunit.Assert.Null(ParkOther(seed).Error);
 
-        AssertOneLine(seed, EventType(command), message.Id);
-        Xunit.Assert.Null(await seed.Repository.GetOutboxStateAsync(message.Id));
+        if (command == "unpark")
+            AssertOneLine(seed, EventType(command), Xunit.Assert.Single(messages).Id);
+        else
+            AssertClosureLines(seed.EventPath, seed.GoalId, EventType(command), messages);
+        foreach (var message in messages)
+            Xunit.Assert.Null(await seed.Repository.GetOutboxStateAsync(message.Id));
         Xunit.Assert.Empty(await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind));
     }
 }

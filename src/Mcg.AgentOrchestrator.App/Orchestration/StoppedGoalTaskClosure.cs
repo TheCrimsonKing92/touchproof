@@ -11,12 +11,12 @@ internal static class StoppedGoalTaskClosure
                        !process.TrackedProcessIds.Any(IsProcessAlive))
         .ToArray();
 
-    internal static ProgressEvent CloseOpenTasks(AgentOrchestratorKernel kernel, Goal stoppedGoal)
+    internal static IReadOnlyList<ProgressEvent> CloseOpenTasks(AgentOrchestratorKernel kernel, Goal stoppedGoal)
     {
-        var stopEvent = stoppedGoal.Timeline[^1];
+        var stopIndex = stoppedGoal.Timeline.Count - 1;
         var tasks = SelectClosableTasks(stoppedGoal);
         if (tasks.Length == 0)
-            return stopEvent;
+            return [stoppedGoal.Timeline[stopIndex]];
 
         kernel.CompleteTerminalGoalHumanInputRequests(stoppedGoal.Id, tasks.Select(task => task.Id).ToHashSet(),
             $"goal stop: goal is {stoppedGoal.Status}; human input closed with its task.");
@@ -28,14 +28,15 @@ internal static class StoppedGoalTaskClosure
 
         kernel.RecordGoalPolicyDecision(stoppedGoal.Id,
             $"goal stop: goal is {stoppedGoal.Status}; cancelled {tasks.Length} open task(s) with no live tracked process.");
-        return stopEvent;
+        return stoppedGoal.Timeline.Skip(stopIndex).ToArray();
     }
 
     internal static GoalStateSnapshot ExportStoppedGoalState(
-        AgentOrchestratorKernel kernel, GoalId goalId, GoalStateSnapshot stored)
+        AgentOrchestratorKernel kernel, GoalId goalId, GoalStateSnapshot stored,
+        bool closedTasks)
     {
         var goal = kernel.GetGoal(goalId);
-        if (goal.Status is GoalStatus.Cancelled or GoalStatus.Superseded)
+        if (closedTasks && goal.Status is (GoalStatus.Cancelled or GoalStatus.Superseded))
         {
             var cancelledTaskIds = goal.Tasks.Where(task => task.Status == WorkTaskStatus.Cancelled)
                 .Select(task => task.Id).ToHashSet();
