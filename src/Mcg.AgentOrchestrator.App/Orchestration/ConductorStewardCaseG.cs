@@ -155,6 +155,39 @@ internal sealed record LiveAcceptanceOccupant(string Label, IReadOnlyList<string
 
 internal static class LiveAcceptanceOccupantListing
 {
+    internal static (IReadOnlySet<string> All, IReadOnlySet<string> Excluded) LandingExclusions(
+        ConductorDriver driver, int tick, Action<string> emit,
+        ConductorAcceptanceCapacitySnapshot registered, ConductorAcceptanceCapacitySnapshot active)
+    {
+        var allMembers = driver.GetActiveCohortGateMemberGoalIds((memberGoalIds, detail) =>
+        {
+            var memberIds = memberGoalIds.OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            emit(
+                $"ACCEPTANCE_COHORT_INFLIGHT tick={tick} goal={memberIds[0][..8]} " +
+                $"members={string.Join(',', memberIds.Select(id => id[..8]))} {detail}");
+        });
+        if (registered.ActiveRootCount == active.ActiveRootCount) return (allMembers, allMembers);
+
+        // A separate live root sharing any member keeps its exclusion.
+        var completed = registered.ActiveRoots.Except(active.ActiveRoots)
+            .SelectMany(root => root.MemberGoalIds).ToHashSet(StringComparer.Ordinal);
+        completed.ExceptWith(active.ActiveRoots.SelectMany(root => root.MemberGoalIds));
+        return (allMembers, allMembers.Except(completed).ToHashSet(StringComparer.Ordinal));
+    }
+
+    internal static ConductorAcceptanceCapacitySnapshot WithoutPassedTrainRoots(
+        ConductorAcceptanceCapacitySnapshot capacity, IReadOnlyList<MergeTrainReceipt> currentPasses)
+    {
+        if (capacity.ActiveRoots.Count == 0 || currentPasses.Count == 0) return capacity;
+
+        // The gate can publish its verdict before the grouped owner settles its registration.
+        // A later run of the same train still owns a slot.
+        return new(capacity.ActiveRoots.Where(root => !currentPasses.Any(receipt =>
+            root.StartedAt != default && root.StartedAt <= receipt.CompletedAt &&
+            root.Key == ConductorDriver.TrainGateRunIdentity(receipt.Identity.Members.Select(member => member.GoalId.Value)) &&
+            root.MemberGoalIds.SetEquals(receipt.Identity.Members.Select(member => member.GoalId.Value)))).ToArray());
+    }
+
     internal static IReadOnlyList<LiveAcceptanceOccupant> ListLiveAcceptanceOccupants(
         IReadOnlyList<ConductorParallelAcceptanceAttempt> activeAttempts,
         IReadOnlySet<string> activeAttemptIds,
