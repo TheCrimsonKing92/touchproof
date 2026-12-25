@@ -6,6 +6,33 @@ public sealed class ReverseDependencyPartialMemberFilterTests
     private const string WidgetSibling = "src/Fixture/Widget.Extra.cs";
 
     [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void ChangedInitializer_SelectsAllReferencesAndReportsOnce(int lastLine)
+    {
+        using var repository = new Repository();
+        repository.Write(WidgetPart, """
+            internal partial class Widget
+            {
+                private static int value = 1;
+                internal static int Alpha() => 0;
+            }
+            """);
+        repository.Write(WidgetSibling, "internal partial class Widget { internal static int Beta() => value; }");
+        repository.WriteTest("AlphaTests", "Widget.Alpha()");
+        repository.WriteTest("BetaTests", "Widget.Beta()");
+
+        var selection = repository.Read([WidgetPart], new Dictionary<string, IReadOnlyList<(int, int)>>
+        {
+            [WidgetPart] = [(3, lastLine)]
+        });
+
+        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, selection.Outcome);
+        Assert.Equal(["AlphaTests", "BetaTests"], selection.TestClassNames);
+        Assert.Contains("Widget", Assert.Single(repository.Diagnostics));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void CrossPartCallers_NarrowOnlyWithCompleteClosure(bool unattributedCaller)

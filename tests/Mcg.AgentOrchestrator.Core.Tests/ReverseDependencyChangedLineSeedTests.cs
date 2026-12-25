@@ -3,33 +3,69 @@ using Mcg.AgentOrchestrator.Core;
 public sealed class ReverseDependencyChangedLineSeedTests(ITestOutputHelper output)
 {
     [Fact]
-    public void RelaunchGuardReplay_SelectsBothRegressionClasses()
+    public void FixtureReplay_SelectsBothCoordinatorRegressionClasses()
     {
-        const string attempts = "src/Mcg.AgentOrchestrator.App/Orchestration/ConductorParallelAcceptanceAttempts.cs";
-        const string guard = "src/Mcg.AgentOrchestrator.App/Orchestration/IdenticalEvidenceRelaunchGuard.cs";
-        const string anchor = "IdenticalEvidenceRelaunchGuard.ShouldRefuse(";
-        var root = VerifiedRepositoryRoot.Find();
-        foreach (var path in new[] { attempts, guard })
-            Assert.True(File.Exists(Path.Combine(root, path)), $"Missing replay input {path} under {root}");
+        using var repository = new Repository();
+        const string launch = "src/Fixture/Coordinator.Launch.cs";
+        const string guard = "src/Fixture/RelaunchGuard.cs";
+        const string tests = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests";
+        repository.Write(launch, """
+            public partial class Coordinator
+            {
+                internal int Launch(int attempt)
+                {
+                    if (RelaunchGuard.ShouldRefuse(attempt)) return 0;
+                    return attempt;
+                }
+            }
+            """);
+        repository.Write(guard, """
+            internal static class RelaunchGuard
+            {
+                internal static bool ShouldRefuse(int attempt) => attempt < 0;
+            }
+            """);
+        repository.Write("src/Fixture/Coordinator.Rounds.cs", """
+            public partial class Coordinator
+            {
+                public int NextRound(int attempt) => Launch(attempt) + 1;
+            }
+            """);
+        repository.Write("src/Fixture/Coordinator.Resume.cs", """
+            public partial class Coordinator
+            {
+                public int Resume() => NextRound(1);
+                public int Unrelated() => 0;
+            }
+            """);
+        repository.Write($"{tests}/FindingRoundReplayTests.cs", """
+            public class FindingRoundReplayTests
+            {
+                [Xunit.Fact] public void Next() => Xunit.Assert.Equal(2, new Coordinator().NextRound(1));
+            }
+            """);
+        repository.Write($"{tests}/ResumeReplayTests.cs", """
+            public class ResumeReplayTests
+            {
+                [Xunit.Fact] public void ContinueRound() => Xunit.Assert.Equal(2, new Coordinator().Resume());
+            }
+            """);
 
-        var matches = File.ReadLines(Path.Combine(root, attempts))
-            .Select((line, index) => (Text: line, Number: index + 1))
-            .Where(line => line.Text.Contains(anchor, StringComparison.Ordinal)).ToArray();
-        Assert.True(matches.Length == 1, $"Expected one {anchor} call in {attempts}, found {matches.Length}");
-        var lineNumber = matches[0].Number;
-        var selection = ReverseDependencyTestImpactReader.Read(root, [attempts, guard],
+        var lineNumber = File.ReadLines(Path.Combine(repository.Root, launch))
+            .Select((text, index) => (text, line: index + 1))
+            .Single(row => row.text.Contains("RelaunchGuard.ShouldRefuse(", StringComparison.Ordinal)).line;
+        var selection = ReverseDependencyTestImpactReader.Read(repository.Root, [launch, guard],
             bypassCache: true, propagateShippingSourceReach: true, cache: new ReverseDependencyIndexCache(),
             changedLineRanges: new Dictionary<string, IReadOnlyList<(int, int)>>
             {
-                [attempts] = [(lineNumber, lineNumber)]
+                [launch] = [(lineNumber, lineNumber)]
             });
 
-        string[] required = ["ConductorDriverTestsFindingRoundNextPendingRequest", "PartialNegativeControlResumeTests"];
-        var selected = selection.TestClassNames.ToHashSet(StringComparer.Ordinal);
-        var missing = required.Except(selected).ToArray();
-        output.WriteLine($"Selected {selected.Count} classes at {attempts}:{lineNumber}. Missing [{string.Join(", ", missing)}]");
+        string[] expected = ["FindingRoundReplayTests", "ResumeReplayTests"];
+        var selected = selection.TestClassNames;
+        output.WriteLine($"Selected {selected.Count} classes [{string.Join(", ", selected)}]. Missing [{string.Join(", ", expected.Except(selected))}]");
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, selection.Outcome);
-        Assert.Empty(missing);
+        Assert.Equal(expected, selected);
     }
 
     [Theory]
@@ -102,7 +138,7 @@ public sealed class ReverseDependencyChangedLineSeedTests(ITestOutputHelper outp
     internal sealed class Repository : IDisposable
     {
         internal const string Source = "src/Fixture/Types.cs";
-        private string Root { get; } = Path.Combine(Path.GetTempPath(), $"mcg-line-seed-{Guid.NewGuid():N}");
+        internal string Root { get; } = Path.Combine(Path.GetTempPath(), $"mcg-line-seed-{Guid.NewGuid():N}");
         private ReverseDependencyIndexCache Cache { get; } = new();
 
         internal Repository()
@@ -123,7 +159,7 @@ public sealed class ReverseDependencyChangedLineSeedTests(ITestOutputHelper outp
         internal ReverseDependencyTestSelection ReadThroughDefaultCache() =>
             ReverseDependencyTestImpactReader.Read(Root, [Source]);
 
-        private void Write(string path, string text)
+        internal void Write(string path, string text)
         {
             var absolute = Path.Combine(Root, path);
             Directory.CreateDirectory(Path.GetDirectoryName(absolute)!);

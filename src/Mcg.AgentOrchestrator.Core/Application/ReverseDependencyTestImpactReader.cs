@@ -230,8 +230,11 @@ internal static class ReverseDependencyTestImpactReader
             }
             ILookup<string, CSharpTestClassScanner.SourceTypeDeclaration>? parts = null;
             var reported = new HashSet<string>(StringComparer.Ordinal);
-            IReadOnlySet<string>? ClosePartial(string type, HashSet<string> names)
+            IReadOnlySet<string>? ClosePartial(string type, HashSet<string>? names)
             {
+                if (names is null)
+                    return Fallback("changed lines cannot be attributed to members");
+
                 // Match the index's simple-name identity. Include every possible part, even
                 // when another declaration with this name lacks the partial modifier.
                 parts ??= indexedFiles.Values.SelectMany(file => file.Symbols!.DeclaredTypes)
@@ -253,7 +256,13 @@ internal static class ReverseDependencyTestImpactReader
                 IReadOnlySet<string>? Fallback(string reason)
                 {
                     if (reported.Add(type))
-                        partialClosureDiagnostics?.Invoke($"Selecting all references to {type} because {reason}.");
+                    {
+                        var message = $"Selecting all references to {type} because {reason}.";
+                        if (partialClosureDiagnostics is null)
+                            System.Diagnostics.Trace.WriteLine(message);
+                        else
+                            partialClosureDiagnostics(message);
+                    }
                     return null;
                 }
             }
@@ -902,29 +911,28 @@ internal static class ReverseDependencyTestImpactReader
         CSharpTestClassScanner.SourceTypeDeclaration declaration,
         IReadOnlyList<(int StartLine, int EndLine)>? ranges,
         bool isShippingFile,
-        Func<string, HashSet<string>, IReadOnlySet<string>?> closePartial)
+        Func<string, HashSet<string>?, IReadOnlySet<string>?> closePartial)
     {
         if (ranges is not { Count: > 0 } || (!declaration.IsPartial && !isShippingFile))
             return null;
 
         var names = MemberNames(declaration.Members.Where(member => OverlapsAnyRange(member.StartLine, member.EndLine, ranges)));
-        if (names is null)
-            return null;
+        // A one-line partial declaration shares its braces and member on the same line.
+        var compactPartial = declaration.IsPartial && declaration.StartLine == declaration.EndLine;
+        if (names is null || declaration.UnattributedLines is not { } unattributedLines ||
+            (!compactPartial && unattributedLines.Any(line => OverlapsAnyRange(line, line, ranges))) ||
+            ranges.Any(range => range.StartLine <= declaration.EndLine && declaration.StartLine <= range.EndLine &&
+                !IsCoveredByMembers(range.StartLine, range.EndLine, declaration.Members)))
+        {
+            return declaration.IsPartial ? closePartial(declaration.Name, null) : null;
+        }
+
         if (declaration.IsPartial)
             return closePartial(declaration.Name, names);
 
-        if (declaration.UnattributedLines is not { } unattributedLines ||
-            unattributedLines.Any(line => OverlapsAnyRange(line, line, ranges)) ||
-            declaration.UnattributedIdentifiers is not { } unattributed ||
+        if (declaration.UnattributedIdentifiers is not { } unattributed ||
             declaration.Members.Any(member => member.ReferencedIdentifiers is null))
             return null;
-
-        foreach (var (startLine, endLine) in ranges)
-        {
-            if (startLine <= declaration.EndLine && declaration.StartLine <= endLine &&
-                !IsCoveredByMembers(startLine, endLine, declaration.Members))
-                return null;
-        }
 
         return CompleteMemberFilter(declaration.Members, names, unattributed);
     }
