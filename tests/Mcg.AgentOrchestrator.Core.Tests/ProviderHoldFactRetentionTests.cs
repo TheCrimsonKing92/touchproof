@@ -12,8 +12,8 @@ public sealed class ProviderHoldFactRetentionTests
     {
         const BindingFlags members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
         var seen = new HashSet<Type>();
-        Inspect(typeof(ProviderHoldRetentionEvidence));
-        Inspect(typeof(ProviderHoldRetentionIndex));
+        InspectRetentionType(typeof(ProviderHoldRetentionEvidence));
+        InspectRetentionType(typeof(ProviderHoldRetentionIndex));
 
         var history = new ProviderHoldHistory();
         history.Retain(Observed("source", 0), []);
@@ -23,6 +23,14 @@ public sealed class ProviderHoldFactRetentionTests
             field => typeof(Delegate).IsAssignableFrom(field.FieldType));
         Assert.IsNotType<ProviderHoldHistory>(((Delegate)evaluator.GetValue(index)!).Target);
 
+        // Nested helpers on referenced types need not be part of the stored graph.
+        void InspectRetentionType(Type type)
+        {
+            Inspect(type);
+            foreach (var nested in type.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+                InspectRetentionType(nested);
+        }
+
         void Inspect(Type type)
         {
             if (!seen.Add(type)) return;
@@ -30,13 +38,14 @@ public sealed class ProviderHoldFactRetentionTests
                 typeof(TaskVerificationRecord), typeof(ProgressEvent) });
             if (type.HasElementType) Inspect(type.GetElementType()!);
             foreach (var argument in type.GetGenericArguments()) Inspect(argument);
-            if (typeof(Delegate).IsAssignableFrom(type) && type.GetMethod("Invoke") is { } invoke)
+            if (type.IsSubclassOf(typeof(MulticastDelegate)))
             {
+                var invoke = Assert.Single(type.GetMethods(members | BindingFlags.DeclaredOnly),
+                    method => method.Name == nameof(Action.Invoke));
                 Inspect(invoke.ReturnType);
                 foreach (var parameter in invoke.GetParameters()) Inspect(parameter.ParameterType);
             }
             if (type.Assembly != typeof(Goal).Assembly) return;
-            foreach (var nested in type.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic)) Inspect(nested);
             foreach (var field in type.GetFields(members)) Inspect(field.FieldType);
             foreach (var property in type.GetProperties(members)) Inspect(property.PropertyType);
         }
