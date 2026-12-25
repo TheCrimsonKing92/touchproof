@@ -10,7 +10,7 @@ internal sealed partial class ConductorBatchLoop
     private readonly DeclaredTestInventoryRevisionStore _declaredInventoryStore = new();
     private ProjectedSoloAcceptanceHolds _projectedSoloHolds = new([]);
     internal SoloRepairPassedPairReservation PassedPairReservation { get; init; } = new();
-
+    internal SoloRepairAdmissionPriority RepairPriority { get; init; } = new();
     private ParallelAcceptanceBatchState BeginParallelAcceptanceBatch(
         IReadOnlyList<Goal> eligible,
         AgentOrchestratorKernel kernel,
@@ -72,8 +72,7 @@ internal sealed partial class ConductorBatchLoop
         HashSet<GoalId> changedGoalIds,
         bool reconcileOnly = false)
     {
-        // Admission candidates exclude parks; already-owned attempts still need their terminal
-        // evidence consumed. Do not put these goals into OrderedEligible or start new work.
+        // Reconcile parked attempts without adding them to OrderedEligible or starting new work.
         var goalsToReconcile = reconcileOnly ? scopedGoals : state.OrderedEligible.Concat(scopedGoals.Where(goal =>
                      goal.IsExplicitlyParked &&
                      driver.ParallelAcceptanceAttemptCoordinator.GetUnreconciledAttempts([goal.Id.Value]).Count > 0))
@@ -386,9 +385,8 @@ internal sealed partial class ConductorBatchLoop
             AdmitMergeTrain(state, driver, kernel, policy, tick, changedGoalLines, drainAdmissionOnly);
     }
 
-    internal static void HoldCohortMembers(IReadOnlyList<Goal> orderedEligible,
-        IDictionary<string, ParallelLandingOutcome> results, ConductorDriver driver,
-        ConductorAutonomyPolicy policy, int tick, List<string> changedGoalLines) =>
+    internal static void HoldCohortMembers(IReadOnlyList<Goal> orderedEligible, IDictionary<string, ParallelLandingOutcome> results,
+        ConductorDriver driver, ConductorAutonomyPolicy policy, int tick, List<string> changedGoalLines) =>
         ConductorAcceptanceCapacity.HoldCohortMembers(orderedEligible, results, driver, policy, tick, changedGoalLines.Add);
 
     private void AdmitSoloAcceptance(
@@ -412,7 +410,9 @@ internal sealed partial class ConductorBatchLoop
         var oldestServedThisTick = false;
         var selectorInventory = new GateObligationSelectorPreAdmissionClassifier.SoloInventoryPass(
             _declaredInventoryStore, line => RecordParallelAcceptanceProgress(line, changedGoalLines));
-        foreach (var goal in BypassSeniority.Prioritize(reservation.Order(state.OrderedEligible)))
+        var order = RepairPriority.ForWalk(state.OrderedEligible, _workspace, state.LiveAttemptGoalIds, state.TransientRetryPriorityGoal?.Id,
+            tick, kernel.Goals, PassedPairReservation.GoalId, BypassSeniority.GoalId, line => RecordParallelAcceptanceProgress(line, changedGoalLines));
+        foreach (var goal in BypassSeniority.Prioritize(reservation.Order(order)))
         {
             // An inline completion can schedule a relaunch before the next candidate.
             if (suppressNewAcceptanceAdmission()) break;
