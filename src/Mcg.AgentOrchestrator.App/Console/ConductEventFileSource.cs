@@ -69,11 +69,26 @@ internal sealed class ConductEventFileSource(string path, TimeProvider clock) : 
                 root.GetProperty("eventKind").GetString() ?? string.Empty,
                 root.TryGetProperty("goalId", out var goalId) ? goalId.GetString() : null,
                 root.TryGetProperty("detail", out var detail) ? detail.GetString() ?? string.Empty : string.Empty,
-                GoalProgress: ReadGoalProgress(root));
+                GoalProgress: ReadGoalProgress(root),
+                DecisionContext: ReadDecisionContext(root));
             return true;
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
         { return false; }
+    }
+
+    private static DecisionEventContext? ReadDecisionContext(JsonElement root)
+    {
+        if (!root.TryGetProperty("decisionContext", out var value) || value.ValueKind != JsonValueKind.Object) return null;
+        try
+        {
+            var context = value.Deserialize<DecisionEventContext>(JsonSerializerOptions.Web);
+            if (context is null || string.IsNullOrWhiteSpace(context.WaitingParty) || context.Evidence is null ||
+                context.Evidence.Any(entry => entry is null || string.IsNullOrWhiteSpace(entry.Name) || entry.Value is null))
+                return null;
+            return context;
+        }
+        catch (JsonException) { return null; }
     }
 
     private static GoalProgressEventFields? ReadGoalProgress(JsonElement root)

@@ -313,6 +313,15 @@ internal sealed class ConductEventLogWriter
             string.IsNullOrWhiteSpace(goalId) ? null : goalId,
             detail,
             ConductEventOperatorClassifier.Classify(eventKind, detail), eventId, goalProgress, landingApproval);
+        if (record.Operator == ConductEventOperatorClassifier.Decision && goalProgress is null &&
+            DecisionEventContext.From(eventKind, detail) is { } context)
+        {
+            // Optional evidence must never consume bytes previously available to the detail.
+            var enriched = record with { DecisionContext = context };
+            var line = ConductEventLineCeiling.Serialize(enriched, JsonOptions);
+            if (line == JsonSerializer.Serialize(enriched, JsonOptions) + Environment.NewLine)
+                return line;
+        }
         return ConductEventLineCeiling.Serialize(record, JsonOptions);
     }
 
@@ -671,7 +680,8 @@ internal sealed record ConductEventRecord(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Operator = null,
     [property: JsonPropertyName("event_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EventId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GoalProgressEventFields? GoalProgress = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LandingApprovalEventFields? LandingApproval = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LandingApprovalEventFields? LandingApproval = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DecisionEventContext? DecisionContext = null);
 
 internal sealed record ConductEvidenceLifecycleEvent(
     DateTimeOffset Timestamp,

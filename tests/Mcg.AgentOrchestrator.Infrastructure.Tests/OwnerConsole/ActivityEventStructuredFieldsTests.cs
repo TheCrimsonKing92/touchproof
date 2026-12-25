@@ -246,6 +246,134 @@ public sealed class ActivityEventStructuredFieldsTests
             new("worker_build_applicability", "tree-mismatch", "supply evidence matching the current candidate")])
     };
 
+    [Theory]
+    [InlineData("HOST_HEALTH_DEGRADED", "launch_ms", "900")]
+    [InlineData("HOST_HEALTH_FOREGROUND_LOCK_ARMED", "timeout_ms", "200")]
+    [InlineData("HOST_HEALTH_PAGED_POOL_HIGH", "paged_pool_mb", "4096")]
+    [InlineData("HOST_HEALTH_WORKER_SANDBOX_OFF", "remedy", "set MCG_WORKER_SANDBOX=1 at User scope")]
+    [InlineData("HOST_HEALTH_REPOSITORY_LOW_WRITABLE", "paths", "a,b")]
+    public void DecisionContext_RequiredHostHealth(string token, string name, string value)
+    {
+        var detail = $"{token} {name}={value}";
+        var source = WriteEvent(writer => Assert.True(writer.AppendRequired("host-health", "goal", detail)), detail);
+        Assert.Equal(new DecisionEventContext("Operator", [new(name, value)]), source.DecisionContext);
+    }
+
+    [Fact]
+    public void DecisionContext_TrackedRemoteWarning()
+    {
+        const string detail = "REMOTE_EXECUTOR_WARNING executor=East reasons= last_offer_reason=No free slots";
+        var source = WriteEvent(writer => Assert.True(writer.AppendTrackedRequired(new("warning"),
+            "remote-executor-health", detail, DateTimeOffset.UnixEpoch)), detail);
+        Assert.Equal(new DecisionEventContext("Operator", [
+            new("executor", "East"), new("reasons", ""), new("last_offer_reason", "No free slots")]), source.DecisionContext);
+    }
+
+    [Theory]
+    [InlineData("", "Operator")]
+    [InlineData(" owner=ReleaseTeam", "ReleaseTeam")]
+    public void DecisionContext_OrdinarySweep(string suffix, string party)
+    {
+        const string evidence = "review \"A\" + 日本語 owner=ignored";
+        var detail = $"SWEEP_BLOCKER goal=abc evidence={JsonSerializer.Serialize(evidence)} command=\"run now\"" + suffix;
+        var source = WriteEvent(writer => writer.Append("sweep-blocker", null, detail), detail);
+        var expected = new List<DecisionEvidenceEntry> { new("goal", "abc"), new("evidence", evidence), new("command", "run now") };
+        if (suffix.Length > 0) expected.Add(new("owner", party));
+        Assert.Equal(new DecisionEventContext(party, expected), source.DecisionContext);
+    }
+
+    [Theory]
+    [InlineData("host-health", "HOST_HEALTH_RECOVERED launch_ms=12")]
+    [InlineData("host-health", "HOST_HEALTH_REPOSITORY_LOW_WRITABLE_CLEARED paths=a")]
+    [InlineData("host-health", "HOST_HEALTH_USER_PATH_UNHEALTHY path=test")]
+    [InlineData("remote-executor-health", "REMOTE_EXECUTOR_RECOVERED executor=East")]
+    [InlineData("sweep-blocker", "SWEEP_BLOCKER goal=abc owner=acceptance-queue")]
+    [InlineData("goal-escalation", "GOAL goal=abc result=escalated")]
+    public void DecisionContext_ExcludedKinds(string kind, string detail)
+    {
+        WriteEvent(writer => writer.Append(kind, null, detail), detail, expectContext: false);
+    }
+
+    [Fact]
+    public void DecisionContext_GoalPayloadAndLineLimitPreserveDetail()
+    {
+        const string detail = "HOST_HEALTH_DEGRADED launch_ms=900";
+        var progress = new GoalProgressEventFields(WaitsOn: "Author");
+        var source = WriteEvent(writer => writer.AppendGoalProgress("host-health", "abc", detail, progress),
+            detail, expectContext: false);
+        Assert.Equal(progress, source.GoalProgress);
+
+        var longDetail = "HOST_HEALTH_DEGRADED reason=" + new string('x', 65000);
+        WriteEvent(writer => writer.Append("host-health", null, longDetail), longDetail, expectContext: false);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("""{"waitingParty":42,"evidence":[]}""")]
+    [InlineData("""{"waitingParty":"","evidence":[]}""")]
+    [InlineData("""{"waitingParty":"Operator"}""")]
+    [InlineData("""{"waitingParty":"Operator","evidence":{}}""")]
+    [InlineData("""{"waitingParty":"Operator","evidence":[{"name":"x","value":"v"},null]}""")]
+    [InlineData("""{"waitingParty":"Operator","evidence":[{"name":"","value":"v"}]}""")]
+    [InlineData("""{"waitingParty":"Operator","evidence":[{"name":"x","value":1}]}""")]
+    public void DecisionContext_InvalidPropertyKeepsEvent(string payload)
+    {
+        var line = """{"timestamp":"1970-01-01T00:00:00Z","eventKind":"host-health","detail":"HOST_HEALTH_DEGRADED","decisionContext":""" + payload + "}";
+        Assert.True(ConductEventFileSource.TryParse(line, out var source));
+        Assert.Equal("HOST_HEALTH_DEGRADED", source!.Detail);
+        Assert.Null(source.DecisionContext);
+    }
+
+    [Fact]
+    public void DecisionContext_CopyFieldsInStoredOrder()
+    {
+        const string raw = "SWEEP_BLOCKER kind=First kind=Second owner=BuildTeam";
+        var source = WriteEvent(writer => writer.Append("sweep-blocker", null, raw), raw);
+        var item = new OwnerConsoleActivityItem(source.Timestamp, source.EventKind, "tag", "", raw, Evidence: [source]);
+        var detail = OwnerActivityExplanation.ExplainWithFields(item);
+        var fields = detail.Fields.Fields.Where(field => field.Key == "event/0/waits-on" ||
+            field.Key.StartsWith("event/0/decision-context/", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new[] { "Waiting on", "kind", "Original event: kind", "owner" }, fields.Select(field => field.Label));
+        var copies = new List<string>();
+        foreach (var field in fields)
+        {
+            using var dialog = new OwnerConsoleFieldsDialog(detail.Fields, new(value => { copies.Add(value); return true; }), field.Key);
+            Assert.True(dialog.HandleKey(OwnerConsoleBindings.CopyField));
+        }
+        Assert.Equal(new[] { "BuildTeam", "First", "Second", "BuildTeam" }, copies);
+    }
+
+    private static OwnerConductEvent WriteEvent(Action<ConductEventLogWriter> append, string detail, bool expectContext = true)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "decision-fields-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var path = Path.Combine(root, "conduct-events.log");
+            append(new ConductEventLogWriter(path, utcNow: () => DateTimeOffset.UnixEpoch));
+            var line = Assert.Single(File.ReadAllLines(path));
+            using var document = JsonDocument.Parse(line);
+            Assert.Equal(JsonSerializer.Serialize(detail, JsonSerializerOptions.Web), document.RootElement.GetProperty("detail").GetRawText());
+            Assert.Equal(expectContext, document.RootElement.TryGetProperty("decisionContext", out var context));
+            Assert.True(ConductEventFileSource.TryParse(line, out var source));
+            Assert.Equal(detail, source!.Detail);
+            Assert.Equal(expectContext, source.DecisionContext is not null);
+            if (expectContext)
+            {
+                var parsed = Assert.IsType<DecisionEventContext>(source.DecisionContext);
+                Assert.Equal(parsed.WaitingParty, context.GetProperty("waitingParty").GetString());
+                Assert.Equal(parsed.Evidence.Select(entry => (entry.Name, entry.Value)),
+                    context.GetProperty("evidence").EnumerateArray().Select(entry =>
+                        (entry.GetProperty("name").GetString(), entry.GetProperty("value").GetString())));
+            }
+            Assert.True(ConductEventFileSource.TryParse(line, out var again));
+            Assert.Equal(source, again);
+            Assert.Equal(source.GetHashCode(), again!.GetHashCode());
+            return source;
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
     private static OwnerConductEvent Read(string detail, GoalProgressEventFields? progress = null)
     {
         var line = JsonSerializer.Serialize(new { timestamp = DateTimeOffset.UnixEpoch, eventKind = "goal-escalation", goalId = "abcdef1234567890", detail, goalProgress = progress }, JsonSerializerOptions.Web);

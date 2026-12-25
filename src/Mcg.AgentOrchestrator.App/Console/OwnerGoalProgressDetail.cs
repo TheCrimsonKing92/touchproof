@@ -1,4 +1,5 @@
 using System.Globalization;
+using Mcg.AgentOrchestrator.App.Orchestration;
 
 namespace Mcg.AgentOrchestrator.App.OwnerConsole;
 
@@ -34,6 +35,10 @@ internal static class OwnerGoalProgressDetail
                 }
             }
         }
+        else if (source.DecisionContext is { } context)
+        {
+            AddDecisionFields(fields, context);
+        }
         else if (source.Detail.StartsWith("GOAL goal=", StringComparison.Ordinal))
         {
             // Compatibility only: never infer nested rule/evidence structure from a legacy reason.
@@ -54,6 +59,17 @@ internal static class OwnerGoalProgressDetail
         void Add(string key, string label, string? value)
         {
             if (!string.IsNullOrWhiteSpace(value)) fields.Add(new(key, label, value));
+        }
+    }
+
+    private static void AddDecisionFields(List<OwnerConsoleField> fields, DecisionEventContext context)
+    {
+        if (!string.IsNullOrWhiteSpace(context.WaitingParty))
+            fields.Add(new("waits-on", "Waiting on", context.WaitingParty));
+        for (var i = 0; i < context.Evidence.Count; i++)
+        {
+            var entry = context.Evidence[i];
+            fields.Add(new($"decision-context/evidence/{i}", entry.Name, entry.Value));
         }
     }
 }
