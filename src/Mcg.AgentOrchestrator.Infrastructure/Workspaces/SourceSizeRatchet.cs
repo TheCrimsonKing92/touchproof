@@ -762,7 +762,7 @@ internal static class SourceSizeRatchet
             // Goal dfe3e2e6: wire the drain admission rule into the loop and share the acceptance batch phases.
             // Direct fix f9c7fe24: one line binds the overdue main verification hold; the logic lives in MainFullVerificationCoordinator.
             // Goal 10286051: one janitorial-phase line starts the off-tick drift scan; the logic lives in MainDriftScanService.
-            new SourceClassCeiling("ConductorBatchLoop", 7465, 49),
+            new SourceClassCeiling("ConductorBatchLoop", 7461, 49),
             // Goal ec8903af moved the goal-prefix parser to CliGoalPrefixArguments.
             // Goal cd1f6380 adds four lines at the owning transaction boundary, forwarding both
             // registrars and invoking actions after commit; list behavior lives in PostCommitActions.
