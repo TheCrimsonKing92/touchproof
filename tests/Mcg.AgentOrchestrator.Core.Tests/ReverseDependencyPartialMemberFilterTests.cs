@@ -6,6 +6,46 @@ public sealed class ReverseDependencyPartialMemberFilterTests
     private const string WidgetSibling = "src/Fixture/Widget.Extra.cs";
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CrossPartCallers_NarrowOnlyWithCompleteClosure(bool unattributedCaller)
+    {
+        using var repository = new Repository();
+        const string core = "src/Fixture/Hub.Core.cs";
+        const string middle = "src/Fixture/Hub.Middle.cs";
+        repository.Write(core, "partial class Hub { public static int Changed() => 1; }");
+        repository.Write(middle, "partial class Hub { public static int Middle() => Changed(); }");
+        var field = unattributedCaller ? "private int value = Middle();" : "";
+        repository.Write("src/Fixture/Hub.Outer.cs", $$"""
+            partial class Hub
+            {
+                {{field}}
+                public static int Entry() => Middle();
+                public static int Other() => 0;
+            }
+            """);
+        repository.WriteTest("EntryTests", "Hub.Entry()");
+        repository.WriteTest("OtherTests", "Hub.Other()");
+
+        var ranges = ChangedAt(core, 1);
+        if (unattributedCaller)
+            ranges.Add(middle, [(1, 1)]);
+        var selection = repository.Read(ranges.Keys.ToArray(), ranges);
+
+        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, selection.Outcome);
+        if (unattributedCaller)
+        {
+            Assert.Equal(["EntryTests", "OtherTests"], selection.TestClassNames);
+            Assert.Contains("Hub", Assert.Single(repository.Diagnostics));
+        }
+        else
+        {
+            Assert.Equal(["EntryTests"], selection.TestClassNames);
+            Assert.Empty(repository.Diagnostics);
+        }
+    }
+
+    [Theory]
     [InlineData(false, 3)]
     [InlineData(false, 4)]
     [InlineData(true, 3)]
@@ -173,6 +213,7 @@ public sealed class ReverseDependencyPartialMemberFilterTests
         private string Root { get; } = Path.Combine(Path.GetTempPath(), $"mcg-member-filter-{Guid.NewGuid():N}");
         private ReverseDependencyIndexCache Cache { get; } = new();
         internal List<(string Type, string TestClass)> ShippingReach { get; } = [];
+        internal List<string> Diagnostics { get; } = [];
 
         internal Repository()
         {
@@ -187,10 +228,11 @@ public sealed class ReverseDependencyPartialMemberFilterTests
             bool bypassCache = true)
         {
             ShippingReach.Clear();
+            Diagnostics.Clear();
             return ReverseDependencyTestImpactReader.Read(Root, changedPaths,
                 bypassCache: bypassCache, changedLineRanges: ranges, propagateShippingSourceReach: true,
                 shippingReachDiagnostics: (type, testClass) => ShippingReach.Add((type, testClass)),
-                cache: Cache);
+                cache: Cache, partialClosureDiagnostics: Diagnostics.Add);
         }
 
         internal void WriteTest(string name, string expression, string attribute = "[Xunit.Fact]", string parameters = "") =>

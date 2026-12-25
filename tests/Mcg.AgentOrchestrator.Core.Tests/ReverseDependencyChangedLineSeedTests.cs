@@ -1,7 +1,37 @@
 using Mcg.AgentOrchestrator.Core;
 
-public sealed class ReverseDependencyChangedLineSeedTests
+public sealed class ReverseDependencyChangedLineSeedTests(ITestOutputHelper output)
 {
+    [Fact]
+    public void RelaunchGuardReplay_SelectsBothRegressionClasses()
+    {
+        const string attempts = "src/Mcg.AgentOrchestrator.App/Orchestration/ConductorParallelAcceptanceAttempts.cs";
+        const string guard = "src/Mcg.AgentOrchestrator.App/Orchestration/IdenticalEvidenceRelaunchGuard.cs";
+        const string anchor = "IdenticalEvidenceRelaunchGuard.ShouldRefuse(";
+        var root = VerifiedRepositoryRoot.Find();
+        foreach (var path in new[] { attempts, guard })
+            Assert.True(File.Exists(Path.Combine(root, path)), $"Missing replay input {path} under {root}");
+
+        var matches = File.ReadLines(Path.Combine(root, attempts))
+            .Select((line, index) => (Text: line, Number: index + 1))
+            .Where(line => line.Text.Contains(anchor, StringComparison.Ordinal)).ToArray();
+        Assert.True(matches.Length == 1, $"Expected one {anchor} call in {attempts}, found {matches.Length}");
+        var lineNumber = matches[0].Number;
+        var selection = ReverseDependencyTestImpactReader.Read(root, [attempts, guard],
+            bypassCache: true, propagateShippingSourceReach: true, cache: new ReverseDependencyIndexCache(),
+            changedLineRanges: new Dictionary<string, IReadOnlyList<(int, int)>>
+            {
+                [attempts] = [(lineNumber, lineNumber)]
+            });
+
+        string[] required = ["ConductorDriverTestsFindingRoundNextPendingRequest", "PartialNegativeControlResumeTests"];
+        var selected = selection.TestClassNames.ToHashSet(StringComparer.Ordinal);
+        var missing = required.Except(selected).ToArray();
+        output.WriteLine($"Selected {selected.Count} classes at {attempts}:{lineNumber}. Missing [{string.Join(", ", missing)}]");
+        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, selection.Outcome);
+        Assert.Empty(missing);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

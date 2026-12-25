@@ -28,7 +28,8 @@ internal static class ReverseDependencyTestImpactReader
         IReadOnlyList<string>? additionalTargetTestProjects = null,
         IReadOnlyDictionary<string, IReadOnlyList<(int StartLine, int EndLine)>>? changedLineRanges = null,
         ReverseDependencyIndexCache? cache = null,
-        DeclaredTestProjectCatalog? catalog = null)
+        DeclaredTestProjectCatalog? catalog = null,
+        Action<string>? partialClosureDiagnostics = null)
     {
         var headroom = new RepositoryTestImpactHeadroom(
             null, maximumIndexedSourceFiles, null,
@@ -111,7 +112,7 @@ internal static class ReverseDependencyTestImpactReader
                 disposition = ReverseDependencyCacheDisposition.Hit;
                 var hitReceipt = CreateReceipt(snapshot, disposition, reparsedFileCount, hitCount);
                 return Select(index, sourceOwnership, changedSourcePaths, repositoryRoot, hitReceipt, headroom,
-                    propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
+                    propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges, partialClosureDiagnostics);
             }
 
             using var build = bypassCache ? null : selectedCache.BeginBuild(repositoryRoot, snapshot.Sources.Select(
@@ -133,7 +134,7 @@ internal static class ReverseDependencyTestImpactReader
                 : selectedCache.Count;
             var receipt = CreateReceipt(snapshot, disposition, reparsedFileCount, retainedSnapshotCount);
             return Select(index, sourceOwnership, changedSourcePaths, repositoryRoot, receipt, headroom,
-                propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges);
+                propagateShippingSourceReach, shippingReachDiagnostics, changedLineRanges, partialClosureDiagnostics);
         }
         catch (IOException exception)
         {
@@ -176,7 +177,8 @@ internal static class ReverseDependencyTestImpactReader
         RepositoryTestImpactHeadroom headroom,
         bool propagateShippingSourceReach,
         Action<string, string>? shippingReachDiagnostics,
-        IReadOnlyDictionary<string, IReadOnlyList<(int StartLine, int EndLine)>>? changedLineRanges)
+        IReadOnlyDictionary<string, IReadOnlyList<(int StartLine, int EndLine)>>? changedLineRanges,
+        Action<string>? partialClosureDiagnostics)
     {
         var indexedFiles = index.Files;
         var knownMembersByType = index.KnownMembersByType;
@@ -226,6 +228,36 @@ internal static class ReverseDependencyTestImpactReader
                     normalizedRanges.Add(normalized, merged = []);
                 merged.AddRange(ranges.Where(range => range.StartLine >= 1 && range.EndLine >= range.StartLine));
             }
+            ILookup<string, CSharpTestClassScanner.SourceTypeDeclaration>? parts = null;
+            var reported = new HashSet<string>(StringComparer.Ordinal);
+            IReadOnlySet<string>? ClosePartial(string type, HashSet<string> names)
+            {
+                // Match the index's simple-name identity. Include every possible part, even
+                // when another declaration with this name lacks the partial modifier.
+                parts ??= indexedFiles.Values.SelectMany(file => file.Symbols!.DeclaredTypes)
+                    .ToLookup(part => part.Name, StringComparer.Ordinal);
+                var members = new List<SourceMemberDeclaration>();
+                var unattributed = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var part in parts[type])
+                {
+                    if (part.UnattributedIdentifiers is null || part.Members.Any(member => member.ReferencedIdentifiers is null))
+                        return Fallback("missing reference information");
+
+                    members.AddRange(part.Members);
+                    unattributed.UnionWith(part.UnattributedIdentifiers);
+                }
+
+                return CompleteMemberFilter(members, names, unattributed) ??
+                    Fallback("a reference outside scanned members may call an affected member");
+
+                IReadOnlySet<string>? Fallback(string reason)
+                {
+                    if (reported.Add(type))
+                        partialClosureDiagnostics?.Invoke($"Selecting all references to {type} because {reason}.");
+                    return null;
+                }
+            }
+
             var frontier = MergeFrontier(changedPaths
                 .SelectMany(path =>
                 {
@@ -245,7 +277,7 @@ internal static class ReverseDependencyTestImpactReader
                     return declarations.Select(declaration => new FrontierSymbol(
                         declaration.Name,
                         TestSelectionMode.AllReferencingClasses,
-                        SeedFilter(declaration, ranges, isShippingFile: !file.IsTargetTestProject)));
+                        SeedFilter(declaration, ranges, !file.IsTargetTestProject, ClosePartial)));
                 }));
             headroom = headroom with { LargestFrontierSymbolCount = frontier.Length };
             if (frontier.Length == 0)
@@ -869,14 +901,17 @@ internal static class ReverseDependencyTestImpactReader
     private static IReadOnlySet<string>? SeedFilter(
         CSharpTestClassScanner.SourceTypeDeclaration declaration,
         IReadOnlyList<(int StartLine, int EndLine)>? ranges,
-        bool isShippingFile)
+        bool isShippingFile,
+        Func<string, HashSet<string>, IReadOnlySet<string>?> closePartial)
     {
         if (ranges is not { Count: > 0 } || (!declaration.IsPartial && !isShippingFile))
             return null;
 
         var names = MemberNames(declaration.Members.Where(member => OverlapsAnyRange(member.StartLine, member.EndLine, ranges)));
-        if (names is null || declaration.IsPartial)
-            return names;
+        if (names is null)
+            return null;
+        if (declaration.IsPartial)
+            return closePartial(declaration.Name, names);
 
         if (declaration.UnattributedLines is not { } unattributedLines ||
             unattributedLines.Any(line => OverlapsAnyRange(line, line, ranges)) ||
