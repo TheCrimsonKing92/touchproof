@@ -143,6 +143,50 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     }
 
     [Fact]
+    public void Recording_a_prose_scope_grant_returns_the_accepted_form_to_the_planner()
+    {
+        var reason = RecordRejectedScopeGrant(OwnedBrief,
+            "Grant write scope in src/Existing.cs limited to the relabel guard at line 272.");
+
+        Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
+        Assert.Contains("criterion 1:", reason, StringComparison.Ordinal);
+        Assert.Contains("Add `path` to Scope", reason, StringComparison.Ordinal);
+        Assert.Contains("criterion_replacement", reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Recording_a_scope_grant_in_the_accepted_form_for_a_new_test_file_accepts_with_one_grant()
+    {
+        using var fixture = new AmendmentFixture(objective: OwnedBrief.ReplaceLineEndings("\r\n"),
+            proposedText: $"Add `{GrantedPath}` to Scope for the focused answer coverage.", kind: "scope_grant");
+
+        Assert.False(fixture.Request.IsCompleted);
+        Assert.Equal(new[] { GrantedPath }, PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(fixture.Request.Amendment!));
+
+        var answer = await AcceptWithGrant(fixture);
+
+        Assert.Equal(OperatorIntentStatus.Applied, answer.Status);
+        Assert.True(fixture.Request.IsCompleted);
+        Assert.Equal(PlannerBriefAmendmentDisposition.Accept, fixture.Request.AuthoritativeAnswer!.AmendmentDisposition);
+        Assert.Contains($"- `{GrantedPath}` — {Purpose}", fixture.Goal.AuthoritativeBrief.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Recording_a_batch_with_a_prose_scope_grant_rejects_both_directives()
+    {
+        var (kernel, planner) = DispatchAmendments(OwnedBrief, null,
+            ("criterion_replacement", "Verify the authoritative amendment disposition. " + Ownership),
+            ("scope_grant", "Grant write scope in src/Existing.cs limited to the relabel guard at line 272."));
+
+        Assert.Empty(kernel.HumanInputRequests);
+        Assert.Equal(WorkTaskStatus.Failed, planner.Status);
+        Assert.Equal("Planner, criterion 2: a scope_grant amendment requires proposed_text to begin with the file list, " +
+            "for example: Add `path` to Scope. Put any bound or reason after the list or in a separate note. " +
+            "File a change to criterion wording as kind criterion_replacement with a complete criterion that ends with its owner sentence.",
+            planner.LastVerification?.OrchestratorFailureReason);
+    }
+
+    [Fact]
     public async Task All_listed_accept_adds_exactly_fifteen_paths_and_preserves_criterion_bytes()
     {
         var paths = Enumerable.Range(1, 15).Select(index => $"tests/Group{index % 3}/Focused{index}.cs").ToArray();
@@ -181,7 +225,11 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     }
 
     private static (AgentOrchestratorKernel Kernel, TaskSpec Planner) DispatchScopeGrant(
-        string brief, string proposedText, string[]? trackedFiles)
+        string brief, string proposedText, string[]? trackedFiles) =>
+        DispatchAmendments(brief, trackedFiles, ("scope_grant", proposedText));
+
+    private static (AgentOrchestratorKernel Kernel, TaskSpec Planner) DispatchAmendments(
+        string brief, string[]? trackedFiles, params (string Kind, string ProposedText)[] amendments)
     {
         const string workerResult = """
             WORKER_RESULT:
@@ -201,14 +249,14 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
         kernel.SetGoalRefinedSpec(goal.Id, new RefinedSpec("Preserve behavior pending ruling.", ["Preserve the existing behavior."],
             VerificationClass.TestVerifiable, [], []));
         kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
-        var output = JsonSerializer.Serialize(new
+        var directives = amendments.Select((amendment, index) => "PLANNER_BRIEF_AMENDMENT: " + JsonSerializer.Serialize(new
         {
-            criterion_index = 1,
+            criterion_index = index + 1,
             defect = "Contradicts the regression.",
             evidence = "seed.txt:1",
-            proposed_text = proposedText,
-            kind = "scope_grant"
-        });
+            proposed_text = amendment.ProposedText,
+            kind = amendment.Kind
+        }));
 
         var root = InfrastructureTestSupport.CreateTempDirectory();
         try
@@ -232,7 +280,7 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
             var plan = WorkerDispatchTestSupport.PlannerContractPlanFixture().Replace(
                 WorkerDispatchTestSupport.PlannerContractAcceptanceMappingBody,
                 "1. disposition=planned; plan=obtain a ruling before implementation", StringComparison.Ordinal);
-            File.WriteAllText(stdout, string.Join(Environment.NewLine, plan, $"PLANNER_BRIEF_AMENDMENT: {output}", workerResult));
+            File.WriteAllText(stdout, string.Join(Environment.NewLine, directives.Prepend(plan).Append(workerResult)));
             File.WriteAllText(stderr, string.Empty);
             File.WriteAllText(exit, "0");
             var now = DateTimeOffset.UtcNow;
@@ -371,7 +419,6 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     }
 
     [Theory]
-    [InlineData("Add the implementation file to Scope.", "Scope paths in proposed_text")]
     [InlineData("Add `tests/Other.cs` to Scope.", "not a Scope addition listed by the amendment")]
     public async Task Accept_with_typed_scope_grant_requires_the_granted_path_in_proposed_text(string proposal, string reason)
     {

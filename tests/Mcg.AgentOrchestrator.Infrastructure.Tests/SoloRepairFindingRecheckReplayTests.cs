@@ -130,7 +130,7 @@ public sealed class SoloRepairFindingRecheckReplayTests
         SoloRepairWorkflowTests.AssertHold(result, SoloHoldReasons.RepairPending);
         var hold = Assert.IsType<ConductorAdvanceOutcome.Held>(result.Outcome);
         Assert.Equal($"{SoloHoldReasons.RepairPending}. Revalidating the prepared candidate's baseline. " +
-            "Wait for the repair or revision-bound check.", hold.Reason);
+            "The background attempt must complete the repair or revision-bound check by the recorded deadline.", hold.Reason);
     }
 
     [Fact]

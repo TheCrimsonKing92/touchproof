@@ -129,6 +129,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var zeroSelectionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(SoloRepairZeroSelectionTests).FullName!));
         Assert.StartsWith("Balanced ", zeroSelectionLane.Name, StringComparison.Ordinal);
+        var regateLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(MergeTrainRegateEvidenceBindingTests).FullName!));
+        Assert.StartsWith("Balanced ", regateLane.Name, StringComparison.Ordinal);
         var rerunLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(SoloRepairCandidateRerunRouteTests).FullName!));
         Assert.StartsWith("Balanced ", rerunLane.Name, StringComparison.Ordinal);
