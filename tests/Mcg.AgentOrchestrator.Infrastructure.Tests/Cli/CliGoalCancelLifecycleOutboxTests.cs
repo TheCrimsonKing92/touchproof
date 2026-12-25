@@ -30,17 +30,20 @@ public sealed class CliGoalCancelLifecycleOutboxTests : CliGoalParkTestSupport
             $"Goal '{seed.GoalId.Value[..8]}' is committed Cancelled, but lifecycle event projection failed: " +
             error.InnerException!.Message + " " + PendingSentence, error.Message);
         Xunit.Assert.Equal(GoalStatus.Cancelled, (await seed.Repository.LoadGoalAsync(seed.GoalId))!.Status);
-        var message = Xunit.Assert.Single(await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind));
-        Xunit.Assert.NotEqual(OrchestratorStateOutboxStatus.Quarantined,
-            (await seed.Repository.GetOutboxStateAsync(message.Id))!.Status);
+        var messages = await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind);
+        Xunit.Assert.Equal(3, messages.Count);
+        foreach (var message in messages)
+            Xunit.Assert.NotEqual(OrchestratorStateOutboxStatus.Quarantined,
+                (await seed.Repository.GetOutboxStateAsync(message.Id))!.Status);
 
         Directory.Delete(seed.EventPath);
         var retry = ParkOther(seed);
 
         Xunit.Assert.Null(retry.Error);
         Xunit.Assert.True(retry.Changed);
-        AssertOneCancellation(seed, message.Id);
-        Xunit.Assert.Null(await seed.Repository.GetOutboxStateAsync(message.Id));
+        CliGoalLifecycleOutboxTestSupport.AssertClosureLines(seed.EventPath, seed.GoalId, "GoalCancelled", messages);
+        foreach (var message in messages)
+            Xunit.Assert.Null(await seed.Repository.GetOutboxStateAsync(message.Id));
     }
 
     [Xunit.Fact]
@@ -70,18 +73,22 @@ public sealed class CliGoalCancelLifecycleOutboxTests : CliGoalParkTestSupport
         using var seed = await Seed.Create();
         Directory.CreateDirectory(seed.EventPath);
         Xunit.Assert.IsType<CliCommandHandlers.GoalLifecycleProjectionException>(Cancel(seed).Error);
-        var message = Xunit.Assert.Single(await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind));
+        var messages = await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind);
+        Xunit.Assert.Equal(3, messages.Count);
         Directory.Delete(seed.EventPath);
 
         // Simulate the external append completing, with no outbox finalization.
-        GoalLifecycleEventOutbox.AppendForMessage(seed.Workspace, message);
-        AssertOneCancellation(seed, message.Id);
-        Xunit.Assert.NotNull(await seed.Repository.GetOutboxStateAsync(message.Id));
+        foreach (var message in messages)
+            GoalLifecycleEventOutbox.AppendForMessage(seed.Workspace, message);
+        CliGoalLifecycleOutboxTestSupport.AssertClosureLines(seed.EventPath, seed.GoalId, "GoalCancelled", messages);
+        foreach (var message in messages)
+            Xunit.Assert.NotNull(await seed.Repository.GetOutboxStateAsync(message.Id));
 
         Xunit.Assert.Null(ParkOther(seed).Error);
 
-        AssertOneCancellation(seed, message.Id);
-        Xunit.Assert.Null(await seed.Repository.GetOutboxStateAsync(message.Id));
+        CliGoalLifecycleOutboxTestSupport.AssertClosureLines(seed.EventPath, seed.GoalId, "GoalCancelled", messages);
+        foreach (var message in messages)
+            Xunit.Assert.Null(await seed.Repository.GetOutboxStateAsync(message.Id));
         Xunit.Assert.Empty(await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind));
     }
 
@@ -104,7 +111,7 @@ public sealed class CliGoalCancelLifecycleOutboxTests : CliGoalParkTestSupport
         Xunit.Assert.True(result.Changed);
         Xunit.Assert.Equal(MainCancelOutput.ReplaceLineEndings(Environment.NewLine), result.Output);
         Xunit.Assert.Equal(memoryOutput, result.Output);
-        AssertOneCancellation(seed);
+        CliGoalLifecycleOutboxTestSupport.AssertClosureLines(seed.EventPath, seed.GoalId, "GoalCancelled");
         Xunit.Assert.Equal(0L, await CountOutboxRows(seed));
     }
 
@@ -145,23 +152,27 @@ public sealed class CliGoalCancelLifecycleOutboxTests : CliGoalParkTestSupport
         using var seed = await Seed.Create();
         Directory.CreateDirectory(seed.EventPath);
         Xunit.Assert.IsType<CliCommandHandlers.GoalLifecycleProjectionException>(Cancel(seed).Error);
-        var message = Xunit.Assert.Single(await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind));
+        var messages = await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind);
+        Xunit.Assert.Equal(3, messages.Count);
         CommandResult? result = null;
 
         var stderr = AsyncLocalConsoleRouter.CaptureError(() => result = ParkOther(seed));
 
         Xunit.Assert.Null(result!.Error);
         Xunit.Assert.True(result.Changed);
-        Xunit.Assert.Contains($"message '{message.Id}' remains pending", stderr);
-        Xunit.Assert.NotEqual(OrchestratorStateOutboxStatus.Quarantined,
-            (await seed.Repository.GetOutboxStateAsync(message.Id))!.Status);
+        foreach (var message in messages)
+            Xunit.Assert.Contains($"message '{message.Id}' remains pending", stderr);
+        foreach (var message in messages)
+            Xunit.Assert.NotEqual(OrchestratorStateOutboxStatus.Quarantined,
+                (await seed.Repository.GetOutboxStateAsync(message.Id))!.Status);
         Directory.Delete(seed.EventPath);
 
         // A rejected writer command still drains, because delivery precedes application.
         _ = ParkOther(seed);
 
-        AssertOneCancellation(seed, message.Id);
-        Xunit.Assert.Null(await seed.Repository.GetOutboxStateAsync(message.Id));
+        CliGoalLifecycleOutboxTestSupport.AssertClosureLines(seed.EventPath, seed.GoalId, "GoalCancelled", messages);
+        foreach (var message in messages)
+            Xunit.Assert.Null(await seed.Repository.GetOutboxStateAsync(message.Id));
     }
 
     [Xunit.Fact]
@@ -170,16 +181,18 @@ public sealed class CliGoalCancelLifecycleOutboxTests : CliGoalParkTestSupport
         using var seed = await Seed.Create();
         Directory.CreateDirectory(seed.EventPath);
         Xunit.Assert.IsType<CliCommandHandlers.GoalLifecycleProjectionException>(Cancel(seed).Error);
-        var message = Xunit.Assert.Single(await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind));
+        var messages = await seed.Repository.ListOutboxMessagesAsync(GoalLifecycleEventOutbox.Kind);
+        Xunit.Assert.Equal(3, messages.Count);
         Directory.Delete(seed.EventPath);
 
         var result = RunCommand(["status", seed.GoalId.Value[..8]], seed.Repository, seed.Workspace);
 
         Xunit.Assert.Null(result.Error);
         Xunit.Assert.False(File.Exists(seed.EventPath));
-        Xunit.Assert.NotNull(await seed.Repository.GetOutboxStateAsync(message.Id));
+        foreach (var message in messages)
+            Xunit.Assert.NotNull(await seed.Repository.GetOutboxStateAsync(message.Id));
         Xunit.Assert.Null(ParkOther(seed).Error);
-        AssertOneCancellation(seed, message.Id);
+        CliGoalLifecycleOutboxTestSupport.AssertClosureLines(seed.EventPath, seed.GoalId, "GoalCancelled", messages);
     }
 
     [Xunit.Fact]
@@ -219,16 +232,6 @@ public sealed class CliGoalCancelLifecycleOutboxTests : CliGoalParkTestSupport
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM state_outbox";
         return Convert.ToInt64(await command.ExecuteScalarAsync());
-    }
-
-    private static void AssertOneCancellation(Seed seed, string? messageId = null)
-    {
-        var line = Xunit.Assert.Single(File.ReadAllLines(seed.EventPath));
-        using var document = JsonDocument.Parse(line);
-        Xunit.Assert.Equal("GoalCancelled", document.RootElement.GetProperty("eventType").GetString());
-        Xunit.Assert.Equal(seed.GoalId.Value, document.RootElement.GetProperty("goalId").GetString());
-        if (messageId is not null)
-            Xunit.Assert.Equal(messageId, document.RootElement.GetProperty("deliveryId").GetString());
     }
 
     private sealed class Seed(string root, OrchestratorWorkspace workspace, SqliteOrchestratorStateRepository repository)
