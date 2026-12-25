@@ -6,7 +6,7 @@ public sealed record ProviderHoldSeedAttempt(string GoalId, string ProviderName,
 public sealed class ProviderHoldHistory
 {
     internal delegate ProviderBudgetHoldSchedule? Evaluator(
-        IReadOnlyCollection<Goal> scope, string provider, string? credential);
+        IReadOnlyCollection<ProviderHoldFactRow> scope, string provider, string? credential);
 
     private SortedDictionary<string, Goal> _retained = new(StringComparer.Ordinal);
     private ProviderHoldRetentionIndex? _retentionIndex;
@@ -45,8 +45,8 @@ public sealed class ProviderHoldHistory
     {
         try
         {
-            var index = _retentionIndex ??= new(_retained, Evaluate);
-            LastRetentionWork = index.Retain(leaving, workingSet);
+            var index = _retentionIndex ??= new(_evaluate);
+            LastRetentionWork = index.Retain(_retained, leaving, workingSet);
         }
         catch
         {
@@ -151,10 +151,14 @@ public sealed class ProviderHoldHistory
         return candidates.Where(id => !workingGoalIds.Contains(id)).Order(StringComparer.Ordinal).ToArray();
     }
 
-    private ProviderBudgetHoldSchedule? Evaluate(IReadOnlyCollection<Goal> scope, ProviderHoldBinding binding) =>
-        binding.Model is null ? _evaluate(scope, binding.Provider, binding.Credential) :
-            ProviderLimitSignals.TryGetExactHold(scope, binding, out var hold)
-                ? ProviderBudgetHoldSchedules.Evaluate(scope, hold, hold.PlacedAt) : null;
+    internal static ProviderBudgetHoldSchedule? Answer(
+        IReadOnlyCollection<ProviderHoldFactRow> scope, string provider, string? credential) =>
+        ProviderHoldFactHoldLookup.Answer(scope, new(provider, credential, null));
+
+    internal static ProviderBudgetHoldSchedule? Evaluate(Evaluator evaluate,
+        IReadOnlyCollection<ProviderHoldFactRow> scope, ProviderHoldBinding binding) =>
+        binding.Model is null ? evaluate(scope, binding.Provider, binding.Credential) :
+            ProviderHoldFactHoldLookup.Answer(scope, binding);
 
     internal static IReadOnlyCollection<ProviderHoldBinding> ExhaustedBindings(
         IReadOnlyCollection<Goal> scope)

@@ -5,7 +5,7 @@ using Evidence = ProviderHoldRetentionEvidence;
 
 /// <summary>Indexes the immutable retained inputs while the eviction path finds the legacy fixed point.</summary>
 internal sealed class ProviderHoldRetentionIndex(
-    SortedDictionary<string, Goal> retained, Func<IReadOnlyCollection<Goal>, ProviderHoldBinding, ProviderBudgetHoldSchedule?> evaluate)
+    ProviderHoldHistory.Evaluator evaluate)
 {
     private readonly Dictionary<string, Evidence> _entries = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SortedDictionary<string, Evidence>> _retainedGroups = new(StringComparer.OrdinalIgnoreCase);
@@ -16,7 +16,7 @@ internal sealed class ProviderHoldRetentionIndex(
     private int _goalVisits;
 
     internal (int BindingEvaluations, int GoalVisits) Retain(
-        IReadOnlyCollection<Goal> leaving, IReadOnlyCollection<Goal> workingSet)
+        SortedDictionary<string, Goal> retained, IReadOnlyCollection<Goal> leaving, IReadOnlyCollection<Goal> workingSet)
     {
         _evaluations = 0;
         _goalVisits = 0;
@@ -158,10 +158,10 @@ internal sealed class ProviderHoldRetentionIndex(
         return true;
     }
 
-    private ProviderBudgetHoldSchedule? Evaluate(ProviderHoldBinding binding, Goal[] scope)
+    private ProviderBudgetHoldSchedule? Evaluate(ProviderHoldBinding binding, ProviderHoldFactRow[] scope)
     {
         _evaluations++;
-        return evaluate(scope, binding);
+        return ProviderHoldHistory.Evaluate(evaluate, scope, binding);
     }
 
     private sealed class BindingGroup(ProviderHoldRetentionIndex owner, string key,
@@ -169,7 +169,7 @@ internal sealed class ProviderHoldRetentionIndex(
     {
         private ProviderHoldBinding[]? _exhausted;
         private Dictionary<BindingKey, ProviderBudgetHoldSchedule?> _answers = [];
-        private Goal[]? _scope;
+        private ProviderHoldFactRow[]? _scope;
 
         internal Dictionary<BindingKey, ProviderBudgetHoldSchedule?>? Without(Evidence item)
         {
@@ -178,15 +178,15 @@ internal sealed class ProviderHoldRetentionIndex(
                 .DistinctBy(binding => binding.ScopedKey).ToArray();
             var dispatchAffectsGroup = _exhausted.Any(binding => item.InputState.HasDispatch(binding.ScopedKey));
             var answers = new Dictionary<BindingKey, ProviderBudgetHoldSchedule?>();
-            Goal[]? without = null;
+            ProviderHoldFactRow[]? without = null;
             foreach (var binding in _exhausted)
             {
                 var identity = binding.ScopedKey;
                 if (!dispatchAffectsGroup && !item.InputState.HasMarker(identity)) continue;
-                _scope ??= ReadEntries().Select(entry => entry.Goal).ToArray();
+                _scope ??= ReadEntries().Select(entry => entry.Row).ToArray();
                 if (!_answers.TryGetValue(identity, out var answer))
                     _answers.Add(identity, answer = owner.Evaluate(binding, _scope));
-                without ??= _scope.Where(goal => goal.Id != item.Goal.Id).ToArray();
+                without ??= _scope.Where(row => row.Facts.GoalId != item.Row.Facts.GoalId).ToArray();
                 // Count the supplied evaluation inputs even when a previously
                 // built scope is reused, since the evaluator reads them again.
                 owner._goalVisits += without.Length + _scope.Length;
