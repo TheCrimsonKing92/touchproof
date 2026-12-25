@@ -117,6 +117,13 @@ internal static class ExperimentReading
         var verdict = keepHolds && revertHolds ? "inconclusive" : revertHolds ? "revert" :
             keepHolds && guardrail == false ? "keep" : "inconclusive";
         var reason = keepHolds && revertHolds ? "conflicting keep and revert rules" : "pre-registered rules evaluated";
+        if (verdict == "keep" && spec.Baseline.Kind == ExperimentBaselineKind.AlternatingGates &&
+            spec.DecisionRule.HostPreconditions is { Count: > 0 } conditions &&
+            ExperimentHostPreconditionReading.Unmet(record.Id, conditions, hostLedgers, start, asOf) is { } unmet)
+        {
+            verdict = "inconclusive";
+            reason += $"; host precondition unmet: {unmet}";
+        }
         if (guardrail == true)
         {
             var value = values[spec.Guardrail.Metric];

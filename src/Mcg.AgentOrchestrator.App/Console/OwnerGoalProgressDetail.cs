@@ -14,6 +14,7 @@ internal static class OwnerGoalProgressDetail
             Add("state", "State", progress.State);
             Add("slot", "Slot", progress.Slot?.ToString(CultureInfo.InvariantCulture));
             Add("reason", "Reason", progress.Reason);
+            Add("waits-on", "Waiting on", progress.WaitsOn);
             if (progress.Decision is { } decision)
             {
                 Add("decision", "Decision", $"{decision.Stage}/{decision.Rung.ToString(CultureInfo.InvariantCulture)}/{decision.DiscriminatingEvidence}; action={decision.Action}; reason={decision.Reason}");

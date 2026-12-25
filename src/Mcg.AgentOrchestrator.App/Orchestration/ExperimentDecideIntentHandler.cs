@@ -5,7 +5,8 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-internal sealed class ExperimentDecideIntentHandler(string experimentStorePath)
+internal sealed class ExperimentDecideIntentHandler(string experimentStorePath,
+    Func<IOperatorIntentStore>? intentStore = null)
 {
     internal bool Apply(OperatorIntentRecord intent)
     {
@@ -31,6 +32,8 @@ internal sealed class ExperimentDecideIntentHandler(string experimentStorePath)
         ExperimentOutcomeState outcome;
         try { outcome = ExperimentDecisionApplier.ParseOutcome(payload.Outcome); }
         catch (ArgumentException error) { throw new ArgumentException("invalid-outcome", error); }
+        ExperimentDecisionFlagRestore.EnsureRestoreQueued(record, outcome, intentStore,
+            () => new(intent.Actor, intent.Channel, intent.AuthenticationAssurance, intent.ActorKind, intent.DriverSessionId));
         try { ExperimentDecisionApplier.Decide(store, record.Id, outcome, payload.Evidence, payload.Action); }
         catch (InvalidOperationException error) { throw new InvalidOperationException("experiment-decided", error); }
         return false;

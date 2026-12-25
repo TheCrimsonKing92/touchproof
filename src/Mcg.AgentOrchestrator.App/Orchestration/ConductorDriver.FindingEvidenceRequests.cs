@@ -519,7 +519,7 @@ internal sealed partial class ConductorDriver
         if (retryableFailure is { } failureReason)
         {
             FindingRoundBatchCoordinator.CheckpointFailedAttemptRun(this, goal, requestingTask, runnable,
-                candidateSha!, executionBasisIdentity, receiptId, failureReason, evidenceAttempt!);
+                candidateSha!, executionBasisIdentity, receiptId, failureReason, evidenceAttempt!, evidence: evidence);
             _recordFindingEvidenceRequestDispositions(goal.Id, requestingTask.Id, requestDispositions);
             foreach (var finding in runnable.Findings)
             {

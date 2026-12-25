@@ -40,9 +40,10 @@ internal static class PlannerScopeGrantRecordCheck
             return $"Planner, the Scope grant for criterion {amendment.CriterionIndex} lists directory entries " +
                 $"({PlannerBriefAmendmentBriefEditor.DescribePaths(directories)}). List each file as a repository-relative path.";
 
-        var paths = listed.Select(PlannerBriefAmendmentBriefEditor.NormalizeScopePath).Distinct(comparer).ToArray();
-        if (paths.Length == 0)
-            return null;
+        if (PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(amendment) is not { } paths)
+            return $"Planner, criterion {amendment.CriterionIndex}: a scope_grant amendment requires proposed_text to begin " +
+                "with the file list, for example: Add `path` to Scope. Put any bound or reason after the list or in a separate note. " +
+                "File a change to criterion wording as kind criterion_replacement with a complete criterion that ends with its owner sentence.";
 
         var declared = ReadDeclaredPaths(briefText).ToHashSet(comparer);
         if (paths.All(declared.Contains))

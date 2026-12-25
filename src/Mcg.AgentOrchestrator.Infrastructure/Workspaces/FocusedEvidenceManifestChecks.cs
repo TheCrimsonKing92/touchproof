@@ -6,7 +6,8 @@ using static Mcg.AgentOrchestrator.Infrastructure.AcceptancePolicyShardPlanner;
 
 namespace Mcg.AgentOrchestrator.Infrastructure;
 
-internal sealed class FocusedEvidenceManifestChecks(AcceptanceGateEngineSettings engineSettings, string worktreePath)
+internal sealed class FocusedEvidenceManifestChecks(AcceptanceGateEngineSettings engineSettings, string worktreePath,
+    IClassDurationHistory maxima)
 {
     private readonly HashSet<string> _ambiguousProjectLabels = DeclaredTestProjectInventory
         .DeclaredProjects(engineSettings, engineSettings?.DeclaredDotnetTestChecks)
@@ -58,12 +59,39 @@ internal sealed class FocusedEvidenceManifestChecks(AcceptanceGateEngineSettings
             EstimatedSerialSeconds = ResolveManifestEstimate(item, matchedClasses),
             TimeoutMinutes = usesDeclaredVstestCheck
                 ? declaringCheck.TimeoutMinutes
-                : DefaultTimeoutMinutes(targetCount)
+                : ResolveTimeoutMinutes(item, matchedClasses, targetCount, maxima)
         };
     }
 
     internal static int? DefaultTimeoutMinutes(int targetCount) =>
         targetCount <= GoalAcceptanceVerifier.FocusedEvidenceShortTimeoutTargetLimit ? 10 : null;
+
+    private static int? ResolveTimeoutMinutes(FocusedEvidencePlannedCheck item,
+        IReadOnlyList<FocusedEvidenceMatchedClassSelection> matchedClasses, int targetCount, IClassDurationHistory maxima)
+    {
+        var fallback = DefaultTimeoutMinutes(targetCount);
+        if (item.Filter is null || !ProjectMatches(item.Project, InfrastructureTestsProject) ||
+            item.Filter.Tokens.Any(token => token.Kind is not (FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method)))
+            return fallback;
+
+        var seconds = 0d;
+        foreach (var name in SelectedClasses(item, matchedClasses))
+        {
+            if (maxima.PredictSeconds("Infrastructure.Tests:" + name) is not { } maximum) return fallback;
+            seconds += maximum;
+        }
+
+        var minutes = Math.Ceiling(1.5 * seconds / 60);
+        return minutes is > 10 and <= int.MaxValue ? (int)minutes : fallback;
+    }
+
+    private static IEnumerable<string> SelectedClasses(FocusedEvidencePlannedCheck item,
+        IReadOnlyList<FocusedEvidenceMatchedClassSelection> matchedClasses) =>
+        item.Filter!.Tokens
+            .Where(token => token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method)
+            .SelectMany(token => matchedClasses.FirstOrDefault(match => match.CanonicalToken == token.CanonicalToken)?.ClassNames
+                ?? [token.ContainingClass])
+            .Distinct(StringComparer.Ordinal);
 
     private double ResolveManifestEstimate(FocusedEvidencePlannedCheck item,
         IReadOnlyList<FocusedEvidenceMatchedClassSelection> matchedClasses)
@@ -72,12 +100,8 @@ internal sealed class FocusedEvidenceManifestChecks(AcceptanceGateEngineSettings
             item.Project, engineSettings.DeclaredDotnetTestChecks, out var declared) ? declared.EstimatedSerialSeconds : 0;
         if (item.Filter is null || !ProjectMatches(item.Project, InfrastructureTestsProject)) return projectEstimate;
 
-        var classes = item.Filter.Tokens
-            .Where(token => token.Kind is FocusedEvidenceTokenKind.Class or FocusedEvidenceTokenKind.Method)
-            .SelectMany(token => matchedClasses.FirstOrDefault(match => match.CanonicalToken == token.CanonicalToken)?.ClassNames
-                ?? [token.ContainingClass]);
         var selectedLanes = new HashSet<AcceptanceTestLane>();
-        foreach (var name in classes.Distinct(StringComparer.Ordinal))
+        foreach (var name in SelectedClasses(item, matchedClasses))
         {
             var lanes = _infrastructureLanes.Value.Where(lane => lane.Matches(name)).Select(lane => lane.Lane).ToArray();
             if (lanes.Length == 0 || lanes.Any(lane => lane.EstimatedSerialSeconds == 0)) return projectEstimate;

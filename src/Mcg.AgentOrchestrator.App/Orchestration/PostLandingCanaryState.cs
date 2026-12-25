@@ -539,8 +539,6 @@ internal sealed partial class AcceptanceEngineCircuitBreaker
     private static readonly TimeSpan StateReadRetryDelay = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan DefaultStateReadTotalBudget = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan DefaultOperatorItemWriteBudget = TimeSpan.FromMilliseconds(250);
-    private static readonly ConcurrentDictionary<string, byte> PendingStateUnavailableItemResolutions =
-        new(StringComparer.OrdinalIgnoreCase);
     private readonly PostLandingCanaryEventStore _events;
     private readonly IAcceptanceEngineStateReader _stateReader;
     private readonly ICollaborationItemStore? _operatorItems;
