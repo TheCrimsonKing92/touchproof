@@ -1454,12 +1454,11 @@ internal sealed partial class ConductorBatchLoop
                     var intentTickLines = new List<string>();
                     BypassSeniority.BeginTick(eligible, totalTicks, preWalkIntentLines);
                     foreach (var line in preTickTimingLines.Concat(preWalkIntentLines))
-                    {
                         EmitProgress(line, intentTickLines);
-                    }
                     EmitProgress(
                         $"TICK_END tick={totalTicks} advanced=0 held={preWalkIntentChangedGoalIds.Count} escalated=0 done=0",
                         intentTickLines);
+                    EmitDueRoutineRollups(intentTickLines);
                     var intentStatePersisted = changedGoalIds.Count == 0;
                     if (changedGoalIds.Count > 0 && checkpointGoalTick is not null)
                     {
@@ -1808,6 +1807,7 @@ internal sealed partial class ConductorBatchLoop
                 Console.WriteLine($"[conduct --loop] Tick {totalTicks} summary: advanced={tickAdvanced} held={tickHeld} escalated={tickEscalated} retried={tickRetried} done={tickDone}");
             }
 
+            EmitDueRoutineRollups(tickLines);
             AppendTickCpuLedger(totalTicks, changedGoalLines.Count > 0);
             CaptureLandingTickChanges(changedGoalIds, pendingSelfRelaunch is not null);
             // Durably checkpoint this tick's progress (dispatches started, reconcile results, escalations).

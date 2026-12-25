@@ -14,12 +14,16 @@ internal sealed partial class ConductorBatchLoop
         TryAppendConductEvent(line, fields);
     }
 
+    internal static void EmitDueRoutineRollups(List<string> accumulator) =>
+        ConductRoutineRollup.EmitDue(CurrentConductEventLogWriter.Value, DiagnosticTime.Value, accumulator);
+
     private static void TryAppendConductEvent(string line, GoalProgressEventFields? fields)
     {
         var writer = CurrentConductEventLogWriter.Value;
         if (writer is null || !ConductProgressEventClassifier.TryClassify(line, out var kind, out var goalId))
             return;
 
+        ConductRoutineRollup.For(writer, DiagnosticTime.Value).Observe(kind, line, fields);
         var required = ConductEventDurabilityPolicy.IsRequired(kind, line);
         try
         {
@@ -34,13 +38,9 @@ internal sealed partial class ConductorBatchLoop
                 }
             }
             else if (fields is not null)
-            {
                 writer.AppendGoalProgress(kind, goalId, line, fields);
-            }
             else
-            {
                 writer.Append(kind, goalId, line);
-            }
         }
         catch when (!required)
         {
