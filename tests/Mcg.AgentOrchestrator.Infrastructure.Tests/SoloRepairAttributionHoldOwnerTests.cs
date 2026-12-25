@@ -164,6 +164,34 @@ public sealed class SoloRepairAttributionHoldOwnerTests
     }
 
     [Fact]
+    public void Sibling_checks_preserve_the_receipt_deadline_until_acceptance_resolves_the_wait()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var clock = new SoloRepairCheckTestDatabase.ManualClock();
+        var goal = fixture.Goal;
+        var prefix = goal.Id.Value[..8];
+        var policy = ConductorAutonomyPolicy.Permissive;
+        var pair = new GateReadyCandidateRevisionPair(fixture.Context.CandidateSha, fixture.Context.MainSha);
+        var coordinator = new SoloBaselineRepairCoordinator(Workspace(fixture), fixture.Kernel, new ControlledVerifier(fixture.Root),
+            _ => pair, _ => null, () => throw new InvalidOperationException(),
+            _ => GoalLifecycleFacts.None, (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
+            (_, _) => throw new InvalidOperationException(), clock: clock);
+        string ReceiptDeadline() => Deadline(SoloBaselineRepairCoordinator.MissingReceiptHold(goal.Id, pair, coordinator));
+
+        var first = ReceiptDeadline();
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.Null(coordinator.TryAdvance(goal, prefix, policy));
+        Assert.Null(coordinator.HoldIfUnprepared(goal, prefix, policy));
+        var failed = new AcceptanceVerificationSummary(false, [], BranchHeadSha: pair.BranchRevision, MainHeadSha: pair.MainRevision);
+        Assert.Null(coordinator.ObserveAcceptedPair(goal, prefix, policy, failed));
+        Assert.Equal(first, ReceiptDeadline());
+
+        var accepted = failed with { Passed = true };
+        Assert.Null(coordinator.ObserveAcceptedPair(goal, prefix, policy, accepted));
+        Assert.NotEqual(first, ReceiptDeadline());
+    }
+
+    [Fact]
     public void Revalidation_and_uncovered_acceptance_share_an_episode_across_ticks()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();

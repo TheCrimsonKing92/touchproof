@@ -80,12 +80,18 @@ internal sealed class SoloBaselineRepairCoordinator(
 
         internal ConductorAdvanceResult? Observe(GoalId goal, ConductorAdvanceResult? result)
         {
-            if (result?.Outcome is not ConductorAdvanceOutcome.Held
+            // A sibling check can still produce the pending hold later in this walk.
+            if (result is not null && result.Outcome is not ConductorAdvanceOutcome.Held
                 { Decision.DiscriminatingEvidence: SoloHoldReasons.RepairPending })
             {
-                lock (_waits) _waits.Remove(goal);
+                Resolve(goal);
             }
             return result;
+        }
+
+        internal void Resolve(GoalId goal)
+        {
+            lock (_waits) _waits.Remove(goal);
         }
     }
     private ISoloBaselineRepairIntake RepairIntake => repairIntake
@@ -1405,7 +1411,11 @@ internal sealed class SoloBaselineRepairCoordinator(
             return attributionHold;
 
         var (findings, scopeReason) = ReadFindingsWithScopeReason(goal, acceptance.BranchHeadSha, acceptance.MainHeadSha);
-        if (findings.Count == 0) return null;
+        if (findings.Count == 0)
+        {
+            PendingWaits.Resolve(goal.Id);
+            return null;
+        }
         var current = acceptance.BranchHeadSha is not null && acceptance.MainHeadSha is not null
             ? readCurrentRevisions(goal) : null;
         if (acceptance.BranchHeadSha is not { } candidate || acceptance.MainHeadSha is not { } main ||
@@ -1416,10 +1426,12 @@ internal sealed class SoloBaselineRepairCoordinator(
         var acknowledgment = SoloBaselineRepairTransitions.Apply(_store, new SoloRepairCheckEvent.AcknowledgeEffect(
             SoloBaselineRepairStore.NormalGateKey(goal.Id.Value, candidate, main), acceptance.AttemptId ?? "inline-gate"),
             TimeProvider.System);
-        return acknowledgment.Kind == SoloRepairCheckTransitionKind.Rejected
-            ? SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending,
-                $"Normal acceptance acknowledgment rejected: {acknowledgment.Rejection}.", scopeReason, revisions: current)
-            : null;
+        if (acknowledgment.Kind == SoloRepairCheckTransitionKind.Rejected)
+            return SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending,
+                $"Normal acceptance acknowledgment rejected: {acknowledgment.Rejection}.", scopeReason, revisions: current);
+
+        PendingWaits.Resolve(goal.Id);
+        return null;
     }
 
     internal static (bool Acknowledged, string? RecoverableAttempt, string? Blocker) ReadNormalGate(
