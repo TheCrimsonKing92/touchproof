@@ -314,6 +314,104 @@ public sealed class ConductEventOperatorClassifierTests
             Assert.Equal("decision", row.GetProperty("operator").GetString());
     }
 
+    private const string DependencyReason = "reason=dependency_escalated:_12345678";
+
+    [Theory]
+    [InlineData("GOAL goal=abcdef12 result=held author-eligible=true " + DependencyReason, null)]
+    [InlineData("GOAL goal=abcdef12 result=held " + DependencyReason, "decision")]
+    [InlineData("GOAL goal=abcdef12 result=held author-eligible=true author-eligible=true " + DependencyReason, "decision")]
+    [InlineData("GOAL goal=abcdef12 result=held Author-eligible=true " + DependencyReason, "decision")]
+    [InlineData("GOAL goal=abcdef12 result=held " + DependencyReason + " author-eligible=true", "decision")]
+    [InlineData("GOAL goal=abcdef12 result=escalated author-eligible=true " + DependencyReason, "decision")]
+    [InlineData("GOAL goal=abcdef12 result=held state=Failed author-eligible=true " + DependencyReason, "decision")]
+    [InlineData("GOAL goal= result=held author-eligible=true " + DependencyReason, "decision")]
+    [InlineData("GOAL goal=abcdef12 result=held author-eligible=true reason=dependency_escalated:", "decision")]
+    [InlineData("GOAL goal=abcdef12 result=held author-eligible=true " + DependencyReason + " slot=slot-0", "decision")]
+    public void DependencyHeldLineRequiresExactAuthorEligibility(string detail, string? expected) =>
+        Assert.Equal(expected, ConductEventOperatorClassifier.Classify("goal-escalation", detail));
+
+    private static (AgentOrchestratorKernel Kernel, Goal Goal, HumanInputRequest Wait) CreateDependencyWait()
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var task = new TaskSpec(TaskId.New(), "Plan scoped change", AgentRole.Planner);
+        var goal = kernel.CreateGoal("Resolve dependency", [task]);
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        var wait = kernel.RequestHumanInputDeduplicated(goal.Id, task.Id, "Which path?").Request;
+        return (kernel, goal, wait);
+    }
+
+    [Fact]
+    public void AuthorDependencyWaitEligibilityRequiresEveryOpenWaitAuthorOwned()
+    {
+        var (kernel, goal, wait) = CreateDependencyWait();
+        var hold = $"dependency escalated: {goal.Id.Value[..8]}";
+        bool Eligible(DateTimeOffset now, bool enabled = true) =>
+            AuthorDependencyWaitEligibility.IsEligible(hold, kernel.Goals, kernel.HumanInputRequests, enabled, now);
+
+        var now = wait.RequestedAt.AddSeconds(899);
+        Assert.True(Eligible(now));
+        Assert.False(Eligible(now, enabled: false));
+        Assert.False(Eligible(wait.RequestedAt.AddSeconds(900)));
+        Assert.False(Eligible(wait.RequestedAt.AddTicks(-1)));
+        Assert.False(AuthorDependencyWaitEligibility.IsEligible(hold, [], kernel.HumanInputRequests, true, now));
+        Assert.False(AuthorDependencyWaitEligibility.IsEligible(hold, [goal, goal], kernel.HumanInputRequests, true, now));
+        Assert.False(AuthorDependencyWaitEligibility.IsEligible(hold + "x", kernel.Goals, kernel.HumanInputRequests, true, now));
+        Assert.False(AuthorDependencyWaitEligibility.IsEligible(hold, kernel.Goals, [], true, now));
+
+        kernel.SubmitHumanInput(wait.Id, "Use the existing path.");
+        Assert.False(Eligible(now));
+        var next = kernel.RequestHumanInputDeduplicated(goal.Id, wait.TaskId, "Which target?").Request;
+        Assert.True(Eligible(next.RequestedAt));
+
+        var other = kernel.RequestHumanInputDeduplicated(goal.Id, wait.TaskId, "Which evidence?",
+            HumanWaitKind.ProspectiveAcceptanceEvidence).Request;
+        Assert.False(Eligible(other.RequestedAt));
+    }
+
+    [Fact]
+    public void DependencyHeldLogWithholdsOnlyAuthorEligibleDependencyWaits()
+    {
+        var (kernel, goal, wait) = CreateDependencyWait();
+        var hold = $"dependency escalated: {goal.Id.Value[..8]}";
+        using var log = new TestLog();
+        foreach (var seconds in new[] { 899, 900 })
+        {
+            var line = AuthorDependencyWaitEligibility.FormatDependencyHeldLine("abcdef12", hold, kernel, true,
+                wait.RequestedAt.AddSeconds(seconds));
+            Assert.True(ConductProgressEventClassifier.TryClassify(line, out var kind, out var goalId));
+            Assert.Equal("goal-escalation", kind);
+            log.Writer.Append(kind, goalId, line);
+        }
+        var rows = ReadRows(log.Writer.CurrentPath).ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.False(rows[0].TryGetProperty("operator", out _));
+        Assert.Equal("decision", rows[1].GetProperty("operator").GetString());
+    }
+
+    [Fact]
+    public void DependencyHeldLineRecordsOnceUntilAuthorWindowLapses()
+    {
+        var (kernel, goal, wait) = CreateDependencyWait();
+        var hold = $"dependency escalated: {goal.Id.Value[..8]}";
+        var previous = new Dictionary<string, string>();
+        var lines = new List<string>();
+        bool Record(int seconds)
+        {
+            var line = AuthorDependencyWaitEligibility.FormatDependencyHeldLine("abcdef12", hold, kernel, true,
+                wait.RequestedAt.AddSeconds(seconds));
+            return ConductorBatchLoop.RecordChangedDisposition("abcdef12", line, previous, lines);
+        }
+
+        Assert.True(Record(0));
+        Assert.False(Record(899));
+        var reason = $"reason=dependency_escalated:_{goal.Id.Value[..8]}";
+        Assert.Equal($"GOAL goal=abcdef12 result=held author-eligible=true {reason}", Assert.Single(lines));
+        Assert.True(Record(900));
+        Assert.Equal(2, lines.Count);
+        Assert.Equal($"GOAL goal=abcdef12 result=held {reason}", lines[1]);
+        Assert.Equal("decision", ConductEventOperatorClassifier.Classify("goal-escalation", lines[1]));
+    }
+
     private const string FailedCommit = "0123456789abcdef0123456789abcdef01234567";
     private const string HeldRevert = "ACTIVATION_MAIN_REVERT_HELD failedCommit=" + FailedCommit + " reason=";
     private const string HeldNonMerge = HeldRevert + "failed commit is not a two-parent merge";

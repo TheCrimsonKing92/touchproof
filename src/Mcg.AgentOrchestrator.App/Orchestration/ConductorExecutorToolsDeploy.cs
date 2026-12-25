@@ -164,7 +164,8 @@ internal sealed class ConductorExecutorToolsDeploy(
         }
 
         var firstFailure = failures.FirstOrDefault();
-        if (script is null && firstFailure is null && listFailure is null && changes.Count == 0) return;
+        if (script is null && firstFailure is null && listFailure is null && changes.Count == 0 &&
+            diagnostics.RecoveredElapsedMs is null) return;
 
         var scriptFailed = script is { Outcome: "failed" };
         var reason = firstFailure is not null ? $"diagnostic-tool-install-failed tool={firstFailure.Pin.PackageId}" :
@@ -191,7 +192,13 @@ internal sealed class ConductorExecutorToolsDeploy(
             }
         }
 
-        if (listFailure is not null) details.Add("diagnostic-list=" + listFailure);
+        if (listFailure is not null)
+        {
+            var evidence = diagnostics.ListEvidence is { } command ? " " + command.Format() : "";
+            details.Add("diagnostic-list=" + listFailure + evidence);
+        }
+        else if (diagnostics.RecoveredElapsedMs is long elapsedMs)
+            details.Add($"diagnostic-list=timed-out-then-ok elapsed_ms={elapsedMs}");
         foreach (var failure in failures.Skip(1))
             details.Add($"diagnostic-tool={failure.Pin.PackageId} {failure.Reason}");
         var detail = details.Count == 0 ? "" : " detail=" + JsonSerializer.Serialize(string.Join("; ", details));

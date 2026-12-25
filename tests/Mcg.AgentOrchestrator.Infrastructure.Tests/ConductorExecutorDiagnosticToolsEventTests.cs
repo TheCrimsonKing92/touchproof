@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorExecutorToolsDeployTests;
@@ -119,6 +120,52 @@ public sealed class ConductorExecutorDiagnosticToolsEventTests
         Assert.Equal(new[] { "read", "tool-list", "tool-list" }, fixture.Calls);
         Assert.Equal("EXECUTOR_TOOLS_DEPLOY executor=one outcome=failed reason=diagnostic-tool-list-failed detail=\"diagnostic-list=inventory-unparsable\" diagnostic_tools=none",
             Assert.Single(fixture.Events()));
+    }
+
+    [Fact]
+    public async Task TimedOutTwiceEventCarriesRetryCommandEvidence()
+    {
+        using var fixture = new Fixture { Deployed = Fixture.B };
+        const string line = "ssh: \"connection stalled\"";
+        var conductor = WithTimeoutThen(fixture, new(255, "", TimedOut: true, Elapsed: TimeSpan.FromMinutes(2),
+            ChildProcessId: 42, Stderr: " \r\n\n" + line + "\r\nignored"));
+
+        await Run(conductor);
+
+        Assert.Equal(new[] { "read", "tool-list", "tool-list" }, fixture.Calls);
+        var detail = "diagnostic-list=timed-out elapsed_ms=120000 started=true exit=255 stderr=" + JsonSerializer.Serialize(line);
+        Assert.Equal("EXECUTOR_TOOLS_DEPLOY executor=one outcome=failed reason=diagnostic-tool-list-failed detail=" +
+            JsonSerializer.Serialize(detail) + " diagnostic_tools=none", Assert.Single(fixture.Events()));
+    }
+
+    [Fact]
+    public async Task RecoveredTimedOutListWritesDeployedEventWithoutFailure()
+    {
+        using var fixture = new Fixture { Deployed = Fixture.B };
+        var conductor = WithTimeoutThen(fixture, new(0, fixture.DiagnosticInventory, Elapsed: TimeSpan.FromSeconds(41.25)));
+
+        await Run(conductor);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(2));
+        await Run(conductor);
+
+        Assert.Equal(new[] { "read", "tool-list", "tool-list", "tool-list" }, fixture.Calls);
+        Assert.Equal("EXECUTOR_TOOLS_DEPLOY executor=one outcome=deployed detail=\"diagnostic-list=timed-out-then-ok elapsed_ms=41250\" diagnostic_tools=none",
+            Assert.Single(fixture.Events()));
+    }
+
+    private static ConductorExecutorToolsDeploy WithTimeoutThen(Fixture fixture, GoalAcceptanceVerifier.CommandResult retry)
+    {
+        var attempts = 0;
+        return fixture.Create((args, directory, bound, stop) =>
+        {
+            if (Fixture.DiagnosticScript(args)?.Contains("dotnet tool list --global;", StringComparison.Ordinal) != true || attempts >= 2)
+                return fixture.Transport(args, directory, bound, stop);
+
+            fixture.Calls.Add("tool-list");
+            return Task.FromResult(++attempts == 1
+                ? new GoalAcceptanceVerifier.CommandResult(0, "", TimedOut: true, Elapsed: TimeSpan.FromSeconds(30), Stderr: "first")
+                : retry);
+        });
     }
 
     private static ConductorExecutorToolsDeploy WithRepairs(Fixture fixture, List<string> repairs,

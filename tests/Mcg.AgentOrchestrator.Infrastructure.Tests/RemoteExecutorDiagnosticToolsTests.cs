@@ -93,7 +93,7 @@ public sealed class RemoteExecutorDiagnosticToolsTests
 
         var report = fixture.Reconcile();
 
-        fixture.AssertCommands();
+        fixture.AssertCommands(timedOut ? ["dotnet tool list --global"] : []);
         Assert.Equal(reason, report.ListFailure);
         Assert.Equal(2, report.Results.Count);
         Assert.All(report.Results, tool => Assert.Equal(ExecutorDiagnosticToolStatus.Unverified, tool.Status));
@@ -123,7 +123,62 @@ public sealed class RemoteExecutorDiagnosticToolsTests
             });
     }
 
-    private sealed class Fixture(GoalAcceptanceVerifier.CommandResult listing)
+    [Fact]
+    public void TimedOutListRetriesOnceWithMutationBoundAndUsesSecondInventory()
+    {
+        var fixture = new Fixture(new(0, "", TimedOut: true),
+            new(0, Header + "dotnet-stack 10.0.750501 dotnet-stack\ndotnet-dump 9.0.661903 dotnet-dump\n",
+                Elapsed: TimeSpan.FromMilliseconds(41250.9)));
+
+        var report = fixture.Reconcile();
+
+        fixture.AssertCommands("dotnet tool list --global");
+        Assert.Null(report.ListFailure);
+        Assert.Null(report.ListEvidence);
+        Assert.Equal(41250L, report.RecoveredElapsedMs);
+        Assert.Equal(ExecutorDiagnosticToolPins.All.ToArray(), report.Results.Select(tool => tool.Pin).ToArray());
+        Assert.All(report.Results, tool => Assert.Equal(ExecutorDiagnosticToolStatus.Matching, tool.Status));
+    }
+
+    [Fact]
+    public void TimedOutTwiceReportsRetryFailureWithoutRepair()
+    {
+        var fixture = new Fixture(new(0, "", TimedOut: true),
+            new(255, "", TimedOut: true, Elapsed: TimeSpan.FromMinutes(2), Stderr: "\r\n stalled \rmore", ChildProcessId: 42));
+
+        var report = fixture.Reconcile();
+
+        fixture.AssertCommands("dotnet tool list --global");
+        Assert.Equal("timed-out", report.ListFailure);
+        Assert.Equal(new DiagnosticListEvidence(120000, true, 255, " stalled "), report.ListEvidence);
+        Assert.Null(report.RecoveredElapsedMs);
+        Assert.Equal(ExecutorDiagnosticToolPins.All.Length, report.Results.Count);
+        Assert.All(report.Results, tool => Assert.Equal(ExecutorDiagnosticToolStatus.Unverified, tool.Status));
+    }
+
+    [Theory]
+    [InlineData(true, "timed-out")]
+    [InlineData(false, "transport-error")]
+    public void TransportExceptionsMeasureOnlyTheFinalAttempt(bool timeout, string reason)
+    {
+        var clock = new ManualRemoteLaneClock();
+        var calls = 0;
+        var helper = new RemoteExecutorDiagnosticTools((_, _, _, _) =>
+        {
+            calls++;
+            clock.Advance(TimeSpan.FromMilliseconds(calls * 17));
+            if (timeout) throw new TimeoutException();
+            throw new IOException();
+        }, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2), clock);
+
+        var report = helper.Reconcile(Entry, "fixture", _ => false);
+
+        Assert.Equal(timeout ? 2 : 1, calls);
+        Assert.Equal(reason, report.ListFailure);
+        Assert.Equal(new DiagnosticListEvidence(timeout ? 34 : 17, false, null, ""), report.ListEvidence);
+    }
+
+    private sealed class Fixture(GoalAcceptanceVerifier.CommandResult listing, GoalAcceptanceVerifier.CommandResult? retry = null)
     {
         private readonly List<(string[] Args, string Directory, TimeSpan Bound, CancellationToken Stop)> _calls = [];
 
@@ -132,7 +187,10 @@ public sealed class RemoteExecutorDiagnosticToolsTests
             var helper = new RemoteExecutorDiagnosticTools((args, directory, bound, stop) =>
             {
                 _calls.Add((args, directory, bound, stop));
-                return Task.FromResult(_calls.Count == 1 ? listing : new GoalAcceptanceVerifier.CommandResult(0, ""));
+                var script = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(args[^1]));
+                if (script.Contains("dotnet tool list --global;", StringComparison.Ordinal))
+                    return Task.FromResult(_calls.Count == 1 ? listing : retry ?? listing);
+                return Task.FromResult(new GoalAcceptanceVerifier.CommandResult(0, ""));
             }, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2), TimeProvider.System);
             return helper.Reconcile(Entry, "fixture", suppress ?? (_ => false));
         }
