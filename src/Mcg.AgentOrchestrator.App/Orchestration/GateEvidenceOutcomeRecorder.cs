@@ -41,11 +41,14 @@ internal sealed class GateEvidenceOutcomeRecorder(string portfolioPath, string o
             if (history?.Current is not { } current) continue;
             foreach (var requirement in current.Requirements)
             {
-                if (requirement.GateEvidence is not { } gate) continue;
+                if (requirement.GateEvidence is not { MetricName: EpicOutcomeContract.FullRunGitLaunchesMetric } gate) continue;
                 try
                 {
-                    await RecordRequirementAsync(plans, epic.Id, requirement, history, attemptId, launches,
-                        observedAt, commit, admissionMode).ConfigureAwait(false);
+                    var key = HashIdentity(new[] { epic.Id, requirement.Id });
+                    await RecordRequirementAsync(plans, epic.Id, requirement, history, $"gate-{attemptId}-{key[..40]}",
+                        $"attempt={attemptId}", launches, observedAt, (value, met) =>
+                            WriteReceipt(attemptId, key, requirement, value, met, observedAt, commit, admissionMode))
+                        .ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -57,6 +60,118 @@ internal sealed class GateEvidenceOutcomeRecorder(string portfolioPath, string o
         }
     }
 
+    private static string HashIdentity<T>(T identity) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity)));
+
+    private sealed record PendingWindow(string Epic, EpicOutcomeHistory History, EpicOutcomeRequirement Requirement,
+        DateTimeOffset? Since, string? LastId);
+
+    internal async Task RecordRoutineWindowsAsync(DateTimeOffset observedAt)
+    {
+        if (!File.Exists(portfolioPath)) return;
+
+        var portfolio = PortfolioStore.OpenReadOnly(portfolioPath);
+        var plans = new EpicPlanStore(portfolioPath);
+        var pending = new List<PendingWindow>();
+        foreach (var epic in await portfolio.ListEpicsAsync().ConfigureAwait(false))
+        {
+            var history = (await plans.LoadAsync(epic.Id).ConfigureAwait(false)).Outcome;
+            if (history?.Current is not { } current) continue;
+            foreach (var requirement in current.Requirements)
+            {
+                if (requirement.GateEvidence?.MetricName != EpicOutcomeContract.RoutineGateGitLaunchesMetric) continue;
+                try
+                {
+                    var last = history.Observations.Where(item => item.BarVersion == history.Version &&
+                        item.RequirementId == requirement.Id && item.Actor == Conductor.Actor &&
+                        item.Channel == Conductor.Channel)
+                        .MaxBy(item => item.Sequence);
+                    DateTimeOffset? since = null;
+                    string? lastId = null;
+                    if (last is not null)
+                    {
+                        using var snapshot = JsonDocument.Parse(Convert.FromBase64String(last.SnapshotBase64));
+                        var receipt = snapshot.RootElement;
+                        since = receipt.GetProperty("window").GetProperty("lastStartedAt").GetDateTimeOffset();
+                        lastId = receipt.GetProperty("sourceAttemptIds").EnumerateArray().Last().GetString();
+                    }
+                    pending.Add(new(epic.Id, history, requirement, since, lastId));
+                }
+                catch (Exception ex)
+                {
+                    RoutineFailure(epic.Id, requirement.Id, ex);
+                }
+            }
+        }
+        if (pending.Count == 0) return;
+
+        string? warning = null;
+        void Warn(string source, string issue) => warning ??= $"{source}: {issue}";
+        var earliest = pending.Any(item => item.Since is null) ? null : pending.Min(item => item.Since);
+        var roots = GateLaunchSummaryTotals.SummaryRoots(orchestratorDirectory, repositoryDirectory);
+        var candidates = RoutineGateLaunchWindow.ReadCandidates(orchestratorDirectory, roots, earliest, Warn)
+            .OrderByDescending(gate => gate.StartedAt).ThenByDescending(gate => gate.Identity, StringComparer.Ordinal)
+            .ToArray();
+        var counts = new Dictionary<string, decimal?>(StringComparer.Ordinal);
+        decimal? GitCount(RoutineGateLaunchWindow.Candidate candidate)
+        {
+            if (!counts.TryGetValue(candidate.Identity, out var count))
+            {
+                count = RoutineGateLaunchWindow.ReadGate(candidate, Warn).Launches.Git;
+                counts.Add(candidate.Identity, count);
+            }
+            return count;
+        }
+
+        foreach (var (epic, history, requirement, since, lastId) in pending)
+        {
+            try
+            {
+                var size = requirement.GateEvidence!.WindowSize!.Value;
+                // Compare the entire trend ordering key so equal timestamps cannot reuse an older gate.
+                var available = candidates.TakeWhile(gate => since is null || gate.StartedAt > since ||
+                    gate.StartedAt == since && string.CompareOrdinal(gate.Identity, lastId) > 0);
+                if (available.Take(size).Count() < size) continue;
+
+                var selected = available.Where(candidate => GitCount(candidate).HasValue)
+                    .Take(size).Reverse().ToArray();
+                if (selected.Length < size) continue;
+
+                var sourceAttemptIds = selected.Select(gate => gate.Identity).ToArray();
+                var hash = HashIdentity(sourceAttemptIds);
+                var key = HashIdentity(new { epic, requirement.Id, history.Version });
+                var requestId = $"gate-routine-{hash[..32]}-{key[..40]}";
+                var window = new
+                {
+                    kind = "routine-gates", count = size,
+                    firstStartedAt = selected[0].StartedAt, lastStartedAt = selected[^1].StartedAt
+                };
+                var median = new Lazy<decimal>(() => RoutineGateLaunchWindow.Median(
+                    selected.Select(candidate => counts[candidate.Identity]!.Value).Order().ToArray())!.Value);
+                await RecordRequirementAsync(plans, epic, requirement, history, requestId, $"window={hash[..32]}",
+                    median, observedAt, (value, met) =>
+                    {
+                        var gate = requirement.GateEvidence!;
+                        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+                        {
+                            schemaVersion = 1, metric = gate.MetricName, value, maximum = gate.Maximum, met,
+                            window, sourceAttemptIds, observedAt
+                        });
+                        return PersistReceipt($"{gate.MetricName}-{hash[..32]}-{key[..16]}.json", requirement, bytes);
+                    }).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                RoutineFailure(epic, requirement.Id, ex);
+            }
+        }
+        if (warning is not null)
+            progress($"GATE_EVIDENCE_OUTCOME result=partial path=routine detail={OneLineText.Flatten(warning)}");
+    }
+
+    private void RoutineFailure(string epic, string requirement, Exception error) =>
+        progress($"GATE_EVIDENCE_OUTCOME result=failed path=routine epic={epic} requirement={requirement} detail={OneLineText.Flatten(error.Message)}");
+
     private static decimal GitLaunches(string attemptId, IReadOnlyList<string> summaries)
     {
         var counts = GateLaunchSummaryTotals.ReadLaunches(summaries.Select(Path.GetFullPath), attemptId,
@@ -65,13 +180,11 @@ internal sealed class GateEvidenceOutcomeRecorder(string portfolioPath, string o
     }
 
     private async Task RecordRequirementAsync(EpicPlanStore plans, string epicId, EpicOutcomeRequirement requirement,
-        EpicOutcomeHistory history, string attemptId, Lazy<decimal> launches, DateTimeOffset observedAt,
-        string? commit, string? admissionMode)
+        EpicOutcomeHistory history, string requestId, string origin, Lazy<decimal> launches,
+        DateTimeOffset observedAt, Func<decimal, bool, EpicOutcomeSource> writeReceipt)
     {
-        var key = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { epicId, requirement.Id })));
-        var requestId = $"gate-{attemptId}-{key[..40]}";
         var maximum = requirement.GateEvidence!.Maximum;
-        var context = $"epic={epicId} requirement={requirement.Id} attempt={attemptId}";
+        var context = $"epic={epicId} requirement={requirement.Id} {origin}";
         EpicOutcomeSource? source = null;
         for (var retry = 0; ; retry++)
         {
@@ -90,7 +203,7 @@ internal sealed class GateEvidenceOutcomeRecorder(string portfolioPath, string o
             if (active.Length > 1) throw new InvalidOperationException("ambiguous-active-receipts");
             var value = launches.Value;
             var met = value <= maximum;
-            source ??= WriteReceipt(attemptId, key, requirement, value, met, observedAt, commit, admissionMode);
+            source ??= writeReceipt(value, met);
             var evidence = new EpicOutcomeEvidence(1, history.Version, requirement.Id,
                 previous.Select(item => item.Sequence).DefaultIfEmpty().Max(), met, observedAt, source,
                 active.Select(item => item.ReceiptId).ToArray());
@@ -121,11 +234,16 @@ internal sealed class GateEvidenceOutcomeRecorder(string portfolioPath, string o
             window = new { kind = "full-verification", count = 1, commit, admissionMode },
             sourceAttemptIds = new[] { attemptId }, observedAt
         });
+        return PersistReceipt($"full-run-git-launches-{attemptId}-{key[..16]}.json", requirement, bytes);
+    }
+
+    private EpicOutcomeSource PersistReceipt(string fileName, EpicOutcomeRequirement requirement, byte[] bytes)
+    {
         if (bytes.Length > EpicOutcomeContract.MaximumReceiptBytes)
             throw new InvalidDataException("Gate evidence receipt exceeds the size limit.");
         var folder = Path.GetFullPath(Path.Combine(orchestratorDirectory, "operator-evidence", "efficiency-outcomes"));
         Directory.CreateDirectory(folder);
-        var path = Path.GetFullPath(Path.Combine(folder, $"full-run-git-launches-{attemptId}-{key[..16]}.json"));
+        var path = Path.GetFullPath(Path.Combine(folder, fileName));
         var source = new EpicOutcomeSource(EpicOutcomeContract.FileSourceKind, path, requirement.Authority,
             Convert.ToHexString(SHA256.HashData(bytes)));
         var temporary = Path.Combine(folder, $"{Guid.NewGuid():N}.tmp");

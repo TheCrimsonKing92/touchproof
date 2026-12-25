@@ -120,6 +120,9 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         var rerunLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(SoloRepairCandidateRerunRouteTests).FullName!));
         Assert.StartsWith("Balanced ", rerunLane.Name, StringComparison.Ordinal);
+        var attributionLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(SoloRepairAttributionHoldOwnerTests).FullName!));
+        Assert.StartsWith("Balanced ", attributionLane.Name, StringComparison.Ordinal);
         var leaseFirstPollLane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(RemoteLaneLeaseFirstPollMissTests).FullName!));
         Assert.StartsWith("Balanced ", leaseFirstPollLane.Name, StringComparison.Ordinal);

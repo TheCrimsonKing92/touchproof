@@ -455,6 +455,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             return Hold(SoloHoldReasons.RepairEvidenceRequired, CurrentRevisionsRequired);
 
         string? waiting = null;
+        SoloRepairAttributionPair? waitingPair = null;
         string? missing = null;
         string? repairOwnerAction = null;
         string? bindingDisposition = null;
@@ -527,7 +528,15 @@ internal sealed class SoloBaselineRepairCoordinator(
 
                 var result = observation.Reconciled ?? RunSoloRepairCheck(goal.Id.Value, requestKey, finding, candidate, main,
                     pending, runBaseline: true, allowCandidatePass: allowCandidatePass, gateGoal: goal);
-                if (result.Outcome == "pending") { waiting ??= finding.Request; continue; }
+                if (result.Outcome == "pending")
+                {
+                    if (waiting is null)
+                    {
+                        waiting = finding.Request;
+                        waitingPair = pair;
+                    }
+                    continue;
+                }
                 if (result.Outcome == "passed")
                 {
                     if (!movedPair)
@@ -791,9 +800,19 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (needsPreparation)
             return prepareAttribution?.Invoke(goal, prefix, policy) ??
                 Hold(SoloHoldReasons.RepairPending, "Preparing the candidate for focused attribution on current main.");
-        if (waiting is not null || observeRevisions(goal) != current)
-            return waiting is not null ? Hold(SoloHoldReasons.RepairPending, waiting)
-                : SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending, "Rechecking a changed revision pair.");
+        if (waiting is not null)
+        {
+            if (waitingPair is not null &&
+                SoloBaselineRepairTransitions.ReadAttribution(_store, waitingPair).FirstWaitAt is long firstWait)
+            {
+                var deadline = new DateTimeOffset(firstWait, TimeSpan.Zero) + SoloBaselineRepairTransitions.AttributionBudget;
+                return SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending, waiting, ScopeReason(),
+                    attributionDeadline: deadline);
+            }
+            return Hold(SoloHoldReasons.RepairPending, waiting);
+        }
+        if (observeRevisions(goal) != current)
+            return SoloRepairHold(goal, prefix, policy, SoloHoldReasons.RepairPending, "Rechecking a changed revision pair.");
         if (!allowFreshGate || ReadIntroduced(goal, current) is not null) return null;
         if (goal.Status != GoalStatus.AcceptanceFailed) return null;
         if (ReadStandingIntroduced(goal, candidate) is { } standing)
@@ -1383,19 +1402,20 @@ internal sealed class SoloBaselineRepairCoordinator(
     }
 
     private ConductorAdvanceResult SoloRepairHold(Goal goal, string prefix, ConductorAutonomyPolicy policy, string reason,
-        string detail, string? scopeReason = null, string? findingKey = null)
+        string detail, string? scopeReason = null, string? findingKey = null, DateTimeOffset? attributionDeadline = null)
     {
         var hold = CreateSoloRepairHold(GoalLifecycle.ResolveState(goal, getFacts(goal)), reason, detail, scopeReason,
-            identity: findingKey is null ? null : FindingEscalationIdentity(findingKey));
+            identity: findingKey is null ? null : FindingEscalationIdentity(findingKey), attributionDeadline: attributionDeadline);
         if (hold.Owner == ConductorHoldOwner.Operator)
             PublishSoloRepairEscalation(goal, hold.State, hold.Reason, hold.StableIdentity!, findingKey);
         return new(goal.Id.Value, prefix, policy.Name, hold);
     }
 
     internal static ConductorAdvanceOutcome.Held CreateSoloRepairHold(GoalLifecycleState state, string reason, string detail,
-        string? scopeReason = null, bool escalatedAttribution = false, string? identity = null)
+        string? scopeReason = null, bool escalatedAttribution = false, string? identity = null,
+        DateTimeOffset? attributionDeadline = null)
     {
-        var next = SoloHoldNextAction.For(reason, escalatedAttribution);
+        var next = SoloHoldNextAction.For(reason, escalatedAttribution, focusedAttribution: attributionDeadline.HasValue);
         var message = $"{reason}. {detail} {next.NextAction}";
         identity ??= SoloBaselineRepairStore.Key(reason, detail);
         var facts = new List<PolicyDecisionFact>
@@ -1404,9 +1424,16 @@ internal sealed class SoloBaselineRepairCoordinator(
         };
         if (scopeReason is not null)
             facts.Add(new("recheckScope", scopeReason));
+        if (attributionDeadline is { } deadline)
+            facts.Add(new("deadline", deadline.ToString("O", System.Globalization.CultureInfo.InvariantCulture)));
         return new ConductorAdvanceOutcome.Held(state, message, StableIdentity: identity)
         {
-            Owner = reason == SoloHoldReasons.RepairEvidenceRequired ? ConductorHoldOwner.Operator : ConductorHoldOwner.None,
+            Owner = reason switch
+            {
+                SoloHoldReasons.RepairEvidenceRequired => ConductorHoldOwner.Operator,
+                SoloHoldReasons.RepairPending when attributionDeadline.HasValue => ConductorHoldOwner.BackgroundAttempt,
+                _ => ConductorHoldOwner.None
+            },
             Decision = new("solo-baseline-repair", "Hold", 1, reason, detail, facts)
         };
     }

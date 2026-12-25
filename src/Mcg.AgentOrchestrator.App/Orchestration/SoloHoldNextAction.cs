@@ -2,7 +2,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class SoloHoldNextAction
 {
-    internal static (string Mechanism, string Owner, string NextAction) For(string reason, bool escalatedAttribution = false)
+    internal static (string Mechanism, string Owner, string NextAction) For(string reason, bool escalatedAttribution = false,
+        bool focusedAttribution = false)
     {
         if (reason.Contains(SoloHoldReasons.DuplicateTestRow, StringComparison.Ordinal))
             return ("solo acceptance failure reproduction", "Developer", "route the Developer because the failure reproduced");
@@ -13,6 +14,9 @@ internal static class SoloHoldNextAction
 
         return reason switch
         {
+            SoloHoldReasons.RepairPending when focusedAttribution =>
+                ("solo baseline repair", "conductor",
+                    "Run the failing tests once on the goal's merge base to decide between a candidate finding and a baseline repair."),
             SoloHoldReasons.RepairPending =>
                 ("solo baseline repair", "conductor", "Wait for the repair or revision-bound check."),
             SoloHoldReasons.RepairEvidenceRequired when escalatedAttribution =>
