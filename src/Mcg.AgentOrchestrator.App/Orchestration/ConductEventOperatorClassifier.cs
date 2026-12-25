@@ -9,7 +9,7 @@ internal static class ConductEventOperatorClassifier
 
     internal static string? Classify(string eventKind, string detail)
     {
-        if (eventKind is "goal-escalation" or "goal-stalled" or "worker-capacity-stalled" or "experiment-reading-due")
+        if (eventKind is "goal-stalled" or "worker-capacity-stalled" or "experiment-reading-due")
         {
             return Decision;
         }
@@ -79,7 +79,14 @@ internal static class ConductEventOperatorClassifier
             "steward" when stewardKind is "kind=route" or "kind=close" => Outcome,
             LandingApprovalHoldEvents.HeldKind when StartsWithToken(LandingApprovalHoldEvents.HeldDetail) => Decision,
             LandingApprovalHoldEvents.ReleasedKind when StartsWithToken(LandingApprovalHoldEvents.ReleasedDetail) => Outcome,
-            "author" when HasToken("kind=ask-owner") || HasToken("kind=model-failure") => Decision,
+            "goal-escalation" => StartsWithToken("GOAL") && IsAuthorEligibleEscalation(tokens) ? null : Decision,
+            "author" => StructuredField(tokens, "kind", start: 0) switch
+            {
+                "answer" or "grounded-answer" or "frozen-fact-ruling" or AuthorScopeGrantEligibility.DecisionAction
+                    or "recommendation-applied" or "no-action" => Outcome,
+                "ask-owner" or "model-failure" => Decision,
+                _ => null
+            },
             "acceptance" when HasToken("result=failed") || HasToken("result=blocked") => Decision,
             "canary-gate" when HasToken("result=failed") => Decision,
             "acceptance-cohort" when detail.StartsWith("ACCEPTANCE_COHORT ", StringComparison.Ordinal)
@@ -104,7 +111,7 @@ internal static class ConductEventOperatorClassifier
             "board-fill-draft" when StartsWithToken("BOARD_BELOW_TARGET") => Decision,
             "board-fill-draft" when StartsWithToken("BOARD_TARGET_RECOVERED") => Outcome,
             "board-fill-filed" when StartsWithToken("BOARD_FILL_FILED") =>
-                TypedFiledField(tokens, "result") == "refused" && TypedFiledField(tokens, "terminal") == "false"
+                StructuredField(tokens, "result") == "refused" && StructuredField(tokens, "terminal") == "false"
                     ? null : Decision,
             _ => null
         };
@@ -154,18 +161,42 @@ internal static class ConductEventOperatorClassifier
         return fileable;
     }
 
-    private static string? TypedFiledField(string[] tokens, string name)
+    private static bool IsAuthorEligibleEscalation(string[] tokens)
+    {
+        if (tokens.Length < 5 || !tokens[1].StartsWith("goal=", StringComparison.Ordinal)
+            || tokens[2] != "result=escalated" || tokens[3] != "state=AwaitingHumanInput")
+            return false;
+
+        var eligible = false;
+        for (var index = 4; index < tokens.Length; index++)
+        {
+            var token = tokens[index];
+            if (token.StartsWith("reason=", StringComparison.Ordinal) ||
+                token.StartsWith("decision=", StringComparison.Ordinal))
+                break;
+            if (token.StartsWith("slot=", StringComparison.Ordinal))
+                continue;
+            if (eligible || token != "author-eligible=true")
+                return false;
+            eligible = true;
+        }
+        return eligible;
+    }
+
+    private static string? StructuredField(string[] tokens, string name, int start = 1)
     {
         var prefix = name + "=";
         string? value = null;
-        for (var index = 1; index < tokens.Length; index++)
+        for (var index = start; index < tokens.Length; index++)
         {
             var token = tokens[index];
             if (token.StartsWith("reason=", StringComparison.Ordinal))
                 break;
-            if (!token.StartsWith(prefix, StringComparison.Ordinal))
+            if (token.Equals(name, StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (!token.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (value is not null)
+            if (value is not null || !token.StartsWith(prefix, StringComparison.Ordinal))
                 return null;
             value = token[prefix.Length..];
         }
