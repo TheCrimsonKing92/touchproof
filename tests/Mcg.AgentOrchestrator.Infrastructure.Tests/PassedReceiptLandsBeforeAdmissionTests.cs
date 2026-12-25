@@ -4,8 +4,6 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-[Xunit.Collection(TestCollections.DotnetBuildSlots)]
-[Xunit.Trait("Isolation", "DotnetBuildSlots")]
 public sealed class PassedReceiptLandsBeforeAdmissionTests : AcceptanceCohortWorkflowTests
 {
     [Fact]
@@ -203,8 +201,8 @@ public sealed class PassedReceiptLandsBeforeAdmissionTests : AcceptanceCohortWor
             "tests/Mcg.AgentOrchestrator.Core.Tests/ReceiptFirst.cs",
             "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ReceiptSecond.cs",
             "tests/Mcg.AgentOrchestrator.Dashboard.Tests/ReceiptThird.cs",
-            "src/Mcg.AgentOrchestrator.App/Orchestration/ReceiptFourth.cs",
-            "src/Mcg.AgentOrchestrator.Infrastructure/ReceiptFifth.cs"
+            "tests/Mcg.AgentOrchestrator.Core.Tests/ReceiptFourth.cs",
+            "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ReceiptFifth.cs"
         };
         var goals = Enumerable.Range(0, count)
             .Select(index => CreateCompletedGoal(kernel, $"{label} {index}", repo)).ToArray();
