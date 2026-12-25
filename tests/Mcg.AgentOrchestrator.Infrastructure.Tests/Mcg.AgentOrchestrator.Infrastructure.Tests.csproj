@@ -18,6 +18,7 @@
     <!-- The structural-marker parity test reflects over these sibling test assemblies. Nested projects check their own. -->
     <ProjectReference Include="..\Mcg.AgentOrchestrator.Core.Tests\Mcg.AgentOrchestrator.Core.Tests.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Mcg.TestAnalyzers.Tests\Mcg.TestAnalyzers.Tests.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="Conductor\Mcg.AgentOrchestrator.Infrastructure.Conductor.Tests.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\IsolatedDotnetProbe\Mcg.AgentOrchestrator.IsolatedDotnetProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\RealProcessShardProbe\Mcg.AgentOrchestrator.RealProcessShardProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="Fixtures\ConsoleIoProbe\Mcg.AgentOrchestrator.ConsoleIoProbe.csproj" />
@@ -47,6 +48,7 @@
           Link="timeout-stack-tool/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Remove="Conductor\**\*.cs" />
     <Compile Remove="Cli\**\*.cs" />
     <Compile Remove="Acceptance\**\*.cs" />
     <Compile Remove="Execution\**\*.cs" />
@@ -60,6 +62,9 @@
     <Compile Remove="Fixtures\SupervisorLaunchProbe\**\*.cs" />
     <Compile Remove="Fixtures\WorktreeSerializationProbe\**\*.cs" />
     <Compile Remove="Fixtures\LaunchBenchmarkHelper\**\*.cs" />
+    <Compile Include="Conductor\DotnetBuildSlotsCollection.cs" />
+    <Compile Include="Conductor\DotnetBuildSlotsHostOnlyCollection.cs" />
+    <Compile Include="Conductor\IsolatedProcessSpawningCollection.cs" />
     <Compile Include="StorageRetention\FixtureRootedStorageHealthWriter.cs" />
     <Compile Include="Fixtures\SupervisorLaunchProbe\ProcessImagePathResolver.cs" />
     <Compile Include="Fixtures\SupervisorLaunchProbe\ConductorStartCallerProbe.cs" />

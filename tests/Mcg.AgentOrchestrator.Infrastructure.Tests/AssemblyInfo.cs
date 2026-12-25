@@ -20,10 +20,6 @@ public sealed class TrxCoherenceCacheCollection;
 [Xunit.CollectionDefinition(TestCollections.ChaosGateGit, DisableParallelization = true)]
 public sealed class ChaosGateGitCollection;
 
-// Dotnet build-slot tests share a run-scoped isolated root so they never touch the host slot lanes.
-[Xunit.CollectionDefinition(TestCollections.DotnetBuildSlots, DisableParallelization = true)]
-public sealed class DotnetBuildSlotsCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
-
 internal sealed class DotnetBuildLeaseCensusFixture : IDisposable
 {
     private readonly string? resultsDirectory;
@@ -71,9 +67,6 @@ internal sealed class DotnetBuildLeaseCensusTestActivity : BeforeAfterTestAttrib
     public override void Before(MethodInfo methodUnderTest, IXunitTest test) =>
         DotnetBuildLeaseCensusFixture.ActiveRecorder?.MarkExecuted(Xunit.TestContext.Current.TestClass?.TestClassName);
 }
-
-[Xunit.CollectionDefinition("DotnetBuildSlotsHostOnly", DisableParallelization = true)]
-public sealed class DotnetBuildSlotsHostOnlyCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
 
 // Environment-manager facts own per-test storage roots. Static-hook facts also assert the
 // process-wide held-lease count, so they cannot overlap any collection that acquires a build lease.
@@ -164,7 +157,4 @@ public sealed class ProcessSpawningHostBoundCollection : Xunit.ICollectionFixtur
 [ProcessLocalTestCollection("Thread-pool saturation and test hooks are process-local; child environments and scratch roots are isolated, with no nested builds.")]
 public sealed class ProcessSpawningProcessLocalCollection;
 
-// Process-spawning tests that only need the isolated dotnet root may overlap other collections.
-[Xunit.CollectionDefinition("IsolatedProcessSpawning")]
-public sealed class IsolatedProcessSpawningCollection : Xunit.ICollectionFixture<IsolatedDotnetRootFixture>;
 // Extracted modules own their remaining collection definitions.

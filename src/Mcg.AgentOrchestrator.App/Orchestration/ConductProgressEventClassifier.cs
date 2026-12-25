@@ -22,6 +22,7 @@ internal static class ConductProgressEventClassifier
             ConductorUnappliedExitWatch.EventName => "exit-unapplied",
             ProjectIdleStopMonitor.EventName => ProjectIdleStopMonitor.EventKind,
             "GOAL" => ClassifyGoalEvent(line),
+            ConductRoutineRollup.Event => ConductRoutineRollup.EventKind,
             "GOAL_STALLED" => "goal-stalled",
             "GOAL_LEFT_WORKING_SET" => "goal-left-working-set",
             "LOCK" => "lock-blocker",

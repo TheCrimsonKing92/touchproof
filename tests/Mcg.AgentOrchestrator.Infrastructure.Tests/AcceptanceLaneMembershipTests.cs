@@ -64,8 +64,10 @@ public sealed class AcceptanceLaneMembershipTests
         var plan = AcceptanceInfrastructureLaneResolver.ResolveIdentity(settings, repository);
         var hostLanes = plan.Lanes.Where(lane =>
             lane.Name.StartsWith(DotnetBuildSlotsHostOnlyClassificationTests.HostOnly + " ", StringComparison.Ordinal)).ToArray();
+        var rootAssembly = typeof(AcceptanceLaneMembershipTests).Assembly;
         var retained = rows.Where(row => row.Verdict is DotnetBuildSlotsHostOnlyClassificationTests.BreakawayRequired
                 or DotnetBuildSlotsHostOnlyClassificationTests.HostToolRequired)
+            .Where(row => rootAssembly.GetType(row.CurrentClass) is not null)
             .ToLookup(row => row.CurrentClass, StringComparer.Ordinal);
         var members = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(settings, repository)
             .Where(test => AcceptanceLaneMembership.LanesIncluding(hostLanes, test.FullName).Count > 0)

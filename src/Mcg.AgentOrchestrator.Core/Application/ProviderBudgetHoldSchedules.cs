@@ -95,12 +95,16 @@ public static class ProviderBudgetHoldSchedules
     internal static bool MatchesGeneration(ProviderHoldBindingHistory history, ProviderHoldBindingHistory.Note? note,
         TaskDispatchRecord dispatch, DateTimeOffset? asOf)
     {
-        var reset = history.LatestReset(asOf);
-        var marker = ParseMarker(note);
+        return MatchesGeneration(history.LatestReset(asOf), ParseMarker(note), note?.Event.OccurredAt, dispatch.DispatchedAt);
+    }
+
+    internal static bool MatchesGeneration(ResetGeneration? reset, ProbeMarker? marker,
+        DateTimeOffset? markedAt, DateTimeOffset started)
+    {
         if (reset is null) return marker?.ResetIntentId is null;
-        if (dispatch.DispatchedAt < reset.AppliedAt || dispatch.DispatchedAt < reset.Marker.ResetAt) return false;
+        if (started < reset.AppliedAt || started < reset.Marker.ResetAt) return false;
         return marker is null || marker.ResetIntentId == reset.Marker.IntentId ||
-            marker.ResetIntentId is null && note!.Event.OccurredAt > reset.AppliedAt;
+            marker.ResetIntentId is null && markedAt > reset.AppliedAt;
     }
 
     public static bool IsStaleProbeResult(IEnumerable<Goal> goals, string bindingKey, TaskSpec task,
@@ -148,7 +152,7 @@ public static class ProviderBudgetHoldSchedules
         return matched;
     }
 
-    private static bool InvalidatesProbeReservation(ProgressEvent evt, TaskId? taskId) =>
+    internal static bool InvalidatesProbeReservation(ProgressEvent evt, TaskId? taskId) =>
         evt.TaskId == taskId && evt.Kind is ProgressKind.TaskRedelegated or ProgressKind.ProviderHoldSubstituted or
             ProgressKind.ProviderCapabilitySubstituted or ProgressKind.TaskCancelled;
 
@@ -402,8 +406,6 @@ public static class ProviderBudgetHoldSchedules
         if (reset?.AppliedAt < firstExhaustion) reset = null;
         standaloneHistory = standaloneHistory.Where(item => TryParseStandaloneResult(item.Event, out var result) &&
             result.PlacedAt >= firstExhaustion).ToArray();
-        var standalone = standaloneHistory.Where(item => TryParseStandaloneResult(item.Event, out var result) &&
-            IsApplicable(result, reset)).ToArray();
         var probes = notes.Where(item => TryParseProbe(item.Event, out var marker) && SameBinding(marker.BindingKey, hold.BindingKey))
             .OrderBy(item => item.Event.OccurredAt).ToArray();
         var latestProbe = probes.LastOrDefault();
@@ -426,6 +428,39 @@ public static class ProviderBudgetHoldSchedules
         var k = currentHolds.Count(item => scheduleHolds.Contains(item) && (reset is null ||
                 item.Dispatch!.DispatchedAt >= reset.AppliedAt && item.Dispatch.DispatchedAt >= reset.Marker.ResetAt &&
                 InCurrentGeneration(item)));
+        var inFlight = latestProbe is not null && dispatches.Any(item => item.Dispatch.DispatchedAt >= latestProbe.Event.OccurredAt &&
+            !history.ObservationsByAttempt.Contains((item.Task, item.Dispatch)));
+
+        (GoalId?, TaskId?) Reservation(DateTimeOffset next)
+        {
+            if (latestProbe?.Event is { } probeEvent && TryParseProbe(probeEvent, out var probeMarker) && probeMarker.Due == next &&
+                probeMarker.ResetIntentId == reset?.Marker.IntentId &&
+                !dispatches.Any(item => item.Dispatch.DispatchedAt >= probeEvent.OccurredAt) &&
+                !latestProbe.Goal.IsTerminal &&
+                latestProbe.Goal.Tasks.Any(task => task.Id == probeEvent.TaskId && task.Status == WorkTaskStatus.Assigned && task.AssignedAgentId is not null) &&
+                !latestProbe.Goal.Timeline.Skip(latestProbe.Index + 1).Any(evt => InvalidatesProbeReservation(evt, probeEvent.TaskId)))
+                return (latestProbe.Goal.Id, probeEvent.TaskId);
+            return (null, null);
+        }
+
+        return FinishSchedule(hold, reset, k, completedProbes.Select(item => item.CompletedAt).ToArray(),
+            standaloneHistory.Select(item =>
+            {
+                TryParseStandaloneResult(item.Event, out var result);
+                return (item.Event.OccurredAt, result);
+            }).ToArray(),
+            probeResults.Select(item => (item.Verification.CompletedAt, item.Evidence.Kind)),
+            held.Select(item => (item.Verification.CompletedAt, item.Evidence.Kind)), inFlight, Reservation);
+    }
+
+    internal static ProviderBudgetHoldSchedule FinishSchedule(ProviderBudgetExhaustionHold hold,
+        ResetGeneration? reset, int k, DateTimeOffset[] completedProbes,
+        (DateTimeOffset At, StandaloneResult Result)[] standaloneHistory,
+        IEnumerable<(DateTimeOffset At, ProviderFailureKind Kind)> probeResults,
+        IEnumerable<(DateTimeOffset At, ProviderFailureKind Kind)> held, bool inFlight,
+        Func<DateTimeOffset, (GoalId?, TaskId?)> reservation)
+    {
+        var standalone = standaloneHistory.Where(item => IsApplicable(item.Result, reset)).ToArray();
         var attempt = (reset is null ? Math.Max(1, k) : 1 + k) + completedProbes.Length + standalone.Length;
         DateTimeOffset? resetAt = null;
         var source = "backoff";
@@ -434,62 +469,45 @@ public static class ProviderBudgetHoldSchedules
             resetAt = reset.Marker.ResetAt;
             source = "operator";
         }
-        var refreshed = standalone.Select(item =>
-        {
-            TryParseStandaloneResult(item.Event, out var check);
-            return check;
-        }).LastOrDefault(check => check.Outcome == "exhausted" && check.StartedAt >= hold.PlacedAt);
+        var refreshed = standalone.Select(item => item.Result).LastOrDefault(check => check.Outcome == "exhausted" && check.StartedAt >= hold.PlacedAt);
         var providerReset = refreshed is null ? hold.ProviderResetAt : refreshed.ProviderResetAt;
         if (reset is null && providerReset is { } parsed)
         {
             resetAt = parsed;
             source = "parsed";
         }
-        var latestCompletion = completedProbes.Select(verification => verification.CompletedAt)
-            .Concat(standalone.Select(item => item.Event.OccurredAt)).Append(hold.PlacedAt).Max();
+        var latestCompletion = completedProbes
+            .Concat(standalone.Select(item => item.At)).Append(hold.PlacedAt).Max();
         var next = completedProbes.Length == 0 && standalone.Length == 0 && (reset is null || k == 0) && resetAt is { } known
             ? (known < hold.PlacedAt ? hold.PlacedAt : known) :
             latestCompletion.AddMinutes(Math.Min(30 * Math.Pow(2, Math.Min(attempt - 1, 4)), 360)).ToUniversalTime();
         if (reset is null && providerReset is { } earliest && earliest > next) next = earliest;
-        var inFlight = latestProbe is not null && dispatches.Any(item => item.Dispatch.DispatchedAt >= latestProbe.Event.OccurredAt &&
-            !history.ObservationsByAttempt.Contains((item.Task, item.Dispatch)));
-        GoalId? admittedGoal = null;
-        TaskId? admittedTask = null;
-        if (latestProbe?.Event is { } probeEvent && TryParseProbe(probeEvent, out var probeMarker) && probeMarker.Due == next &&
-            probeMarker.ResetIntentId == reset?.Marker.IntentId &&
-            !dispatches.Any(item => item.Dispatch.DispatchedAt >= probeEvent.OccurredAt) &&
-            !latestProbe.Goal.IsTerminal &&
-            latestProbe.Goal.Tasks.Any(task => task.Id == probeEvent.TaskId && task.Status == WorkTaskStatus.Assigned && task.AssignedAgentId is not null) &&
-            !latestProbe.Goal.Timeline.Skip(latestProbe.Index + 1).Any(evt => InvalidatesProbeReservation(evt, probeEvent.TaskId)))
-        {
-            admittedGoal = latestProbe.Goal.Id;
-            admittedTask = probeEvent.TaskId;
-        }
+        var (admittedGoal, admittedTask) = reservation(next);
         var diagnosticChecks = probeResults.Select(item =>
-            (At: item.Verification.CompletedAt, Outcome: ProviderHoldEvidence.Read(item.Verification).Kind switch
+            (At: item.At, Outcome: item.Kind switch
             {
                 ProviderFailureKind.BudgetExhausted => "exhausted",
                 ProviderFailureKind.AuthenticationRequired => "authentication-required",
                 _ => "inconclusive"
             })).Concat(standaloneHistory.Select(item =>
             {
-                TryParseStandaloneResult(item.Event, out var check);
-                return (At: item.Event.OccurredAt, Outcome: check.Outcome == "failed" ? "inconclusive" : check.Outcome);
+                var check = item.Result;
+                return (At: item.At, Outcome: check.Outcome == "failed" ? "inconclusive" : check.Outcome);
             })).OrderBy(item => item.At).ToArray();
         var lastOutcome = inFlight ? "running" : diagnosticChecks.LastOrDefault().Outcome ?? "none";
         var actionable = held
-            .Select(item => (At: item.Verification.CompletedAt, Kind: ProviderHoldEvidence.Read(item.Verification).Kind))
+            .Select(item => (At: item.At, Kind: item.Kind))
             .Concat(standaloneHistory.Select(item =>
             {
-                TryParseStandaloneResult(item.Event, out var result);
-                return (At: item.Event.OccurredAt, Kind: result.FailureKind);
+                var result = item.Result;
+                return (At: item.At, Kind: result.FailureKind);
             }).Where(item => item.Kind != ProviderFailureKind.Unknown)).MaxBy(item => item.At);
         return new(hold, attempt, resetAt, source, next, inFlight, admittedGoal, admittedTask, lastOutcome)
         {
             LastProbeAt = diagnosticChecks.Length > 0 ? diagnosticChecks[^1].At : hold.PlacedAt,
             ProviderResetAt = providerReset,
             QuotaConfirmedByProbe = standaloneHistory.Any(item =>
-                TryParseStandaloneResult(item.Event, out var check) && check.Outcome == "exhausted"),
+                item.Result.Outcome == "exhausted"),
             ResetIntentId = reset?.Marker.IntentId,
             LastActionableFailure = actionable.Kind, LastActionableFailureAt = actionable.At
         };

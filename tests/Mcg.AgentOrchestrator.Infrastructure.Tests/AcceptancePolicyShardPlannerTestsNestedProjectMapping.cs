@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: pure planner inputs and read-only topology; no ambient state changes.
@@ -61,6 +62,10 @@ public sealed class AcceptancePolicyShardPlannerTestsNestedProjectMapping
     [Theory]
     [MemberData(nameof(ProjectMappings))]
     public void BuildPolicyShardPlan_ProjectOwnDirectory_NamesOnlyThatProject(
+        string project, string expectedLabel) =>
+        AssertProjectDirectoryMapping(project, expectedLabel);
+
+    private static void AssertProjectDirectoryMapping(
         string project, string expectedLabel)
     {
         var directory = project[..(project.LastIndexOf('/') + 1)];
@@ -80,7 +85,10 @@ public sealed class AcceptancePolicyShardPlannerTestsNestedProjectMapping
         var table = AcceptancePolicyShardPlanner.ProjectTopology;
         Assert.NotEmpty(table);
 
-        var declaredProjects = ProjectMappings.Select(row => (string)row[0]).ToArray();
+        // Exercise the proof batch here to preserve the existing discovered theory names.
+        const string conductor = DeclaredTestProjectCatalog.ConductorPath;
+        AssertProjectDirectoryMapping(conductor, "Infrastructure.Conductor.Tests");
+        var declaredProjects = ProjectMappings.Select(row => (string)row[0]).Append(conductor).ToArray();
         var declaredKeys = declaredProjects.ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.Equal(declaredProjects.Length, declaredKeys.Count);
         Assert.Empty(table.Keys.Except(declaredKeys, StringComparer.OrdinalIgnoreCase));

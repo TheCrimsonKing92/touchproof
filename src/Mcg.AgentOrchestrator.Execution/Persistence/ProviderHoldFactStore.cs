@@ -6,7 +6,7 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class ProviderHoldFactStore
 {
-    internal const int FormatVersion = 1;
+    internal const int FormatVersion = 2;
 
     internal sealed record Result(Dictionary<string, ProviderHoldFacts> Facts,
         HashSet<string> Missing, HashSet<string> Stale);
@@ -65,10 +65,10 @@ internal static class ProviderHoldFactStore
         try
         {
             var row = JsonSerializer.Deserialize<ProviderHoldFacts>(json);
-            // Version 1 uses a fixed canonical encoding. Reject omitted fields even when
+            // Version 2 uses a fixed canonical encoding. Reject omitted fields even when
             // the serializer could silently supply their default value.
             if (row?.GoalId == id && !row.Exhaustions.IsDefault && !row.SeedAttempts.IsDefault &&
-                !row.RecoveryAttempts.IsDefault &&
+                !row.RecoveryAttempts.IsDefault && row.Schedule is not null && row.Schedule.IsComplete() &&
                 row.Exhaustions.All(item => item is { TaskId: not null, Provider: not null, WorkerName: not null,
                     Kind: ProviderFailureKind.BudgetExhausted or ProviderFailureKind.AuthenticationRequired,
                     OutcomeRule: not null }) &&

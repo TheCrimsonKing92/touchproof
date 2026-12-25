@@ -101,6 +101,7 @@ internal static class ConductEventOperatorClassifier
             ConductorJudgeSuspensionEvent.Kind when StartsWithToken(ConductorJudgeSuspensionEvent.Token) => Decision,
             "failure-clusters" when StartsWithToken("FAILURE_CLUSTERS_DAILY") => Outcome,
             "acceptance" when HasToken("result=passed") => Outcome,
+            ConductRoutineRollup.EventKind when StartsWithToken(ConductRoutineRollup.Event) => Outcome,
             "canary-gate" when HasToken("result=passed") => Outcome,
             "acceptance-cohort" when (detail.StartsWith("ACCEPTANCE_COHORT ", StringComparison.Ordinal)
                 && HasToken("outcome=passed"))
