@@ -11,6 +11,8 @@ internal static class IdenticalEvidenceRelaunchGuard
         PreReviewEvidenceRelaunchProvenance proposed,
         Goal goal) =>
         previous is { SameBranchHead: true, SameFocusedEvidenceRequest: true } &&
+        // A queued request must recheck its permit until it acquires a slot.
+        proposed.PriorAttemptOutcome != ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot &&
         proposed is { SameBranchHead: true, SameFocusedEvidenceRequest: true,
             PriorResultClass: not PreReviewEvidencePriorResultClass.Passed } &&
         !StartsUnstartedBaselineEpisode(goal, proposed);
