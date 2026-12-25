@@ -210,6 +210,7 @@ public sealed class BoundNotificationModelTests(ITestOutputHelper output) : Cond
         Assert.Equal("source-recovered", resolved.Resolution);
         fixture.Observe(13);
         fixture.Observe(24);
+        Assert.True(fixture.IntentSeenBeforeAppend);
         var items = await fixture.Store.ListAsync();
         Assert.Equal(2, items.Count);
         var second = Assert.Single(items, item => item.Id != first.Id);
@@ -251,12 +252,14 @@ public sealed class BoundNotificationModelTests(ITestOutputHelper output) : Cond
 
         internal void Observe(int minutes, ICollaborationItemStore? store = null, bool recovered = false)
         {
+            IntentSeenBeforeAppend = false;
             var driver = MakeDriver();
             driver.HoldEscalationEventWriter = Timeline();
             var writer = new ConductEventLogWriter(ConductPath, utcNow: () => Start, beforeAppendCommit: () =>
             {
                 Attempts++;
-                var item = Store.ListAsync().GetAwaiter().GetResult().Single();
+                var item = Store.ListAsync().GetAwaiter().GetResult()
+                    .Single(item => item.Status == CollaborationItemStatus.Raised);
                 IntentSeenBeforeAppend = Read(item) is { State: State.Pending, Undelivered: true };
                 if (FailConduct) throw new IOException("Conduct unavailable");
             });
