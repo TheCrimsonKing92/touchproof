@@ -150,10 +150,12 @@ public sealed class PartialNegativeControlResumeTests
     {
         using var fixture = new Fixture();
         fixture.Run(true);
-        fixture.Run(false, "candidate-red", disableContinuation: true);
+        var prior = fixture.Run(false, "candidate-red", disableContinuation: true);
         Assert.False(fixture.LastEvidence!.Passed);
-        fixture.Run(false);
-        Assert.Equal(3, fixture.CandidateCalls);
+        var reused = fixture.Run(false);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Failed, reused.Outcome);
+        Assert.Equal($"identical-relaunch-reused prior_attempt={prior.AttemptId}", reused.Detail);
+        Assert.Equal(2, fixture.CandidateCalls);
         fixture.AssertRestored();
     }
 
