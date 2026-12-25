@@ -366,6 +366,15 @@ internal sealed class MainFullVerificationCoordinator(
             using var admission = _attempts.TryAcquireAdmission();
             if (admission is not null) PollCore();
         }
+
+        try
+        {
+            gateEvidence?.RecordRoutineWindowsAsync(clock()).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            progress($"GATE_EVIDENCE_OUTCOME result=failed path=routine detail={OneLine(ex.Message)}");
+        }
     }
 
     private void PollCore()
