@@ -120,7 +120,7 @@ internal sealed class OwnerQuestionReadModel(
                 if (item.GoalId is not null &&
                     item.CorrelationKey?.StartsWith(StalledEvidenceWaitAttention.Prefix, StringComparison.Ordinal) == true)
                 {
-                    if (goals.GetValueOrDefault(item.GoalId) == GoalStatus.Verified)
+                    if (StalledEvidenceWaitAttention.HoldsStalledWait(goals.GetValueOrDefault(item.GoalId)))
                         candidates.Add(new OwnerQuestionCandidate(new OwnerQuestion(item.Id, item.GoalId,
                             OwnerQuestionKind.PassedGateHold, item.Body, CanAnswer: false), item.RaisedAt));
                     continue;

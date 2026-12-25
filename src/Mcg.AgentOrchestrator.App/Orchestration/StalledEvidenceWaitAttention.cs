@@ -8,13 +8,16 @@ internal sealed class StalledEvidenceWaitAttention(
 {
     internal const string Prefix = "stalled-evidence-wait:";
 
+    internal static bool HoldsStalledWait(GoalStatus status) =>
+        status is GoalStatus.Verified or GoalStatus.WaitingForHuman or GoalStatus.AcceptanceFailed;
+
     internal void ReconcileAll(IEnumerable<Goal> goals)
     {
         var open = store.GetAttentionQueueSummaryAsync().GetAwaiter().GetResult()
             .Where(item => !CollaborationItemLifecycle.IsTerminal(item.Status) &&
                 item.CorrelationKey?.StartsWith(Prefix, StringComparison.Ordinal) == true)
             .Select(item => item.GoalId).ToHashSet(StringComparer.Ordinal);
-        foreach (var goal in goals.Where(goal => goal.Status == GoalStatus.Verified || open.Contains(goal.Id.Value)))
+        foreach (var goal in goals.Where(goal => HoldsStalledWait(goal.Status) || open.Contains(goal.Id.Value)))
             PassedGateHoldFaultIsolation.Run(goal, "reconcile-stalled-evidence-wait-attention", () => Reconcile(goal));
     }
 
@@ -47,7 +50,7 @@ internal sealed class StalledEvidenceWaitAttention(
     private static (HumanInputRequest Wait, string Owner, TaskSpec Task)? FindStall(
         Goal goal, IReadOnlyList<HumanInputRequest> requests)
     {
-        if (goal.Status != GoalStatus.Verified ||
+        if (!HoldsStalledWait(goal.Status) ||
             GroupedAdmissionLandingHold.FindBlockingWait(requests, goal) is not { } wait ||
             wait.Kind != HumanWaitKind.ProspectiveAcceptanceEvidence ||
             !string.Equals(wait.PlannerEvidence?.Availability, "post-implementation", StringComparison.OrdinalIgnoreCase))
