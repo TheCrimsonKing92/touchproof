@@ -484,7 +484,8 @@ internal static class FindingRoundBatchCoordinator
 
     internal static void CheckpointFailedAttemptRun(ConductorDriver driver, Goal goal, TaskSpec task,
         FindingEvidenceBatch batch, string candidate, string basis, string receiptId,
-        FindingEvidenceNotHonouredReason reason, ConductorParallelAcceptanceAttempt attempt, string? membership = null)
+        FindingEvidenceNotHonouredReason reason, ConductorParallelAcceptanceAttempt attempt, string? membership = null,
+        FocusedEvidenceRunResult? evidence = null)
     {
         var marker = $"{FailedAttemptRunPrefix}{attempt.AttemptId};";
         lock (goal)
@@ -495,8 +496,29 @@ internal static class FindingRoundBatchCoordinator
             membership ??= $"{FailedAttemptMembersPrefix}{JsonSerializer.Serialize(FailedAttemptMembers(batch))}";
             driver._checkpointFindingEvidenceRun(goal.Id, task.Id,
                 $"{marker} finding_id={batch.Findings[0].StableId}; candidate_sha={candidate}; " +
-                $"receipt_id={receiptId}; execution_basis={basis}{membership}; reason={FindingEvidenceNotHonouredReasonJsonConverter.ToWireValue(reason)};");
+                $"receipt_id={receiptId}; execution_basis={basis}{membership}; reason={FindingEvidenceNotHonouredReasonJsonConverter.ToWireValue(reason)};" +
+                TimeoutCheckpointFields(evidence));
         }
+    }
+
+    internal const string TimeoutMarker = " timeout=acceptance-check-timeout; ";
+
+    internal static string TimeoutCheckpointFields(FocusedEvidenceRunResult? evidence)
+    {
+        if (evidence is null) return string.Empty;
+        var timeout = evidence.Checks.Concat((evidence.Arms ?? []).SelectMany(arm => arm.Checks))
+            .FirstOrDefault(check => check.Name.StartsWith("acceptance-check-timeout:", StringComparison.Ordinal));
+        if (timeout is null) return string.Empty;
+
+        var tokens = timeout.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string Measurement(string prefix)
+        {
+            var value = tokens.FirstOrDefault(token => token.StartsWith(prefix, StringComparison.Ordinal))?[prefix.Length..];
+            return !string.IsNullOrEmpty(value) && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or ',' or ':')
+                ? value : "unreported";
+        }
+
+        return $"{TimeoutMarker}budget={Measurement("budget=")} elapsed={Measurement("elapsed=")};";
     }
 
     private static FindingRoundBatchAccounting.Member[] FailedAttemptMembers(FindingEvidenceBatch batch) =>
@@ -635,6 +657,9 @@ internal static class FindingRoundBatchCoordinator
         FindingEvidenceBatch batch, string kind, string? receiptId, string? reason = null)
     {
         var identity = new FindingEvidenceBatchIdentity(task.Id, candidate, round, basis);
+        if (kind == "unavailable" && receiptId is not null &&
+            FindingRoundBatchSchedule.ReadTimeoutCause(goal.Timeline, task.Id, receiptId) is { } cause)
+            reason = $"{reason} {cause}";
         foreach (var member in batch.Members)
             FindingRoundBatchAccounting.Record(goal, identity,
                 new(identity.Key, kind, member.Identity, member.Findings.Select(finding => finding.StableId).ToArray(), receiptId,

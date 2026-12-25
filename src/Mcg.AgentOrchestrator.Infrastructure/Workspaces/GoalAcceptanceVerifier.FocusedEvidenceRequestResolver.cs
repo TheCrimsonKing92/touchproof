@@ -213,10 +213,10 @@ internal static partial class FocusedEvidenceRequestResolver
         }
 
         var budget = MeasureFocusedEvidenceBudget(worktreePath, validated, totalTargets);
-        var manifestChecks = new FocusedEvidenceManifestChecks(engineSettings, worktreePath);
+        var manifestChecks = new FocusedEvidenceManifestChecks(engineSettings, worktreePath,
+            AcceptanceClassDurationHistoryStore.ReadMaximumObservations(worktreePath));
         var built = planned.Select(item => manifestChecks.Create(
             item, budget.For(item.Project, item.SelectionFilters), budget.TargetCount)).ToArray();
-
         var targetToChecks = planned
             .SelectMany((item, index) => item.Targets.Select(target => (Target: target, CheckName: built[index].Name)))
             .GroupBy(item => item.Target, StringComparer.Ordinal)
