@@ -38,15 +38,26 @@ internal static class ExperimentHostPreconditionReading
         }
     }
 
-    internal static string? Unmet(string id, IReadOnlyList<ExperimentHostPrecondition> conditions,
+    internal static string? Unmet(ExperimentRecord record, IReadOnlyList<ExperimentHostPrecondition> conditions,
         ExperimentHostLedgers ledgers, DateTimeOffset since, DateTimeOffset until)
     {
         var summaries = new Dictionary<string, ExperimentGateHostSummary>(StringComparer.Ordinal);
         foreach (var row in ledgers.HostSummaries ?? []) summaries[row.GateAttemptId] = row;
 
+        var baseline = record.Spec.Baseline;
         foreach (var condition in conditions)
         {
-            var values = ExperimentAlternatingGateReading.SelectedGates(id, ledgers, since, until, condition.Arm)
+            var gates = baseline.Kind switch
+            {
+                ExperimentBaselineKind.AlternatingGates =>
+                    ExperimentAlternatingGateReading.SelectedGates(record.Id, ledgers, since, until, condition.Arm),
+                ExperimentBaselineKind.BeforeAfterWindow when condition.Arm == "before" =>
+                    ledgers.CompletedGates(baseline.Since!.Value, since, baseline.MinGateSeconds),
+                ExperimentBaselineKind.BeforeAfterWindow when condition.Arm == "after" =>
+                    ledgers.CompletedGates(since, until, baseline.MinGateSeconds),
+                _ => throw new InvalidDataException("Invalid host precondition baseline or arm.")
+            };
+            var values = gates
                 .Select(gate => gate.GateAttemptId).Where(key => !string.IsNullOrWhiteSpace(key))
                 .Distinct(StringComparer.Ordinal)
                 .Select(key => summaries.GetValueOrDefault(key)?.Measurement(condition))
