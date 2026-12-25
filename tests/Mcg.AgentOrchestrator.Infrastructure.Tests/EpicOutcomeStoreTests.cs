@@ -16,6 +16,27 @@ public sealed class EpicOutcomeStoreTests : IDisposable
         [new("service", "The owner observes the required service behavior", "file-sha256", "owner-receipt")]);
 
     [Fact]
+    public async Task Gate_evidence_round_trips_and_requires_a_known_metric_and_positive_maximum()
+    {
+        var (store, epic) = await Create();
+        var original = Definition();
+        EpicOutcomeContract.Validate(original);
+        Assert.DoesNotContain("gateEvidence", JsonSerializer.Serialize(original, EpicOutcomeContract.JsonOptions));
+        var gate = new EpicOutcomeGateEvidence("full-run-git-launches", 100.5m);
+        EpicOutcomeDefinition Configured(EpicOutcomeGateEvidence settings) => original with
+        {
+            Requirements = [original.Requirements[0] with { GateEvidence = settings }]
+        };
+        foreach (var invalid in new[] { gate with { Maximum = 0 }, gate with { Maximum = -1 }, gate with { MetricName = "unknown" } })
+            Assert.Equal("outcome-requirement-invalid",
+                Assert.Throws<ArgumentException>(() => EpicOutcomeContract.Validate(Configured(invalid))).Message);
+
+        await store.DefineOutcomeAsync(epic.Id, Configured(gate), "define-gate", Owner);
+        var plan = await EpicPlanStore.OpenReadOnly(PathFor("portfolio.db")).LoadAsync(epic.Id);
+        Assert.Equal(gate, Assert.Single(plan.Outcome!.Current!.Requirements).GateEvidence);
+    }
+
+    [Fact]
     public async Task Definition_and_observations_reload_bound_to_version_and_preserve_history()
     {
         var (store, epic) = await Create();

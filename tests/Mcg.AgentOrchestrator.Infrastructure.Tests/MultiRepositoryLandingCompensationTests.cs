@@ -29,7 +29,7 @@ public sealed class MultiRepositoryLandingCompensationTests
         var revert = Assert.Single(failure.CompensatingCommits["crosswalk"]);
         Assert.Equal(revert, FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main"));
         Assert.NotEqual(before, revert);
-        Assert.Equal(crosswalk.Git("rev-parse", before + "^{tree}"), crosswalk.Git("rev-parse", "main^{tree}"));
+        Assert.Equal(crosswalk.ReadTree(before + "^{tree}"), crosswalk.ReadTree("main^{tree}"));
         Assert.Contains("Revert", crosswalk.Git("log", "-1", "--format=%s"));
         Assert.Contains(revert, hold.Reason);
         Assert.Contains(hold.Decision.Facts, fact => fact.Name == "owner" && fact.Value == "operator");
@@ -52,8 +52,8 @@ public sealed class MultiRepositoryLandingCompensationTests
     {
         using var fixture = new MultiRepositoryAcceptanceGateFixture();
         var home = fixture.Repositories.Home;
-        var secondaryBefore = fixture.Repositories.Crosswalk.Git("rev-parse", "main^{tree}");
-        var homeBefore = home.Git("rev-parse", "main^{tree}");
+        var secondaryBefore = fixture.Repositories.Crosswalk.ReadTree("main^{tree}");
+        var homeBefore = home.ReadTree("main^{tree}");
         fixture.HomeLanding = () =>
         {
             var landed = LandingExecutor.Execute(fixture.Repositories.Kernel, fixture.Goal, fixture.Repositories.Workspace);
@@ -68,7 +68,7 @@ public sealed class MultiRepositoryLandingCompensationTests
 
         var failure = new MultiRepositoryLandingRecordStore(fixture.Repositories.Workspace.OrchestratorDirectory).ReadFailure(fixture.Goal.Id)!;
         Assert.Equal(MultiRepositoryLandingFailedHold.Kind, hold.Decision!.DiscriminatingEvidence);
-        Assert.Equal(secondaryBefore, fixture.Repositories.Crosswalk.Git("rev-parse", "main^{tree}"));
+        Assert.Equal(secondaryBefore, fixture.Repositories.Crosswalk.ReadTree("main^{tree}"));
         Assert.Single(failure.CompensatingCommits["crosswalk"]); // Continue even if the newer home repair fails.
         if (conflict)
         {
@@ -80,7 +80,7 @@ public sealed class MultiRepositoryLandingCompensationTests
         {
             Assert.Empty(failure.ManualRepairKeys);
             Assert.Single(failure.CompensatingCommits["default"]);
-            Assert.Equal(homeBefore, home.Git("rev-parse", "main^{tree}"));
+            Assert.Equal(homeBefore, home.ReadTree("main^{tree}"));
         }
         var again = Assert.IsType<ConductorAdvanceOutcome.Held>(fixture.Driver().AdvanceOnce(fixture.Goal,
             ConductorAutonomyPolicy.Conservative).Outcome);
@@ -116,7 +116,7 @@ public sealed class MultiRepositoryLandingCompensationTests
     {
         using var fixture = new MultiRepositoryAcceptanceGateFixture();
         var crosswalk = fixture.Repositories.Crosswalk;
-        var beforeTree = crosswalk.Git("rev-parse", "main^{tree}");
+        var beforeTree = crosswalk.ReadTree("main^{tree}");
         fixture.HomeLanding = () => throw new IOException("home failed");
         var syncs = 0;
         using var git = LandingExecutor.UseGitRunner((root, args) =>
@@ -133,7 +133,7 @@ public sealed class MultiRepositoryLandingCompensationTests
         Assert.Equal(2, syncs);
         var commit = Assert.Single(failure.CompensatingCommits["crosswalk"]);
         Assert.Equal(commit, FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main"));
-        Assert.Equal(beforeTree, crosswalk.Git("rev-parse", "main^{tree}"));
+        Assert.Equal(beforeTree, crosswalk.ReadTree("main^{tree}"));
         Assert.Equal(new[] { "crosswalk" }, failure.ManualRepairKeys);
         Assert.Contains(commit, hold.Reason);
         Assert.Contains("fixture repair checkout sync failed", hold.Reason);

@@ -46,15 +46,16 @@ internal static partial class CliCommandHandlers
                 goalId, goal.Status, goal, LiveDispatches: liveDispatches);
         }
 
-        ProgressEvent? committedEvent = null;
+        IReadOnlyList<ProgressEvent> committedEvents = [];
         if (goal.Status is not (GoalStatus.Completed or GoalStatus.Failed or GoalStatus.Cancelled or GoalStatus.Superseded))
         {
-            committedEvent = StoppedGoalTaskClosure.CloseOpenTasks(kernel, kernel.CancelGoal(goalId, plan.Reason, allowLiveDispatches: true));
+            committedEvents = StoppedGoalTaskClosure.CloseOpenTasks(kernel, kernel.CancelGoal(goalId, plan.Reason, allowLiveDispatches: true));
         }
 
         return new GoalLifecycleTransitionOutcome(
             leaveRunning ? GoalLifecycleTransitionDisposition.AppliedWithLiveDispatches : GoalLifecycleTransitionDisposition.Applied,
-            goalId, goal.Status, goal, committedEvent, LiveDispatches: liveDispatches);
+            goalId, goal.Status, goal, committedEvents.FirstOrDefault(),
+            LiveDispatches: liveDispatches, ClosureEvents: committedEvents);
     }
 
     internal static void RenderGoalAbandonOutcome(
