@@ -269,7 +269,9 @@ internal sealed class ProjectedSoloAcceptanceHolds
                 { Outcome: ConductorAdvanceOutcome.Held or ConductorAdvanceOutcome.Escalated } repair)
         {
             if (repair.Outcome is ConductorAdvanceOutcome.Held
-                { Owner: ConductorHoldOwner.None, Decision.DiscriminatingEvidence: SoloHoldReasons.RepairPending } pending)
+                { Owner: ConductorHoldOwner.None or ConductorHoldOwner.BackgroundAttempt,
+                  Decision.DiscriminatingEvidence: SoloHoldReasons.RepairPending } pending &&
+                !SoloBaselineRepairCoordinator.IsFocusedAttributionWait(pending))
                 repair = repair with { Outcome = pending with { Owner = ConductorHoldOwner.AcceptanceQueue } };
 
             return new(repair, null);

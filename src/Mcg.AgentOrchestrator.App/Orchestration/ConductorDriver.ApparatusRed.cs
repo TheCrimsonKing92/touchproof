@@ -76,9 +76,8 @@ internal sealed partial class ConductorDriver
             acceptance.CheckAttributions,
             acceptance.BaselineAttestation);
         if (missingRequiredReceipt)
-            return MakeResult(goal.Id.Value, goalPrefix, policy, SoloBaselineRepairCoordinator.CreateSoloRepairHold(
-                GoalLifecycleState.Verified, SoloHoldReasons.RepairPending,
-                "The required solo evidence receipt is missing. Focused attribution is pending."));
+            return MakeResult(goal.Id.Value, goalPrefix, policy, SoloBaselineRepairCoordinator.MissingReceiptHold(
+                goal.Id, new(branchHeadSha, mainHeadSha), _soloBaselineRepair));
 
         var excludedSummary = string.Join(
             ", ",

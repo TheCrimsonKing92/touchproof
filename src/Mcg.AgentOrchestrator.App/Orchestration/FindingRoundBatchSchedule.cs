@@ -128,6 +128,8 @@ internal static class FindingRoundBatchSchedule
             // A run-charge checkpoint can survive a restart before the task records the refusal.
             if (ReadPermanentRefusal(batch, runs.Select(run => run.Event), receiptId, executionBasisIdentity) is { } refusal)
                 refusals.Add(refusal);
+            else if (runs.FirstOrDefault(run => TimeoutCause(run.Event.Message) is not null).ReceiptId is { } timedOut)
+                unavailable.Add((batch, runs.Length, timedOut));
             else if (runs.Length >= MaximumCompletedRuns)
                 unavailable.Add((batch, runs.Length, runs[^1].ReceiptId!));
             else executable.Add(batch);
@@ -164,12 +166,16 @@ internal static class FindingRoundBatchSchedule
         foreach (var run in runs)
         {
             if (FailureAttemptId(run.Message) is not { } attemptId ||
-                !run.Message.Contains(marker, StringComparison.Ordinal)) continue;
+                !MatchesRunMarker(run, marker)) continue;
             foreach (var (reason, suffix) in PermanentRunFailureReasons)
                 if (run.Message.EndsWith(suffix, StringComparison.Ordinal)) return new(batch, attemptId, receiptId, reason);
         }
         return null;
     }
+
+    private static bool MatchesRunMarker(ProgressEvent run, string marker) =>
+        run.Kind == ProgressKind.FindingEvidenceRunRecorded &&
+        run.Message.Contains(marker, StringComparison.Ordinal);
 
     private static string? FailureAttemptId(string message)
     {
@@ -233,6 +239,24 @@ internal static class FindingRoundBatchSchedule
         return executed.IsSupersetOf(FindingEvidenceRoundPlanner.ExpandSelections(batch.TypedRequest.Selections));
     }
 
+    private static string? TimeoutCause(string message)
+    {
+        const string marker = FindingRoundBatchCoordinator.TimeoutMarker;
+        if (FailureAttemptId(message) is not { } attempt) return null;
+        var start = message.LastIndexOf(marker, StringComparison.Ordinal);
+        if (start < 0) return null;
+        var reason = message.LastIndexOf("; reason=", StringComparison.Ordinal);
+        if (reason < 0 || message.IndexOf(';', reason + 1) != start - 1) return null;
+        return $"Focused evidence timed out (attempt {attempt}): {message[(start + marker.Length)..]}";
+    }
+
+    internal static string? ReadTimeoutCause(IReadOnlyList<ProgressEvent> timeline, TaskId task, string receiptId)
+    {
+        var marker = $"; receipt_id={receiptId};";
+        return timeline.Where(item => item.TaskId == task && MatchesRunMarker(item, marker))
+            .Select(item => TimeoutCause(item.Message)).FirstOrDefault(cause => cause is not null);
+    }
+
     internal static FailedGoalFindingObservation BuildRunCapDecision(
         Goal goal, TaskSpec requestingTask, FindingEvidenceBatch batch, int count, string receiptId,
         string candidateSha, string findingRoundFingerprint,
@@ -241,6 +265,8 @@ internal static class FindingRoundBatchSchedule
         var text = $"Focused evidence request {batch.Identity} completed {count} runs at candidate {candidateSha} " +
             $"in finding round {findingRoundFingerprint} without a Green receipt or a Developer route; " +
             $"runs={count}; last_receipt_id={receiptId}. No worker was dispatched.";
+        if (ReadTimeoutCause(goal.Timeline, requestingTask.Id, receiptId) is { } cause)
+            text += " " + cause;
         var marker = $"finding-evidence run-cap-escalated; receipt_id={receiptId}; finding_id={batch.Findings[0].StableId};";
         // Keep the escalation one-shot across conductor restarts; later ticks still cannot dispatch.
         var recorded = goal.Timeline.Any(item => item.Kind == ProgressKind.FindingEvidenceRequestRecorded &&

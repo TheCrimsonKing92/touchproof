@@ -114,7 +114,15 @@ internal static class AcceptanceClassDurationHistoryStore
         .ToDictionary(pair => pair.Key, pair => pair.Value.Seconds, StringComparer.Ordinal);
 
     internal static IReadOnlyDictionary<string, MedianObservation> ReadMedianObservations(string worktreePath, int window,
-        out string? failureReason)
+        out string? failureReason) => ReadObservations(worktreePath, window,
+            samples => new MedianObservation(AcceptanceBalancedLanePacker.Median(samples), samples.Length), out failureReason);
+
+    internal static IClassDurationHistory ReadMaximumObservations(string worktreePath) =>
+        new AcceptanceClassDurationHistoryAdapter(ReadObservations(worktreePath,
+            new AcceptanceBalancedLanePoolSettings().HistoryWindow, samples => samples.Max(), out _));
+
+    private static IReadOnlyDictionary<string, T> ReadObservations<T>(string worktreePath, int window,
+        Func<double[], T> summarize, out string? failureReason)
     {
         failureReason = null;
         try
@@ -123,13 +131,13 @@ internal static class AcceptanceClassDurationHistoryStore
                 .ToDictionary(pair => pair.Key, pair =>
                 {
                     var samples = pair.Value.TakeLast(window).Select(sample => sample.Seconds).ToArray();
-                    return new MedianObservation(AcceptanceBalancedLanePacker.Median(samples), samples.Length);
+                    return summarize(samples);
                 }, StringComparer.Ordinal);
         }
         catch (Exception error)
         {
             failureReason = "class-history-read:" + error.GetType().Name;
-            return new Dictionary<string, MedianObservation>(StringComparer.Ordinal);
+            return new Dictionary<string, T>(StringComparer.Ordinal);
         }
     }
 

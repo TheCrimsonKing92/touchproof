@@ -18,7 +18,7 @@ internal static class SoloHoldNextAction
                 ("solo baseline repair", "conductor",
                     "Run the failing tests once on the goal's merge base to decide between a candidate finding and a baseline repair."),
             SoloHoldReasons.RepairPending =>
-                ("solo baseline repair", "conductor", "Wait for the repair or revision-bound check."),
+                ("solo baseline repair", "conductor", "The background attempt must complete the repair or revision-bound check by the recorded deadline."),
             SoloHoldReasons.RepairEvidenceRequired when escalatedAttribution =>
                 ("solo baseline repair", "operator",
                     "Run resolve-attribution <goal-prefix> <inherited|introduced|retired> --text-file <path> --evidence <reference>. " +
