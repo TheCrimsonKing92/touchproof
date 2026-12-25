@@ -5,7 +5,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 internal static class SoloBaselineRepairBrief
 {
     internal static string Build(string identity, string check, string baseline, string? request,
-        string? attempt, IReadOnlyList<SoloAcceptanceArtifact>? baselineArtifacts)
+        string? attempt, IReadOnlyList<SoloAcceptanceArtifact>? baselineArtifacts,
+        IReadOnlyList<string>? coFailingIdentities = null)
     {
         var reproduction = !string.IsNullOrWhiteSpace(attempt) && baselineArtifacts is { Count: > 0 }
             ? $"Use the conductor's attribution attempt {attempt} on main revision {baseline} (the merge base) as reproduction evidence for {identity}. " +
@@ -14,12 +15,20 @@ internal static class SoloBaselineRepairBrief
             : $"No receipt artifacts were recorded for {identity} on revision {baseline}. " +
               $"The Developer attaches reproduction output from request {request}.";
 
-        return $"Repair baseline test failure {identity} in {check} on revision {baseline}. " +
-            $"Reproduce using {request} and make the original exact case pass on the integration branch.\n\n" +
+        var others = (coFailingIdentities ?? []).Where(name => name != identity)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var identities = others.Length == 0 ? identity
+            : string.Join(", ", others.SkipLast(1).Prepend(identity)) + " and " + others[^1];
+        var failure = others.Length == 0 ? "failure" : "failures";
+        var cases = others.Length == 0 ? "case" : "cases";
+        var verb = others.Length == 0 ? "passes" : "pass";
+
+        return $"Repair baseline test {failure} {identities} in {check} on revision {baseline}. " +
+            $"Reproduce using {request} and make the original exact {cases} pass on the integration branch.\n\n" +
             "## Acceptance criteria\n" +
             $"1. {reproduction} Developer owns; Acceptance executes.\n" +
-            $"2. The original exact case {identity} passes on the integration branch. Developer owns; Acceptance executes.\n" +
+            $"2. The original exact {cases} {identities} {verb} on the integration branch. Developer owns; Acceptance executes.\n" +
             $"3. Preserve the original assertions of {identity} unless the brief states a deliberate contract change. Reviewer owns; Reviewer executes.\n" +
-            $"4. The Developer reports the reproduction and post-fix results for {identity}. Developer owns; Acceptance executes.";
+            $"4. The Developer reports the reproduction and post-fix results for {identities}. Developer owns; Acceptance executes.";
     }
 }
