@@ -166,12 +166,16 @@ internal static class FindingRoundBatchSchedule
         foreach (var run in runs)
         {
             if (FailureAttemptId(run.Message) is not { } attemptId ||
-                !run.Message.Contains(marker, StringComparison.Ordinal)) continue;
+                !MatchesRunMarker(run, marker)) continue;
             foreach (var (reason, suffix) in PermanentRunFailureReasons)
                 if (run.Message.EndsWith(suffix, StringComparison.Ordinal)) return new(batch, attemptId, receiptId, reason);
         }
         return null;
     }
+
+    private static bool MatchesRunMarker(ProgressEvent run, string marker) =>
+        run.Kind == ProgressKind.FindingEvidenceRunRecorded &&
+        run.Message.Contains(marker, StringComparison.Ordinal);
 
     private static string? FailureAttemptId(string message)
     {
@@ -249,8 +253,7 @@ internal static class FindingRoundBatchSchedule
     internal static string? ReadTimeoutCause(IReadOnlyList<ProgressEvent> timeline, TaskId task, string receiptId)
     {
         var marker = $"; receipt_id={receiptId};";
-        return timeline.Where(item => item.TaskId == task && item.Kind == ProgressKind.FindingEvidenceRunRecorded &&
-                item.Message.Contains(marker, StringComparison.Ordinal))
+        return timeline.Where(item => item.TaskId == task && MatchesRunMarker(item, marker))
             .Select(item => TimeoutCause(item.Message)).FirstOrDefault(cause => cause is not null);
     }
 
