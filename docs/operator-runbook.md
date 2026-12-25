@@ -23,6 +23,7 @@ Evidence ownership when applying this policy:
 
 This documentation slice is verified by document review, link verification and diff review. It adds no runtime implementation, instrumentation, configuration flag, model call or heavy test suite, and requires no current measurements or future Operator evidence to accept the documentation. Existing review and acceptance gates remain intact.
 
+<a id="provider-connections"></a>
 ## Provider connections
 
 In the full-screen Windows operator console, open **Settings** and use Left or Right to reach **Provider connections**. Use Up or Down to select a profile and **c** to check it. The tab displays the last observation for each context and identifies historical worker evidence. A failed refresh appears alongside the last available observation. Press **r** to reload the configured profiles and stored evidence.
@@ -692,6 +693,7 @@ Known direct-command limitation: [acceptance](cli-reference.md#acceptance-and-ga
 | `escalated at AwaitingClarification` and you want to provide real answers, not dismiss | Spec-refiner or another typed human wait raised design questions with stable request IDs. | `attention show <goal>` lists executable resume commands with stable IDs. Run the displayed `attention answer <goal> <id> <answer>` command verbatim (or replace `<answer>` with `--text-file <path>` for long answers); a globally unique full or short request ID also works without `<goal>`. Then re-run the loop. Use top-level `answer` only when attaching `--gate-deliverable` evidence. |
 | You want two or more goals to advance concurrently | Goals with overlapping file scopes contend for the same worktree paths — running them together produces merge conflicts. | Verify non-overlapping file scopes first. Then intake all goals **before** starting a single `conduct --loop --watch --policy Permissive` — one loop tick advances every eligible goal; the slot cap (5 under Permissive) limits concurrent workers. |
 
+<a id="choose-the-recovery-verb"></a>
 ### Choose the recovery verb by what is wrong
 
 | Verb | Use when | Effect |
@@ -908,6 +910,7 @@ Notes that will save you time:
 
 ---
 
+<a id="stuck-goal-signatures"></a>
 ### Stuck-goal signatures
 
 Use `attention show <goal>` and typed goal/attempt state to identify the signature before acting. Poll each recovery intent with `operator-intent-status <intent-id>` to `Applied`; `Pending` is not delivery evidence. Do not bypass the gate.

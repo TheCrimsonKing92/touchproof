@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -13,6 +12,7 @@ internal static partial class CliCommandHandlers
     internal static bool HandleAttentionAnswer(IReadOnlyList<string> parts, CollaborationItemStore store,
         Func<string, CollaborationItem?, CliExecutionContext> loadContext)
     {
+        parts = AttentionAnswerMetadata.StripAuthorHoldOverride(parts, out var overrideAuthorHold);
         parts = AttentionAnswerMetadata.StripSupersede(parts, out var reason);
         parts = AttentionAnswerMetadata.StripBriefEdits(parts, out var scopeGrant, out var allListed, out var criterionOwnerMapping);
         parts = OperatorIntentSubmissionOutput.StripJsonFlag(parts, out var emitAgentReadEnvelope);
@@ -99,7 +99,7 @@ internal static partial class CliCommandHandlers
         var intent = new OperatorIntentRecord(
             intentId, GetFlagValue(parts, "--idempotency-key") ?? intentId,
             OperatorIntentVerbs.Answer, goal.Id.Value, TaskId: null,
-            JsonSerializer.Serialize(payload, OperatorIntentJson.Options), [],
+            AttentionAnswerMetadata.SerializeForSubmission(context.Workspace, payload, overrideAuthorHold), [],
             attribution.Actor, attribution.Channel, attribution.AuthenticationAssurance,
             DateTimeOffset.UtcNow, ActorKind: attribution.ActorKind);
         IntentOnlyAttentionRoute.EnqueueAnswer(context.Workspace, intent, goal.Id.Value, emitAgentReadEnvelope, waitSeconds);

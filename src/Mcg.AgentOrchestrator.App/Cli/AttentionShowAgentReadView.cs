@@ -13,9 +13,20 @@ internal static class AttentionShowAgentReadView
     internal static string Render(string? goalId, IReadOnlyList<HumanInputRequest> waits,
         IReadOnlyList<CollaborationItem> items, Func<CollaborationItem, string?> clarificationId,
         TimeProvider? time = null, IReadOnlyCollection<Goal>? goals = null, OwnerDecisionRead? decisions = null,
-        IReadOnlyList<PlannerBriefAmendmentRevisionPendingHold>? amendmentHolds = null, int unloadedGateEvidence = 0)
+        IReadOnlyList<PlannerBriefAmendmentRevisionPendingHold>? amendmentHolds = null, int unloadedGateEvidence = 0,
+        ConductorAuthorHoldReader? authorHolds = null)
     {
         var renderTime = PostLandingFollowUpAttention.CaptureRenderTime(time);
+        var reader = authorHolds is { StorePresent: true } ? authorHolds : null;
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        object WithHold(HumanInputRequest wait, object fields)
+        {
+            if (reader is null) return fields;
+            var row = JsonSerializer.SerializeToNode(fields, options)!.AsObject();
+            row["authorHold"] = JsonSerializer.SerializeToNode(
+                reader.Read(wait.GoalId.Value, OperatorAnswerTargetKind.HumanInput, wait.Id.Value), options);
+            return row;
+        }
         var selectedGoals = (goals ?? []).Where(goal => goalId is null || goal.Id.Value == goalId).ToArray();
         var holds = selectedGoals
             .Where(goal => goal.Status is not (GoalStatus.Completed or GoalStatus.Cancelled or GoalStatus.Superseded))
@@ -38,7 +49,7 @@ internal static class AttentionShowAgentReadView
         var payload = PostLandingFollowUpAttention.WithRows(EnvironmentHoldAttentionView.WithRows(AttentionAgentReadView.WithPostLandingDuties(WithDecisions(PlannerBriefAmendmentHoldAttentionView.WithRows(new Dictionary<string, object?>
             {
                 ["goalId"] = goalId,
-                ["waits"] = waits.Select(wait => new
+                ["waits"] = waits.Select(wait => WithHold(wait, new
                 {
                     id = wait.Id.Value,
                     goalId = wait.GoalId.Value,
@@ -57,13 +68,15 @@ internal static class AttentionShowAgentReadView
                     isGateOwned = GateOwnedWaitLabel.IsGateOwned(wait),
                     isExternallyBlocked = wait.IsExternallyBlocked,
                     resumeCommand = PlannerBriefAmendmentWaitSpec.DisplayResumeCommand(wait)
-                }).ToArray(),
+                })).ToArray(),
                 ["gateEvidence"] = gateRows,
                 ["items"] = items.Select(item => new ItemRow(
                     item.Id, clarificationId(item), item.Type.ToString(), item.GoalId, item.Status.ToString(),
                     item.Subject, item.Body, item.CorrelationKey,
                     item.RaisedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-                    FeasibilityAnswerForm.IsFeasibilityClarification(item) ? FeasibilityAnswerForm.Text : null)).ToArray(),
+                    FeasibilityAnswerForm.IsFeasibilityClarification(item) ? FeasibilityAnswerForm.Text : null,
+                    item.Type == CollaborationItemType.Clarification && item.GoalId is { } owner
+                        ? reader?.Read(owner, OperatorAnswerTargetKind.Clarification, item.Id) : null)).ToArray(),
                 ["ownerQuestionHolds"] = holds
                     .Select(hold => new
                     {
@@ -87,12 +100,13 @@ internal static class AttentionShowAgentReadView
             new GlobalAttentionJsonCompaction([], [], omittedGateEvidence, 0).AddOmissions(finalPayload);
 
         return AgentReadEnvelope.Serialize(AgentReadEnvelope.AttentionShowSchema, AgentReadEnvelope.AttentionShowSchemaVersion,
-            finalPayload, new JsonSerializerOptions(JsonSerializerDefaults.Web), renderTime);
+            finalPayload, options, renderTime);
     }
 
     private sealed record ItemRow(string Id, string? ClarificationId, string Type, string? GoalId, string Status,
         string Subject, string Body, string? CorrelationKey, string RaisedAt,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AnswerForm);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AnswerForm,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AuthorHold? AuthorHold);
 
     private static Dictionary<string, object?> WithRetryFeedbackDelivery(Dictionary<string, object?> payload,
         IEnumerable<Goal> goals)

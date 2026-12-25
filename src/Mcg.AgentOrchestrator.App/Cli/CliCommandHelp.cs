@@ -44,16 +44,17 @@ internal static class CliCommandHelp
     private const string AttentionMapSyntax = " [--map-criterion <number> --map-owner <acceptance|operator>]";
     private const string AttentionRoutingSyntax = " [--route developer [--cause <RetryCause>]] [--idempotency-key <key>]";
     private const string AttentionSupersedeSyntax = " [--supersede (--reason <text> | --reason-file <path>)]";
+    private const string AttentionHoldSyntax = " [--override-author-hold]";
     private const string AttentionWaitSyntax = " [--wait[=<seconds>]]";
     private const string AttentionTextActionSyntax = AttentionDismissSyntax + " | " +
-        AttentionInlineAnswerSyntax + " | " + AttentionFileAnswerSyntax + AttentionRoutingSyntax;
+        AttentionInlineAnswerSyntax + AttentionHoldSyntax + " | " + AttentionFileAnswerSyntax + AttentionHoldSyntax + AttentionRoutingSyntax;
     private const string AttentionTextUsage = "Usage: " + AttentionHistorySyntax + " " + AttentionShowTargetSyntax +
         " | " + AttentionTextActionSyntax;
 
     internal const string AttentionShowUsage = "Usage: " + AttentionShowSyntax;
     public const string AttentionUsage = "Usage: attention [list] --json | attention list --summary --json | attention list --json --summary | attention show [--goal] [<goal-id-prefix>] --json | " +
-        AttentionShowSyntax + " | " + AttentionDismissSyntax + " | " + AttentionInlineAnswerSyntax + AttentionVerdictSyntax + AttentionGrantSyntax + AttentionMapSyntax + AttentionSupersedeSyntax + AttentionWaitSyntax + " [--json] | " +
-        AttentionFileAnswerSyntax + AttentionVerdictSyntax + AttentionGrantSyntax + AttentionMapSyntax + AttentionRoutingSyntax + AttentionSupersedeSyntax + AttentionWaitSyntax + " [--json]";
+        AttentionShowSyntax + " | " + AttentionDismissSyntax + " | " + AttentionInlineAnswerSyntax + AttentionHoldSyntax + AttentionVerdictSyntax + AttentionGrantSyntax + AttentionMapSyntax + AttentionSupersedeSyntax + AttentionWaitSyntax + " [--json] | " +
+        AttentionFileAnswerSyntax + AttentionHoldSyntax + AttentionVerdictSyntax + AttentionGrantSyntax + AttentionMapSyntax + AttentionRoutingSyntax + AttentionSupersedeSyntax + AttentionWaitSyntax + " [--json]";
     public const string AbandonGoalUsage = "Usage: abandon-goal <goal-id-prefix> <reason> [--confirm-goal-abandon] | abandon-goal <goal-id-prefix> --text-file <path> [--confirm-goal-abandon]";
     public const string CancelGoalUsage = "Usage: cancel-goal <goal-id-prefix> <reason> [--confirm-goal-stop] | cancel-goal <goal-id-prefix> --text-file <path> [--confirm-goal-stop]";
     public const string SupersedeGoalUsage = "Usage: supersede-goal <goal-id-prefix> <reason> [--confirm-goal-stop] | supersede-goal <goal-id-prefix> --text-file <path> [--confirm-goal-stop]";

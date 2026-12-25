@@ -636,19 +636,9 @@ internal sealed partial class ConductorBatchLoop
                                 BuildAcceptanceEngineHoldReason(engineHealth!))
                             : ConductorTickStepLedger.Measure("walk-advance", () => driver.AdvanceOnce(goal, policy, runningHoldReason));
                     }),
-                    kernel,
-                    driver,
-                    goal,
-                    policy,
-                    pass.Tick,
-                    label,
-                    pass.ChangedGoalLines,
-                    lastGoalDisposition,
-                    pass.ChangedGoalIds,
-                    escalatedGoals,
-                    reapedGoals,
-                    setAsideGoals,
-                    selfClearedSetAsideEntries,
+                    kernel, driver, goal, policy, pass.Tick, label,
+                    pass.ChangedGoalLines, lastGoalDisposition, pass.ChangedGoalIds,
+                    escalatedGoals, reapedGoals, setAsideGoals, selfClearedSetAsideEntries,
                     dispatchRecordWriteSkips,
                     pass.DispatchRecordWriteSkippedGoals,
                     pass.DispatchRecordWriteBoundGoalIds,
@@ -696,19 +686,9 @@ internal sealed partial class ConductorBatchLoop
                             ConductorTickStepLedger.Measure("walk-projection-invalidate", () => goalProjectionCache.Invalidate(goal.Id));
                             return retryResult;
                         },
-                        kernel,
-                        driver,
-                        goal,
-                        policy,
-                        pass.Tick,
-                        label,
-                        pass.ChangedGoalLines,
-                        lastGoalDisposition,
-                        pass.ChangedGoalIds,
-                        escalatedGoals,
-                        reapedGoals,
-                        setAsideGoals,
-                        selfClearedSetAsideEntries,
+                        kernel, driver, goal, policy, pass.Tick, label,
+                        pass.ChangedGoalLines, lastGoalDisposition, pass.ChangedGoalIds,
+                        escalatedGoals, reapedGoals, setAsideGoals, selfClearedSetAsideEntries,
                         dispatchRecordWriteSkips,
                         pass.DispatchRecordWriteSkippedGoals,
                         pass.DispatchRecordWriteBoundGoalIds,
@@ -739,17 +719,16 @@ internal sealed partial class ConductorBatchLoop
             }
 
             if (!AdmissionFactsPendingAdmission.IsPending(result)) ConductorTickStepLedger.Measure("walk-outcome-capacity", () => TrackGoalOutcomeAndCapacity(
-                kernel,
-                driver,
-                goal,
-                result.Outcome,
-                _utcNow(),
+                kernel, driver, goal, result.Outcome, _utcNow(),
                 effectiveGoalStallThreshold,
                 pass.ChangedGoalIds,
                 pass.Lines));
 
             var slotIndex = serialRetryRan ? null : parallelLandingOutcome?.SlotIndex;
-            var goalProgressLine = FormatGoalProgressLine(label, result.Outcome, slotIndex);
+            var authorEligible = result.Outcome is ConductorAdvanceOutcome.Escalated
+                && AuthorWaitEligibility.IsAuthorEligibleWait(result.Outcome, _author is { Enabled: true }, kernel.GetGoal(goal.Id),
+                    kernel.HumanInputRequests, _utcNow());
+            var goalProgressLine = FormatGoalProgressLine(label, result.Outcome, slotIndex, authorEligible);
             pass.ProgressFields[goalProgressLine] = GoalProgressEventFields.From(goal.Id.Value, result.Outcome, slotIndex);
             if (!AdmissionFactsPendingAdmission.IsPending(result) && ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(
                 goal.Id.Value,

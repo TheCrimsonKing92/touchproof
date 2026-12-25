@@ -66,6 +66,7 @@ internal static class AuthorScopeGrantEligibility
 
     internal sealed record Reason(ReasonCode Code, string Path, string Detail)
     {
+        internal string? OutsidePath { get; init; }
         public override string ToString() => $"{Path}={Regex.Replace(Code.ToString(), "(?<!^)[A-Z]", "-$0").ToLowerInvariant()} ({Detail})";
     }
 
@@ -245,7 +246,10 @@ internal static class AuthorScopeGrantEligibility
         var reasons = new List<Reason>();
         void Reject(ReasonCode code, string detail) => reasons.Add(new(code, canonical, detail));
         if (path.Error is { } error)
-            Reject(ReasonCode.InvalidOrOutsideRepository, error);
+            reasons.Add(new(ReasonCode.InvalidOrOutsideRepository, canonical, error)
+            {
+                OutsidePath = path.OutsidePath
+            });
         if (path.Lexical is { } lexical && (IsMetadata(lexical) ||
             metadata.Any(dir => IsWithin(dir, Path.Combine(root, lexical)))) ||
             path.Relative is { } resolved && IsMetadata(resolved) ||
@@ -366,7 +370,8 @@ internal static class AuthorScopeGrantEligibility
                 StringComparison.OrdinalIgnoreCase);
     }
 
-    private sealed record CanonicalPath(string? Lexical, string? Relative, string? Absolute, string? Error);
+    private sealed record CanonicalPath(string? Lexical, string? Relative, string? Absolute, string? Error,
+        string? OutsidePath = null);
 
     private static CanonicalPath ReadCanonicalPath(string root, string input)
     {
@@ -380,12 +385,12 @@ internal static class AuthorScopeGrantEligibility
         try
         {
             var combined = Path.GetFullPath(raw, root);
-            lexical = RelativeFile(root, combined);
+            lexical = RelativeFile(root, combined, out var outside);
             if (lexical is null)
-                return new(null, null, combined, "Path leaves or names the repository root");
+                return new(null, null, combined, "Path leaves or names the repository root", outside);
             var absolute = ResolveFileSystemPath(combined);
-            var relative = RelativeFile(root, absolute);
-            return new(lexical, relative, absolute, relative is null ? "Resolved path leaves or names the repository root" : null);
+            var relative = RelativeFile(root, absolute, out outside);
+            return new(lexical, relative, absolute, relative is null ? "Resolved path leaves or names the repository root" : null, outside);
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -393,11 +398,12 @@ internal static class AuthorScopeGrantEligibility
         }
     }
 
-    private static string? RelativeFile(string root, string path)
+    private static string? RelativeFile(string root, string path, out string? outside)
     {
         var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
-        return relative is "." or ".." || relative.StartsWith("../", StringComparison.Ordinal) ||
-            Path.IsPathRooted(relative) ? null : relative;
+        outside = relative == ".." || relative.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(relative)
+            ? relative : null;
+        return relative == "." || outside is not null ? null : relative;
     }
 
     private static string ResolveFileSystemPath(string path) => ResolveFullPath(Path.GetFullPath(path), 0);

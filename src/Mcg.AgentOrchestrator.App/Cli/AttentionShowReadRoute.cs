@@ -204,6 +204,13 @@ internal static class AttentionShowReadRoute
         if (waits.Count > 0 || goal.GateTestObligations.Count > 0)
             HumanWaitsTextView.Print(waits, showNow, includeHistory: false, [goal]);
 
+        var author = new Orchestration.ConductorAuthorHoldReader(workspace.OrchestratorDirectory);
+        if (author.StorePresent)
+        {
+            foreach (var wait in waits)
+                Console.WriteLine($"  {wait.Id.Value} {author.Read(wait.GoalId.Value, OperatorAnswerTargetKind.HumanInput, wait.Id.Value).Describe()}");
+        }
+
         var items = CollaborationItemLifecycle.BuildAttentionQueue(rows);
         if (items.Count == 0)
         {
@@ -218,6 +225,8 @@ internal static class AttentionShowReadRoute
             if (CliCommandHandlers.IsSpecClarification(item))
             {
                 Console.WriteLine($"[{CliCommandHandlers.ClarificationId(item, clarificationIdentityUniverse)}] {item.Subject}");
+                if (author.StorePresent)
+                    Console.WriteLine($"    {author.Read(goal.Id.Value, OperatorAnswerTargetKind.Clarification, item.Id).Describe()}");
                 if (!string.IsNullOrWhiteSpace(item.Body))
                     Console.WriteLine($"    {item.Body}");
                 printedClarification = true;
