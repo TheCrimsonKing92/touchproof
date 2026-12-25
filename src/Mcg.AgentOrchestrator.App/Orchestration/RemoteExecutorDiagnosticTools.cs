@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -10,7 +11,17 @@ internal sealed record ExecutorDiagnosticToolResult(
     ExecutorDiagnosticToolPin Pin, ExecutorDiagnosticToolStatus Status, string? Reason = null, DateTimeOffset? FailedAt = null);
 
 internal sealed record ExecutorDiagnosticToolsReport(
-    string? ListFailure, IReadOnlyList<ExecutorDiagnosticToolResult> Results);
+    string? ListFailure, IReadOnlyList<ExecutorDiagnosticToolResult> Results)
+{
+    internal DiagnosticListEvidence? ListEvidence { get; init; }
+    internal long? RecoveredElapsedMs { get; init; }
+}
+
+internal sealed record DiagnosticListEvidence(long ElapsedMs, bool Started, int? ExitCode, string Stderr)
+{
+    internal string Format() =>
+        $"elapsed_ms={ElapsedMs} started={(Started ? "true" : "false")} exit={ExitCode?.ToString(CultureInfo.InvariantCulture) ?? "none"} stderr={JsonSerializer.Serialize(Stderr)}";
+}
 
 internal sealed class RemoteExecutorDiagnosticTools(
     Func<string[], string, TimeSpan, CancellationToken, Task<GoalAcceptanceVerifier.CommandResult>> transport,
@@ -21,12 +32,21 @@ internal sealed class RemoteExecutorDiagnosticTools(
     internal ExecutorDiagnosticToolsReport Reconcile(RemoteLaneExecutorEntry entry, string workingDirectory,
         Func<ExecutorDiagnosticToolPin, bool> installSuppressed, CancellationToken stop = default)
     {
-        var (list, listFailure) = RunCommand("dotnet tool list --global", listBound);
+        const string listCommand = "dotnet tool list --global";
+        var (list, listFailure, elapsedMs) = RunCommand(listCommand, listBound);
+        var retried = listFailure == "timed-out";
+        if (retried)
+            (list, listFailure, elapsedMs) = RunCommand(listCommand, installBound);
+
         if (listFailure is not null)
         {
             // Only a positive prerequisite signal is attributed to the first pin.
             var unverified = Unverified(listFailure);
-            if (listFailure != DotnetUnavailable) return unverified;
+            if (listFailure != DotnetUnavailable)
+            {
+                var stderr = list?.Stderr?.Split(['\r', '\n']).FirstOrDefault(line => !string.IsNullOrWhiteSpace(line)) ?? "";
+                return unverified with { ListEvidence = new(elapsedMs, list?.ChildProcessId is not null, list?.ExitCode, stderr) };
+            }
 
             var unverifiedResults = unverified.Results.ToArray();
             var first = unverifiedResults[0].Pin;
@@ -60,21 +80,22 @@ internal sealed class RemoteExecutorDiagnosticTools(
 
             var operation = present ? "update" : "install";
             var downgrade = present ? " --allow-downgrade" : "";
-            var (_, failure) = RunCommand($"dotnet tool {operation} --global {pin.PackageId} --version {pin.Version}{downgrade}", installBound);
+            var (_, failure, _) = RunCommand($"dotnet tool {operation} --global {pin.PackageId} --version {pin.Version}{downgrade}", installBound);
             var status = present ? ExecutorDiagnosticToolStatus.Updated : ExecutorDiagnosticToolStatus.Installed;
             results.Add(failure is null ? new(pin, status) : Failed(pin, failure));
         }
-        return new(null, results);
+        return new(null, results) { RecoveredElapsedMs = retried ? elapsedMs : null };
 
         ExecutorDiagnosticToolResult Failed(ExecutorDiagnosticToolPin pin, string reason) =>
             new(pin, ExecutorDiagnosticToolStatus.Failed, reason, clock.GetUtcNow());
 
-        (GoalAcceptanceVerifier.CommandResult? Result, string? Failure) RunCommand(string command, TimeSpan bound)
+        (GoalAcceptanceVerifier.CommandResult? Result, string? Failure, long ElapsedMs) RunCommand(string command, TimeSpan bound)
         {
             stop.ThrowIfCancellationRequested();
             var script = $"try {{ {command}; exit $LASTEXITCODE }} " +
                 $"catch [System.Management.Automation.CommandNotFoundException] {{ Write-Output {DotnetUnavailable}; exit 1 }}";
             GoalAcceptanceVerifier.CommandResult result;
+            var start = clock.GetTimestamp();
             try
             {
                 result = transport([SshRemoteLaneExecutor.SshPath, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", entry.AdminAlias!,
@@ -82,16 +103,19 @@ internal sealed class RemoteExecutorDiagnosticTools(
                     Convert.ToBase64String(Encoding.Unicode.GetBytes(script))],
                     workingDirectory, bound, stop).GetAwaiter().GetResult();
             }
-            catch (TimeoutException) when (!stop.IsCancellationRequested) { return (null, "timed-out"); }
-            catch (Exception) when (!stop.IsCancellationRequested) { return (null, "transport-error"); }
+            catch (Exception ex) when (!stop.IsCancellationRequested)
+            {
+                return (null, ex is TimeoutException ? "timed-out" : "transport-error", (long)clock.GetElapsedTime(start).TotalMilliseconds);
+            }
 
             stop.ThrowIfCancellationRequested();
-            if (result.TimedOut) return (result, "timed-out");
-            if (result.ExitCode == 0) return (result, null);
+            var elapsed = (long)(result.Elapsed ?? clock.GetElapsedTime(start)).TotalMilliseconds;
+            if (result.TimedOut) return (result, "timed-out", elapsed);
+            if (result.ExitCode == 0) return (result, null, elapsed);
             if ((result.ExitCode == 1 && result.Output.Trim() == DotnetUnavailable) ||
                 (result.Stderr?.Split('\n').Any(line => line.Trim() == "No .NET SDKs were found.") ?? false))
-                return (result, DotnetUnavailable);
-            return (result, "remote-exit-" + result.ExitCode.ToString(CultureInfo.InvariantCulture));
+                return (result, DotnetUnavailable, elapsed);
+            return (result, "remote-exit-" + result.ExitCode.ToString(CultureInfo.InvariantCulture), elapsed);
         }
     }
 

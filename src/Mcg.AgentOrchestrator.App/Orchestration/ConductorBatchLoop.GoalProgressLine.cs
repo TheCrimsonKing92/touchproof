@@ -5,7 +5,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class AuthorWaitEligibility
 {
-    private static readonly TimeSpan AuthorDecisionWindow = TimeSpan.FromMinutes(15);
+    internal static readonly TimeSpan AuthorDecisionWindow = TimeSpan.FromMinutes(15);
 
     internal static bool IsAuthorEligibleWait(ConductorAdvanceOutcome outcome, bool authorEnabled,
         Goal goal, IEnumerable<HumanInputRequest> requests, DateTimeOffset now) =>
