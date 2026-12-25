@@ -469,12 +469,12 @@ internal sealed class SoloBaselineRepairCoordinator(
         static bool Escalated(SoloRepairAttributionTransitionOutcome outcome) =>
             outcome.State == SoloRepairAttributionState.AttributionEscalated;
 
-        // Focused attribution can settle a sibling after the retained snapshot was read.
-        var classified = findings.ToArray();
-        var pendingAttribution = new HashSet<int>();
-        for (var index = 0; index < findings.Count; index++)
+        // Finish synchronous attribution before reserving a brief. An unresolved check
+        // retains its own hold, but only a pending check can still supply a result this pass.
+        var inherited = new List<(SoloRepairFinding Original, SoloRepairFinding Finding)>();
+        var pendingAttribution = new List<SoloRepairFinding>();
+        foreach (var original in findings)
         {
-            var original = findings[index];
             var recheckingAttribution = recheckPairs.Count > 0 && recheckPairs.Contains(RecheckSource(goal, original));
             var finding = original;
             if (!finding.Inherited || recheckingAttribution)
@@ -534,7 +534,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                     pending, runBaseline: true, allowCandidatePass: allowCandidatePass, gateGoal: goal);
                 if (result.Outcome == "pending")
                 {
-                    pendingAttribution.Add(index);
+                    pendingAttribution.Add(finding);
                     if (waiting is null)
                     {
                         waiting = finding.Request;
@@ -600,12 +600,16 @@ internal sealed class SoloBaselineRepairCoordinator(
                 }
                 Observe(new SoloRepairAttributionEvent.Accepted(pair, attributionTick,
                     SoloRepairAttributionAcceptance.Classified, request, result));
-                classified[index] = finding;
                 if (!finding.Inherited) continue;
             }
             else if (finding.MatchesAttributionPair(candidate, main))
                 ObserveClassifiedAttribution(goal, finding, pass);
 
+            inherited.Add((original, finding));
+        }
+
+        foreach (var (original, finding) in inherited)
+        {
             var groups = _store.ReadTestGroups(finding, out var groupKeys, out var reservationKey);
             var abandonedGroups = groups.Where(group =>
                 group is { State: SoloRepairGroupState.Retired, RepairGoal: { } repairGoal } &&
@@ -627,17 +631,12 @@ internal sealed class SoloBaselineRepairCoordinator(
                 sibling.Candidate == finding.Candidate && sibling.Main == finding.Main &&
                 sibling.Attempt == finding.Attempt && sibling.Identity != finding.Identity;
 
-            var coFailures = classified.Where(SameAttempt).Where(row => row.Inherited && row.Reason is null)
-                .Select(row => row.Identity);
+            var coFailures = inherited.Select(row => row.Finding).Where(SameAttempt)
+                .Where(row => row.Reason is null).Select(row => row.Identity);
             var repair = EnsureSoloRepair(goal, finding, group, reservationKey, pass, coFailures, () =>
             {
-                for (var i = 0; i < classified.Length; i++)
+                foreach (var sibling in pendingAttribution.Where(SameAttempt))
                 {
-                    var sibling = classified[i];
-                    if (!SameAttempt(sibling) || sibling.Request is null || sibling.HasConflictingProofs ||
-                        (i <= index && !pendingAttribution.Contains(i)) ||
-                        (sibling.Inherited && !recheckPairs.Contains(RecheckSource(goal, sibling)))) continue;
-
                     var state = SoloBaselineRepairTransitions.ReadAttribution(_store, AttributionPair(goal, sibling, candidate, main)).State;
                     if (state is not (SoloRepairAttributionState.AttributionAccepted or SoloRepairAttributionState.AttributionEscalated))
                         return (true, $"Waiting for attribution of {sibling.Identity} in {sibling.Check}.");
