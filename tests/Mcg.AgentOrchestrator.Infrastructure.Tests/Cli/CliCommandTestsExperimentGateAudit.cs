@@ -5,7 +5,7 @@ using Xunit;
 // Parallel-safe: each test owns its database, ledger root and AsyncLocal console capture.
 public sealed class CliCommandTestsExperimentGateAudit
 {
-    private static readonly DateTimeOffset Since = new(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset Since = new(2099, 10, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset Until = Since.AddDays(1);
     private static readonly DateTimeOffset AsOf = Since.AddDays(2);
 

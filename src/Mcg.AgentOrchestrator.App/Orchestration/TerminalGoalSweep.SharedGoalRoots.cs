@@ -58,8 +58,18 @@ internal static partial class TerminalGoalSweep
         {
             foreach (var path in storePaths)
             {
-                if (!File.Exists(path) || !StateDbMigrations.IsUpToDate(path))
+                var exists = File.Exists(path);
+                if (!exists || !StateDbMigrations.IsUpToDate(path))
                 {
+                    // The root only supplies a diagnostic project name. Reclaim needs just the failure label.
+                    if (exists && GoalStoreReadFailureLabeler.Describe(
+                            path, Path.GetDirectoryName(path)!, null).Failure == "schema-behind" &&
+                        SchemaBehindGoalIdReader.TryReadGoalIds(path, out var ids))
+                    {
+                        goalIds.UnionWith(ids);
+                        continue;
+                    }
+
                     failure = $"shared goal store unavailable or not migrated: {path}";
                     return false;
                 }
