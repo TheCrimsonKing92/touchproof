@@ -380,6 +380,7 @@ internal sealed record ConductorParallelAcceptanceAttemptDecision(
     ConductorParallelAcceptanceRunResult? Run = null)
 {
     public GateReceiptRepeatRunMeasurement? RepeatRunMeasurement { get; init; }
+    public string? TerminalReason { get; init; }
 
     public static ConductorParallelAcceptanceAttemptDecision Started(ConductorParallelAcceptanceAttempt attempt) =>
         new(ConductorParallelAcceptanceAttemptDecisionKind.Started, attempt);
@@ -1221,6 +1222,18 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     : PreReviewEvidenceRelaunchTrigger.ReconciledFallthrough) is { } built
                 ? built with { ReuseRefusal = reuseRefusal.ToWireValue() }
                 : null;
+            if (relaunchProvenance is { } proposed &&
+                IdenticalEvidenceRelaunchGuard.ShouldRefuse(current.RelaunchProvenance, proposed, candidate.Goal))
+            {
+                const string reason = IdenticalEvidenceRelaunchGuard.RefusalReason;
+                _conductEventLogWriter?.AppendRequired(reason, current.GoalId,
+                    $"IDENTICAL_RELAUNCH_REFUSED goal={current.GoalId} reason={reason} prior_attempt={current.AttemptId} " +
+                    $"head={candidate.BranchHeadSha} request={focusedEvidenceRequest} " +
+                    $"prior_result_class={proposed.PriorResultClass.ToWireValue()} trigger={proposed.Trigger.ToWireValue()}",
+                    _utcNow());
+                return ConductorParallelAcceptanceAttemptDecision.TerminalWithoutRun(current) with { TerminalReason = reason };
+            }
+
             current = null;
         }
 
@@ -1400,7 +1413,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         return new PreReviewEvidenceRelaunchProvenance(prior.AttemptId, prior.Outcome, prior.BranchHeadSha,
             !string.IsNullOrWhiteSpace(prior.BranchHeadSha) && !string.IsNullOrWhiteSpace(candidate.BranchHeadSha) &&
                 string.Equals(prior.BranchHeadSha, candidate.BranchHeadSha, StringComparison.OrdinalIgnoreCase),
-            SameFocusedEvidenceRequest(prior, focusedEvidenceRequest, requestContext), trigger,
+            // Candidate and baseline launches can select the same tests on the same candidate.
+            SameFocusedEvidenceRequest(prior, focusedEvidenceRequest, requestContext) &&
+                prior.RunsFocusedEvidenceBaselineArm == (requestContext?.RunBaselineArm ?? false), trigger,
             PreReviewEvidenceRelaunchProvenance.Classify(prior, evidence, IsTerminalWithoutRunOutcome(prior.Outcome)));
     }
 
