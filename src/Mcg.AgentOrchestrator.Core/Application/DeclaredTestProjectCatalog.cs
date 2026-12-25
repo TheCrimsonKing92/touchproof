@@ -62,7 +62,7 @@ internal sealed class DeclaredTestProjectCatalog
         new(InfrastructurePath, RepositoryTestProject.Infrastructure, InfrastructureCheck,
             "focused changed infrastructure tests", InfrastructureCheck, PolicyShardCheck: true,
             SolutionAggregate: true, AlwaysCache: true, ShardInputs: WorkerTests | ShardDependencies.Providers |
-                ShardDependencies.TestSupport, TestProjectReferences: [CorePath],
+                ShardDependencies.TestSupport, TestProjectReferences: [CorePath, ConductorPath],
             SharesInfrastructureFallback: true),
         new(AcceptancePath, RepositoryTestProject.Acceptance, "acceptance execution owner tests",
             "focused acceptance execution owner tests", PolicyShardCheck: true, ExtractedInfrastructure: true,
