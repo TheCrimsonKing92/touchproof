@@ -6,6 +6,7 @@ using Xunit;
 
 internal sealed class GoalRepositoriesTestFixture : IDisposable
 {
+    private readonly bool useAcceptanceGateSeed;
     internal GoalRepositoryWorktreeProvisionerFixture Home { get; }
     internal GoalRepositoryWorktreeProvisionerFixture Crosswalk { get; }
     internal AgentOrchestratorKernel Kernel { get; } = new();
@@ -18,6 +19,7 @@ internal sealed class GoalRepositoriesTestFixture : IDisposable
 
     internal GoalRepositoriesTestFixture(bool useAcceptanceGateSeed = false)
     {
+        this.useAcceptanceGateSeed = useAcceptanceGateSeed;
         Home = new(startingPoint: useAcceptanceGateSeed ? MultiRepositoryAcceptanceGateSeedTemplate.RepositoryRole.Home : null);
         Crosswalk = new(startingPoint: useAcceptanceGateSeed ? MultiRepositoryAcceptanceGateSeedTemplate.RepositoryRole.Second : null);
         Registry = new OrchestratorProjectRegistry(Path.Combine(Home.Root, "registry"), Path.Combine(Home.Root, "data"));
@@ -51,7 +53,9 @@ internal sealed class GoalRepositoriesTestFixture : IDisposable
     internal string CreateHomeWorktree(Goal goal)
     {
         var path = GoalWorktrees.WorktreePath(Home.CheckoutPath, goal.Id);
-        Home.Git("worktree", "add", "-b", "goal/" + goal.Id.Value[..8], path, "main");
+        // Allow only the acceptance seed's home add through the funnel during launch measurement.
+        using (useAcceptanceGateSeed ? InProcessGitFunnel.ServeAcceptanceHomeAdd() : null)
+            Home.Git("worktree", "add", "-b", "goal/" + goal.Id.Value[..8], path, "main");
         Assert.True(File.Exists(Path.Combine(path, ".git")));
         return path;
     }

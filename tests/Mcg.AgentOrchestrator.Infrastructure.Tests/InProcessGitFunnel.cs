@@ -50,6 +50,7 @@ internal static class InProcessGitFunnel
 
     internal static Scope Observe(bool realOnly = false) => new(realOnly);
     internal static IDisposable PreserveCensusLaunches() => new Scope(realOnly: false, preserveCensusLaunches: true);
+    internal static IDisposable ServeAcceptanceHomeAdd() => new Scope(realOnly: false, preserveCensusLaunches: false);
     internal static IDisposable RecordTo(string path) => new Scope(realOnly: false, recordingOverride: path);
 
     internal sealed class Scope : IDisposable
@@ -65,11 +66,11 @@ internal static class InProcessGitFunnel
         internal string[] Launched { get { lock (sync) return launched.Select(item => item.Command).ToArray(); } }
         internal LaunchRecord[] LaunchRecords { get { lock (sync) return launched.ToArray(); } }
         internal event Action? Launching;
-        internal Scope(bool realOnly, bool preserveCensusLaunches = false, string? recordingOverride = null)
+        internal Scope(bool realOnly, bool? preserveCensusLaunches = null, string? recordingOverride = null)
         {
             previous = CurrentScope.Value;
             RealOnly = realOnly || previous?.RealOnly == true;
-            PreservesCensusLaunches = preserveCensusLaunches || previous?.PreservesCensusLaunches == true;
+            PreservesCensusLaunches = preserveCensusLaunches ?? previous?.PreservesCensusLaunches ?? false;
             RecordingOverride = recordingOverride ?? previous?.RecordingOverride;
             CurrentScope.Value = this;
         }

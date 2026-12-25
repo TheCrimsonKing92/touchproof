@@ -245,9 +245,9 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         // Baseline at f3b5a57f9: 14 (the existing seed-template test budget):
         // home worktree 1, crosswalk provisioning 7, change commits 3 each.
         // The tracked-path commits removed two add and two rev-parse launches.
-        // Serving both commits leaves 8 real launches. GitLaunches includes RunGitProbe launches.
+        // Serving both commits and the home add leaves 7 crosswalk provisioning launches.
         // Seed initialization is one-time work, warmed separately before observation.
-        const int maximumGitLaunches = 10;
+        const int maximumGitLaunches = 7;
         var root = SharedTestSupport.CreateTempDirectory();
         MultiRepositoryAcceptanceGateFixture? fixture = null;
         try
@@ -267,15 +267,50 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
             Assert.Equal(new[] { "commit-pathspec", "commit-pathspec" },
                 funnel.Served.Where(shape => shape.StartsWith("commit-", StringComparison.Ordinal)));
             Assert.DoesNotContain("commit", gitCliCommands);
-            Assert.Equal(8, gitCliCommands.Length);
-            Assert.Equal(4, gitCliCommands.Count(command => command == "worktree"));
-            Assert.Equal(new[] { "worktree" }, probeCommands);
+            Assert.Contains("worktree-add", funnel.Served);
+            Assert.Equal(7, gitCliCommands.Length);
+            Assert.Equal(3, gitCliCommands.Count(command => command == "worktree"));
+            Assert.Empty(probeCommands);
         }
         finally
         {
             try { fixture?.Dispose(); }
             finally { SharedTestSupport.RemoveTempDirectory(root); }
         }
+    }
+
+    [Fact]
+    public void CreateHomeWorktree_AcceptanceSeed_ServesAddMatchingRealAdd()
+    {
+        using var repositories = new GoalRepositoriesTestFixture(useAcceptanceGateSeed: true);
+        var goal = repositories.CreateGoal();
+        var home = repositories.Home.CheckoutPath;
+        var tip = DirectGit(home, "rev-parse", "refs/heads/main");
+        var launches = new GitLaunches();
+        var funnel = InProcessGitFunnel.Observe();
+        string path;
+        using (launches)
+        using (funnel)
+            path = repositories.CreateHomeWorktree(goal);
+
+        Assert.Contains("worktree-add", funnel.Served);
+        Assert.DoesNotContain("worktree", launches.Commands);
+        Assert.DoesNotContain("worktree", funnel.Launched);
+
+        var branch = "refs/heads/goal/" + goal.Id.Value[..8];
+        Assert.Equal(branch, DirectGit(path, "symbolic-ref", "HEAD"));
+        Assert.Equal(tip, DirectGit(home, "rev-parse", branch));
+        Assert.Contains($"worktree {path.Replace('\\', '/')}\0HEAD {tip}\0branch {branch}\0",
+            DirectGit(home, "worktree", "list", "--porcelain", "-z"), StringComparison.Ordinal);
+        var gitFile = Path.Combine(path, ".git");
+        var registration = DirectGit(path, "rev-parse", "--absolute-git-dir");
+        Assert.Equal("gitdir: " + registration.Replace('\\', '/'), File.ReadAllText(gitFile).TrimEnd());
+        Assert.Equal(gitFile.Replace('\\', '/'), File.ReadAllText(Path.Combine(registration, "gitdir")).TrimEnd());
+        Assert.Equal(File.ReadAllBytes(Path.Combine(home, "example.txt")),
+            File.ReadAllBytes(Path.Combine(path, "example.txt")));
+        Assert.Equal(DirectGit(home, "show", $"{tip}:example.txt"),
+            File.ReadAllText(Path.Combine(path, "example.txt")).TrimEnd('\r', '\n'));
+        Assert.Equal("", DirectGit(path, "status", "--porcelain"));
     }
 
     [Fact]
