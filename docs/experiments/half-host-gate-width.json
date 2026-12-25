@@ -1,0 +1,27 @@
+{
+  "hypothesis": "Held gates have a median wall time at most 1.5 times the unheld median. Require at least 10 held and 10 unheld gates. Use gate-stats host over the experiment's attempt IDs to verify that the held arm's median per-gate p95 busy cores is 13 or fewer of 24. Otherwise record the result as inconclusive regardless of wall time.",
+  "intervention": {
+    "kind": "config-flag",
+    "description": "Halve the effective acceptance shard concurrency, rounding up.",
+    "flagTarget": {
+      "fileKind": "conductor-policy",
+      "propertyName": "acceptanceHalfHostLaneConcurrency",
+      "valueToApply": true
+    }
+  },
+  "baseline": {
+    "kind": "alternating-gates",
+    "since": "2026-12-21T00:00:00Z",
+    "until": "2026-12-24T00:00:00Z"
+  },
+  "metrics": ["gate-seconds"],
+  "guardrail": {
+    "metric": "tick-cpu-ms",
+    "breachIf": { "metric": "tick-cpu-ms", "op": ">", "changePercent": 25 }
+  },
+  "stopRule": { "count": 20, "unit": "gates" },
+  "decisionRule": {
+    "keepIf": [{ "metric": "gate-seconds", "op": "<=", "changePercent": 50 }],
+    "revertIf": [{ "metric": "gate-seconds", "op": ">", "changePercent": 50 }]
+  }
+}

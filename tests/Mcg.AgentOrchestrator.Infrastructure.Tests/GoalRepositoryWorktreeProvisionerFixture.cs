@@ -51,13 +51,27 @@ internal sealed class GoalRepositoryWorktreeProvisionerFixture : IDisposable
     internal string Worktrees() => Git("worktree", "list", "--porcelain");
     internal string Git(params string[] arguments) => Run(CheckoutPath, arguments);
 
+    internal string ReadTree(string revision) => ReadTree(revision, out _);
+
+    internal string ReadTree(string revision, out GitCli.GitResult? fallback)
+    {
+        fallback = null;
+        if (FixtureCommitTreeReader.TryRead(CheckoutPath, revision, out var tree)) return tree;
+        fallback = GitCli.Run(CheckoutPath, "rev-parse", revision);
+        return RevisionOutput(fallback.Value);
+    }
+
     internal static string Run(string directory, params string[] arguments)
     {
         if (arguments.FirstOrDefault() != "rev-parse")
             return RunProbe(directory, arguments);
 
         // Landing checks use the product's revision lookup, including its metadata fast path.
-        var result = GitCli.Run(directory, arguments);
+        return RevisionOutput(GitCli.Run(directory, arguments));
+    }
+
+    private static string RevisionOutput(GitCli.GitResult result)
+    {
         Assert.True(result.Succeeded && !result.DrainTimedOut && result.ProcessStarted, result.Error);
         return result.Output.TrimEnd('\r', '\n');
     }
@@ -90,7 +104,10 @@ internal sealed class GoalRepositoryWorktreeProvisionerFixture : IDisposable
         File.WriteAllText(Path.Combine(path, "example.txt"), content);
         Run(path, "add", "example.txt");
         Run(path, "commit", "-m", "Change example");
-        return RunProbe(path, ["rev-parse", "HEAD"]);
+        return !GitPathQuery.RefusingEnvironmentVariables.Any(name => Environment.GetEnvironmentVariable(name) is not null) &&
+               FixtureRefFileReader.TryRead(path, "HEAD", out var head)
+            ? head
+            : RunProbe(path, ["rev-parse", "HEAD"]);
     }
 
     internal static Dictionary<string, string> Checkouts(

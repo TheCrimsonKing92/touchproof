@@ -87,6 +87,17 @@ internal sealed class SoloBaselineRepairCoordinator(
         if (!hasFindings)
             return HoldForEscalatedAttribution(goal, prefix, policy, current?.BranchRevision, current?.MainRevision);
         (retained, current) = RetireSuperseded(goal, retained, current, observeRevisions);
+        if (current is { BranchRevision: { } branch, MainRevision: { } main } &&
+            goal.LatestAcceptanceFailure?.SoloFailureReceipt is { } receipt &&
+            receipt.CandidateSha == branch && receipt.MainSha == main &&
+            SoloCandidateRerunRouteDecision.Decide(goal, readContext(goal),
+                AcceptanceFailingTestIndex.PathForOrchestratorDirectory(workspace.OrchestratorDirectory),
+                (clock ?? TimeProvider.System).GetUtcNow()) is { Failure: { } reproduced } &&
+            AttributedFailureDeveloperRoute.Decide(goal, reproduced, branch, main) is { IsRoute: true } rerunRoute &&
+            observeRevisions(goal) == current)
+            return HoldForEscalatedAttribution(goal, prefix, policy, branch, main) ??
+                failureHandler().RouteIntroduced(goal, prefix, policy, reproduced, rerunRoute);
+
         var scope = new Lazy<SoloRepairRecheckScope?>(() => current is { BranchRevision: { } candidate, MainRevision: { } main }
             ? ReadRecheckScope(goal, candidate, main) : null);
         var eligibility = new Lazy<SoloRepairFindingRecheckEligibility?>(() => scope.Value is { } value ? new(value) : null);

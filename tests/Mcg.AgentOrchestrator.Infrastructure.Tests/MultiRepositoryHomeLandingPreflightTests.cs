@@ -213,8 +213,8 @@ public sealed class MultiRepositoryHomeLandingPreflightTests
         var revert = Assert.Single(failure.CompensatingCommits["crosswalk"]);
         Assert.Equal(revert, FixtureRefFileReader.Read(fixture.Repositories.Crosswalk.CheckoutPath, "main"));
         Assert.NotEqual(secondaryBefore, revert);
-        Assert.Equal(fixture.Repositories.Crosswalk.Git("rev-parse", secondaryBefore + "^{tree}"),
-            fixture.Repositories.Crosswalk.Git("rev-parse", "main^{tree}"));
+        Assert.Equal(fixture.Repositories.Crosswalk.ReadTree(secondaryBefore + "^{tree}"),
+            fixture.Repositories.Crosswalk.ReadTree("main^{tree}"));
         Assert.Equal(homeBefore, FixtureRefFileReader.Read(fixture.Repositories.Home.CheckoutPath, "main"));
         Assert.Empty(failure.ManualRepairKeys);
         Assert.Null(landing.Store.ReadLanding(fixture.Goal.Id));
