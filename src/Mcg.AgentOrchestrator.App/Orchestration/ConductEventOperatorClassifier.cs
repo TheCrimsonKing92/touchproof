@@ -79,7 +79,8 @@ internal static class ConductEventOperatorClassifier
             "steward" when stewardKind is "kind=route" or "kind=close" => Outcome,
             LandingApprovalHoldEvents.HeldKind when StartsWithToken(LandingApprovalHoldEvents.HeldDetail) => Decision,
             LandingApprovalHoldEvents.ReleasedKind when StartsWithToken(LandingApprovalHoldEvents.ReleasedDetail) => Outcome,
-            "goal-escalation" => StartsWithToken("GOAL") && IsAuthorEligibleEscalation(tokens) ? null : Decision,
+            "goal-escalation" => StartsWithToken("GOAL") &&
+                (IsAuthorEligibleEscalation(tokens) || IsAuthorEligibleDependencyHold(tokens)) ? null : Decision,
             "author" => StructuredField(tokens, "kind", start: 0) switch
             {
                 "answer" or "grounded-answer" or "frozen-fact-ruling" or AuthorScopeGrantEligibility.DecisionAction
@@ -160,6 +161,15 @@ internal static class ConductEventOperatorClassifier
         }
 
         return fileable;
+    }
+
+    private static bool IsAuthorEligibleDependencyHold(string[] tokens)
+    {
+        const string reason = "reason=dependency_escalated:";
+        return tokens.Length == 5
+            && tokens[1].StartsWith("goal=", StringComparison.Ordinal) && tokens[1].Length > "goal=".Length
+            && tokens[2] == "result=held" && tokens[3] == "author-eligible=true"
+            && tokens[4].StartsWith(reason, StringComparison.Ordinal) && tokens[4].Length > reason.Length;
     }
 
     private static bool IsAuthorEligibleEscalation(string[] tokens)

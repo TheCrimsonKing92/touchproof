@@ -507,7 +507,7 @@ internal sealed partial class ConductorBatchLoop
                     dependencyEscalatedGoals, pass.ChangedGoalIds, _utcNow());
             if (dependency?.HoldReason is { } depHoldReason)
             {
-                var progressLine = $"GOAL goal={label} result=held reason={SanitizeReason(depHoldReason)}";
+                var progressLine = AuthorDependencyWaitEligibility.FormatDependencyHeldLine(label, depHoldReason, kernel, _author is { Enabled: true }, _utcNow());
                 if (ConductorTickStepLedger.Measure("walk-disposition", () => RecordChangedDisposition(goal.Id.Value, progressLine, lastGoalDisposition, pass.ChangedGoalLines)))
                 {
                     pass.ChangedGoalIds.Add(goal.Id);
@@ -2298,7 +2298,7 @@ internal sealed partial class ConductorBatchLoop
     internal static string ShortGoalId(string goalId) =>
         goalId.Length <= 8 ? goalId : goalId[..8];
 
-    private static bool RecordChangedDisposition(
+    internal static bool RecordChangedDisposition(
         string goalId,
         string progressLine,
         Dictionary<string, string> lastGoalDisposition,

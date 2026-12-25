@@ -215,6 +215,26 @@ internal static class PreChangeSelectionReference
                     normalizedRanges.Add(normalized, merged = []);
                 merged.AddRange(ranges.Where(range => range.StartLine >= 1 && range.EndLine >= range.StartLine));
             }
+            // Mirror the live reader's partial seed closure across all indexed parts.
+            ILookup<string, PreChangeTestClassScanner.SourceTypeDeclaration>? parts = null;
+            IReadOnlySet<string>? ClosePartial(string type, HashSet<string> names)
+            {
+                parts ??= indexedFiles.Values.SelectMany(file => file.Symbols!.DeclaredTypes)
+                    .ToLookup(part => part.Name, StringComparer.Ordinal);
+                var members = new List<SourceMemberDeclaration>();
+                var unattributed = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var part in parts[type])
+                {
+                    if (part.UnattributedIdentifiers is null || part.Members.Any(member => member.ReferencedIdentifiers is null))
+                        return null;
+
+                    members.AddRange(part.Members);
+                    unattributed.UnionWith(part.UnattributedIdentifiers);
+                }
+
+                return CompleteMemberFilter(members, names, unattributed);
+            }
+
             var frontier = MergeFrontier(changedPaths
                 .SelectMany(path =>
                 {
@@ -234,7 +254,7 @@ internal static class PreChangeSelectionReference
                     return declarations.Select(declaration => new FrontierSymbol(
                         declaration.Name,
                         TestSelectionMode.AllReferencingClasses,
-                        SeedFilter(declaration, ranges, isShippingFile: !file.IsTargetTestProject)));
+                        SeedFilter(declaration, ranges, !file.IsTargetTestProject, ClosePartial)));
                 }));
             headroom = headroom with { LargestFrontierSymbolCount = frontier.Length };
             if (frontier.Length == 0)
@@ -840,27 +860,31 @@ internal static class PreChangeSelectionReference
     private static IReadOnlySet<string>? SeedFilter(
         PreChangeTestClassScanner.SourceTypeDeclaration declaration,
         IReadOnlyList<(int StartLine, int EndLine)>? ranges,
-        bool isShippingFile)
+        bool isShippingFile,
+        Func<string, HashSet<string>, IReadOnlySet<string>?> closePartial)
     {
         if (ranges is not { Count: > 0 } || (!declaration.IsPartial && !isShippingFile))
             return null;
 
         var names = MemberNames(declaration.Members.Where(member => OverlapsAnyRange(member.StartLine, member.EndLine, ranges)));
-        if (names is null || declaration.IsPartial)
-            return names;
-
-        if (declaration.UnattributedLines is not { } unattributedLines ||
-            unattributedLines.Any(line => OverlapsAnyRange(line, line, ranges)) ||
-            declaration.UnattributedIdentifiers is not { } unattributed ||
-            declaration.Members.Any(member => member.ReferencedIdentifiers is null))
+        var compactPartial = declaration.IsPartial && declaration.StartLine == declaration.EndLine &&
+            declaration.UnattributedIdentifiers is { } identifiers &&
+            identifiers.All(identifier => identifier is
+                "public" or "internal" or "protected" or "private" or "file" or
+                "abstract" or "sealed" or "static" or "unsafe" or "new" or "readonly" or "ref" or
+                "partial" or "class" or "struct" or "record" or "interface");
+        if (names is null || declaration.UnattributedLines is not { } unattributedLines ||
+            (!compactPartial && unattributedLines.Any(line => OverlapsAnyRange(line, line, ranges))) ||
+            ranges.Any(range => range.StartLine <= declaration.EndLine && declaration.StartLine <= range.EndLine &&
+                !IsCoveredByMembers(range.StartLine, range.EndLine, declaration.Members)))
             return null;
 
-        foreach (var (startLine, endLine) in ranges)
-        {
-            if (startLine <= declaration.EndLine && declaration.StartLine <= endLine &&
-                !IsCoveredByMembers(startLine, endLine, declaration.Members))
-                return null;
-        }
+        if (declaration.IsPartial)
+            return closePartial(declaration.Name, names);
+
+        if (declaration.UnattributedIdentifiers is not { } unattributed ||
+            declaration.Members.Any(member => member.ReferencedIdentifiers is null))
+            return null;
 
         return CompleteMemberFilter(declaration.Members, names, unattributed);
     }
