@@ -1,7 +1,73 @@
 using Mcg.AgentOrchestrator.Core;
 
-public sealed class ReverseDependencyChangedLineSeedTests
+public sealed class ReverseDependencyChangedLineSeedTests(ITestOutputHelper output)
 {
+    [Fact]
+    public void FixtureReplay_SelectsBothCoordinatorRegressionClasses()
+    {
+        using var repository = new Repository();
+        const string launch = "src/Fixture/Coordinator.Launch.cs";
+        const string guard = "src/Fixture/RelaunchGuard.cs";
+        const string tests = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests";
+        repository.Write(launch, """
+            public partial class Coordinator
+            {
+                internal int Launch(int attempt)
+                {
+                    if (RelaunchGuard.ShouldRefuse(attempt)) return 0;
+                    return attempt;
+                }
+            }
+            """);
+        repository.Write(guard, """
+            internal static class RelaunchGuard
+            {
+                internal static bool ShouldRefuse(int attempt) => attempt < 0;
+            }
+            """);
+        repository.Write("src/Fixture/Coordinator.Rounds.cs", """
+            public partial class Coordinator
+            {
+                public int NextRound(int attempt) => Launch(attempt) + 1;
+            }
+            """);
+        repository.Write("src/Fixture/Coordinator.Resume.cs", """
+            public partial class Coordinator
+            {
+                public int Resume() => NextRound(1);
+                public int Unrelated() => 0;
+            }
+            """);
+        repository.Write($"{tests}/FindingRoundReplayTests.cs", """
+            public class FindingRoundReplayTests
+            {
+                [Xunit.Fact] public void Next() => Xunit.Assert.Equal(2, new Coordinator().NextRound(1));
+            }
+            """);
+        repository.Write($"{tests}/ResumeReplayTests.cs", """
+            public class ResumeReplayTests
+            {
+                [Xunit.Fact] public void ContinueRound() => Xunit.Assert.Equal(2, new Coordinator().Resume());
+            }
+            """);
+
+        var lineNumber = File.ReadLines(Path.Combine(repository.Root, launch))
+            .Select((text, index) => (text, line: index + 1))
+            .Single(row => row.text.Contains("RelaunchGuard.ShouldRefuse(", StringComparison.Ordinal)).line;
+        var selection = ReverseDependencyTestImpactReader.Read(repository.Root, [launch, guard],
+            bypassCache: true, propagateShippingSourceReach: true, cache: new ReverseDependencyIndexCache(),
+            changedLineRanges: new Dictionary<string, IReadOnlyList<(int, int)>>
+            {
+                [launch] = [(lineNumber, lineNumber)]
+            });
+
+        string[] expected = ["FindingRoundReplayTests", "ResumeReplayTests"];
+        var selected = selection.TestClassNames;
+        output.WriteLine($"Selected {selected.Count} classes [{string.Join(", ", selected)}]. Missing [{string.Join(", ", expected.Except(selected))}]");
+        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, selection.Outcome);
+        Assert.Equal(expected, selected);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -72,7 +138,7 @@ public sealed class ReverseDependencyChangedLineSeedTests
     internal sealed class Repository : IDisposable
     {
         internal const string Source = "src/Fixture/Types.cs";
-        private string Root { get; } = Path.Combine(Path.GetTempPath(), $"mcg-line-seed-{Guid.NewGuid():N}");
+        internal string Root { get; } = Path.Combine(Path.GetTempPath(), $"mcg-line-seed-{Guid.NewGuid():N}");
         private ReverseDependencyIndexCache Cache { get; } = new();
 
         internal Repository()
@@ -93,7 +159,7 @@ public sealed class ReverseDependencyChangedLineSeedTests
         internal ReverseDependencyTestSelection ReadThroughDefaultCache() =>
             ReverseDependencyTestImpactReader.Read(Root, [Source]);
 
-        private void Write(string path, string text)
+        internal void Write(string path, string text)
         {
             var absolute = Path.Combine(Root, path);
             Directory.CreateDirectory(Path.GetDirectoryName(absolute)!);
