@@ -214,6 +214,15 @@ internal static class BacklogIntakeContinuation
         while (successor is null)
         {
             var expected = snapshot;
+            // Both phases use the goal's single outbox slot. Deliver the committed draft
+            // before opening the activation transaction, including on resume.
+            if (expected.Reservation is { Phase: BacklogContinuationPhase.Rearmed } reservation)
+            {
+                var draftId = new GoalId(reservation.SuccessorId);
+                var kernel = host.Repository.LoadGoalsAsync([draftId]).GetAwaiter().GetResult();
+                CliPersistentStateRunner.DeliverGoalCreationSideEffects(host.Repository, workspace, kernel, draftId);
+            }
+
             snapshot = host.Repository.TransactGoalCreationWithOutboxAsync(scope, (current, cancellationToken) =>
             {
                 if (!CaptureBacklogContinuation(workspace, current, item.Id, itemStatus, claims, intake).Matches(expected))
@@ -254,6 +263,11 @@ internal static class BacklogIntakeContinuation
                                 break;
                             }
 
+                            // A concurrent delivery may still own the row. A conflicting insert would be ignored.
+                            var messageId = GoalCreationSideEffectDelivery.MessageId(pending.SuccessorId);
+                            if (host.Repository.GetOutboxStateAsync(messageId, cancellationToken).GetAwaiter().GetResult() is not null)
+                                throw new BacklogIntakeContinuationException(item.Id, BacklogIntakeContinuationRefusal.TransactionUnavailable);
+
                             var events = new DeferredGoalLifecycleEventWriter();
                             current.SetEventWriter(events);
                             current.ActivateGoal(prepared.Id, context.Agents);
@@ -281,12 +295,19 @@ internal static class BacklogIntakeContinuation
                     // A legacy linked owner has an inferred version until the first store write.
                     if (existing.UpdatedAt == DateTimeOffset.MinValue)
                         existing = claims.ResolveOrMaterializeClaim(current, item.Id);
+                    var creation = new DeferredGoalLifecycleEventWriter();
+                    current.SetEventWriter(creation);
                     var draft = GoalLifecycleCommands.CreateGoalFromPlan(current, scout);
                     current.SetGoalSourceBacklogItemLink(draft.Id, item.Id, SourceBacklogCoverage.Slice);
                     CliCommandHandlers.ApplyBacklogPromotionDependencies(scoped, draft, backlogItem);
                     EpicAtCreation.AssignInStateTransaction(workspace, draft.Id.Value, epicId!);
                     intake.PrepareContinuation(new(item.Id, existing.OwnerGoalId, existing.Version, draft.Id.Value,
                         BacklogContinuationPhase.Prepared, expected.Intake, host.Request?.RequestKey, host.Request?.Fingerprint));
+                    // Each writer restarts its sequence at zero. Keep activation's existing delivery ids.
+                    var effects = creation.SnapshotEffects()
+                        .Select(effect => effect with { DeliveryId = $"prepared:{effect.DeliveryId}" })
+                        .ToArray();
+                    messages = [GoalCreationSideEffectDelivery.CreateMessage(draft.Id, [], effects)];
                     goalChanged = true;
                 }
                 else

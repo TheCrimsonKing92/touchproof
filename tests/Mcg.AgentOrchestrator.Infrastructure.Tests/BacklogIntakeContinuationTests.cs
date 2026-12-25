@@ -330,4 +330,73 @@ public sealed class BacklogIntakeContinuationTests : CliCommandTestBase
         IReadOnlyList<SourceBacklogContinuationLineage> Lineage, BacklogIntakeContinuationReservation? Reservation);
 
     private sealed class ContinuationInterruptedException : Exception;
+
+    [Fact]
+    public async Task Intake_LandedSlice_WritesCreationEventsOnce()
+    {
+        var fixture = await Prepare();
+        Execute(fixture);
+
+        var successor = Assert.Single((await ReadState(fixture)).Goals, id => id != fixture.Predecessor);
+        await AssertCreationEventsOnce(fixture, successor);
+    }
+
+    [Theory]
+    [InlineData("Prepared")]
+    [InlineData("Transferred")]
+    [InlineData("Rearmed")]
+    public async Task Intake_InterruptedPhase_WritesCreationEventsOnce(string phase)
+    {
+        var fixture = await Prepare();
+        var hooks = new BacklogIntakeContinuationHooks(AfterPhaseCommit: reservation =>
+        {
+            if (reservation.Phase.ToString() == phase)
+                throw new ContinuationInterruptedException();
+        });
+
+        Assert.Throws<ContinuationInterruptedException>(() => Execute(fixture, hooks: hooks));
+        var pending = (await ReadState(fixture)).Reservation;
+        Assert.NotNull(pending);
+        Assert.Equal(phase, pending.Phase.ToString());
+        var successor = new GoalId(pending.SuccessorId);
+        if (phase == "Prepared")
+        {
+            var row = await OpenRepository(fixture).GetOutboxStateAsync(GoalCreationSideEffectDelivery.MessageId(successor.Value));
+            Assert.NotNull(row);
+            Assert.Equal(OrchestratorStateOutboxStatus.Pending, row.Status);
+            var receipt = GoalCreationSideEffectDelivery.Deserialize(row.Message);
+            var events = receipt.LifecycleEffects
+                .Where(effect => effect.Kind == GoalCreationLifecycleEffectKind.TimelineEvent)
+                .Select(effect => GoalCreationSideEffectDelivery.DeserializePayload<ProgressEvent>(effect.PayloadJson))
+                .ToArray();
+            Assert.Single(events, entry => entry.Kind == ProgressKind.GoalCreated);
+            Assert.Single(events, entry => entry.Kind == ProgressKind.GoalPolicyDecision &&
+                entry.Message.StartsWith("Intake pipeline decision (", StringComparison.Ordinal));
+        }
+
+        Execute(fixture);
+        await AssertCreationEventsOnce(fixture, successor);
+    }
+
+    private static async Task AssertCreationEventsOnce(Fixture fixture, GoalId successor)
+    {
+        var goal = (await OpenRepository(fixture).LoadAsync()).GetGoal(successor);
+        Assert.Equal(GoalStatus.Active, goal.Status);
+        var stored = goal.Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
+        var path = Path.Combine(fixture.Workspace.GoalLifecycleEventsDirectory, $"{successor.Value}.jsonl");
+        var logged = File.ReadLines(path).Select(StateLogDivergenceComparer.ParseLine)
+            .OfType<StateLogLine>().Select(line => line.Entry).ToArray();
+
+        static bool IsCreationEvent(StateLogEntry entry) =>
+            entry.Kind == nameof(ProgressKind.GoalCreated) ||
+            (entry.Kind == nameof(ProgressKind.GoalPolicyDecision) &&
+             entry.Message.StartsWith("Intake pipeline decision (", StringComparison.Ordinal));
+
+        var expected = stored.Where(IsCreationEvent).ToArray();
+        Assert.Single(expected, entry => entry.Kind == nameof(ProgressKind.GoalCreated));
+        Assert.Single(expected, entry => entry.Kind == nameof(ProgressKind.GoalPolicyDecision));
+        Assert.Equal(expected, logged.Where(IsCreationEvent).ToArray());
+        Assert.Equal(stored.Where(entry => entry.Kind == nameof(ProgressKind.TaskDelegated)),
+            logged.Where(entry => entry.Kind == nameof(ProgressKind.TaskDelegated)));
+    }
 }
