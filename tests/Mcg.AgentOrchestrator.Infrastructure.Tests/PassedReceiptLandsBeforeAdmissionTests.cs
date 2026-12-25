@@ -51,10 +51,22 @@ public sealed class PassedReceiptLandsBeforeAdmissionTests : AcceptanceCohortWor
             var after = ConductorBatchLoop.BuildLiveAcceptanceCensus([], new HashSet<string>(), filtered, []);
             Assert.DoesNotContain(after.Entries, entry => entry.GoalIds.Contains(first));
             Assert.All(running, goal => Assert.Contains(goal.Id.Value, Assert.Single(after.Entries).GoalIds));
-            var later = Assert.Single(capacity.ActiveRoots, root => root.MemberGoalIds.Contains(first))
-                with { StartedAt = receipt.CompletedAt.AddTicks(1) };
-            Assert.Equal(later, Assert.Single(LiveAcceptanceOccupantListing.WithoutPassedTrainRoots(
-                new([later]), [receipt]).ActiveRoots));
+            var parent = Assert.Single(capacity.ActiveRoots, root => root.MemberGoalIds.Contains(first));
+            var identity = receipt.Identity;
+            var survivor = receipt with
+            {
+                Identity = MergeTrainIdentity.Create(identity.Members.Skip(1).ToArray(), identity.ObservedMainRevision,
+                    identity.TrainTreeRevision, identity.ManifestIdentity)
+            };
+            Assert.Equal(parent, Assert.Single(LiveAcceptanceOccupantListing.WithoutPassedTrainRoots(
+                new([parent]), [survivor]).ActiveRoots));
+            foreach (var uncertain in new[]
+            {
+                parent with { StartedAt = default },
+                parent with { StartedAt = receipt.CompletedAt.AddTicks(1) }
+            })
+                Assert.Equal(uncertain, Assert.Single(LiveAcceptanceOccupantListing.WithoutPassedTrainRoots(
+                    new([uncertain]), [receipt]).ActiveRoots));
         }
         finally
         {
@@ -91,11 +103,21 @@ public sealed class PassedReceiptLandsBeforeAdmissionTests : AcceptanceCohortWor
         try
         {
             var (repo, kernel, goals, driver, _, store, receipt) = fixture;
-            var other = CreateReadyGoals(kernel, repo, "Other", 1, offset: 3)[0];
-            Assert.True(driver.TryRegisterCohortGateRunForTests(ProjectSelection(driver, goals[0], other), new()));
+            // Suppression declines landing without placing a member wait on the ready peers.
+            var members = ProjectTrainSelection(driver, goals).Members;
+            Assert.Equal(3, members.Count);
+            store.SuppressPair(GroupedPairFingerprint.Compute(members[0], members[1]), "prior-red-pair");
+            store.SuppressPair(GroupedPairFingerprint.Compute(members[1], members[0]), "prior-red-pair");
+            var candidates = goals.Select(goal => new ConductorSpeculativeAcceptanceCandidate(goal.Id,
+                driver.ProjectGateReadyCandidate(goal, ConductorAutonomyPolicy.Permissive))).ToArray();
+            var replacement = Assert.IsType<ConductorMergeTrainSelection>(
+                ConductorMergeTrainSelector.Select(candidates, driver.ReadSuppressedGroupedPairs()));
+            Assert.Equal(2, replacement.Members.Count);
             var pending = new BackgroundGateStartHarness();
             pending.Capture(driver);
             var tick = RunOneTick(repo, kernel, driver, ConductorAutonomyPolicy.Permissive with { AcceptanceWidth = 3 });
+            Assert.Contains(tick.ProgressLines ?? [], line => line.Contains(
+                $"receipt={receipt.ReceiptId} reason=SuppressedPair", StringComparison.Ordinal));
             Assert.Equal(receipt.ReceiptId, Assert.Single(store.ReadWaitingPassedReceipts()).ReceiptId);
             Assert.DoesNotContain(tick.ProgressLines ?? [], line => line.Contains("ACCEPTANCE_TRAIN", StringComparison.Ordinal) &&
                 line.Contains("outcome=inflight", StringComparison.Ordinal));
