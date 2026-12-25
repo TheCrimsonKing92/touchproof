@@ -4,7 +4,8 @@ using System.Text.Json.Serialization;
 namespace Mcg.AgentOrchestrator.Core;
 
 // Portfolio policy and observations are independent of goal delivery and source-scope completion.
-public sealed record EpicOutcomeGateEvidence(string MetricName, decimal Maximum);
+public sealed record EpicOutcomeGateEvidence(string MetricName, decimal Maximum,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? WindowSize = null);
 public sealed record EpicOutcomeRequirement(string Id, string Statement, string SourceKind, string Authority,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EpicOutcomeGateEvidence? GateEvidence = null);
 public sealed record EpicOutcomeDefinition(int SchemaVersion, long ExpectedVersion, string DisplayText,
@@ -34,6 +35,7 @@ public static class EpicOutcomeContract
 {
     public const string FileSourceKind = "file-sha256";
     public const string FullRunGitLaunchesMetric = "full-run-git-launches";
+    public const string RoutineGateGitLaunchesMetric = "routine-gate-git-launches";
     public const int MaximumReceiptBytes = 1024 * 1024;
     public static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
     {
@@ -52,7 +54,9 @@ public static class EpicOutcomeContract
             if (requirement is null || !Identifier(requirement.Id) || !ids.Add(requirement.Id) ||
                 string.IsNullOrWhiteSpace(requirement.Statement) || requirement.SourceKind != FileSourceKind ||
                 string.IsNullOrWhiteSpace(requirement.Authority) ||
-                requirement.GateEvidence is { } gate && (gate.MetricName != FullRunGitLaunchesMetric || gate.Maximum <= 0))
+                requirement.GateEvidence is { } gate && (gate.Maximum <= 0 || gate is not
+                    ({ MetricName: FullRunGitLaunchesMetric, WindowSize: null } or
+                     { MetricName: RoutineGateGitLaunchesMetric, WindowSize: > 0 })))
                 throw new ArgumentException("outcome-requirement-invalid");
     }
 

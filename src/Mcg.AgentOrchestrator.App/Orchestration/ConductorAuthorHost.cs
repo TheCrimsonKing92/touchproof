@@ -237,7 +237,11 @@ internal sealed partial class ConductorAuthorHost
         var grantRequested = HasGrantDisposition(result?.Text);
         if (goal is not null &&
             ScopeGrantCandidate(kernel, goal, item, _workingDirectory, includeWorkerRequests: ChecksWorkerGrant(result)) is { } candidate)
-            return !candidate.Eligible || result is not null && GrantEscalationReason(item, result, candidate) is not null;
+        {
+            if (!candidate.Eligible)
+                return AmendmentRepair(kernel, item, candidate).Decline is null;
+            return result is not null && GrantEscalationReason(item, result, candidate) is not null;
+        }
         if (grantRequested)
             return true;
         return result?.Kind == "ask-owner" && ConductorAuthorAnswerRouting.SettleOwnedBrief(item, brief) is null ||
@@ -326,6 +330,23 @@ internal sealed partial class ConductorAuthorHost
             exemptQuestionAuthorityWidening: true).EscalationReason;
     }
 
+    private static (string? Decline, string? History) AmendmentRepair(AgentOrchestratorKernel kernel,
+        ConductorAuthorItem item, AuthorScopeGrantEligibility.Candidate candidate)
+    {
+        if (candidate.ForkKind != AuthorScopeGrantEligibility.AmendmentFork)
+            return default;
+
+        var classification = AuthorGrantRepairClassifier.Classify(candidate);
+        if (classification.Repairable.Count == 0)
+            return default;
+
+        var request = kernel.HumanInputRequests.Single(request => request.Id.Value == item.TargetId);
+        var history = AuthorGrantRepairClassifier.Recurrence(kernel.HumanInputRequests, request, classification.Repairable);
+        return classification.AllRepairable && history is null
+            ? (AuthorGrantRepairClassifier.Decline(request, classification.Repairable), null)
+            : (null, history);
+    }
+
     private void SubmitScopeGrant(AgentOrchestratorKernel kernel, Goal goal, ConductorAuthorItem item,
         ConductorAuthorResult? result, AuthorScopeGrantEligibility.Candidate candidate, HashSet<GoalId> changed)
     {
@@ -333,6 +354,17 @@ internal sealed partial class ConductorAuthorHost
         {
             var question = candidate.ForkKind == AuthorScopeGrantEligibility.WorkerFork
                 ? result?.Question ?? item.Question : item.Question;
+            if (!candidate.Eligible && candidate.ForkKind == AuthorScopeGrantEligibility.AmendmentFork)
+            {
+                var repair = AmendmentRepair(kernel, item, candidate);
+                if (repair.Decline is { } decline)
+                {
+                    SubmitAnswer(item, decline, [], null, "author-grant-repair",
+                        amendmentDisposition: PlannerBriefAmendmentDisposition.Decline);
+                    return;
+                }
+                question += $"\n{repair.History ?? "Scope eligibility"}:\n{candidate.Describe()}";
+            }
             Escalate(kernel, goal, item, question,
                 $"{result?.Recommendation ?? result?.Text}\n{candidate.Describe()}", reason, changed);
             _claims.Complete(item.Identity, "owner-question");
