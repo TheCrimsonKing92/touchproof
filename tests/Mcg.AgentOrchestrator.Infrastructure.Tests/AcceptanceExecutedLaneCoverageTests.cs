@@ -94,6 +94,7 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.StartsWith("Balanced ", adjudicationLane.Name, StringComparison.Ordinal);
         foreach (var balancedTest in new[]
                  {
+                     typeof(AuthorBriefDraftPinnedTestScopeTests).FullName!,
                      typeof(ProjectIdleStopMonitorTests).FullName!, typeof(ProjectFleetRollingRestartTests).FullName!,
                      typeof(RemoteExecutorDiagnosticToolsTests).FullName!, "ConductorExecutorDiagnosticToolsEventTests"
                  })
