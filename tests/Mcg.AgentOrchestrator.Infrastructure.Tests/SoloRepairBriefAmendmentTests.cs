@@ -178,6 +178,163 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
         Assert.Equal(objective, JsonSerializer.Deserialize<GoalCreationOperatorIntentPayload>(group.IntakePayload, OperatorIntentJson.Options)?.Objective);
     }
 
+    [Fact]
+    public void Build_NamesCoFailuresInOrderAndPreservesOwners()
+    {
+        var brief = SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [],
+            ["Z.Last", Identity, "A.First", "A.First"]);
+        const string names = Identity + ", A.First and Z.Last";
+        Assert.StartsWith($"Repair baseline test failures {names} in {Check} on revision {Baseline}.", brief, StringComparison.Ordinal);
+        var criteria = AcceptanceCriteriaParser.ParseDeclared(brief);
+        Assert.Equal(4, criteria.Count);
+        Assert.Contains($"The original exact cases {names} pass on the integration branch.", criteria[1], StringComparison.Ordinal);
+        Assert.Contains($"post-fix results for {names}.", criteria[3], StringComparison.Ordinal);
+        var single = SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, []);
+        Assert.Equal(AcceptanceCriteriaParser.ParseDeclared(single)[2], criteria[2]);
+        const string developer = "Developer owns; Acceptance executes.";
+        Assert.Equal(new[] { developer, developer, ReviewerOwnership, developer },
+            criteria.Select(criterion => AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(criterion)).ToArray());
+    }
+
+    [Fact]
+    public void Build_NullOrEmptyCoFailuresPreserveExactText()
+    {
+        const string expected = $"Repair baseline test failure {Identity} in {Check} on revision {Baseline}. " +
+            $"Reproduce using {Request} and make the original exact case pass on the integration branch.\n\n" +
+            "## Acceptance criteria\n" +
+            $"1. No receipt artifacts were recorded for {Identity} on revision {Baseline}. " +
+            $"The Developer attaches reproduction output from request {Request}. Developer owns; Acceptance executes.\n" +
+            $"2. The original exact case {Identity} passes on the integration branch. Developer owns; Acceptance executes.\n" +
+            $"3. Preserve the original assertions of {Identity} unless the brief states a deliberate contract change. Reviewer owns; Reviewer executes.\n" +
+            $"4. The Developer reports the reproduction and post-fix results for {Identity}. Developer owns; Acceptance executes.";
+        Assert.Equal(expected, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null));
+        Assert.Equal(expected, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], []));
+    }
+
+    [Fact]
+    public async Task TryAdvance_OnlyIncludesInheritedFailuresFromTheSameCheckAndAttempt()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true);
+        fixture.Record(fixture.Summary);
+        var findings = SoloRepairEvidenceTests.Read(fixture).Findings;
+        Assert.Equal(2, findings.Count);
+        Assert.All(findings, row => Assert.True(row.Inherited));
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(fixture.Kernel);
+        await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        var goal = fixture.Goal;
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        // Retained proof validation resolves the candidate check by name before intake.
+        fixture.ReplaceProof(proof =>
+        {
+            var lane = Assert.Single(proof.Checks);
+            return proof with { Checks = [lane, lane with { Check = lane.Check with { Name = "another check" } }] };
+        });
+        var proof = fixture.Summary.SoloFailureReceipt!.Evidence;
+        var first = findings[0] with { Proof = proof };
+        store.Retain(goal.Id.Value,
+        [
+            first, findings[1] with { Proof = proof },
+            first with { Check = "another check", Identity = "OtherLane" },
+            first with { Identity = "PassedOnBaseline", Inherited = false, Reason = null }
+        ]);
+        var intake = new RecordingRepairIntake(new CliSoloBaselineRepairIntake(workspace));
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root),
+            _ => new(fixture.Context.CandidateSha, fixture.Context.MainSha), _ => fixture.Context,
+            () => throw new InvalidOperationException("The inherited failure must use repair intake."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, message, _) => throw new InvalidOperationException(message),
+            (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory),
+            repairIntake: intake);
+
+        coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
+
+        var objectives = intake.Objectives.Where(text => text.Contains($" in {Check} on revision ", StringComparison.Ordinal)).ToArray();
+        Assert.NotEmpty(objectives);
+        Assert.All(objectives, objective =>
+        {
+            Assert.Contains(SoloAttributedFailureRouteFixture.First, objective, StringComparison.Ordinal);
+            Assert.Contains(SoloAttributedFailureRouteFixture.Long, objective, StringComparison.Ordinal);
+            Assert.DoesNotContain("OtherLane", objective, StringComparison.Ordinal);
+            Assert.DoesNotContain("PassedOnBaseline", objective, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task TryAdvance_WaitsForPendingSiblingOnMovedMainBeforeReservingBrief()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true);
+        fixture.ReplaceProof(proof => proof with { Checks = proof.Checks.Select(check => check with { Artifacts = [] }).ToArray() });
+        fixture.Record(fixture.Summary);
+        var findings = SoloRepairEvidenceTests.Read(fixture).Findings;
+        Assert.Equal(2, findings.Count);
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(fixture.Kernel);
+        await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        var goal = fixture.Goal;
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        store.Retain(goal.Id.Value, findings);
+        var rows = store.ReadFindings(goal.Id.Value);
+        Assert.All(rows, row => Assert.False(row.Inherited));
+
+        fixture.Git("branch", "-f", "main", "HEAD");
+        fixture.Git("commit", "--allow-empty", "-m", "Advance candidate above moved main");
+        var main = fixture.Git("rev-parse", "main");
+        var candidate = fixture.Git("rev-parse", "HEAD");
+        Assert.NotEqual(rows[1].Main, main);
+        fixture.Context = fixture.Context with { CandidateSha = candidate, MainSha = main };
+        var verifier = new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root)
+        {
+            Finding = rows[0], AttributionBaselinePass = false
+        };
+        var intake = new RecordingRepairIntake(new CliSoloBaselineRepairIntake(workspace));
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, verifier,
+            _ => new(candidate, main), _ => fixture.Context,
+            () => throw new InvalidOperationException("The inherited failure must use repair intake."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, message, _) => throw new InvalidOperationException(message),
+            (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory),
+            repairIntake: intake);
+
+        // Hold the second check's execution mutex on another thread for exactly one pass.
+        var key = store.ResolveAttributionRequest(goal.Id.Value, rows[1], candidate, main).Key;
+        using var release = new ManualResetEventSlim();
+        var acquired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owner = Task.Run(() =>
+        {
+            using var mutex = SoloRepairCheckRunner.OpenOwnership(workspace.SqliteStatePath, key);
+            var held = SoloRepairCheckRunner.TryTakeOwnership(mutex);
+            acquired.SetResult(held);
+            if (!held) return;
+            try { release.Wait(); }
+            finally { mutex.ReleaseMutex(); }
+        });
+        try
+        {
+            Assert.True(await acquired.Task.WaitAsync(TimeSpan.FromSeconds(30)));
+            coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
+            Assert.Single(verifier.FocusedRuns);
+            Assert.Single(store.ReadFindings(goal.Id.Value), row => row.Inherited && row.Main == main);
+            Assert.Empty(intake.Objectives);
+        }
+        finally
+        {
+            release.Set();
+            await owner;
+        }
+
+        verifier.Finding = rows[1];
+        coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
+        Assert.NotEmpty(intake.Objectives);
+        Assert.All(intake.Objectives, objective =>
+        {
+            Assert.Contains(rows[0].Identity, objective, StringComparison.Ordinal);
+            Assert.Contains(rows[1].Identity, objective, StringComparison.Ordinal);
+        });
+    }
+
     private static HumanInputRequest RaisePlannerAmendment(
         AgentOrchestratorKernel kernel, Goal goal, TaskSpec planner, string root, string proposed)
     {
