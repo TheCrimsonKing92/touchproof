@@ -13,7 +13,8 @@ internal sealed class MainFullVerificationCoordinator(
     Func<DateTimeOffset> clock, Action<string> progress,
     MainFullVerificationAttemptCoordinator? attemptCoordinator = null,
     Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit = null,
-    MainVerificationRollingAdmission? rolling = null) : IDisposable
+    MainVerificationRollingAdmission? rolling = null,
+    GateEvidenceOutcomeRecorder? gateEvidence = null) : IDisposable
 {
     internal const string HoldEvent = "MAIN_FULL_VERIFICATION_HOLD";
     internal const string Event = "MAIN_FULL_VERIFICATION";
@@ -45,25 +46,28 @@ internal sealed class MainFullVerificationCoordinator(
         progress($"{Event} result=configured intervalSeconds={interval}");
         return CreateForOwnedAttempts(store, CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory), interval,
             () => ReadMainTip(workspace), runner, clock, progress,
-            new MainFullVerificationAttemptCoordinator(workspace, clock), events, planForCommit);
+            new MainFullVerificationAttemptCoordinator(workspace, clock), events, planForCommit,
+            new GateEvidenceOutcomeRecorder(workspace.PortfolioStorePath, workspace.OrchestratorDirectory,
+                workspace.ExecutionDirectory, progress));
     }
 
     internal static MainFullVerificationCoordinator CreateForOwnedAttempts(
         MainFullVerificationStore store, ICollaborationItemStore items, int intervalSeconds,
         Func<string?> mainTip, MainFullVerificationRunner runner, Func<DateTimeOffset> clock, Action<string> progress,
         MainFullVerificationAttemptCoordinator attempts, SqliteRunEventStore events,
-        Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit) =>
+        Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit, GateEvidenceOutcomeRecorder? gateEvidence = null) =>
         CreateWithPlanSource(store, items, intervalSeconds, mainTip,
             (commit, token) => runner.TryReserveOwnedAdmission(commit, token, rollingShard: planForCommit is not null),
-            clock, progress, attempts, events, planForCommit);
+            clock, progress, attempts, events, planForCommit, gateEvidence);
 
     internal static MainFullVerificationCoordinator CreateWithPlanSource(
         MainFullVerificationStore store, ICollaborationItemStore items, int intervalSeconds,
         Func<string?> mainTip, Func<string, CancellationToken, MainFullVerificationRun?> reserve,
         Func<DateTimeOffset> clock, Action<string> progress, MainFullVerificationAttemptCoordinator attempts,
-        SqliteRunEventStore events, Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit) =>
+        SqliteRunEventStore events, Func<string, IReadOnlyList<MainVerificationShard>?>? planForCommit,
+        GateEvidenceOutcomeRecorder? gateEvidence = null) =>
         new(store, items, intervalSeconds, mainTip, reserve, clock, progress, attempts, planForCommit,
-            planForCommit is null ? null : new(events));
+            planForCommit is null ? null : new(events), gateEvidence);
 
     internal IReadOnlyList<string> CoveredClasses(string commit)
     {
@@ -388,7 +392,18 @@ internal sealed class MainFullVerificationCoordinator(
         if (active.AdmissionMode == MainVerificationRollingAdmission.AdmissionMode &&
             store.Read(active, "completed") is null)
             rolling?.RecordOutcome(active, completion);
-        Complete(active, completion.Result, completion.CompletedAt);
+        if (Complete(active, completion.Result, completion.CompletedAt) &&
+            completion.Result.Outcome == "passed" && gateEvidence is not null)
+        {
+            try
+            {
+                gateEvidence.RecordCompletionAsync(active, completion.CompletedAt).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                progress($"GATE_EVIDENCE_OUTCOME result=failed commit={active.Commit} detail={OneLine(ex.Message)}");
+            }
+        }
         _attempts.ReleaseExecution();
         _active = null;
         _observedShards = 0;
@@ -424,22 +439,23 @@ internal sealed class MainFullVerificationCoordinator(
         }
     }
 
-    private void Complete(MainFullVerificationRecord active, MainFullVerificationResult result, DateTimeOffset now)
+    private bool Complete(MainFullVerificationRecord active, MainFullVerificationResult result, DateTimeOffset now)
     {
-        if (store.Read(active, "completed") is not null) return;
+        if (store.Read(active, "completed") is not null) return false;
         var duration = Math.Max(0, (now - (active.StartedAt ?? active.AdmittedAt)).TotalSeconds);
         var completed = active with { CompletedAt = now, DurationSeconds = duration, Result = result };
         store.Write("completed", completed, now);
         if (result.Outcome == MainFullVerificationResult.Yielded)
         {
             progress(FormattableString.Invariant($"{Event} result={result.Outcome} commit={active.Commit} elapsedSeconds={duration:0.###}"));
-            return;
+            return true;
         }
         var count = result.Failures?.Count ?? 0;
         var unconfirmed = result.Unconfirmed is { Count: > 0 } names
             ? $" unconfirmedTests={OneLine(string.Join(",", names))}" : "";
         progress(FormattableString.Invariant(
             $"{Event} result={result.Outcome} commit={active.Commit} durationSeconds={duration:0.###} failingTests={count} truncated={Math.Max(0, count - MaxHoldLines)} detail={OneLine(result.Detail ?? "none")}{unconfirmed}"));
+        return true;
     }
 
     private void PublishHold(MainFullVerificationRecord record)
