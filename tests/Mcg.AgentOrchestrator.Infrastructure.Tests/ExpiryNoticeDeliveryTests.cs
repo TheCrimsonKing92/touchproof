@@ -144,6 +144,32 @@ public sealed class ExpiryNoticeDeliveryTests
         Assert.Equal(CollaborationItemStatus.Resolved, Assert.Single(await f.Store.ListAsync()).Status);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OlderRequestGetsFirstPassAfterNewerRequest(bool closeNewer)
+    {
+        using var f = new Scenario("evidence");
+        var newer = f.Kernel.RequestHumanInput(f.Goal.Id, null, "Confirm the report.");
+        var delivery = new ExpiryNoticeDelivery(f.Store, f.Now);
+        delivery.Raise(f.Key, f.Goal.Id.Value, newer, f.Source.AddMinutes(1),
+            "Newer request", "Newer wait", _ => Input.Recover);
+        Assert.Single(await f.Store.GetAttentionQueueAsync());
+        if (closeNewer)
+        {
+            delivery.Close(f.Key, "Answered", _ => Input.Acknowledge);
+            Assert.Empty(await f.Store.GetAttentionQueueAsync());
+        }
+
+        f.Now = f.Now.AddMinutes(1);
+        new ExpiryNoticeDelivery(f.Store, f.Now).Raise(f.Key, f.Goal.Id.Value, f.Request, f.Source,
+            "Older request", "Older wait", _ => Input.Recover);
+        Assert.Equal(f.Source.UtcTicks, f.Current.Key.Generation);
+        Assert.Equal(1, f.Current.PassCount);
+        Assert.Equal(Outcome.Delivered, f.Current.Conduct);
+        Assert.Equal("Older wait", Assert.Single(await f.Store.GetAttentionQueueAsync()).Body);
+    }
+
     [Fact]
     public async Task OldEpisodeCannotResolveRedetectedWait()
     {

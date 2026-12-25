@@ -49,8 +49,12 @@ internal sealed class ExpiryNoticeDelivery(ICollaborationItemStore store, DateTi
         {
             if (previous is { Notice: var old })
             {
-                if (source.UtcTicks < old.Key.Generation || now <= previous.ClosedAt || now < old.LastPassAt ||
-                    (source.UtcTicks == old.Key.Generation && old.ClosedBy == Closure.OwnerAcknowledged))
+                if (now <= previous.ClosedAt || now < old.LastPassAt)
+                    return;
+                // Different requests can become blocking in any timestamp order.
+                if (previous.RequestId == request.Id.Value &&
+                    (source.UtcTicks < old.Key.Generation ||
+                     (source.UtcTicks == old.Key.Generation && old.ClosedBy == Closure.OwnerAcknowledged)))
                     return;
                 if (old.ClosedBy == Closure.Open)
                 {
