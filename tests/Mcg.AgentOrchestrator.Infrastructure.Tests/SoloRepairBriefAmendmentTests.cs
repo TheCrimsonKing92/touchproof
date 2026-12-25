@@ -161,7 +161,7 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
             _ => new(true, false, false, false, false, false),
             (_, _, message, _) => throw new InvalidOperationException(message),
             (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory),
-            repairIntake: intake);
+            repairIntake: intake, readSuspectLandings: _ => []);
 
         var goal = fixture.Goal;
         var prefix = goal.Id.Value[..8];
@@ -209,6 +209,129 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
             $"4. The Developer reports the reproduction and post-fix results for {Identity}. Developer owns; Acceptance executes.";
         Assert.Equal(expected, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null));
         Assert.Equal(expected, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], []));
+        Assert.Equal(expected, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null, null));
+        Assert.Equal(expected, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null, []));
+        Assert.Equal(expected + LandingSection,
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null, Landings));
+    }
+
+    private static readonly SoloRepairSuspectLanding[] Landings =
+    [
+        new(new string('a', 40), "Change parser\r\ncontract"),
+        new(new string('b', 40), "Add cases")
+    ];
+
+    private const string LandingSection = "\n\n## Suspect landings\n" +
+        "These landings on main touched code the failing tests exercise; for each landing, " +
+        "the Developer and Reviewer decide whether the test or the shipped code should change.\n" +
+        "- aaaaaaaaaaaa Change parser contract\n- bbbbbbbbbbbb Add cases";
+
+    [Fact]
+    public void Build_SuspectLandingsPreserveCriteriaAndOwners()
+    {
+        var original = AcceptanceCriteriaParser.ParseDeclared(
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, []));
+        var criteria = AcceptanceCriteriaParser.ParseDeclared(
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null, Landings));
+        Assert.Equal(4, criteria.Count);
+        Assert.Equal(original.ToArray(), criteria.ToArray());
+        for (var i = 0; i < criteria.Count; i++)
+        {
+            var owner = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(criteria[i]);
+            Assert.Equal(AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(original[i]), owner);
+            if (criteria[i].Contains("reproduc", StringComparison.OrdinalIgnoreCase))
+                Assert.DoesNotContain("Reviewer executes", owner, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public void Read_ReportsNewestTwentyMatchingFirstParentLandingsThroughBaseline()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var repo = new FixtureRepositoryWriter(root);
+            repo.Initialize();
+            var author = new FixtureRepositoryWriter.Identity("Tester", "test@example.org", DateTimeOffset.UnixEpoch.AddDays(1));
+            const string project = "tests/T/T.csproj";
+            var files = new Dictionary<string, byte[]>
+            {
+                [project] = "<Project><ItemGroup><ProjectReference Include='..\\..\\src\\Lib\\Lib.csproj' /></ItemGroup></Project>"u8.ToArray(),
+                ["src/Lib/Lib.csproj"] = "<Project />"u8.ToArray()
+            };
+            var first = repo.WriteSnapshot(files, [], "Add projects", author);
+            files["other/readme"] = [1];
+            var unrelated = repo.WriteSnapshot(files, [first], "Other change", author);
+            files["src/Lib/File.cs"] = [2];
+            var baseline = repo.WriteSnapshot(files, [unrelated], "Update library", author);
+            files["src/Lib/File.cs"] = [3];
+            var side = repo.WriteSnapshot(files, [baseline], "Side branch", author);
+            var merge = repo.WriteSnapshot(files, [baseline, side], "Merge library fix", author);
+            var tip = merge;
+            for (byte i = 0; i < 25; i++)
+            {
+                files["tests/T/Test.cs"] = [i];
+                tip = repo.WriteSnapshot(files, [tip], $"Test {i}", author);
+            }
+            repo.SelectTip("main", tip);
+
+            var matches = SoloRepairSuspectLandings.Read(root, project, baseline);
+            Assert.Collection(matches,
+                item => Assert.Equal(new SoloRepairSuspectLanding(baseline, "Update library"), item),
+                item => Assert.Equal(new SoloRepairSuspectLanding(first, "Add projects"), item));
+            Assert.Equal(new[] { merge, baseline, first },
+                SoloRepairSuspectLandings.Read(root, project, merge).Select(item => item.Revision).ToArray());
+            var recent = SoloRepairSuspectLandings.Read(root, project, tip);
+            Assert.Equal(20, recent.Count);
+            Assert.Equal(tip, recent[0].Revision);
+            Assert.Equal("Test 5", recent[^1].Subject);
+            Assert.Empty(SoloRepairSuspectLandings.Read(root, "tests/T/Missing.csproj", baseline));
+            Assert.Empty(SoloRepairSuspectLandings.Read(root, project, "main"));
+            Assert.Empty(SoloRepairSuspectLandings.Read(root, project, baseline[..12]));
+            Assert.Empty(SoloRepairSuspectLandings.Read(root, project, new string('f', 40)));
+        }
+        finally
+        {
+            // Git objects are read-only on Windows and block recursive deletion.
+            foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+            {
+                var attributes = File.GetAttributes(file);
+                if ((attributes & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+            }
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TryAdvance_PassesSuppliedSuspectLandingsToRepairIntake()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true, singleRow: true);
+        fixture.Record(fixture.Summary);
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(fixture.Kernel);
+        await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        var intake = new RecordingRepairIntake(new CliSoloBaselineRepairIntake(workspace));
+        var reads = 0;
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root),
+            _ => new(fixture.Context.CandidateSha, fixture.Context.MainSha), _ => fixture.Context,
+            () => throw new InvalidOperationException("The inherited failure must use repair intake."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, message, _) => throw new InvalidOperationException(message),
+            (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory),
+            repairIntake: intake, readSuspectLandings: _ =>
+            {
+                reads++;
+                return Landings;
+            });
+
+        var goal = fixture.Goal;
+        coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
+        Assert.Equal(1, reads);
+        var objective = Assert.Single(intake.Objectives);
+        Assert.EndsWith(LandingSection, objective, StringComparison.Ordinal);
+        Assert.Equal(4, AcceptanceCriteriaParser.ParseDeclared(objective).Count);
     }
 
     [Fact]

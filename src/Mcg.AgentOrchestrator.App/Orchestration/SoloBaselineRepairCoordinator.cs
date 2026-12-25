@@ -31,7 +31,8 @@ internal sealed class SoloBaselineRepairCoordinator(
     SoloRepairCandidateCleanlinessMemo? candidateCleanliness = null,
     Func<string, string, string, bool?>? checkMainMergeBase = null,
     SoloRepairRecheckBaseDiffMemo? recheckBaseDiff = null,
-    Func<string, string, IReadOnlyList<string>?>? readMainDiff = null)
+    Func<string, string, IReadOnlyList<string>?>? readMainDiff = null,
+    Func<SoloRepairFinding, IReadOnlyList<SoloRepairSuspectLanding>>? readSuspectLandings = null)
 {
     internal const string RecheckScopeLogFileName = "solo-repair-recheck-scope.jsonl";
     private const string CurrentRevisionsRequired = "Current candidate and integration revisions are required.";
@@ -1018,7 +1019,10 @@ internal sealed class SoloBaselineRepairCoordinator(
             if (validateNewRepair() is { } validationHold)
                 return (null, null, validationHold.Pending, validationHold.Detail, null);
             var objective = SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request,
-                finding.Attempt, finding.BaselineArtifacts, coFailures.ToArray());
+                finding.Attempt, finding.BaselineArtifacts, coFailures.ToArray(),
+                readSuspectLandings is null
+                    ? SoloRepairSuspectLandings.Read(workspace.ExecutionDirectory, finding.Project, finding.Baseline)
+                    : readSuspectLandings(finding));
             var payload = RepairIntake.PrepareRepair(requestPrefix + reservationKey, objective, owners[0].Id);
             group = _store.ReserveGroup(reservationKey, JsonSerializer.Serialize(payload, OperatorIntentJson.Options), pass);
         }
