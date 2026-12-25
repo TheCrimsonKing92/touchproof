@@ -2,6 +2,7 @@ using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
+using Mcg.AgentOrchestrator.Infrastructure;
 using Mcg.AgentOrchestrator.Infrastructure.Tests;
 
 // Parallel-safe: the classifier is pure and generated logs and stores belong to each test.
@@ -37,7 +38,6 @@ public sealed class ConductEventOperatorClassifierTests
     [InlineData("canary-gate", "CANARY_GATE sha=s result=started attempt=1")]
     [InlineData("loop-handoff", "LOOP_HANDOFF tick=1")]
     [InlineData("loop-relaunch", "LOOP_RELAUNCH_DRAIN tick=1 goal=g active=0 admitting=false")]
-    [InlineData("author", "item=i kind=answer reason=r")]
     [InlineData("acceptance", "result=running")]
     [InlineData("acceptance", "result=failedx")]
     [InlineData("acceptance", "result=blocked-x")]
@@ -232,6 +232,86 @@ public sealed class ConductEventOperatorClassifierTests
         var row = Assert.Single(ReadRows(log.Writer.CurrentPath));
         Assert.Equal(detail, row.GetProperty("detail").GetString());
         Assert.False(row.TryGetProperty("operator", out _));
+    }
+
+    private const string HumanWait = "GOAL goal=abcdef12 result=escalated state=AwaitingHumanInput";
+
+    [Theory]
+    [InlineData(HumanWait + " author-eligible=true reason=x", null)]
+    [InlineData(HumanWait + " slot=slot-0 author-eligible=true reason=x", null)]
+    [InlineData(HumanWait + " reason=x", "decision")]
+    [InlineData("GOAL goal=abcdef12 result=escalated state=Failed author-eligible=true", "decision")]
+    [InlineData("author-owner-question item=i state=AwaitingHumanInput author-eligible=true", "decision")]
+    [InlineData(HumanWait + " author-eligible=true author-eligible=true", "decision")]
+    [InlineData(HumanWait + " author-eligible=true state=Failed", "decision")]
+    [InlineData(HumanWait + " author-eligible=True", "decision")]
+    [InlineData(HumanWait + " author-eligible=false", "decision")]
+    [InlineData(HumanWait + " reason=x author-eligible=true", "decision")]
+    [InlineData(HumanWait + " decision=x author-eligible=true", "decision")]
+    public void EscalationRequiresExplicitAuthorEligibility(string detail, string? expected) =>
+        Assert.Equal(expected, ConductEventOperatorClassifier.Classify("goal-escalation", detail));
+
+    [Theory]
+    [InlineData("kind=answer", "outcome")]
+    [InlineData("kind=grounded-answer", "outcome")]
+    [InlineData("kind=frozen-fact-ruling", "outcome")]
+    [InlineData("kind=author-scope-grant", "outcome")]
+    [InlineData("kind=recommendation-applied", "outcome")]
+    [InlineData("kind=no-action", "outcome")]
+    [InlineData("kind=ask-owner", "decision")]
+    [InlineData("kind=model-failure", "decision")]
+    [InlineData("kind=retry-scheduled", null)]
+    [InlineData("kind=ready", null)]
+    [InlineData("kind=released", null)]
+    [InlineData("kind=answer kind=ask-owner", null)]
+    [InlineData("kind=answer kind=answer", null)]
+    [InlineData("reason=x kind=answer", null)]
+    public void AuthorKindDeterminesOperatorClass(string fields, string? expected) =>
+        Assert.Equal(expected, ConductEventOperatorClassifier.Classify("author", $"item=i {fields} reason=r"));
+
+    [Theory]
+    [InlineData(true, HumanWaitKind.SpecClarification, 0, true)]
+    [InlineData(true, HumanWaitKind.SpecClarification, 899, true)]
+    [InlineData(true, HumanWaitKind.SpecClarification, 900, false)]
+    [InlineData(true, HumanWaitKind.SpecClarification, 901, false)]
+    [InlineData(true, HumanWaitKind.SpecClarification, -1, false)]
+    [InlineData(false, HumanWaitKind.SpecClarification, 1, false)]
+    [InlineData(true, HumanWaitKind.ProspectiveAcceptanceEvidence, 1, false)]
+    public void AuthorWaitProgress(bool enabled, HumanWaitKind kind, int ageSeconds, bool expected)
+    {
+        var kernel = new AgentOrchestratorKernel();
+        var task = new TaskSpec(TaskId.New(), "Plan scoped change", AgentRole.Planner);
+        var goal = kernel.CreateGoal("Move the pinned behavior", [task]);
+        kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
+        var request = kernel.RequestHumanInputDeduplicated(goal.Id, task.Id, "Which path?", kind).Request;
+        var now = request.RequestedAt.AddSeconds(ageSeconds);
+        var wait = new ConductorAdvanceOutcome.Escalated(GoalLifecycleState.AwaitingHumanInput, "x");
+        var eligible = AuthorWaitEligibility.IsAuthorEligibleWait(wait, enabled, goal, kernel.HumanInputRequests, now);
+        Assert.Equal(expected, eligible);
+        Assert.Equal(expected ? HumanWait + " author-eligible=true reason=x" : HumanWait + " reason=x",
+            ConductorBatchLoop.FormatGoalProgressLine("abcdef12", wait, authorEligible: eligible));
+        var done = new ConductorAdvanceOutcome.Done(GoalLifecycleState.Verified);
+        Assert.False(AuthorWaitEligibility.IsAuthorEligibleWait(done, enabled, goal, kernel.HumanInputRequests, now));
+        Assert.DoesNotContain("author-eligible", ConductorBatchLoop.FormatGoalProgressLine("abcdef12", done, authorEligible: true));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EscalationLogWithholdsOnlyAuthorEligibleWaits(bool eligible)
+    {
+        var wait = new ConductorAdvanceOutcome.Escalated(GoalLifecycleState.AwaitingHumanInput, "x");
+        var line = ConductorBatchLoop.FormatGoalProgressLine("abcdef12", wait, authorEligible: eligible);
+        Assert.Equal(HumanWait + " reason=x", ConductorBatchLoop.FormatGoalProgressLine("abcdef12", wait));
+        Assert.True(ConductProgressEventClassifier.TryClassify(line, out var kind, out var goalId));
+        using var log = new TestLog();
+        log.Writer.Append(kind, goalId, line);
+        var row = Assert.Single(ReadRows(log.Writer.CurrentPath));
+        Assert.Equal("goal-escalation", row.GetProperty("eventKind").GetString());
+        if (eligible)
+            Assert.False(row.TryGetProperty("operator", out _));
+        else
+            Assert.Equal("decision", row.GetProperty("operator").GetString());
     }
 
     private const string FailedCommit = "0123456789abcdef0123456789abcdef01234567";

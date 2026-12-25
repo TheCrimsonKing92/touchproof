@@ -18,6 +18,7 @@ internal static class AttentionShowDecisionsTextView
                 .ListOpenItemsForDisplayAsync(clarificationIds).GetAwaiter().GetResult()
                 .Where(FeasibilityAnswerForm.IsFeasibilityClarification).Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         var now = TimeProvider.System.GetUtcNow();
+        var author = new ConductorAuthorHoldReader(workspace.OrchestratorDirectory);
         Console.WriteLine($"Decisions ({decisions.Entries.Count}):");
         if (decisions.Entries.Count == 0) Console.WriteLine("  none");
         foreach (var entry in decisions.Entries)
@@ -26,6 +27,12 @@ internal static class AttentionShowDecisionsTextView
                 ? TimeSpan.FromTicks(Math.Max(0, (now - raisedAt).Ticks)) : null;
             var text = entry.Text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\n    ");
             Console.WriteLine($"  [{entry.Kind}] {entry.GoalPrefix} item={entry.ItemId} age={OwnerConsoleBoardRenderer.Age(age)}: {text}");
+            if (author.StorePresent && entry.Kind is OwnerQuestionKind.HumanInput or OwnerQuestionKind.Clarification)
+            {
+                var kind = entry.Kind == OwnerQuestionKind.HumanInput
+                    ? OperatorAnswerTargetKind.HumanInput : OperatorAnswerTargetKind.Clarification;
+                Console.WriteLine($"    {author.Read(entry.GoalId, kind, entry.ItemId).Describe()}");
+            }
             if (entry.Kind == OwnerQuestionKind.Clarification && feasibilityIds.Contains(entry.ItemId))
                 Console.WriteLine($"    answer form: {FeasibilityAnswerForm.Text}");
         }

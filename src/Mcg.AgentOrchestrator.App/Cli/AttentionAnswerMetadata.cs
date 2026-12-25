@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Globalization;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -247,7 +248,50 @@ internal static class AttentionAnswerMetadata
     }
 
     // NormalizeArgs uses this predicate to preserve individual tokens before answer text is joined.
-    internal static bool IsVerdictFlag(string part) => IsAnswerOption(part, "--verdict") ||
+    internal static string SerializeForSubmission(OrchestratorWorkspace workspace, AnswerOperatorIntentPayload payload,
+        bool overrideAuthorHold)
+    {
+        var hold = new ConductorAuthorHoldReader(workspace.OrchestratorDirectory)
+            .Read(payload.GoalId, payload.TargetKind, payload.TargetId);
+        if (hold.Failure is not null || (hold.Held == true && !overrideAuthorHold))
+        {
+            var refused = hold.Held == true;
+            var message = refused
+                ? $"The Author holds {payload.TargetKind}:{payload.TargetId} since {hold.ClaimedAt:O} until {hold.ExpiresAt:O}. Retry after expiry or use --override-author-hold."
+                : $"Warning: Author hold unknown ({hold.Failure}) for {payload.TargetKind}:{payload.TargetId}.";
+            try
+            {
+                new ConductEventLogWriter(workspace.ConductEventsLogPath).Append(
+                    refused ? "author-hold-answer-refused" : "author-hold-unknown", payload.GoalId,
+                    $"target={payload.TargetKind}:{payload.TargetId} {hold.Describe()}");
+            }
+            catch (Exception ex)
+            {
+                message += $" Note: conduct event could not be recorded: {ex.Message}";
+            }
+            if (refused) throw new InvalidOperationException(message);
+            Console.Error.WriteLine(message);
+        }
+
+        var body = JsonSerializer.SerializeToNode(payload, OperatorIntentJson.Options)!.AsObject();
+        if (overrideAuthorHold) body["overrideAuthorHold"] = true;
+        if (hold.Failure is not null) body["authorHoldUnknown"] = hold.Failure;
+        return body.ToJsonString(OperatorIntentJson.Options);
+    }
+
+    private const string OverrideFlag = "--override-author-hold";
+
+    internal static IReadOnlyList<string> StripAuthorHoldOverride(IReadOnlyList<string> parts, out bool requested)
+    {
+        var flags = parts.Where(part => IsAnswerOption(part, OverrideFlag)).ToArray();
+        requested = flags.Length > 0;
+        if (!requested) return parts;
+        if (flags.Length > 1 || flags[0].Contains('='))
+            throw new ArgumentException("Specify --override-author-hold once without a value.");
+        return parts.Where(part => !IsAnswerOption(part, OverrideFlag)).ToArray();
+    }
+
+    internal static bool IsVerdictFlag(string part) => IsAnswerOption(part, OverrideFlag) || IsAnswerOption(part, "--verdict") ||
         IsAnswerOption(part, "--supersede") || IsAnswerOption(part, "--reason") || IsAnswerOption(part, "--reason-file");
 
     private static bool IsAnswerOption(string part, string option) =>

@@ -90,7 +90,8 @@ internal static class CliAttentionShowJsonQueryCommand
                     : AttentionClarificationIdentity.DisplayId(item.CorrelationKey!, clarificationIdentityKeys)
                 : null, time, kernel.Goals, decisions,
             PlannerBriefAmendmentHoldAttentionView.Holds(kernel, kernel.Goals.Where(candidate => goal is null || candidate.Id == goal.Id)),
-            unloadedGateEvidence: unloadedGateEvidence));
+            unloadedGateEvidence: unloadedGateEvidence,
+            authorHolds: new Orchestration.ConductorAuthorHoldReader(workspace.OrchestratorDirectory, time)));
     }
 
     private static AgentOrchestratorKernel? TryLoadGlobalGoals(IOrchestratorStateQueries queries,

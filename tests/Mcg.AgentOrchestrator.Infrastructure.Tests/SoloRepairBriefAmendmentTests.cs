@@ -19,7 +19,7 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
     [Fact]
     public void Build_DeclaresFourOwnedCriteria()
     {
-        var brief = SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request);
+        var brief = SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, []);
 
         Assert.StartsWith(
             "Repair baseline test failure Sample.Tests.SoloTests.Fails(value: 1) in solo tests on revision baseline-revision. " +
@@ -28,7 +28,7 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
         var criteria = AcceptanceCriteriaParser.ParseDeclared(brief);
         string[] owners =
         [
-            "Developer owns; Reviewer executes.",
+            "Developer owns; Acceptance executes.",
             "Developer owns; Acceptance executes.",
             ReviewerOwnership,
             "Developer owns; Acceptance executes."
@@ -42,12 +42,66 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
     }
 
     [Fact]
+    public void Build_CitesAttributionReceiptInCriterionOne()
+    {
+        var brief = SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, "attempt-42",
+            [new("logs/first.trx", "hash-one"), new("logs/second.txt", "hash-two")]);
+        var first = AcceptanceCriteriaParser.ParseDeclared(brief)[0];
+
+        Assert.Contains($"attribution attempt attempt-42 on main revision {Baseline} (the merge base)", first, StringComparison.Ordinal);
+        Assert.Contains("logs/first.trx (SHA-256 hash-one); logs/second.txt (SHA-256 hash-two)", first, StringComparison.Ordinal);
+        Assert.Contains($"confirms that the cited receipt matches the failing identity {Identity}", first, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Build_WithoutReceiptArtifactsRequestsReproductionOutput()
+    {
+        SoloAcceptanceArtifact[] artifacts = [new("logs/result.trx", "result-hash")];
+        foreach (var brief in new[]
+        {
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, "attempt-42", null),
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, "attempt-42", []),
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, artifacts),
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, "", artifacts),
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, "  ", artifacts)
+        })
+        {
+            var first = AcceptanceCriteriaParser.ParseDeclared(brief)[0];
+            Assert.Contains("No receipt artifacts were recorded", first, StringComparison.Ordinal);
+            Assert.Contains($"The Developer attaches reproduction output from request {Request}", first, StringComparison.Ordinal);
+            Assert.DoesNotContain("attempt-42", first, StringComparison.Ordinal);
+            Assert.DoesNotContain(artifacts[0].Path, first, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Build_ReproductionCriterionNeverAssignsReviewerExecution()
+    {
+        foreach (var brief in new[]
+        {
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, "attempt-42", [new("result.trx", "hash")]),
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [])
+        })
+        {
+            var criteria = AcceptanceCriteriaParser.ParseDeclared(brief);
+            Assert.Equal(4, criteria.Count);
+            Assert.EndsWith("Developer owns; Acceptance executes.", criteria[0], StringComparison.Ordinal);
+            Assert.Equal("Developer owns; Acceptance executes.", AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(criteria[0]));
+            foreach (var criterion in criteria.Where(text => text.Contains("reproduc", StringComparison.OrdinalIgnoreCase)))
+            {
+                Assert.DoesNotContain("Reviewer executes", AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(criterion),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+
+    [Fact]
     public void TypedAccept_CriterionThreeWithoutOwnerSentenceIsRejected()
     {
         const string proposed = "Preserve every original assertion in the failing case, including the expected values and the scope of the test, " +
             "unless the brief documents a deliberate contract change and describes what the replacement assertions must prove.";
         const string note = "Accept the Planner's clarification of the original assertions.";
-        var objective = SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request);
+        var objective = SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, []);
         var original = AcceptanceCriteriaParser.ParseDeclared(objective);
         var root = CreateTempDirectory();
         try
@@ -117,7 +171,8 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
         var objective = Assert.Single(intake.Objectives);
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
         var finding = Assert.Single(store.ReadFindings(goal.Id.Value).Where(row => row.Inherited));
-        Assert.Equal(SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request), objective);
+        Assert.Equal(SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request,
+            finding.Attempt, finding.BaselineArtifacts), objective);
         Assert.Equal(4, AcceptanceCriteriaParser.ParseDeclared(objective).Count);
         var group = Assert.IsType<SoloRepairGroup>(store.ReadGroup(finding.GroupKey));
         Assert.Equal(objective, JsonSerializer.Deserialize<GoalCreationOperatorIntentPayload>(group.IntakePayload, OperatorIntentJson.Options)?.Objective);

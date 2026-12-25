@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
@@ -852,9 +853,14 @@ internal sealed partial class OperatorIntentCoordinator
         AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent,
         AnswerOperatorIntentPayload payload, DecisionReceipt? receipt, string outcome = "applied")
     {
+        using var body = JsonDocument.Parse(intent.PayloadJson);
+        var audit = body.RootElement.TryGetProperty("overrideAuthorHold", out var flag) && flag.ValueKind == JsonValueKind.True
+            ? " override-author-hold=true" : "";
+        if (body.RootElement.TryGetProperty("authorHoldUnknown", out var failure) && failure.ValueKind == JsonValueKind.String)
+            audit += $" author-hold-unknown={failure.GetString()}";
         kernel.RecordOperatorIntentApplied(goal.Id, intent.Id, intent.Verb, null, intent.Actor, intent.Channel,
             intent.AuthenticationAssurance,
-            $"{BuildApplicationMarker(intent)} verb=answer target={payload.TargetKind}:{payload.TargetId}",
+            $"{BuildApplicationMarker(intent)} verb=answer target={payload.TargetKind}:{payload.TargetId}{audit}",
             intent.ActorKind, decisionId: receipt?.Id, outcome: outcome);
     }
 

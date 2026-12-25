@@ -931,7 +931,8 @@ internal sealed class SoloBaselineRepairCoordinator(
                 return (null, null, false, $"Designate one baseline-maintenance epic for {finding.Check}, {finding.Identity} on {finding.Baseline}.", null);
             if (validateNewRepair() is { } validationHold)
                 return (null, null, validationHold.Pending, validationHold.Detail, null);
-            var objective = SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request);
+            var objective = SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request,
+                finding.Attempt, finding.BaselineArtifacts);
             var payload = RepairIntake.PrepareRepair(requestPrefix + reservationKey, objective, owners[0].Id);
             group = _store.ReserveGroup(reservationKey, JsonSerializer.Serialize(payload, OperatorIntentJson.Options), pass);
         }
