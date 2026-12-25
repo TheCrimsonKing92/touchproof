@@ -21,15 +21,7 @@ internal sealed class AdoptedBuildPushFixture : IDisposable
 
     internal AdoptedBuildPushFixture()
     {
-        Directory.CreateDirectory(Repository);
-        Git("init", "--initial-branch=main", "--template=");
-        Git("config", "user.name", "Fixture Author");
-        Git("config", "user.email", "fixture@example.test");
-        Git("config", "commit.gpgSign", "false");
-        Baseline = Commit("baseline");
-        Git("clone", "--bare", "--no-hardlinks", Repository, Remote);
-        Git("clone", "--bare", "--no-hardlinks", Repository, OtherRemote);
-        Git("remote", "add", "origin", Remote);
+        Baseline = AdoptedBuildPushSeedTemplate.CopyTo(Repository, Remote, OtherRemote);
         Directory.CreateDirectory(Path.GetDirectoryName(OwnerPath)!);
         File.WriteAllText(OwnerPath, JsonSerializer.Serialize(new Dictionary<string, string>
             { ["fixture-owner"] = "fixture-priva[t]e-value" }));

@@ -519,6 +519,10 @@ internal sealed class SoloBaselineRepairCoordinator(
         static bool Escalated(SoloRepairAttributionTransitionOutcome outcome) =>
             outcome.State == SoloRepairAttributionState.AttributionEscalated;
 
+        // Finish synchronous attribution before reserving a brief. An unresolved check
+        // retains its own hold, but only a pending check can still supply a result this pass.
+        var inherited = new List<(SoloRepairFinding Original, SoloRepairFinding Finding)>();
+        var pendingAttribution = new List<(SoloRepairFinding Finding, SoloRepairAttributionPair Pair)>();
         foreach (var original in findings)
         {
             var recheckingAttribution = recheckPairs.Count > 0 && recheckPairs.Contains(RecheckSource(goal, original));
@@ -580,6 +584,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                     pending, runBaseline: true, allowCandidatePass: allowCandidatePass, gateGoal: goal);
                 if (result.Outcome == "pending")
                 {
+                    pendingAttribution.Add((finding, pair));
                     if (waiting is null)
                     {
                         waiting = finding.Request;
@@ -615,6 +620,7 @@ internal sealed class SoloBaselineRepairCoordinator(
                 if (observeRevisions(goal) != current)
                 {
                     const string detail = "The revision pair moved during attribution.";
+                    pendingAttribution.Add((finding, pair));
                     waiting ??= detail;
                     Observe(new SoloRepairAttributionEvent.WaitObserved(pair, attributionTick,
                         $"{detail} Check {finding.Check}, test {finding.Identity}."));
@@ -650,6 +656,11 @@ internal sealed class SoloBaselineRepairCoordinator(
             else if (finding.MatchesAttributionPair(candidate, main))
                 ObserveClassifiedAttribution(goal, finding, pass);
 
+            inherited.Add((original, finding));
+        }
+
+        foreach (var (original, finding) in inherited)
+        {
             var groups = _store.ReadTestGroups(finding, out var groupKeys, out var reservationKey);
             var abandonedGroups = groups.Where(group =>
                 group is { State: SoloRepairGroupState.Retired, RepairGoal: { } repairGoal } &&
@@ -666,8 +677,24 @@ internal sealed class SoloBaselineRepairCoordinator(
             var validation = _store.ReadRepairValidation(finding, main, out var validationKey);
             SoloRepairCheckRunner.PublishTiming(workspace, _store, validationKey, goal.Id.Value, validation?.Timing);
             var refreshBaseline = main != finding.Baseline;
-            var repair = EnsureSoloRepair(goal, finding, group, reservationKey, pass, () =>
+            bool SameAttempt(SoloRepairFinding sibling) =>
+                sibling.Check == finding.Check && sibling.Project == finding.Project &&
+                sibling.Candidate == finding.Candidate && sibling.Main == finding.Main &&
+                sibling.Attempt == finding.Attempt && sibling.Identity != finding.Identity;
+
+            var coFailures = inherited.Select(row => row.Finding).Where(SameAttempt)
+                .Where(row => row.Reason is null).Select(row => row.Identity);
+            var repair = EnsureSoloRepair(goal, finding, group, reservationKey, pass, coFailures, () =>
             {
+                foreach (var (sibling, pair) in pendingAttribution)
+                {
+                    // The gate row keys the attribution, but the result belongs to the pair being checked.
+                    if (!SameAttempt(sibling with { Candidate = pair.Candidate, Main = pair.Main })) continue;
+                    var state = SoloBaselineRepairTransitions.ReadAttribution(_store, pair).State;
+                    if (state is not (SoloRepairAttributionState.AttributionAccepted or SoloRepairAttributionState.AttributionEscalated))
+                        return (true, $"Waiting for attribution of {sibling.Identity} in {sibling.Check}.");
+                }
+
                 // Automatic attribution already ran on the baseline. An operator ruling did not run the test.
                 if (validation is null && (refreshBaseline || finding.OperatorAttributionPair is not null))
                     validation = RunSoloRepairCheck(goal.Id.Value, validationKey, finding, main, main, pending, runBaseline: false);
@@ -969,6 +996,7 @@ internal sealed class SoloBaselineRepairCoordinator(
 
     private (Goal? Goal, SoloRepairGroup? Group, bool Pending, string Detail, SoloRepairGoalFault? Fault) EnsureSoloRepair(
         Goal dependent, SoloRepairFinding finding, SoloRepairGroup? group, string reservationKey, Guid? pass,
+        IEnumerable<string> coFailures,
         Func<(bool Pending, string Detail)?> validateNewRepair)
     {
         const string requestPrefix = "solo-baseline-repair-";
@@ -984,7 +1012,7 @@ internal sealed class SoloBaselineRepairCoordinator(
             if (validateNewRepair() is { } validationHold)
                 return (null, null, validationHold.Pending, validationHold.Detail, null);
             var objective = SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request,
-                finding.Attempt, finding.BaselineArtifacts);
+                finding.Attempt, finding.BaselineArtifacts, coFailures.ToArray());
             var payload = RepairIntake.PrepareRepair(requestPrefix + reservationKey, objective, owners[0].Id);
             group = _store.ReserveGroup(reservationKey, JsonSerializer.Serialize(payload, OperatorIntentJson.Options), pass);
         }
