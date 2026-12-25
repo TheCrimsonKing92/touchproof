@@ -3,7 +3,8 @@ using Mcg.AgentOrchestrator.Core;
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed class PlannerBriefAmendmentHoldStalledAttention(
-    ICollaborationItemStore store, Func<AgentOrchestratorKernel?> kernel, Func<DateTimeOffset> utcNow)
+    ICollaborationItemStore store, Func<AgentOrchestratorKernel?> kernel, Func<DateTimeOffset> utcNow,
+    Action<string>? progress = null)
 {
     internal const string Prefix = "planner-brief-amendment-hold-stalled:";
     internal const string OpenPrefix = "planner-brief-amendment-open-stalled:";
@@ -32,8 +33,9 @@ internal sealed class PlannerBriefAmendmentHoldStalledAttention(
         var goalIds = currentKernel.Goals.Select(goal => goal.Id.Value).ToHashSet(StringComparer.Ordinal);
         foreach (var items in openItems.Where(items => !goalIds.Contains(items.Key)))
         {
-            Resolve(Prefix + items.Key, ClearedReason);
-            Resolve(OpenPrefix + items.Key, OpenClearedReason);
+            var delivery = new ExpiryNoticeDelivery(store, utcNow(), progress);
+            delivery.Close(Prefix + items.Key, ClearedReason, _ => NotificationDeliverySpec.Input.Recover);
+            delivery.Close(OpenPrefix + items.Key, OpenClearedReason, _ => NotificationDeliverySpec.Input.Recover);
         }
     }
 
@@ -41,15 +43,16 @@ internal sealed class PlannerBriefAmendmentHoldStalledAttention(
     {
         var now = utcNow();
         var goal = kernel.Goals.FirstOrDefault(candidate => candidate.Id == goalId);
+        var delivery = new ExpiryNoticeDelivery(store, now, progress);
         var openStalled = goal is { IsTerminal: false, Status: not GoalStatus.Parked } &&
-            TryRaiseOpenWait(kernel, goalId, now);
-        if (!openStalled && resolveIfCleared)
-            Resolve(OpenPrefix + goalId.Value, OpenClearedReason);
+            TryRaiseOpenWait(kernel, goalId, now, delivery);
+        if (!openStalled)
+            delivery.Close(OpenPrefix + goalId.Value, OpenClearedReason, source => Closure(kernel, source), resolveIfCleared);
 
         var hold = goal is null ? null : kernel.GetPlannerBriefAmendmentRevisionPending(goalId);
         if (hold is null)
         {
-            if (resolveIfCleared) Resolve(Prefix + goalId.Value, ClearedReason);
+            delivery.Close(Prefix + goalId.Value, ClearedReason, source => Closure(kernel, source), resolveIfCleared);
             return;
         }
 
@@ -60,7 +63,7 @@ internal sealed class PlannerBriefAmendmentHoldStalledAttention(
             new PlannerBriefAmendmentWaitInput.CheckDeadline(answered, now));
         if (expiry.Escalation is not { } escalation) return;
 
-        store.RaiseAsync(CollaborationItemType.Decision, goalId.Value,
+        delivery.Raise(Prefix + goalId.Value, goalId.Value, request, answered,
             $"Planner brief amendment hold unresolved for {PlannerBriefAmendmentWaitSpec.RevisionRequestedBound.TotalMinutes}+ minutes",
             string.Join(Environment.NewLine,
                 $"Goal: {goalId.Value}",
@@ -68,10 +71,11 @@ internal sealed class PlannerBriefAmendmentHoldStalledAttention(
                 $"Request: {hold.RequestId.Value}",
                 $"Escalation: {escalation}",
                 $"Next: {hold.NextCommands()}"),
-            Prefix + goalId.Value).GetAwaiter().GetResult();
+            source => Closure(kernel, source));
     }
 
-    private bool TryRaiseOpenWait(AgentOrchestratorKernel kernel, GoalId goalId, DateTimeOffset now)
+    private static bool TryRaiseOpenWait(AgentOrchestratorKernel kernel, GoalId goalId, DateTimeOffset now,
+        ExpiryNoticeDelivery delivery)
     {
         foreach (var request in kernel.GetPendingHumanInput(goalId))
         {
@@ -80,19 +84,24 @@ internal sealed class PlannerBriefAmendmentHoldStalledAttention(
                 new PlannerBriefAmendmentWaitInput.CheckDeadline(request.RequestedAt, now));
             if (expiry.Escalation is not { } escalation) continue;
 
-            store.RaiseAsync(CollaborationItemType.Decision, goalId.Value,
+            delivery.Raise(OpenPrefix + goalId.Value, goalId.Value, request, request.RequestedAt,
                 $"Planner brief amendment unanswered for {PlannerBriefAmendmentWaitSpec.OpenBound.TotalMinutes}+ minutes",
                 string.Join(Environment.NewLine,
                     $"Goal: {goalId.Value}",
                     $"Request: {request.Id.Value}",
                     $"Escalation: {escalation}",
                     $"Next: {PlannerBriefAmendmentWaitSpec.ResumeCommand(goalId, request.Id)}"),
-                OpenPrefix + goalId.Value).GetAwaiter().GetResult();
+                source => Closure(kernel, source));
             return true;
         }
         return false;
     }
 
-    private void Resolve(string correlationKey, string reason) =>
-        store.TryResolveAsync(correlationKey, reason).GetAwaiter().GetResult();
+    private static NotificationDeliverySpec.Input Closure(AgentOrchestratorKernel kernel, ExpiryNoticeDelivery.Snapshot source)
+    {
+        var request = kernel.HumanInputRequests.FirstOrDefault(candidate => candidate.Id.Value == source.RequestId);
+        return request is { WasDismissed: false, AnsweredAt: { } answer } &&
+            answer.UtcTicks > source.Notice.Key.Generation
+            ? NotificationDeliverySpec.Input.Acknowledge : NotificationDeliverySpec.Input.Recover;
+    }
 }

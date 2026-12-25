@@ -26,16 +26,22 @@ internal sealed class StalledEvidenceWaitAttention(
 
     internal void Reconcile(Goal goal, IReadOnlyList<HumanInputRequest> requests) => Reconcile(store, goal, requests);
 
-    internal static void Reconcile(ICollaborationItemStore store, Goal goal, IReadOnlyList<HumanInputRequest> requests)
+    internal static void Reconcile(ICollaborationItemStore store, Goal goal, IReadOnlyList<HumanInputRequest> requests,
+        DateTimeOffset? observedAt = null, Action<string>? progress = null)
     {
+        var delivery = new ExpiryNoticeDelivery(store, observedAt ?? DateTimeOffset.UtcNow, progress);
+        NotificationDeliverySpec.Input Closure(ExpiryNoticeDelivery.Snapshot source) =>
+            goal.Status == GoalStatus.Parked || requests.Any(request => request.Id.Value == source.RequestId)
+                ? NotificationDeliverySpec.Input.Recover : NotificationDeliverySpec.Input.Acknowledge;
+
         var key = Prefix + goal.Id.Value;
         var stalled = FindStall(goal, requests);
         if (stalled is null)
-            store.TryResolveAsync(key, "Stalled evidence wait cleared.").GetAwaiter().GetResult();
+            delivery.Close(key, "Stalled evidence wait cleared.", Closure);
         else
-            store.RaiseAsync(CollaborationItemType.Decision, goal.Id.Value,
+            delivery.Raise(key, goal.Id.Value, stalled.Value.Wait, stalled.Value.Wait.RequestedAt,
                 $"evidence wait open after {stalled.Value.Owner} completed",
-                BuildBody(goal, stalled.Value.Wait, stalled.Value.Owner, stalled.Value.Task), key).GetAwaiter().GetResult();
+                BuildBody(goal, stalled.Value.Wait, stalled.Value.Owner, stalled.Value.Task), Closure);
     }
 
     private static (HumanInputRequest Wait, string Owner, TaskSpec Task)? FindStall(
