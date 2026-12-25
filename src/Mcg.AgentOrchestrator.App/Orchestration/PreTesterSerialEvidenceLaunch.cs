@@ -83,7 +83,7 @@ internal sealed class PreTesterSerialEvidenceLaunch(
         return (null, null, cost.ParallelPlan);
     }
 
-    private static FocusedEvidenceDeadlineCaptureStep.Values ReadSelectionDeadline(
+    internal static FocusedEvidenceDeadlineCaptureStep.Values ReadSelectionDeadline(
         Goal goal, string worktreePath, AcceptanceGateEngineSettings settings, PreTesterSelectionMemo.Entry selection)
     {
         var declared = FocusedEvidenceDeadlineCaptureStep.ComputeDeclaredOnly(new(
@@ -91,7 +91,7 @@ internal sealed class PreTesterSerialEvidenceLaunch(
                 null, null, null, worktreePath, null, null),
             settings));
 
-        // Use the selected projects and targets already available on the tick.
+        IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck>? planned = null;
         double? selectedTimeoutSeconds = null;
         int? targetCount = null;
         foreach (var testProject in selection.Distinct.Select(item => item.TestProject).Distinct(StringComparer.Ordinal))
@@ -107,6 +107,18 @@ internal sealed class PreTesterSerialEvidenceLaunch(
                 // The planner's timeout applies to the whole request's positive operands.
                 targetCount ??= selection.Distinct.Sum(item => CountPositiveTargets(item.TestClass));
                 timeoutMinutes = FocusedEvidenceManifestChecks.DefaultTimeoutMinutes(targetCount.Value);
+                // A batched check cannot be attributed to just one of several selections for this project.
+                if (AcceptancePolicyShardPlanner.ProjectMatches(project, AcceptancePolicyShardPlanner.InfrastructureTestsProject) &&
+                    selection.Distinct.Count(item => FocusedEvidenceProjectResolver.TryResolve(item.TestProject, settings, out var path) &&
+                        AcceptancePolicyShardPlanner.ProjectMatches(path, project)) == 1)
+                {
+                    planned ??= ResolveSelectionChecks(selection.Request, settings, worktreePath);
+                    var matches = planned.Where(item => item.Project is { } path &&
+                        AcceptancePolicyShardPlanner.ProjectMatches(path, project)).Take(2).ToArray();
+                    if (matches is [{ TimeoutMinutes: int minutes }] &&
+                        settings.ResolveCheckTimeout(minutes) > settings.ResolveCheckTimeout(timeoutMinutes))
+                        timeoutMinutes = minutes;
+                }
             }
             else
                 return declared;
@@ -116,6 +128,22 @@ internal sealed class PreTesterSerialEvidenceLaunch(
         }
 
         return declared with { CheckTimeoutSeconds = selectedTimeoutSeconds ?? declared.CheckTimeoutSeconds };
+    }
+
+    private static IReadOnlyList<GoalAcceptanceVerifier.AcceptanceManifestCheck> ResolveSelectionChecks(
+        string request, AcceptanceGateEngineSettings settings, string worktreePath)
+    {
+        try
+        {
+            return GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(request, settings, worktreePath,
+                out var checks, out _, out _) ? checks : [];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
+            or InvalidDataException or InvalidOperationException or ArgumentException)
+        {
+            // A failed plan leaves the selection's fixed timeout in effect.
+            return [];
+        }
     }
 
     private static int CountPositiveTargets(string filter) => filter.Split('&', '|').Count(operand =>
