@@ -19,7 +19,8 @@ public sealed record ExperimentBaseline(ExperimentBaselineKind Kind, DateTimeOff
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PairingRule = null);
 public sealed record ExperimentStopRule(int Count, ExperimentStopUnit Unit, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ExperimentStopExtension>? Extensions = null);
 public sealed record ExperimentCondition(string Metric, string Op, [property: JsonRequired] double ChangePercent);
-public sealed record ExperimentDecisionRule(IReadOnlyList<ExperimentCondition> KeepIf, IReadOnlyList<ExperimentCondition> RevertIf);
+public sealed record ExperimentDecisionRule(IReadOnlyList<ExperimentCondition> KeepIf, IReadOnlyList<ExperimentCondition> RevertIf,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ExperimentHostPrecondition>? HostPreconditions = null);
 public sealed record ExperimentGuardrail(string Metric, ExperimentCondition BreachIf);
 public sealed record ExperimentSpec(string Hypothesis, ExperimentIntervention Intervention, ExperimentBaseline Baseline,
     IReadOnlyList<string> Metrics, ExperimentGuardrail Guardrail, ExperimentStopRule StopRule,

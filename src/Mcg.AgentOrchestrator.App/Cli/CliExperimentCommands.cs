@@ -79,6 +79,15 @@ internal static class CliExperimentCommands
             var outcome = ExperimentDecisionApplier.ParseOutcome(outcomeText);
             var evidence = RequiredExperimentOption(options, "--evidence");
             var action = RequiredExperimentOption(options, "--action");
+            var workspace = context.Workspace;
+            ExperimentDecisionFlagRestore.EnsureRestoreQueued(record, outcome,
+                () => SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory),
+                () =>
+                {
+                    var caller = CliPersistentStateRunner.ResolveOperatorIntentAttribution(parts,
+                        CliPersistentStateRunner.OperatorIntentSubmissionSource.Cli);
+                    return new(caller.Actor, caller.Channel, caller.AuthenticationAssurance, caller.ActorKind, caller.DriverSessionId);
+                });
             ExperimentDecisionApplier.Decide(store, record.Id, outcome, evidence, action);
             Console.WriteLine($"outcome: {outcomeText} (experiment {record.Id})");
             return false;
@@ -142,7 +151,7 @@ internal static class CliExperimentCommands
         options.TryGetValue(flag, out var value) && !string.IsNullOrWhiteSpace(value) ? value :
             throw new ArgumentException($"{flag[2..]}: required non-empty option.");
 
-    private static void ValidateExperimentSpec(ExperimentSpec spec)
+    internal static void ValidateExperimentSpec(ExperimentSpec spec)
     {
         if (string.IsNullOrWhiteSpace(spec.Hypothesis)) throw new ArgumentException("hypothesis: required non-empty text.");
         if (spec.Intervention is null || !Enum.IsDefined(spec.Intervention.Kind)) throw new ArgumentException("intervention.kind: unknown or missing kind.");
@@ -210,6 +219,16 @@ internal static class CliExperimentCommands
         if (spec.DecisionRule is null) throw new ArgumentException("decisionRule: required.");
         ValidateExperimentConditions(spec.DecisionRule.KeepIf, spec.Metrics, "decisionRule.keepIf");
         ValidateExperimentConditions(spec.DecisionRule.RevertIf, spec.Metrics, "decisionRule.revertIf");
+        foreach (var condition in spec.DecisionRule.HostPreconditions ?? [])
+        {
+            const string field = "decisionRule.hostPreconditions";
+            if (spec.Baseline.Kind != ExperimentBaselineKind.AlternatingGates)
+                throw new ArgumentException($"{field}: requires an alternating-gates baseline.");
+            if (condition is null || condition.Metric is not ("busy-cores" or "active-processes" or "launches-per-second") ||
+                condition.Statistic is not ("p95" or "peak") || condition.Arm is not ("on" or "off") ||
+                condition.Op is not ("<" or "<=" or ">" or ">=") || !double.IsFinite(condition.Threshold))
+                throw new ArgumentException($"{field}: expected a supported metric, statistic, arm, comparison operator and finite threshold.");
+        }
         if (spec.EpicId is not null && string.IsNullOrWhiteSpace(spec.EpicId)) throw new ArgumentException("epicId: must be non-empty when supplied.");
     }
 
