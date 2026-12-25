@@ -58,7 +58,8 @@ public sealed record ConductorAutonomyPolicy(
     int AutomaticRetryOperatorRoutingHoldSeconds = 180,
     bool AdoptedBuildPushEnabled = false,
     int AuthorRecommendationWaitSeconds = 300,
-    long? TerminalBuildRootMaxBytes = null)
+    long? TerminalBuildRootMaxBytes = null,
+    bool AcceptanceHalfHostLaneConcurrency = false)
 {
     public const string DefaultCascadeCheapModelAlias = "gpt-6-luna";
     public const int DefaultAcceptanceCohortGatherWindowSeconds = 480;
@@ -282,6 +283,7 @@ public sealed record ConductorAutonomyPolicy(
         sb.AppendLine($"  \"authorRecommendationWaitSeconds\": {AuthorRecommendationWaitSeconds},");
         sb.AppendLine($"  \"acceptanceAttemptBelowNormalPriority\": {AcceptanceAttemptBelowNormalPriority.ToString().ToLowerInvariant()},");
         sb.AppendLine($"  \"acceptanceChildrenOptOutExecutionThrottling\": {AcceptanceChildrenOptOutExecutionThrottling.ToString().ToLowerInvariant()},");
+        sb.AppendLine($"  \"acceptanceHalfHostLaneConcurrency\": {AcceptanceHalfHostLaneConcurrency.ToString().ToLowerInvariant()},");
         sb.AppendLine($"  \"buildGcConserveMemory\": {BuildGcConserveMemory.ToString().ToLowerInvariant()},");
         sb.AppendLine($"  \"buildGcConserveMemoryLevel\": {BuildGcConserveMemoryLevel},");
         sb.AppendLine($"  \"buildGcHeapCount\": {BuildGcHeapCount},");
@@ -421,6 +423,15 @@ public sealed record ConductorAutonomyPolicy(
                     throw new FormatException(
                         $"conductor-policy.json{src}: acceptanceChildrenOptOutExecutionThrottling must be a boolean.");
                 childrenOptOutExecutionThrottling = throttlingElement.GetBoolean();
+            }
+
+            var halfHost = false;
+            if (root.TryGetProperty("acceptanceHalfHostLaneConcurrency", out var halfHostElement) &&
+                halfHostElement.ValueKind != JsonValueKind.Null)
+            {
+                if (halfHostElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new FormatException($"conductor-policy.json{src}: acceptanceHalfHostLaneConcurrency must be a boolean.");
+                halfHost = halfHostElement.GetBoolean();
             }
             var buildGcConserveMemory = false;
             if (root.TryGetProperty("buildGcConserveMemory", out var conserveElement) &&
@@ -586,7 +597,8 @@ public sealed record ConductorAutonomyPolicy(
                 routingHoldSeconds,
                 adoptedBuildPushEnabled,
                 authorRecommendationWaitSeconds,
-                terminalBuildRootMaxBytes)
+                terminalBuildRootMaxBytes,
+                halfHost)
             {
                 Features = ParseFeatures(root, src),
                 MaxConcurrentSoloRepairChecks = maxConcurrentSoloRepairChecks,

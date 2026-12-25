@@ -3699,7 +3699,9 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             startInfo.Environment,
             attempt.ExecutionDirectory);
         CrosswalkExecutableComposition.PropagateDataRoot(startInfo.Environment);
-        BuildGcEnvironment.Apply(startInfo.Environment, BuildGcEnvironment.For(ResolveAttemptPolicy(attempt)));
+        var attemptPolicy = ResolveAttemptPolicy(attempt);
+        BuildGcEnvironment.Apply(startInfo.Environment, BuildGcEnvironment.For(attemptPolicy));
+        AcceptanceHalfHostLaneEnvironment.Apply(startInfo.Environment, attemptPolicy);
         if (buildStorageRoot is { } storageRoot)
         {
             // This attempt selects the namespace; the child and its build descendants
