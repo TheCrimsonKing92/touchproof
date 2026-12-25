@@ -155,8 +155,8 @@ internal sealed class GateEvidenceOutcomeRecorder(string portfolioPath, string o
                         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
                         {
                             schemaVersion = 1, metric = gate.MetricName, value, maximum = gate.Maximum, met,
-                            window, sourceAttemptIds, observedAt
-                        });
+                            window, sourceAttemptIds, observedAt, baseline = gate.Baseline
+                        }, EpicOutcomeContract.JsonOptions);
                         return PersistReceipt($"{gate.MetricName}-{hash[..32]}-{key[..16]}.json", requirement, bytes);
                     }).ConfigureAwait(false);
             }
