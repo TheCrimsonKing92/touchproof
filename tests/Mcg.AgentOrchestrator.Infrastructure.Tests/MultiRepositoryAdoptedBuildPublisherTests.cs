@@ -7,6 +7,36 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class MultiRepositoryAdoptedBuildPublisherTests
 {
     [Fact]
+    public void Fixture_WarmSeedTemplate_ConstructsWithoutGitLaunches()
+    {
+        // The first fixture warms the process-owned seed before observation.
+        using var first = new AdoptedBuildPushFixture();
+        AdoptedBuildPushFixture second;
+        using (var launches = new GoalRepositoryWorktreeProvisionerFixtureSeedTests.GitLaunches())
+        using (var probes = InfrastructureTestSupport.CountGitProbeLaunches())
+        {
+            second = new AdoptedBuildPushFixture();
+            Assert.Equal(0, probes.Count);
+            Assert.Empty(launches.Commands);
+        }
+
+        using var measured = second;
+        Assert.NotEqual(first.Repository, measured.Repository);
+        Assert.NotEqual(first.Remote, measured.Remote);
+        Assert.NotEqual(first.OtherRemote, measured.OtherRemote);
+        Assert.NotEqual(first.OwnerPath, measured.OwnerPath);
+        Assert.Equal(first.Baseline, measured.Baseline);
+        foreach (var fixture in new[] { first, measured })
+        {
+            Assert.NotEqual(fixture.Remote, fixture.OtherRemote);
+            Assert.Equal(fixture.Baseline, fixture.Git("rev-parse", "HEAD"));
+            Assert.Equal(fixture.Baseline, fixture.RemoteTip);
+            Assert.Equal(fixture.Baseline, fixture.Git("--git-dir=" + fixture.OtherRemote, "rev-parse", "refs/heads/main"));
+            Assert.Equal(fixture.Remote, fixture.Git("remote", "get-url", "origin"));
+        }
+    }
+
+    [Fact]
     public void FinalizedAdoption_PushesLandedCommitToResolvedBranch()
     {
         using var h = new Harness();
