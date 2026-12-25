@@ -146,6 +146,30 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void IdenticalRelaunch_SwitchingArmsAllowsOneRepeatOnNewArm(bool runBaseline)
+    {
+        using var harness = new RetainedHarness();
+        harness.Context = harness.Context with { RunBaselineArm = !runBaseline };
+        harness.CompleteIdenticalRelaunch();
+
+        harness.Context = harness.Context with { RunBaselineArm = runBaseline };
+        var switched = harness.Evaluate();
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, switched.Kind);
+        Assert.False(switched.Attempt.RelaunchProvenance!.SameFocusedEvidenceRequest);
+        harness.CompleteAndReconcile();
+
+        var repeat = harness.Evaluate();
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, repeat.Kind);
+        Assert.True(repeat.Attempt.RelaunchProvenance!.SameFocusedEvidenceRequest);
+        harness.CompleteAndReconcile();
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, harness.Evaluate().Kind);
+        Assert.Equal(4, harness.Executions);
+    }
+
+    [Theory]
     [InlineData("apparatus")]
     [InlineData("zero-executed")]
     [InlineData("no-identities")]
@@ -468,12 +492,285 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
                 FailingTestIdentities: [$"{testClass}.Fails"], ExecutedTestCount: 1)]);
     }
 
+    [Fact]
+    public void IdenticalRelaunch_RepeatedRed_ReusesPriorResultWithoutLaunch()
+    {
+        using var harness = new RetainedHarness();
+        var second = harness.CompleteIdenticalRelaunch();
+        var decision = harness.Evaluate();
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, decision.Kind);
+        Assert.NotEqual(second.AttemptId, decision.Attempt.AttemptId);
+        Assert.Equal(second.AttemptId, decision.Attempt.RelaunchProvenance!.PriorAttemptId);
+        Assert.Equal(PreReviewEvidencePriorResultClass.TestFailure, decision.Attempt.RelaunchProvenance.PriorResultClass);
+        var result = Assert.IsType<FocusedEvidenceRunResult>(decision.Run!.FocusedEvidence);
+        Assert.True(result.Accepted);
+        Assert.False(result.Passed);
+        Assert.Equal(["ExampleTests.Fails"], Assert.Single(result.Checks).FailingTestIdentities);
+        Assert.Equal(2, harness.Executions);
+        var refusal = Assert.Single(harness.RefusalEvents());
+        Assert.Contains($"prior_attempt={second.AttemptId}", refusal.GetProperty("detail").GetString());
+        var recovered = harness.Evaluate();
+        Assert.Equal(decision.Attempt.AttemptId, recovered.Attempt.AttemptId);
+        Assert.Equal(result.Summary, recovered.Run!.FocusedEvidence!.Summary);
+        Assert.Single(harness.RefusalEvents());
+    }
+
+    [Fact]
+    public void IdenticalRelaunch_UnreconciledReuse_ReloadsCompletedWithDurableHolderLease()
+    {
+        using var harness = new RetainedHarness();
+        var prior = harness.CompleteIdenticalRelaunch();
+        var reuse = harness.Reload(holderLease: new AcceptanceHolderLease()).EvaluateFocusedEvidence(
+            harness.Candidate, ConductorAutonomyPolicy.Permissive, RetainedHarness.Request, harness.Run, harness.Context);
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, reuse.Kind);
+        Assert.NotEqual(prior.AttemptId, reuse.Attempt.AttemptId);
+        Assert.Null(reuse.Attempt.ReconciledAt);
+
+        // Restart before reconciliation, with no child to acquire a lease for the reused result.
+        var restarted = harness.Reload(holderLease: new AcceptanceHolderLease());
+        var persisted = restarted.TryReadLatest(harness.Goal.Id.Value)!;
+        Assert.Equal(reuse.Attempt.AttemptId, persisted.AttemptId);
+        Assert.False(restarted.ReservesCapacityReadOnly(persisted));
+        var recovered = restarted.EvaluateFocusedEvidence(harness.Candidate, ConductorAutonomyPolicy.Permissive,
+            RetainedHarness.Request, harness.Run, harness.Context);
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, recovered.Kind);
+        Assert.Equal(reuse.Attempt.AttemptId, recovered.Attempt.AttemptId);
+        Assert.Equal(reuse.Run!.FocusedEvidence!.Summary, recovered.Run!.FocusedEvidence!.Summary);
+        Assert.Equal(2, harness.Executions);
+        Assert.Single(harness.RefusalEvents());
+    }
+
+    [Fact]
+    public void IdenticalRelaunch_RepeatedInconclusive_Launches()
+    {
+        using var harness = new RetainedHarness();
+        harness.Evidence = Inconclusive(RetainedHarness.Request, "branch-1");
+        var second = harness.CompleteIdenticalRelaunch();
+        var decision = harness.Evaluate();
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, decision.Kind);
+        Assert.Equal(second.AttemptId, decision.Attempt.RelaunchProvenance!.PriorAttemptId);
+        Assert.Equal(PreReviewEvidencePriorResultClass.Other, decision.Attempt.RelaunchProvenance.PriorResultClass);
+        harness.CompleteAndReconcile();
+        Assert.Equal(3, harness.Executions);
+        Assert.Empty(harness.RefusalEvents());
+    }
+
+    private static FocusedEvidenceRunResult Inconclusive(string request, string head) =>
+        new(request, true, false, "Focused evidence was inconclusive", [],
+            Arms: [new(FindingEvidenceArm.Candidate, head, FindingEvidenceArmDisposition.Inconclusive,
+                true, false, "No candidate test verdict", [])],
+            OutcomeReason: FindingEvidenceOutcomeReason.CandidateInconclusive);
+
+    [Fact]
+    public void IdenticalRelaunch_UnreadablePriorArtifact_Launches()
+    {
+        using var harness = new RetainedHarness();
+        var second = harness.CompleteIdenticalRelaunch();
+        File.WriteAllText(second.ResultPath, "{");
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, harness.Evaluate().Kind);
+        harness.CompleteAndReconcile();
+        Assert.Equal(3, harness.Executions);
+        Assert.Empty(harness.RefusalEvents());
+    }
+
+    [Fact]
+    public void IdenticalRelaunch_QueuedBuildSlot_RechecksPermit()
+    {
+        using var harness = new RetainedHarness();
+        var second = harness.CompleteIdenticalRelaunch();
+        // Keep readable evidence and identical bindings so only the queued outcome permits a launch.
+        var metadata = JsonNode.Parse(File.ReadAllText(second.MetadataPath))!;
+        metadata["outcome"] = (int)ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot;
+        File.WriteAllText(second.MetadataPath, metadata.ToJsonString());
+        var next = harness.Evaluate();
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, next.Kind);
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.BlockedBuildSlot,
+            next.Attempt.RelaunchProvenance!.PriorAttemptOutcome);
+        harness.CompleteAndReconcile();
+        Assert.Equal(3, harness.Executions);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IdenticalRelaunch_ClosesFindingRoundAfterThreeCompletedRuns(bool inconclusive)
+    {
+        using var harness = new RetainedHarness();
+        var (kernel, goal) = SoftwareGoal();
+        var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
+        foreach (var task in goal.Tasks.Where(task => task != reviewer))
+            PassVerification(kernel, goal, task);
+        FailReviewerNeedsWork(kernel, goal, reviewer, "Focused evidence required", findings:
+            [EvidenceFindingWithRequest("First focused request", "first", classes: ["ConductorDriverTests"])]);
+        var executions = 0;
+        var coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
+            harness.Root, TrunkBranchName.Default, runInline: true, acquireStableSlotLease: (_, _) => null);
+        var driver = MakeDriver(
+            getPreReviewEvidenceContext: _ => NoPreReviewContext("abc1234"),
+            focusedEvidenceAttemptCoordinator: coordinator,
+            runFocusedEvidence: (_, request) =>
+            {
+                executions++;
+                return inconclusive ? Inconclusive(request, "abc1234") :
+                    new FocusedEvidenceRunResult(request, true, false, "Candidate failure",
+                        [new("candidate", false, 1, "Executed: 1", FailingTestIdentities: ["ConductorDriverTests.Fails"], ExecutedTestCount: 1)],
+                        Arms: [], OutcomeReason: FindingEvidenceOutcomeReason.ValidEvidence);
+            },
+            recordFindingEvidenceRequestDispositions: (id, task, dispositions) =>
+                kernel.RecordFindingEvidenceRequestDispositions(id, task, dispositions),
+            recordFindingEvidenceRequest: (id, task, message) => kernel.RecordFindingEvidenceRequest(id, task, message),
+            recordFindingEvidenceRun: (id, task, message) => kernel.RecordFindingEvidenceRun(id, task, message),
+            recordFindingEvidenceOutcome: (id, task, stableId, outcome, receipt) =>
+                kernel.RecordFindingEvidenceOutcome(id, task, stableId, outcome, receipt));
+        var policy = ConductorAutonomyPolicy.Permissive;
+        var identity = Assert.IsType<FindingEvidenceBatchIdentity>(FindingRoundBatchCoordinator.Identity(driver, goal, reviewer));
+        driver.AdvanceOnce(goal, policy);
+        driver.AdvanceOnce(goal, policy);
+        Assert.Equal(2, executions);
+        var source = coordinator.TryReadLatest(goal.Id.Value)!;
+        // Capture closure before AdvanceOnce applies it. Replay waits for the routed owner.
+        Assert.True(driver.TryBuildFindingEvidenceRequest(goal, reviewer, policy, out var closed));
+        Assert.Equal(identity, Assert.IsType<FindingEvidenceBatchClosure>(closed.BatchClosure).Identity);
+        Assert.NotEqual(FailedGoalFindingObservationKind.FindingEvidencePending, closed.Kind);
+
+        var runs = goal.Timeline.Where(item => item.TaskId == reviewer.Id &&
+            item.Kind == ProgressKind.FindingEvidenceRunRecorded).ToArray();
+        Assert.Equal(3, runs.Length);
+        var receipt = Assert.Single(reviewer.LastVerification!.FindingEvidenceReceipts!);
+        Assert.False(receipt.Passed);
+        var last = coordinator.TryReadLatest(goal.Id.Value)!;
+        Assert.Equal(source.AttemptId, last.RelaunchProvenance!.PriorAttemptId);
+        Assert.NotEqual(source.AttemptId, last.AttemptId);
+        Assert.All(runs, item =>
+        {
+            Assert.Contains("finding_id=first;", item.Message);
+            Assert.Contains($"receipt_id={receipt.ReceiptId};", item.Message);
+            Assert.Contains($"execution_basis={identity.ExecutionBasisIdentity};", item.Message);
+        });
+        if (inconclusive)
+            Assert.Contains($"attempt_id={last.AttemptId};", runs[^1].Message);
+        else
+            Assert.Contains($"evidence_source_attempt={source.AttemptId}", runs[^1].Message);
+        Assert.NotNull(last.ReconciledAt);
+        Assert.Contains(FindingRoundBatchAccounting.Read(goal, identity), item =>
+            item.Kind == "unavailable" && item.ReceiptId == receipt.ReceiptId &&
+            item.Eligibility!.Contains("completed 3 runs", StringComparison.Ordinal));
+        Assert.Equal(inconclusive ? 3 : 2, executions);
+    }
+
+    [Theory]
+    [InlineData("head")]
+    [InlineData("request")]
+    [InlineData("passed")]
+    public void IdenticalRelaunch_ChangedBindingOrPassedPrior_StillLaunches(string difference)
+    {
+        using var harness = new RetainedHarness();
+        var second = harness.CompleteIdenticalRelaunch(passed: difference == "passed");
+        var candidate = difference == "head"
+            ? ConductorParallelAcceptanceCandidate.Create(harness.Goal, 0, [], "branch-2", "main-1")
+            : harness.Candidate;
+        var request = difference == "request" ? "different tests" : RetainedHarness.Request;
+
+        var third = harness.Evaluate(candidate, request);
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, third.Kind);
+        Assert.NotEqual(second.AttemptId, third.Attempt.AttemptId);
+        var provenance = Assert.IsType<PreReviewEvidenceRelaunchProvenance>(third.Attempt.RelaunchProvenance);
+        Assert.Equal(difference != "head", provenance.SameBranchHead);
+        Assert.Equal(difference != "request", provenance.SameFocusedEvidenceRequest);
+        Assert.Equal(difference == "passed" ? PreReviewEvidencePriorResultClass.Passed :
+            PreReviewEvidencePriorResultClass.TestFailure, provenance.PriorResultClass);
+        harness.CompleteAndReconcile();
+        Assert.Equal(3, harness.Executions);
+    }
+
+    [Fact]
+    public void IdenticalRelaunch_ChangedFailingSetWithUnstartedBaseline_AllowsOneFreshRerun()
+    {
+        using var harness = new RetainedHarness();
+        var second = harness.CompleteIdenticalRelaunch();
+        var task = new TaskId("review");
+        void RecordEpisode(string failingSet, string attemptId) =>
+            harness.Goal.Append(new ProgressEvent(harness.Goal.Id, task, ProgressKind.FindingEvidenceRequestRecorded,
+                $"finding-baseline-unstarted request_identity=req; candidate_sha=branch-1; finding_round=finding-round-1; " +
+                $"request_identity=req; execution_basis=basis-1; failing_set={failingSet}; attempt={attemptId}",
+                DateTimeOffset.UtcNow));
+
+        RecordEpisode("A", second.RelaunchProvenance!.PriorAttemptId);
+        RecordEpisode("B", second.AttemptId);
+        var third = harness.Evaluate();
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, third.Kind);
+        harness.CompleteAndReconcile();
+
+        var fourth = harness.Evaluate();
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, fourth.Kind);
+        Assert.Equal(3, harness.Executions);
+    }
+
+    [Theory]
+    [InlineData("apparatus-with-identity", "apparatus-failure")]
+    [InlineData("empty", "other")]
+    [InlineData("timeout", "timeout")]
+    [InlineData("identity-less", "other")]
+    public void IdenticalRelaunch_NonRedPrior_Launches(string fault, string expected)
+    {
+        using var harness = new RetainedHarness();
+        var check = Assert.Single(harness.Evidence.Checks);
+        harness.Evidence = fault == "identity-less"
+            ? harness.Evidence with { Checks = [check with { FailingTestIdentities = [] }] }
+            : Evidence(fault) with { Request = RetainedHarness.Request };
+        var second = harness.CompleteIdenticalRelaunch();
+        var third = harness.Evaluate();
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, third.Kind);
+        Assert.Equal(second.AttemptId, third.Attempt.RelaunchProvenance!.PriorAttemptId);
+        Assert.Equal(expected, third.Attempt.RelaunchProvenance.PriorResultClass.ToWireValue());
+        harness.CompleteAndReconcile();
+        Assert.Equal(3, harness.Executions);
+        Assert.Empty(harness.RefusalEvents());
+    }
+
+    [Theory]
+    [InlineData("apparatus")]
+    [InlineData("missing-trx")]
+    [InlineData("wrong-class")]
+    [InlineData("missing-count")]
+    public void IdenticalRelaunch_ClassifiedTestFailure_ReusesPriorRed(string fault)
+    {
+        using var harness = new RetainedHarness();
+        var red = harness.Evidence;
+        var check = Assert.Single(red.Checks);
+        harness.Evidence = fault switch
+        {
+            "apparatus" => red with { Arms = [
+                new(FindingEvidenceArm.Candidate, "branch-1", FindingEvidenceArmDisposition.Red, true, false, "red", red.Checks),
+                new(FindingEvidenceArm.Baseline, "main-1", FindingEvidenceArmDisposition.ApparatusFailure, true, false, "fault", [])] },
+            "missing-trx" => red with { Checks = [check with { TestResultPaths = [] }] },
+            "wrong-class" => FailedTrxEvidence(RetainedHarness.Request, harness.TrxPath, "OtherTests"),
+            "missing-count" => red with { Checks = [check with { ExecutedTestCount = null }] },
+            _ => throw new ArgumentOutOfRangeException(nameof(fault))
+        };
+        var second = harness.CompleteIdenticalRelaunch();
+
+        var third = harness.Evaluate();
+
+        Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Completed, third.Kind);
+        Assert.Equal(second.AttemptId, third.Attempt.RelaunchProvenance!.PriorAttemptId);
+        Assert.Equal(PreReviewEvidencePriorResultClass.TestFailure, third.Attempt.RelaunchProvenance.PriorResultClass);
+        Assert.Equal(harness.Evidence.OutcomeReason, third.Run!.FocusedEvidence!.OutcomeReason);
+        Assert.False(third.Run.FocusedEvidence.Passed);
+        Assert.Equal(2, harness.Executions);
+    }
+
     // All files and coordination state are per-instance; process completion is explicitly driven.
     private sealed class RetainedHarness : IDisposable
     {
         internal const string Request = "Infrastructure.Tests: FullyQualifiedName~ExampleTests";
         internal string Root { get; } = Path.Combine(Path.GetTempPath(), "retained-red-" + Guid.NewGuid().ToString("N"));
         internal string TrxPath => Path.Combine(Root, "result.trx");
+        private string LogPath => Path.Combine(Root, "conduct.jsonl");
         internal Goal Goal { get; } = new AgentOrchestratorKernel().CreateGoal("Reuse retained Red evidence");
         internal ConductorParallelAcceptanceCandidate Candidate { get; }
         internal ConductorFocusedEvidenceRequestContext Context { get; set; } = new("pre-review-stage", "batch-1", [], ExecutionBasisIdentity: "basis-1");
@@ -494,13 +791,64 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
             return Evidence with { Request = request };
         }
 
-        internal ConductorParallelAcceptanceAttemptCoordinator Reload(bool writerBusy = false) => new(
+        internal ConductorParallelAcceptanceAttemptCoordinator Reload(
+            bool writerBusy = false, AcceptanceHolderLease? holderLease = null) => new(
             Path.Combine(Root, "attempts"), TrunkBranchName.Default, isProcessAlive: _ => false,
+            holderLease: holderLease,
             attemptCompletionGateForTests: _completion, acquireStableSlotLease: (_, _) => null,
+            conductEventLogWriter: new ConductEventLogWriter(LogPath),
             tryAcquireAttemptWriterLease: writerBusy ? (_, _) => null : null);
+
+        internal JsonElement[] RefusalEvents() => File.ReadLines(LogPath)
+            .Select(line =>
+            {
+                using var document = JsonDocument.Parse(line);
+                return document.RootElement.Clone();
+            })
+            .Where(item => item.GetProperty("eventKind").GetString() == "identical-relaunch-refused").ToArray();
+
+        internal ConductorParallelAcceptanceAttemptDecision Evaluate(
+            ConductorParallelAcceptanceCandidate? candidate = null, string request = Request) =>
+            Reload().EvaluateFocusedEvidence(candidate ?? Candidate, ConductorAutonomyPolicy.Permissive, request, Run, Context);
+
+        internal ConductorParallelAcceptanceAttempt CompleteAndReconcile()
+        {
+            _completion.RequiredHandleForTests(Goal.Id.Value).CompleteForTests();
+            var coordinator = Reload();
+            coordinator.MarkReconciled(coordinator.TryReadLatest(Goal.Id.Value)!);
+            return coordinator.TryReadLatest(Goal.Id.Value)!;
+        }
+
+        internal ConductorParallelAcceptanceAttempt CompleteIdenticalRelaunch(bool passed = false)
+        {
+            Context = Context with { FindingRoundFingerprint = "finding-round-1" };
+            var first = CompleteFirst();
+            Assert.Null(first.RelaunchProvenance);
+            Assert.Null(first.OriginalFocusedReceipt);
+            Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Failed, first.Outcome);
+            if (passed)
+                Evidence = new(Request, true, true, "focused tests passed", [new("focused-tests", true, 0, "passed")]);
+
+            var next = Evaluate();
+            Assert.Equal(ConductorParallelAcceptanceAttemptDecisionKind.Started, next.Kind);
+            var second = CompleteAndReconcile();
+            Assert.Equal(next.Attempt.AttemptId, second.AttemptId);
+            Assert.NotEqual(first.AttemptId, second.AttemptId);
+            Assert.NotNull(second.ReconciledAt);
+            Assert.Null(second.OriginalFocusedReceipt);
+            Assert.Equal(passed ? ConductorParallelAcceptanceAttemptOutcome.Passed :
+                ConductorParallelAcceptanceAttemptOutcome.Failed, second.Outcome);
+            var provenance = Assert.IsType<PreReviewEvidenceRelaunchProvenance>(second.RelaunchProvenance);
+            Assert.True(provenance.SameBranchHead);
+            Assert.True(provenance.SameFocusedEvidenceRequest);
+            Assert.Equal("no-retained-red-receipt", provenance.ReuseRefusal);
+            Assert.Equal(2, Executions);
+            return second;
+        }
 
         internal ConductorParallelAcceptanceAttempt CompleteFirst(bool cancelled = false)
         {
+            var executionsBefore = Executions;
             var coordinator = Reload();
             FocusedEvidenceRunResult RunFirst(Goal goal, string request, DotnetBuildEnvironmentLease? lease, CancellationToken token)
             {
@@ -514,7 +862,7 @@ public sealed class PreReviewEvidenceRelaunchProvenanceLaunchPathTests
             coordinator.MarkReconciled(coordinator.TryReadLatest(Goal.Id.Value)!);
             var completed = coordinator.TryReadLatest(Goal.Id.Value)!;
             Assert.NotNull(completed.ReconciledAt);
-            Assert.Equal(1, Executions);
+            Assert.Equal(executionsBefore + 1, Executions);
             return completed;
         }
 

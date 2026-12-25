@@ -1197,7 +1197,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
                     requestContext,
                     stableSlotExhaustionPolicy,
                     BuildRelaunchProvenance(current, candidate, dispatchKind, focusedEvidenceRequest,
-                        requestContext, PreReviewEvidenceRelaunchTrigger.RegateSupersession),
+                        requestContext, PreReviewEvidenceRelaunchTrigger.RegateSupersession, out _),
                     supersededAttempt: current);
                 return Launch(
                     candidate,
@@ -1218,9 +1218,41 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
             relaunchProvenance = BuildRelaunchProvenance(current, candidate, dispatchKind, focusedEvidenceRequest,
                 requestContext, IsTerminalWithoutRunOutcome(current.Outcome)
                     ? PreReviewEvidenceRelaunchTrigger.DidNotRunRetry
-                    : PreReviewEvidenceRelaunchTrigger.ReconciledFallthrough) is { } built
+                    : PreReviewEvidenceRelaunchTrigger.ReconciledFallthrough, out var priorEvidence) is { } built
                 ? built with { ReuseRefusal = reuseRefusal.ToWireValue() }
                 : null;
+            if (priorEvidence is not null && relaunchProvenance is { } proposed &&
+                IdenticalEvidenceRelaunchGuard.ShouldRefuse(current.RelaunchProvenance, proposed, candidate.Goal))
+            {
+                // A distinct logical attempt lets normal reconciliation charge this run once, even after restart.
+                var run = ConductorParallelAcceptanceRunResult.Focused(candidate, priorEvidence with
+                {
+                    Summary = $"evidence_source_attempt={current.AttemptId}; {priorEvidence.Summary}"
+                });
+                var artifact = ToArtifact(run);
+                var reuse = CreateAttempt(candidate, policy, dispatchKind, focusedEvidenceRequest, requestContext,
+                    stableSlotExhaustionPolicy, proposed) with
+                {
+                    // Reuse completes here, so no child will ever publish a holder lease.
+                    ExecutionProtocol = "in-process",
+                    HolderContractVersion = 0,
+                    HolderCandidateKey = null,
+                    Outcome = current.Outcome,
+                    CompletedAt = _utcNow(),
+                    Detail = $"identical-relaunch-reused prior_attempt={current.AttemptId}",
+                    TestResultPaths = ResultTestPaths(run),
+                    ReplayResultFingerprint = HashReplayResult(JsonSerializer.Serialize(artifact, JsonOptions))
+                };
+                WriteResult(reuse.ResultPath, artifact);
+                _conductEventLogWriter?.AppendRequired(IdenticalEvidenceRelaunchGuard.RefusalReason, current.GoalId,
+                    $"IDENTICAL_RELAUNCH_REFUSED goal={current.GoalId} prior_attempt={current.AttemptId} " +
+                    $"reuse_attempt={reuse.AttemptId} head={candidate.BranchHeadSha} request={focusedEvidenceRequest} " +
+                    $"prior_result_class={proposed.PriorResultClass.ToWireValue()} trigger={proposed.Trigger.ToWireValue()}",
+                    reuse.CompletedAt, $"evidence:{reuse.AttemptId}:identical-relaunch-refused");
+                Persist(reuse);
+                return ConductorParallelAcceptanceAttemptDecision.Completed(reuse, run);
+            }
+
             current = null;
         }
 
@@ -1331,7 +1363,7 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         var provenance = BuildRelaunchProvenance(attempt, candidate, dispatchKind, focusedEvidenceRequest,
             requestContext, IsTerminalWithoutRunOutcome(attempt.Outcome)
                 ? PreReviewEvidenceRelaunchTrigger.TerminalWithoutRunReplaced
-                : PreReviewEvidenceRelaunchTrigger.StaleReplaced);
+                : PreReviewEvidenceRelaunchTrigger.StaleReplaced, out _);
         MarkStale(attempt, cause);
         if (!string.Equals(dispatchKind, PreReviewEvidenceDispatchKind, StringComparison.Ordinal))
         {
@@ -1380,17 +1412,23 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         string dispatchKind,
         string? focusedEvidenceRequest,
         ConductorFocusedEvidenceRequestContext? requestContext,
-        PreReviewEvidenceRelaunchTrigger trigger)
+        PreReviewEvidenceRelaunchTrigger trigger,
+        out FocusedEvidenceRunResult? evidence)
     {
+        evidence = null;
         if (!string.Equals(dispatchKind, PreReviewEvidenceDispatchKind, StringComparison.Ordinal))
             return null;
 
-        FocusedEvidenceRunResult? evidence = null;
         try
         {
             var artifact = JsonSerializer.Deserialize<ConductorParallelAcceptanceRunArtifact>(
                 ReadAllTextSharedWithRetry(prior.ResultPath), JsonOptions);
-            evidence = artifact is { Kind: "focused-evidence" } ? artifact.FocusedEvidence : null;
+            if (artifact is { Kind: "focused-evidence", FocusedEvidence: { Checks: not null } result } &&
+                string.Equals(artifact.BranchHeadSha, prior.BranchHeadSha, StringComparison.Ordinal) &&
+                string.Equals(result.Request, prior.FocusedEvidenceRequest, StringComparison.Ordinal) &&
+                (prior.ReplayResultFingerprint is null ||
+                    HashReplayResult(JsonSerializer.Serialize(artifact, JsonOptions)) == prior.ReplayResultFingerprint))
+                evidence = result;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
@@ -1400,7 +1438,8 @@ internal sealed partial class ConductorParallelAcceptanceAttemptCoordinator
         return new PreReviewEvidenceRelaunchProvenance(prior.AttemptId, prior.Outcome, prior.BranchHeadSha,
             !string.IsNullOrWhiteSpace(prior.BranchHeadSha) && !string.IsNullOrWhiteSpace(candidate.BranchHeadSha) &&
                 string.Equals(prior.BranchHeadSha, candidate.BranchHeadSha, StringComparison.OrdinalIgnoreCase),
-            SameFocusedEvidenceRequest(prior, focusedEvidenceRequest, requestContext), trigger,
+            SameFocusedEvidenceRequest(prior, focusedEvidenceRequest, requestContext) &&
+                prior.RunsFocusedEvidenceBaselineArm == (requestContext?.RunBaselineArm ?? false), trigger,
             PreReviewEvidenceRelaunchProvenance.Classify(prior, evidence, IsTerminalWithoutRunOutcome(prior.Outcome)));
     }
 
