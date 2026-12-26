@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: every fixture owns its SQLite store and files; model seams never write files.
 public sealed class ConductorBoardFillHostVerdictRevisionTests
@@ -196,6 +198,90 @@ public sealed class ConductorBoardFillHostVerdictRevisionTests
         Assert.Equal(new[] { "premise-bullet-1:contradicted", PreflightReason }, round.Assessment.FailingReasons);
         Assert.Equal(round.Assessment.FailingReasons, round.FirstPassFailingReasons);
         Assert.All(round.Checks, check => Assert.Equal("ok", check.Detail));
+    }
+
+    private const string ConflictingDrafts = """{"kind":"draft","markdown":"first"} {"kind":"draft","markdown":"second"}""";
+    private static string ValidDraft => JsonSerializer.Serialize(new { kind = "draft", markdown = CliAuthorDraftCommandTests.ValidMarkdown });
+
+    [Fact]
+    public async Task ConflictingDrafts_RequestOneReplacementWithOriginalPrompt()
+    {
+        var (result, prompts) = await RunRevision(new(0, ConflictingDrafts, ""), new(0, ValidDraft, ""));
+
+        Assert.Equal(2, prompts.Count);
+        Assert.Contains("multiple-draft-documents", prompts[1]);
+        Assert.Contains(prompts[0], prompts[1]);
+        Assert.Equal("draft", result.Kind);
+        Assert.Equal(CliAuthorDraftCommandTests.ValidMarkdown, result.Markdown);
+    }
+
+    [Fact]
+    public async Task RepeatedConflict_StopsWithRejectionDetail()
+    {
+        var (result, prompts) = await RunRevision(new(0, ConflictingDrafts, ""), new(0, ConflictingDrafts, ""));
+
+        Assert.Equal(2, prompts.Count);
+        Assert.Equal("unparseable", result.Kind);
+        Assert.Equal("multiple-draft-documents", result.Detail);
+    }
+
+    [Fact]
+    public async Task IdenticalDrafts_AcceptedWithoutAnotherDispatch()
+    {
+        var pair = new WorkerProcessRunResult(0, ValidDraft + "\n\n" + ValidDraft, "");
+        var (result, prompts) = await RunRevision(pair);
+
+        Assert.Single(prompts);
+        Assert.Equal("draft", result.Kind);
+        Assert.Equal(CliAuthorDraftCommandTests.ValidMarkdown, result.Markdown);
+
+        var (replacement, rounds) = await RunRevision(new(0, ConflictingDrafts, ""), pair);
+        Assert.Equal(2, rounds.Count);
+        Assert.Equal("draft", replacement.Kind);
+        Assert.Equal(CliAuthorDraftCommandTests.ValidMarkdown, replacement.Markdown);
+    }
+
+    [Fact]
+    public async Task TruncatedDraft_StopsWithoutAnotherDispatch()
+    {
+        var truncated = new WorkerProcessRunResult(0, ValidDraft[..^1], "");
+        var (result, prompts) = await RunRevision(truncated);
+
+        Assert.Single(prompts);
+        Assert.Equal("unparseable", result.Kind);
+        Assert.Null(result.Detail);
+
+        var (replacement, rounds) = await RunRevision(new(0, ConflictingDrafts, ""), truncated);
+        Assert.Equal(2, rounds.Count);
+        Assert.Equal("unparseable", replacement.Kind);
+        Assert.Equal("multiple-draft-documents", replacement.Detail);
+    }
+
+    [Fact]
+    public async Task FailedReplacement_ReportsReplacementExitAndError()
+    {
+        var (result, prompts) = await RunRevision(new(0, ConflictingDrafts, ""), new(3, "", "replacement stderr"));
+
+        Assert.Equal(2, prompts.Count);
+        Assert.Equal("failed", result.Kind);
+        Assert.Equal(3, result.ExitCode);
+        Assert.Equal("replacement stderr", result.Detail);
+    }
+
+    private static async Task<(BoardFillVerdictRevisionResult Result, List<string> Prompts)> RunRevision(
+        params WorkerProcessRunResult[] responses)
+    {
+        using var fixture = new CliAuthorDraftCommandTests.Fixture();
+        var prompts = new List<string>();
+        var revise = ConductorBoardFillHost.CreateRevisionSeam(fixture.Workspace, (request, _) =>
+        {
+            prompts.Add(request.StandardInput!);
+            return Task.FromResult(responses[prompts.Count - 1]);
+        }, fixture.Repository);
+
+        var result = await revise(new(fixture.Item.Id, CliAuthorDraftCommandTests.Fixture.MainSha,
+            "Correct the previous draft."), CancellationToken.None);
+        return (result, prompts);
     }
 
     private static BoardFillPremiseVerification Verdict(string verdict) =>

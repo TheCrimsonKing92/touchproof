@@ -104,10 +104,19 @@ internal sealed partial class ConductorBoardFillHost
             .Select(ConductorLessonSelector.AuthorTags("brief"));
         var prompt = AuthorBriefDraftPrompt.Render(item, lessons, request.MainHead, stack, measureTagged: measureTagged) +
             Environment.NewLine + Environment.NewLine + request.Prompt;
-        var round = await AuthorBriefDraftRound.DispatchAsync(prompt, workspace.ExecutionDirectory,
-            runProcess ?? WorkerProcessRunner.RunBufferedAsync, model, token).ConfigureAwait(false);
+        Task<WorkerProcessRunResult> DispatchAsync(string input) => AuthorBriefDraftRound.DispatchAsync(
+            input, workspace.ExecutionDirectory, runProcess ?? WorkerProcessRunner.RunBufferedAsync, model, token);
+
+        var round = await DispatchAsync(prompt).ConfigureAwait(false);
         if (round.ExitCode != 0) return new("failed", round.ExitCode, null, null, [], round.StandardError);
-        var parsed = AuthorBriefDraftResultParser.Parse(round.StandardOutput);
+        var parsed = AuthorBriefDraftResultParser.Parse(round.StandardOutput, out var rejection);
+        if (parsed is null && rejection == AuthorBriefDraftResultParser.MultipleDraftDocuments)
+        {
+            round = await DispatchAsync(AuthorBriefDraftPrompt.RenderMultipleDocumentRevision(prompt)).ConfigureAwait(false);
+            if (round.ExitCode != 0) return new("failed", round.ExitCode, null, null, [], round.StandardError);
+            parsed = AuthorBriefDraftResultParser.Parse(round.StandardOutput);
+            if (parsed is null) return new("unparseable", 0, null, null, [], rejection);
+        }
         if (parsed is null) return new("unparseable", 0, null, null, []);
         if (parsed.Kind != "draft") return new(parsed.Kind, 0, null, null, [], parsed.Reason);
 
