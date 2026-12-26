@@ -94,6 +94,8 @@ public sealed class AcceptanceExecutedLaneCoverageTests
         Assert.StartsWith("Balanced ", adjudicationLane.Name, StringComparison.Ordinal);
         Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
             lanes, typeof(AcceptanceImpactUnprovenCoverageFallbackTests).FullName!)).Name, StringComparison.Ordinal);
+        Assert.StartsWith("Balanced ", Assert.Single(AcceptanceLaneMembership.LanesIncluding(
+            lanes, typeof(AcceptanceImpactEscapedFailureReplayTests).FullName!)).Name, StringComparison.Ordinal);
         foreach (var balancedTest in new[]
                  {
                      typeof(AuthorBriefDraftPinnedTestScopeTests).FullName!,
