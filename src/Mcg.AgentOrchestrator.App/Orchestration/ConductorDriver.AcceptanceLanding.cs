@@ -296,9 +296,25 @@ internal sealed partial class ConductorDriver
             return null;
 
         if (goal.Status == GoalStatus.Completed)
-        {
             return Hold(GoalLifecycleState.Verified, facts);
+
+        ConductorAdvanceResult? CheckAdmission(ref VerifyingStageFacts observed)
+        {
+            if (observed.AdmissionAdmitted is true || !_isConductorTick ||
+                policy.AcceptanceWidth < ConductorAutonomyPolicy.MinimumAcceptanceWidth ||
+                _parallelAcceptanceAttemptCoordinator.GetUnreconciledAttempts([goal.Id.Value]).Count != 0)
+                return null;
+
+            var admission = ConductorBatchLoop.DecideFallbackAcceptanceAdmission(
+                _parallelAcceptanceAttemptCoordinator,
+                _conductorTickKernel?.Goals.Where(active => active.Status != GoalStatus.Completed).ToArray() ?? [goal],
+                GetActiveAcceptanceCohortCapacity(), goal.Id.Value, Math.Min(GetAcceptanceSlotCount(goal), policy.AcceptanceWidth),
+                _conductorTick, driver: this, isWaiterEligible: _isFallbackAcceptanceWaiterEligible);
+            observed = observed with { AdmissionAdmitted = admission.IsAdmitted, AdmissionReason = admission.Reason };
+            return admission.IsAdmitted ? null : Hold(callerState, observed, admission.Owner);
         }
+
+        if (CheckAdmission(ref facts) is { } earlyHold) return earlyHold;
 
         ConductorParallelAcceptanceCandidate? candidate;
         ConductorAdvanceResult? admissionOutcome;
@@ -332,24 +348,7 @@ internal sealed partial class ConductorDriver
             return admissionOutcome;
         }
 
-        if (_isConductorTick &&
-            policy.AcceptanceWidth >= ConductorAutonomyPolicy.MinimumAcceptanceWidth &&
-            _parallelAcceptanceAttemptCoordinator.GetUnreconciledAttempts([goal.Id.Value]).Count == 0)
-        {
-            // Capture at launch time so attempts started earlier in this tick consume width.
-            var admission = ConductorBatchLoop.DecideFallbackAcceptanceAdmission(
-                _parallelAcceptanceAttemptCoordinator,
-                _conductorTickKernel?.Goals.Where(active => active.Status != GoalStatus.Completed).ToArray() ?? [goal],
-                GetActiveAcceptanceCohortCapacity(),
-                goal.Id.Value,
-                Math.Min(GetAcceptanceSlotCount(goal), policy.AcceptanceWidth),
-                _conductorTick, driver: this, isWaiterEligible: _isFallbackAcceptanceWaiterEligible);
-            facts = facts with { AdmissionAdmitted = admission.IsAdmitted, AdmissionReason = admission.Reason };
-            if (!admission.IsAdmitted)
-            {
-                return Hold(callerState, facts, admission.Owner);
-            }
-        }
+        if (CheckAdmission(ref facts) is { } admissionHold) return admissionHold;
 
         if (EnvironmentGate?.Check(goal, policy, callerState, forGate: true) is { } environmentHold) return environmentHold;
         ConductorParallelAcceptanceRunAcceptance runAcceptance = _isConductorTick

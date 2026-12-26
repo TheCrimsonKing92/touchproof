@@ -433,11 +433,69 @@ public sealed class ConductorBatchLoopTestsFallbackAcceptanceWidthAdmission : Co
         }
     }
 
+    [Xunit.Fact]
+    public void FullWidth_HoldsBeforeResolvingHeads()
+    {
+        using var fixture = new AdmissionFixture();
+        var occupant = fixture.StartOccupant();
+        var waiter = fixture.CreateGoal();
+        PassVerification(fixture.Kernel, waiter, waiter.Tasks.Single());
+        fixture.Driver.BeginTick(fixture.Kernel, 1);
+
+        var held = Held(fixture.Driver.AdvanceOnce(waiter, Width(1)));
+
+        Assert.Equal(GoalLifecycleState.Verified, held.State);
+        Assert.Equal(WidthReason(occupant), held.Reason);
+        Assert.Equal(0, fixture.HeadResolutionCount(waiter));
+        Assert.Equal(0, fixture.RebaseCount(waiter));
+        Assert.Equal(0, fixture.LaunchCount(waiter));
+        Assert.Empty(fixture.Attempts(waiter));
+    }
+
+    [Xunit.Fact]
+    public void FreeWidth_OnlySeniorIntegratesAndLaunchesOnce()
+    {
+        using var fixture = new AdmissionFixture();
+        var (senior, younger) = fixture.CreateVerifiedPair();
+        fixture.Driver.BeginTick(fixture.Kernel, 1);
+
+        Assert.Equal(GoalLifecycleState.Verified, Held(fixture.Driver.AdvanceOnce(younger, Width(1))).State);
+        Assert.Equal(0, fixture.HeadResolutionCount(younger));
+        Assert.Equal(0, fixture.RebaseCount(younger));
+        Assert.Equal(0, fixture.LaunchCount(younger));
+
+        Assert.Equal(GoalLifecycleState.Verifying, Held(fixture.Driver.AdvanceOnce(senior, Width(1))).State);
+        Assert.True(fixture.HeadResolutionCount(senior) > 0);
+        Assert.Equal(1, fixture.RebaseCount(senior));
+        Assert.Equal(1, fixture.LaunchCount(senior));
+        Assert.Equal(ConductorParallelAcceptanceAttemptOutcome.Running, Assert.Single(fixture.Attempts(senior)).Outcome);
+    }
+
+    [Xunit.Fact]
+    public void LiveAttempt_ObservesSameAttemptWithoutReintegrating()
+    {
+        using var fixture = new AdmissionFixture();
+        var goal = fixture.StartOccupant();
+        var attempt = Assert.Single(fixture.Attempts(goal));
+        var resolutions = fixture.HeadResolutionCount(goal);
+
+        var held = Held(fixture.Driver.AdvanceOnce(goal, Width(1)));
+
+        Assert.Equal(GoalLifecycleState.Verifying, held.State);
+        Assert.Equal($"Acceptance verification running in background; attempt={attempt.AttemptId}.", held.Reason);
+        Assert.True(fixture.HeadResolutionCount(goal) > resolutions);
+        Assert.Equal(1, fixture.RebaseCount(goal));
+        Assert.Equal(1, fixture.LaunchCount(goal));
+        Assert.Equal(attempt.AttemptId, Assert.Single(fixture.Attempts(goal)).AttemptId);
+    }
+
     private sealed class AdmissionFixture : IDisposable
     {
         private readonly string _attemptRoot = CreateTempDirectory("mcg-fallback-width-admission");
         private readonly IDisposable _probe = GateLoadContextProbe.PushLiveGateOccupantProbe(() => []);
         private readonly Dictionary<string, int> _launchCounts = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _headResolutions = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _rebases = new(StringComparer.Ordinal);
         private int _nextProcessId = 9800;
 
         internal AgentOrchestratorKernel Kernel { get; } = new();
@@ -460,7 +518,16 @@ public sealed class ConductorBatchLoopTestsFallbackAcceptanceWidthAdmission : Co
                 runAcceptanceWithSlot: (_, _) => AcceptanceVerificationSummary.PassedWithNoUnmetCriteria,
                 getLandingFileScopes: _ => ["docs/test-audit/critical-lanes-2026-10.md"],
                 parallelAcceptanceAttemptCoordinator: Coordinator,
-                resolveAcceptanceHeads: resolveAcceptanceHeads);
+                rebaseOntoMain: goal =>
+                {
+                    _rebases[goal.Id.Value] = RebaseCount(goal) + 1;
+                    return DefaultRebaseSuccess();
+                },
+                resolveAcceptanceHeads: goal =>
+                {
+                    _headResolutions[goal.Id.Value] = HeadResolutionCount(goal) + 1;
+                    return resolveAcceptanceHeads?.Invoke(goal) ?? (null, null);
+                });
         }
 
         internal Goal CreateGoal() => GoalLifecycleCommands.CreateAndActivateSimpleGoal(
@@ -521,6 +588,9 @@ public sealed class ConductorBatchLoopTestsFallbackAcceptanceWidthAdmission : Co
             Assert.Single(Coordinator.GetCapacityReservingAttempts([goal.Id.Value]));
             return goal;
         }
+
+        internal int HeadResolutionCount(Goal goal) => _headResolutions.GetValueOrDefault(goal.Id.Value);
+        internal int RebaseCount(Goal goal) => _rebases.GetValueOrDefault(goal.Id.Value);
 
         internal int LaunchCount(Goal goal) => _launchCounts.GetValueOrDefault(goal.Id.Value);
 
