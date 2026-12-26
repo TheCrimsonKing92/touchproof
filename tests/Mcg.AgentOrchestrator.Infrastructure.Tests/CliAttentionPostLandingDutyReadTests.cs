@@ -214,8 +214,12 @@ public sealed class CliAttentionPostLandingDutyReadTests : Xunit.IClassFixture<I
                 ? ["waits", "items", "providerHolds", "ownerQuestionHolds"]
                 : ["waits", "gateEvidence", "items", "providerHolds", "ownerQuestionHolds"];
         if (form == "show") legacyFields = [.. legacyFields, "decisions", "hiddenByReason"];
-        var addedFields = form.StartsWith("show", StringComparison.Ordinal)
-            ? new[] { "postLandingDuties" } : ["postLandingDuties", "unlinkedGoals"];
+        string[] addedFields = form switch
+        {
+            "show-positional" or "show-option" => ["postLandingDuties", "goalCards"],
+            "show" => ["postLandingDuties"],
+            _ => ["postLandingDuties", "unlinkedGoals"]
+        };
         Assert.Equal(legacyFields.Concat(addedFields),
             payload.EnumerateObject().Select(property => property.Name));
         var row = Assert.Single(payload.GetProperty("postLandingDuties").EnumerateArray());
@@ -322,7 +326,7 @@ public sealed class CliAttentionPostLandingDutyReadTests : Xunit.IClassFixture<I
         using var document = JsonDocument.Parse(output);
         var payload = document.RootElement.GetProperty("payload");
         Assert.Equal(Unrelated, payload.GetProperty("goalId").GetString());
-        Assert.Equal(new[] { "goalId", "waits", "gateEvidence", "items", "ownerQuestionHolds" },
+        Assert.Equal(new[] { "goalId", "waits", "gateEvidence", "items", "ownerQuestionHolds", "goalCards" },
             payload.EnumerateObject().Select(property => property.Name));
         Assert.DoesNotContain("postLandingDuties", output);
         Assert.DoesNotContain(Assert.Single(fixture.Goal.OutstandingPostLandingDuties).Id, output);
