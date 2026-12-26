@@ -23,10 +23,11 @@ public sealed class GitAncestryMemoTests
         var expected = GitCli.RunForRepository(fixture.Repo, "merge-base", "--is-ancestor", ancestor, descendant);
         Assert.Equal(reverse ? 1 : 0, expected.ExitCode);
         var memo = new GitAncestryMemo(4);
+        var common = Common();
         for (var attempt = 0; attempt < 2; attempt++)
         {
             using var capture = LaunchLockTelemetry.BeginCapture();
-            var actual = memo.IsAncestor(Path.Combine(fixture.Repo, ".git"), ancestor, descendant, fixture.Repo);
+            var actual = memo.IsAncestor(common, ancestor, descendant, fixture.Repo);
             Assert.Equal(expected, actual);
             Assert.Equal(attempt == 0 ? 1L : 0L,
                 capture.Snapshot().ByEntry[(int)LaunchLockEntryPoint.GitCli]);

@@ -26,10 +26,13 @@ internal sealed class CommitPairReadMemo
     private readonly LinkedList<Entry> _recency = new();
     private readonly Dictionary<Key, PendingRead> _inFlight = new(new KeyComparer());
 
-    internal CommitPairReadMemo(int capacity)
+    private readonly int _visitLimit;
+
+    internal CommitPairReadMemo(int capacity, int visitLimit = InProcessCommitAncestry.VisitLimit)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         _capacity = capacity;
+        _visitLimit = visitLimit;
     }
 
     // On a failed or incomplete read, callers can apply their original command-result handling.
@@ -64,7 +67,17 @@ internal sealed class CommitPairReadMemo
             {
                 var id = result.Output?.Trim() ?? string.Empty;
                 return (result.Succeeded && IsFullCommitId(id), id);
-            }, static baseline => baseline);
+            }, inProcess: ReadMergeBase, singleParentAnswer: static baseline => baseline);
+
+    private Answer<string>? ReadMergeBase(string common, string first, string second)
+    {
+        if (InProcessCommitAncestry.MergeBase(common, first, second, out var id, _visitLimit) is { } reason)
+        {
+            InProcessCommitAncestry.Record(reason);
+            return null;
+        }
+        return id is null ? new("", new GitCli.GitResult(1, "", "")) : new(id, null);
+    }
 
     internal string? ResolveMergeBaseScalar(string directory, string first, string second)
     {
@@ -79,7 +92,18 @@ internal sealed class CommitPairReadMemo
         Read(directory, ancestor, descendant, Operation.IsAncestor, runner ?? GitCli.Run,
             static (first, second) => ["merge-base", "--is-ancestor", first, second],
             // GitCli also reports exit 1 with an error diagnostic for process or pipe failures.
-            static result => (result.Succeeded || (result.ExitCode == 1 && string.IsNullOrEmpty(result.Error)), result.Succeeded));
+            static result => (result.Succeeded || (result.ExitCode == 1 && string.IsNullOrEmpty(result.Error)), result.Succeeded),
+            inProcess: ReadAncestry);
+
+    private Answer<bool>? ReadAncestry(string common, string first, string second)
+    {
+        if (InProcessCommitAncestry.IsAncestor(common, first, second, out var answer, _visitLimit) is { } reason)
+        {
+            InProcessCommitAncestry.Record(reason);
+            return null;
+        }
+        return new(answer, null);
+    }
 
     internal Answer<int> MergeCommitCount(string directory, string baseline, string candidate,
         Func<string, string[], GitCli.GitResult>? runner = null) =>
@@ -89,27 +113,34 @@ internal sealed class CommitPairReadMemo
             {
                 var parsed = int.TryParse(result.Output?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var count);
                 return (result.Succeeded && parsed, count);
-            }, static _ => 0);
+            }, singleParentAnswer: static _ => 0);
 
     private Answer<T> Read<T>(string directory, string first, string second, Operation operation,
         Func<string, string[], GitCli.GitResult> run, Func<string, string, string[]> arguments,
-        Func<GitCli.GitResult, (bool Valid, T Value)> decode, Func<string, T>? singleParentAnswer = null) =>
+        Func<GitCli.GitResult, (bool Valid, T Value)> decode,
+        Func<string, string, string, Answer<T>?>? inProcess = null, Func<string, T>? singleParentAnswer = null) =>
         Read(directory, first, second, operation, (left, right) =>
         {
             var command = run(directory, arguments(left, right));
             var (valid, value) = decode(command);
             return new Answer<T>(value, valid && command.ProcessStarted && !command.DrainTimedOut ? null : command);
-        }, run == GitCli.Run ? singleParentAnswer : null);
+        }, inProcess, run == GitCli.Run ? singleParentAnswer : null);
 
     private Answer<T> Read<T>(string directory, string first, string second, Operation operation,
-        Func<string, string, Answer<T>> execute, Func<string, T>? singleParentAnswer = null)
+        Func<string, string, Answer<T>> execute,
+        Func<string, string, string, Answer<T>?>? inProcess = null, Func<string, T>? singleParentAnswer = null)
     {
         var checkAttributes = operation is Operation.ChangedFilesBetweenCommits or Operation.StablePatchId;
-        var common = EligibleCommonDirectory(directory, operation, checkAttributes, out var objectIdLength, out var git);
+        var common = EligibleCommonDirectory(directory, operation, checkAttributes, out var objectIdLength, out var git, out var decline);
         if (common is null ||
             !TryResolveCommit(directory, first, objectIdLength, out var firstId) ||
             !TryResolveCommit(directory, second, objectIdLength, out var secondId))
+        {
+            if (inProcess is not null && IsFullCommitId(first) && IsFullCommitId(second) &&
+                decline is { } reason)
+                InProcessCommitAncestry.Record(reason);
             return execute(first, second);
+        }
 
         // These diff commands let Git distinguish revisions from paths. Even an ignored
         // path can change that decision, so use the original operands and skip the memo.
@@ -153,6 +184,10 @@ internal sealed class CommitPairReadMemo
                 second.Length == objectIdLength && IsFullCommitId(second) &&
                 LinearCommitPairReader.IsSingleParentEdge(common, first, second))
                 return new Answer<T>(singleParentAnswer(first), null);
+
+            if (inProcess is not null && first.Length == objectIdLength && second.Length == objectIdLength &&
+                IsFullCommitId(first) && IsFullCommitId(second) && inProcess(common, first, second) is { } answer)
+                return answer;
 
             return execute(firstId, secondId);
         }
@@ -202,8 +237,9 @@ internal sealed class CommitPairReadMemo
         id.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     private static string? EligibleCommonDirectory(string directory, Operation operation, bool checkAttributes,
-        out int objectIdLength, out string git)
+        out int objectIdLength, out string git, out InProcessCommitAncestry.Decline? decline)
     {
+        decline = null;
         objectIdLength = 0;
         git = string.Empty;
         // These controls are inherited by worker sessions and have no effect on
@@ -219,18 +255,23 @@ internal sealed class CommitPairReadMemo
                 environment[name] = (string)entry.Value!;
         }
         var common = GitRevisionReader.ResolveCommonDirectoryFromEnvironment(directory, environment);
-        if (common is null) return null;
+        if (common is null)
+        {
+            decline = InProcessCommitAncestry.EnvironmentOverride();
+            return null;
+        }
 
         try
         {
-            if (GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "shallow")) ||
-                GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "info", "grafts")) ||
-                GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "refs", "replace")) ||
-                GitRevisionReader.WorkTreeMetadataEntryExists(Path.Combine(common, "reftable")) ||
-                GitRefStoreReader.IsPackedRefsLocked(common) ||
-                !GitRefStoreReader.TryReadPackedRefs(common, out var packed) ||
-                packed.Any(entry => entry.Name.StartsWith("refs/replace/", StringComparison.Ordinal)) ||
-                !GitRevisionReader.HasConclusiveWorkTreeConfig(Path.Combine(common, "config"), out objectIdLength) ||
+            if (InProcessCommitAncestry.CheckHistory(common, checkMetadata: true) is { } reason)
+            {
+                decline = reason;
+                return null;
+            }
+            decline = InProcessCommitAncestry.CheckRefStorage(common);
+            if (decline is not null)
+                return null;
+            if (!GitRevisionReader.HasConclusiveWorkTreeConfig(Path.Combine(common, "config"), out objectIdLength) ||
                 (operation is Operation.ChangedFiles or Operation.ChangedFilesBetweenCommits or Operation.StablePatchId &&
                     !HasStableDiffConfiguration(directory, common, operation, out git)))
                 return null;

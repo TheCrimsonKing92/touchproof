@@ -16,7 +16,7 @@ public sealed class RebaseCandidateMergeBaseMemoTests : HostCapacityBoundTestBas
             Step(repo, repo.Base, tip, rebases);
             Step(repo, repo.Base, tip, rebases);
         });
-        Assert.Single(first.Where(IsMergeBase));
+        Assert.Empty(first.Where(IsMergeBase));
         Assert.Equal(new[] { repo.Base, repo.Base }, rebases.Select(args => args[^2]));
         var changed = CommitFactMemoRepository.Capture(() => Step(repo, middle, tip, rebases));
         Assert.Empty(changed.Where(IsMergeBase));
@@ -62,7 +62,7 @@ public sealed class RebaseCandidateMergeBaseMemoTests : HostCapacityBoundTestBas
         Assert.Equal(MergeTrainEjectionReason.MaterializationFailure, failed.Ejection?.Reason);
         local.Git("fetch", remote.Root, "main");
         var retry = CommitFactMemoRepository.Capture(() => Step(local, local.Base, tip, rebases));
-        Assert.Single(retry.Where(IsMergeBase));
+        Assert.Empty(retry.Where(IsMergeBase));
         Assert.Equal(local.Base, Assert.Single(rebases)[^2]);
     }
 

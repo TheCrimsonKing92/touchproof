@@ -12,6 +12,7 @@ internal sealed class GitAncestryMemo
 
     private readonly object _sync = new();
     private readonly int _capacity;
+    private readonly int _visitLimit;
     private readonly Func<string, string[], GitCli.GitResult> _run;
     private readonly Dictionary<Key, LinkedListNode<Entry>> _entries = new(new KeyComparer());
     private readonly LinkedList<Entry> _recency = new();
@@ -20,10 +21,12 @@ internal sealed class GitAncestryMemo
     private static long _resolverAnswers;
     private static long _resolverDeclines;
 
-    internal GitAncestryMemo(int capacity, Func<string, string[], GitCli.GitResult>? runner = null)
+    internal GitAncestryMemo(int capacity, Func<string, string[], GitCli.GitResult>? runner = null,
+        int visitLimit = InProcessCommitAncestry.VisitLimit)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         _capacity = capacity;
+        _visitLimit = visitLimit;
         _run = runner ?? GitCli.RunForRepository;
     }
 
@@ -78,7 +81,19 @@ internal sealed class GitAncestryMemo
         }
 
         Interlocked.Increment(ref _misses);
-        var result = _run(workingDirectory, ["merge-base", "--is-ancestor", ancestorId, descendantId]);
+        GitCli.GitResult result;
+        var answer = false;
+        var decline = common is null ? null :
+            InProcessCommitAncestry.IsAncestor(common, ancestorId, descendantId, out answer, _visitLimit);
+        if (common is not null && decline is null)
+        {
+            result = new GitCli.GitResult(answer ? 0 : 1, "", "");
+        }
+        else
+        {
+            if (decline is { } reason) InProcessCommitAncestry.Record(reason);
+            result = _run(workingDirectory, ["merge-base", "--is-ancestor", ancestorId, descendantId]);
+        }
         if (eligible && result.ProcessStarted && !result.DrainTimedOut &&
             (result.ExitCode == 0 || result.ExitCode == 1 && result.Error.Length == 0))
         {
@@ -105,7 +120,7 @@ internal sealed class GitAncestryMemo
     }
 
     internal static string FormatSummary(int processId) => FormattableString.Invariant(
-        $"LAUNCH_LOCK_AVOIDANCE pid={processId} ancestry_memo_hits={Shared.Hits} ancestry_memo_misses={Shared.Misses} ref_resolver_answers={Interlocked.Read(ref _resolverAnswers)} ref_resolver_declines={Interlocked.Read(ref _resolverDeclines)}");
+        $"LAUNCH_LOCK_AVOIDANCE pid={processId} ancestry_memo_hits={Shared.Hits} ancestry_memo_misses={Shared.Misses} ref_resolver_answers={Interlocked.Read(ref _resolverAnswers)} ref_resolver_declines={Interlocked.Read(ref _resolverDeclines)} {InProcessCommitAncestry.FormatCounters()}");
 
     private static bool IsFullId(string id) => id.Length is 40 or 64 &&
         id.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
@@ -118,16 +133,12 @@ internal sealed class GitAncestryMemo
             if (!Path.IsPathFullyQualified(directory)) return false;
             common = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
             // These repositories do not have immutable ancestry, even for full object ids.
-            return !Path.Exists(Path.Combine(common, "shallow")) &&
-                !Path.Exists(Path.Combine(common, "info", "grafts")) &&
-                !Path.Exists(Path.Combine(common, "refs", "replace")) &&
-                Environment.GetEnvironmentVariable("GIT_REPLACE_REF_BASE") is null &&
-                Environment.GetEnvironmentVariable("GIT_NO_REPLACE_OBJECTS") is null &&
-                Environment.GetEnvironmentVariable("GIT_GRAFT_FILE") is null;
+            return InProcessCommitAncestry.CheckHistory(common) is null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
             or NotSupportedException)
         {
+            common = null;
             return false;
         }
     }
