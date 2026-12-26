@@ -41,6 +41,9 @@ public sealed partial class AgentOrchestratorKernel
             _plannerEvidenceSources.TestIdentities, _plannerEvidenceSources.TestClasses)
             .Record(goal, task, batch, dispatchBriefVersion, out blocksActiveWork);
 
+    internal void ReturnPlannerFormatRevision(Goal goal, TaskSpec task, string message) =>
+        ApplyTaskRetry(goal, task, message, RetryCause.ContractClarification, false, null, true, correctionSource: CriteriaCorrectionSource.Escalation);
+
     private const int ProviderConnectivityRetryLimit = 3;
     private const int ProviderInterruptionRetryLimit = 3;
     private const int VerificationContractRepairLimit = 2;
@@ -236,18 +239,14 @@ public sealed partial class AgentOrchestratorKernel
 
         if (!verification.WorkerResultPresent)
         {
-            Append(
-                goal,
-                taskId,
-                ProgressKind.HumanInputRoundEvaluationInconclusive,
+            Append(goal, taskId, ProgressKind.HumanInputRoundEvaluationInconclusive,
                 $"kind=human-input-round-evaluation-inconclusive round={completedRound} " +
                 $"worker_result_log={verification.StandardOutputPath ?? "unavailable"} reason=missing-or-unparseable-worker-result");
         }
 
         var parsedHumanInput = verification.PlannerEvidenceBatch ?? AgentOutputDirectives.ParseHumanInputRequest(
             verification.AuthoritativeStandardOutput ?? verification.StandardOutput, task.RequiredRole);
-        if (PlannerAmendmentBatchRecorder.TryHandleDispatch(this, goal, task, parsedHumanInput, verification, completedRound) ||
-            PlannerAmendmentBatchRecorder.TryRejectDispatch(this, goal, task, verification, PlannerScopeGrantRecordCheck.Check(goal.AuthoritativeBrief, parsedHumanInput.Directive)))
+        if (PlannerAmendmentBatchRecorder.TryHandleDispatch(this, goal, task, parsedHumanInput, verification, completedRound))
             return;
         if (parsedHumanInput.Directives.Any(item => item.PlannerEvidence is not null))
         {

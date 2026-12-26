@@ -145,13 +145,16 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     [Fact]
     public void Recording_a_prose_scope_grant_returns_the_accepted_form_to_the_planner()
     {
-        var reason = RecordRejectedScopeGrant(OwnedBrief,
-            "Grant write scope in src/Existing.cs limited to the relabel guard at line 272.");
+        var (kernel, planner) = DispatchScopeGrant(OwnedBrief, ProseGrant, null);
 
-        Assert.StartsWith("Planner,", reason, StringComparison.Ordinal);
-        Assert.Contains("criterion 1:", reason, StringComparison.Ordinal);
-        Assert.Contains("Add `path` to Scope", reason, StringComparison.Ordinal);
-        Assert.Contains("criterion_replacement", reason, StringComparison.Ordinal);
+        Assert.Empty(kernel.HumanInputRequests);
+        Assert.Equal(WorkTaskStatus.Assigned, planner.Status);
+        Assert.Equal(GoalStatus.Active, Assert.Single(kernel.Goals).Status);
+        var feedback = Assert.IsType<AcceptedRetryFeedback>(planner.AcceptedRetryFeedback);
+        Assert.Contains(FormatRefusal, feedback.Message, StringComparison.Ordinal);
+        Assert.Contains("Criterion index: 1", feedback.Message, StringComparison.Ordinal);
+        Assert.Contains("Kind: scope_grant", feedback.Message, StringComparison.Ordinal);
+        Assert.Contains("Original proposed_text: " + ProseGrant, feedback.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -172,18 +175,77 @@ public sealed class PlannerScopeOnlyAmendmentAcceptTests : CliCommandTestBase
     }
 
     [Fact]
-    public void Recording_a_batch_with_a_prose_scope_grant_rejects_both_directives()
+    public void Recording_a_batch_with_a_prose_scope_grant_returns_the_batch_for_revision()
     {
         var (kernel, planner) = DispatchAmendments(OwnedBrief, null,
             ("criterion_replacement", "Verify the authoritative amendment disposition. " + Ownership),
             ("scope_grant", "Grant write scope in src/Existing.cs limited to the relabel guard at line 272."));
 
         Assert.Empty(kernel.HumanInputRequests);
-        Assert.Equal(WorkTaskStatus.Failed, planner.Status);
-        Assert.Equal("Planner, criterion 2: a scope_grant amendment requires proposed_text to begin with the file list, " +
+        Assert.Equal(WorkTaskStatus.Assigned, planner.Status);
+        Assert.Equal(GoalStatus.Active, Assert.Single(kernel.Goals).Status);
+        var feedback = Assert.IsType<AcceptedRetryFeedback>(planner.AcceptedRetryFeedback);
+        Assert.Contains("Criterion index: 2", feedback.Message, StringComparison.Ordinal);
+        Assert.Contains(ProseGrant, feedback.Message, StringComparison.Ordinal);
+        Assert.Contains("Planner, criterion 2: a scope_grant amendment requires proposed_text to begin with the file list, " +
             "for example: Add `path` to Scope. Put any bound or reason after the list or in a separate note. " +
             "File a change to criterion wording as kind criterion_replacement with a complete criterion that ends with its owner sentence.",
-            planner.LastVerification?.OrchestratorFailureReason);
+            feedback.Message, StringComparison.Ordinal);
+    }
+
+    private const string ProseGrant = "Grant write scope in src/Existing.cs limited to the relabel guard at line 272.";
+    private const string FormatRefusal = "Planner, criterion 1: a scope_grant amendment requires proposed_text to begin with the file list, " +
+        "for example: Add `path` to Scope. Put any bound or reason after the list or in a separate note. " +
+        "File a change to criterion wording as kind criterion_replacement with a complete criterion that ends with its owner sentence.";
+
+    [Fact]
+    public void Repeated_format_refusal_opens_one_author_amendment_on_the_same_task()
+    {
+        var (kernel, planner) = DispatchScopeGrant(OwnedBrief, ProseGrant, null);
+        var goal = Assert.Single(kernel.Goals);
+        Assert.Equal(WorkTaskStatus.Assigned, planner.Status);
+        var now = DateTimeOffset.UtcNow;
+        var dispatch = new TaskDispatchRecord("fixture", "plan", ".", now);
+        kernel.RecordTaskDispatch(goal.Id, planner.Id, dispatch);
+        var output = "PLANNER_BRIEF_AMENDMENT: " + JsonSerializer.Serialize(new
+        {
+            criterion_index = 1,
+            defect = "Contradicts the regression.",
+            evidence = "seed.txt:1",
+            proposed_text = ProseGrant,
+            kind = "scope_grant"
+        });
+        var batch = AgentOutputDirectives.ParseHumanInputRequest(output, AgentRole.Planner);
+        var verification = new TaskVerificationRecord(dispatch.Command, dispatch.WorkingDirectory, 0, output, "", now);
+        Assert.True(PlannerAmendmentBatchRecorder.TryHandleDispatch(kernel, goal, planner, batch, verification, 2));
+        Assert.True(PlannerAmendmentBatchRecorder.TryHandleDispatch(kernel, goal, planner, batch, verification, 2));
+
+        var request = Assert.Single(kernel.HumanInputRequests);
+        Assert.False(request.IsCompleted);
+        Assert.Equal(HumanWaitKind.PlannerBriefAmendment, request.Kind);
+        Assert.Equal(HumanWaitOwnerSeat.Author, HumanWaitKindRegistry.Get(request.Kind).Seat);
+        Assert.Contains(FormatRefusal, request.Question, StringComparison.Ordinal);
+        var amendment = Assert.IsType<PlannerBriefAmendmentPayload>(request.Amendment);
+        Assert.Equal(1, amendment.CriterionIndex);
+        Assert.Equal(PlannerBriefAmendmentKind.ScopeGrant, amendment.Kind);
+        Assert.Equal(ProseGrant, amendment.ProposedText);
+        Assert.Equal(GoalStatus.WaitingForHuman, goal.Status);
+        Assert.Equal(WorkTaskStatus.WaitingForHuman, planner.Status);
+        Assert.Single(goal.Timeline, item => item.TaskId == planner.Id && item.Kind == ProgressKind.TaskRetried);
+    }
+
+    [Fact]
+    public void Only_the_missing_file_list_is_a_format_refusal()
+    {
+        var refusal = PlannerScopeGrantRecordCheck.Classify(OwnedBrief, new(1, 1, ProseGrant, PlannerBriefAmendmentKind.ScopeGrant));
+        Assert.True(refusal?.IsFormatOnly);
+        Assert.Equal(FormatRefusal, refusal.Text);
+        foreach (var proposal in new[] { "Add `tests/OwnerConsole` to Scope.", "Add `src/Existing.cs` to Scope." })
+        {
+            var substance = PlannerScopeGrantRecordCheck.Classify(OwnedBrief, new(1, 1, proposal, PlannerBriefAmendmentKind.ScopeGrant));
+            Assert.False(substance?.IsFormatOnly);
+            Assert.Equal(substance.Text, RecordRejectedScopeGrant(OwnedBrief, proposal));
+        }
     }
 
     [Fact]
