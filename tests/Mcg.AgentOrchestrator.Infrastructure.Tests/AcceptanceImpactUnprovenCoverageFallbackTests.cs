@@ -6,7 +6,7 @@ using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
 public sealed class AcceptanceImpactUnprovenCoverageFallbackTests
 {
     [Fact]
-    public void LiveFollowsThirdHopAndCycleWithoutSelectingUnrelatedClasses()
+    public void LiveStopsAtHopTwoThroughCycleWithoutSelectingUnrelatedClasses()
     {
         using var fixture = new Fixture();
         ArrangeCoverageChain(fixture);
@@ -22,10 +22,28 @@ public sealed class AcceptanceImpactUnprovenCoverageFallbackTests
         Assert.DoesNotContain("ThirdHopTests", baseline.TestClassNames);
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, live.Outcome);
         Assert.Contains("ThirdHopTests", live.TestClassNames);
-        Assert.Contains("FourthHopTests", live.TestClassNames);
+        Assert.DoesNotContain("FourthHopTests", live.TestClassNames);
         Assert.Contains("ThirdHopTests", live.TestClassesByProject![Fixture.Project]);
         Assert.DoesNotContain("UnrelatedTests", live.TestClassNames);
         Assert.DoesNotContain("OtherTests", live.TestClassNames);
+    }
+
+    [Fact]
+    public void LeafWithSingleConsumerSelectsOnlyThatConsumersClasses()
+    {
+        using var fixture = new Fixture();
+        ArrangeCoverageChain(fixture);
+        fixture.Write("src/Mcg.AgentOrchestrator.Core/Detached.cs", "public class Detached { }");
+        fixture.Test("DetachedTests", "Detached");
+
+        var live = AcceptanceImpactSelectionReader.ReadLive(fixture.Root, [Fixture.Source]).Selection;
+
+        Assert.Equal(ReverseDependencySelectionOutcome.Resolved, live.Outcome);
+        Assert.Equal(["FirstTests"], live.TestClassNames);
+        Assert.Contains("FirstTests", live.TestClassesByProject![Fixture.Project]);
+        Assert.DoesNotContain("UnrelatedTests", live.TestClassNames);
+        Assert.DoesNotContain("OtherTests", live.TestClassNames);
+        Assert.DoesNotContain("DetachedTests", live.TestClassNames);
     }
 
     [Fact]

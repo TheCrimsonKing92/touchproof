@@ -95,12 +95,13 @@ internal static class UnprovenCoverageClassWidening
             seeds.Add(types.Select(type => type.Name).ToHashSet(StringComparer.Ordinal));
         }
 
+        const int WidenedHop = 2;
         var result = new HashSet<string>(StringComparer.Ordinal);
         foreach (var seed in seeds)
         {
             var seen = new HashSet<string>(seed, StringComparer.Ordinal);
             var frontier = seed;
-            for (var hop = 1; frontier.Count > 0; hop++)
+            for (var hop = 1; hop <= WidenedHop && frontier.Count > 0; hop++)
             {
                 // Parse a file once, when it first mentions a reachable name. Retain all
                 // declarations for later frontiers and independent changed-file walks.
@@ -112,8 +113,8 @@ internal static class UnprovenCoverageClassWidening
                 }
                 frontier = declarations.Where(type => type.ReferencedIdentifiers.Overlaps(frontier))
                     .Select(type => type.Name).Where(seen.Add).ToHashSet(StringComparer.Ordinal);
-                // Core expands hop one. Hop two is discovered but its tests are never visited.
-                if (hop >= 2) result.UnionWith(frontier);
+                // Core visits tests through hop one. Cover only hop two and stop before expanding it.
+                if (hop == WidenedHop) result.UnionWith(frontier);
             }
         }
         return result;
