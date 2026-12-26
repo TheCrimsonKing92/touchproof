@@ -89,7 +89,9 @@ internal static class ConductorStewardRoutePolicy
                 ConductorStewardTriggerKind.DeveloperReviewerFindingNoCommit))) return "disallowed-action";
         if (!string.Equals(adjudication.TargetTaskId, trigger.TaskId, StringComparison.Ordinal))
             return "different-target-task";
-        if (!caseDClose && adjudication.Cause is not (nameof(RetryCause.NewTestFinding) or nameof(RetryCause.ContractClarification)))
+        if (!caseDClose && adjudication.Cause is not (nameof(RetryCause.NewTestFinding) or nameof(RetryCause.ContractClarification)) &&
+            !(trigger.Kind == ConductorStewardTriggerKind.DeveloperMainDriftConflict &&
+              adjudication.Cause == nameof(RetryCause.MainDriftConflict)))
             return "disallowed-retry-cause";
         if ((!caseDClose || adjudication.Reversibility is not null) &&
             adjudication.Reversibility is not ("reversible" or "reversible-with-cost"))

@@ -235,6 +235,14 @@ internal sealed class OperatorIntentAdjudication(
         var reason = Validate(goal, task, payload, shape, unresolvedReason, out retryCause,
             OperatorRouteNoteAdmission.Admits(task, intent), canRegatePassedHold);
         var caseE = (payload.EvidenceReferences ?? []).Contains("steward-case=E", StringComparer.Ordinal);
+        var driftRoute = retryCause == RetryCause.MainDriftConflict &&
+            task.RequiredRole == AgentRole.Developer &&
+            payload.Precedent?.StartsWith(
+                $"{ConductorStewardMainDriftDetector.CaseReference} trigger={goal.Id.Value}:{task.Id.Value}:",
+                StringComparison.Ordinal) == true &&
+            payload.Precedent.EndsWith($":{ConductorStewardTriggerKind.DeveloperMainDriftConflict}", StringComparison.Ordinal) &&
+            payload.EvidenceReferences?.Where(reference => reference?.StartsWith("steward-case=", StringComparison.Ordinal) == true)
+                .SequenceEqual([ConductorStewardMainDriftDetector.CaseReference]) == true;
         stewardClose = intent.AuthenticationAssurance == StewardAssurance && shape == "close" &&
             AdmitsStewardClose(goal, task, payload);
         stewardRegate = intent.AuthenticationAssurance == StewardAssurance && shape == "reopen-regate" &&
@@ -251,7 +259,7 @@ internal sealed class OperatorIntentAdjudication(
             (intent.ActorKind != OperatorActorKind.Agent || intent.Actor != "steward" ||
              intent.Channel != "conductor-steward" ||
              !(stewardClose || legacyRegate || shape == "route" &&
-               retryCause is (RetryCause.NewTestFinding or RetryCause.ContractClarification) &&
+               (driftRoute || retryCause is (RetryCause.NewTestFinding or RetryCause.ContractClarification)) &&
                (!caseE || ConductorStewardCaseEAdmission.AdmitsReviewerRetry(goal, task, payload, ResolveHead(goal.Id))))))
             reason = "steward-capability-boundary";
         reversibility = ParseReversibility(payload.Reversibility, shape, out var invalidReversibility);

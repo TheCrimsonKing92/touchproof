@@ -12,7 +12,8 @@ internal enum ConductorStewardTriggerKind
     DeveloperGateReopenNoCommit,
     DeveloperReviewerFindingNoCommit,
     ReviewerOrTesterBlockerWithAnswer,
-    VerifyingWithoutLiveGate
+    VerifyingWithoutLiveGate,
+    DeveloperMainDriftConflict
 }
 
 internal sealed record ConductorStewardTrigger(
@@ -34,6 +35,7 @@ internal sealed record ConductorStewardTrigger(
         ConductorStewardTriggerKind.DeveloperReviewerFindingNoCommit => "E",
         ConductorStewardTriggerKind.ReviewerOrTesterBlockerWithAnswer => "F",
         ConductorStewardTriggerKind.VerifyingWithoutLiveGate => "G",
+        ConductorStewardTriggerKind.DeveloperMainDriftConflict => ConductorStewardMainDriftDetector.CaseLetter,
         _ => "C"
     };
 
@@ -45,7 +47,8 @@ internal sealed partial class ConductorStewardTriggerDetector(
     Func<Goal, string, string?>? candidateAddedClassCollection = null,
     Func<Goal, IReadOnlyList<string>>? acceptanceTrxPaths = null,
     ConductorStewardCaseDSources? caseDSources = null,
-    ConductorStewardAnsweredBlockerDetector? answeredBlockers = null)
+    ConductorStewardAnsweredBlockerDetector? answeredBlockers = null,
+    ConductorStewardMainDriftDetector? mainDrift = null)
 {
     private const string GuardName = "AcceptanceGateEngine_disabled_collections_spanning_lanes_share_an_exclusive_resource";
     private static readonly Regex OffendingClass = new(
@@ -137,6 +140,7 @@ internal sealed partial class ConductorStewardTriggerDetector(
         DetectCaseD(goal, needsInspection, result);
         DetectCaseE(goal, needsInspection, result);
         if (answeredBlockers is not null) result.AddRange(answeredBlockers.Detect(goal, needsInspection));
+        if (mainDrift?.Detect(goal, needsInspection) is { } drift) result.Add(drift);
         return result;
     }
 
