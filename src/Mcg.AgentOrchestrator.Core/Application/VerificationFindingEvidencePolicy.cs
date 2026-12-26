@@ -39,21 +39,27 @@ internal static class VerificationFindingEvidencePolicy
             return null;
         }
 
-        // A worker's category is only a proposal. Deferral requires one live,
-        // explicit operator/refinement binding to the exact stable finding id.
+        // A live claim on this id takes precedence even if it fails validation.
         var currentVersion = goal.AuthoritativeRefinedSpecVersion?.Version;
-        var matches = goal.CriterionEvidenceObligations.Where(item =>
+        var live = goal.CriterionEvidenceObligations.Where(item =>
             item.CriterionVersion == currentVersion &&
-            item.State != CriterionEvidenceState.Repaired &&
+            item.State != CriterionEvidenceState.Repaired).ToArray();
+        var matches = live.Where(item =>
             string.Equals(item.FindingStableId, finding.StableId, StringComparison.Ordinal)).ToArray();
+        if (matches.Length == 0 && owner == CriterionEvidenceOwner.Operator)
+        {
+            // Only a single unbound Operator obligation for this candidate can authorize deferral.
+            matches = live.Where(item => item.Owner == CriterionEvidenceOwner.Operator &&
+                item.HasValidEvidenceState && string.IsNullOrWhiteSpace(item.FindingStableId) &&
+                string.Equals(item.ExpectedCandidateSha, reviewedCommit, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+
         // Check ambiguity before filtering owners or validity. Restore retains
         // duplicate/malformed claims as Unknown records for the same criterion.
         if (matches.Length != 1) return null;
         var obligation = matches[0];
         return obligation.Owner == owner && obligation.HasValidEvidenceState &&
-            goal.CriterionEvidenceObligations.Count(item =>
-                item.CriterionVersion == currentVersion && item.CriterionIndex == obligation.CriterionIndex &&
-                item.State != CriterionEvidenceState.Repaired) == 1 &&
+            live.Count(item => item.CriterionIndex == obligation.CriterionIndex) == 1 &&
             !string.IsNullOrWhiteSpace(obligation.ExpectedCandidateSha) &&
             string.Equals(obligation.ExpectedCandidateSha, reviewedCommit, StringComparison.OrdinalIgnoreCase)
                 ? obligation : null;
