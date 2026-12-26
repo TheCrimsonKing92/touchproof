@@ -84,6 +84,7 @@ public sealed class SelectionComputationParityTests
         JsonSerializer.Serialize(record with
         {
             SelectionMilliseconds = 0,
+            UnprovenCoverageWidening = null,
             Lanes = record.Lanes.Select(lane => lane with
             {
                 SelectedClasses = lane.SelectedClasses.Order(StringComparer.Ordinal).ToArray(),

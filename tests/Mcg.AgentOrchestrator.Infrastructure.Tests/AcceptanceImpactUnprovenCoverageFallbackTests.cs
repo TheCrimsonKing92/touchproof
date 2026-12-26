@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
@@ -16,7 +17,12 @@ public sealed class AcceptanceImpactUnprovenCoverageFallbackTests
         fixture.Test("FourthHopTests", "Fourth");
 
         var baseline = BeforeWidening(fixture);
-        var live = AcceptanceImpactSelectionReader.ReadLive(fixture.Root, [Fixture.Source]).Selection;
+        var input = AcceptanceImpactSelectionReader.ReadLive(fixture.Root, [Fixture.Source]);
+        var live = input.Selection;
+        var evidence = Assert.IsType<UnprovenCoverageWideningEvidence>(input.UnprovenCoverageWidening);
+        Assert.Equal(["Second"], evidence.BoundaryTypeNames);
+        Assert.Equal(["ThirdHopTests"], evidence.AddedClassNames);
+        Assert.Equal(evidence.AddedClassNames.Count, evidence.AddedClassCount);
 
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, baseline.Outcome);
         Assert.DoesNotContain("ThirdHopTests", baseline.TestClassNames);
@@ -36,7 +42,12 @@ public sealed class AcceptanceImpactUnprovenCoverageFallbackTests
         fixture.Write("src/Mcg.AgentOrchestrator.Core/Detached.cs", "public class Detached { }");
         fixture.Test("DetachedTests", "Detached");
 
-        var live = AcceptanceImpactSelectionReader.ReadLive(fixture.Root, [Fixture.Source]).Selection;
+        var input = AcceptanceImpactSelectionReader.ReadLive(fixture.Root, [Fixture.Source]);
+        var live = input.Selection;
+        var evidence = Assert.IsType<UnprovenCoverageWideningEvidence>(input.UnprovenCoverageWidening);
+        // FirstTests references the sole consumer and is already in base selection.
+        Assert.Empty(evidence.AddedClassNames);
+        Assert.Equal(0, evidence.AddedClassCount);
 
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, live.Outcome);
         Assert.Equal(["FirstTests"], live.TestClassNames);
@@ -52,8 +63,20 @@ public sealed class AcceptanceImpactUnprovenCoverageFallbackTests
         using var fixture = new Fixture();
         ArrangeCoverageChain(fixture);
 
-        var baseline = BeforeWidening(fixture);
-        var live = AcceptanceImpactSelectionReader.ReadLive(fixture.Root, [Fixture.Source]).Selection;
+        var baseline = BeforeWidening(fixture, out var sources);
+        var input = AcceptanceImpactSelectionReader.ReadLive(fixture.Root, [Fixture.Source]);
+        var live = input.Selection;
+        var evidence = Assert.IsType<UnprovenCoverageWideningEvidence>(input.UnprovenCoverageWidening);
+        Assert.Empty(evidence.BoundaryTypeNames);
+        Assert.Empty(evidence.AddedClassNames);
+        Assert.Equal(0, evidence.AddedClassCount);
+
+        var compatible = UnprovenCoverageClassWidening.WidenLiveSelection(
+            input.Classes, sources, [Fixture.Source], baseline, null);
+        Assert.Equal(["FirstTests"], compatible.TestClassNames);
+        var project = Assert.Single(compatible.TestClassesByProject!);
+        Assert.Equal(Fixture.Project, project.Key);
+        Assert.Equal(["FirstTests"], project.Value);
 
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, baseline.Outcome);
         Assert.Equal(["FirstTests"], baseline.TestClassNames);
@@ -61,17 +84,47 @@ public sealed class AcceptanceImpactUnprovenCoverageFallbackTests
         Assert.Equal(baseline.TestClassNames, live.TestClassNames);
         var expected = Assert.Single(baseline.TestClassesByProject!);
         var actual = Assert.Single(live.TestClassesByProject!);
+        Assert.Equal(Fixture.Project, actual.Key);
+        Assert.Equal(["FirstTests"], actual.Value);
         Assert.Equal(expected.Key, actual.Key);
         Assert.Equal(expected.Value, actual.Value);
     }
 
-    private static ReverseDependencyTestSelection BeforeWidening(Fixture fixture)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SelectedExecutionSerializesWideningOnlyWhenInvoked(bool invoked)
+    {
+        var session = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce,
+            "in-memory candidate", AcceptanceSelectedExecutionFixture.Changes,
+            read: (_, _) => new(ReverseDependencyTestSelection.Resolved(["A", "Candidate.CliReached"]),
+                AcceptanceSelectedExecutionFixture.Classes, ["Candidate.Guard"],
+                UnprovenCoverageWidening: invoked ? new(["Second"], ["A"]) : null));
+
+        var observation = AcceptanceSelectedExecutionProjectFixture.Observe(session);
+        using var json = JsonDocument.Parse(observation.ToJson());
+        var record = json.RootElement.GetProperty("selectedExecution");
+        if (!invoked)
+        {
+            Assert.False(record.TryGetProperty("unprovenCoverageWidening", out _));
+            return;
+        }
+
+        var widening = record.GetProperty("unprovenCoverageWidening");
+        Assert.Equal("Second", Assert.Single(widening.GetProperty("boundaryTypeNames").EnumerateArray()).GetString());
+        Assert.Equal("A", Assert.Single(widening.GetProperty("addedClassNames").EnumerateArray()).GetString());
+        Assert.Equal(1, widening.GetProperty("addedClassCount").GetInt32());
+    }
+
+    private static ReverseDependencyTestSelection BeforeWidening(Fixture fixture) => BeforeWidening(fixture, out _);
+
+    private static ReverseDependencyTestSelection BeforeWidening(Fixture fixture, out ImpactReplayTestSourceIndex sources)
     {
         var root = fixture.Root;
         var routing = new ImpactReplayChangedSourceRouting(root);
         var files = LaneTestSourceRootResolver.SourceFiles(root, LaneTestSourceRootResolver.Resolve(root));
         var classes = AcceptanceTestClassSourceScanner.Scan(root, files);
-        var sources = new ImpactReplayTestSourceIndex(files, routing.TestProjects, root);
+        sources = new ImpactReplayTestSourceIndex(files, routing.TestProjects, root);
         var guards = SourceReadingGuardTestClasses.Read(sources, classes, out var scans);
         return AcceptanceImpactSelectionReader.Read(root, [Fixture.Source], routing, sources, classes, guards,
             ChangedFileTestClassPathMapper.TestProjectDirectories(AcceptanceGateEngineSettings.Load(root)),

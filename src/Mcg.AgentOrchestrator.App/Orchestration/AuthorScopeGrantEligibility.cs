@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
@@ -52,6 +54,18 @@ internal static class AuthorScopeGrantEligibility
     private static readonly Regex PurposeAfterCitation = new(
         @"\G[ \t]+(?:in order )?to[ \t]+(?<purpose>[^\r\n?]+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex SymbolSpan = new(
+        """
+        ^[ \t]*(?:`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?^[ \t]*(?:`{3,}|~{3,})[ \t\r]*$|[\s\S]*\z)
+        | (?<!`)(?<ticks>`+)(?!`)(?<code>.+?)\k<ticks>(?!`)
+        | (?<!\w)'(?<literal>[^'\r\n]+)'(?!\w)
+        | "(?<literal>[^"\r\n]+)"
+        """,
+        RegexOptions.Multiline | RegexOptions.IgnorePatternWhitespace | RegexOptions.CultureInvariant);
+    private static readonly Regex FileOrLineReference = new(
+        @"\A(?:[^:]+:[0-9]+(?:-[0-9]+)?|[^:()]*\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]+)\z",
+        RegexOptions.CultureInvariant);
 
     internal enum ReasonCode
     {
@@ -121,7 +135,8 @@ internal static class AuthorScopeGrantEligibility
         if (paths is null || paths.Length == 0)
             return amendment ? new(forkKind, "", [], "not-scope-only") : null;
 
-        var purposeLine = question.Split('\n').FirstOrDefault(line => line.StartsWith("Defect:", StringComparison.Ordinal));
+        var questionLines = question.Split('\n');
+        var purposeLine = questionLines.FirstOrDefault(line => line.StartsWith("Defect:", StringComparison.Ordinal));
         var purposeAnchor = amendment ? Citation.Match(question) : workerRequests![0];
         var workerPurpose = purposeAnchor.Success
             ? PurposeAfterCitation.Match(question, purposeAnchor.Index + purposeAnchor.Length).Groups["purpose"].Value : "";
@@ -137,7 +152,10 @@ internal static class AuthorScopeGrantEligibility
             var directory = checkout?.Invoke(goal);
             if (directory is null)
                 return new(forkKind, purpose, [], "grant-checkout-unavailable");
-            var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths, allowSupply: amendment);
+            var symbols = amendment ? RequestSymbols(purposeLine,
+                questionLines.FirstOrDefault(line => line.StartsWith("Evidence:", StringComparison.Ordinal)),
+                request.Amendment?.ProposedText) : null;
+            var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths, symbols);
             if (checkedPaths.Length == 0)
                 return new(AmendmentFork, "", [], "not-scope-only");
             var mixed = !amendment && checkedPaths.Select(path => path.CanonicalPath).Distinct(PathComparer).Skip(1).Any();
@@ -148,6 +166,54 @@ internal static class AuthorScopeGrantEligibility
         {
             return new(forkKind, purpose, [], $"grant-checkout-unavailable ({ex.Message})");
         }
+    }
+
+    private static string[] RequestSymbols(params string?[] fields)
+    {
+        var symbols = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in fields.OfType<string>())
+        {
+            foreach (Match span in SymbolSpan.Matches(field))
+            {
+                var code = span.Groups["code"];
+                var value = (code.Success ? code : span.Groups["literal"]).Value.Trim();
+                // Exclude the whole reference before tokenizing any directory or file name.
+                if (value.Length == 0 || value.Contains('/') || value.Contains('\\') || FileOrLineReference.IsMatch(value))
+                    continue;
+                if (!code.Success)
+                {
+                    if (seen.Add(value))
+                        symbols.Add(value);
+                    continue;
+                }
+                foreach (var token in SyntaxFactory.ParseTokens(value))
+                {
+                    if (token.Kind() == SyntaxKind.IdentifierToken && seen.Add(token.ValueText))
+                        symbols.Add(token.ValueText);
+                }
+            }
+        }
+        return symbols.ToArray();
+    }
+
+    private static bool NamesSymbol(string line, string symbol)
+    {
+        static bool IsWord(string text, int index) => CharUnicodeInfo.GetUnicodeCategory(text, index) is
+            UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or UnicodeCategory.TitlecaseLetter or
+            UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter or UnicodeCategory.NonSpacingMark or
+            UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark or UnicodeCategory.DecimalDigitNumber or
+            UnicodeCategory.ConnectorPunctuation;
+
+        for (var start = line.IndexOf(symbol, StringComparison.Ordinal); start >= 0;
+            start = line.IndexOf(symbol, start + 1, StringComparison.Ordinal))
+        {
+            var end = start + symbol.Length;
+            var before = start >= 2 && char.IsSurrogatePair(line, start - 2) ? start - 2 : start - 1;
+            if ((before < 0 || !IsWord(line, before)) && (end == line.Length || !IsWord(line, end)))
+                return true;
+        }
+        return false;
     }
 
     private static (string Current, string Proposed)? GetCriterionRewrite(
@@ -196,7 +262,7 @@ internal static class AuthorScopeGrantEligibility
         EvaluatePaths(checkout, brief, [path], question)[0];
 
     private static Result[] EvaluatePaths(string checkout, string brief, string[] paths, string question,
-        (string Path, bool Bare)[]? rewritePaths = null, bool allowSupply = false)
+        (string Path, bool Bare)[]? rewritePaths = null, string[]? supplySymbols = null)
     {
         try
         {
@@ -230,7 +296,7 @@ internal static class AuthorScopeGrantEligibility
                     .Select(token => PlannerBriefAmendmentBriefEditor.NormalizeScopePath(token.Path))
                     .Distinct(PathComparer).ToArray();
             }
-            return paths.Select(path => CheckPath(root, revision, metadata, denylist, scope, citations, path, allowSupply)).ToArray();
+            return paths.Select(path => CheckPath(root, revision, metadata, denylist, scope, citations, path, supplySymbols)).ToArray();
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
@@ -241,7 +307,7 @@ internal static class AuthorScopeGrantEligibility
 
     private static Result CheckPath(string root, string revision, string[] metadata,
         LandingExecutor.LoadedLandingDenylist denylist, string[] scope, (CanonicalPath Path, int Line)[] citations,
-        string requested, bool allowSupply)
+        string requested, string[]? supplySymbols)
     {
         var path = ReadCanonicalPath(root, requested);
         var canonical = path.Relative ?? path.Lexical ?? requested;
@@ -276,17 +342,24 @@ internal static class AuthorScopeGrantEligibility
             PathComparer.Equals(citation.Path.Relative, canonical)).Select(citation => citation.Line).ToArray();
         string? citation = null;
         var supplied = false;
-        if (exists && lines.Length == 0 && allowSupply && reasons.Count == 0)
+        var searchDetail = "";
+        if (exists && lines.Length == 0 && supplySymbols is not null && reasons.Count == 0)
         {
-            using var reader = new StringReader(ReadGit(root, "cat-file", "blob", $"{revision}:{canonical}"));
-            for (var number = 1; reader.ReadLine() is { } line; number++)
+            if (supplySymbols.Length > 0)
             {
-                if (string.IsNullOrWhiteSpace(line))
-                    continue;
-                citation = $"{canonical}:{number}";
-                supplied = true;
-                break;
+                using var reader = new StringReader(ReadGit(root, "cat-file", "blob", $"{revision}:{canonical}"));
+                for (var number = 1; reader.ReadLine() is { } line; number++)
+                {
+                    if (!supplySymbols.Any(symbol => NamesSymbol(line, symbol)))
+                        continue;
+                    citation = $"{canonical}:{number}";
+                    supplied = true;
+                    break;
+                }
             }
+            if (!supplied)
+                searchDetail = supplySymbols.Length == 0 ? "; no symbols were named in the request"
+                    : "; searched symbols: " + System.Text.Json.JsonSerializer.Serialize(supplySymbols);
         }
         else if (exists && lines.Length > 0)
         {
@@ -300,7 +373,7 @@ internal static class AuthorScopeGrantEligibility
         }
         if (citation is null)
             Reject(newTest ? ReasonCode.NewFileUncited : ReasonCode.MissingCitation,
-                exists ? $"Request must cite a line in this file at {revision}" : $"No file to cite at {revision}");
+                exists ? $"Request must cite a line in this file at {revision}{searchDetail}" : $"No file to cite at {revision}");
         return new(requested, canonical, revision, exists, citation, denylist.Source, reasons) { CitationSupplied = supplied };
     }
 

@@ -53,7 +53,7 @@ public sealed class AuthorScopeOnlyAmendmentGrantTests
     public async Task Uncited_amendment_records_author_supplied_citation()
     {
         using var fixture = new Fixture(AgentRole.Planner);
-        fixture.Amendment($"Criterion 1 unchanged. Scope adds `{Fixture.Source}`", "No citation supplied.");
+        fixture.Amendment($"Criterion 1 unchanged. Scope adds `{Fixture.Source}`", "No citation supplied for `first`.");
         await fixture.RunAuthor("scope-add: Update the input handling.");
         await fixture.Apply(Assert.Single(await fixture.Pending()));
 

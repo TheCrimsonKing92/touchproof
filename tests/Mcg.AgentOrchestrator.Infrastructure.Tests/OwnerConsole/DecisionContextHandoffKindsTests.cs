@@ -49,6 +49,43 @@ public sealed class DecisionContextHandoffKindsTests
         Assert.Null(source.DecisionContext);
     }
 
+    [Fact]
+    public void AbandonedSupervisorHandoffRoundTripsDecodedStrings()
+    {
+        const string reason = "Cannot open file: \"handoff\" is locked";
+        const string inboundPath = @"C:\state\handoff.json";
+        var payload = JsonSerializer.Serialize(new { reason, inboundPath });
+        AssertDecision("supervisor-handoff", "SUPERVISOR_HANDOFF_ABANDONED " + payload,
+            [new("reason", reason), new("inboundPath", inboundPath)]);
+    }
+
+    [Fact]
+    public void AbandonedSupervisorHandoffPreservesOrderedNonNullJsonTokens()
+    {
+        const string detail = """SUPERVISOR_HANDOFF_ABANDONED {"ratio":1.50,"retry":false,"note":null,"target":{"pid": 42},"tags":["a", "b"],"retry":true}""";
+        AssertDecision("supervisor-handoff", detail,
+            [new("ratio", "1.50"), new("retry", "false"), new("target", """{"pid": 42}"""),
+             new("tags", """["a", "b"]"""), new("retry", "true")]);
+    }
+
+    [Theory]
+    [InlineData("SUPERVISOR_HANDOFF_ABANDONED")]
+    [InlineData("""SUPERVISOR_HANDOFF_ABANDONED {"reason":""")]
+    [InlineData("SUPERVISOR_HANDOFF_ABANDONED [1]")]
+    [InlineData("SUPERVISOR_HANDOFF_ABANDONED {} trailing")]
+    [InlineData("SUPERVISOR_HANDOFF_ABANDONED reason=missing {}")]
+    public void AbandonedSupervisorHandoffWithoutValidObjectKeepsEmptyContext(string detail)
+    {
+        AssertDecision("supervisor-handoff", detail, []);
+    }
+
+    [Fact]
+    public void NonDecisionSupervisorHandoffOmitsContext()
+    {
+        const string detail = """SUPERVISOR_HANDOFF {"fromCommit":"abc","toCommit":"def"}""";
+        Assert.Null(RoundTrip("supervisor-handoff", detail, expectContext: false).DecisionContext);
+    }
+
     private static void AssertDecision(string kind, string detail, DecisionEvidenceEntry[] evidence)
     {
         var source = RoundTrip(kind, detail, expectContext: true);

@@ -42,11 +42,13 @@ internal static class AcceptanceImpactSelectionReader
             impact.ChangedTests.AbandonReason is { } reason
             ? ReverseDependencyTestSelection.Abandoned(ReverseDependencyDegradationKind.ChangedFileUnmapped, reason)
             : impact.Selection;
+        UnprovenCoverageWideningEvidence? widening = null;
         if (selection.Outcome == ReverseDependencySelectionOutcome.Resolved)
         {
             var shippingChanges = changedFiles.Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
                 && !routing.IsTestSource(path)).ToArray();
-            selection = UnprovenCoverageClassWidening.WidenLiveSelection(classes, sources, shippingChanges, selection, sourceTexts);
+            (selection, widening) = UnprovenCoverageClassWidening.WidenLiveSelectionWithEvidence(
+                classes, sources, shippingChanges, selection, sourceTexts);
         }
         return new(selection, classes, (guards?.Classes ?? []).Concat(impact.DeclaredGuards.Selections
             .Select(item => item.ClassName)).Concat(LaunchBudgetGuardClasses.Select(changedFiles, classes))
@@ -57,7 +59,8 @@ internal static class AcceptanceImpactSelectionReader
                 ? AcceptanceTestClassSourceScanner.Scan(match.Path, match.Sources.ToArray()) : [],
             AssemblyScanReasons: impact.AssemblyScans,
             SupportSelections: impact.ChangedTests.Support.SupportSelections,
-            SupportProjectClasses: impact.ChangedTests.Support.ProjectClasses);
+            SupportProjectClasses: impact.ChangedTests.Support.ProjectClasses,
+            UnprovenCoverageWidening: widening);
     }
 
     internal static (ReverseDependencyTestSelection Selection, ImpactReplayDeclaredGuardReport DeclaredGuards,

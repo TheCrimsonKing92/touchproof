@@ -68,7 +68,7 @@ public sealed class AuthorScopeGrantEligibilityTests
             {
                 Assert.Equal(path, uncited.CanonicalPath);
                 Assert.True(uncited.ExistsAtBase);
-                Assert.Equal(($"{path}:1", true), (uncited.Citation, uncited.CitationSupplied));
+                Assert.Equal(($"{path}:2", true), (uncited.Citation, uncited.CitationSupplied));
             });
     }
 
@@ -160,7 +160,7 @@ public sealed class AuthorScopeGrantEligibilityTests
         repository.Git("commit", "-m", "Seed leading blank lines");
         File.WriteAllText(file, "// working tree only");
 
-        var request = fixture.Amendment($"Criterion 1 unchanged. Scope adds `{Fixture.Source}`", "No citation supplied.");
+        var request = fixture.Amendment($"Criterion 1 unchanged. Scope adds `{Fixture.Source}`", "No citation supplied for `third`.");
         var candidate = Assert.IsType<AuthorScopeGrantEligibility.Candidate>(
             AuthorScopeGrantEligibility.ForRequest(request, fixture.Goal, _ => repository.CheckoutPath));
         var path = Assert.Single(candidate.Paths);
@@ -214,11 +214,140 @@ public sealed class AuthorScopeGrantEligibilityTests
         }
     }
 
+    [Fact]
+    public void Amendment_supplies_the_first_line_naming_a_defect_symbol()
+    {
+        using var fixture = new Fixture(AgentRole.Planner);
+        using var repository = SeedSource("using System;\n// readinputmode ReadInputModeLegacy\nclass WorkerInput {}\n" +
+            "void ReadInputMode() {}\n// ReadInputMode\n");
+        File.WriteAllText(Path.Combine(repository.CheckoutPath, Fixture.Source), "// ReadInputMode");
+        var request = fixture.Kernel.RequestHumanInputDeduplicated(fixture.Goal.Id, fixture.Goal.Tasks.Single().Id,
+            "Defect: `ReadInputMode` ignores the configured input.\nEvidence: See WorkerInput.",
+            HumanWaitKind.PlannerBriefAmendment, amendmentCriterionIndex: 1,
+            amendmentProposedText: $"Criterion 1 unchanged. Scope adds `{Fixture.Source}`").Request;
+
+        var candidate = Assert.IsType<AuthorScopeGrantEligibility.Candidate>(
+            AuthorScopeGrantEligibility.ForRequest(request, fixture.Goal, _ => repository.CheckoutPath));
+        Assert.True(candidate.Eligible, candidate.Describe());
+        var path = Assert.Single(candidate.Paths);
+        Assert.Equal($"{Fixture.Source}:4", path.Citation);
+        Assert.True(path.CitationSupplied);
+    }
+
+    [Theory]
+    [InlineData("See 'input-mode'.")]
+    [InlineData("See \"input-mode\".")]
+    [InlineData("See `Options.Read(@mode)`.")]
+    public void Evidence_supplies_a_whole_literal_or_an_identifier_from_a_call(string evidence)
+    {
+        using var fixture = new Fixture(AgentRole.Planner);
+        using var repository = SeedSource("// input\n// modeSuffix\n// input-mode\n");
+        var request = fixture.Amendment($"Criterion 1 unchanged. Scope adds `{Fixture.Source}`", evidence);
+
+        var candidate = Assert.IsType<AuthorScopeGrantEligibility.Candidate>(
+            AuthorScopeGrantEligibility.ForRequest(request, fixture.Goal, _ => repository.CheckoutPath));
+        Assert.True(candidate.Eligible, candidate.Describe());
+        var path = Assert.Single(candidate.Paths);
+        Assert.Equal($"{Fixture.Source}:3", path.Citation);
+        Assert.True(path.CitationSupplied);
+    }
+
+    [Fact]
+    public void Rewrite_supplies_the_first_line_naming_a_proposed_criterion_symbol()
+    {
+        var candidate = EvaluateRewrite(InputTests, Ownership, uncitedFile: ("docs/NOTICE", "`docs/NOTICE`"),
+            uncitedContent: "using System;\n// First_loader\npublic void First_load() { }\n");
+
+        Assert.True(candidate.Eligible, candidate.Describe());
+        var path = Assert.Single(candidate.Paths, result => result.CanonicalPath == "docs/NOTICE");
+        Assert.Equal("docs/NOTICE:3", path.Citation);
+        Assert.True(path.CitationSupplied);
+    }
+
+    [Theory]
+    [InlineData("See `ReadInputMode` and \"input-mode\" and `ReadInputMode`.", "[\"ReadInputMode\",\"input-mode\"]")]
+    [InlineData("No citation supplied.", null)]
+    [InlineData("See `src/Example/WorkerInput.cs`.", null)]
+    [InlineData("See `src/Example/SecondInput.cs:1`.", null)]
+    [InlineData("See `WorkerInput.cs`.", null)]
+    [InlineData("See 'src/Example/WorkerInput.cs'.", null)]
+    [InlineData("The operator's input isn't cited.", null)]
+    [InlineData("See `Foo.Bar(@x)`.", "[\"Foo\",\"Bar\",\"x\"]")]
+    public void Amendment_without_a_matching_symbol_is_refused_as_missing_citation(string evidence, string? searched)
+    {
+        using var fixture = new Fixture(AgentRole.Planner);
+        using var repository = SeedSource("using System;\nnamespace Example;\nclass WorkerInput {} // SecondInput src cs\n" +
+            "// readinputmode ReadInputModeLegacy _ReadInputMode ReadInputMode2 input mode\n");
+        var request = fixture.Amendment($"Criterion 1 unchanged. Scope adds `{Fixture.Source}`", evidence);
+        var candidate = Assert.IsType<AuthorScopeGrantEligibility.Candidate>(
+            AuthorScopeGrantEligibility.ForRequest(request, fixture.Goal, _ => repository.CheckoutPath));
+
+        Assert.False(candidate.Eligible);
+        var path = Assert.Single(candidate.Paths);
+        Assert.Null(path.Citation);
+        Assert.False(path.CitationSupplied);
+        var reason = Assert.Single(path.Reasons);
+        Assert.Equal(Reason.MissingCitation, reason.Code);
+        Assert.Equal($"Request must cite a line in this file at {path.BaseRevision}" +
+            (searched is null ? "; no symbols were named in the request" : $"; searched symbols: {searched}"), reason.Detail);
+    }
+
+    [Fact]
+    public void Symbol_supply_preserves_requester_citations_worker_refusals_and_denylist()
+    {
+        using var fixture = new Fixture(AgentRole.Planner);
+        AuthorScopeGrantEligibility.Candidate Evaluate(HumanInputRequest request) =>
+            Assert.IsType<AuthorScopeGrantEligibility.Candidate>(
+                AuthorScopeGrantEligibility.ForRequest(request, fixture.Goal, _ => fixture.Checkout));
+
+        var cited = Evaluate(fixture.Amendment($"Criterion 1 unchanged. Scope adds `{Fixture.Source}`",
+            $"{Fixture.Source}:2 see `first`"));
+        Assert.True(cited.Eligible, cited.Describe());
+        var path = Assert.Single(cited.Paths);
+        Assert.Equal($"{Fixture.Source}:2", path.Citation);
+        Assert.False(path.CitationSupplied);
+
+        var worker = Evaluate(fixture.WorkerRequest($"May I edit `{Fixture.Source}` to update `first` handling?"));
+        Assert.Equal("worker-file-request", worker.ForkKind);
+        Assert.False(worker.Eligible);
+        var uncited = Assert.Single(worker.Paths);
+        Assert.Equal(Reason.MissingCitation, Assert.Single(uncited.Reasons).Code);
+        Assert.Null(uncited.Citation);
+        Assert.False(uncited.CitationSupplied);
+
+        var denied = Evaluate(fixture.Amendment($"Criterion 1 unchanged. Scope adds `{Fixture.Denied}`", "See `first`."));
+        Assert.False(denied.Eligible);
+        var blocked = Assert.Single(denied.Paths);
+        Assert.Equal(new[] { Reason.Denylisted, Reason.MissingCitation }, blocked.Reasons.Select(reason => reason.Code));
+        Assert.Null(blocked.Citation);
+        Assert.False(blocked.CitationSupplied);
+    }
+
+    private static GoalRepositoryWorktreeProvisionerFixture SeedSource(string content)
+    {
+        var repository = new GoalRepositoryWorktreeProvisionerFixture();
+        var file = Path.Combine(repository.CheckoutPath, Fixture.Source);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, content);
+        repository.Git("add", "--", Fixture.Source);
+        repository.Git("commit", "-m", "Seed symbol evidence");
+        return repository;
+    }
+
     private static AuthorScopeGrantEligibility.Candidate EvaluateRewrite(
-        string path, string ownership, string prefix = "3. ", (string Path, string Mention)? uncitedFile = null)
+        string path, string ownership, string prefix = "3. ", (string Path, string Mention)? uncitedFile = null,
+        string uncitedContent = "using System;\n// First_load input\n")
     {
         using var repository = new GoalRepositoryWorktreeProvisionerFixture();
-        Fixture.CommitFiles(repository, uncitedFile is { } file ? [path, file.Path] : [path]);
+        Fixture.CommitFiles(repository, path);
+        if (uncitedFile is { } file)
+        {
+            var target = Path.Combine(repository.CheckoutPath, file.Path);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, uncitedContent);
+            repository.Git("add", "--", file.Path);
+            repository.Git("commit", "-m", "Seed uncited rewrite file");
+        }
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal($"""
             Keep gate-only goals out of the input load set.
