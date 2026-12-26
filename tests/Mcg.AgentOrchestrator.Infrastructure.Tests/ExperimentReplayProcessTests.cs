@@ -19,7 +19,7 @@ public sealed class ExperimentReplayProcessTests
         SafeFileHandle? independent = null;
         try
         {
-            using var observation = ExperimentReplayProcess.ObserveForTests((group, _, _) =>
+            using var observation = ExperimentReplayProcess.ObserveForTests((group, _, _, _) =>
             {
                 if (independent is null) Assert.True(group.TryDuplicateAccountingHandle(out independent));
             }, image => !loseChildren || image.Equals(PowerShell, StringComparison.OrdinalIgnoreCase));
@@ -31,17 +31,17 @@ public sealed class ExperimentReplayProcessTests
                 ["-NoProfile", "-NonInteractive", "-EncodedCommand", Encode(script)], fixture.Root,
                 Path.Combine(fixture.Root, "burst"), Timeout.InfiniteTimeSpan, default);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal("exited", result.State);
+            Assert.True(0 == result.ExitCode, LaunchDiagnostics(result));
+            Assert.True("exited" == result.State, LaunchDiagnostics(result));
             var resources = Assert.IsType<ExperimentReplayResources>(result.Resources);
             Assert.True(resources.AggregateAccountingValid, LaunchDiagnostics(result));
             Assert.True(resources.AccountingEvidence!.Complete);
-            Assert.Equal(9u, resources.TotalProcesses); // Root plus exactly eight children, including already-exited children.
-            Assert.Equal(9L, resources.ObservedProcesses + resources.UnattributedProcesses!.Value);
+            Assert.True(9u == resources.TotalProcesses, LaunchDiagnostics(result)); // Root plus exactly eight children, including already-exited children.
+            Assert.True(9L == resources.ObservedProcesses + resources.UnattributedProcesses!.Value, LaunchDiagnostics(result));
             Assert.NotNull(independent);
             Assert.True(OwnedProcessGroup.WaitForJobExit(independent, TestHangGuard.HangSafetyBound));
             Assert.True(OwnedProcessGroup.TryGetTotalProcesses(independent, out var total));
-            Assert.Equal(total, resources.TotalProcesses);
+            Assert.True(LaunchedTotal(result, total) == resources.TotalProcesses, LaunchDiagnostics(result));
             Assert.True(OwnedProcessGroup.TryReadAccounting(independent, out var ledger));
             Assert.Equal(ledger.CpuMilliseconds, resources.CpuMilliseconds);
             Assert.Equal(ledger.PeakMemoryBytes, resources.PeakMemoryBytes);
@@ -104,13 +104,14 @@ public sealed class ExperimentReplayProcessTests
             ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], fixture.Root,
             Path.Combine(fixture.Root, "measurement"), Timeout.InfiniteTimeSpan, default);
 
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("exited", result.State);
+        Assert.True(0 == result.ExitCode, LaunchDiagnostics(result));
+        Assert.True("exited" == result.State, LaunchDiagnostics(result));
         Assert.Null(result.Reason);
         AssertResources(result, 1);
         var inspection = Assert.IsType<ExperimentReplayProcess.ExitMembership>(result.ExitInspection);
         Assert.True(inspection.RootProcessId > 0);
-        Assert.All(inspection.ReportedProcessIds, id => Assert.Equal(inspection.RootProcessId, id));
+        Assert.All(inspection.ReportedProcessIds.Except(result.ObservedMembers.Where(m => m.ConsoleHostParentId.HasValue)
+            .Select(m => m.ProcessId)), id => Assert.Equal(inspection.RootProcessId, id));
         Assert.Empty(inspection.LiveDescendants);
         Assert.Empty(inspection.UnverifiedProcessIds);
     }
@@ -175,15 +176,16 @@ public sealed class ExperimentReplayProcessTests
         Process? child = null;
         try
         {
-            using var observation = ExperimentReplayProcess.ObserveForTests((group, _, observed) =>
+            using var observation = ExperimentReplayProcess.ObserveForTests((group, _, observed, members) =>
             {
                 ownedGroup = group;
-                if (observed != 2 || root is not null) return;
+                if (observed < 2 || root is not null) return;
                 Assert.True(group.TryGetActiveProcessIds(out var ids));
                 var rootId = int.Parse(File.ReadAllText(rootIdPath));
                 Assert.Contains(rootId, ids);
                 root = Process.GetProcessById(rootId);
-                child = Process.GetProcessById(Assert.Single(ids.Where(id => id != rootId)));
+                child = Process.GetProcessById(Assert.Single(ids.Where(id => id != rootId &&
+                    !members.Any(m => m.ProcessId == id && m.ConsoleHostParentId.HasValue))));
                 Assert.True(group.Contains(root.SafeHandle));
                 Assert.True(group.Contains(child.SafeHandle));
                 Assert.False(root.HasExited);
@@ -198,9 +200,9 @@ public sealed class ExperimentReplayProcessTests
 
             Assert.NotNull(root);
             Assert.NotNull(child);
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal("apparatus-failed", result.State);
-            Assert.Equal("Procedure exited with live descendants.", result.Reason);
+            Assert.True(0 == result.ExitCode, LaunchDiagnostics(result));
+            Assert.True("apparatus-failed" == result.State, LaunchDiagnostics(result));
+            Assert.True("Procedure exited with live descendants." == result.Reason, LaunchDiagnostics(result));
             AssertResources(result, 2);
             var inspection = Assert.IsType<ExperimentReplayProcess.ExitMembership>(result.ExitInspection);
             Assert.Equal(root.Id, inspection.RootProcessId);
@@ -230,8 +232,11 @@ public sealed class ExperimentReplayProcessTests
         Skip = "Requires Windows job accounting.", SkipUnless = nameof(IsWindows))]
     [InlineData("exited", 2)]
     [InlineData("cancelled", 2)]
+    [InlineData("exited", 2, true)]
+    [InlineData("cancelled", 2, true)]
     [InlineData("timed-out", 1)]
-    public async Task RunAsync_JobCleanup_ReadsFinalTotalsAndReleasesObserver(string state, int count)
+    public async Task RunAsync_JobCleanup_ReadsFinalTotalsAndReleasesObserver(string state, int count,
+        bool skipExpectedCount = false)
     {
         using var fixture = new ExperimentReplayTestData();
         using var cancellation = new CancellationTokenSource();
@@ -245,9 +250,10 @@ public sealed class ExperimentReplayProcessTests
         SafeFileHandle? runnerObserver = null;
         SafeFileHandle? independentObserver = null;
         var maximumObserved = 0;
+        var triggered = false;
         try
         {
-            using var observation = ExperimentReplayProcess.ObserveForTests((group, observer, observed) =>
+            using var observation = ExperimentReplayProcess.ObserveForTests((group, observer, observed, _) =>
             {
                 ownedGroup = group;
                 runnerObserver = observer;
@@ -258,7 +264,10 @@ public sealed class ExperimentReplayProcessTests
                 maximumObserved = Math.Max(maximumObserved, observed);
                 // Arrange actual membership BEFORE cancellation; successful children wait
                 // until both executable identities have been observed by the real sampler.
-                if (observed != count) return;
+                // Simulate a single poll discovering two identities. Keep real accounting exact.
+                var triggerCount = skipExpectedCount && observed == count ? count + 1 : observed;
+                if (triggerCount < count || triggered) return;
+                triggered = true;
                 if (state == "cancelled") cancellation.Cancel();
                 else if (state == "exited") release.Set();
             });
@@ -269,9 +278,9 @@ public sealed class ExperimentReplayProcessTests
 
             Assert.True(count == maximumObserved,
                 $"Expected {count} observed identities, got {maximumObserved}. {LaunchDiagnostics(result)}");
-            Assert.Equal(state, result.State);
-            if (state == "exited") { Assert.Equal(0, result.ExitCode); Assert.Null(result.Reason); }
-            else { Assert.Null(result.ExitCode); Assert.Equal(state, result.Reason); }
+            Assert.True(state == result.State, LaunchDiagnostics(result));
+            if (state == "exited") { Assert.True(0 == result.ExitCode, LaunchDiagnostics(result)); Assert.Null(result.Reason); }
+            else { Assert.True(result.ExitCode is null, LaunchDiagnostics(result)); Assert.True(state == result.Reason, LaunchDiagnostics(result)); }
             AssertResources(result, count);
             Assert.NotNull(ownedGroup);
             Assert.False(ownedGroup.TryReadAccounting(out _)); // The owning group WAS disposed.
@@ -281,7 +290,7 @@ public sealed class ExperimentReplayProcessTests
             Assert.False(independentObserver.IsClosed); // Cleanup cannot rely on last-handle close.
             Assert.True(OwnedProcessGroup.WaitForJobExit(independentObserver, TestHangGuard.HangSafetyBound));
             Assert.True(OwnedProcessGroup.TryGetTotalProcesses(independentObserver, out var total));
-            Assert.Equal((uint)count, total);
+            Assert.True((uint)count == LaunchedTotal(result, total), LaunchDiagnostics(result));
             Assert.True(OwnedProcessGroup.TryReadAccounting(independentObserver, out var final));
             Assert.Equal(final.CpuMilliseconds, result.Resources!.CpuMilliseconds);
             Assert.Equal(final.PeakMemoryBytes, result.Resources.PeakMemoryBytes);
@@ -304,7 +313,6 @@ public sealed class ExperimentReplayProcessTests
         Assert.True(resources.ExecutableComparisonsValid);
         Assert.Equal(0, resources.UnattributedProcesses);
         Assert.True((uint)count == resources.TotalProcesses, LaunchDiagnostics(result));
-        Assert.Equal((uint)count, resources.TotalProcesses);
         Assert.Equal(count, Assert.Single(resources.LaunchesByExecutable).Value);
         Assert.True(resources.CpuMilliseconds >= 0);
         Assert.True(resources.PeakMemoryBytes > 0);
@@ -324,9 +332,23 @@ public sealed class ExperimentReplayProcessTests
         $"$i.Arguments = '{(shortLived ? "/d /c exit 0" : "-NoProfile -NonInteractive -EncodedCommand " + Encode(command))}'; $p = [Diagnostics.Process]::Start($i); " +
         "$p.StandardInput.Close(); $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync(); ";
 
+    private static uint LaunchedTotal(ExperimentReplayProcess.Result result, uint raw)
+    {
+        var hosts = result.ObservedMembers.Where(m => m.ConsoleHostParentId.HasValue).ToArray();
+        foreach (var host in hosts)
+        {
+            Assert.Equal(Path.Combine(Environment.SystemDirectory, "conhost.exe"), host.Image, ignoreCase: true);
+            Assert.Contains(result.ObservedMembers, parent => parent.ProcessId == host.ConsoleHostParentId &&
+                parent.StartedAt <= host.StartedAt);
+        }
+        return checked(raw - (uint)hosts.Length);
+    }
+
     private static string LaunchDiagnostics(ExperimentReplayProcess.Result result) =>
-        $"State={result.State}; reason={result.Reason}; total={result.Resources?.TotalProcesses}; launches=" +
-        string.Join(", ", result.Resources?.LaunchesByExecutable.Select(pair => $"{pair.Key}={pair.Value}") ?? []);
+        $"State={result.State}; reason={result.Reason}; exit={result.ExitCode}; total={result.Resources?.TotalProcesses}; launches=" +
+        string.Join(", ", result.Resources?.LaunchesByExecutable.Select(pair => $"{pair.Key}={pair.Value}") ?? []) +
+        "; members=" + string.Join(", ", result.ObservedMembers.Select(m =>
+            $"pid={m.ProcessId} image={m.Image} belowNormal={m.BelowNormal} consoleHostParent={m.ConsoleHostParentId}"));
 
     private static string Encode(string command) => Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
 }
