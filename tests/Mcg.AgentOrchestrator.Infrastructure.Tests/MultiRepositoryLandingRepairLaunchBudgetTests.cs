@@ -125,9 +125,9 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
         var main = fixture.Repositories.Crosswalk.IntegrationBranch;
         var mainRef = "refs/heads/" + main;
         var goalRef = "refs/heads/" + branch;
-        var expectedMain = DirectGit(checkout, "rev-parse", mainRef);
-        var expectedGoal = DirectGit(checkout, "rev-parse", "--verify", goalRef);
-        var expectedHead = DirectGit(checkout, "rev-parse", "HEAD");
+        var expectedMain = FixtureRefFileReader.Read(checkout, mainRef);
+        var expectedGoal = FixtureRefFileReader.Read(checkout, goalRef);
+        var expectedHead = FixtureRefFileReader.Read(checkout, "HEAD");
         var marker = DirectGit(checkout, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD");
         var common = DirectGit(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir");
         Assert.Equal("false", DirectGit(checkout, "config", "--local", "--get", "core.trustctime"));
@@ -264,8 +264,8 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
 
             var tuple = fixture.Tuple();
             var checkout = fixture.Repositories.Crosswalk.CheckoutPath;
-            var original = DirectGit(checkout, "rev-parse", "main");
-            var candidate = DirectGit(fixture.SecondaryWorktree, "rev-parse", "HEAD");
+            var original = FixtureRefFileReader.Read(checkout, "main");
+            var candidate = FixtureRefFileReader.Read(fixture.SecondaryWorktree, "HEAD");
             var compensation = new GitLaunches();
             var operations = InProcessGitFunnel.Observe();
             using (compensation)
@@ -386,7 +386,7 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
             fixture.HomeWorktree, fixture.SecondaryWorktree };
         Assert.Equal(paths.Length, checkouts.Length);
         for (var index = 0; index < paths.Length; index++)
-            Assert.Contains("# branch.oid " + RealGit(paths[index], "rev-parse", "HEAD"),
+            Assert.Contains("# branch.oid " + FixtureRefFileReader.Read(paths[index], "HEAD"),
                 checkouts[index].GetProperty("Status").GetString());
     }
 
