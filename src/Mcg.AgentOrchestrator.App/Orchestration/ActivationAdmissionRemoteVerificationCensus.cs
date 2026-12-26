@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
@@ -22,18 +23,13 @@ internal static class ActivationAdmissionRemoteVerificationCensus
 
     internal static bool TryWrite(string folder, Record record)
     {
-        var path = Path.Combine(folder, FileName);
-        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            Directory.CreateDirectory(folder);
-            File.WriteAllText(temporary, JsonSerializer.Serialize(record));
-            File.Move(temporary, path, overwrite: true);
+            AtomicFile.Write(Path.Combine(folder, FileName), stream => JsonSerializer.Serialize(stream, record));
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            TryDelete(temporary);
             return false;
         }
     }
