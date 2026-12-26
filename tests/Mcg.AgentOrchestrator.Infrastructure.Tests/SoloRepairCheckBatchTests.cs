@@ -104,6 +104,40 @@ public sealed class SoloRepairCheckBatchTests
     }
 
     [Fact]
+    public void BatchWithoutConclusiveMappedCheck_NamesEachSkippedCheckAndCondition()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        var store = OpenStore(workspace);
+        string[] identities = ["Tests.Batch.First", "Tests.Batch.Second"];
+        CommitTestSources(fixture, identities.Select(identity => (Project, identity)));
+        var requests = identities.Select(identity => Check(identity, Finding(fixture, Project, identity))).ToArray();
+        var batch = Assert.Single(SoloRepairCheckBatch.Plan(fixture.Goal.Id.Value, requests,
+            sha => SoloRepairCheckBatch.ReadSettings(workspace, sha)));
+        var launches = new AttemptHarness(workspace);
+        var verifier = new FocusedVerifier((request, sha, _, _) =>
+        {
+            var empty = WriteCheck(fixture.Root, requests[0].Finding, "empty", true) with { ExecutedTestCount = 0 };
+            var sibling = WriteCheck(fixture.Root, Finding(fixture, Project, "Tests.Batch.Sibling"), "sibling", true);
+            var coverage = batch.Members.Select(member =>
+                new FocusedEvidenceTargetCoverage(Assert.Single(member.Targets), [empty.Name, sibling.Name])).ToArray();
+            return BatchResult(request, sha, [empty, sibling], coverage);
+        });
+
+        launches.Coordinator.StartOrObserve(store, batch, 2);
+        launches.CompleteNext(store, verifier);
+
+        foreach (var request in requests)
+        {
+            var receipt = AssertReceipt(store, request, "unresolved");
+            Assert.Contains($"empty: The verifier did not execute a conclusive selection on {request.CheckoutSha}: " +
+                "the check recorded no executed tests", receipt.Detail, StringComparison.Ordinal);
+            Assert.Contains("sibling: The verifier did not produce a unique executed row for the original identity.",
+                receipt.Detail, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void EligiblePairBatchesWhileProjectOutlierAndMissingRequestKeepLegacyBehavior()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
