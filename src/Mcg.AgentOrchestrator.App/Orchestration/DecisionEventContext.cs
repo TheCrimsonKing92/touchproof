@@ -13,7 +13,10 @@ internal sealed record DecisionEventContext(string WaitingParty, IReadOnlyList<D
     internal static DecisionEventContext? From(string eventKind, string detail)
     {
         if (eventKind is not ("host-health" or "remote-executor-health" or "sweep-blocker" or
-            CapabilityHealthMonitor.EventKind or ConductorProgramHealthMonitor.EventKind or "invariant-breach") ||
+            CapabilityHealthMonitor.EventKind or ConductorProgramHealthMonitor.EventKind or "invariant-breach" or
+            "loop-handoff" or "adopted-build-push" or "train-receipt-held" or "train-receipt-released" or
+            "train-receipt-expired" or "train-receipt-member-refused" or "rebase-automerge" or
+            "cohort-attribution-retracted" or "main-full-verification" or "test-impact-headroom-low") ||
             ConductEventOperatorClassifier.Classify(eventKind, detail) != ConductEventOperatorClassifier.Decision)
             return null;
 
