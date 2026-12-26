@@ -76,7 +76,7 @@ foreach ($dir in "$root/Conductor", $root) {
 * Under (a), `WorkerDispatchTests.cs` keeps the nested `WorkerDispatchPlannerHandoffTests` in a partial `WorkerDispatchTestSupport`. The support members moved unchanged to `WorkerDispatchTestSupport.cs`, linked into Conductor for `ConductorStewardPlanLineRetryTests`. Root retains the only runnable handoff declaration.
 * Under (g), `ConductorLessonSelectorTests.cs` supplied `ConductorLessonTestStore` to `Conductor/ConductorLessonTestStore.cs` for `ConductorStewardEvidenceBundleLessonsTests`.
 * Under (g), `ConductorBatchLoopTestsStewardHarvestVersion.cs` moved into Conductor and supplied `StewardHarvestFixture` to `Conductor/StewardHarvestFixture.cs`. Staying consumers include `StewardSupersededTriggerRecurrenceTests.cs`. Both fixture bodies are byte-identical and linked back into root. This extraction is the only change to a relocated file.
-* The Conductor project also links shared `DispatcherProviderProbeFakes.cs`, `HoldingAcceptanceAttemptsAcrossTicksFixture.cs` and `HomeBuildAdoptionFixture.cs`. No moved source has an entry in the size ratchet or MCG0001 baseline.
+* The Conductor project also links shared `DispatcherProviderProbeFakes.cs`, `HoldingAcceptanceAttemptsAcrossTicksFixture.cs` and `HomeBuildAdoptionFixture.cs`. No source moved in the first slice has an entry in the size ratchet or MCG0001 baseline.
 
 ## References following the split
 
@@ -89,11 +89,25 @@ Paths below are relative to `tests/Mcg.AgentOrchestrator.Infrastructure.Tests/`.
 | RedirectedStreamDrainSourceGuardTests.cs:27 (RunPowerShellCommand) | WorkerDispatchTests.cs | WorkerDispatchTestSupport.cs |
 | DotnetBuildSlotsHostOnlyClassificationTests.cs:10 | Private ConductorAssembly loader | Internal ConductorAssembly loader shared with the lane guard |
 | LaneIsolatedRootGuardTests.cs:15 | Infrastructure.Tests only | Infrastructure.Tests then Infrastructure.Conductor.Tests for isolated-collection-exemptions.json lines 55, 63, 95 and 111. The guard checks the moved classes against the DotnetBuildSlots isolation trait and keeps root exceptions in the root lane scan. |
+
+## Driver slice
+
+Of 119 direct driver files, 97 moved byte-for-byte. Root still compiles 22, including the three shared helpers, the two direct parts of the FindingEvidence class and the sources required by root callers, source guards and managed discovery. The root impact replay requires ConductorDriverTestsFindingRoundNextPendingRequest in the Infrastructure project selection. Conductor links all 22 and the FindingEvidence subdirectory partial. Direct counts exclude links and subdirectories.
+
+| Project | Files | Peak private bytes | Wall seconds |
+| --- | ---: | ---: | ---: |
+| Infrastructure.Conductor.Tests | 154 | Pending | Pending |
+| Infrastructure.Tests | 4330 | Pending | Pending |
+
+Linked runnable classes such as LandingExecutorTests, GoalWorktreeTestsAcceptanceRetry and PreReviewEvidenceRelaunchProvenanceLaunchPathTests run in both projects. Root retains 147 Batch, four Continuity and eight Steward files.
+
+Acceptance supplies the two cold runs from the reproduction block above for comparison with the historical 4.0 GB and 13–14 minute baseline.
+
 ## Next slice
 
-The next group is the 278 deferred direct files below, plus the FindingEvidence partial. Start with the shared batch and driver bases and their root dependencies. A change to that boundary affects 147 Batch and 119 Driver files in root. The other 12 direct files comprise four Continuity and eight Steward files.
+Start with the 147 direct ConductorBatch files, then the four ConductorContinuity and eight ConductorSteward files. The 22 linked driver files remain in root until their callers and discovery dependencies permit a move. Size later groups along the existing lane and Isolation trait boundaries using the measured compiler peaks.
 
-### Dependency witnesses
+### Slice-one dependency witnesses
 
 I resolved the original root Compile items with the SDK Roslyn semantic model. I grouped partial declarations, included nested test methods, and followed symbol references including inferred types, static receivers, inherited members and base types. Starting from runnable root dependencies and root callers, I propagated dependencies through support files and references from already deferred candidates until membership stabilized. A deferred file can retain even a non-runnable prefixed base. Tests depending on that file then remain in root. Existing Conductor links to shared bases continue to supply the prerequisite tests.
 

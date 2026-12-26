@@ -48,12 +48,72 @@
     <Compile Include="..\AssemblyDotnetBuildStorageRootIsolation.cs" Link="AssemblyDotnetBuildStorageRootIsolation.cs" />
     <Compile Include="..\DiscoveryExitHandlerPolicy.cs" Link="DiscoveryExitHandlerPolicy.cs" />
     <Compile Include="..\IsolatedProcessSpawningShardCollections.cs" Link="IsolatedProcessSpawningShardCollections.cs" />
+    <Compile Include="..\IsolatedProcessSpawningShardACollection.cs" Link="IsolatedProcessSpawningShardACollection.cs" />
+    <Compile Include="..\IsolatedProcessSpawningShardDCollection.cs" Link="IsolatedProcessSpawningShardDCollection.cs" />
     <Compile Include="..\IsolatedProcessSpawningShardECollection.cs" Link="IsolatedProcessSpawningShardECollection.cs" />
     <Compile Include="..\ConductorBatchLoopTests.cs" Link="ConductorBatchLoopTests.cs" />
     <Compile Include="..\ConductorBatchLoopTestsShared.cs" Link="ConductorBatchLoopTestsShared.cs" />
     <Compile Include="..\ConductorDriverFixture.cs" Link="ConductorDriverFixture.cs" />
     <Compile Include="..\ConductorDriverSharedHelpers.cs" Link="ConductorDriverSharedHelpers.cs" />
     <Compile Include="..\ConductorDriverTestHelpers.cs" Link="ConductorDriverTestHelpers.cs" />
+    <Compile Include="..\ConductorDriverTests.cs" Link="ConductorDriverTests.cs" />
+    <Compile Include="..\ConductorDriverTestsActionableRedFailureDetail.cs" Link="ConductorDriverTestsActionableRedFailureDetail.cs" />
+    <Compile Include="..\ConductorDriverTestsAttributionPending.cs" Link="ConductorDriverTestsAttributionPending.cs" />
+    <Compile Include="..\ConductorDriverTestsDeveloperCompletionStructuralPreflight.cs" Link="ConductorDriverTestsDeveloperCompletionStructuralPreflight.cs" />
+    <Compile Include="..\ConductorDriverTestsDispatchRecovery.cs" Link="ConductorDriverTestsDispatchRecovery.cs" />
+    <Compile Include="..\ConductorDriverTestsFindingEvidence.cs" Link="ConductorDriverTestsFindingEvidence.cs" />
+    <Compile Include="..\ConductorDriverTestsFindingEvidenceApparatusFailure.cs" Link="ConductorDriverTestsFindingEvidenceApparatusFailure.cs" />
+    <Compile Include="..\ConductorDriverTestsFindingEvidenceProjectInventory.cs" Link="ConductorDriverTestsFindingEvidenceProjectInventory.cs" />
+    <Compile Include="..\ConductorDriverTestsFindingEvidenceReuse.cs" Link="ConductorDriverTestsFindingEvidenceReuse.cs" />
+    <Compile Include="..\ConductorDriverTestsFindingRoundNextPendingRequest.cs" Link="ConductorDriverTestsFindingRoundNextPendingRequest.cs" />
+    <Compile Include="..\ConductorDriverTestsGreenTesterFindingDelivery.cs" Link="ConductorDriverTestsGreenTesterFindingDelivery.cs" />
+    <Compile Include="..\ConductorDriverTestsGreenTesterReceiptClosure.cs" Link="ConductorDriverTestsGreenTesterReceiptClosure.cs" />
+    <Compile Include="..\ConductorDriverTestsIncompleteScopeRetryContext.cs" Link="ConductorDriverTestsIncompleteScopeRetryContext.cs" />
+    <Compile Include="..\ConductorDriverTestsLandingCompletionDecision.cs" Link="ConductorDriverTestsLandingCompletionDecision.cs" />
+    <Compile Include="..\ConductorDriverTestsPreTesterAlwaysRunGuards.cs" Link="ConductorDriverTestsPreTesterAlwaysRunGuards.cs" />
+    <Compile Include="..\ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.cs" Link="ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.cs" />
+    <Compile Include="..\ConductorDriverTestsStaleFindingRouting.cs" Link="ConductorDriverTestsStaleFindingRouting.cs" />
+    <Compile Include="..\ConductorDriverTestsTesterFindingRetry.cs" Link="ConductorDriverTestsTesterFindingRetry.cs" />
+    <Compile Include="..\ConductorDriverTestsUnchangedCandidateFindingRoute.cs" Link="ConductorDriverTestsUnchangedCandidateFindingRoute.cs" />
+    <Compile Include="..\AcceptanceCohortWorkflowTests.cs" Link="AcceptanceCohortWorkflowTests.cs" />
+    <Compile Include="..\AcceptanceFailureAttributionTestFixtures.cs" Link="AcceptanceFailureAttributionTestFixtures.cs" />
+    <Compile Include="..\AdditiveConflictGitFixture.cs" Link="AdditiveConflictGitFixture.cs" />
+    <Compile Include="..\CliAcceptanceGitRepositoryTemplate.cs" Link="CliAcceptanceGitRepositoryTemplate.cs" />
+    <Compile Include="..\CliAppCommandTimeoutReport.cs" Link="CliAppCommandTimeoutReport.cs" />
+    <Compile Include="..\CliCommandTests.cs" Link="CliCommandTests.cs" />
+    <Compile Include="..\ConductorBatchLoopTestsReapFault.cs" Link="ConductorBatchLoopTestsReapFault.cs" />
+    <Compile Include="..\FindingEvidence\ConductorDriverTestsFindingEvidence.cs" Link="FindingEvidence\ConductorDriverTestsFindingEvidence.cs" />
+    <Compile Include="..\FixtureRefFileReader.cs" Link="FixtureRefFileReader.cs" />
+    <Compile Include="..\FocusedEvidenceSyntheticProjectRoot.cs" Link="FocusedEvidenceSyntheticProjectRoot.cs" />
+    <Compile Include="..\GateFailureLandingAttributorTests.cs" Link="GateFailureLandingAttributorTests.cs" />
+    <Compile Include="..\GoalBranchScenarioTemplate.cs" Link="GoalBranchScenarioTemplate.cs" />
+    <Compile Include="..\GoalWorktreeTestBase.cs" Link="GoalWorktreeTestBase.cs" />
+    <Compile Include="..\GoalWorktreeTests.cs" Link="GoalWorktreeTests.cs" />
+    <Compile Include="..\HostCapacityBoundTestBase.cs" Link="HostCapacityBoundTestBase.cs" />
+    <Compile Include="..\InProcessGitFixture.cs" Link="InProcessGitFixture.cs" />
+    <Compile Include="..\IsolatedProcessSpawningShardFCollection.cs" Link="IsolatedProcessSpawningShardFCollection.cs" />
+    <Compile Include="..\LandingExecutorTests.cs" Link="LandingExecutorTests.cs" />
+    <Compile Include="..\MergeTrainFixtureObservation.cs" Link="MergeTrainFixtureObservation.cs" />
+    <Compile Include="..\MergeTrainFocusedRecheckTests.cs" Link="MergeTrainFocusedRecheckTests.cs" />
+    <Compile Include="..\MergeTrainRecheckFixtureTemplate.cs" Link="MergeTrainRecheckFixtureTemplate.cs" />
+    <Compile Include="..\PlanSampleProviderBridge.cs" Link="PlanSampleProviderBridge.cs" />
+    <Compile Include="..\PreReviewEvidenceRelaunchProvenanceLaunchPathTests.cs" Link="PreReviewEvidenceRelaunchProvenanceLaunchPathTests.cs" />
+    <Compile Include="..\PreTesterCoupledClassSelectionsTests.cs" Link="PreTesterCoupledClassSelectionsTests.cs" />
+    <Compile Include="..\PreTesterDiffTestClassesTests.cs" Link="PreTesterDiffTestClassesTests.cs" />
+    <Compile Include="..\PreTesterResolverObservationTests.cs" Link="PreTesterResolverObservationTests.cs" />
+    <Compile Include="..\PreTesterReverseDependencySelectionFixture.cs" Link="PreTesterReverseDependencySelectionFixture.cs" />
+    <Compile Include="..\ProviderEnvironment\ProviderEnvironmentTestSupport.cs" Link="ProviderEnvironment\ProviderEnvironmentTestSupport.cs" />
+    <Compile Include="..\ResearcherGoalPlanFixture.cs" Link="ResearcherGoalPlanFixture.cs" />
+    <Compile Include="..\ReusedFindingEvidenceRequestReceiptTests.cs" Link="ReusedFindingEvidenceRequestReceiptTests.cs" />
+    <Compile Include="..\ReviewerFindingEvidenceDeliveryFixture.cs" Link="ReviewerFindingEvidenceDeliveryFixture.cs" />
+    <Compile Include="..\SeedRepositoryRootInitializer.cs" Link="SeedRepositoryRootInitializer.cs" />
+    <Compile Include="..\SliceBatchExecutionTests.cs" Link="SliceBatchExecutionTests.cs" />
+    <Compile Include="..\SliceBatchSiblingBranchFixture.cs" Link="SliceBatchSiblingBranchFixture.cs" />
+    <Compile Include="..\SourceRevertedProbeFixture.cs" Link="SourceRevertedProbeFixture.cs" />
+    <Compile Include="..\TestBuildOutputLocator.cs" Link="TestBuildOutputLocator.cs" />
+    <Compile Include="..\TestOwnedDispatchProcesses.cs" Link="TestOwnedDispatchProcesses.cs" />
+    <Compile Include="..\ThrowingDisposable.cs" Link="ThrowingDisposable.cs" />
+    <Compile Include="..\WorktreeSetupTemplate.cs" Link="WorktreeSetupTemplate.cs" />
     <Compile Include="..\ConductorSelfHandoffFixture.cs" Link="ConductorSelfHandoffFixture.cs" />
     <Compile Include="..\TestOwnedProcessStop.cs" Link="TestOwnedProcessStop.cs" />
     <Compile Include="..\BatchLoopGitRepositoryTemplate.cs" Link="BatchLoopGitRepositoryTemplate.cs" />
