@@ -18,6 +18,7 @@ internal static class BoardFillFileability
         if (round.Outcome != "draft") reasons.Add("outcome:" + round.Outcome);
         if (round.Checks.Count == 0) reasons.Add("structural:missing-checks");
         reasons.AddRange(round.Checks.Where(check => !check.Passed).Select(check => "structural:" + check.Name));
+        if (round.DraftRejection is { } rejection) reasons.Add(rejection);
         if (markdown is null) reasons.Add("draft-unreadable");
         if (verification.Status != "complete")
             reasons.Add($"verification:{verification.Status}" + (verification.Detail is null ? "" : " " + verification.Detail));

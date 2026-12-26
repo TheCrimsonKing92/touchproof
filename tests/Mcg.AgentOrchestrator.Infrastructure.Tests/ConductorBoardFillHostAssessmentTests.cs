@@ -96,6 +96,25 @@ public sealed class ConductorBoardFillHostAssessmentTests
     }
 
     [Fact]
+    public void Recovery_reports_stored_draft_rejection_in_event_reasons()
+    {
+        using var h = new BoardFillAssessmentTestFixture();
+        var round = h.Store.Begin(h.Item, h.Clock.UtcNow);
+        var outcome = new AuthorBriefDraftOutcome("failed", 1, BoardFillAssessmentTestFixture.Head,
+            null, null, [], "Unparseable replacement", DraftRejection: "multiple-draft-documents");
+        h.Store.Finish(round, outcome, h.Clock.UtcNow);
+        Assert.Equal(outcome.DraftRejection, Assert.Single(h.Store.ReadAll()).DraftRejection);
+
+        var host = h.Host(new BoardFillAssessmentTestFixture.Verifier((_, _, _) => throw new Exception("Unexpected verification")));
+        host.ServiceTick(h.Kernel);
+        var line = Assert.Single(BoardFillTestHarness.LifecycleEvents(h.EventPath), value => value.Contains("BOARD_FILL_DRAFT "));
+        using var entry = BoardFillTestHarness.Event(line);
+        var detail = entry.RootElement.GetProperty("detail").GetString()!;
+        Assert.StartsWith("BOARD_FILL_DRAFT ", detail);
+        Assert.Contains("multiple-draft-documents", detail.Split(" reasons=")[1].Split("; "));
+    }
+
+    [Fact]
     public void Recovery_marks_unassessed_drafts_unavailable_and_store_rejects_reassessment()
     {
         using var h = new BoardFillAssessmentTestFixture();

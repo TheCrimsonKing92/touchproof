@@ -100,6 +100,22 @@ public sealed class BoardFillFileabilityTests
             "backlog-changed", "backlog-linked-goal:" + goal.Id.Value, "backlog-ineligible" }, assessment.FailingReasons);
     }
 
+    [Fact]
+    public void Draft_rejection_precedes_unreadable_only_when_present()
+    {
+        using var h = new BoardFillAssessmentTestFixture();
+        var failed = h.Finished() with { Outcome = "failed", Checks = [] };
+        IReadOnlyList<string> Reasons(BoardFillDraftRound round) =>
+            BoardFillFileability.Evaluate(round, null, new("unavailable", 0, []), [],
+                BoardFillAssessmentTestFixture.NoDepends, h.Item, [], BoardFillAssessmentTestFixture.Ready).FailingReasons;
+
+        Assert.Equal(new[] { "outcome:failed", "structural:missing-checks", "draft-unreadable",
+            "verification:unavailable", "preflight:missing-checks" }, Reasons(failed));
+        Assert.Equal(new[] { "outcome:failed", "structural:missing-checks", "multiple-draft-documents",
+            "draft-unreadable", "verification:unavailable", "preflight:missing-checks" },
+            Reasons(failed with { DraftRejection = "multiple-draft-documents" }));
+    }
+
     internal static BoardFillDraftAssessment Evaluate(BoardFillAssessmentTestFixture h, BoardFillScopeProposal? scope = null) =>
         BoardFillFileability.Evaluate(h.Finished(), BoardFillAssessmentTestFixture.Brief, BoardFillAssessmentTestFixture.Verified,
             BoardFillPreflightChecks.Run(BoardFillAssessmentTestFixture.Brief), scope ?? BoardFillAssessmentTestFixture.NoDepends,
