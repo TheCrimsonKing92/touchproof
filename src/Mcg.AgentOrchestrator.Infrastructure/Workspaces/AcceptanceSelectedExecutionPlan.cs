@@ -22,6 +22,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
     public IReadOnlyList<AcceptanceSelectedExecutionProjectCheckEntry> ProjectChecks { get; init; } = [];
     public IReadOnlyList<AssemblyScanningGuardTestClasses.SelectionReason>? AssemblyScanReasons { get; init; }
     public IReadOnlyList<ImpactReplayChangedSupportFileSummary>? SupportSelections { get; init; }
+    public UnprovenCoverageWideningEvidence? UnprovenCoverageWidening { get; init; }
     internal IReadOnlyList<string> RepackedSourceLanes { get; init; } = [];
     internal IReadOnlyList<AcceptanceSelectedExecutionLanePrediction> SelectedLanePredictions { get; init; } = [];
 
@@ -38,7 +39,8 @@ internal sealed record AcceptanceSelectedExecutionPlan(
         IReadOnlyList<AssemblyScanningGuardTestClasses.SelectionReason>? assemblyScanReasons = null,
         IReadOnlyList<ImpactReplayChangedSupportFileSummary>? supportSelections = null,
         IReadOnlyDictionary<string, IReadOnlyList<string>>? supportProjectClasses = null,
-        AcceptanceSelectedLaneCostInputs? costInputs = null)
+        AcceptanceSelectedLaneCostInputs? costInputs = null,
+        UnprovenCoverageWideningEvidence? unprovenCoverageWidening = null)
     {
         var obligations = new HashSet<string>(StringComparer.Ordinal);
         var methodFormResolutions = new List<AcceptanceSelectedExecutionMethodFormResolution>();
@@ -56,6 +58,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
                 obligations.Order(StringComparer.Ordinal).ToArray())
             {
                 MethodFormResolutions = methodFormResolutions.ToArray(), WholeProjectCoverage = coverage.ToArray(),
+                UnprovenCoverageWidening = unprovenCoverageWidening,
                 AssemblyScanReasons = assemblyScanReasons, SupportSelections = supportSelections
             };
         if (changedFiles is null || !changedFiles.Any())
@@ -205,6 +208,7 @@ internal sealed record AcceptanceSelectedExecutionPlan(
             guards.Order(StringComparer.Ordinal).ToArray(), obligations.Order(StringComparer.Ordinal).ToArray())
         {
             MethodFormResolutions = methodFormResolutions.ToArray(), WholeProjectCoverage = coverage.ToArray(),
+            UnprovenCoverageWidening = unprovenCoverageWidening,
             AssemblyScanReasons = assemblyScanReasons, SupportSelections = supportSelections,
             RepackedSourceLanes = repackedSourceLanes,
             SelectedLanePredictions = selectedLanePredictions,

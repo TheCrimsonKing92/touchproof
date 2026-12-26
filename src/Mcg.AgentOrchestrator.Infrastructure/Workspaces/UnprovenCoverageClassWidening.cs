@@ -8,14 +8,20 @@ internal static class UnprovenCoverageClassWidening
     internal static ReverseDependencyTestSelection WidenLiveSelection(
         IReadOnlyList<AcceptanceTestClassDescriptor> classes, ImpactReplayTestSourceIndex sources,
         IReadOnlyList<string> changedSources, ReverseDependencyTestSelection selection, SelectionSourceTexts? sourceTexts)
+        => WidenLiveSelectionWithEvidence(classes, sources, changedSources, selection, sourceTexts).Selection;
+
+    internal static (ReverseDependencyTestSelection Selection, UnprovenCoverageWideningEvidence Evidence)
+        WidenLiveSelectionWithEvidence(
+            IReadOnlyList<AcceptanceTestClassDescriptor> classes, ImpactReplayTestSourceIndex sources,
+            IReadOnlyList<string> changedSources, ReverseDependencyTestSelection selection, SelectionSourceTexts? sourceTexts)
     {
-        if (changedSources.Count == 0) return selection;
+        if (changedSources.Count == 0) return (selection, UnprovenCoverageWideningEvidence.Empty);
         try
         {
             var root = sources.RepositoryRoot!;
             var projects = sources.Projects!;
             var boundary = UnexpandedShippingTypes(root, projects, changedSources, sourceTexts);
-            if (boundary.Count == 0) return selection;
+            if (boundary.Count == 0) return (selection, UnprovenCoverageWideningEvidence.Empty);
 
             var scanned = classes.ToLookup(item => item.FullName.Split('.', '+').Last(), StringComparer.Ordinal);
             var owners = projects.SelectMany(project => project.Sources.Select(file => (file, project.Path)))
@@ -44,7 +50,11 @@ internal static class UnprovenCoverageClassWidening
                     }
                 }
             }
-            if (additions.Count == 0) return selection;
+            // Snapshot before UnionWith folds base classes into the project sets.
+            var added = additions.Values.SelectMany(names => names)
+                .Except(selection.TestClassNames, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            var evidence = new UnprovenCoverageWideningEvidence(boundary.Order(StringComparer.Ordinal).ToArray(), added);
+            if (additions.Count == 0) return (selection, evidence);
 
             var grouped = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
             foreach (var (project, names) in additions)
@@ -55,17 +65,18 @@ internal static class UnprovenCoverageClassWidening
             if (selection.TestClassesByProject is { } existing)
                 foreach (var entry in existing) grouped.TryAdd(entry.Key, entry.Value);
 
-            return selection with
+            return (selection with
             {
                 TestClassNames = selection.TestClassNames.Concat(additions.Values.SelectMany(names => names))
                     .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
                 TestClassesByProject = grouped.OrderBy(entry => entry.Key, StringComparer.Ordinal)
                     .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.OrdinalIgnoreCase)
-            };
+            }, evidence);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            return ReverseDependencyTestSelection.Unreadable(error.Message, selection.CacheReceipt, selection.Headroom);
+            return (ReverseDependencyTestSelection.Unreadable(error.Message, selection.CacheReceipt, selection.Headroom),
+                UnprovenCoverageWideningEvidence.Empty);
         }
     }
 
