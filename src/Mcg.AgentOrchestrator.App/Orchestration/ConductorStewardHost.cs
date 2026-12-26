@@ -104,6 +104,7 @@ internal sealed partial class ConductorStewardHost
     internal static ConductorStewardHost CreateDefault(OrchestratorWorkspace workspace, bool enabled,
         Func<Mcg.AgentOrchestrator.Core.Conductor.ConductorAutonomyPolicy>? policy = null)
     {
+        var receipts = new MainDriftReceiptStore(workspace.OrchestratorDirectory);
         var caseDSources = ConductorStewardCaseDSources.CreateDefault(workspace);
         var solo = new ConductorParallelAcceptanceAttemptCoordinator(
             Path.Combine(workspace.OrchestratorDirectory, "acceptance-gate-attempts"),
@@ -118,7 +119,11 @@ internal sealed partial class ConductorStewardHost
                 (goal, className) => CandidateAddedClassCollection(workspace, goal, className),
                 goal => ConductorStewardAcceptanceTrxResolver.Resolve(workspace.OrchestratorDirectory, goal), caseDSources,
                 new ConductorStewardAnsweredBlockerDetector(goal =>
-                    host?._kernel?.HumanInputRequests.Where(request => request.GoalId == goal.Id).ToArray() ?? [])),
+                    host?._kernel?.HumanInputRequests.Where(request => request.GoalId == goal.Id).ToArray() ?? []),
+                new ConductorStewardMainDriftDetector(goal => MainDriftDispatchIntegration.ObserveMainDrift(
+                    receipts, workspace.ExecutionDirectory, workspace.IntegrationBranch, goal.Id),
+                    id => File.GetLastWriteTimeUtc(Path.Combine(workspace.OrchestratorDirectory,
+                        "main-drift-receipts", id.Value + ".json")))),
             new ClaudeConductorStewardModelRound(Path.Combine(workspace.OrchestratorDirectory, "steward-rounds"),
                 lessons: new ConductorLessonSelector(workspace.OperatorLessonsStorePath,
                     message => new ConductEventLogWriter(workspace.ConductEventsLogPath)
@@ -264,7 +269,9 @@ internal sealed partial class ConductorStewardHost
                 {
                     var current = _detector.Detect(goal).Any(item =>
                         item.Identity == claim.Trigger.Identity &&
-                        item.OccurredAt == claim.Trigger.OccurredAt);
+                        item.OccurredAt == claim.Trigger.OccurredAt &&
+                        (item.Kind != ConductorStewardTriggerKind.DeveloperMainDriftConflict ||
+                         item.Evidence == claim.Trigger.Evidence));
                     if (!current)
                     {
                         _triggers.MarkServiced(claim.Key, ConductorStewardTriggerStore.SupersededOutcome, null);
@@ -490,7 +497,10 @@ internal sealed partial class ConductorStewardHost
             Record(trigger, "no-action", "goal-version-unavailable", null, versionDetail);
             return;
         }
-        var references = trigger.EvidenceReferences.Concat(adjudication.EvidenceReferences ?? [])
+        // Model citations cannot confer the case H retry capability.
+        var citations = (adjudication.EvidenceReferences ?? [])
+            .Where(reference => reference != ConductorStewardMainDriftDetector.CaseReference);
+        var references = trigger.EvidenceReferences.Concat(citations)
             .Append($"steward-trigger={stored.Key}").Append($"steward-case={trigger.CaseLetter}");
         if (!string.IsNullOrWhiteSpace(adjudication.Precedent))
             references = references.Append($"model-precedent={adjudication.Precedent}");

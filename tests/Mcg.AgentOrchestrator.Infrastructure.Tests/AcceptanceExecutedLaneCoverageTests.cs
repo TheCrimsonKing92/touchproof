@@ -48,6 +48,12 @@ public sealed class AcceptanceExecutedLaneCoverageTests
             Assert.StartsWith("DotnetBuildSlots ", lane.Name, StringComparison.Ordinal);
         }
 
+        foreach (var readerTest in new[] { typeof(CommitPairChangedPathsReaderParityTests), typeof(CommitPairChangedPathsReaderDeclineTests) })
+        {
+            var lane = Assert.Single(AcceptanceLaneMembership.LanesIncluding(lanes, readerTest.FullName!));
+            Assert.StartsWith("Balanced ", lane.Name, StringComparison.Ordinal);
+        }
+
         var testAssembly = typeof(DotnetBuildSlotsCollection).Assembly;
         foreach (var entry in DotnetBuildLeaseCensusTests.ReadRepositoryCensus(root))
         {

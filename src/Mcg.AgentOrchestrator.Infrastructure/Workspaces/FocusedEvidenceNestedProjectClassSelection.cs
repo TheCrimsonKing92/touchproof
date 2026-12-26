@@ -5,9 +5,16 @@ namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal static class FocusedEvidenceNestedProjectClassSelection
 {
-    internal static bool ProjectContainsClass(string worktreePath, string project, string className) =>
-        FocusedEvidenceRequestResolver.FindFocusedEvidenceClassFiles(worktreePath, project, className).Any(path =>
-            RepositoryProjectOwnership.FindNestedProjectFile(worktreePath, Path.GetDirectoryName(project)!, path) is null);
+    internal static bool ProjectContainsClass(string worktreePath, string project, string className)
+    {
+        // An external link makes a class selectable explicitly, but its directory owns umbrella routing.
+        var directory = Path.GetDirectoryName(Path.GetFullPath(Path.Combine(worktreePath, project)))!;
+        var prefix = Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return FocusedEvidenceRequestResolver.FindFocusedEvidenceClassFiles(worktreePath, project, className).Any(path =>
+            Path.GetFullPath(path).StartsWith(prefix, comparison) &&
+            RepositoryProjectOwnership.FindNestedProjectFile(worktreePath, directory, path) is null);
+    }
 
     internal static IEnumerable<string> ExcludeFixtureClasses(string worktreePath, string project, IEnumerable<string> classNames)
     {

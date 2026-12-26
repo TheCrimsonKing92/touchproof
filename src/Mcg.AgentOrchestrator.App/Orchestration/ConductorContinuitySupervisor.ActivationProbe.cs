@@ -15,9 +15,15 @@ internal sealed partial class ConductorContinuitySupervisor
             else
             {
                 if (!ConductorGitRevisionReader.IsValid(from) || !ConductorGitRevisionReader.IsValid(to)) return null;
-                var diff = GitCli.Run(directory, 30_000, "diff", "--name-only", "--no-renames", from, to, "--");
-                if (diff.ExitCode != 0) return null;
-                paths = diff.Output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+                var result = CommitPairChangedPathsReader.ReadOrLaunch(directory, from, to,
+                    CommitPairRenameHandling.NoRenames, CommitPairListingFormat.Newline,
+                    () => GitCli.Run(directory, 30_000, "diff", "--name-only", "--no-renames", from, to, "--"));
+                if (result.Git is { } diff)
+                {
+                    if (diff.ExitCode != 0) return null;
+                    paths = diff.Output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+                }
+                else paths = result.Paths!;
             }
             return AcceptanceAdmissionPathSet.Touches(paths) ? new(_activationHealthyTicks) : null;
         }

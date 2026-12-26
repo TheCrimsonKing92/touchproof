@@ -7,12 +7,15 @@ internal sealed partial class ConductorStewardHost
     private bool HarvestTriggerSuperseded(Goal goal, ConductorStewardTrigger trigger)
     {
         if (!_detector.Detect(goal).Any(item =>
-                item.Identity == trigger.Identity && item.OccurredAt == trigger.OccurredAt))
+                item.Identity == trigger.Identity && item.OccurredAt == trigger.OccurredAt &&
+                (trigger.Kind != ConductorStewardTriggerKind.DeveloperMainDriftConflict ||
+                 item.Evidence == trigger.Evidence)))
             return true;
 
-        // C is anchored to acceptance; F to the answered blocker. Re-detection above checks currency.
+        // C is anchored to acceptance; F to the answered blocker; H to the current receipt. Re-detection above checks currency.
         if (trigger.Kind is ConductorStewardTriggerKind.AcceptanceCollectionGuardClass or
-            ConductorStewardTriggerKind.ReviewerOrTesterBlockerWithAnswer)
+            ConductorStewardTriggerKind.ReviewerOrTesterBlockerWithAnswer or
+            ConductorStewardTriggerKind.DeveloperMainDriftConflict)
             return false;
 
         var task = goal.Tasks.FirstOrDefault(item => item.Id.Value == trigger.TaskId);

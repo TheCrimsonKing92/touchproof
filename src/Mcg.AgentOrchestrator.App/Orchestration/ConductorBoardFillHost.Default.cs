@@ -153,13 +153,19 @@ internal sealed partial class ConductorBoardFillHost
                 if (cachedHead != to) { cache.Clear(); cachedHead = to; }
                 if (cache.TryGetValue(from, out var cached)) return cached;
                 // Include the source of a rename: a citation to that path is no longer current.
-                var result = GitCli.Run(workspace.ExecutionDirectory, "diff", "--no-renames", "--name-only", from, to);
-                if (!result.Succeeded || result.DrainTimedOut) return null;
-                var paths = result.Output.Split('\n').Select(line => line.TrimEnd('\r'))
-                    .Where(line => line.Length > 0).ToArray();
-                // Git quotes paths it cannot print verbatim; do not compare an encoded path as if literal.
-                if (paths.Any(path => path.StartsWith('"'))) return null;
-                cache[from] = paths;
+                var answer = CommitPairChangedPathsReader.ReadOrLaunch(workspace.ExecutionDirectory, from, to,
+                    CommitPairRenameHandling.NoRenames, CommitPairListingFormat.Newline,
+                    () => GitCli.Run(workspace.ExecutionDirectory, "diff", "--no-renames", "--name-only", from, to));
+                var paths = answer.Paths;
+                if (answer.Git is { } result)
+                {
+                    if (!result.Succeeded || result.DrainTimedOut) return null;
+                    paths = result.Output.Split('\n').Select(line => line.TrimEnd('\r'))
+                        .Where(line => line.Length > 0).ToArray();
+                    // Git quotes paths it cannot print verbatim; do not compare an encoded path as if literal.
+                    if (paths.Any(path => path.StartsWith('"'))) return null;
+                }
+                cache[from] = paths!;
                 return paths;
             }
         };

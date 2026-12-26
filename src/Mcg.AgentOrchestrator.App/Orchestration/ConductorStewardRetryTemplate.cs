@@ -10,13 +10,18 @@ internal static class ConductorStewardRetryTemplate
             string.IsNullOrWhiteSpace(adjudication.Text) || string.IsNullOrWhiteSpace(adjudication.Instruction))
             return null;
         var frame = new StringBuilder();
+        // Match MainDriftDeveloperRoute.TryRoute's prefix so dispatch preserves this feedback.
+        var mainDrift = trigger.Kind == ConductorStewardTriggerKind.DeveloperMainDriftConflict;
+        if (mainDrift) frame.Append(trigger.Evidence).Append("\n\n");
         frame.AppendLine("Current refined acceptance criteria:");
         for (var index = 0; index < trigger.AcceptanceCriteria.Count; index++)
             frame.AppendLine($"{index + 1}. {trigger.AcceptanceCriteria[index]}");
-        frame.AppendLine().AppendLine($"Case {trigger.CaseLetter} evidence:").AppendLine(trigger.Evidence);
+        if (!mainDrift) frame.AppendLine().AppendLine($"Case {trigger.CaseLetter} evidence:").AppendLine(trigger.Evidence);
         frame.AppendLine().AppendLine("Decision procedure:");
         frame.AppendLine(trigger.Kind switch
         {
+            ConductorStewardTriggerKind.DeveloperMainDriftConflict =>
+                "Reconcile the listed conflicts against the recorded main revision and recheck the affected criteria.",
             ConductorStewardTriggerKind.ReviewerOrTesterBlockerWithAnswer =>
                 "Apply the answered clarification verbatim to the Developer change on this candidate; resolve the named Reviewer/Tester blocker and recheck the affected criteria.",
             ConductorStewardTriggerKind.DeveloperGateReopenNoCommit =>

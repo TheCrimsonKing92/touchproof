@@ -24,16 +24,25 @@ internal class ImpactReplayExecutionSource
         ICollection<ImpactReplayDiagnostic> skipped, IImpactReplaySink sink, CancellationToken cancellationToken) =>
         ImpactReplayAttemptSource.Read(directory, since, skipped, sink, cancellationToken);
 
+    internal static string[] ReadChangedFiles(string directory, string from, string to)
+    {
+        var result = CommitPairChangedPathsReader.ReadOrLaunch(directory, from, to,
+            CommitPairRenameHandling.NoRenames, CommitPairListingFormat.Nul,
+            () => GitCli.RunForRepository(directory, "diff", "--name-only", "-z", "--no-renames", from, to, "--"));
+        if (result.Paths is { } paths) return paths;
+        var diff = result.Git!.Value;
+        if (!diff.ProcessStarted || !diff.Succeeded || diff.DrainTimedOut)
+            throw new InvalidDataException($"Git diff failed: exit={diff.ExitCode}; {diff.Error}");
+        return diff.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    }
+
     internal virtual ImpactReplayCaseResult ExecuteCase(ImpactReplayStoredAttempt attempt,
         ImpactReplayRunConfiguration configuration, ImpactReplayCaseContext context,
         IReadOnlyList<AcceptanceLaneFlakeRow> flakeRows, IReadOnlyDictionary<string, GateStatsReport.FlakeRow> history,
         IImpactReplaySink sink, CancellationToken cancellationToken)
     {
         var executionDirectory = configuration.ExecutionDirectory;
-        var diff = GitCli.RunForRepository(executionDirectory, "diff", "--name-only", "-z", "--no-renames",
-            attempt.MainHeadSha, attempt.BranchHeadSha, "--");
-        if (!diff.ProcessStarted || !diff.Succeeded || diff.DrainTimedOut) throw new InvalidDataException($"Git diff failed: exit={diff.ExitCode}; {diff.Error}");
-        var changedFiles = diff.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        var changedFiles = ReadChangedFiles(executionDirectory, attempt.MainHeadSha, attempt.BranchHeadSha);
         var tempCheckoutParent = configuration.CheckoutParent ?? OrchestratorTempRoot.GetPurposeDirectory("impact-replay-worktrees");
         Directory.CreateDirectory(tempCheckoutParent);
         var checkout = context.Checkout = Path.GetFullPath(Path.Combine(tempCheckoutParent, Guid.NewGuid().ToString("N")));
