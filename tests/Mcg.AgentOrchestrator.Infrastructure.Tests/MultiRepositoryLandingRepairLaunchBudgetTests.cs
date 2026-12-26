@@ -240,14 +240,59 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
     }
 
     [Fact]
+    public void CompensatedTupleSetup_WarmSeed_LaunchesNoGit()
+    {
+        // Warm both templates before observing the complete constructor.
+        using (var warm = new GoalRepositoriesTestFixture(useAcceptanceGateSeed: true)) { }
+        var construction = new GitLaunches();
+        var adds = InProcessGitFunnel.Observe();
+        var starts = new List<string>();
+        MultiRepositoryAcceptanceGateFixture fixture;
+        using (construction)
+        using (adds)
+        using (FixtureGitLaunchBudget.ObserveThreadStarts(start => starts.Add(start.FileName)))
+            fixture = new MultiRepositoryAcceptanceGateFixture();
+
+        using (fixture)
+        {
+            Assert.Empty(construction.Commands);
+            Assert.Empty(adds.Launched);
+            Assert.Empty(starts);
+            Assert.Equal(2, adds.Served.Count(shape => shape == "worktree-add"));
+            Assert.True(GoalRepositoryDispatchProvisioning.TryProvision(fixture.Goal, fixture.Goal.Tasks.Single(),
+                out var failure), failure);
+
+            var tuple = fixture.Tuple();
+            var checkout = fixture.Repositories.Crosswalk.CheckoutPath;
+            var original = DirectGit(checkout, "rev-parse", "main");
+            var candidate = DirectGit(fixture.SecondaryWorktree, "rev-parse", "HEAD");
+            var compensation = new GitLaunches();
+            var operations = InProcessGitFunnel.Observe();
+            using (compensation)
+            using (operations)
+            using (FixtureGitLaunchBudget.ObserveThreadStarts(start => starts.Add(start.FileName)))
+                fixture.RecordCompensatedLandingFailure(tuple);
+
+            Assert.Empty(compensation.Commands);
+            Assert.Empty(operations.Launched);
+            Assert.Empty(starts);
+            Assert.Contains("merge-commit", operations.Served);
+            Assert.Contains("revert", operations.Served);
+            Assert.Equal($"{original} {candidate}", DirectGit(checkout, "show", "-s", "--format=%P", "main^"));
+            Assert.Equal(DirectGit(checkout, "rev-parse", original + "^{tree}"),
+                DirectGit(checkout, "rev-parse", "main^{tree}"));
+        }
+    }
+
+    [Fact]
     public void Constructor_WarmSeed_ReducesCompleteFixtureLaunches()
     {
-        // Baseline at f3b5a57f9: 14 (the existing seed-template test budget):
-        // home worktree 1, crosswalk provisioning 7, change commits 3 each.
-        // The tracked-path commits removed two add and two rev-parse launches.
-        // Serving both commits and the home add leaves 7 crosswalk provisioning launches.
+        // With the home add and both tracked-path commits already served, crosswalk provisioning
+        // accounted for all 7 launches: symbolic-ref, rev-parse, two show-ref calls and three
+        // worktree commands (list twice, add once). One in-process worktree add replaces all seven,
+        // so the maximum, exact total and worktree count are all zero.
         // Seed initialization is one-time work, warmed separately before observation.
-        const int maximumGitLaunches = 7;
+        const int maximumGitLaunches = 0;
         var root = SharedTestSupport.CreateTempDirectory();
         MultiRepositoryAcceptanceGateFixture? fixture = null;
         try
@@ -268,8 +313,8 @@ public sealed class MultiRepositoryLandingRepairLaunchBudgetTests
                 funnel.Served.Where(shape => shape.StartsWith("commit-", StringComparison.Ordinal)));
             Assert.DoesNotContain("commit", gitCliCommands);
             Assert.Contains("worktree-add", funnel.Served);
-            Assert.Equal(7, gitCliCommands.Length);
-            Assert.Equal(3, gitCliCommands.Count(command => command == "worktree"));
+            Assert.Equal(0, gitCliCommands.Length);
+            Assert.Equal(0, gitCliCommands.Count(command => command == "worktree"));
             Assert.Empty(probeCommands);
         }
         finally

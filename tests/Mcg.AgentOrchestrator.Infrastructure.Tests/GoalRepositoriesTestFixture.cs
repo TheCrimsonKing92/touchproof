@@ -60,6 +60,16 @@ internal sealed class GoalRepositoriesTestFixture : IDisposable
         return path;
     }
 
+    internal string CreateCrosswalkWorktree(Goal goal)
+    {
+        var path = Crosswalk.WorktreePath(goal.Id, "crosswalk");
+        var branch = GoalRepositoryWorktreeLayout.BranchName(goal.Id, "crosswalk");
+        using (useAcceptanceGateSeed ? InProcessGitFunnel.ServeAcceptanceFixtureSetup() : null)
+            Crosswalk.Git("worktree", "add", "-b", branch, path, Crosswalk.IntegrationBranch);
+        Assert.True(File.Exists(Path.Combine(path, ".git")));
+        return path;
+    }
+
     public void Dispose()
     {
         try { Crosswalk.Dispose(); }

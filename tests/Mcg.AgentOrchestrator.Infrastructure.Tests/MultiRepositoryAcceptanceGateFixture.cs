@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -31,8 +32,7 @@ internal sealed class MultiRepositoryAcceptanceGateFixture : IDisposable
         File.WriteAllText(SecondaryManifest, Manifest("secondary check", "--version"));
         Goal = Repositories.CreateGoal();
         HomeWorktree = Repositories.CreateHomeWorktree(Goal);
-        Assert.True(GoalRepositoryDispatchProvisioning.TryProvision(Goal, Goal.Tasks.Single(), out var failure), failure);
-        SecondaryWorktree = Repositories.Crosswalk.WorktreePath(Goal.Id, "crosswalk");
+        SecondaryWorktree = Repositories.CreateCrosswalkWorktree(Goal);
         Assert.False(File.Exists(Path.Combine(SecondaryWorktree, "config", "acceptance-manifest.json")));
         CommitTrackedChange(HomeWorktree, "fixture home change\n");
         CommitTrackedChange(SecondaryWorktree, "fixture secondary change\n");
@@ -135,9 +135,25 @@ internal sealed class MultiRepositoryAcceptanceGateFixture : IDisposable
 
         // Match the topology left by tuple landing and compensation. A fast-forward
         // would omit the two-parent landing commit that production reverts.
-        crosswalk.Git("merge", "--no-ff", "-m", "Fixture crosswalk landing", crosswalkCandidate);
-        var landed = FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main");
-        crosswalk.Git("revert", "--no-edit", "-m", "1", landed);
+        // The merge/revert operand resolver declines core.trustctime. The seed needs
+        // it for later read-tree operations, so restore this copy before repair.
+        var configPath = Path.Combine(crosswalk.CheckoutPath, ".git", "config");
+        var originalConfig = File.ReadAllBytes(configPath);
+        var setupConfig = Regex.Replace(System.Text.Encoding.UTF8.GetString(originalConfig),
+            @"(?im)^[ \t]*trustctime[ \t]*=[ \t]*false[ \t]*\r?\n", "");
+        string landed;
+        try
+        {
+            File.WriteAllText(configPath, setupConfig);
+            using var setup = InProcessGitFunnel.ServeAcceptanceFixtureSetup();
+            crosswalk.Git("merge", "--no-ff", "-m", "Fixture crosswalk landing", crosswalkCandidate);
+            landed = FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main");
+            crosswalk.Git("revert", "--no-edit", "-m", "1", landed);
+        }
+        finally
+        {
+            File.WriteAllBytes(configPath, originalConfig);
+        }
         var compensation = FixtureRefFileReader.Read(crosswalk.CheckoutPath, "main");
 
         var store = new MultiRepositoryLandingRecordStore(Repositories.Workspace.OrchestratorDirectory);

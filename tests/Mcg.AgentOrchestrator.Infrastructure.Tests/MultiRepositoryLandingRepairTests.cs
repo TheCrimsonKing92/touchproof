@@ -390,8 +390,14 @@ public sealed class MultiRepositoryLandingRepairTests(MultiRepositoryLandingRepa
         var rebuilt = FixtureRefFileReader.Read(f.SecondaryWorktree, "HEAD");
         // Candidate work added after a completed rebuild remains intact on retry.
         File.WriteAllText(Path.Combine(f.SecondaryWorktree, "later.txt"), "preserve this candidate work\n");
-        Git(f.SecondaryWorktree, "add", "later.txt");
-        Git(f.SecondaryWorktree, "commit", "-m", "Later candidate work");
+        using (var launches = new GoalRepositoryWorktreeProvisionerFixtureSeedTests.GitLaunches())
+        using (var setup = new InProcessGitFunnel.Scope(realOnly: false, preserveCensusLaunches: false))
+        {
+            Git(f.SecondaryWorktree, "add", "later.txt");
+            Git(f.SecondaryWorktree, "commit", "-m", "Later candidate work");
+            Assert.Empty(launches.Commands);
+            Assert.Empty(setup.Launched);
+        }
         var later = FixtureRefFileReader.Read(f.SecondaryWorktree, "HEAD");
 
         var result = Repair(f).Run(f.Goal);

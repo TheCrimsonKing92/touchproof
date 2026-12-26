@@ -51,6 +51,7 @@ internal static class InProcessGitFunnel
     internal static Scope Observe(bool realOnly = false) => new(realOnly);
     internal static IDisposable PreserveCensusLaunches() => new Scope(realOnly: false, preserveCensusLaunches: true);
     internal static IDisposable ServeAcceptanceHomeAdd() => new Scope(realOnly: false, preserveCensusLaunches: false);
+    internal static IDisposable ServeAcceptanceFixtureSetup() => new Scope(realOnly: false, preserveCensusLaunches: false);
     internal static IDisposable RecordTo(string path) => new Scope(realOnly: false, recordingOverride: path);
 
     internal sealed class Scope : IDisposable
