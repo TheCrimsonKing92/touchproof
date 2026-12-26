@@ -5,7 +5,7 @@ namespace Mcg.AgentOrchestrator.Core;
 
 internal static class PlannerScopeGrantFormatRevision
 {
-    private const string Prefix = "Planner scope_grant format revision: ";
+    private const string RevisionLabel = "Planner scope_grant format revision";
 
     internal static string Identity(TaskId taskId, HumanInputDirective directive)
     {
@@ -20,16 +20,16 @@ internal static class PlannerScopeGrantFormatRevision
         // Only the first line is metadata. Proposal text can contain arbitrary lines.
         foreach (var entry in goal.Timeline)
         {
-            if (entry.TaskId != task.Id || entry.Kind != ProgressKind.TaskRetried ||
-                !entry.Message.StartsWith(Prefix, StringComparison.Ordinal))
+            if (entry.TaskId != task.Id || entry.Kind != ProgressKind.TaskRetried)
                 continue;
 
-            var identities = entry.Message[Prefix.Length..].Split('\n', 2)[0];
-            if (identities.Split(' ').Any(formats.ContainsKey))
+            using var reader = new StringReader(entry.Message);
+            var header = reader.ReadLine()?.Split(": ", 2, StringSplitOptions.None);
+            if (header is [RevisionLabel, var identities] && identities.Split(' ').Any(formats.ContainsKey))
                 return false;
         }
 
-        var feedback = new StringBuilder(Prefix).AppendJoin(' ', formats.Keys);
+        var feedback = new StringBuilder(RevisionLabel).Append(": ").AppendJoin(' ', formats.Keys);
         foreach (var directive in formats.Values)
         {
             feedback.Append("\nCriterion index: ").Append(directive.AmendmentCriterionIndex)
