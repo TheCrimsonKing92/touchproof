@@ -145,7 +145,11 @@ public sealed class ConductorBatchLoopTestsTrainReceiptPreAdmissionLanding : Acc
             Assert.Same(fixture.Goals, admission.Eligible);
             Assert.Same(candidates, admission.Candidates);
             Assert.Empty(results);
-            Assert.Contains($"receipt={fixture.Receipt.ReceiptId} reason=DrainAdmissionOnly", Assert.Single(lines));
+            Assert.Contains($"receipt={fixture.Receipt.ReceiptId} reason=DrainAdmissionOnly",
+                Assert.Single(lines, line => line.StartsWith("TRAIN_RECEIPT_DECLINED ", StringComparison.Ordinal)));
+            Assert.Equal(fixture.Receipt.Identity.Members.Select(member => member.GoalId.Value[..8]),
+                lines.Where(line => line.StartsWith("TRAIN_RECEIPT_MEMBER_REFUSED ", StringComparison.Ordinal))
+                    .Select(line => ConductProgressEventClassifier.TryClassify(line, out _, out var goal) ? goal : null));
             Assert.All(fixture.Goals, goal => Assert.Equal(GoalStatus.Verified, goal.Status));
             Assert.Equal(1, fixture.Verifier.RunCount);
         }

@@ -65,6 +65,13 @@ public sealed class ConductEventOperatorClassifierTests
     [InlineData("unknown", "result=failed kind=ask-owner")]
     [InlineData("train-receipt-held", "TRAIN_RECEIPT_HELD_EXTRA")]
     [InlineData("train-receipt-released", "TRAIN_RECEIPT_RELEASED_EXTRA")]
+    [InlineData("train-receipt-expired", "TRAIN_RECEIPT_EXPIRED_EXTRA")]
+    [InlineData("train-receipt-member-refused", "TRAIN_RECEIPT_MEMBER_REFUSED_EXTRA")]
+    [InlineData("train-receipt-expired", "prefix TRAIN_RECEIPT_EXPIRED train=t")]
+    [InlineData("train-receipt-member-refused", " TRAIN_RECEIPT_MEMBER_REFUSED goal=12345678")]
+    [InlineData("train-receipt-declined", "TRAIN_RECEIPT_DECLINED tick=1")]
+    [InlineData("other", "TRAIN_RECEIPT_EXPIRED train=t")]
+    [InlineData("other", "TRAIN_RECEIPT_MEMBER_REFUSED goal=12345678")]
     [InlineData("other", "TRAIN_RECEIPT_HELD tick=1")]
     [InlineData("other", "TRAIN_RECEIPT_RELEASED reason=hold-limit")]
     [InlineData("judge-panel", "PANEL_CASE_EXTRA result=completed")]
@@ -76,6 +83,20 @@ public sealed class ConductEventOperatorClassifierTests
     public void Classify_NearMiss_ReturnsNone(string eventKind, string detail)
     {
         Assert.Null(ConductEventOperatorClassifier.Classify(eventKind, detail));
+    }
+
+    [Theory]
+    [InlineData("TRAIN_RECEIPT_DECLINED tick=1 reason=UnresolvedMain goal=abcdef12", "train-receipt-declined", null)]
+    [InlineData("TRAIN_RECEIPT_EXPIRED train=t lastDecline=UnresolvedMain goal=abcdef12", "train-receipt-expired", null)]
+    [InlineData("TRAIN_RECEIPT_MEMBER_REFUSED tick=1 goal=12345678 reason=UnresolvedMain goal=abcdef12", "train-receipt-member-refused", "12345678")]
+    [InlineData("TRAIN_RECEIPT_EXPIRED_EXTRA", "", null)]
+    [InlineData("prefix TRAIN_RECEIPT_MEMBER_REFUSED", "", null)]
+    [InlineData(" TRAIN_RECEIPT_DECLINED", "", null)]
+    public void ProgressClassifier_TrainReceiptHeads_MapKindAndGoal(string line, string expectedKind, string? expectedGoal)
+    {
+        Assert.Equal(expectedKind.Length > 0, ConductProgressEventClassifier.TryClassify(line, out var kind, out var goalId));
+        Assert.Equal(expectedKind, kind);
+        Assert.Equal(expectedGoal, goalId);
     }
 
     [Theory]
@@ -92,6 +113,8 @@ public sealed class ConductEventOperatorClassifierTests
     [InlineData("acceptance-cohort", "ACCEPTANCE_COHORT_RECONCILED_DEAD", "outcome")]
     [InlineData("acceptance-cohort", "ACCEPTANCE_COHORT_CHILD_COMPLETED", "outcome")]
     [InlineData("goal-escalation", "", "decision")]
+    [InlineData("train-receipt-expired", "TRAIN_RECEIPT_EXPIRED train=t receipt=r", "decision")]
+    [InlineData("train-receipt-member-refused", "TRAIN_RECEIPT_MEMBER_REFUSED goal=12345678 reason=MemberNotReady", "decision")]
     [InlineData("train-receipt-held", "TRAIN_RECEIPT_HELD tick=1 train=t receipt=r member=m reason=x heldTicks=1", "decision")]
     [InlineData("train-receipt-released", "TRAIN_RECEIPT_RELEASED train=t receipt=r reason=hold-limit", "decision")]
     [InlineData("goal-stalled", "", "decision")]

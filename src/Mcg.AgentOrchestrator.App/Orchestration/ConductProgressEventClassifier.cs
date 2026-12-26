@@ -59,6 +59,9 @@ internal static class ConductProgressEventClassifier
             "TRAIN_RECEIPT_REVALIDATE" => "train-receipt-revalidate",
             "TRAIN_RECEIPT_HELD" => "train-receipt-held",
             "TRAIN_RECEIPT_RELEASED" => "train-receipt-released",
+            "TRAIN_RECEIPT_DECLINED" when line.StartsWith(head, StringComparison.Ordinal) => "train-receipt-declined",
+            "TRAIN_RECEIPT_EXPIRED" when line.StartsWith(head, StringComparison.Ordinal) => "train-receipt-expired",
+            "TRAIN_RECEIPT_MEMBER_REFUSED" when line.StartsWith(head, StringComparison.Ordinal) => "train-receipt-member-refused",
             "ACCEPTANCE_COHORT" => "acceptance-cohort",
             "ACCEPTANCE_COHORT_ENTRY" => "acceptance-cohort",
             "ACCEPTANCE_COHORT_EXIT" => "acceptance-cohort",
@@ -84,6 +87,9 @@ internal static class ConductProgressEventClassifier
             _ => string.Empty
         };
 
+        // Decline facts can mention a goal even on a train-level event.
+        if (kind is "train-receipt-declined" or "train-receipt-expired")
+            goalId = null;
         return kind.Length > 0;
     }
 

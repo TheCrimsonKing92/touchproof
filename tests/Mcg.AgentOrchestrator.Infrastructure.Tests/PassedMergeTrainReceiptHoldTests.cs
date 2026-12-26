@@ -603,6 +603,24 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
     }
 
     [Fact]
+    public void ReceiptDecline_MemberNotReady_RefusesEachMemberBeforeAdmission()
+    {
+        var fixture = new MemoryFixture(memberCount: 2) { Blocked = true };
+        var lines = fixture.Tick(1).Progress;
+        var receipt = fixture.Receipt;
+        var facts = $"reason=MemberNotReady member={fixture.Goals[^1].Id.Value[..8]} readiness=OwnerReviewHold moved=none release=none";
+        var declined = Assert.Single(fixture.EventLines("TRAIN_RECEIPT_DECLINED"));
+        Assert.EndsWith(facts, declined);
+        var refusals = fixture.EventLines("TRAIN_RECEIPT_MEMBER_REFUSED");
+        Assert.Equal(receipt.Identity.Members.Select(member =>
+            $"TRAIN_RECEIPT_MEMBER_REFUSED tick=1 train={receipt.Identity.Value} receipt={receipt.ReceiptId} " +
+            $"goal={member.GoalId.Value[..8]} {facts}"), refusals);
+        var firstAdmission = lines.FindIndex(line => line.StartsWith("ADMISSION ", StringComparison.Ordinal));
+        Assert.True(firstAdmission > lines.IndexOf(declined) + refusals.Length);
+        Assert.Equal(refusals, lines.Skip(lines.IndexOf(declined) + 1).Take(refusals.Length));
+    }
+
+    [Fact]
     public void ReceiptDecline_UnresolvedMain_ReportsReceiptAndGoal()
     {
         var fixture = new MemoryFixture { MissingMain = true };
@@ -673,7 +691,8 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
         {
             var lines = new List<string>();
             PassedMergeTrainReceiptAdmission.DeclineWaiting(store, holds, senior, drainAdmissionOnly: false, tick, lines, (line, list) => list.Add(line));
-            Assert.Equal(2, lines.Count);
+            Assert.Equal(2, lines.Count(line => line.StartsWith("TRAIN_RECEIPT_DECLINED ", StringComparison.Ordinal)));
+            Assert.Equal(2 * identity.Members.Count, lines.Count(line => line.StartsWith("TRAIN_RECEIPT_MEMBER_REFUSED ", StringComparison.Ordinal)));
             foreach (var receipt in new[] { fixture.Receipt, second })
                 Assert.Contains(lines, line => line.StartsWith($"TRAIN_RECEIPT_DECLINED tick={tick} ", StringComparison.Ordinal) &&
                     line.Contains($"receipt={receipt.ReceiptId} reason=SeniorityBlock senior={senior.Value[..8]}", StringComparison.Ordinal));
@@ -717,6 +736,14 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
         Assert.Equal(MergeTrainInvalidationReason.UnusedPassedExpired, store.TryReadInvalidation(receipt.Identity.Value)?.Reason);
         Assert.Single(events, line => line.StartsWith($"TRAIN_RECEIPT_EXPIRED train={receipt.Identity.Value} " +
             $"receipt={receipt.ReceiptId} invalidation=UnusedPassedExpired lastDecline={expected}", StringComparison.Ordinal));
+        var expiry = events.FindIndex(line => line.StartsWith(
+            $"TRAIN_RECEIPT_EXPIRED train={receipt.Identity.Value} ", StringComparison.Ordinal));
+        var refusals = receipt.Identity.Members.Select(member =>
+            $"TRAIN_RECEIPT_MEMBER_REFUSED train={receipt.Identity.Value} receipt={receipt.ReceiptId} " +
+            $"goal={member.GoalId.Value[..8]} reason=UnusedPassedExpired lastDecline={expected}").ToArray();
+        Assert.Equal(refusals, events.Skip(expiry + 1).Take(refusals.Length));
+        Assert.Equal(refusals, events.Where(line => line.StartsWith(
+            $"TRAIN_RECEIPT_MEMBER_REFUSED train={receipt.Identity.Value} ", StringComparison.Ordinal)));
         holds.BeginPass();
         holds.Reconcile(store, [], [], events.Add);
         Assert.Empty(store.ReadWaitingPassedReceipts());
@@ -750,9 +777,9 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
         private readonly List<string> _events = [];
         private readonly HashSet<string> _reportedStale = [];
 
-        internal MemoryFixture(bool includeOutsider = false)
+        internal MemoryFixture(bool includeOutsider = false, int memberCount = 3)
         {
-            Goals = Enumerable.Range(0, 3).Select(index =>
+            Goals = Enumerable.Range(0, memberCount).Select(index =>
                 CreateCompletedGoal(Kernel, $"Memory receipt member {index}", "in-memory")).ToArray();
             if (includeOutsider)
                 Outsider = CreateCompletedGoal(Kernel, "Memory non-member", "in-memory");
@@ -775,7 +802,7 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
                 MergeTrainGateOutcome.Passed, DateTimeOffset.UnixEpoch, 0, [], 0, []);
         }
 
-        internal GateReadyCandidateProjectionResult Project(Goal goal) => MissingMain || (Blocked && goal.Id == Goals[2].Id)
+        internal GateReadyCandidateProjectionResult Project(Goal goal) => MissingMain || (Blocked && goal.Id == Goals[^1].Id)
             ? new GateReadyCandidateProjectionResult.Excluded(GateReadyCandidateExclusionReason.OwnerReviewHold)
             : new GateReadyCandidateProjectionResult.Ready(new GateReadyCandidateProjection(
                 goal.Id, GoalLifecycleState.Verified, GateReadyVerificationState.Satisfied,

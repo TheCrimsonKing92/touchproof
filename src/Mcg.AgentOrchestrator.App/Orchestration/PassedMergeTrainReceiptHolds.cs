@@ -116,11 +116,15 @@ internal sealed class PassedMergeTrainReceiptHolds
         _ledger.ApplyToAll(new MergeTrainReceiptTransitions.EndPass(), _utcNow());
     }
 
-    internal string RecordDecline(MergeTrainReceipt receipt, PassedMergeTrainReceiptSelector.Decline decline, int tick)
+    internal void RecordDecline(MergeTrainReceipt receipt, PassedMergeTrainReceiptSelector.Decline decline,
+        int tick, Action<string> report)
     {
         _lastDeclines[MergeTrainAcceptanceStore.GenerationOf(receipt)] = decline;
-        return $"TRAIN_RECEIPT_DECLINED tick={tick} train={receipt.Identity.Value} receipt={receipt.ReceiptId} " +
-            $"reason={decline.Reason} {decline.Facts}";
+        report($"TRAIN_RECEIPT_DECLINED tick={tick} train={receipt.Identity.Value} receipt={receipt.ReceiptId} " +
+            $"reason={decline.Reason} {decline.Facts}");
+        foreach (var member in receipt.Identity.Members)
+            report($"TRAIN_RECEIPT_MEMBER_REFUSED tick={tick} train={receipt.Identity.Value} receipt={receipt.ReceiptId} " +
+                $"goal={member.GoalId.Value[..8]} reason={decline.Reason} {decline.Facts}");
     }
 
     internal void Reconcile(MergeTrainAcceptanceStore store, IReadOnlyList<MergeTrainReceipt> pending,
@@ -129,12 +133,15 @@ internal sealed class PassedMergeTrainReceiptHolds
         var active = _ledger.Active.Concat(pending.Select(MergeTrainAcceptanceStore.GenerationOf)).ToHashSet();
         var (stillWaiting, prepared, expired) = store.ReconcilePassedReceipts(_pass, active);
         var now = _utcNow();
-        foreach (var (train, generation) in expired)
+        foreach (var (train, generation, members) in expired)
         {
             var reason = _lastDeclines.TryGetValue(generation, out var last)
                 ? $"{last.Reason} {last.Facts}" : "\"no decline recorded\"";
             reportExpiry?.Invoke($"TRAIN_RECEIPT_EXPIRED train={train} receipt={generation.ReceiptId} " +
                 $"invalidation=UnusedPassedExpired lastDecline={reason}");
+            foreach (var member in members)
+                reportExpiry?.Invoke($"TRAIN_RECEIPT_MEMBER_REFUSED train={train} receipt={generation.ReceiptId} " +
+                    $"goal={member.Value[..8]} reason=UnusedPassedExpired lastDecline={reason}");
         }
         var retained = stillWaiting.Concat(prepared).ToHashSet();
         foreach (var generation in _lastDeclines.Keys.Where(key => !retained.Contains(key)).ToArray())

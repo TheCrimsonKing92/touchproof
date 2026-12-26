@@ -415,7 +415,7 @@ public sealed class MergeTrainAcceptanceStore
     }
 
     internal (IReadOnlySet<Generation> Waiting, IReadOnlyList<Generation> Prepared,
-        IReadOnlyList<(string Train, Generation Generation)> Expired) ReconcilePassedReceipts(
+        IReadOnlyList<(string Train, Generation Generation, GoalId[] Members)> Expired) ReconcilePassedReceipts(
         Guid pass, IReadOnlySet<Generation> activeHolds)
     {
         using var connection = Open();
@@ -442,7 +442,7 @@ public sealed class MergeTrainAcceptanceStore
                     waiting.Add((reader.GetString(0), dto));
             }
         }
-        var expired = new List<(string, Generation)>();
+        var expired = new List<(string, Generation, GoalId[])>();
         var stillWaiting = new HashSet<Generation>();
         var now = _clock.GetUtcNow();
         foreach (var (train, dto) in waiting)
@@ -453,7 +453,7 @@ public sealed class MergeTrainAcceptanceStore
             WriteDisposition(connection, transaction, train, dto, decision, now);
             if (decision.State.Stage == Stage.Passed) stillWaiting.Add(generation);
             if (decision.Invalidation == MergeTrainInvalidationReason.UnusedPassedExpired)
-                expired.Add((train, generation));
+                expired.Add((train, generation, dto.Members.Select(member => member.GoalId).ToArray()));
         }
         transaction.Commit();
         return (stillWaiting, prepared, expired);

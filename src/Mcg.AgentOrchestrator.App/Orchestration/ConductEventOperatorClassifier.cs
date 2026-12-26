@@ -25,6 +25,8 @@ internal static class ConductEventOperatorClassifier
         {
             "train-receipt-held" when StartsWithToken("TRAIN_RECEIPT_HELD") => Decision,
             "train-receipt-released" when StartsWithToken("TRAIN_RECEIPT_RELEASED") => Decision,
+            "train-receipt-expired" when StartsWithToken("TRAIN_RECEIPT_EXPIRED") => Decision,
+            "train-receipt-member-refused" when StartsWithToken("TRAIN_RECEIPT_MEMBER_REFUSED") => Decision,
             "rebase-automerge" when StartsWithToken("REBASE_CONFLICT_AUTOMERGE") && HasToken("result=merged") && !HasToken("result=refused") => Outcome,
             "rebase-automerge" when StartsWithToken("REBASE_CONFLICT_AUTOMERGE") && HasToken("result=refused") && !HasToken("result=merged") => Decision,
             "cohort-attribution-retracted" when StartsWithToken("COHORT_ATTRIBUTION_RETRACTED") => Decision,

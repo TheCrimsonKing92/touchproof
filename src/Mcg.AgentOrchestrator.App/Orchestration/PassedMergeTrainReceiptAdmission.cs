@@ -40,7 +40,7 @@ internal static class PassedMergeTrainReceiptAdmission
         }
         foreach (var receipt in waiting)
             if (addressed?.Contains(receipt.ReceiptId) != true)
-                recordProgress(holds.RecordDecline(receipt, decline, tick), changedGoalLines);
+                holds.RecordDecline(receipt, decline, tick, line => recordProgress(line, changedGoalLines));
     }
 
     // The admission policy owns holds; the driver owns external observation and landing.
@@ -126,7 +126,7 @@ internal static class PassedMergeTrainReceiptAdmission
         void Declined(MergeTrainReceipt receipt, Decline decline)
         {
             addressed?.Add(receipt.ReceiptId);
-            recordProgress(holds.RecordDecline(receipt, decline, tick), changedGoalLines);
+            holds.RecordDecline(receipt, decline, tick, line => recordProgress(line, changedGoalLines));
         }
 
         void ReportStale(MergeTrainReceipt receipt, string moved)
@@ -250,6 +250,8 @@ internal static class PassedMergeTrainReceiptAdmission
             }
         }
         holds.EndPass();
+        // The seniority sweep can still decline waiting receipts after expiry reconciliation.
+        var admissions = new List<string>();
         foreach (var goal in eligible.Where(goal => goal.Id != senior && heldMembers.ContainsKey(goal.Id) &&
                      !results.ContainsKey(goal.Id.Value)))
         {
@@ -258,8 +260,7 @@ internal static class PassedMergeTrainReceiptAdmission
                 $"train={receipt.Identity.Value} receipt={receipt.ReceiptId}";
             results[goal.Id.Value] = new ParallelLandingOutcome(
                 heldResult(goal, reason), SlotIndex: null);
-            recordProgress(
-                $"ADMISSION tick={tick} result=held {reason} goal={goal.Id.Value[..8]}", changedGoalLines);
+            admissions.Add($"ADMISSION tick={tick} result=held {reason} goal={goal.Id.Value[..8]}");
         }
         var activePendingLandings = holds.PendingLandings.Active.ToArray();
         if (operations.ReceiptStore is { } store)
@@ -276,14 +277,15 @@ internal static class PassedMergeTrainReceiptAdmission
             var goal = eligible.Single(goal => goal.Id == decision.GoalId);
             results[goal.Id.Value] = new ParallelLandingOutcome(
                 heldResult(goal, decision.Reason), SlotIndex: null);
-            recordProgress(
-                $"ADMISSION tick={tick} result=held reason=PendingLanding train={decision.Receipt.Identity.Value} " +
-                $"receipt={decision.Receipt.ReceiptId} goal={goal.Id.Value[..8]}", changedGoalLines);
+            admissions.Add($"ADMISSION tick={tick} result=held reason=PendingLanding train={decision.Receipt.Identity.Value} " +
+                $"receipt={decision.Receipt.ReceiptId} goal={goal.Id.Value[..8]}");
         }
         holds.PendingLandings.EndPass();
         // Only receipts outside this pass still need a seniority decline.
         if (senior is not null)
             DeclineWaiting(operations.ReceiptStore, holds, senior, false, tick, changedGoalLines, recordProgress, addressed);
+        foreach (var line in admissions)
+            recordProgress(line, changedGoalLines);
         return ExcludeResults(eligible, candidates, results);
     }
 
