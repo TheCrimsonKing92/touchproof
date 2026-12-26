@@ -433,17 +433,37 @@ internal static partial class SoloAcceptanceFailureReceiptReader
         var arms = result.Arms?.Where(item => item.Arm == arm).ToArray();
         if (arms is [{ Checks: [var executed] }] && executed.LaneToolResolution?.MissingTool is { } missingTool)
             return new("unresolved", $"Acceptance lane environment cannot resolve {missingTool}.", []);
-        if (!result.Accepted || result.Request != finding.Request || arms is not { Length: 1 } || arms[0].Sha != revision ||
-            !arms[0].Accepted || arms[0].Disposition != (arms[0].Passed
-                ? FindingEvidenceArmDisposition.Green : FindingEvidenceArmDisposition.Red))
-            return new("unresolved", "The verifier did not execute a conclusive selection on " + revision +
+        SoloRepairCheckReceipt Inconclusive(string reason) =>
+            new("unresolved", $"The verifier did not execute a conclusive selection on {revision}: {reason}" +
                 DescribeInconclusiveSelection(finding, result, arm, arms), []);
-        var check = arms[0].Checks is [var selected] ? selected : null;
-        if (check is null || check.LaneToolResolution is not { MissingTool: null } ||
-            !Usable(check) || check.Advisory || check.TestResultIsExplicitCrossAttemptReuse ||
-            (finding.BaselineCheck is not null && !RepairCheckNameMatches(finding, check.Name)) ||
-            check.TestResultPaths is not { Count: > 0 } paths)
-            return new("unresolved", "The executed selection or its result artifacts are unavailable.", []);
+
+        if (!result.Accepted)
+            return Inconclusive("the focused result was not accepted");
+        if (result.Request != finding.Request)
+            return Inconclusive("the result request does not match the finding request");
+        if (arms is not { Length: 1 })
+            return Inconclusive($"expected one {arm} arm, received {arms?.Length ?? 0}");
+        if (arms[0].Sha != revision)
+            return Inconclusive($"the {arm} arm revision {arms[0].Sha ?? "(unavailable)"} does not match the requested revision");
+        if (!arms[0].Accepted)
+            return Inconclusive($"the {arm} arm was not accepted");
+        if (arms[0].Disposition != (arms[0].Passed ? FindingEvidenceArmDisposition.Green : FindingEvidenceArmDisposition.Red))
+            return Inconclusive($"the {arm} arm disposition does not match its pass status");
+
+        if (arms[0].Checks is not [var check] || check is null)
+            return Inconclusive($"expected one executed check on the {arm} arm");
+        if (check.LaneToolResolution is not { MissingTool: null })
+            return Inconclusive("lane tool resolution was not recorded");
+        if (!Usable(check))
+            return Inconclusive(DescribeUnusableCheck(check));
+        if (check.Advisory)
+            return Inconclusive("the check was advisory");
+        if (check.TestResultIsExplicitCrossAttemptReuse)
+            return Inconclusive("the check reused results from another attempt");
+        if (finding.BaselineCheck is not null && !RepairCheckNameMatches(finding, check.Name))
+            return Inconclusive($"check name {check.Name} does not match {finding.BaselineCheck}");
+        if (check.TestResultPaths is not { Count: > 0 } paths)
+            return Inconclusive("the check returned no result artifacts");
         if (!MatchesRepairProject(finding.Project, check.TestProjectPath))
             return new("unresolved", "The focused execution does not identify the original test project.", []);
 
@@ -477,8 +497,28 @@ internal static partial class SoloAcceptanceFailureReceiptReader
         }
         identityNotReproduced = partitionBaselineRows &&
             IsConclusivePassWithoutIdentity(arms[0], check, rows, finding.Identity);
-        return new("unresolved", "The verifier did not produce a unique executed row for the original identity." +
-            DescribeExecutedRows(result.Request, rows), artifacts);
+        var reason = exact?.Value.Outcome switch
+        {
+            null => "The verifier did not produce a unique executed row for the original identity.",
+            _ when arms[0].Passed != check.Passed => "The arm and check disagree on the outcome.",
+            "Passed" when check.Passed => "Another executed row failed despite the passing check.",
+            "Failed" when !check.Passed => "The original failure could not be attributed to the check.",
+            var outcome => $"The original row outcome {outcome} conflicts with the check outcome."
+        };
+        return new("unresolved", reason + DescribeExecutedRows(result.Request, rows), artifacts);
+    }
+
+    private static string DescribeUnusableCheck(AcceptanceCheckResult check)
+    {
+        if (check.FailureCauseEvidence?.Cause is not (null or AcceptanceFailureCause.NotClassified))
+            return $"the check reported failure cause {check.FailureCauseEvidence.Cause}";
+        if (check.FailureClassification is not (null or AcceptanceShardCompletionPredicates.FailingTrx))
+            return $"the check reported failure classification {check.FailureClassification}";
+        if (check.ExecutedTestCount is not > 0)
+            return "the check recorded no executed tests";
+        if (check.CompletionDecision?.TimedOut == true)
+            return "the check timed out";
+        return $"the check exit code {check.ExitCode?.ToString() ?? "(unavailable)"} conflicts with Passed={check.Passed}";
     }
 
     private static string DescribeInconclusiveSelection(SoloRepairFinding finding, FocusedEvidenceRunResult result,
@@ -559,8 +599,11 @@ internal static partial class SoloAcceptanceFailureReceiptReader
             return new("unresolved", $"{SoloBaselineRepairStore.CandidateDidNotConfirm(candidateSha, candidate.Detail)} {rejection}",
                 baseline.Artifacts, candidate.Artifacts);
         }
-        if (candidate.Outcome != "failed" || result.Passed)
+        if (candidate.Outcome != "failed")
             return new("unresolved", SoloBaselineRepairStore.CandidateDidNotConfirm(candidateSha, candidate.Detail),
+                baseline.Artifacts, candidate.Artifacts);
+        if (result.Passed)
+            return new("unresolved", "The candidate check failed while the focused result reported a pass.",
                 baseline.Artifacts, candidate.Artifacts);
         return baseline with
         {

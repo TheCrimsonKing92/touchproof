@@ -62,6 +62,102 @@ public sealed class SoloRepairCheckAttemptTests
         Assert.Equal(expected, ConductorAutonomyPolicy.DefaultMaxConcurrentSoloRepairChecks(logicalCores));
     }
 
+    [Fact]
+    public void ReadRepairAttribution_MovedPairHostBoundExactCandidatePass_IsTerminal()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        const string identity = "Mcg.AgentOrchestrator.Infrastructure.Tests.DisposableTrialRootNegativeControlTests." +
+            "CloneSourceRepositoryWriteIsDeniedAndByteIdenticalAfterward";
+        var finding = SoloRepairReplayTests.Finding() with
+        {
+            Identity = identity,
+            Check = "ProcessSpawningHostBound 1",
+            BaselineCheck = "ProcessSpawningHostBound 1",
+            Project = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj",
+            Request = $"Mcg.AgentOrchestrator.Infrastructure.Tests: FullyQualifiedName~{identity}",
+            CandidateArtifacts = []
+        };
+        var movedCandidate = new string('c', 40);
+        var movedMain = new string('d', 40);
+        var candidate = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, finding, movedCandidate,
+            FindingEvidenceArm.Candidate, identity);
+        var baseline = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, finding, movedMain,
+            FindingEvidenceArm.Baseline, identity);
+        var result = new FocusedEvidenceRunResult(finding.Request!, true, true, "focused test receipt",
+            candidate.Checks, Arms: [candidate, baseline]);
+
+        var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result,
+            movedCandidate, movedMain, finding, fixture.Root);
+
+        Assert.Equal("passed", receipt.Outcome);
+        Assert.Equal(SoloBaselineRepairStore.ExactIdentityPassed, receipt.Detail);
+        Assert.True(receipt.LaneEnvironmentVerified);
+        Assert.True(File.Exists(Assert.Single(receipt.CandidateArtifacts!).Path));
+
+        var rejected = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result with
+        {
+            Arms = [candidate with { Accepted = false }, baseline]
+        }, movedCandidate, movedMain, finding, fixture.Root);
+        Assert.Equal("unresolved", rejected.Outcome);
+        Assert.Contains("Candidate arm was not accepted", rejected.Detail, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("result", "the focused result was not accepted")]
+    [InlineData("request", "the result request does not match the finding request")]
+    [InlineData("count", "expected one Candidate arm, received 0")]
+    [InlineData("revision", "the Candidate arm revision other does not match the requested revision")]
+    [InlineData("accepted", "the Candidate arm was not accepted")]
+    [InlineData("disposition", "the Candidate arm disposition does not match its pass status")]
+    [InlineData("checks", "expected one executed check on the Candidate arm")]
+    [InlineData("tools", "lane tool resolution was not recorded")]
+    [InlineData("execution", "the check recorded no executed tests")]
+    [InlineData("advisory", "the check was advisory")]
+    [InlineData("reuse", "the check reused results from another attempt")]
+    [InlineData("name", "check name other does not match")]
+    [InlineData("artifacts", "the check returned no result artifacts")]
+    [InlineData("multiple", "the focused result was not accepted")]
+    public void ReadRepairCheck_InconclusiveSelection_NamesEachFailedCondition(string scenario, string reason)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = SoloRepairReplayTests.Finding();
+        var arm = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, finding, finding.Candidate,
+            FindingEvidenceArm.Candidate, finding.Identity);
+        var check = Assert.Single(arm.Checks);
+        check = scenario switch
+        {
+            "tools" => check with { LaneToolResolution = null },
+            "execution" => check with { ExecutedTestCount = 0 },
+            "advisory" => check with { Advisory = true },
+            "reuse" => check with { TestResultIsExplicitCrossAttemptReuse = true },
+            "name" => check with { Name = "other" },
+            "artifacts" => check with { TestResultPaths = [] },
+            _ => check
+        };
+        arm = arm with { Checks = [check] };
+        var result = new FocusedEvidenceRunResult(finding.Request!, true, true, "focused test receipt", [check], Arms: [arm]);
+        result = scenario switch
+        {
+            "result" => result with { Accepted = false },
+            "request" => result with { Request = "other" },
+            "count" => result with { Arms = [] },
+            "revision" => result with { Arms = [arm with { Sha = "other" }] },
+            "accepted" => result with { Arms = [arm with { Accepted = false }] },
+            "disposition" => result with { Arms = [arm with { Disposition = FindingEvidenceArmDisposition.Red }] },
+            "checks" => result with { Arms = [arm with { Checks = [] }] },
+            "multiple" => result with { Accepted = false, Request = "other", Arms = [] },
+            _ => result
+        };
+
+        var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairCheck(result, FindingEvidenceArm.Candidate,
+            finding.Candidate, finding, fixture.Root);
+
+        Assert.Equal("unresolved", receipt.Outcome);
+        if (scenario == "name") reason += " " + finding.BaselineCheck;
+        Assert.StartsWith($"The verifier did not execute a conclusive selection on {finding.Candidate}: {reason}. Finding request: ",
+            receipt.Detail);
+    }
+
     [Theory]
     [InlineData(false, false, "inherited")]
     [InlineData(false, true, "passed")]
@@ -133,7 +229,7 @@ public sealed class SoloRepairCheckAttemptTests
     [Theory]
     [InlineData("identity-failed", "inherited", null)]
     [InlineData("sibling-failed", "unresolved", "did not produce a unique executed row")]
-    [InlineData("zero-executed", "unresolved", "selection or its result artifacts are unavailable")]
+    [InlineData("zero-executed", "unresolved", "the check recorded no executed tests")]
     [InlineData("other-revision", "unresolved", "does not match the requested revision")]
     [InlineData("ambiguous-identity", "unresolved", "did not produce a unique executed row")]
     [InlineData("alternate-definition-matches", "unresolved", "did not produce a unique executed row")]

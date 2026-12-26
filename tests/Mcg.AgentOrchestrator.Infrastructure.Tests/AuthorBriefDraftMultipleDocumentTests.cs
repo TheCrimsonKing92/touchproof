@@ -124,6 +124,35 @@ public sealed class AuthorBriefDraftMultipleDocumentTests
             .Select(round => round.GetProperty("round").GetInt32()));
     }
 
+    [Theory]
+    [InlineData(Pair)]
+    [InlineData("{")]
+    public void Unparseable_replacement_preserves_first_conflict(string replacement)
+    {
+        using var fixture = new CliAuthorDraftCommandTests.Fixture();
+        var outcome = Run(fixture, [], Pair, replacement);
+        Assert.Equal("failed", outcome.Kind);
+        Assert.Equal("multiple-draft-documents", outcome.DraftRejection);
+    }
+
+    [Fact]
+    public void Valid_replacement_clears_conflict()
+    {
+        using var fixture = new CliAuthorDraftCommandTests.Fixture();
+        var outcome = Run(fixture, [], Pair, Draft(Valid));
+        Assert.Equal("draft", outcome.Kind);
+        Assert.Null(outcome.DraftRejection);
+    }
+
+    [Fact]
+    public void Truncated_document_has_no_conflict()
+    {
+        using var fixture = new CliAuthorDraftCommandTests.Fixture();
+        var outcome = Run(fixture, [], Draft(Valid)[..^1]);
+        Assert.Equal("failed", outcome.Kind);
+        Assert.Null(outcome.DraftRejection);
+    }
+
     private static AuthorBriefDraftOutcome Run(CliAuthorDraftCommandTests.Fixture fixture,
         List<WorkerProcessRunRequest> requests, params string[] responses) =>
         AuthorBriefDraftService.Run(fixture.Item.Id, fixture.Workspace, new((request, _) =>

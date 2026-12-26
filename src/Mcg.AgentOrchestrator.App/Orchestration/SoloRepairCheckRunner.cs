@@ -463,6 +463,7 @@ internal static class SoloRepairCheckRunner
         {
             absence = null;
             List<SoloAcceptanceArtifact>? absenceArtifacts = detectBaselineRowAbsence ? [] : null;
+            var skipped = new List<string>();
             SoloRepairCheckReceipt? failure = null;
             foreach (var check in failed.Length > 0 ? failed : mapped)
             {
@@ -477,6 +478,8 @@ internal static class SoloRepairCheckRunner
                     out var identityNotReproduced, detectBaselineRowAbsence);
                 if (receipt.Outcome == "failed") return receipt;
                 if (receipt.Outcome == "passed" && allMappedChecksReturned) return receipt;
+                var reason = receipt.Outcome == "passed" ? "some mapped checks were missing" : receipt.Detail;
+                skipped.Add($"{check.Name ?? "(unavailable)"}: {reason}");
                 if (absenceArtifacts is not null)
                 {
                     if (!identityNotReproduced)
@@ -491,7 +494,9 @@ internal static class SoloRepairCheckRunner
             }
 
             absence = absenceArtifacts?.Distinct().ToArray();
-            return failure ?? new("unresolved", "The focused batch did not execute a conclusive check for the original selection on " + revision, []);
+            if (failure is not null) return failure;
+            var detail = skipped.Count == 0 ? "no mapped check was returned" : string.Join("; ", skipped);
+            return new("unresolved", $"The focused batch did not execute a conclusive check for the original selection on {revision}: {detail}", []);
         }
     }
 

@@ -7,7 +7,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed record AuthorBriefDraftOutcome(string Kind, int ExitCode, string? MainHead,
     string? DraftPath, string? ReceiptPath, IReadOnlyList<AuthorBriefDraftCheck> Checks, string? Failure = null,
-    string? HeldMainHead = null, string? FailureKind = null, AuthorDraftTrackedEdits? TrackedEdits = null);
+    string? HeldMainHead = null, string? FailureKind = null, AuthorDraftTrackedEdits? TrackedEdits = null,
+    string? DraftRejection = null);
 
 internal static class AuthorBriefDraftService
 {
@@ -24,6 +25,7 @@ internal static class AuthorBriefDraftService
         string? heldMainHead = null;
         string? failureKind = null;
         AuthorDraftTrackedEdits? trackedEdits = null;
+        string? draftRejection = null;
         var processSeamEntered = false;
         int? exitCode = null;
         string? model = null;
@@ -128,6 +130,8 @@ internal static class AuthorBriefDraftService
             if (result is null)
             {
                 kind = "unparseable";
+                if (rejectionReason == AuthorBriefDraftResultParser.MultipleDraftDocuments)
+                    draftRejection = rejectionReason;
                 if (roundCount == 2)
                     rounds.Add(new(roundCount, false, null, kind, "Author did not return one valid draft or stale JSON object."));
                 try
@@ -207,7 +211,8 @@ internal static class AuthorBriefDraftService
 
         AuthorBriefDraftOutcome Outcome(int code) => new(
             kind == "held" || failureDetail is null && kind is "draft" or "stale" ? kind : "failed",
-            code, mainHead, draftPath, receiptPath, checks, failureDetail, heldMainHead, failureKind, trackedEdits);
+            code, mainHead, draftPath, receiptPath, checks, failureDetail, heldMainHead, failureKind, trackedEdits,
+            DraftRejection: draftRejection);
 
         void WriteReceipt(string? failure)
         {

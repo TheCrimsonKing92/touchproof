@@ -114,12 +114,6 @@
     "count": 2
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsConductEvents.cs",
-    "member": "ConductorBatchLoopTestsConductEvents.ConductEventsRequiredLifecycleStagingHonorsCrossProcessGate()",
-    "id": "MCG0001",
-    "count": 1
-  },
-  {
     "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsLiveAcceptanceAdmission.cs",
     "member": "ConductorBatchLoopTestsLiveAcceptanceAdmission.LiveAttemptReservesCapacityBeforeOlderNewlyEligibleGoals()",
     "id": "MCG0001",

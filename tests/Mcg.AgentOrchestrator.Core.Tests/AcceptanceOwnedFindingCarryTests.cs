@@ -275,6 +275,101 @@ public sealed class AcceptanceOwnedFindingCarryTests
             Assert.Single(goal.Timeline, item => item.Kind == ProgressKind.TaskFailed).Message);
     }
 
+    [Fact]
+    public void UnboundOperatorFindingCompletesTesterButKeepsLandingBlocked()
+    {
+        var (kernel, goal, task) = Record(category: "operator-owned", request: null, arrange: MapOperator);
+
+        Assert.Equal(WorkTaskStatus.Completed, task.Status);
+        Assert.DoesNotContain(goal.Timeline, item => item.Kind == ProgressKind.TaskFailed && item.Message == Rejection(StableId));
+        var obligation = Assert.Single(goal.GetLandingPrerequisiteObligations(Candidate));
+        Assert.Equal(CriterionEvidenceOwner.Operator, obligation.Owner);
+        Assert.Null(obligation.FindingStableId);
+        Assert.Equal(Candidate, obligation.ExpectedCandidateSha);
+        Assert.Equal(CriterionEvidenceState.Pending, obligation.State);
+        Assert.Null(obligation.ReceiptId);
+        Assert.False(obligation.HasSatisfiedEvidenceFor(Candidate));
+        Assert.Contains(goal.Timeline, item => item.Kind == ProgressKind.TaskNote && item.TaskId == task.Id &&
+            item.Message == $"Deferred operator-owned finding remains pending: stable_id={StableId}; " +
+                $"obligation={obligation.DisplayLabel}; owner=Operator; state=Pending; " +
+                $"next_action={obligation.RequiredScope}; candidate_sha={Candidate}.");
+        Assert.DoesNotContain(goal.Timeline, item => item.Message.Contains("state=Satisfied", StringComparison.Ordinal) ||
+            item.Message.StartsWith("ACCEPTANCE_FINDING_", StringComparison.Ordinal));
+        Assert.True(goal.Status is GoalStatus.Verifying or GoalStatus.Verified);
+        var refusal = Assert.Throws<InvalidOperationException>(() => kernel.CompleteGoal(goal.Id, "Review passed."));
+        Assert.Contains("criterion evidence obligations remain outstanding", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("other-candidate")]
+    [InlineData("superseded-version")]
+    [InlineData("duplicate-criterion")]
+    [InlineData("two-operators")]
+    [InlineData("other-finding")]
+    [InlineData("conflicting-binding")]
+    [InlineData("wrong-label", "acceptance-owned")]
+    [InlineData("wrong-label", "unspecified")]
+    public void UnqualifiedOperatorDeferralRetainsTesterRejection(string variant, string category = "operator-owned")
+    {
+        var (_, goal, task) = Record(category: category, request: null,
+            twoCriteria: variant is "two-operators" or "conflicting-binding", arrange: (kernel, target) =>
+        {
+            if (variant == "none")
+            {
+                Assert.Empty(target.CriterionEvidenceObligations);
+                return;
+            }
+
+            var obligation = kernel.MapCriterionEvidenceOwner(target.Id, 0, 1, CriterionEvidenceOwner.Operator, "operator",
+                findingStableId: variant == "other-finding" ? "another-id" : null,
+                expectedCandidateSha: variant == "other-candidate" ? "candidate-b" : Candidate);
+            Assert.Equal(CriterionEvidenceOwner.Operator, obligation.Owner);
+            Assert.Equal(variant == "other-candidate" ? "candidate-b" : Candidate, obligation.ExpectedCandidateSha);
+            Assert.Equal(variant == "other-finding" ? "another-id" : null, obligation.FindingStableId);
+            switch (variant)
+            {
+                case "superseded-version":
+                    kernel.RecordGoalRefinement(target.Id, new RefinedSpec("Updated", ["Updated criterion"],
+                        VerificationClass.TestVerifiable, [], []));
+                    target.RestoreCriterionEvidenceObligations([obligation]);
+                    Assert.Equal(2, target.AuthoritativeRefinedSpecVersion!.Version);
+                    Assert.Equal(1, Assert.Single(target.CriterionEvidenceObligations).CriterionVersion);
+                    break;
+                case "duplicate-criterion":
+                    target.RestoreCriterionEvidenceObligations([obligation, obligation]);
+                    Assert.Equal(2, target.CriterionEvidenceObligations.Count(item => item.CriterionIndex == 0));
+                    break;
+                case "two-operators":
+                    kernel.MapCriterionEvidenceOwner(target.Id, 1, 1, CriterionEvidenceOwner.Operator, "operator",
+                        expectedCandidateSha: Candidate);
+                    Assert.Equal(2, target.CriterionEvidenceObligations.Count(item => item.Owner == CriterionEvidenceOwner.Operator));
+                    break;
+                case "conflicting-binding":
+                    kernel.MapCriterionEvidenceOwner(target.Id, 1, 1, CriterionEvidenceOwner.Acceptance, "operator",
+                        findingStableId: StableId, expectedCandidateSha: Candidate);
+                    break;
+            }
+        });
+
+        Assert.Equal(WorkTaskStatus.Failed, task.Status);
+        Assert.Contains(goal.Timeline, item => item.Kind == ProgressKind.TaskFailed && item.Message == Rejection(StableId));
+        Assert.DoesNotContain(goal.Timeline, item => item.Message.StartsWith("Deferred operator-owned", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void OperatorDeferralLeavesCorrectnessFindingBlocking()
+    {
+        var (_, goal, task) = Record(category: "operator-owned", request: null, mixed: true, arrange: MapOperator);
+
+        Assert.Equal(WorkTaskStatus.Failed, task.Status);
+        Assert.Contains(goal.Timeline, item => item.Kind == ProgressKind.TaskFailed && item.Message == Rejection("code-defect"));
+    }
+
+    private static void MapOperator(AgentOrchestratorKernel kernel, Goal goal) =>
+        kernel.MapCriterionEvidenceOwner(goal.Id, 0, 1, CriterionEvidenceOwner.Operator, "operator",
+            expectedCandidateSha: Candidate);
+
     private static string Rejection(string id) =>
         $"Tester WORKER_RESULT rejected: merged structured finding state still has open blocking stable_id(s): {id}; automatic ownership routing required.";
 

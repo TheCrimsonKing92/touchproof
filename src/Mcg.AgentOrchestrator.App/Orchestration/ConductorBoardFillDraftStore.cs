@@ -11,7 +11,8 @@ internal sealed record BoardFillDraftRound(string Id, string BacklogItemId, Date
     IReadOnlyList<BoardFillFilingAttempt>? Filings = null, bool StaleHead = false,
     string? FailureKind = null, string? HoldReason = null, IReadOnlyList<string>? HeldPaths = null,
     bool HoldStartReported = false, DateTimeOffset? HoldReleasedAt = null, bool HoldReleaseReported = false,
-    bool? RevisionAttempted = null, IReadOnlyList<string>? FirstPassFailingReasons = null)
+    bool? RevisionAttempted = null, IReadOnlyList<string>? FirstPassFailingReasons = null,
+    string? DraftRejection = null)
 {
     internal DateTimeOffset ChangeStamp => ItemNewestNoteAt is { } note && note > ItemUpdatedAt ? note : ItemUpdatedAt;
 }
@@ -80,6 +81,7 @@ internal sealed partial class ConductorBoardFillDraftStore(string path)
             MainHead = outcome.MainHead, Outcome = outcome.Kind, DraftPath = outcome.DraftPath,
             ReceiptPath = outcome.ReceiptPath, Checks = outcome.Checks, FinishedAt = now, Failure = outcome.Failure,
             FailureKind = outcome.FailureKind,
+            DraftRejection = outcome.DraftRejection,
             HoldReason = outcome.TrackedEdits is null ? null : AuthorDraftTrackedEdits.Reason,
             HeldPaths = outcome.TrackedEdits?.Paths
         } : throw new InvalidOperationException("Board-fill round is already finished."));

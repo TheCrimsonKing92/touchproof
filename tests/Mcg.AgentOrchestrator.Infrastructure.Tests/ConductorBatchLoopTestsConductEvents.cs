@@ -249,54 +249,82 @@ public sealed class ConductorBatchLoopTestsConductEvents : ConductorBatchLoopTes
     {
         var root = CreateTempDirectory("mcg-conduct-events-parallel-required");
         var logPath = Path.Combine(root, ".orchestrator", "logs", ConductEventLogWriter.CurrentFileName);
-        using var drainEntrants = new CountdownEvent(2);
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseDrain = new ManualResetEventSlim();
 
-        void BeforeDrain()
+        void BeforeDrain(TaskCompletionSource entered)
         {
-            drainEntrants.Signal();
+            entered.TrySetResult();
             releaseDrain.Wait();
         }
 
-        var firstWriter = new ConductEventLogWriter(logPath, beforeRequiredEventDrain: BeforeDrain);
-        var secondWriter = new ConductEventLogWriter(logPath, beforeRequiredEventDrain: BeforeDrain);
-        var writes = new[]
-        {
-            Task.Run(() => firstWriter.AppendRequired(
+        var firstWriter = new ConductEventLogWriter(logPath, beforeRequiredEventDrain: () => BeforeDrain(firstEntered));
+        var secondWriter = new ConductEventLogWriter(logPath, beforeRequiredEventDrain: () => BeforeDrain(secondEntered));
+        var first = Task.Factory.StartNew(
+            () => firstWriter.AppendRequired(
                 "gate-progress",
                 "goal0001",
-                "PHASE_PROGRESS goal=goal0001 phase=infrastructure-shard target=first")),
-            Task.Run(() => secondWriter.AppendRequired(
+                "PHASE_PROGRESS goal=goal0001 phase=infrastructure-shard target=first"),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var second = Task.Factory.StartNew(
+            () => secondWriter.AppendRequired(
                 "gate-progress",
                 "goal0002",
-                "PHASE_PROGRESS goal=goal0002 phase=infrastructure-shard target=second"))
-        };
+                "PHASE_PROGRESS goal=goal0002 phase=infrastructure-shard target=second"),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
+        bool[] verdicts;
         try
         {
-            Assert.True(
-                drainEntrants.Wait(TimeSpan.FromSeconds(5)),
-                "Both writers must enter the drain concurrently before either is released.");
+            await TestHangGuard.WaitAsync(Task.WhenAll(firstEntered.Task, secondEntered.Task),
+                "both required writers entering the drain before release");
         }
         finally
         {
             releaseDrain.Set();
+            verdicts = await TestHangGuard.WaitAsync(Task.WhenAll(first, second), "both required writers finishing");
         }
 
-        var appendVerdicts = await Task.WhenAll(writes);
-        Assert.All(appendVerdicts, Assert.True);
+        Assert.True(verdicts[0], $"Expected gate-progress/goal0001 append to succeed, observed {verdicts[0]}.");
+        Assert.True(verdicts[1], $"Expected gate-progress/goal0002 append to succeed, observed {verdicts[1]}.");
 
         var records = File.ReadAllLines(logPath)
             .Select(line => JsonSerializer.Deserialize<ConductEventRecord>(
                 line,
                 new JsonSerializerOptions(JsonSerializerDefaults.Web))!)
             .ToArray();
-        Assert.Equal(2, records.Length);
-        Assert.Single(records, record => record.EventKind == "gate-progress" && record.GoalId == "goal0001");
-        Assert.Single(records, record => record.EventKind == "gate-progress" && record.GoalId == "goal0002");
-        Assert.Empty(Directory.GetFiles(
+        AssertEachEventRecordedExactlyOnce(records, ("gate-progress", "goal0001"), ("gate-progress", "goal0002"));
+        var pending = Directory.GetFiles(
             Path.Combine(Path.GetDirectoryName(logPath)!, ConductEventLogWriter.PendingEventsDirectoryName),
-            $"{Path.GetFileName(logPath)}.pending-*.jsonl"));
+            $"{Path.GetFileName(logPath)}.pending-*.jsonl");
+        Assert.True(pending.Length == 0, $"Expected no pending files after drain, observed [{string.Join(", ", pending)}].");
+    }
+
+    [Xunit.Fact(DisplayName = "ConductEvents_exactly_once_check_rejects_duplicated_and_dropped_events")]
+    public void ConductEventsExactlyOnceCheckRejectsDuplicatedAndDroppedEvents()
+    {
+        var first = new ConductEventRecord(DateTimeOffset.UnixEpoch, "gate-progress", "goal0001", "first");
+        var second = new ConductEventRecord(DateTimeOffset.UnixEpoch, "gate-progress", "goal0002", "second");
+        (string Kind, string? GoalId)[] expected = [("gate-progress", "goal0001"), ("gate-progress", "goal0002")];
+
+        AssertEachEventRecordedExactlyOnce([second, first], expected);
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertEachEventRecordedExactlyOnce([second, first, first], expected));
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertEachEventRecordedExactlyOnce([second], expected));
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertEachEventRecordedExactlyOnce([first, first], expected));
+    }
+
+    private static void AssertEachEventRecordedExactlyOnce(
+        ConductEventRecord[] records, params (string Kind, string? GoalId)[] expected)
+    {
+        var observed = string.Join(", ", records.Select(record => (record.EventKind, record.GoalId)));
+        Assert.True(records.Length == expected.Length,
+            $"Expected {expected.Length} records [{string.Join(", ", expected)}], observed {records.Length} [{observed}].");
+        foreach (var (kind, goalId) in expected)
+        {
+            var count = records.Count(record => record.EventKind == kind && record.GoalId == goalId);
+            Assert.True(count == 1, $"Expected one ({kind}, {goalId}), observed {count} in [{observed}].");
+        }
     }
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds, DisplayName = "ConductEvents_required_lifecycle_staging_honors_cross_process_gate")]
@@ -304,13 +332,8 @@ public sealed class ConductorBatchLoopTestsConductEvents : ConductorBatchLoopTes
     {
         var root = CreateTempDirectory("mcg-conduct-events-cross-process-required");
         var logPath = Path.Combine(root, ".orchestrator", "logs", ConductEventLogWriter.CurrentFileName);
-        using var beforeDrain = new ManualResetEventSlim();
-        using var crossProcessGate = new Mutex(
-            initiallyOwned: false,
-            ConductEventLogWriter.RequiredEventMutexName(logPath));
-        Assert.True(crossProcessGate.WaitOne(TimeSpan.FromSeconds(5)));
-
-        var writer = new ConductEventLogWriter(logPath, beforeRequiredEventDrain: beforeDrain.Set);
+        var beforeDrain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer = new ConductEventLogWriter(logPath, beforeRequiredEventDrain: () => beforeDrain.TrySetResult());
         var record = new ConductEvidenceLifecycleEvent(
             DateTimeOffset.UtcNow,
             "EVIDENCE_END",
@@ -322,29 +345,54 @@ public sealed class ConductorBatchLoopTestsConductEvents : ConductorBatchLoopTes
             DurationSeconds: 1d,
             Outcome: "passed",
             TestsExecuted: 1);
-        var append = Task.Run(() => writer.AppendRequired(record));
+        var gateOwned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseGate = new ManualResetEventSlim();
+        // Mutex ownership is thread-affine across the test's asynchronous observations.
+        var owner = Task.Factory.StartNew(() =>
+        {
+            using var gate = new Mutex(false, ConductEventLogWriter.RequiredEventMutexName(logPath));
+            gate.WaitOne();
+            try
+            {
+                gateOwned.TrySetResult();
+                releaseGate.Wait();
+            }
+            finally
+            {
+                gate.ReleaseMutex();
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
+        Task<bool>? append = null;
         try
         {
-            Assert.True(
-                beforeDrain.Wait(TimeSpan.FromSeconds(5)),
-                "The writer did not reach the required-event gate.");
+            await TestHangGuard.WaitAsync(gateOwned.Task, "cross-process gate acquisition");
+            append = Task.Factory.StartNew(() => writer.AppendRequired(record),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            await TestHangGuard.WaitAsync(beforeDrain.Task, "lifecycle writer reaching the required-event gate");
             var pendingDirectory = Path.Combine(
                 Path.GetDirectoryName(logPath)!,
                 ConductEventLogWriter.PendingEventsDirectoryName);
-            Assert.False(
-                Directory.Exists(pendingDirectory) && Directory.EnumerateFiles(pendingDirectory).Any(),
-                "Lifecycle staging must not touch its deterministic pending path while another process owns the stream gate.");
+            var pending = Directory.Exists(pendingDirectory) ? Directory.GetFiles(pendingDirectory) : Array.Empty<string>();
+            Assert.True(pending.Length == 0,
+                $"Expected no pending files while the cross-process gate was held, observed [{string.Join(", ", pending)}].");
         }
         finally
         {
-            crossProcessGate.ReleaseMutex();
+            releaseGate.Set();
+            await TestHangGuard.WaitAsync(owner, "cross-process gate release");
+            if (append is not null)
+            {
+                var verdict = await TestHangGuard.WaitAsync(append, "lifecycle append after gate release");
+                Assert.True(verdict, $"Expected lifecycle append for {record.EventId} to succeed, observed {verdict}.");
+            }
         }
 
-        Assert.True(await append);
-        var written = Assert.Single(File.ReadAllLines(logPath));
-        using var document = JsonDocument.Parse(written);
-        Assert.Equal(record.EventId, document.RootElement.GetProperty("event_id").GetString());
+        var lines = File.ReadAllLines(logPath);
+        Assert.True(lines.Length == 1, $"Expected one lifecycle record, observed {lines.Length}.");
+        using var document = JsonDocument.Parse(lines[0]);
+        var eventId = document.RootElement.TryGetProperty("event_id", out var id) ? id.ToString() : "<missing>";
+        Assert.True(eventId == record.EventId, $"Expected event_id {record.EventId}, observed {eventId}.");
     }
 
     [Xunit.Fact(DisplayName = "ConductEvents_parallel_append_and_required_write_serialize_forced_rotation")]
@@ -358,53 +406,51 @@ public sealed class ConductorBatchLoopTestsConductEvents : ConductorBatchLoopTes
             null,
             new string('x', 128));
 
-        using var appendCommitReached = new ManualResetEventSlim();
+        var appendCommitReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseAppendCommit = new ManualResetEventSlim();
-        using var requiredDrainAttempted = new ManualResetEventSlim();
+        var requiredDrainAttempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var appendWriter = new ConductEventLogWriter(
             logPath,
             maxBytes: 32,
             utcNow: () => timestamp,
             beforeAppendCommit: () =>
             {
-                appendCommitReached.Set();
+                appendCommitReached.TrySetResult();
                 releaseAppendCommit.Wait();
             });
         var requiredWriter = new ConductEventLogWriter(
             logPath,
             maxBytes: 32,
             utcNow: () => timestamp,
-            beforeRequiredEventDrain: requiredDrainAttempted.Set);
+            beforeRequiredEventDrain: () => requiredDrainAttempted.TrySetResult());
 
-        var append = Task.Run(() => appendWriter.Append(
-            "gate-total",
-            "goal0001",
-            "GATE_TOTAL goal=goal0001 durationMs=100"));
+        var append = Task.Factory.StartNew(
+            () => appendWriter.Append("gate-total", "goal0001", "GATE_TOTAL goal=goal0001 durationMs=100"),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         Task<bool>? required = null;
         try
         {
-            Assert.True(
-                appendCommitReached.Wait(TimeSpan.FromSeconds(5)),
-                "The append writer must reach the forced-rotation commit boundary.");
-            required = Task.Run(() => requiredWriter.AppendRequired(
-                "gate-progress",
-                "goal0002",
-                "PHASE_PROGRESS goal=goal0002 phase=infrastructure-shard target=required"));
-            Assert.True(
-                requiredDrainAttempted.Wait(TimeSpan.FromSeconds(5)),
-                "The required writer must attempt its drain while the append commit is held.");
-            Assert.False(
-                required.IsCompleted,
-                "The required writer must remain serialized behind the append rotation and write.");
+            await TestHangGuard.WaitAsync(appendCommitReached.Task, "append reaching the forced-rotation commit");
+            required = Task.Factory.StartNew(
+                () => requiredWriter.AppendRequired(
+                    "gate-progress",
+                    "goal0002",
+                    "PHASE_PROGRESS goal=goal0002 phase=infrastructure-shard target=required"),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            await TestHangGuard.WaitAsync(requiredDrainAttempted.Task, "required drain attempt during the held commit");
+            Assert.False(required.IsCompleted,
+                $"Expected gate-progress/goal0002 to remain blocked during rotation, observed completion with status {required.Status}.");
         }
         finally
         {
             releaseAppendCommit.Set();
+            await TestHangGuard.WaitAsync(append, "forced-rotation append finishing");
+            if (required is not null)
+            {
+                var verdict = await TestHangGuard.WaitAsync(required, "required write finishing after rotation");
+                Assert.True(verdict, $"Expected gate-progress/goal0002 append after rotation to succeed, observed {verdict}.");
+            }
         }
-
-        await append;
-        Assert.NotNull(required);
-        Assert.True(await required);
 
         var records = Directory.GetFiles(Path.GetDirectoryName(logPath)!, "conduct-events*.log")
             .SelectMany(File.ReadAllLines)
@@ -412,11 +458,11 @@ public sealed class ConductorBatchLoopTestsConductEvents : ConductorBatchLoopTes
                 line,
                 new JsonSerializerOptions(JsonSerializerDefaults.Web))!)
             .ToArray();
-        Assert.Single(records, record => record.EventKind == "gate-total" && record.GoalId == "goal0001");
-        Assert.Single(records, record => record.EventKind == "gate-progress" && record.GoalId == "goal0002");
-        Assert.Empty(Directory.GetFiles(
+        AssertEachEventRecordedExactlyOnce(records, ("seed", null), ("gate-total", "goal0001"), ("gate-progress", "goal0002"));
+        var pending = Directory.GetFiles(
             Path.Combine(Path.GetDirectoryName(logPath)!, ConductEventLogWriter.PendingEventsDirectoryName),
-            $"{Path.GetFileName(logPath)}.pending-*.jsonl"));
+            $"{Path.GetFileName(logPath)}.pending-*.jsonl");
+        Assert.True(pending.Length == 0, $"Expected no pending files after rotation, observed [{string.Join(", ", pending)}].");
     }
 
     [Xunit.Fact(DisplayName = "ConductEvents_shared_stream_records_escalation_reason")]
