@@ -10,16 +10,35 @@ internal static class PlannerAmendmentBatchRecorder
             PlannerEvidenceCompletion.Reject(kernel, goal, task, verification, batch.Diagnostic!);
             return true;
         }
-        if (batch.Directives.Count <= 1)
-            return false;
         var brief = goal.AuthoritativeBrief;
+        var formats = new Dictionary<string, HumanInputDirective>();
         foreach (var directive in batch.Directives)
         {
-            if (TryRejectDispatch(kernel, goal, task, verification, PlannerScopeGrantRecordCheck.Check(brief, directive)))
-                return true;
+            var refusal = PlannerScopeGrantRecordCheck.Classify(brief, directive);
+            if (refusal is null)
+                continue;
+            if (!refusal.IsFormatOnly)
+                return TryRejectDispatch(kernel, goal, task, verification, refusal.Text);
+
+            var identity = PlannerScopeGrantFormatRevision.Identity(task.Id, directive);
+            formats.TryAdd(identity, directive with
+            {
+                Question = $"{directive.Question}\nRefusal: {refusal.Text}",
+                QuestionFingerprint = identity,
+                BlockerFingerprint = identity
+            });
         }
-        return batch.Directives.All(item => item.PlannerEvidence is null) &&
-            Record(kernel, goal, task, batch.Directives,
+        IReadOnlyList<HumanInputDirective> requests = batch.Directives;
+        if (formats.Count > 0)
+        {
+            if (PlannerScopeGrantFormatRevision.TryReturn(kernel, goal, task, formats))
+                return true;
+            requests = formats.Values.ToArray();
+        }
+        else if (requests.Count <= 1 || requests.Any(item => item.PlannerEvidence is not null))
+            return false;
+
+        return Record(kernel, goal, task, requests,
                 verification.AuthoritativeStandardOutput ?? verification.StandardOutput,
                 verification.WorkerResultPresent, completedRound, verification.StandardOutputPath);
     }

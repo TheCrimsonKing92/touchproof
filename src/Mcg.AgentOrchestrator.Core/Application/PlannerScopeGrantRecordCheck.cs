@@ -17,15 +17,15 @@ internal static class PlannerScopeGrantRecordCheck
         RegexOptions.NonBacktracking);
     private static readonly Regex QuotedPath = new("`([^`]+)`");
 
-    internal static string? Check(GoalBriefVersion brief, HumanInputDirective? directive)
+    internal static PlannerScopeGrantRefusal? Classify(GoalBriefVersion brief, HumanInputDirective? directive)
     {
         if (directive is not { Kind: HumanWaitKind.PlannerBriefAmendment, AmendmentCriterionIndex: { } index })
             return null;
 
-        return Check(brief.Text, new(index, brief.Version, directive.AmendmentProposedText, directive.AmendmentKind));
+        return Classify(brief.Text, new(index, brief.Version, directive.AmendmentProposedText, directive.AmendmentKind));
     }
 
-    internal static string? Check(string briefText, PlannerBriefAmendmentPayload amendment)
+    internal static PlannerScopeGrantRefusal? Classify(string briefText, PlannerBriefAmendmentPayload amendment)
     {
         if (amendment.Kind != PlannerBriefAmendmentKind.ScopeGrant ||
             PlannerBriefAmendmentBriefEditor.GetScopeOnlyEntries(amendment) is not { } entries)
@@ -37,19 +37,20 @@ internal static class PlannerScopeGrantRecordCheck
             .Concat(ReadUnquotedListPaths(amendment.ProposedText ?? string.Empty))
             .Where(IsDirectoryEntry).Distinct(comparer).ToArray();
         if (directories.Length > 0)
-            return $"Planner, the Scope grant for criterion {amendment.CriterionIndex} lists directory entries " +
-                $"({PlannerBriefAmendmentBriefEditor.DescribePaths(directories)}). List each file as a repository-relative path.";
+            return new($"Planner, the Scope grant for criterion {amendment.CriterionIndex} lists directory entries " +
+                $"({PlannerBriefAmendmentBriefEditor.DescribePaths(directories)}). List each file as a repository-relative path.");
 
         if (PlannerBriefAmendmentBriefEditor.GetScopeOnlyAdditions(amendment) is not { } paths)
-            return $"Planner, criterion {amendment.CriterionIndex}: a scope_grant amendment requires proposed_text to begin " +
+            return new($"Planner, criterion {amendment.CriterionIndex}: a scope_grant amendment requires proposed_text to begin " +
                 "with the file list, for example: Add `path` to Scope. Put any bound or reason after the list or in a separate note. " +
-                "File a change to criterion wording as kind criterion_replacement with a complete criterion that ends with its owner sentence.";
+                "File a change to criterion wording as kind criterion_replacement with a complete criterion that ends with its owner sentence.",
+                IsFormatOnly: true);
 
         var declared = ReadDeclaredPaths(briefText).ToHashSet(comparer);
         if (paths.All(declared.Contains))
-            return $"Planner, every path in the Scope grant for criterion {amendment.CriterionIndex} is already declared in Scope " +
+            return new($"Planner, every path in the Scope grant for criterion {amendment.CriterionIndex} is already declared in Scope " +
                 $"({PlannerBriefAmendmentBriefEditor.DescribePaths(paths)}). File a criterion replacement or a Scope grant " +
-                "that lists at least one path not yet in Scope.";
+                "that lists at least one path not yet in Scope.");
 
         return null;
     }
