@@ -103,9 +103,71 @@ Linked runnable classes such as LandingExecutorTests, GoalWorktreeTestsAcceptanc
 
 Acceptance supplies the two cold runs from the reproduction block above for comparison with the historical 4.0 GB and 13–14 minute baseline.
 
+## Batch slice
+
+Base `b03fc1363eb380b7805244e8bd405d004461b05c` had 147 direct `ConductorBatch*.cs` files.
+128 moved byte-for-byte into Conductor along with `ConductorFindingEvidenceLoopFixture.cs`,
+whose four callers moved. The other 19 compile in both projects. Two already had links.
+`ConductorBatchLoopTestsReapFault.cs` now compiles directly in Conductor and loses its root occurrence.
+
+| Project | Direct .cs files after Batch |
+| --- | ---: |
+| Infrastructure.Conductor.Tests | 284 |
+| Infrastructure.Tests | 4205 |
+
+The counts use the reproduction block's top-level convention. Conductor gained a serial
+collection definition for `IsolatedDotnetRoot`. Root gained `AcceptanceVerifierTestSupport.cs`,
+which shares the existing clock and manifest helpers without bringing the verifier's tests
+into Conductor. The 58 additional support links include test files that declare shared helpers.
+For example, `ConductorContinuitySupervisorDeliberateHoldProbeTests.cs` supplies a probe to
+`ConductorBatchLoopTestsActivationAdmissionProbeLine.cs`.
+
+### Batch files retained and linked
+
+Names below omit the common `ConductorBatchLoopTests` prefix and `.cs` extension except
+where the full file name appears.
+
+| Root file | Dependency |
+| --- | --- |
+| `ConductorBatchLoopTests.cs` | Root subclasses such as `AdmissionFactsMainAdvanceTests` inherit the base. |
+| `Shared` | The root base inherits this support class and `ConductorLoopStepFixture` calls its helpers. |
+| `StepLedger` | `AdmissionFactsMainAdvanceTests` calls `OneTick`. |
+| `StewardCaseDClose` | `ConductEventOperatorClassifierTests` calls `ReplyClose`. |
+| `ParallelAcceptance` | `GoalAcceptanceVerifierDotnetBuildSlotTestsHeartbeatRunIdentity` calls `IsolatedDotnetRootScope` and `SoloRepairAdmissionPriorityTests` calls `ThreadedAcceptanceAttemptCoordinator`. Both source guards and the size ratchet resolve this root file. |
+| `ParallelAcceptanceCensus` | This partial declaration must compile with the root ParallelAcceptance class. |
+| `ParallelAcceptanceEscalationPayload` | This partial declaration also belongs to the root ParallelAcceptance class. |
+| `CompletedGoalWaitAnswerApplied` | `WholeTestTimeoutSourceGuardTests` reads this root source by class name. |
+| `CompletedGoalWaitAnswerRejected` | The whole-test timeout theory resolves this class in root. |
+| `DrainStop` | The whole-test timeout theory resolves this class in root. |
+| `ExplicitParkReconciliation` | The whole-test timeout theory resolves this class in root. |
+| `MergeTrainOldestWaiterPassBoundTests` | The whole-test timeout theory resolves this class in root. |
+| `OperatorIntentBoundary` | The whole-test timeout theory resolves this class in root. |
+| `ReapingDetach` | `FocusedEvidenceOverflowPackingTests` selects this class in Infrastructure.Tests. |
+| `WatchProgress` | `FocusedEvidenceOverflowPackingTests` selects this class in Infrastructure.Tests. |
+| `ConductorBatchLoopVerificationReconcileTests.cs` | The Infrastructure discovery selection in `FocusedEvidenceOverflowPackingTests` requires this class. |
+| `SelfHandoffDrainCap` | `AcceptanceExecutedLaneCoverageTests` requires a Balanced lane from the root census. |
+| `SlowGoalVisitRecord` | The root census must assign this class to a Balanced lane. |
+| `WakeSweepDecisionPersistence` | The root census must assign this class to a Balanced lane. |
+
+### Discovery and measurement
+
+Use the same Debug net10.0 environment at base and at the source revision containing the move.
+Run each project's MTP runner with `--list-tests` and no filters. Preserve the project of
+origin for attribution. Concatenate the two projects' display names, one line per occurrence,
+and sort with `[StringComparer]::Ordinal` for `base.txt` and `head.txt` in
+`docs/triage/conductor-test-project-batch-slice-test-names/`.
+
+For `added.txt`, take the root discoveries declared by newly linked sources, including
+runnable dependencies and all three parts of ParallelAcceptance. For `removed.txt`, take
+the base Conductor discoveries of ReapFault. Sort each the same way. For every name,
+check that removed occurrences fit within base, head equals base plus added minus removed,
+and every distinct base name survives. Record the source revision alongside both cold
+runs from Reproduction, including compiler PID and sample count. Use those post-Batch
+observations in the Driver table and compare both projects with the 4.0 GB and 13–14 minute baseline.
+
 ## Next slice
 
-Start with the 147 direct ConductorBatch files, then the four ConductorContinuity and eight ConductorSteward files. The 22 linked driver files remain in root until their callers and discovery dependencies permit a move. Size later groups along the existing lane and Isolation trait boundaries using the measured compiler peaks.
+Continue with the four ConductorContinuity and eight ConductorSteward files. The 22 linked driver files remain in root until their callers and discovery dependencies permit a move. Size later groups along the existing lane and Isolation trait boundaries using the measured compiler peaks.
 
 ### Slice-one dependency witnesses
 

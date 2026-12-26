@@ -114,25 +114,25 @@
     "count": 2
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsLiveAcceptanceAdmission.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsLiveAcceptanceAdmission.cs",
     "member": "ConductorBatchLoopTestsLiveAcceptanceAdmission.LiveAttemptReservesCapacityBeforeOlderNewlyEligibleGoals()",
     "id": "MCG0001",
     "count": 3
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsLiveAcceptanceAdmission.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsLiveAcceptanceAdmission.cs",
     "member": "ConductorBatchLoopTestsLiveAcceptanceAdmission.LiveInvalidatedAttemptsAndCohortGatesShareTheAcceptanceCapacity()",
     "id": "MCG0001",
     "count": 2
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsLiveAcceptanceRunClass.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsLiveAcceptanceRunClass.cs",
     "member": "ConductorBatchLoopTestsLiveAcceptanceRunClass.VerifiedGoalStartsWithFocusedHeartbeatFromActiveGoal()",
     "id": "MCG0001",
     "count": 1
   },
   {
-    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ConductorBatchLoopTestsLoopSchedulingPolicy.cs",
+    "file": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Conductor/ConductorBatchLoopTestsLoopSchedulingPolicy.cs",
     "member": "ConductorBatchLoopTestsLoopSchedulingPolicy.ConductorBatchLoopContinuesTickingWhileGoalRefinementIsInFlight()",
     "id": "MCG0001",
     "count": 1
