@@ -155,10 +155,10 @@ Use the same Debug net10.0 environment at base and at the source revision contai
 Run each project's MTP runner with `--list-tests` and no filters. Preserve the project of
 origin for attribution. Concatenate the two projects' display names, one line per occurrence,
 and sort with `[StringComparer]::Ordinal` for `base.txt` and `head.txt` in
-`docs/triage/conductor-test-project-batch-slice-test-names/`.
+`docs/triage/conductor-test-project-batch-slice-test-names/`. Record both commit IDs.
 
-For `added.txt`, take the root discoveries declared by newly linked sources, including
-runnable dependencies and all three parts of ParallelAcceptance. For `removed.txt`, take
+For `added.txt`, take one occurrence per test declared in a newly linked root file.
+Attribute discoveries to their declaring files, including partial classes. For `removed.txt`, take
 the base Conductor discoveries of ReapFault. Sort each the same way. For every name,
 check that removed occurrences fit within base, head equals base plus added minus removed,
 and every distinct base name survives. Record the source revision alongside both cold
