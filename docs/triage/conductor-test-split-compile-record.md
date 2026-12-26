@@ -99,9 +99,9 @@ Of 119 direct driver files, 97 moved byte-for-byte. Root still compiles 22, incl
 | Infrastructure.Conductor.Tests | 154 | Pending | Pending |
 | Infrastructure.Tests | 4330 | Pending | Pending |
 
-Linked runnable classes such as LandingExecutorTests, GoalWorktreeTestsAcceptanceRetry and PreReviewEvidenceRelaunchProvenanceLaunchPathTests run in both projects. Root retains 147 Batch, four Continuity and eight Steward files.
+Linked runnable classes such as LandingExecutorTests, GoalWorktreeTestsAcceptanceRetry and PreReviewEvidenceRelaunchProvenanceLaunchPathTests run in both projects. Before the Batch move, root retained 147 Batch, four Continuity and eight Steward files.
 
-Acceptance supplies the two cold runs from the reproduction block above for comparison with the historical 4.0 GB and 13–14 minute baseline.
+Acceptance supplies the two cold runs from the reproduction block above for comparison with the historical 4.0 GB and 13â€“14 minute baseline.
 
 ## Batch slice
 
@@ -112,13 +112,14 @@ whose four callers moved. The other 19 compile in both projects. Two already had
 
 | Project | Direct .cs files after Batch |
 | --- | ---: |
-| Infrastructure.Conductor.Tests | 284 |
-| Infrastructure.Tests | 4205 |
+| Infrastructure.Conductor.Tests | 285 |
+| Infrastructure.Tests | 4208 |
 
 The counts use the reproduction block's top-level convention. Conductor gained a serial
-collection definition for `IsolatedDotnetRoot`. Root gained `AcceptanceVerifierTestSupport.cs`,
-which shares the existing clock and manifest helpers without bringing the verifier's tests
-into Conductor. The 58 additional support links include test files that declare shared helpers.
+collection definition for `IsolatedDotnetRoot`.
+Conductor links `GoalAcceptanceVerifierTests.cs` for its clock and manifest helpers.
+`CONDUCTOR_TEST_PROJECT` excludes the verifier tests from that assembly and keeps the
+manifest lookup at its original source path. The 58 additional support links include test files that declare shared helpers.
 For example, `ConductorContinuitySupervisorDeliberateHoldProbeTests.cs` supplies a probe to
 `ConductorBatchLoopTestsActivationAdmissionProbeLine.cs`.
 

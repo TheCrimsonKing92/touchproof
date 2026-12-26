@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <DefineConstants>$(DefineConstants);CONDUCTOR_TEST_PROJECT</DefineConstants>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -104,7 +105,7 @@
     <Compile Include="..\AcceptanceEngineMainSuspectReleaseTests.cs" Link="AcceptanceEngineMainSuspectReleaseTests.cs" />
     <Compile Include="..\AcceptanceHolderExitFixture.cs" Link="AcceptanceHolderExitFixture.cs" />
     <Compile Include="..\AcceptanceStableSlotTestSupport.cs" Link="AcceptanceStableSlotTestSupport.cs" />
-    <Compile Include="..\AcceptanceVerifierTestSupport.cs" Link="AcceptanceVerifierTestSupport.cs" />
+    <Compile Include="..\GoalAcceptanceVerifierTests.cs" Link="GoalAcceptanceVerifierTests.cs" />
     <Compile Include="..\AdmissionFactsTestData.cs" Link="AdmissionFactsTestData.cs" />
     <Compile Include="..\AttributedFailureDeveloperRouteTests.cs" Link="AttributedFailureDeveloperRouteTests.cs" />
     <Compile Include="..\BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.cs" Link="BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.cs" />
