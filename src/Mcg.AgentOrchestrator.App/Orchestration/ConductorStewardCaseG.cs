@@ -176,7 +176,8 @@ internal static class LiveAcceptanceOccupantListing
     }
 
     internal static ConductorAcceptanceCapacitySnapshot WithoutPassedTrainRoots(
-        ConductorAcceptanceCapacitySnapshot capacity, IReadOnlyList<MergeTrainReceipt> currentPasses)
+        ConductorAcceptanceCapacitySnapshot capacity, IReadOnlyList<MergeTrainReceipt> currentPasses,
+        IReadOnlyDictionary<string, HashSet<string>>? ejectedByAttempt = null)
     {
         if (capacity.ActiveRoots.Count == 0 || currentPasses.Count == 0) return capacity;
 
@@ -184,8 +185,24 @@ internal static class LiveAcceptanceOccupantListing
         // A later run of the same train still owns a slot.
         return new(capacity.ActiveRoots.Where(root => !currentPasses.Any(receipt =>
             root.StartedAt != default && root.StartedAt <= receipt.CompletedAt &&
-            root.Key == ConductorDriver.TrainGateRunIdentity(receipt.Identity.Members.Select(member => member.GoalId.Value)) &&
-            root.MemberGoalIds.SetEquals(receipt.Identity.Members.Select(member => member.GoalId.Value)))).ToArray());
+            ((root.Key == ConductorDriver.TrainGateRunIdentity(receipt.Identity.Members.Select(member => member.GoalId.Value)) &&
+              root.MemberGoalIds.SetEquals(receipt.Identity.Members.Select(member => member.GoalId.Value))) ||
+             IsEjectedOuterTrain(root, receipt, ejectedByAttempt)))).ToArray());
+    }
+
+    // Registration retains the original roster after ejection. Exact matching alone therefore
+    // excludes the survivors before their passed receipt reaches the landing pass.
+    private static bool IsEjectedOuterTrain(ConductorAcceptanceCapacityRoot root, MergeTrainReceipt receipt,
+        IReadOnlyDictionary<string, HashSet<string>>? ejectedByAttempt)
+    {
+        var attempt = receipt.Recheck?.TrainAttemptId ?? receipt.GateAttemptId;
+        if (attempt is null || ejectedByAttempt is null ||
+            !ejectedByAttempt.TryGetValue(attempt, out var ejected) || ejected.Count == 0 ||
+            root.Key != ConductorDriver.TrainGateRunIdentity(root.MemberGoalIds)) return false;
+
+        var survivors = receipt.Identity.Members.Select(member => member.GoalId.Value);
+        return root.MemberGoalIds.IsProperSupersetOf(survivors) &&
+            root.MemberGoalIds.Except(survivors, StringComparer.Ordinal).All(ejected.Contains);
     }
 
     internal static IReadOnlyList<LiveAcceptanceOccupant> ListLiveAcceptanceOccupants(
