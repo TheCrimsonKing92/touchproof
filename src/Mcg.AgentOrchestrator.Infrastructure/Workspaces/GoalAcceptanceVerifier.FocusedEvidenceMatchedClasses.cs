@@ -26,10 +26,7 @@ internal static partial class FocusedEvidenceRequestResolver
             return [];
         }
 
-        return Directory.EnumerateFiles(projectDirectory, "*.cs", SearchOption.AllDirectories)
-            .Where(path => !path.Split(Path.DirectorySeparatorChar).Any(segment =>
-                segment.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
-                segment.Equals("obj", StringComparison.OrdinalIgnoreCase)));
+        return FocusedEvidenceProjectCompileItems.Evaluate(projectPath, projectDirectory);
     }
 
     private static FocusedEvidenceBudget MeasureFocusedEvidenceBudget(
