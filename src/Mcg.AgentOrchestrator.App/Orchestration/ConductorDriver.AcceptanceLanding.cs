@@ -314,8 +314,6 @@ internal sealed partial class ConductorDriver
             return admission.IsAdmitted ? null : Hold(callerState, observed, admission.Owner);
         }
 
-        if (CheckAdmission(ref facts) is { } earlyHold) return earlyHold;
-
         ConductorParallelAcceptanceCandidate? candidate;
         ConductorAdvanceResult? admissionOutcome;
         try
@@ -329,6 +327,8 @@ internal sealed partial class ConductorDriver
             }
             if (replay is not null)
                 return replay;
+            if (callerState == GoalLifecycleState.Verified && CheckAdmission(ref facts) is { } earlyHold)
+                return earlyHold;
 
             candidate = BuildParallelAcceptanceCandidate(goal, policy, slotIndex: 0, integrateMain: true,
                 out declineReason, out admissionOutcome);
