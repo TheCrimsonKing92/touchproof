@@ -207,7 +207,7 @@ public sealed class SoloRepairCheckBatchTests
         AssertReceipt(store, first, "passed");
         AssertReceipt(store, second, "passed");
         var legacy = AssertReceipt(store, stale, "unresolved");
-        Assert.Equal("The verifier did not execute a conclusive selection on " + stale.CheckoutSha, legacy.Detail);
+        Assert.StartsWith("The verifier did not execute a conclusive selection on " + stale.CheckoutSha, legacy.Detail);
     }
 
     [Fact]

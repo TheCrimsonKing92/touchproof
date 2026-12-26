@@ -186,6 +186,65 @@ public sealed class SoloRepairCheckAttemptTests
     }
 
     [Fact]
+    public void ReadRepairAttribution_QuotedTheoryRow_UnresolvedDetailsRecordArmEvidence()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        const string method = "Mcg.AgentOrchestrator.Infrastructure.Tests.SelectionComputationParityTests." +
+            "RecordedGate_PreservesSelectionAndFallback";
+        static string Row(string outcome) =>
+            $"{method}(candidate: \"9ead607f...\", mainParent: \"97bae399...\", outcome: \"{outcome}\")";
+        var finding = SoloRepairReplayTests.Finding() with
+        {
+            Identity = Row("Resolved"),
+            Request = $"Sample.Tests: FullyQualifiedName~{method}"
+        };
+        var result = CandidateOnlyTheoryRowAttribution(fixture.Root, finding, finding.Identity);
+        var candidate = result.Arms![0];
+        var baseline = result.Arms[1];
+        var mismatch = candidate with { Disposition = FindingEvidenceArmDisposition.Red };
+        var selection = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result with { Arms = [mismatch, baseline] },
+            finding.Candidate, finding.Baseline, finding, fixture.Root);
+
+        Assert.Equal("unresolved", selection.Outcome);
+        Assert.StartsWith(SoloBaselineRepairStore.CandidateDidNotConfirm(finding.Candidate,
+            "The verifier did not execute a conclusive selection on " + finding.Candidate), selection.Detail);
+        Assert.Contains($"Finding request: {finding.Request}; result request: {result.Request}", selection.Detail, StringComparison.Ordinal);
+        Assert.Contains("result accepted: True; Candidate arm count: 1.", selection.Detail, StringComparison.Ordinal);
+        Assert.Contains($"Arm revision: {finding.Candidate}; accepted: True; passed: True; disposition: Red",
+            selection.Detail, StringComparison.Ordinal);
+        Assert.Contains($"checks: {finding.BaselineCheck} (executed tests: 1)", selection.Detail, StringComparison.Ordinal);
+
+        string[] siblings = [Row("Inherited"), Row("Introduced"), Row("Unresolved")];
+        var otherRows = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, finding, finding.Candidate,
+            FindingEvidenceArm.Candidate, siblings);
+        var missing = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result with { Arms = [otherRows, baseline] },
+            finding.Candidate, finding.Baseline, finding, fixture.Root);
+
+        Assert.Equal("unresolved", missing.Outcome);
+        Assert.StartsWith(SoloBaselineRepairStore.CandidateDidNotConfirm(finding.Candidate,
+            "The verifier did not produce a unique executed row for the original identity."), missing.Detail);
+        Assert.Contains($"Filter request: {result.Request}", missing.Detail, StringComparison.Ordinal);
+        foreach (var sibling in siblings)
+            Assert.Contains(sibling, missing.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ReadRepairAttribution_NonUniqueRows_ListsFirstTwentyAndCountsOmissions()
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        var finding = SoloRepairReplayTests.Finding();
+        var rows = Enumerable.Range(2, 22).Select(value => $"{First}(value: {value})").ToArray();
+        var result = CandidateOnlyTheoryRowAttribution(fixture.Root, finding, finding.Identity);
+        var candidate = SoloRepairEvidenceTests.WritePassingArm(fixture.Root, finding, finding.Candidate,
+            FindingEvidenceArm.Candidate, rows);
+        var receipt = SoloAcceptanceFailureReceiptReader.ReadRepairAttribution(result with { Arms = [candidate, result.Arms![1]] },
+            finding.Candidate, finding.Baseline, finding, fixture.Root);
+
+        Assert.Equal("unresolved", receipt.Outcome);
+        Assert.EndsWith(string.Join(" | ", rows.Take(20)) + " (2 more omitted)", receipt.Detail);
+    }
+
+    [Fact]
     public void BatchedCheck_BaselineRanSelectorWithoutRow_ReturnsPassedReceipt()
     {
         using var fixture = new SoloAttributedFailureRouteFixture();

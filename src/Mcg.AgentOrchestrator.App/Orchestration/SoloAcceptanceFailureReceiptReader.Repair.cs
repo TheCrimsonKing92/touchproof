@@ -436,7 +436,8 @@ internal static partial class SoloAcceptanceFailureReceiptReader
         if (!result.Accepted || result.Request != finding.Request || arms is not { Length: 1 } || arms[0].Sha != revision ||
             !arms[0].Accepted || arms[0].Disposition != (arms[0].Passed
                 ? FindingEvidenceArmDisposition.Green : FindingEvidenceArmDisposition.Red))
-            return new("unresolved", "The verifier did not execute a conclusive selection on " + revision, []);
+            return new("unresolved", "The verifier did not execute a conclusive selection on " + revision +
+                DescribeInconclusiveSelection(finding, result, arm, arms), []);
         var check = arms[0].Checks is [var selected] ? selected : null;
         if (check is null || check.LaneToolResolution is not { MissingTool: null } ||
             !Usable(check) || check.Advisory || check.TestResultIsExplicitCrossAttemptReuse ||
@@ -476,7 +477,44 @@ internal static partial class SoloAcceptanceFailureReceiptReader
         }
         identityNotReproduced = partitionBaselineRows &&
             IsConclusivePassWithoutIdentity(arms[0], check, rows, finding.Identity);
-        return new("unresolved", "The verifier did not produce a unique executed row for the original identity.", artifacts);
+        return new("unresolved", "The verifier did not produce a unique executed row for the original identity." +
+            DescribeExecutedRows(result.Request, rows), artifacts);
+    }
+
+    private static string DescribeInconclusiveSelection(SoloRepairFinding finding, FocusedEvidenceRunResult result,
+        FindingEvidenceArm kind, FocusedEvidenceArmRunResult[]? arms)
+    {
+        var detail = $". Finding request: {finding.Request ?? "(unavailable)"}; " +
+            $"result request: {result.Request ?? "(unavailable)"}; " +
+            $"result accepted: {result.Accepted}; {kind} arm count: {arms?.Length.ToString() ?? "(unavailable)"}.";
+        if (arms is not { Length: > 0 })
+            return detail + $" No {kind} arm information is available.";
+
+        var descriptions = new List<string>();
+        foreach (var arm in arms)
+        {
+            var checks = arm.Checks is { Count: > 0 }
+                ? string.Join(" | ", arm.Checks.Select(check =>
+                    $"{check?.Name ?? "(unavailable)"} (executed tests: {check?.ExecutedTestCount?.ToString() ?? "(unavailable)"})"))
+                : "none";
+            descriptions.Add($"Arm revision: {arm.Sha ?? "(unavailable)"}; accepted: {arm.Accepted}; " +
+                $"passed: {arm.Passed}; disposition: {arm.Disposition}; checks: {checks}.");
+        }
+        return detail + " " + string.Join(" ", descriptions);
+    }
+
+    private static string DescribeExecutedRows(string? request, IReadOnlyList<TrxRow> rows)
+    {
+        const int limit = 20;
+        // Use the validated snapshot so a later file change cannot alter the diagnostic.
+        var detail = $" Filter request: {request ?? "(unavailable)"}.";
+        if (rows.Count == 0)
+            return detail + " No executed row identities were available from the result files.";
+
+        var identities = rows.Take(limit).Select(row =>
+            row.AmbiguousIdentities is null ? row.Key : $"{row.Key} (ambiguous)");
+        detail += " Executed rows: " + string.Join(" | ", identities);
+        return rows.Count > limit ? detail + $" ({rows.Count - limit} more omitted)" : detail;
     }
 
     private static bool IsConclusivePassWithoutIdentity(FocusedEvidenceArmRunResult arm, AcceptanceCheckResult check,
