@@ -72,7 +72,7 @@ public sealed class MergeTrainLandingReceiptWaitResolutionTests : AcceptanceCoho
             using var train = GoalWorktrees.CreateMergeTrainWorkspace(repo, main, [first, second], "main");
             var identity = MergeTrainIdentity.Create(train.Members, main, train.TreeRevision, "manifest-v1");
             var trx = MergeTrainFocusedRecheckTests.WriteTrx(workspace.OrchestratorDirectory, "train.trx",
-                [($"Ns.{Covered}.Passes", "Passed")]);
+                [($"{Covered}.Passes", "Passed")]);
             var receipt = store.SaveGateReceipt(new MergeTrainReceipt(
                 "receipt-train-wait", identity, MergeTrainGateOutcome.Passed, DateTimeOffset.UtcNow,
                 100, [], GateExitCode: 0, GateTestResultPaths: [trx], ValidForLanding: true));
@@ -103,7 +103,7 @@ public sealed class MergeTrainLandingReceiptWaitResolutionTests : AcceptanceCoho
             Assert.Equal(HumanInputAnswerOrigin.Worker, wait.AuthoritativeAnswer!.Origin);
             Assert.Contains($"merge-train receipt {receipt.ReceiptId}", wait.Answer, StringComparison.Ordinal);
             Assert.Contains(first.CandidateRevision, wait.Answer, StringComparison.Ordinal);
-            Assert.Contains(trx, wait.Answer, StringComparison.Ordinal);
+            Assert.Contains(Assert.Single(receipt.GateTestResultPaths), wait.Answer, StringComparison.Ordinal);
             return null;
         }
         finally
