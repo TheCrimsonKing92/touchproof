@@ -2281,6 +2281,16 @@ public sealed partial class AgentOrchestratorKernel
         return resolved;
     }
 
+    public int SweepTerminalPlannerEvidenceWaits()
+    {
+        lock (_humanInputRequestLock)
+            return PlannerEvidenceWaitRetirement.Retire(_humanInputRequests.Values,
+                id => _goals.GetValueOrDefault(id), _clock.UtcNow, AppendHumanWaitReceipt);
+    }
+
+    private void AppendHumanWaitReceipt(Goal goal, TaskId? taskId, string message) =>
+        Append(goal, taskId, ProgressKind.HumanInputReceived, message);
+
     public IReadOnlyList<HumanWaitPolicyResult> SweepStaleHumanWaits(TimeSpan specClarificationStaleAfter)
     {
         var resolved = new List<HumanWaitPolicyResult>();
@@ -2313,19 +2323,8 @@ public sealed partial class AgentOrchestratorKernel
         return resolved;
     }
 
-    private void DismissOpenDismissibleHumanInputForTerminalGoal(Goal goal, GoalStatus outcome)
-    {
-        lock (_humanInputRequestLock)
-        {
-            foreach (var request in _humanInputRequests.Values.Where(request =>
-                         request.GoalId == goal.Id && !request.IsCompleted && request.IsDismissible))
-            {
-                request.Dismiss(_clock.UtcNow);
-                Append(goal, request.TaskId, ProgressKind.HumanInputReceived,
-                    $"Dismissed human wait {request.Id.Value[..8]}: goal {outcome}.");
-            }
-        }
-    }
+    private void DismissOpenDismissibleHumanInputForTerminalGoal(Goal goal, GoalStatus outcome) =>
+        TerminalHumanInputCleanup.Run(this, goal, outcome, AppendHumanWaitReceipt);
 
     private int CompleteOpenHumanInputRequestsForGoal(GoalId goalId, string resolution)
     {

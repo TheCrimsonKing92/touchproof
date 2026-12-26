@@ -61,6 +61,25 @@ A structured grant for an already accepted scope-only amendment can continue the
 
 At or after either bound, stalled-attention reconciliation records the Expired outcome as a Decision item, using one correlation key per goal and escalation. The underlying request or hold keeps its lifecycle state. Answer admission derives the state from the persisted facts alone, so the explicit answer forms for Open and RevisionRequested remain available after the deadline. Reconciliation resolves the Decision item when an answer or another lifecycle change ends the stalled condition.
 
+### Planner evidence waits
+
+Track each prospective request by goal, criterion version and declared evidence role. A post-implementation request alone never blocks earlier work. Before a candidate exists, the first mismatch between the declared role and an operator request routes the Planner with `CriterionEvidenceOwnerMismatch`. A repeat for that criterion version requires operator adjudication.
+
+| State | Answer forms | Writer | Bound | Exit states |
+| --- | --- | --- | --- | --- |
+| `Open` | Operator evidence via `attention answer` | Registrar on a Planner evidence request | 60 minutes to a named operator decision for an operator-addressed pre-candidate duty | Answered, Superseded, Retired |
+| `Answered` | None | Authorized answer submission | Terminal | None |
+| `Superseded` | None | Brief replacement or accepted re-plan withdrawing the request | Terminal | None |
+| `Retired` | None | Terminal transition or kernel sweep | Terminal | None |
+
+The terminal transition and sweep dismiss open Planner-identified prospective requests on Completed, Cancelled and Superseded goals and record the outcome once per request. Post-landing checks remain open for follow-up. Closed states reject every input.
+
+This slice implements retirement and models the other decisions. Three follow-ups remain:
+
+1. Schedule deadline checks, deliver the named decision and reconcile stalled attention. At expiry the model raises `PlannerEvidenceOpenStalled` and keeps the request open.
+2. Route consistency, hold and recording decisions through the shared transition table.
+3. Verify each absorbed backlog item against its own acceptance criteria.
+
 ## Authoritative State And Projections
 
 `Goal.Status` answers "what may the orchestrator do to this goal next?" It is the control state. `TaskSpec.Status` answers the same question for an individual task.

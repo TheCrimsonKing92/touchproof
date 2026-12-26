@@ -1587,9 +1587,9 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                         ConductorTickStepLedger.Measure("parked-wait-persist", () =>
                             PersistResolvedParkedHumanWaitsForNextTick(context, parkedGoalSafetyNetKernel));
                     }
-
                     ConductorTickStepLedger.Measure("stale-human-wait-sweep", () =>
                     {
+                        loopKernel.SweepTerminalPlannerEvidenceWaits();
                         foreach (var resolved in loopKernel.SweepStaleHumanWaits(TimeSpan.FromHours(24)))
                             Console.WriteLine($"[conduct --loop] Resolved stale human wait {resolved.RequestId.Value[..8]} ({resolved.Kind}) via {resolved.Resolution}.");
                     });
@@ -1802,10 +1802,9 @@ private static bool? TryExecuteGoalCommand(string command, IReadOnlyList<string>
                             context.Workspace);
                     }
                     watchReaper.BeginRefreshCycle();
+                    wk.SweepTerminalPlannerEvidenceWaits();
                     foreach (var resolved in wk.SweepStaleHumanWaits(TimeSpan.FromHours(24)))
-                    {
                         Console.WriteLine($"[conduct --watch] Resolved stale human wait {resolved.RequestId.Value[..8]} ({resolved.Kind}) via {resolved.Resolution}.");
-                    }
 
                     watchReaper.SweepExitedProcesses(wk, context.CurrentGoal.Id);
                     RemoteGitMirror.TryStartBackgroundProcessing(wk, context.Workspace.ExecutionDirectory, context.CurrentGoal.Id, context.Workspace.IntegrationBranch);
