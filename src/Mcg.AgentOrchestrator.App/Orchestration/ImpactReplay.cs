@@ -153,10 +153,7 @@ internal static class ImpactReplay
             IImpactReplaySink sink, CancellationToken cancellationToken)
         {
             var executionDirectory = configuration.ExecutionDirectory;
-            var diff = GitCli.RunForRepository(executionDirectory, "diff", "--name-only", "-z", "--no-renames",
-                attempt.MainHeadSha, attempt.BranchHeadSha, "--");
-            if (!diff.ProcessStarted || !diff.Succeeded || diff.DrainTimedOut) throw new InvalidDataException($"Git diff failed: exit={diff.ExitCode}; {diff.Error}");
-            var changedFiles = diff.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+            var changedFiles = ReadChangedFiles(executionDirectory, attempt.MainHeadSha, attempt.BranchHeadSha);
             var tempCheckoutParent = configuration.CheckoutParent ?? OrchestratorTempRoot.GetPurposeDirectory("impact-replay-worktrees");
             Directory.CreateDirectory(tempCheckoutParent);
             var checkout = context.Checkout = Path.GetFullPath(Path.Combine(tempCheckoutParent, Guid.NewGuid().ToString("N")));
