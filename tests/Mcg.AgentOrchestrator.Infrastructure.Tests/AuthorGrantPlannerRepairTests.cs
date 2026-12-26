@@ -89,7 +89,7 @@ public sealed class AuthorGrantPlannerRepairTests
 
     private static HumanInputRequest Propose(Fixture fixture, params string[] paths) =>
         fixture.Amendment($"Criterion 1 unchanged. Scope adds {string.Join(", ", paths.Select(path => $"`{path}`"))}",
-            "No citation supplied.");
+            $"`{Fixture.Source}:9` `{Fixture.Second}:9`");
 
     private static async Task<string> ApplyDecline(Fixture fixture, HumanInputRequest request)
     {

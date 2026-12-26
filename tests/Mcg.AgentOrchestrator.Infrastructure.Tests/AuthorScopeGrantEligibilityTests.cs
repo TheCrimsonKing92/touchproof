@@ -57,7 +57,7 @@ public sealed class AuthorScopeGrantEligibilityTests
         var candidate = EvaluateRewrite(InputTests, Ownership, uncitedFile: (path, mention));
 
         Assert.Equal("planner-criterion-rewrite", candidate.ForkKind);
-        Assert.False(candidate.Eligible);
+        Assert.True(candidate.Eligible);
         Assert.Collection(candidate.Paths,
             test =>
             {
@@ -68,7 +68,7 @@ public sealed class AuthorScopeGrantEligibilityTests
             {
                 Assert.Equal(path, uncited.CanonicalPath);
                 Assert.True(uncited.ExistsAtBase);
-                Assert.Equal(Reason.MissingCitation, Assert.Single(uncited.Reasons).Code);
+                Assert.Equal(($"{path}:1", true), (uncited.Citation, uncited.CitationSupplied));
             });
     }
 
@@ -143,6 +143,75 @@ public sealed class AuthorScopeGrantEligibilityTests
         Reject("tests/Example/NewTests.cs", "", Reason.NewFileUncited);
         Reject("../outside.cs", "", Reason.InvalidOrOutsideRepository);
         Assert.True(Evaluate(allowedLookalike, $"{allowedLookalike}:2").Eligible);
+    }
+
+    [Theory]
+    [InlineData("\n  \n// third\n", 3)]
+    [InlineData("\n  \n", null)]
+    [InlineData("", null)]
+    public void Amendment_supplies_first_nonblank_line_from_base(string content, int? expectedLine)
+    {
+        using var fixture = new Fixture(AgentRole.Planner);
+        using var repository = new GoalRepositoryWorktreeProvisionerFixture();
+        var file = Path.Combine(repository.CheckoutPath, Fixture.Source);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, content);
+        repository.Git("add", "--", Fixture.Source);
+        repository.Git("commit", "-m", "Seed leading blank lines");
+        File.WriteAllText(file, "// working tree only");
+
+        var request = fixture.Amendment($"Criterion 1 unchanged. Scope adds `{Fixture.Source}`", "No citation supplied.");
+        var candidate = Assert.IsType<AuthorScopeGrantEligibility.Candidate>(
+            AuthorScopeGrantEligibility.ForRequest(request, fixture.Goal, _ => repository.CheckoutPath));
+        var path = Assert.Single(candidate.Paths);
+        if (expectedLine is null)
+        {
+            Assert.False(candidate.Eligible);
+            Assert.False(path.CitationSupplied);
+            Assert.Null(path.Citation);
+            Assert.Equal(Reason.MissingCitation, Assert.Single(path.Reasons).Code);
+            return;
+        }
+        Assert.True(candidate.Eligible, candidate.Describe());
+        Assert.True(path.CitationSupplied);
+        Assert.Equal($"{Fixture.Source}:{expectedLine}", path.Citation);
+    }
+
+    [Theory]
+    [InlineData(Fixture.Denied, "", "Denylisted", "MissingCitation")]
+    [InlineData(".orchestrator/state.json", "", "ProtectedMetadata", "MissingNotPermitted", "MissingCitation")]
+    [InlineData("src/Other/Missing.cs", "", "MissingNotPermitted", "MissingCitation")]
+    [InlineData("tests/Example/NewTests.cs", "", "NewFileUncited")]
+    [InlineData(Fixture.Source, Fixture.Source + ":9", "MissingCitation")]
+    [InlineData(Fixture.Source, Fixture.Source + ":0", "MissingCitation")]
+    public void Amendment_preserves_refusals(string file, string question, params string[] codes)
+    {
+        using var fixture = new Fixture(AgentRole.Planner);
+        var request = fixture.Amendment($"Criterion 1 unchanged. Scope adds `{file}`", question);
+        var candidate = Assert.IsType<AuthorScopeGrantEligibility.Candidate>(
+            AuthorScopeGrantEligibility.ForRequest(request, fixture.Goal, _ => fixture.Checkout));
+        Assert.False(candidate.Eligible);
+        var path = Assert.Single(candidate.Paths);
+        Assert.Equal(codes, path.Reasons.Select(reason => reason.Code.ToString()));
+        Assert.Null(path.Citation);
+        Assert.False(path.CitationSupplied);
+    }
+
+    [Fact]
+    public void Worker_and_direct_evaluation_require_requester_citations()
+    {
+        using var fixture = new Fixture();
+        var request = fixture.WorkerRequest($"May I edit `{Fixture.Source}` to update the input handling?");
+        var candidate = Assert.IsType<AuthorScopeGrantEligibility.Candidate>(
+            AuthorScopeGrantEligibility.ForRequest(request, fixture.Goal, _ => fixture.Checkout));
+        Assert.Equal("worker-file-request", candidate.ForkKind);
+        var direct = AuthorScopeGrantEligibility.Evaluate(fixture.Checkout, fixture.Goal.AuthoritativeBrief.Text, Fixture.Source, "");
+        foreach (var path in new[] { Assert.Single(candidate.Paths), direct })
+        {
+            Assert.Equal(Reason.MissingCitation, Assert.Single(path.Reasons).Code);
+            Assert.False(path.CitationSupplied);
+            Assert.Null(path.Citation);
+        }
     }
 
     private static AuthorScopeGrantEligibility.Candidate EvaluateRewrite(

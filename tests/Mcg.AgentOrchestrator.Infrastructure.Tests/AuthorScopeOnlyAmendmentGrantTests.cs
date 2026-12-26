@@ -43,9 +43,23 @@ public sealed class AuthorScopeOnlyAmendmentGrantTests
             Assert.Contains(new PolicyDecisionFact("purpose", "Update the input handling."), decision.Facts);
             Assert.Contains(new PolicyDecisionFact("requestId", request.Id.Value), decision.Facts);
             Assert.Contains(new PolicyDecisionFact("citation", $"{path}:2"), decision.Facts);
+            Assert.Contains(new PolicyDecisionFact("citationSource", "requester"), decision.Facts);
             Assert.Contains(new PolicyDecisionFact("placement", "exists-at-base"), decision.Facts);
             Assert.Contains(new PolicyDecisionFact("metadata", "clear"), decision.Facts);
         }
+    }
+
+    [Fact]
+    public async Task Uncited_amendment_records_author_supplied_citation()
+    {
+        using var fixture = new Fixture(AgentRole.Planner);
+        fixture.Amendment($"Criterion 1 unchanged. Scope adds `{Fixture.Source}`", "No citation supplied.");
+        await fixture.RunAuthor("scope-add: Update the input handling.");
+        await fixture.Apply(Assert.Single(await fixture.Pending()));
+
+        var decision = Assert.Single(fixture.GrantDecisions());
+        Assert.Contains(new PolicyDecisionFact("citationSource", "author-supplied"), decision.Facts);
+        Assert.Contains(new PolicyDecisionFact("citation", $"{Fixture.Source}:1"), decision.Facts);
     }
 
     [Fact]

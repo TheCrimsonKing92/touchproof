@@ -510,6 +510,7 @@ internal sealed partial class OperatorIntentCoordinator
                 [new("path", path.CanonicalPath), new("requestId", requestId), new("intentId", intent.Id),
                  new("origin", "author"), new("purpose", purpose), new("baseRevision", path.BaseRevision),
                  new("placement", "exists-at-base"), new("citation", path.Citation!),
+                 new("citationSource", path.CitationSupplied ? "author-supplied" : "requester"),
                  new("denylist", path.DenylistSource), new("denylistMatch", "none"), new("metadata", "clear")])));
     }
 

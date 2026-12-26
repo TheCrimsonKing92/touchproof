@@ -74,6 +74,7 @@ internal static class AuthorScopeGrantEligibility
         string? Citation, string DenylistSource, IReadOnlyList<Reason> Reasons)
     {
         internal bool Eligible => Reasons.Count == 0;
+        internal bool CitationSupplied { get; init; }
     }
 
     internal sealed record Candidate(string ForkKind, string Purpose, IReadOnlyList<Result> Paths, string? RejectionReason)
@@ -136,7 +137,7 @@ internal static class AuthorScopeGrantEligibility
             var directory = checkout?.Invoke(goal);
             if (directory is null)
                 return new(forkKind, purpose, [], "grant-checkout-unavailable");
-            var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths);
+            var checkedPaths = EvaluatePaths(directory, brief, paths, question, rewritePaths, allowSupply: amendment);
             if (checkedPaths.Length == 0)
                 return new(AmendmentFork, "", [], "not-scope-only");
             var mixed = !amendment && checkedPaths.Select(path => path.CanonicalPath).Distinct(PathComparer).Skip(1).Any();
@@ -195,7 +196,7 @@ internal static class AuthorScopeGrantEligibility
         EvaluatePaths(checkout, brief, [path], question)[0];
 
     private static Result[] EvaluatePaths(string checkout, string brief, string[] paths, string question,
-        (string Path, bool Bare)[]? rewritePaths = null)
+        (string Path, bool Bare)[]? rewritePaths = null, bool allowSupply = false)
     {
         try
         {
@@ -229,7 +230,7 @@ internal static class AuthorScopeGrantEligibility
                     .Select(token => PlannerBriefAmendmentBriefEditor.NormalizeScopePath(token.Path))
                     .Distinct(PathComparer).ToArray();
             }
-            return paths.Select(path => CheckPath(root, revision, metadata, denylist, scope, citations, path)).ToArray();
+            return paths.Select(path => CheckPath(root, revision, metadata, denylist, scope, citations, path, allowSupply)).ToArray();
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
@@ -239,7 +240,8 @@ internal static class AuthorScopeGrantEligibility
     }
 
     private static Result CheckPath(string root, string revision, string[] metadata,
-        LandingExecutor.LoadedLandingDenylist denylist, string[] scope, (CanonicalPath Path, int Line)[] citations, string requested)
+        LandingExecutor.LoadedLandingDenylist denylist, string[] scope, (CanonicalPath Path, int Line)[] citations,
+        string requested, bool allowSupply)
     {
         var path = ReadCanonicalPath(root, requested);
         var canonical = path.Relative ?? path.Lexical ?? requested;
@@ -270,23 +272,36 @@ internal static class AuthorScopeGrantEligibility
         if (!exists && (entry.Length != 0 || (!newTest && !scope.Any(item => CoversDirectory(item, canonical)))))
             Reject(ReasonCode.MissingNotPermitted, "Expected a base-revision file or an allowed new-file location");
 
-        var lines = citations.Where(citation => citation.Line > 0 && citation.Path.Error is null &&
+        var lines = citations.Where(citation => citation.Path.Error is null &&
             PathComparer.Equals(citation.Path.Relative, canonical)).Select(citation => citation.Line).ToArray();
         string? citation = null;
-        if (exists && lines.Length > 0)
+        var supplied = false;
+        if (exists && lines.Length == 0 && allowSupply && reasons.Count == 0)
+        {
+            using var reader = new StringReader(ReadGit(root, "cat-file", "blob", $"{revision}:{canonical}"));
+            for (var number = 1; reader.ReadLine() is { } line; number++)
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+                citation = $"{canonical}:{number}";
+                supplied = true;
+                break;
+            }
+        }
+        else if (exists && lines.Length > 0)
         {
             var content = ReadGit(root, "cat-file", "blob", $"{revision}:{canonical}");
             var lineCount = content.Count(character => character == '\n');
             if (content.Length > 0 && content[^1] != '\n')
                 lineCount++;
-            var cited = lines.FirstOrDefault(line => line <= lineCount);
+            var cited = lines.FirstOrDefault(line => line > 0 && line <= lineCount);
             if (cited > 0)
                 citation = $"{canonical}:{cited}";
         }
         if (citation is null)
             Reject(newTest ? ReasonCode.NewFileUncited : ReasonCode.MissingCitation,
                 exists ? $"Request must cite a line in this file at {revision}" : $"No file to cite at {revision}");
-        return new(requested, canonical, revision, exists, citation, denylist.Source, reasons);
+        return new(requested, canonical, revision, exists, citation, denylist.Source, reasons) { CitationSupplied = supplied };
     }
 
     private static string[] ExtractWorkerFileRequestPaths(MatchCollection requests, string brief)
