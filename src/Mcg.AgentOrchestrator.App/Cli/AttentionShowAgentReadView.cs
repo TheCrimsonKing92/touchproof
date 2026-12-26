@@ -99,6 +99,7 @@ internal static class AttentionShowAgentReadView
         if (omittedGateEvidence > 0)
             new GlobalAttentionJsonCompaction([], [], omittedGateEvidence, 0).AddOmissions(finalPayload);
 
+        GoalCardAttentionView.WithGoalCards(finalPayload, goalId is null ? [] : selectedGoals);
         return AgentReadEnvelope.Serialize(AgentReadEnvelope.AttentionShowSchema, AgentReadEnvelope.AttentionShowSchemaVersion,
             finalPayload, options, renderTime);
     }
