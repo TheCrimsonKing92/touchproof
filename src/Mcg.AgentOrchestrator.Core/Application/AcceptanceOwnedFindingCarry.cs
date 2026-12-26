@@ -17,9 +17,28 @@ internal static class AcceptanceOwnedFindingCarry
         finding.Category == FindingCategory.AcceptanceOwned &&
         !string.IsNullOrWhiteSpace(finding.StableId) &&
         !string.IsNullOrWhiteSpace(candidateSha) &&
-        HasTypedEvidenceRequest(finding) &&
+        (HasTypedEvidenceRequest(finding) ||
+            (finding.EvidenceRequest is null && HasUniqueFullGateObligation(goal, finding.StableId, candidateSha))) &&
         VerificationFindingEvidencePolicy.FindAuthoritativelyDeferredOffWorkerObligation(
             goal, finding, candidateSha) is null;
+
+    private static bool HasUniqueFullGateObligation(Goal goal, string stableId, string candidateSha)
+    {
+        if (goal.AuthoritativeRefinedSpecVersion is not { } current) return false;
+        var live = goal.CriterionEvidenceObligations.Where(item =>
+            item.CriterionVersion == current.Version && item.State != CriterionEvidenceState.Repaired).ToArray();
+        var matches = live.Where(item =>
+            item.Owner == CriterionEvidenceOwner.Acceptance &&
+            item.RequiredScope == CriterionEvidenceScopes.FullAcceptanceGate &&
+            item.HasValidEvidenceState &&
+            string.Equals(item.ExpectedCandidateSha, candidateSha, StringComparison.OrdinalIgnoreCase) &&
+            (string.IsNullOrWhiteSpace(item.FindingStableId) || item.FindingStableId == stableId)).ToArray();
+
+        // Even malformed or differently owned claims compete for the same criterion.
+        return matches.Length == 1 &&
+            live.Count(item => item.CriterionIndex == matches[0].CriterionIndex) == 1 &&
+            !live.Any(item => item != matches[0] && item.FindingStableId == stableId);
+    }
 
     internal static (ReviewFinding[] WorkerBlockingFindings, ReviewFinding[] CarriedFindings) GetWorkerBlockingFindings(
         Goal goal, TaskSpec task, TaskVerificationRecord verification,

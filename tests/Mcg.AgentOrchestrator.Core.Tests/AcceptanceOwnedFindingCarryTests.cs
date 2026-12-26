@@ -140,21 +140,163 @@ public sealed class AcceptanceOwnedFindingCarryTests
         Assert.Equal([StableId], AcceptanceOwnedFindingCarry.GetOpenCarried(goal, Candidate));
     }
 
+    [Theory]
+    [InlineData(Candidate)]
+    [InlineData("CANDIDATE-A")]
+    public void LiveAcceptanceFullGateObligationCarriesUnrequestedFinding(string expectedCandidate)
+    {
+        var (_, goal, task) = Record(request: null, liveObligation: true, obligationCandidate: expectedCandidate);
+
+        var obligation = Assert.Single(goal.CriterionEvidenceObligations);
+        Assert.Equal(goal.AuthoritativeRefinedSpecVersion!.Version, obligation.CriterionVersion);
+        Assert.Equal(CriterionEvidenceOwner.Acceptance, obligation.Owner);
+        Assert.Equal(CriterionEvidenceScopes.FullAcceptanceGate, obligation.RequiredScope);
+        Assert.Equal(CriterionEvidenceState.Pending, obligation.State);
+        Assert.Null(obligation.FindingStableId);
+        Assert.Equal(expectedCandidate, obligation.ExpectedCandidateSha);
+        Assert.Equal(WorkTaskStatus.Completed, task.Status);
+        Assert.Contains(goal.Timeline, item => item.TaskId == task.Id && item.Kind == ProgressKind.TaskNote &&
+            item.Message == $"ACCEPTANCE_FINDING_CARRIED stable_id={StableId}; candidate_sha={Candidate}");
+        Assert.Equal([StableId], AcceptanceOwnedFindingCarry.GetOpenCarried(goal, Candidate));
+        Assert.DoesNotContain(goal.Timeline, item => item.Kind is ProgressKind.TaskFailed or ProgressKind.TaskRetried ||
+            item.Message.StartsWith("Deferred acceptance-owned finding", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ObligationCarrySurvivesRecoveryAndClosesOnlyByGoalGateReceipt()
+    {
+        var (kernel, goal, task) = Record(request: null, liveObligation: true);
+        kernel = AgentOrchestratorKernel.FromSnapshot(kernel.ExportSnapshot());
+        goal = kernel.GetGoal(goal.Id);
+        var obligation = Assert.Single(goal.CriterionEvidenceObligations);
+        Assert.Equal(goal.AuthoritativeRefinedSpecVersion!.Version, obligation.CriterionVersion);
+        Assert.Equal(CriterionEvidenceOwner.Acceptance, obligation.Owner);
+        Assert.True(obligation.HasValidEvidenceState);
+        Assert.Equal([StableId], AcceptanceOwnedFindingCarry.GetOpenCarried(goal, Candidate));
+
+        kernel.RecordCarriedAcceptanceFindingGateOutcome(goal.Id, "candidate-b", passed: true, source: "other");
+        Assert.Equal([StableId], AcceptanceOwnedFindingCarry.GetOpenCarried(goal, Candidate));
+        kernel.RecordTaskNote(goal.Id, task.Id, AcceptanceOwnedFindingCarry.ClosureNote(StableId, Candidate, "worker"));
+        Assert.Equal([StableId], AcceptanceOwnedFindingCarry.GetOpenCarried(goal, Candidate));
+        kernel.RecordCarriedAcceptanceFindingGateOutcome(goal.Id, Candidate, passed: true, source: "gate");
+        Assert.Contains(goal.Timeline, item => item.TaskId is null &&
+            item.Message == AcceptanceOwnedFindingCarry.ClosureNote(StableId, Candidate, "gate"));
+        Assert.Empty(AcceptanceOwnedFindingCarry.GetOpenCarried(goal, Candidate));
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("worker")]
+    [InlineData("operator")]
+    [InlineData("other-candidate")]
+    [InlineData("duplicate-criterion")]
+    [InlineData("superseded-version")]
+    [InlineData("other-finding")]
+    [InlineData("multiple-matches")]
+    public void UnqualifiedLiveObligationRetainsExistingTesterRejection(string variant)
+    {
+        var (_, goal, task) = Record(request: null, arrange: (kernel, target) =>
+        {
+            if (variant == "none")
+            {
+                Assert.Empty(target.CriterionEvidenceObligations);
+                return;
+            }
+
+            var owner = variant == "operator" ? CriterionEvidenceOwner.Operator : CriterionEvidenceOwner.Acceptance;
+            var obligation = kernel.MapCriterionEvidenceOwner(target.Id, 0, 1, owner, "operator",
+                findingStableId: variant == "other-finding" ? "another-id" : null,
+                expectedCandidateSha: variant == "other-candidate" ? "candidate-b" : Candidate);
+            Assert.Equal(owner, obligation.Owner);
+            Assert.Equal(variant == "other-candidate" ? "candidate-b" : Candidate, obligation.ExpectedCandidateSha);
+            Assert.Equal(variant == "other-finding" ? "another-id" : null, obligation.FindingStableId);
+            switch (variant)
+            {
+                case "worker":
+                    // Restore treats a persisted Worker claim as malformed.
+                    target.RestoreCriterionEvidenceObligations([obligation with { Owner = CriterionEvidenceOwner.Worker }]);
+                    Assert.Equal(CriterionEvidenceOwner.Unknown, Assert.Single(target.CriterionEvidenceObligations).Owner);
+                    break;
+                case "duplicate-criterion":
+                    target.RestoreCriterionEvidenceObligations([obligation, obligation]);
+                    Assert.Equal(2, target.CriterionEvidenceObligations.Count(item =>
+                        item.CriterionVersion == 1 && item.CriterionIndex == 0 && item.State != CriterionEvidenceState.Repaired));
+                    break;
+                case "superseded-version":
+                    kernel.RecordGoalRefinement(target.Id, new RefinedSpec("Updated", ["Updated criterion"],
+                        VerificationClass.TestVerifiable, [], []));
+                    target.RestoreCriterionEvidenceObligations([obligation]);
+                    Assert.Equal(2, target.AuthoritativeRefinedSpecVersion!.Version);
+                    Assert.Equal(1, Assert.Single(target.CriterionEvidenceObligations).CriterionVersion);
+                    break;
+                case "multiple-matches":
+                    kernel.MapCriterionEvidenceOwner(target.Id, 1, 1, owner, "operator", expectedCandidateSha: Candidate);
+                    Assert.Equal(2, target.CriterionEvidenceObligations.Count);
+                    break;
+            }
+        }, twoCriteria: variant == "multiple-matches");
+
+        Assert.Equal(WorkTaskStatus.Failed, task.Status);
+        Assert.Contains(goal.Timeline, item => item.Kind == ProgressKind.TaskFailed && item.Message == Rejection(StableId));
+        Assert.Empty(AcceptanceOwnedFindingCarry.GetOpenCarried(goal, Candidate));
+        Assert.DoesNotContain(goal.Timeline, item => item.Message.StartsWith("ACCEPTANCE_FINDING_CARRIED ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("operator-owned")]
+    [InlineData("unspecified")]
+    [InlineData("correctness")]
+    public void LiveObligationDoesNotCarryIneligibleCategory(string category)
+    {
+        var (_, goal, task) = Record(category: category, request: null, liveObligation: true);
+        Assert.Equal(WorkTaskStatus.Failed, task.Status);
+        Assert.Contains(goal.Timeline, item => item.Kind == ProgressKind.TaskFailed && item.Message == Rejection(StableId));
+        Assert.Empty(AcceptanceOwnedFindingCarry.GetOpenCarried(goal, Candidate));
+    }
+
+    [Fact]
+    public void LiveObligationCarryRejectsCorrectnessFindingInSameResult()
+    {
+        var (_, goal, task) = Record(request: null, mixed: true, liveObligation: true);
+        Assert.Equal(WorkTaskStatus.Failed, task.Status);
+        Assert.Equal([StableId], AcceptanceOwnedFindingCarry.GetOpenCarried(goal, Candidate));
+        Assert.Contains(goal.Timeline, item => item.Kind == ProgressKind.TaskFailed && item.Message == Rejection("code-defect"));
+    }
+
+    [Fact]
+    public void LiveObligationCarryDoesNotOverrideFailedCriterion()
+    {
+        var (_, baseline, _) = Record(criterionVerdict: "not-met");
+        var (kernel, goal, task) = Record(request: null, criterionVerdict: "not-met", liveObligation: true);
+        Assert.Equal(WorkTaskStatus.Failed, task.Status);
+        Assert.False(kernel.BuildVerificationGate(goal.Id).IsSatisfied);
+        Assert.Equal([StableId], AcceptanceOwnedFindingCarry.GetOpenCarried(goal, Candidate));
+        Assert.Equal(Assert.Single(baseline.Timeline, item => item.Kind == ProgressKind.TaskFailed).Message,
+            Assert.Single(goal.Timeline, item => item.Kind == ProgressKind.TaskFailed).Message);
+    }
+
     private static string Rejection(string id) =>
         $"Tester WORKER_RESULT rejected: merged structured finding state still has open blocking stable_id(s): {id}; automatic ownership routing required.";
 
     private static (AgentOrchestratorKernel Kernel, Goal Goal, TaskSpec Task) Record(
         AgentRole role = AgentRole.Tester, string category = "acceptance-owned", string? request = Request,
-        bool mixed = false, string criterionVerdict = "met", bool mapped = false, string? candidate = Candidate)
+        bool mixed = false, string criterionVerdict = "met", bool mapped = false, string? candidate = Candidate,
+        bool liveObligation = false, string obligationCandidate = Candidate,
+        Action<AgentOrchestratorKernel, Goal>? arrange = null, bool twoCriteria = false)
     {
         var kernel = new AgentOrchestratorKernel();
         var task = new TaskSpec(TaskId.New(), "Inspect current candidate", role);
         var goal = kernel.CreateGoal("Carry unrelated acceptance evidence", [task]);
-        kernel.RecordGoalRefinement(goal.Id, new RefinedSpec("Verify source", ["Source handles the failure path"],
+        string[] criteria = twoCriteria ? ["Source handles the failure path", "Second check"] : ["Source handles the failure path"];
+        kernel.RecordGoalRefinement(goal.Id, new RefinedSpec("Verify source", criteria,
             VerificationClass.TestVerifiable, [], []));
         if (mapped)
             kernel.MapCriterionEvidenceOwner(goal.Id, 0, 1, CriterionEvidenceOwner.Acceptance, "operator",
                 findingStableId: StableId, expectedCandidateSha: Candidate);
+        if (liveObligation)
+            kernel.MapCriterionEvidenceOwner(goal.Id, 0, 1, CriterionEvidenceOwner.Acceptance, "operator",
+                expectedCandidateSha: obligationCandidate);
+        arrange?.Invoke(kernel, goal);
         kernel.ActivateGoal(goal.Id, DefaultAgents());
         kernel.RecordTaskDispatch(goal.Id, task.Id, new TaskDispatchRecord("fixture", "review", "C:\\fixture",
             DateTimeOffset.UtcNow, BaseCommit: candidate));
