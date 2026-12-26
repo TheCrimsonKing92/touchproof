@@ -7,7 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 public sealed class DotnetBuildSlotsHostOnlyClassificationTests
 {
     private static readonly Assembly RootAssembly = typeof(DotnetBuildSlotsHostOnlyClassificationTests).Assembly;
-    private static readonly Lazy<Assembly> ConductorAssembly = new(() =>
+    internal static readonly Lazy<Assembly> ConductorAssembly = new(() =>
     {
         var name = Path.GetFileNameWithoutExtension(DeclaredTestProjectCatalog.ConductorPath);
         var configuration = RootAssembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;

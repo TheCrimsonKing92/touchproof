@@ -9,7 +9,7 @@ public sealed class EnvMutationLaneAuditGuardTestsForLaneA
 {
     private const string AuditedConstraint = "EnvMutation";
     private const string TestPath = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/";
-    private const string DispatchSupport = TestPath + "WorkerDispatchTests.cs";
+    private const string DispatchSupport = TestPath + "WorkerDispatchTestSupport.cs";
     private const string InfrastructureSupport = TestPath + "InfrastructureTestSupport.cs";
 
     private static readonly string[] TerminalContractFilesRead =

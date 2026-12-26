@@ -11,6 +11,10 @@
   <ItemGroup>
     <!-- The root project already discovers the shared test injected by Directory.Build.props. -->
     <Compile Remove="$(MSBuildThisFileDirectory)..\TieredPgoRuntimeConfigurationTests.cs" />
+    <Compile Include="..\DispatcherProviderProbeFakes.cs" Link="DispatcherProviderProbeFakes.cs" />
+    <Compile Include="..\HoldingAcceptanceAttemptsAcrossTicksFixture.cs" Link="HoldingAcceptanceAttemptsAcrossTicksFixture.cs" />
+    <Compile Include="..\HomeBuildAdoptionFixture.cs" Link="HomeBuildAdoptionFixture.cs" />
+    <Compile Include="..\WorkerDispatchTestSupport.cs" Link="WorkerDispatchTestSupport.cs" />
     <Compile Include="..\AssemblyTempRedirect.cs" Link="AssemblyTempRedirect.cs" />
     <Compile Include="..\AssemblyCleanupFailureDiagnostic.cs" Link="AssemblyCleanupFailureDiagnostic.cs" />
     <Compile Include="..\AssemblyTempRootCleanupFixture.cs" Link="AssemblyTempRootCleanupFixture.cs" />

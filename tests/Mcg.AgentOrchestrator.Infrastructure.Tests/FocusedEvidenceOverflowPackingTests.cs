@@ -16,7 +16,7 @@ public sealed class FocusedEvidenceOverflowPackingTests
         nameof(CliCommandTestsSubscriptionDispatchCommands),
         nameof(ConductorBatchLoopTestsReapingDetach),
         nameof(ConductorBatchLoopTestsWatchProgress),
-        nameof(ConductorBatchLoopVerificationReconcileTests),
+        "ConductorBatchLoopVerificationReconcileTests",
         nameof(ConductorDriverTests),
         nameof(ConductorDriverTestsDispatchRecovery),
         nameof(DirtyDispatchRecoveryViewTests),

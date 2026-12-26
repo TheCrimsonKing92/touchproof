@@ -1,3 +1,4 @@
+using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
 using AcceptanceManifestCheck = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 
@@ -76,14 +77,30 @@ internal static class FocusedEvidenceOverflowSyntheticRoot
         var root = InfrastructureTestSupport.CreateTempDirectory();
         var relativeProject = AcceptancePolicyShardPlanner.InfrastructureTestsProject;
         var projectPath = Path.Combine(root, relativeProject.Replace('/', Path.DirectorySeparatorChar));
-        Directory.CreateDirectory(Path.GetDirectoryName(projectPath)!);
-        File.WriteAllText(projectPath, File.ReadAllText(Path.Combine(
-            InfrastructureTestSupport.FindRepositoryRoot(), relativeProject.Replace('/', Path.DirectorySeparatorChar))));
-        File.WriteAllText(Path.Combine(Path.GetDirectoryName(projectPath)!, "SyntheticTests.cs"),
-            string.Join(Environment.NewLine, FocusedEvidenceOverflowPackingTests.SyntheticClassNames
-                .Concat(["SharedTests", .. new[] { 'A', 'B' }.Select(character =>
-                    new string(character, GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength - "FullyQualifiedName~".Length))])
-                .Select(name => $"public sealed class {name} {{ }}")));
+        var projectDirectory = Path.GetDirectoryName(projectPath)!;
+        Directory.CreateDirectory(projectDirectory);
+        var realRoot = InfrastructureTestSupport.FindRepositoryRoot();
+        File.Copy(Path.Combine(realRoot, relativeProject), projectPath);
+
+        // Filter packing follows source order. Each selected class has its own namesake file.
+        var sources = FocusedEvidenceRequestResolver.EnumerateFocusedEvidenceSourceFiles(realRoot, relativeProject)
+            .ToLookup(path => Path.GetFileNameWithoutExtension(path), StringComparer.Ordinal);
+        foreach (var name in FocusedEvidenceOverflowPackingTests.SyntheticClassNames)
+        {
+            var source = sources[name].Single();
+            var path = Path.Combine(root, Path.GetRelativePath(realRoot, source));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            // The resolver uses the nested project file to determine selector ownership.
+            var owner = RepositoryProjectOwnership.FindNestedProjectFile(realRoot, Path.GetDirectoryName(relativeProject)!, source);
+            if (owner is not null && !File.Exists(Path.Combine(root, owner)))
+                File.Copy(Path.Combine(realRoot, owner), Path.Combine(root, owner));
+            File.WriteAllText(path, $"public sealed class {name} {{ }}");
+        }
+
+        var longNameLength = GoalAcceptanceVerifier.MaxFocusedEvidenceFilterLength - "FullyQualifiedName~".Length;
+        string[] extras = ["SharedTests", new string('A', longNameLength), new string('B', longNameLength)];
+        File.WriteAllLines(Path.Combine(projectDirectory, "SyntheticTests.cs"),
+            extras.Select(name => $"public sealed class {name} {{ }}"));
         return root;
     }
 }

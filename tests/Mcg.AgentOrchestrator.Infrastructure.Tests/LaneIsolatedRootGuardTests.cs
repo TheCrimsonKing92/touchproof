@@ -12,8 +12,18 @@ public sealed class LaneIsolatedRootGuardTests
         var exceptions = new Dictionary<Type, string>();
         foreach (var (name, reason) in TestCollectionGuardRules.LoadIsolatedCollectionExemptions(VerifiedRepositoryRoot.Find()))
         {
-            var type = typeof(LaneIsolatedRootGuardTests).Assembly.GetType(name);
+            var rootAssembly = typeof(LaneIsolatedRootGuardTests).Assembly;
+            var type = rootAssembly.GetType(name)
+                ?? DotnetBuildSlotsHostOnlyClassificationTests.ConductorAssembly.Value.GetType(name);
             Assert.True(type is not null, $"Stale collection exception: {name} is outside the lane.");
+            if (type.Assembly != rootAssembly)
+            {
+                Assert.Contains(type.GetCustomAttributes<Xunit.TraitAttribute>(inherit: true),
+                    trait => trait.Name == "Isolation" && trait.Value == TestCollections.DotnetBuildSlots);
+                Assert.False(IsIsolatedCollection(type), $"Stale collection exception: {name} now has the isolated collection.");
+                Assert.False(string.IsNullOrWhiteSpace(reason), $"Missing exception reason: {name}.");
+                continue;
+            }
             exceptions.Add(type!, reason);
         }
         return exceptions;

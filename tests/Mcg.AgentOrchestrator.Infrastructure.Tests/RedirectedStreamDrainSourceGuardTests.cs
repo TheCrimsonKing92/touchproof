@@ -23,8 +23,8 @@ public sealed class RedirectedStreamDrainSourceGuardTests(Xunit.ITestOutputHelpe
         ("LauncherScriptTests.cs", "RunProcess"),
         ("PostLandingCanaryBuildLifecycleTests.cs", "Git"),
         ("WorkerContextArtifactsCharacterizationTests.cs", "RunGit"),
-        ("WorkerDispatchTests.cs", "ReadGit"),
-        ("WorkerDispatchTests.cs", "RunPowerShellCommand"),
+        ("WorkerDispatchTestSupport.cs", "ReadGit"),
+        ("WorkerDispatchTestSupport.cs", "RunPowerShellCommand"),
         ("Fixtures/ConsoleIoProbe/StartupPipeProbe.cs", "StartAndReturnScope")
     ];
 

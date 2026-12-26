@@ -62,6 +62,8 @@
     <Compile Remove="Fixtures\SupervisorLaunchProbe\**\*.cs" />
     <Compile Remove="Fixtures\WorktreeSerializationProbe\**\*.cs" />
     <Compile Remove="Fixtures\LaunchBenchmarkHelper\**\*.cs" />
+    <Compile Include="Conductor\ConductorLessonTestStore.cs" />
+    <Compile Include="Conductor\StewardHarvestFixture.cs" />
     <Compile Include="Conductor\DotnetBuildSlotsCollection.cs" />
     <Compile Include="Conductor\DotnetBuildSlotsHostOnlyCollection.cs" />
     <Compile Include="Conductor\IsolatedProcessSpawningCollection.cs" />
