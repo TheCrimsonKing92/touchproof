@@ -22,6 +22,10 @@ public sealed class SelectionComputationParityTests
                 .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
             Assert.NotEmpty(changed);
             var settings = AcceptanceGateEngineSettings.Load(checkout);
+            // Keep the original unmapped-class fallback in the abandoned recording.
+            var lanes = candidate is "21fa63ec5252791eca33e4ff874d721f55bb53e4" or "9ead607f5a9b4d35ba2d92db3e3ba4df01111655"
+                ? SupplementRecordedLanes(source, checkout, settings)
+                : settings.InfrastructureTestLanes;
             AcceptanceWholeProjectCheck[] checks =
             [
                 new("cli", AcceptancePolicyShardPlanner.CliTestsProject),
@@ -34,7 +38,7 @@ public sealed class SelectionComputationParityTests
             {
                 var reference = new PreChangeSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce,
                     checkout, changed, engineSettings: settings, integrationBranch: mainParent);
-                reference.Transform(settings.InfrastructureTestLanes, checks);
+                reference.Transform(lanes, checks);
                 expected = Assert.IsType<AcceptanceSelectedExecutionRecord>(reference.Observe(observation).SelectedExecution);
             }
             using (SourceReaderAnalysisCache.Use(new(null)))
@@ -42,7 +46,7 @@ public sealed class SelectionComputationParityTests
             {
                 var current = new AcceptanceSelectedExecutionSession(AcceptanceSelectedExecutionMode.Enforce,
                     checkout, changed, engineSettings: settings, integrationBranch: mainParent);
-                current.Transform(settings.InfrastructureTestLanes, checks);
+                current.Transform(lanes, checks);
                 var actual = Assert.IsType<AcceptanceSelectedExecutionRecord>(current.Observe(observation).SelectedExecution);
                 Assert.Equal(outcome, expected.Outcome);
                 Assert.Equal(StableSelection(expected), StableSelection(actual));
@@ -52,6 +56,28 @@ public sealed class SelectionComputationParityTests
         {
             temporary.Delete(recursive: true);
         }
+    }
+
+    private static IReadOnlyList<AcceptanceTestLane> SupplementRecordedLanes(
+        string source, string checkout, AcceptanceGateEngineSettings recorded)
+    {
+        var current = AcceptanceGateEngineSettings.Load(source);
+        var currentClasses = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(current, source)
+            .Select(test => test.FullName).ToHashSet(StringComparer.Ordinal);
+        var recordedMatchers = recorded.InfrastructureTestLanes.Select(AcceptanceLaneMembership.CreateClassMatcher).ToArray();
+        var missing = AcceptanceInfrastructureLaneResolver.ResolveClassCensus(recorded, checkout)
+            .Select(test => test.FullName)
+            .Where(name => currentClasses.Contains(name) && !recordedMatchers.Any(matches => matches(name)))
+            .ToArray();
+        var lanes = recorded.InfrastructureTestLanes.ToList();
+        foreach (var lane in AcceptanceInfrastructureLaneResolver.ResolveIdentity(current, source).Lanes)
+        {
+            var members = missing.Where(AcceptanceLaneMembership.CreateClassMatcher(lane)).ToArray();
+            if (members.Length > 0)
+                lanes.Add(AcceptanceBalancedLaneExpander.CreateMemberLane("Replay " + lane.Name, members,
+                    current.BalancedLanePool!, lane.ExclusiveResourceKeys));
+        }
+        return lanes;
     }
 
     private static string StableSelection(AcceptanceSelectedExecutionRecord record) =>
