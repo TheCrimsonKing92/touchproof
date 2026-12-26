@@ -89,7 +89,8 @@ internal sealed class MainVerificationRemoteShardRunner(
                 TestSettings = testSettings.Settings, TestSettingsHost = testSettings.Host,
                 TestHostTimeoutSeconds = budget.Seconds, TestHostBudget = budget
             };
-            return SubmitAndReadAsync(claim, request, timeout, token).GetAwaiter().GetResult();
+            return SubmitAndReadAsync(claim.Executor, claim.Entry.LeaseSeconds, claim.Prefix, request, timeout, token)
+                .GetAwaiter().GetResult();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
             JsonException or System.Xml.XmlException)
@@ -127,33 +128,50 @@ internal sealed class MainVerificationRemoteShardRunner(
             requiresBuildSystemChange || RemoteLaneResourceEligibility.ExclusionReason(keys, false, localKeys) is not null;
     }
 
-    private async Task<Outcome> SubmitAndReadAsync(Claim claim, RemoteLaneRequest request, TimeSpan timeout,
-        CancellationToken token)
+    internal async Task<Outcome> SubmitAndReadAsync(IRemoteLaneExecutor executor, int leaseSeconds, string prefix,
+        RemoteLaneRequest request, TimeSpan timeout, CancellationToken token)
     {
         using var deadline = new CancellationTokenSource(timeout, clock);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
         var heartbeat = clock.GetUtcNow();
         IRemoteLaneHandle? handle = null;
+        var folder = Path.GetDirectoryName(prefix)!;
         var completed = false;
         try
         {
-            var submission = await claim.Executor.SubmitAsync(request, lifetime.Token).ConfigureAwait(false);
+            var submission = await executor.SubmitAsync(request, lifetime.Token).ConfigureAwait(false);
             handle = submission.Handle;
             lifetime.Token.ThrowIfCancellationRequested();
             if (handle is null) return new(submission.FailureReason ?? "submission-failed");
 
+            var accepted = clock.GetUtcNow();
+            var record = new ActivationAdmissionRemoteVerificationCensus.Record(1, accepted, accepted, null, leaseSeconds);
+            long? published = null;
             while (true)
             {
                 lifetime.Token.ThrowIfCancellationRequested();
-                if (handle.NewestHeartbeat is { } newest && newest > heartbeat) heartbeat = newest;
-                var lease = RemoteLaneLeaseRule.Decide(handle, heartbeat, clock.GetUtcNow(), claim.Entry.LeaseSeconds);
+                if (handle.NewestHeartbeat is { } newest)
+                {
+                    if (newest > heartbeat) heartbeat = newest;
+                    // Submission can carry a heartbeat from before local handle receipt.
+                    if (newest >= accepted && (record.HeartbeatAt is null || newest > record.HeartbeatAt))
+                        record = record with { HeartbeatAt = newest };
+                }
+                var now = clock.GetUtcNow();
+                var lease = RemoteLaneLeaseRule.Decide(handle, heartbeat, now, leaseSeconds);
                 if (lease.Expired) return new("lease-expired");
                 heartbeat = lease.EffectiveHeartbeat;
+                if (published is null || clock.GetElapsedTime(published.Value) >= TimeSpan.FromSeconds(10))
+                {
+                    record = record with { LastPollAt = now };
+                    if (ActivationAdmissionRemoteVerificationCensus.TryWrite(folder, record))
+                        published = clock.GetTimestamp();
+                }
                 if (handle.TryGetResult() is { } result)
                 {
                     completed = true;
                     lifetime.Token.ThrowIfCancellationRequested();
-                    return Adapt(request, result, claim.Prefix);
+                    return Adapt(request, result, prefix);
                 }
                 await Task.Delay(pollInterval, lifetime.Token).ConfigureAwait(false);
             }
@@ -168,6 +186,8 @@ internal sealed class MainVerificationRemoteShardRunner(
         }
         finally
         {
+            if (handle is not null)
+                ActivationAdmissionRemoteVerificationCensus.Remove(folder);
             if (!completed)
             {
                 try { (handle as IRemoteLaneQueuedJobCancellation)?.RequestQueuedJobCancellation(); }

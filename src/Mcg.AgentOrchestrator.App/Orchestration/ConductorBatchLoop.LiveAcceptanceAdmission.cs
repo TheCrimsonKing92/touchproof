@@ -107,7 +107,7 @@ internal sealed partial class ConductorBatchLoop
         {
             var liveGates = GateLoadContextProbe.CaptureLiveGateOccupants();
             var census = BuildLiveAcceptanceCensus(activeAttempts, activeAttemptIds, activeCohorts, liveGates, mainVerificationRunId);
-            var tally = ActivationAdmissionPreparingAttemptCensus.Evaluate(activeAttempts, liveGates, DateTimeOffset.UtcNow);
+            var tally = ActivationAdmissionRemoteVerificationCensus.Evaluate(activeAttempts, liveGates, GateHeartbeatOwner.Current, DateTimeOffset.UtcNow);
             ActivationAdmissionAccumulator.Current.Value?.RecordCensus(census.OccupiedCount, tally);
             return census;
         }
