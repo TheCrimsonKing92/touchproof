@@ -1359,7 +1359,6 @@ internal sealed class OptInRealAcceptanceVerifierFactAttribute : Xunit.FactAttri
     }
 }
 #endif
-
 internal sealed class RecordingTimeProvider : TimeProvider
 {
     private long _currentTicks;
@@ -1412,7 +1411,6 @@ internal sealed class RecordingTimeProvider : TimeProvider
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }
-
 
 internal static class AcceptanceManifestTestDefaults
 {

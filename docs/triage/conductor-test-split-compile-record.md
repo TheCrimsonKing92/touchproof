@@ -105,7 +105,7 @@ Acceptance supplies the two cold runs from the reproduction block above for comp
 
 ## Batch slice
 
-Base `b03fc1363eb380b7805244e8bd405d004461b05c` had 147 direct `ConductorBatch*.cs` files.
+Discovery base `38cca9a88518a51cd8524085945c06d601668948` had 147 direct `ConductorBatch*.cs` files.
 128 moved byte-for-byte into Conductor along with `ConductorFindingEvidenceLoopFixture.cs`,
 whose four callers moved. The other 19 compile in both projects. Two already had links.
 `ConductorBatchLoopTestsReapFault.cs` now compiles directly in Conductor and loses its root occurrence.
