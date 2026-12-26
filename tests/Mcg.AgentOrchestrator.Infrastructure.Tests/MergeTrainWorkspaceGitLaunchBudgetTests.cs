@@ -29,7 +29,7 @@ public sealed class MergeTrainWorkspaceGitLaunchBudgetTests : AcceptanceCohortWo
                 {
                     AssertBudget(creation, new()
                     {
-                        ["worktree add"] = 1, ["merge-base"] = 1, ["rev-list"] = 1,
+                        ["worktree add"] = 1, ["rev-list"] = 1,
                         ["log"] = 1, ["commit-tree"] = 1, ["rebase"] = 2,
                         ["show"] = 1, ["status"] = 1
                     });

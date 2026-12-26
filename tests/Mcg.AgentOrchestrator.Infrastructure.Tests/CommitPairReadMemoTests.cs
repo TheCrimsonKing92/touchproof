@@ -23,7 +23,7 @@ public sealed class CommitPairReadMemoTests
     [InlineData("no parents")]
     public void CommitPairReads_OtherHistoryShapes_MatchGitThroughRunner(string shape)
     {
-        using var repo = new Repository();
+        using var repo = new Repository(sha256: true);
         var baseline = repo.Base;
         string tip;
         if (shape == "no parents")
@@ -66,7 +66,7 @@ public sealed class CommitPairReadMemoTests
     {
         using var source = shape == "shallow" ? new Repository() : null;
         source?.Commit("shallow-boundary.txt");
-        using var repo = new Repository(source?.Root);
+        using var repo = new Repository(source?.Root, sha256: shape == "packed");
         var baseline = repo.Commit("baseline.txt");
         var tip = repo.Commit("linear.txt");
         var objects = Path.Combine(repo.Root, ".git", "objects");
@@ -197,8 +197,8 @@ public sealed class CommitPairReadMemoTests
     [Fact]
     public void MergeBase_MissingObject_RelaunchesAfterObjectArrives()
     {
-        using var local = new Repository();
-        using var remote = new Repository();
+        using var local = new Repository(sha256: true);
+        using var remote = new Repository(sha256: true);
         remote.Git("fetch", local.Root, "main");
         remote.Git("reset", "--hard", "FETCH_HEAD");
         remote.Commit("intermediate.txt");
@@ -225,7 +225,7 @@ public sealed class CommitPairReadMemoTests
     [InlineData(1, "git stdout read failed: injected pipe failure", false)]
     public void Ancestry_FailedOrIncompleteRead_RelaunchesAndCachesTrue(int exitCode, string error, bool drainTimedOut)
     {
-        using var repo = new Repository();
+        using var repo = new Repository(sha256: true);
         var tip = repo.Commit("downstream.txt");
         var memo = new CommitPairReadMemo(8);
         repo.Launches.Clear();
@@ -247,7 +247,7 @@ public sealed class CommitPairReadMemoTests
     [Fact]
     public void MergeBase_LinkedWorktreeAndRoot_ShareOneLaunch()
     {
-        using var repo = new Repository();
+        using var repo = new Repository(sha256: true);
         repo.Commit("intermediate.txt");
         var tip = repo.Commit("tip.txt");
         var worktree = Path.Combine(repo.Root, "linked");
@@ -334,7 +334,7 @@ public sealed class CommitPairReadMemoTests
     [Fact]
     public void Read_AtCapacity_EvictsLeastRecentlyUsedAcrossOperations()
     {
-        using var repo = new Repository();
+        using var repo = new Repository(sha256: true);
         repo.Commit("intermediate.txt");
         var tip = repo.Commit("tip.txt");
         var memo = new CommitPairReadMemo(2);
@@ -355,7 +355,7 @@ public sealed class CommitPairReadMemoTests
     [Fact]
     public void MergeBase_ConcurrentReaders_UseOneRunner()
     {
-        using var repo = new Repository();
+        using var repo = new Repository(sha256: true);
         var tip = repo.Commit("tip.txt");
         var memo = new CommitPairReadMemo(8);
         var calls = 0;
@@ -376,7 +376,7 @@ public sealed class CommitPairReadMemoTests
         internal List<string[]> Launches { get; } = [];
         internal string Base { get; }
 
-        internal Repository(string? shallowSource = null)
+        internal Repository(string? shallowSource = null, bool sha256 = false)
         {
             GitCli.StartedInfoObserver = info =>
             {
@@ -388,7 +388,7 @@ public sealed class CommitPairReadMemoTests
             try
             {
                 if (shallowSource is null)
-                    Git("init", "--initial-branch=main", "--template=");
+                    Git("init", "--initial-branch=main", "--template=", sha256 ? "--object-format=sha256" : "--object-format=sha1");
                 else
                     Git("clone", "--depth=1", new Uri(shallowSource).AbsoluteUri, ".");
                 Git("config", "user.name", "Memo fixture");
