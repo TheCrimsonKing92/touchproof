@@ -148,9 +148,25 @@ internal static class ProspectiveEvidenceGateResolver
             foreach (var wait in selectorlessWaits)
             {
                 var attempt = attempts.FirstOrDefault(item => item.BriefVersion == goal.AuthoritativeBrief.Version);
-                if (attempt is null) continue;
                 try
                 {
+                    if (attempt is null)
+                    {
+                        grouped ??= GroupedGateReceiptTrxEvidence.ReadPassedReceipts(
+                            orchestratorDirectory, goal.Id, candidateBranchHeadSha);
+                        var receipt = grouped.FirstOrDefault(item => item.BriefVersion == goal.AuthoritativeBrief.Version);
+                        if (receipt is null) continue;
+
+                        kernel.SubmitHumanInput(wait.Id,
+                            $"Satisfied by {receipt.Kind} receipt {receipt.ReceiptId} for candidate {candidateBranchHeadSha}; TRX {string.Join(", ", receipt.TrxPaths)}; selectorless full-gate receipt.",
+                            hasCurrentSelectorlessGateReceipt: briefVersion =>
+                                GroupedGateReceiptTrxEvidence.ReadPassedReceipts(orchestratorDirectory, goal.Id, candidateBranchHeadSha)
+                                    .Any(current => current.Kind == receipt.Kind && current.ReceiptId == receipt.ReceiptId &&
+                                        current.BriefVersion == briefVersion));
+                        resolved.Add(wait.Id);
+                        continue;
+                    }
+
                     kernel.SubmitHumanInput(wait.Id,
                         $"Satisfied by gate attempt {attempt.Id} for candidate {candidateBranchHeadSha}; TRX {string.Join(", ", attempt.Paths)}; selectorless full-gate receipt.",
                         // Revalidate the cited receipt under the submission guard using its current brief.
