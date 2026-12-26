@@ -35,6 +35,17 @@ internal static class ConductorAuthorPrompt
         in text and cite each supporting path:line or runtime file in evidenceReferences.
         Reporting an existing measurement faithfully leaves the requirement intact. Never invent a measurement.
         """;
+    internal const string ProspectiveAcceptanceEvidence = """
+        For a prospective acceptance-evidence request, apply the owner boundary first.
+        Apply these rules before brief grounding.
+        The additional allowed response is {"kind":"defer"}.
+        Return ask-owner if answering would change what a criterion proves, alter a number, threshold or bar,
+        approve a protected path, widen agent authority or set direction.
+        Return defer if the requested evidence does not yet exist in a repository source line or recorded runtime file
+        you can read, or if answering requires collecting new evidence.
+        Otherwise return kind answer with the recorded measured values or factual result inline in text
+        and cite each supporting path:line or runtime file in evidenceReferences. Never invent a measurement.
+        """;
     internal const string CiteStandingRuling = "Follow the applicable standing ruling ahead of conflicting precedent guidance and cite its ruling id in your answer. If the decisions agree after trimming, cite the first ruling.";
     internal const string EscalateConflictingRulings = "If the covering standing rulings disagree after trimming their decision texts, return ask-owner and name the conflicting ruling ids.";
 
@@ -46,7 +57,7 @@ internal static class ConductorAuthorPrompt
         {"kind":"ask-owner","question":"question","recommendation":"recommendation"}
         {"kind":"frozen-fact-ruling","frozenClasses":["Class"],"amendedFacts":[{"fact":"Class.Method","file":"tests/File.cs","allowedChange":"bounded change"}],"basis":"step 1","unmodified":"step 3","diffCheck":"step 4","evidenceReferences":["tests/File.cs:1","src/File.cs:1"]}
         Ask the owner for decisions about agent authority, acceptance waivers, spend beyond budget,
-        irreversible actions, external disclosure, or insufficient source evidence.
+        irreversible actions, external disclosure{{(input.Item.ForkKind == ConductorAuthorItems.ProspectiveEvidenceFork ? "." : ", or insufficient source evidence.")}}
         {{BriefGrounding}}
         For a fact frozen by a criterion, use frozen-fact-ruling only when the goal brief and current
         source support the following authoritative procedure. Use it in every checkout; a target
@@ -83,6 +94,7 @@ internal static class ConductorAuthorPrompt
         AuthorScopeGrantEligibility.CriterionRewriteFork => "\n" + PlannerCriterionRewrite,
         AuthorScopeGrantEligibility.WorkerFork => "\n" + WorkerFileRequestGrant,
         "planner-prerequisite-evidence" => "\n" + PlannerPrerequisiteEvidence,
+        ConductorAuthorItems.ProspectiveEvidenceFork => "\n" + ProspectiveAcceptanceEvidence,
         _ => string.Empty
     };
 

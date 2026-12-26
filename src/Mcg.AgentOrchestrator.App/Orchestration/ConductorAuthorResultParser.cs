@@ -10,7 +10,7 @@ internal sealed record ConductorAuthorResult(
 
 internal static class ConductorAuthorResultParser
 {
-    internal static ConductorAuthorResult? Parse(string output)
+    internal static ConductorAuthorResult? Parse(string output, string? forkKind = null)
     {
         if (string.IsNullOrWhiteSpace(output)) return null;
         var fenced = ConductorFencedJsonExtraction.FencedObjects(output);
@@ -24,6 +24,8 @@ internal static class ConductorAuthorResultParser
             if (!root.TryGetProperty("kind", out var kindElement) ||
                 kindElement.ValueKind != JsonValueKind.String) return null;
             var kind = kindElement.GetString();
+            if (kind == "defer" && forkKind == ConductorAuthorItems.ProspectiveEvidenceFork)
+                return new ConductorAuthorResult(kind, null, null, null, null, null);
             if (kind == "frozen-fact-ruling")
             {
                 var ruling = ParseRuling(root);

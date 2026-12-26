@@ -7,7 +7,13 @@ internal sealed record ConductorAuthorItem(
     OperatorAnswerTargetKind TargetKind, string TargetId, string GoalId,
     string Question, string? ForkKind)
 {
-    internal string Identity => $"{GoalId}:{TargetKind}:{TargetId}";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EvidenceBasis { get; init; }
+
+    internal string Identity => ForkKind == ConductorAuthorItems.ProspectiveEvidenceFork
+        ? $"{GoalId}:{TargetKind}:{TargetId}:{EvidenceBasis ?? "none:none"}"
+        : $"{GoalId}:{TargetKind}:{TargetId}";
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AuthorStandingRulingCoverage? StandingRulingCoverage { get; init; }
 }
@@ -16,11 +22,15 @@ internal sealed record AuthorStandingRulingCoverage(string CorrelationKey, IRead
 
 internal static class ConductorAuthorItems
 {
+    internal const string ProspectiveEvidenceFork = "prospective-acceptance-evidence";
+
     internal static IReadOnlyList<ConductorAuthorItem> Detect(
         Goal goal, IReadOnlyList<CollaborationItem> collaborationItems,
         IEnumerable<HumanInputRequest> humanInputRequests,
-        IReadOnlyList<Mcg.AgentOrchestrator.Infrastructure.OperatorIntentRecord> intents)
+        IReadOnlyList<Mcg.AgentOrchestrator.Infrastructure.OperatorIntentRecord> intents,
+        Func<Goal, string>? prospectiveBasis = null)
     {
+        string? basis = null;
         var result = new List<ConductorAuthorItem>();
         foreach (var item in collaborationItems)
         {
@@ -32,12 +42,26 @@ internal static class ConductorAuthorItems
         }
         foreach (var request in humanInputRequests)
         {
-            if (!IsAuthorOfferedHumanInput(request, goal) ||
+            var eligible = request.Kind == HumanWaitKind.ProspectiveAcceptanceEvidence
+                ? IsOpenTaskRequest(request, goal) && !IsPipelineEvidence(request) &&
+                  !PostLandingOperatorCheck.IsPostLandingCheck(request)
+                : IsAuthorOfferedHumanInput(request, goal);
+            if (!eligible ||
                 HasQueuedHumanAnswer(intents, OperatorAnswerTargetKind.HumanInput, request.Id.Value))
                 continue;
+            var forkKind = request.Kind switch
+            {
+                HumanWaitKind.ProspectiveAcceptanceEvidence => ProspectiveEvidenceFork,
+                HumanWaitKind.PlannerPrerequisiteEvidence => "planner-prerequisite-evidence",
+                _ => "worker-spec-clarification"
+            };
             result.Add(new ConductorAuthorItem(OperatorAnswerTargetKind.HumanInput, request.Id.Value,
-                goal.Id.Value, request.Question, request.Kind == HumanWaitKind.PlannerPrerequisiteEvidence
-                    ? "planner-prerequisite-evidence" : "worker-spec-clarification"));
+                goal.Id.Value, request.Question, forkKind)
+            {
+                EvidenceBasis = forkKind == ProspectiveEvidenceFork
+                    ? basis ??= prospectiveBasis?.Invoke(goal) ?? ConductorAuthorProspectiveDeferral.Basis(goal)
+                    : null
+            });
         }
         return result;
     }
@@ -47,10 +71,18 @@ internal static class ConductorAuthorItems
         SpecClarificationKey.IsSpecClarification(item.CorrelationKey) &&
         !CollaborationItemLifecycle.IsTerminal(item.Status) && item.AuthoritativeAnswer is null;
 
-    internal static bool IsAuthorOfferedHumanInput(HumanInputRequest request, Goal goal) =>
+    private static bool IsPipelineEvidence(HumanInputRequest request) =>
+        string.Equals(request.PlannerEvidence?.Availability, "post-implementation", StringComparison.OrdinalIgnoreCase) &&
+        (request.EvidenceOwner?.ToLowerInvariant() is "developer" or "tester" or "reviewer" or "worker" ||
+         GateTestObligation.IsAcceptanceGateOwner(request.EvidenceOwner));
+
+    private static bool IsOpenTaskRequest(HumanInputRequest request, Goal goal) =>
         request.GoalId == goal.Id && request.TaskId is not null &&
+        request.StoreReference is null && !request.IsCompleted && request.AuthoritativeAnswer is null;
+
+    internal static bool IsAuthorOfferedHumanInput(HumanInputRequest request, Goal goal) =>
+        IsOpenTaskRequest(request, goal) &&
         HumanWaitPolicyDefaults.IsSpecClarificationClass(request.Kind) &&
-        request.StoreReference is null && !request.IsCompleted && request.AuthoritativeAnswer is null &&
         goal.Tasks.Any(task => task.Id == request.TaskId && task.Status == WorkTaskStatus.WaitingForHuman);
 
     private static bool HasQueuedHumanAnswer(

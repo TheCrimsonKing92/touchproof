@@ -8,6 +8,7 @@ internal sealed partial class ConductorAuthorHost
 {
     internal const int MaxAttempts = 2;
     private readonly ConductorAuthorClaimStore _claims;
+    private readonly Func<Goal, string>? _prospectiveBasis;
     private readonly ICollaborationItemStore _collaboration;
     private readonly IConductorAuthorModelRound _model;
     private readonly IOperatorIntentStore _intents;
@@ -31,9 +32,11 @@ internal sealed partial class ConductorAuthorHost
         IGoalLifecycleEventWriter lifecycle, ConductEventLogWriter conduct,
         Func<DateTimeOffset>? utcNow = null, bool enabled = true,
         ConductorLessonSelector? lessons = null, Func<TimeSpan?>? recommendationWait = null,
-        StandingRulingStore? standingRulings = null, StandingRulingActivityLog? standingRulingActivity = null)
+        StandingRulingStore? standingRulings = null, StandingRulingActivityLog? standingRulingActivity = null,
+        Func<Goal, string>? prospectiveBasis = null)
     {
         _claims = claims;
+        _prospectiveBasis = prospectiveBasis;
         _collaboration = collaboration;
         _model = model;
         _intents = intents;
@@ -70,7 +73,8 @@ internal sealed partial class ConductorAuthorHost
                 .Append("author-lessons", null, message)),
         recommendationWait: () => AuthorRecommendationApplication.LoadWait(workspace.OrchestratorDirectory),
         standingRulings: new StandingRulingStore(workspace.StandingRulingsPath),
-        standingRulingActivity: new StandingRulingActivityLog(workspace.StandingRulingActivityPath));
+        standingRulingActivity: new StandingRulingActivityLog(workspace.StandingRulingActivityPath),
+        prospectiveBasis: goal => ConductorAuthorProspectiveDeferral.Basis(goal, workspace));
 
     private IReadOnlyList<StandingRuling> FindCoveringRulings(
         Goal goal, ConductorAuthorItem item, IReadOnlyList<CollaborationItem> collaborationItems,
@@ -113,7 +117,7 @@ internal sealed partial class ConductorAuthorHost
             var items = _collaboration.ListAsync(goal.Id.Value).GetAwaiter().GetResult();
             if (!ConductorAuthorItems.Detect(goal, items, kernel.HumanInputRequests, []).Any()) continue;
             var intents = _intents.ListForGoalAsync(goal.Id.Value, int.MaxValue).GetAwaiter().GetResult();
-            var pending = ConductorAuthorItems.Detect(goal, items, kernel.HumanInputRequests, intents);
+            var pending = ConductorAuthorItems.Detect(goal, items, kernel.HumanInputRequests, intents, _prospectiveBasis);
             if (RestoreRejectedGrantHold(kernel, goal, pending, intents, changed))
                 continue;
             foreach (var item in pending)
@@ -255,15 +259,15 @@ internal sealed partial class ConductorAuthorHost
     {
             var identity = item.Identity;
             var goal = kernel.Goals.FirstOrDefault(candidate => candidate.Id.Value == item.GoalId);
-            if (goal is null || goal.IsTerminal || !IsStillEligible(kernel, goal, item))
+            var result = ConductorAuthorResultParser.Parse(output, item.ForkKind);
+            if (goal is null || goal.IsTerminal || !IsStillEligible(kernel, goal, item, result?.Kind == "defer"))
             {
                 _claims.Complete(identity, "superseded");
                 Record(item, "no-action", "item-superseded");
                 return;
             }
-            if (ConductorOwnerQuestionHolds.ExcludesFromWalk(goal.CurrentHold?.State) && (ConductorAuthorResultParser.Parse(output)?.Kind != "answer" || RequiresOwner(kernel, item, output)))
+            if (ConductorOwnerQuestionHolds.ExcludesFromWalk(goal.CurrentHold?.State) && (result?.Kind != "answer" || RequiresOwner(kernel, item, output)))
                 throw new InvalidOperationException($"Cannot process Author item {identity} while an owner question holds its goal.");
-            var result = ConductorAuthorResultParser.Parse(output);
             var candidate = ScopeGrantCandidate(kernel, goal, item, _workingDirectory,
                 includeWorkerRequests: ChecksWorkerGrant(result));
             if (candidate is not null && (result is not null || !candidate.Eligible))
@@ -276,6 +280,11 @@ internal sealed partial class ConductorAuthorHost
                 _claims.Complete(identity, "unparseable");
                 Record(item, "model-failure", string.IsNullOrWhiteSpace(output)
                     ? ConductorRoundModelResolver.WithModel("unparseable-output", _model.ModelAlias) : "unparseable-output");
+                return;
+            }
+            if (result.Kind == "defer")
+            {
+                ConductorAuthorProspectiveDeferral.Complete(item, _claims, _conduct);
                 return;
             }
             if (result.Kind == "ask-owner")
@@ -401,11 +410,13 @@ internal sealed partial class ConductorAuthorHost
         return false;
     }
 
-    private bool IsStillEligible(AgentOrchestratorKernel kernel, Goal goal, ConductorAuthorItem item)
+    // Recheck request eligibility, but complete a deferral against the evidence seen at dispatch.
+    private bool IsStillEligible(AgentOrchestratorKernel kernel, Goal goal, ConductorAuthorItem item, bool defer)
     {
         var items = _collaboration.ListAsync(goal.Id.Value).GetAwaiter().GetResult();
         var intents = _intents.ListForGoalAsync(goal.Id.Value, int.MaxValue).GetAwaiter().GetResult();
-        return ConductorAuthorItems.Detect(goal, items, kernel.HumanInputRequests, intents)
+        return ConductorAuthorItems.Detect(goal, items, kernel.HumanInputRequests, intents,
+                defer && item.EvidenceBasis is { } claimed ? _ => claimed : _prospectiveBasis)
             .Any(candidate => candidate.Identity == item.Identity);
     }
 
