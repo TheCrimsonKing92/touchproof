@@ -13,10 +13,21 @@ internal static class StoppedGoalTaskClosure
 
     internal static IReadOnlyList<ProgressEvent> CloseOpenTasks(AgentOrchestratorKernel kernel, Goal stoppedGoal)
     {
-        var stopIndex = stoppedGoal.Timeline.Count - 1;
+        // StopGoal dismisses waits immediately before the stop event. CLI callers
+        // use the first projected event as the committed status transition.
+        var timeline = stoppedGoal.Timeline;
+        var stopIndex = timeline.Count - 1;
+        var events = new List<ProgressEvent> { timeline[stopIndex] };
+        var firstReceipt = stopIndex;
+        while (firstReceipt > 0 && timeline[firstReceipt - 1] is { Kind: ProgressKind.HumanInputReceived } receipt &&
+               receipt.Message.EndsWith($": goal {stoppedGoal.Status}.", StringComparison.Ordinal))
+            firstReceipt--;
+        for (var i = firstReceipt; i < stopIndex; i++)
+            events.Add(timeline[i]);
+
         var tasks = SelectClosableTasks(stoppedGoal);
         if (tasks.Length == 0)
-            return [stoppedGoal.Timeline[stopIndex]];
+            return events;
 
         kernel.CompleteTerminalGoalHumanInputRequests(stoppedGoal.Id, tasks.Select(task => task.Id).ToHashSet(),
             $"goal stop: goal is {stoppedGoal.Status}; human input closed with its task.");
@@ -28,7 +39,8 @@ internal static class StoppedGoalTaskClosure
 
         kernel.RecordGoalPolicyDecision(stoppedGoal.Id,
             $"goal stop: goal is {stoppedGoal.Status}; cancelled {tasks.Length} open task(s) with no live tracked process.");
-        return stoppedGoal.Timeline.Skip(stopIndex).ToArray();
+        events.AddRange(stoppedGoal.Timeline.Skip(stopIndex + 1));
+        return events;
     }
 
     internal static GoalStateSnapshot ExportStoppedGoalState(

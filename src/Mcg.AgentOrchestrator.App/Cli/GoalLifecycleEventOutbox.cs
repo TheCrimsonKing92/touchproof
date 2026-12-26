@@ -135,7 +135,7 @@ internal static class GoalLifecycleBatch
         var goal = kernel.GetGoal(outcome.GoalId);
         var before = goal.Timeline.Count;
         var updated = StoppedGoalTaskClosure.ExportStoppedGoalState(kernel, outcome.GoalId, state,
-            outcome.ClosureEvents is { Count: > 1 });
+            outcome.ClosureEvents?.Any(entry => entry.Kind == ProgressKind.TaskCancelled) == true);
         if (goal.Timeline.Count > before)
             outcome = outcome with { ClosureEvents = [.. LifecycleProjection.Events(outcome), .. goal.Timeline.Skip(before)] };
         return updated;
