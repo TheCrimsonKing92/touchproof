@@ -86,6 +86,8 @@
     <Compile Include="..\ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied.cs" Link="ConductorBatchLoopTestsCompletedGoalWaitAnswerApplied.cs" />
     <Compile Include="..\ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected.cs" Link="ConductorBatchLoopTestsCompletedGoalWaitAnswerRejected.cs" />
     <Compile Include="..\ConductorBatchLoopTestsDrainStop.cs" Link="ConductorBatchLoopTestsDrainStop.cs" />
+    <Compile Include="..\ConductorBatchLoopTestsEvidencePermitQueueScenario.cs" Link="ConductorBatchLoopTestsEvidencePermitQueueScenario.cs" />
+    <Compile Include="..\ConductorBatchLoopTestsGatePermitQueueScenario.cs" Link="ConductorBatchLoopTestsGatePermitQueueScenario.cs" />
     <Compile Include="..\ConductorBatchLoopTestsExplicitParkReconciliation.cs" Link="ConductorBatchLoopTestsExplicitParkReconciliation.cs" />
     <Compile Include="..\ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests.cs" Link="ConductorBatchLoopTestsMergeTrainOldestWaiterPassBoundTests.cs" />
     <Compile Include="..\ConductorBatchLoopTestsOperatorIntentBoundary.cs" Link="ConductorBatchLoopTestsOperatorIntentBoundary.cs" />

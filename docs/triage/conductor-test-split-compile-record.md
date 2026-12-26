@@ -105,15 +105,15 @@ Acceptance supplies the two cold runs from the reproduction block above for comp
 
 ## Batch slice
 
-Discovery base `38cca9a88518a51cd8524085945c06d601668948` had 147 direct `ConductorBatch*.cs` files.
-128 moved byte-for-byte into Conductor along with `ConductorFindingEvidenceLoopFixture.cs`,
-whose four callers moved. The other 19 compile in both projects. Two already had links.
+Discovery base `dc589aa04430f75a4bbdbfa42b4c9e08948b9e26` had 147 direct `ConductorBatch*.cs` files.
+126 moved byte-for-byte into Conductor along with `ConductorFindingEvidenceLoopFixture.cs`,
+whose four callers moved. The other 21 compile in both projects. Two already had links.
 `ConductorBatchLoopTestsReapFault.cs` now compiles directly in Conductor and loses its root occurrence.
 
 | Project | Direct .cs files after Batch |
 | --- | ---: |
-| Infrastructure.Conductor.Tests | 285 |
-| Infrastructure.Tests | 4208 |
+| Infrastructure.Conductor.Tests | 283 |
+| Infrastructure.Tests | 4210 |
 
 The counts use the reproduction block's top-level convention. Conductor gained a serial
 collection definition for `IsolatedDotnetRoot`.
@@ -142,6 +142,8 @@ where the full file name appears.
 | `DrainStop` | The whole-test timeout theory resolves this class in root. |
 | `ExplicitParkReconciliation` | The whole-test timeout theory resolves this class in root. |
 | `MergeTrainOldestWaiterPassBoundTests` | The whole-test timeout theory resolves this class in root. |
+| `EvidencePermitQueueScenario` | `OwnedRunRootTestBindingGuardTests` requires the root assembly private registry binding for slot probes and attempt creation. |
+| `GatePermitQueueScenario` | `OwnedRunRootTestBindingGuardTests` requires the root assembly private registry binding for slot probes and attempt creation. |
 | `OperatorIntentBoundary` | The whole-test timeout theory resolves this class in root. |
 | `ReapingDetach` | `FocusedEvidenceOverflowPackingTests` selects this class in Infrastructure.Tests. |
 | `WatchProgress` | `FocusedEvidenceOverflowPackingTests` selects this class in Infrastructure.Tests. |
