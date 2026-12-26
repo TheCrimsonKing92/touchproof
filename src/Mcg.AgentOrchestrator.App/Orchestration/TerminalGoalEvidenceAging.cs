@@ -9,6 +9,18 @@ internal static class TerminalGoalEvidenceAging
     internal static bool IsUnfinished(StorageRetentionGoal goal) =>
         !goal.IsTerminal || goal.Status == GoalStatus.Failed;
 
+    internal static string KeptDirectoryReason(
+        StorageRetentionGoal goal, bool pastTerminalWindow, bool protectedAttemptRemains) =>
+        goal.Status switch
+        {
+            GoalStatus.Failed => "failed-goal",
+            _ when !goal.IsTerminal => StorageRetentionMaintenance.UnfinishedEvidencePastAgeLimit,
+            _ when goal.TerminalAt is null => "terminal-time-unrecorded",
+            _ when !pastTerminalWindow => "terminal-within-age",
+            _ when protectedAttemptRemains => "protected-attempt",
+            _ => "terminal-goal-residual-evidence"
+        };
+
     internal static DateTimeOffset? ResolveUnfinishedAnchor(
         IReadOnlyCollection<RetentionAttemptIdentity> attempts, string goalDirectory) =>
         attempts.Count > 0

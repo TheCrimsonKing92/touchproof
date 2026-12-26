@@ -378,10 +378,13 @@ internal static partial class StorageRetentionMaintenance
                         treeOutputStoreMaxBytes);
 
             var (pastAgeLimit, withinAgeLimit) = attemptDecisions.CountUnfinishedGoalsByAge();
+            var escalations = attemptDecisions.BuildEscalations(goals, now, reclaim);
+            // Directory explanations belong in the ledger only. File decisions own the budget and escalations.
+            decisions.AddRange(attemptDecisions.DirectoryExplanations);
             return BuildResult(sweepId, decisions, attemptDecisions.RetainedBytes()) with
             {
                 Duration = Stopwatch.GetElapsedTime(startedTimestamp),
-                Escalations = attemptDecisions.BuildEscalations(goals, now, reclaim),
+                Escalations = escalations,
                 UnfinishedGoalsPastAgeLimit = pastAgeLimit,
                 UnfinishedGoalsWithinAgeLimit = withinAgeLimit,
                 CursorProgress = cursorProgress,
@@ -567,6 +570,7 @@ internal static partial class StorageRetentionMaintenance
         private readonly Dictionary<(EvidenceArtifactFamily Family, string GoalId), bool> _unfinishedAttemptAge = [];
 
         internal List<EvidenceRetentionDecision> Decisions => decisions;
+        internal List<EvidenceRetentionDecision> DirectoryExplanations { get; } = [];
         internal IReadOnlyDictionary<string, AcceptanceArtifactOwnerBackfill.Outcome> OwnerBackfills =>
             _ownerBackfills.AsReadOnly();
 
@@ -1143,6 +1147,7 @@ internal static partial class StorageRetentionMaintenance
 
         void SweepGoalDirectory(string goalDirectory, string goalId)
         {
+            var decisionStart = decisions.Count;
             using var attemptLease = MutexLease.TryAcquire(AttemptLeaseNameFor(goalDirectory));
             if (attemptLease is null)
             {
@@ -1271,6 +1276,9 @@ internal static partial class StorageRetentionMaintenance
                         goalDirectory, goal.GoalId, sweepId, now, attemptDecisions.AddFile);
                     deleted += reduction.Deleted;
                     receipts += reduction.Receipts;
+                    if (Directory.Exists(goalDirectory))
+                        attemptDecisions.DirectoryExplanations.Add(new EvidenceRetentionDecision(family,
+                            EvidenceRetentionAction.Preserved, goalDirectory, goalId, ownerResolution, invalidReason));
                     return;
                 }
 
@@ -1315,6 +1323,7 @@ internal static partial class StorageRetentionMaintenance
             }
 
             var retainedAttemptIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var agedFlatAttempts = new HashSet<RetentionAttemptIdentity>();
             var ownerRecords = new AcceptanceArtifactOwnerRecord.ReadScope(goalDirectory, goal.GoalId);
             var pastTerminalWindow = TerminalGoalEvidenceAging.IsPastTerminalWindow(goal, attempts, now, reclaim);
             var pastVerboseWindow = (!isPreReview || !pastTerminalWindow) &&
@@ -1338,7 +1347,7 @@ internal static partial class StorageRetentionMaintenance
                 deleted += ReclaimTerminalGoalAttempts(goalDirectory, family, goal, attempts, now,
                     reclaim, decisions, retainedAttemptIds, wholeAttemptExclusions, terminalAttemptEnumerationObserver,
                     buildOwnership: protectedEntries.Count == 0 ? null : ProtectWholeAttempts,
-                    ownerRecords: ownerRecords);
+                    ownerRecords: ownerRecords, agedFlatAttempts: agedFlatAttempts);
                 if (!Directory.Exists(goalDirectory))
                 {
                     return;
@@ -1373,6 +1382,8 @@ internal static partial class StorageRetentionMaintenance
                 }
             }
 
+            // Removing the final record can promote an old flat attempt during this sweep.
+            // Keep its original eligibility through the file pass's fact and owner checks.
             var protectedAttemptIds = EvidenceRetentionPolicy.ProtectedAttemptIds(attempts);
             var requiresSummaryForReclaim = !goal.IsTerminal && pastUnfinishedLimit;
             var finishedReductions = pastVerboseWindow || pastUnfinishedLimit
@@ -1591,7 +1602,8 @@ internal static partial class StorageRetentionMaintenance
                 }
 
                 var agesOutOfProtection = false;
-                if (owner.Attempt is { } protectedOwner && protectedAttemptIds.Contains(protectedOwner.AttemptId))
+                if (owner.Attempt is { } protectedOwner && protectedAttemptIds.Contains(protectedOwner.AttemptId) &&
+                    !agedFlatAttempts.Contains(protectedOwner))
                 {
                     agesOutOfProtection = summaryStamp is not null || CanAgeProtectedAttemptFile(goal.GoalId, protectedOwner.AttemptId,
                         Path.GetFileName(path), pastTerminalWindow, retainedMtpAttemptOwnerKeys);
@@ -1819,7 +1831,8 @@ internal static partial class StorageRetentionMaintenance
 
                 var refreshedProtectedAttemptIds = EvidenceRetentionPolicy.ProtectedAttemptIds(refreshedAttempts);
                 var isProtected = refreshedOwner.Attempt is not null &&
-                    refreshedProtectedAttemptIds.Contains(refreshedOwner.Attempt.AttemptId);
+                    refreshedProtectedAttemptIds.Contains(refreshedOwner.Attempt.AttemptId) &&
+                    !agedFlatAttempts.Contains(refreshedOwner.Attempt);
                 var agesOutOfProtection = candidate.AgesOutOfProtection &&
                     refreshedOwner.Attempt is { } protectedOwner && isProtected &&
                     (candidate.SummaryStamp is not null || CanAgeProtectedAttemptFile(goal.GoalId, protectedOwner.AttemptId, candidate.File.Name,
@@ -1987,6 +2000,27 @@ internal static partial class StorageRetentionMaintenance
                 decisions.Add(new EvidenceRetentionDecision(family, EvidenceRetentionAction.RetainedUndecidable,
                     goalDirectory, goal.GoalId, ownerResolution,
                     "retention-facts-changed-during-sweep", FactRevision: snapshot.Revision));
+            }
+            // Flat attempts can lose their last file after the whole-attempt cleanup.
+            if (directoryDeleted > 0 && IsReclaimableTerminalStatus(goal.Status))
+                TryRemoveEmptyAttemptDirectory(goalDirectory, family, goal.GoalId, decisions);
+
+            if (Directory.Exists(goalDirectory) &&
+                decisions.FindIndex(decisionStart, decision => decision.Path == goalDirectory) < 0)
+            {
+                if (pastTerminalWindow && !attemptRecords.TryRead(out attempts, out invalidReason))
+                {
+                    attemptDecisions.AddDirectory(new EvidenceRetentionDecision(family,
+                        EvidenceRetentionAction.RetainedUndecidable, goalDirectory, goalId, ownerResolution, invalidReason));
+                }
+                else
+                {
+                    var protectedAttemptRemains = pastTerminalWindow &&
+                        attempts.Any(attempt => protectedAttemptIds.Contains(attempt.AttemptId));
+                    attemptDecisions.DirectoryExplanations.Add(new EvidenceRetentionDecision(family,
+                        EvidenceRetentionAction.Preserved, goalDirectory, goalId, ownerResolution,
+                        TerminalGoalEvidenceAging.KeptDirectoryReason(goal, pastTerminalWindow, protectedAttemptRemains)));
+                }
             }
             attemptDirectoryPassObserver?.Invoke(new AttemptDirectoryPassStats(
                 goalDirectory, candidates.Count, directoryDeleted, snapshot.Enumerations, snapshot.FullPathHashes));

@@ -1866,6 +1866,145 @@ public sealed class StorageRetentionMaintenanceTests
         Assert.Equal("90", File.ReadAllText(path));
     }
 
+    [Xunit.Theory]
+    [Xunit.InlineData(GoalStatus.Completed, 15)]
+    [Xunit.InlineData(GoalStatus.Cancelled, 15)]
+    [Xunit.InlineData(GoalStatus.Superseded, 15)]
+    [Xunit.InlineData(GoalStatus.Completed, 13)]
+    [Xunit.InlineData(GoalStatus.Cancelled, 13)]
+    [Xunit.InlineData(GoalStatus.Superseded, 13)]
+    public void AttemptRetention_UnrecordedTerminalTimeGoalIsRemovedPastWindowAndKeptWithin(
+        GoalStatus status, int days)
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var directories = WriteAgedAttempts(fixture, days, includeOlderAttempt: true);
+        var files = directories.SelectMany(directory => Directory.GetFiles(directory))
+            .ToDictionary(path => path, File.ReadAllText);
+
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, fixture.Goal(GoalId, status));
+
+        foreach (var directory in directories)
+        {
+            if (days > 14)
+                Assert.False(Directory.Exists(directory), RetentionDetails(result, directory));
+            else
+                AssertDirectoryReason(result, directory, "terminal-time-unrecorded");
+        }
+        if (days < 14)
+            Assert.All(files, file => Assert.Equal(file.Value, File.ReadAllText(file.Key)));
+    }
+
+    [Xunit.Fact]
+    public void AttemptRetention_RecordedTerminalGoalPastWindowKeepsOnlyProtectedConsumerFiles()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var directories = WriteAgedAttempts(fixture, 15, includeOlderAttempt: true);
+        foreach (var directory in directories)
+        {
+            var trx = Path.Combine(directory, "final.main.trx");
+            File.WriteAllText(trx, SuccessfulTrx("Suite.Passes"));
+            File.SetLastWriteTimeUtc(trx, RetentionReclaimFixture.Now.AddDays(-15).UtcDateTime);
+        }
+        var goal = fixture.Goal(GoalId, GoalStatus.Completed) with { TerminalAt = RetentionReclaimFixture.Now.AddDays(-15) };
+
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, goal);
+
+        foreach (var directory in directories)
+        {
+            Assert.Empty(Directory.GetFiles(directory, "older.*"));
+            Assert.False(File.Exists(Path.Combine(directory, "final.out.log")), RetentionDetails(result, directory));
+            Assert.True(File.Exists(Path.Combine(directory, "final.attempt.json")));
+            Assert.Equal(System.Text.Json.JsonSerializer.Serialize(new { attemptId = "final" }),
+                File.ReadAllText(Path.Combine(directory, "final.result.json")));
+            AssertDirectoryReason(result, directory, "protected-attempt");
+        }
+    }
+
+    [Xunit.Theory]
+    [Xunit.InlineData(GoalStatus.Failed, 15, false, "failed-goal")]
+    [Xunit.InlineData(GoalStatus.Completed, 13, false, "terminal-time-unrecorded")]
+    [Xunit.InlineData(GoalStatus.Completed, 15, true, "protected-attempt")]
+    [Xunit.InlineData(GoalStatus.Completed, 13, true, "terminal-within-age")]
+    public void AttemptRetention_KeptGoalDirectoryRecordsNamedReason(
+        GoalStatus status, int days, bool recorded, string reason)
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var directories = WriteAgedAttempts(fixture, days);
+        var goal = fixture.Goal(GoalId, status) with
+        {
+            TerminalAt = recorded ? RetentionReclaimFixture.Now.AddDays(-days) : null
+        };
+
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, goal);
+
+        foreach (var directory in directories)
+        {
+            Assert.True(File.Exists(Path.Combine(directory, "final.attempt.json")));
+            AssertDirectoryReason(result, directory, reason);
+        }
+    }
+
+    [Xunit.Fact]
+    public void AttemptRetention_NonTerminalGoalWithinWindowKeepsWithinAgeLimitReason()
+    {
+        using var fixture = new RetentionReclaimFixture();
+        var directories = WriteAgedAttempts(fixture, 13);
+        var goal = new StorageRetentionGoal(GoalId, GoalStatus.Active,
+            new Dictionary<string, WorkTaskStatus> { [TaskId] = WorkTaskStatus.Running });
+
+        var result = FixtureRootedStorageHealthWriter.RunRetentionSweep(fixture, null, goal);
+
+        foreach (var directory in directories)
+            AssertDirectoryReason(result, directory, "unfinished-goal-evidence-within-age-limit");
+    }
+
+    private static void AssertDirectoryReason(StorageRetentionResult result, string directory, string reason)
+    {
+        Assert.True(Directory.Exists(directory));
+        var decision = Assert.Single(result.Decisions, item => item.Path == directory);
+        Assert.Equal(EvidenceRetentionAction.Preserved, decision.Action);
+        Assert.Equal(reason, decision.Reason);
+    }
+
+    private static string RetentionDetails(StorageRetentionResult result, string directory) =>
+        string.Join(Environment.NewLine, result.Decisions
+            .Where(decision => decision.Action == EvidenceRetentionAction.Failed ||
+                decision.Path == directory || Path.GetDirectoryName(decision.Path) == directory)
+            .Select(decision => $"{decision.Path}: {decision.Action} ({decision.Reason}) {decision.FailureExceptionType}"));
+
+    private static string[] WriteAgedAttempts(RetentionReclaimFixture fixture, int days, bool includeOlderAttempt = false)
+    {
+        var directories = new[]
+        {
+            Path.Combine(fixture.AttemptRoot(), GoalId),
+            Path.Combine(fixture.AttemptRoot("pre-review-evidence-attempts"), GoalId)
+        };
+        var timestamp = RetentionReclaimFixture.Now.AddDays(-days);
+        foreach (var directory in directories)
+        {
+            Directory.CreateDirectory(directory);
+            var attempts = includeOlderAttempt ? new[] { ("older", 1), ("final", 2) } : new[] { ("final", 1) };
+            foreach (var (attemptId, ordinal) in attempts)
+            {
+                var prefix = Path.Combine(directory, attemptId);
+                File.WriteAllText(prefix + ".attempt.json", System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    attemptId,
+                    goalId = GoalId,
+                    ordinal,
+                    startedAt = timestamp,
+                    outcome = ConductorParallelAcceptanceAttemptOutcome.Passed,
+                    reconciledAt = timestamp
+                }));
+                fixture.WriteAgedFile(prefix + ".out.log", days);
+                File.WriteAllText(prefix + ".result.json", System.Text.Json.JsonSerializer.Serialize(new { attemptId }));
+                File.SetLastWriteTimeUtc(prefix + ".attempt.json", timestamp.UtcDateTime);
+                File.SetLastWriteTimeUtc(prefix + ".result.json", timestamp.UtcDateTime);
+            }
+        }
+        return directories;
+    }
+
     private static StorageRetentionGoal TerminalGoal(WorkTaskStatus taskStatus) =>
         new(GoalId, GoalStatus.Completed, new Dictionary<string, WorkTaskStatus> { [TaskId] = taskStatus });
 

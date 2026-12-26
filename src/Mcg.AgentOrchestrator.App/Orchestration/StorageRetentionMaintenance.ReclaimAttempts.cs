@@ -76,7 +76,8 @@ internal static partial class StorageRetentionMaintenance
         Action<string>? enumerationObserver = null,
         Func<string, IEnumerable<FileSystemInfo>, IReadOnlyCollection<RetentionAttemptIdentity>,
             StorageRetentionAttemptEntryOwnership>? buildOwnership = null,
-        AcceptanceArtifactOwnerRecord.ReadScope? ownerRecords = null)
+        AcceptanceArtifactOwnerRecord.ReadScope? ownerRecords = null,
+        ISet<RetentionAttemptIdentity>? agedFlatAttempts = null)
     {
         if (options.TerminalGoalAttemptMaxAge is not { } ageLimit) return 0;
         var deleted = 0;
@@ -105,9 +106,12 @@ internal static partial class StorageRetentionMaintenance
                 continue;
             }
             if (entries.Count == 0) continue;
-            // Other flat attempts retain the existing per-file TRX receipt policy.
-            if (!entries.Any(entry => entry is DirectoryInfo) &&
-                !protectedAttemptIds.Contains(attempt.AttemptId)) continue;
+            // Flat non-final files need the file pass's snapshot and owner recheck.
+            var flatUnprotected = !entries.Any(entry => entry is DirectoryInfo) &&
+                !protectedAttemptIds.Contains(attempt.AttemptId);
+            if (flatUnprotected && (goal.TerminalAt is not null ||
+                entries.Any(entry => FinishedAttemptEvidenceSummary.IsTrx(entry.FullName))))
+                continue;
             // The attempt is one retention unit: a fresh member protects every member.
             var blocksUnitReclaim = false;
             var measurements = entries.Select(entry => TryMeasureEntry(entry, file =>
@@ -127,7 +131,18 @@ internal static partial class StorageRetentionMaintenance
                     (recordedAttempt is not null &&
                      !recordedAttempt.Equals(attempt.AttemptId, StringComparison.OrdinalIgnoreCase));
             })).ToArray();
-            if (measurements.Any(measurement => !measurement.Success))
+            var measureFailed = measurements.Any(measurement => !measurement.Success);
+            var withinGrace = !measureFailed &&
+                now - measurements.Max(measurement => measurement.Newest) <= MaxAttemptGrace(ageLimit);
+            // A fresh sibling (often the metadata) must not shield older disposable files
+            // in a flat, unprotected attempt from the existing per-file pass.
+            if (flatUnprotected)
+            {
+                if (!measureFailed && !withinGrace && !blocksUnitReclaim)
+                    agedFlatAttempts?.Add(attempt);
+                continue;
+            }
+            if (measureFailed)
             {
                 retainedAttemptIds.Add(attempt.AttemptId);
                 decisions.Add(new EvidenceRetentionDecision(family, EvidenceRetentionAction.DeferredLocked,
@@ -135,7 +150,7 @@ internal static partial class StorageRetentionMaintenance
                     "terminal-attempt-measure-failed", attempt.AttemptId, attempt.Ordinal));
                 continue;
             }
-            if (now - measurements.Max(measurement => measurement.Newest) <= MaxAttemptGrace(ageLimit))
+            if (withinGrace)
             {
                 retainedAttemptIds.Add(attempt.AttemptId);
                 continue;
