@@ -35,7 +35,7 @@ public sealed class ConductorMergeBaseInProcessLaunchTests
         using var realGit = InProcessGitFunnel.Observe(realOnly: true);
         Git(git.Worktree, "reset", "--hard", git.MainHead + "^");
         var hooks = Directory.CreateDirectory(Path.Combine(git.Repository, ".git", "hooks"));
-        Git(git.Repository, "config", "core.hooksPath", hooks.FullName);
+        // Use the default hooks directory because core.hooksPath disables in-process ancestry.
         // A missing replacement forces the post-merge git fallback to fail reading main.
         var action = commandFailure
             ? "refs=\"$(git rev-parse --git-common-dir)/refs/replace\"\nmkdir -p \"$refs\"\n" +
