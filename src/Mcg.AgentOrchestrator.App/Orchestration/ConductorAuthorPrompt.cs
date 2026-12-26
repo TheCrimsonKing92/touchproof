@@ -46,6 +46,19 @@ internal static class ConductorAuthorPrompt
         Otherwise return kind answer with the recorded measured values or factual result inline in text
         and cite each supporting path:line or runtime file in evidenceReferences. Never invent a measurement.
         """;
+    internal const string OwnRecommendationProcedure = """
+        Before returning ask-owner for any question, follow this procedure. Keep all question-specific checks and responses below.
+        Step 1. Write the recommendation you would give the owner.
+        Step 2. Check it against every owner boundary and the brief's stated limits, such as no new reads or scans.
+        Does it change what a criterion proves, alter a number, threshold or bar, approve a protected path,
+        widen agent authority, set direction, spend beyond budget, waive acceptance, take an irreversible action or disclose externally?
+        Step 3. If it crosses no boundary or limit and readable evidence supports it, return kind answer applying the recommendation.
+        Name the limit it respects in text and cite the supporting source lines or recorded runtime files in evidenceReferences.
+        If a requested source is missing, name it and apply only a fallback that meets the same checks. Make no unsupported claims.
+        Step 4. Otherwise return ask-owner with the proposal from Step 1 in the recommendation field.
+        In question, quote the recommendation line that crosses the boundary or limit and name that boundary or limit.
+        If evidence is insufficient, quote the unsupported recommendation line and identify the missing support.
+        """;
     internal const string CiteStandingRuling = "Follow the applicable standing ruling ahead of conflicting precedent guidance and cite its ruling id in your answer. If the decisions agree after trimming, cite the first ruling.";
     internal const string EscalateConflictingRulings = "If the covering standing rulings disagree after trimming their decision texts, return ask-owner and name the conflicting ruling ids.";
 
@@ -56,6 +69,7 @@ internal static class ConductorAuthorPrompt
         {"kind":"answer","text":"answer","evidenceReferences":["repo/relative/file:line"],"precedent":"optional","briefCitations":["verbatim goal brief sentence"]}
         {"kind":"ask-owner","question":"question","recommendation":"recommendation"}
         {"kind":"frozen-fact-ruling","frozenClasses":["Class"],"amendedFacts":[{"fact":"Class.Method","file":"tests/File.cs","allowedChange":"bounded change"}],"basis":"step 1","unmodified":"step 3","diffCheck":"step 4","evidenceReferences":["tests/File.cs:1","src/File.cs:1"]}
+        {{OwnRecommendationProcedure}}
         Ask the owner for decisions about agent authority, acceptance waivers, spend beyond budget,
         irreversible actions, external disclosure{{(input.Item.ForkKind == ConductorAuthorItems.ProspectiveEvidenceFork ? "." : ", or insufficient source evidence.")}}
         {{BriefGrounding}}
