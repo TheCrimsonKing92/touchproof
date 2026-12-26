@@ -14,11 +14,14 @@ internal sealed record DecisionEventContext(string WaitingParty, IReadOnlyList<D
     {
         if (eventKind is not ("host-health" or "remote-executor-health" or "sweep-blocker" or
             CapabilityHealthMonitor.EventKind or ConductorProgramHealthMonitor.EventKind or "invariant-breach" or
-            "loop-handoff" or "adopted-build-push" or "train-receipt-held" or "train-receipt-released" or
+            "supervisor-handoff" or "loop-handoff" or "adopted-build-push" or "train-receipt-held" or "train-receipt-released" or
             "train-receipt-expired" or "train-receipt-member-refused" or "rebase-automerge" or
             "cohort-attribution-retracted" or "main-full-verification" or "test-impact-headroom-low") ||
             ConductEventOperatorClassifier.Classify(eventKind, detail) != ConductEventOperatorClassifier.Decision)
             return null;
+
+        if (eventKind == "supervisor-handoff")
+            return new("Operator", SupervisorHandoffEvidence(detail));
 
         var evidence = new List<DecisionEvidenceEntry>();
         foreach (Match pair in Regex.Matches(detail, Assignment, RegexOptions.Singleline))
@@ -32,6 +35,37 @@ internal sealed record DecisionEventContext(string WaitingParty, IReadOnlyList<D
             !string.IsNullOrWhiteSpace(owner.Value))
             party = owner.Value.Trim();
         return new(party, evidence);
+    }
+
+    private static IReadOnlyList<DecisionEvidenceEntry> SupervisorHandoffEvidence(string detail)
+    {
+        var parts = detail.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2)
+            return [];
+
+        try
+        {
+            using var document = JsonDocument.Parse(parts[1]);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                return [];
+
+            var evidence = new List<DecisionEvidenceEntry>();
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                var value = property.Value;
+                if (value.ValueKind == JsonValueKind.Null)
+                    continue;
+
+                evidence.Add(new(property.Name, value.ValueKind == JsonValueKind.String
+                    ? value.GetString()!
+                    : value.GetRawText()));
+            }
+            return evidence;
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
     }
 
     private static string Decode(string value)
