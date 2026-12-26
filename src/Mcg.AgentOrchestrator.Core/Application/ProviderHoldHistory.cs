@@ -64,7 +64,8 @@ public sealed class ProviderHoldHistory
     internal void Replace(IReadOnlyCollection<Goal> goals)
     {
         var retained = new SortedDictionary<string, Goal>(StringComparer.Ordinal);
-        foreach (var goal in goals) retained.Add(goal.Id.Value, goal);
+        foreach (var goal in goals)
+            retained.Add(goal.Id.Value, ProviderHoldRetainedCompaction.Compact(goal));
         _retained = retained;
         _retentionIndex = null;
     }

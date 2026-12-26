@@ -40,10 +40,11 @@ internal sealed class ProviderHoldRetentionIndex(
         {
             var id = goal.Id.Value;
             if (_workingById.ContainsKey(id)) continue;
+            var stored = ProviderHoldRetainedCompaction.Compact(goal);
             Remove(id, dirty);
             candidates.Remove(id);
-            retained[id] = goal;
-            Add(goal, dirty, candidates);
+            retained[id] = stored;
+            Add(stored, dirty, candidates);
         }
 
         // A goal can be kept by a second binding and later become removable
