@@ -196,17 +196,19 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
             criteria.Select(criterion => AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(criterion)).ToArray());
     }
 
+    private const string ExactText = $"Repair baseline test failure {Identity} in {Check} on revision {Baseline}. " +
+        $"Reproduce using {Request} and make the original exact case pass on the integration branch.\n\n" +
+        "## Acceptance criteria\n" +
+        $"1. No receipt artifacts were recorded for {Identity} on revision {Baseline}. " +
+        $"The Developer attaches reproduction output from request {Request}. Developer owns; Acceptance executes.\n" +
+        $"2. The original exact case {Identity} passes on the integration branch. Developer owns; Acceptance executes.\n" +
+        $"3. Preserve the original assertions of {Identity} unless the brief states a deliberate contract change. Reviewer owns; Reviewer executes.\n" +
+        $"4. The Developer reports the reproduction and post-fix results for {Identity}. Developer owns; Acceptance executes.";
+
     [Fact]
     public void Build_NullOrEmptyCoFailuresPreserveExactText()
     {
-        const string expected = $"Repair baseline test failure {Identity} in {Check} on revision {Baseline}. " +
-            $"Reproduce using {Request} and make the original exact case pass on the integration branch.\n\n" +
-            "## Acceptance criteria\n" +
-            $"1. No receipt artifacts were recorded for {Identity} on revision {Baseline}. " +
-            $"The Developer attaches reproduction output from request {Request}. Developer owns; Acceptance executes.\n" +
-            $"2. The original exact case {Identity} passes on the integration branch. Developer owns; Acceptance executes.\n" +
-            $"3. Preserve the original assertions of {Identity} unless the brief states a deliberate contract change. Reviewer owns; Reviewer executes.\n" +
-            $"4. The Developer reports the reproduction and post-fix results for {Identity}. Developer owns; Acceptance executes.";
+        const string expected = ExactText;
         Assert.Equal(expected, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null));
         Assert.Equal(expected, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], []));
         Assert.Equal(expected, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null, null));
@@ -225,6 +227,85 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
         "These landings on main touched code the failing tests exercise; for each landing, " +
         "the Developer and Reviewer decide whether the test or the shipped code should change.\n" +
         "- aaaaaaaaaaaa Change parser contract\n- bbbbbbbbbbbb Add cases";
+
+    private const string TestFile = "tests/Sample.Tests/SoloTests.cs";
+    private const string OtherFile = "tests/Sample.Tests/OtherTests.cs";
+    private const string Restriction = "The Developer edits only those files and the code they exercise.";
+
+    [Fact]
+    public void Build_FailingTestFilesAppendOrdinalScopeAfterSuspectLandings()
+    {
+        string[] files = [TestFile, OtherFile, TestFile, "tests/Sample.Tests/another.cs"];
+        const string scope = "\n\n## Scope\n- `tests/Sample.Tests/OtherTests.cs`\n- `tests/Sample.Tests/SoloTests.cs`\n" +
+            "- `tests/Sample.Tests/another.cs`\n" + Restriction;
+        Assert.Equal(ExactText + LandingSection + scope,
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null, Landings, files));
+        Assert.Equal(ExactText + scope,
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], failingTestFiles: files));
+    }
+
+    [Fact]
+    public void Build_NullOrEmptyFailingTestFilesPreserveExactText()
+    {
+        Assert.Equal(ExactText, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null, null, null));
+        Assert.Equal(ExactText, SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], [], [], []));
+        Assert.Equal(ExactText + LandingSection,
+            SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request, null, [], null, Landings, []));
+    }
+
+    [Fact]
+    public void FailingTestFiles_ResolvesPrimaryAndCoFailingIdentitiesToTheirOwnFiles()
+    {
+        var scan = new SoloRepairTestSourceScan(true,
+            [new("Sample.Tests.SoloTests", [TestFile], ""), new("Sample.Tests.OtherTests", [OtherFile], "")], []);
+        const string other = "Sample.Tests.OtherTests.Long";
+        Assert.Equal(new[] { TestFile }, SoloRepairFailingTestFiles.Resolve(scan, Identity));
+        Assert.Equal(new[] { OtherFile }, SoloRepairFailingTestFiles.Resolve(scan, "missing", [other]));
+        Assert.Equal(new[] { OtherFile, TestFile },
+            SoloRepairFailingTestFiles.Resolve(scan, Identity, [other, Identity, "missing"]));
+    }
+
+    [Fact]
+    public void FailingTestFiles_UnusableScanOrIdentityResolvesNothing()
+    {
+        var scan = new SoloRepairTestSourceScan(true,
+        [
+            new("Sample.Tests.SoloTests", [TestFile], ""),
+            new("Sample.Tests.Dup", [TestFile], ""),
+            new("Sample.Tests.Dup", [OtherFile], ""),
+            new("Sample.Tests.Empty", [], "")
+        ], []);
+        Assert.Empty(SoloRepairFailingTestFiles.Resolve(scan with { Complete = false }, Identity, [Identity]));
+        foreach (var identity in new[] { "Sample.Tests.Missing.Fails", "Sample.Tests.Dup.Fails", "Sample.Tests.Empty.Fails",
+            "Fails", "Sample.Tests.SoloTests.Fails(x).Next", "Sample.Tests.solotests.Fails" })
+            Assert.Empty(SoloRepairFailingTestFiles.Resolve(scan, identity));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Build_ScopePreservesFourCriteriaAndOwners(bool receipt, bool landings)
+    {
+        SoloAcceptanceArtifact[] artifacts = receipt ? [new("result.trx", "hash")] : [];
+        string Build(IReadOnlyList<string>? files) => SoloBaselineRepairBrief.Build(Identity, Check, Baseline, Request,
+            receipt ? "attempt-42" : null, artifacts, null, landings ? Landings : null, files);
+
+        var original = AcceptanceCriteriaParser.ParseDeclared(Build(null));
+        var scoped = Build([TestFile]);
+        Assert.EndsWith("## Scope\n- `" + TestFile + "`\n" + Restriction, scoped, StringComparison.Ordinal);
+        var criteria = AcceptanceCriteriaParser.ParseDeclared(scoped);
+        Assert.Equal(4, criteria.Count);
+        Assert.Equal(original.ToArray(), criteria.ToArray());
+        for (var i = 0; i < criteria.Count; i++)
+        {
+            var owner = AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(criteria[i]);
+            Assert.Equal(AcceptanceCriterionOwnershipMarker.ExtractTrailingRegion(original[i]), owner);
+            if (criteria[i].Contains("reproduc", StringComparison.OrdinalIgnoreCase))
+                Assert.Equal("Developer owns; Acceptance executes.", owner);
+        }
+    }
 
     [Fact]
     public void Build_SuspectLandingsPreserveCriteriaAndOwners()
@@ -332,6 +413,65 @@ public sealed class SoloRepairBriefAmendmentTests : WorkerDispatchTestSupport
         var objective = Assert.Single(intake.Objectives);
         Assert.EndsWith(LandingSection, objective, StringComparison.Ordinal);
         Assert.Equal(4, AcceptanceCriteriaParser.ParseDeclared(objective).Count);
+    }
+
+    [Fact]
+    public async Task TryAdvance_ScopeNamesFailingTestFilesFromInjectedBaselineScan()
+    {
+        var (objective, baseline, reads) = await ReserveWithScan(_ =>
+            new SoloRepairTestSourceScan(true, [new("Sample.Tests.SoloTests", [TestFile], "")], ["tests/Sample.Tests"]));
+
+        Assert.Equal(new[] { baseline }, reads);
+        Assert.EndsWith("\n\n## Scope\n- `" + TestFile + "`\n" + Restriction, objective, StringComparison.Ordinal);
+        Assert.Equal(4, AcceptanceCriteriaParser.ParseDeclared(objective).Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TryAdvance_UnusableTestSourceScanOmitsScopeAndStillReservesRepair(bool throws)
+    {
+        var (objective, baseline, reads) = await ReserveWithScan(_ => throws
+            ? throw new InvalidOperationException("Scan failed")
+            : SoloRepairTestSourceScan.Unknown("unavailable"));
+
+        Assert.Equal(new[] { baseline }, reads);
+        Assert.DoesNotContain("## Scope", objective, StringComparison.Ordinal);
+        Assert.Equal(4, AcceptanceCriteriaParser.ParseDeclared(objective).Count);
+    }
+
+    private static async Task<(string Objective, string Baseline, List<string> Reads)> ReserveWithScan(
+        Func<string, SoloRepairTestSourceScan> scan)
+    {
+        using var fixture = new SoloAttributedFailureRouteFixture();
+        await fixture.Produce(baselineFails: true, singleRow: true);
+        fixture.Record(fixture.Summary);
+        var workspace = SoloRepairWorkflowTests.Workspace(fixture);
+        await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(fixture.Kernel);
+        await new PortfolioStore(workspace.PortfolioStorePath).AddEpicAsync("baseline-maintenance");
+        var intake = new RecordingRepairIntake(new CliSoloBaselineRepairIntake(workspace));
+        var reads = new List<string>();
+        var coordinator = new SoloBaselineRepairCoordinator(workspace, fixture.Kernel, new SoloRepairWorkflowTests.ControlledVerifier(fixture.Root),
+            _ => new(fixture.Context.CandidateSha, fixture.Context.MainSha), _ => fixture.Context,
+            () => throw new InvalidOperationException("The inherited failure must use repair intake."),
+            _ => new(true, false, false, false, false, false),
+            (_, _, message, _) => throw new InvalidOperationException(message),
+            (_, _) => AcceptanceStableSlotTestSupport.CreateFakeStableSlotLease(workspace.OrchestratorDirectory),
+            repairIntake: intake, readSuspectLandings: _ => [], readTestSources: (_, revision) =>
+            {
+                reads.Add(revision);
+                return scan(revision);
+            });
+
+        var goal = fixture.Goal;
+        coordinator.TryAdvance(goal, goal.Id.Value[..8], ConductorAutonomyPolicy.Permissive);
+        var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
+        var finding = Assert.Single(store.ReadFindings(goal.Id.Value).Where(row => row.Inherited));
+        Assert.Equal(fixture.Context.MainSha, finding.Baseline);
+        var group = Assert.IsType<SoloRepairGroup>(store.ReadGroup(finding.GroupKey));
+        var objective = Assert.Single(intake.Objectives);
+        Assert.Equal(objective, JsonSerializer.Deserialize<GoalCreationOperatorIntentPayload>(group.IntakePayload, OperatorIntentJson.Options)?.Objective);
+        return (objective, finding.Baseline, reads);
     }
 
     [Fact]

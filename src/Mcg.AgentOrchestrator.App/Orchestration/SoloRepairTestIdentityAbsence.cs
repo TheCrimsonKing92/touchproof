@@ -40,22 +40,31 @@ internal sealed class SoloRepairTestIdentityAbsence(string candidate, string mai
             project.Split('/').Any(part => string.IsNullOrWhiteSpace(part) || part is "." or ".." or "bin" or "obj"))
             return SoloRepairTestIdentityPresence.Unknown;
 
-        var suffix = identity.IndexOfAny(['(', '[', '<']);
-        // A qualified segment after a suffix can belong to a generic or nested type name.
-        if (suffix >= 0 && Regex.IsMatch(identity.AsSpan(suffix), @"[)>\]]\s*[.+]"))
-            return SoloRepairTestIdentityPresence.Unknown;
-
-        var qualifiedMethod = suffix < 0 ? identity : identity[..suffix];
-        var separator = qualifiedMethod.LastIndexOf('.');
-        if (separator <= 0) return SoloRepairTestIdentityPresence.Unknown;
-        var className = qualifiedMethod[..separator];
-        var method = qualifiedMethod[(separator + 1)..];
-        if (!SyntaxFacts.IsValidIdentifier(method) || !className.Split(['.', '+']).All(SyntaxFacts.IsValidIdentifier))
+        if (!TrySplitIdentity(identity, out var className, out var method))
             return SoloRepairTestIdentityPresence.Unknown;
 
         var atCandidate = Classify(className, method, project, _candidateScan.Value);
         if (atCandidate != SoloRepairTestIdentityPresence.Absent || candidate == main) return atCandidate;
         return Classify(className, method, project, _mainScan.Value);
+    }
+
+    internal static bool TrySplitIdentity(string identity, out string className, out string method)
+    {
+        className = method = string.Empty;
+        var suffix = identity.IndexOfAny(['(', '[', '<']);
+        // A qualified segment after a suffix can belong to a generic or nested type name.
+        if (suffix >= 0 && Regex.IsMatch(identity.AsSpan(suffix), @"[)>\]]\s*[.+]"))
+            return false;
+
+        var qualifiedMethod = suffix < 0 ? identity : identity[..suffix];
+        var separator = qualifiedMethod.LastIndexOf('.');
+        if (separator <= 0) return false;
+        className = qualifiedMethod[..separator];
+        method = qualifiedMethod[(separator + 1)..];
+        if (!SyntaxFacts.IsValidIdentifier(method) || !className.Split(['.', '+']).All(SyntaxFacts.IsValidIdentifier))
+            return false;
+
+        return true;
     }
 
     private static SoloRepairTestIdentityPresence Classify(

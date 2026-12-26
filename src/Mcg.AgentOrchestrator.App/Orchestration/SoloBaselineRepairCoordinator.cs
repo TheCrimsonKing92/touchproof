@@ -521,8 +521,7 @@ internal sealed class SoloBaselineRepairCoordinator(
         var mainIsMergeBase = new Lazy<bool>(() => _mainMergeBase.Read(goal.Id, candidate, main,
             () => (checkMainMergeBase ?? SoloRepairMainMergeBaseMemo.CheckWithGit)(workspace.ExecutionDirectory, candidate, main)));
         var testAbsence = new SoloRepairTestIdentityAbsence(candidate, main,
-            revision => _testSourceScans.Read(revision,
-                () => readTestSources?.Invoke(goal, revision) ?? SoloRepairTestIdentityAbsence.ReadScan(workspace, revision)));
+            revision => ReadTestSourceScan(goal, revision));
         static bool Escalated(SoloRepairAttributionTransitionOutcome outcome) =>
             outcome.State == SoloRepairAttributionState.AttributionEscalated;
 
@@ -1001,6 +1000,10 @@ internal sealed class SoloBaselineRepairCoordinator(
     private static string LinkEscalationHold(string key) =>
         $"Escalated repair link for group {key}. Restore a usable repair group or obtain a recovery decision for the dependent.";
 
+    private SoloRepairTestSourceScan ReadTestSourceScan(Goal goal, string revision) =>
+        _testSourceScans.Read(revision,
+            () => readTestSources?.Invoke(goal, revision) ?? SoloRepairTestIdentityAbsence.ReadScan(workspace, revision));
+
     private (Goal? Goal, SoloRepairGroup? Group, bool Pending, string Detail, SoloRepairGoalFault? Fault) EnsureSoloRepair(
         Goal dependent, SoloRepairFinding finding, SoloRepairGroup? group, string reservationKey, Guid? pass,
         IEnumerable<string> coFailures,
@@ -1018,11 +1021,22 @@ internal sealed class SoloBaselineRepairCoordinator(
                 return (null, null, false, $"Designate one baseline-maintenance epic for {finding.Check}, {finding.Identity} on {finding.Baseline}.", null);
             if (validateNewRepair() is { } validationHold)
                 return (null, null, validationHold.Pending, validationHold.Detail, null);
+            var coFailingIdentities = coFailures.ToArray();
+            SoloRepairTestSourceScan scan;
+            try
+            {
+                scan = ReadTestSourceScan(dependent, finding.Baseline);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                scan = SoloRepairTestSourceScan.Unknown("baseline-scan-unavailable");
+            }
             var objective = SoloBaselineRepairBrief.Build(finding.Identity, finding.Check, finding.Baseline, finding.Request,
-                finding.Attempt, finding.BaselineArtifacts, coFailures.ToArray(),
+                finding.Attempt, finding.BaselineArtifacts, coFailingIdentities,
                 readSuspectLandings is null
                     ? SoloRepairSuspectLandings.Read(workspace.ExecutionDirectory, finding.Project, finding.Baseline)
-                    : readSuspectLandings(finding));
+                    : readSuspectLandings(finding),
+                SoloRepairFailingTestFiles.Resolve(scan, finding.Identity, coFailingIdentities));
             var payload = RepairIntake.PrepareRepair(requestPrefix + reservationKey, objective, owners[0].Id);
             group = _store.ReserveGroup(reservationKey, JsonSerializer.Serialize(payload, OperatorIntentJson.Options), pass);
         }

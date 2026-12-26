@@ -7,7 +7,8 @@ internal static class SoloBaselineRepairBrief
     internal static string Build(string identity, string check, string baseline, string? request,
         string? attempt, IReadOnlyList<SoloAcceptanceArtifact>? baselineArtifacts,
         IReadOnlyList<string>? coFailingIdentities = null,
-        IReadOnlyList<SoloRepairSuspectLanding>? suspectLandings = null)
+        IReadOnlyList<SoloRepairSuspectLanding>? suspectLandings = null,
+        IReadOnlyList<string>? failingTestFiles = null)
     {
         var reproduction = !string.IsNullOrWhiteSpace(attempt) && baselineArtifacts is { Count: > 0 }
             ? $"Use the conductor's attribution attempt {attempt} on main revision {baseline} (the merge base) as reproduction evidence for {identity}. " +
@@ -32,11 +33,20 @@ internal static class SoloBaselineRepairBrief
             $"3. Preserve the original assertions of {identity} unless the brief states a deliberate contract change. Reviewer owns; Reviewer executes.\n" +
             $"4. The Developer reports the reproduction and post-fix results for {identities}. Developer owns; Acceptance executes.";
 
-        if (suspectLandings is not { Count: > 0 }) return brief;
-        return brief + "\n\n## Suspect landings\n" +
-            "These landings on main touched code the failing tests exercise; for each landing, " +
-            "the Developer and Reviewer decide whether the test or the shipped code should change.\n" +
-            string.Join("\n", suspectLandings.Select(landing =>
-                $"- {landing.Revision[..Math.Min(12, landing.Revision.Length)]} {landing.Subject.ReplaceLineEndings(" ")}"));
+        if (suspectLandings is { Count: > 0 })
+        {
+            brief += "\n\n## Suspect landings\n" +
+                "These landings on main touched code the failing tests exercise; for each landing, " +
+                "the Developer and Reviewer decide whether the test or the shipped code should change.\n" +
+                string.Join("\n", suspectLandings.Select(landing =>
+                    $"- {landing.Revision[..Math.Min(12, landing.Revision.Length)]} {landing.Subject.ReplaceLineEndings(" ")}"));
+        }
+
+        var paths = (failingTestFiles ?? []).Where(path => !string.IsNullOrWhiteSpace(path))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (paths.Length == 0) return brief;
+        return brief + "\n\n## Scope\n" +
+            string.Join("\n", paths.Select(path => $"- `{path}`")) +
+            "\nThe Developer edits only those files and the code they exercise.";
     }
 }
