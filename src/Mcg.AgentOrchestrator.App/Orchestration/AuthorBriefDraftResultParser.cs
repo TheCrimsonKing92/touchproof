@@ -8,8 +8,13 @@ internal sealed record AuthorBriefDraftResult(string Kind, string? Markdown, str
 
 internal static class AuthorBriefDraftResultParser
 {
-    internal static AuthorBriefDraftResult? Parse(string output)
+    internal const string MultipleDraftDocuments = "multiple-draft-documents";
+
+    internal static AuthorBriefDraftResult? Parse(string output) => Parse(output, out _);
+
+    internal static AuthorBriefDraftResult? Parse(string output, out string? rejectionReason)
     {
+        rejectionReason = null;
         // Parse the entire response so a second object or trailing narrative cannot be silently ignored.
         try
         {
@@ -17,6 +22,13 @@ internal static class AuthorBriefDraftResultParser
         }
         catch (JsonException)
         {
+            if (AuthorBriefDraftDocumentSet.Split(output) is { } documents)
+            {
+                if (!documents.Differ) return FromDocument(documents.First);
+                rejectionReason = MultipleDraftDocuments;
+                return null;
+            }
+
             // A brace-free prefix makes the first opening brace the unambiguous object start.
             var start = output.IndexOf('{');
             if (start < 0 || output.AsSpan(0, start).IndexOfAny('{', '}') >= 0) return null;

@@ -14,14 +14,15 @@ internal static class AuthorBriefDraftRevisionLoop
 
     internal static AuthorBriefDraftEvaluation Run(string initialPrompt, AuthorBriefDraftEvaluation retained,
         Func<string, WorkerProcessRunResult> dispatch, Func<string, AuthorBriefDraftEvaluation> evaluate,
-        Action verifyMainHead, List<AuthorBriefDraftRoundRecord> rounds, CancellationToken cancellationToken)
+        Action verifyMainHead, List<AuthorBriefDraftRoundRecord> rounds, CancellationToken cancellationToken,
+        int firstRoundNumber = 2)
     {
         for (var revision = 0; revision < MaxRevisions; revision++)
         {
             var failedChecks = retained.Checks.Where(check => !check.Passed).ToArray();
             if (failedChecks.Length == 0) break;
             var prompt = AuthorBriefDraftPrompt.RenderRevision(initialPrompt, retained.Markdown, failedChecks);
-            var roundNumber = revision + 2;
+            var roundNumber = firstRoundNumber + revision;
             WorkerProcessRunResult round;
             try
             {

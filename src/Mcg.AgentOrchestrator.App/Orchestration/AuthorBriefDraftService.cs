@@ -78,8 +78,6 @@ internal static class AuthorBriefDraftService
             }
             IReadOnlyList<string> roundDependencyGoals = [];
             IReadOnlyList<string> retainedDependencyGoals = [];
-            var round = Dispatch(initialPrompt);
-
             WorkerProcessRunResult Dispatch(string prompt)
             {
                 var dispatched = AuthorBriefDraftRound.DispatchAsync(prompt, workspace.ExecutionDirectory, (request, token) =>
@@ -111,12 +109,27 @@ internal static class AuthorBriefDraftService
                     .Select(finding => new AuthorBriefDraftCheck($"brief-lint:{finding.Kind}", false, LintDetail(finding)))], findings);
             }
 
-            exitCode = round.ExitCode;
-            if (exitCode != 0) throw new InvalidOperationException($"Author model exited {exitCode}: {round.StandardError}");
-            var result = AuthorBriefDraftResultParser.Parse(round.StandardOutput);
+            WorkerProcessRunResult DispatchRequired(string prompt)
+            {
+                var response = Dispatch(prompt);
+                exitCode = response.ExitCode;
+                if (exitCode != 0) throw new InvalidOperationException($"Author model exited {exitCode}: {response.StandardError}");
+                return response;
+            }
+
+            var round = DispatchRequired(initialPrompt);
+            var result = AuthorBriefDraftResultParser.Parse(round.StandardOutput, out var rejectionReason);
+            if (result is null && rejectionReason == AuthorBriefDraftResultParser.MultipleDraftDocuments)
+            {
+                rounds.Add(new(1, false, null, rejectionReason, "Author returned differing draft documents."));
+                round = DispatchRequired(AuthorBriefDraftPrompt.RenderMultipleDocumentRevision(initialPrompt));
+                result = AuthorBriefDraftResultParser.Parse(round.StandardOutput);
+            }
             if (result is null)
             {
                 kind = "unparseable";
+                if (roundCount == 2)
+                    rounds.Add(new(roundCount, false, null, kind, "Author did not return one valid draft or stale JSON object."));
                 try
                 {
                     var bytes = Encoding.UTF8.GetBytes(round.StandardOutput ?? "");
@@ -140,7 +153,7 @@ internal static class AuthorBriefDraftService
             implementingCommits = result.ImplementingCommits;
             if (kind == "stale")
             {
-                rounds.Add(new(1, false, null, "stale", staleReason));
+                rounds.Add(new(roundCount, false, null, "stale", staleReason));
                 string? retirementFailure = null;
                 try
                 {
@@ -158,9 +171,9 @@ internal static class AuthorBriefDraftService
                 return Outcome(2);
             }
             var retained = Evaluate(result.Markdown!);
-            rounds.Add(new(1, true, retained.Checks.Where(check => !check.Passed).Select(check => check.Name).ToArray()));
+            rounds.Add(new(roundCount, true, retained.Checks.Where(check => !check.Passed).Select(check => check.Name).ToArray()));
             retained = AuthorBriefDraftRevisionLoop.Run(initialPrompt, retained, Dispatch, Evaluate,
-                VerifyMainHead, rounds, cancellationToken);
+                VerifyMainHead, rounds, cancellationToken, firstRoundNumber: roundCount + 1);
             draftPath = Path.Combine(directory, stem + ".md");
             File.WriteAllText(draftPath, retained.Markdown);
             checks = retained.Checks;

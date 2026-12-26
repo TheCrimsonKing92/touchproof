@@ -5,6 +5,13 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal static class AuthorBriefDraftPrompt
 {
+    internal static string RenderMultipleDocumentRevision(string initialPrompt) => $"""
+        {initialPrompt}
+
+        {AuthorBriefDraftResultParser.MultipleDraftDocuments}: The previous output contained more than one differing draft document.
+        Return exactly one document in the same JSON result format.
+        """;
+
     internal static string RenderRevision(string initialPrompt, string previousMarkdown,
         IReadOnlyList<AuthorBriefDraftCheck> failedChecks) => $$"""
         {{initialPrompt}}
