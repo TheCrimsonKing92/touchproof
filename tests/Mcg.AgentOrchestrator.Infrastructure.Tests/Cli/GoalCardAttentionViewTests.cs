@@ -10,6 +10,15 @@ public sealed class GoalCardAttentionViewTests
     {
         var kernel = new AgentOrchestratorKernel();
         var other = kernel.CreateGoal("No hold");
+        kernel.ReplaceGoalWithSnapshot(kernel.ExportGoalSnapshot(other.Id) with
+        {
+            Status = GoalStatus.Completed,
+            IsMetadataOnly = true,
+            Tasks = []
+        });
+        other = kernel.GetGoal(other.Id);
+        Assert.Empty(other.Tasks);
+
         var goal = kernel.CreateGoal("Review changes");
         kernel.ReplaceGoalWithSnapshot(kernel.ExportGoalSnapshot(goal.Id) with
         {
@@ -54,7 +63,7 @@ public sealed class GoalCardAttentionViewTests
             goals: [goal]));
         var payload = json.RootElement.GetProperty("payload");
         Assert.False(payload.TryGetProperty("goalCards", out _));
-        const string expected = """{"goalId":null,"waits":[{"id":"wait","goalId":"abcdef0000000001aaaaaaaaaaaaaaaa","taskId":null,"kind":"SpecClarification","question":"Proceed?","plannerIdentity":null,"plannerEvidence":null,"owner":"operator","availability":null,"nextAction":"resume","requestedAt":"1970-01-01T00:00:00.0000000Z","isAutoDefaultable":true,"isDismissible":false,"isAnswerRequired":true,"isGateOwned":false,"isExternallyBlocked":false,"resumeCommand":"resume"}],"gateEvidence":[],"items":[{"id":"item","clarificationId":null,"type":"Decision","goalId":"abcdef0000000001aaaaaaaaaaaaaaaa","status":"Raised","subject":"Review","body":"Approve","correlationKey":null,"raisedAt":"1970-01-01T00:00:00.0000000Z"}],"ownerQuestionHolds":[]}""";
+        const string expected = """{"goalId":null,"waits":[{"id":"wait","goalId":"abcdef0000000001aaaaaaaaaaaaaaaa","taskId":null,"kind":"SpecClarification","question":"Proceed?","plannerIdentity":null,"plannerEvidence":null,"owner":"operator","availability":null,"nextAction":"resume","requestedAt":"1970-01-01T00:00:00.0000000Z","isAutoDefaultable":false,"isDismissible":true,"isAnswerRequired":true,"isGateOwned":false,"isExternallyBlocked":false,"resumeCommand":"resume"}],"gateEvidence":[],"items":[{"id":"item","clarificationId":null,"type":"Decision","goalId":"abcdef0000000001aaaaaaaaaaaaaaaa","status":"Raised","subject":"Review","body":"Approve","correlationKey":null,"raisedAt":"1970-01-01T00:00:00.0000000Z"}],"ownerQuestionHolds":[]}""";
         Assert.Equal(expected, payload.GetRawText());
     }
 
