@@ -25,6 +25,16 @@ internal static class ConductorAuthorPrompt
         Use the shown citations as evidence. For ask-owner, quote the differences or eligibility reasons that require the owner.
         """;
     internal const string WorkerFileRequestGrant = "Answer normally when the question can be resolved within Scope. To add the file the worker requested, use the eligibility result shown. When it confirms one eligible file, answer with `scope-add: <request purpose>` and use the shown citation as evidence. If adding the requested file requires the owner, return ask-owner and quote the rejection reasons.";
+    internal const string PlannerPrerequisiteEvidence = """
+        For a Planner prerequisite-evidence request, apply the owner boundary first.
+        Return ask-owner if answering would change what a criterion proves, alter a number, threshold or bar,
+        approve a protected path or otherwise touch one, widen agent authority or set direction.
+        Return ask-owner if the supporting evidence is missing or you cannot read it. Quote the reason for each escalation.
+        Otherwise return kind answer only when a repository source line or recorded runtime file you can read
+        already supplies the requested measurement or fact. State the measured values or factual result inline
+        in text and cite each supporting path:line or runtime file in evidenceReferences.
+        Reporting an existing measurement faithfully leaves the requirement intact. Never invent a measurement.
+        """;
     internal const string CiteStandingRuling = "Follow the applicable standing ruling ahead of conflicting precedent guidance and cite its ruling id in your answer. If the decisions agree after trimming, cite the first ruling.";
     internal const string EscalateConflictingRulings = "If the covering standing rulings disagree after trimming their decision texts, return ask-owner and name the conflicting ruling ids.";
 
@@ -72,6 +82,7 @@ internal static class ConductorAuthorPrompt
         AuthorScopeGrantEligibility.AmendmentFork => "\n" + PlannerAmendmentScopeGrant,
         AuthorScopeGrantEligibility.CriterionRewriteFork => "\n" + PlannerCriterionRewrite,
         AuthorScopeGrantEligibility.WorkerFork => "\n" + WorkerFileRequestGrant,
+        "planner-prerequisite-evidence" => "\n" + PlannerPrerequisiteEvidence,
         _ => string.Empty
     };
 
