@@ -29,7 +29,7 @@ public sealed class TerminalGoalSweepSchemaBehindGoalRootTests : IDisposable
 
         _storage = new DotnetBuildStorageRoot(Path.Combine(_temp, "isolated"));
         _projectRoot = DotnetBuildEnvironmentManager.CreateAttempt(
-            _projectGoal, "acceptance", storageRoot: _storage, repositoryRoot: _repo).RootPath;
+            _projectGoal, "acceptance", storageRoot: _storage, repositoryRoot: other).RootPath;
         _orphanRoot = DotnetBuildEnvironmentManager.CreateAttempt(
             GoalId.New(), "acceptance", storageRoot: _storage, repositoryRoot: _repo).RootPath;
         File.WriteAllText(Path.Combine(_projectRoot, "keep.bin"), "project goal bytes");
@@ -71,8 +71,13 @@ public sealed class TerminalGoalSweepSchemaBehindGoalRootTests : IDisposable
     {
         File.WriteAllBytes(_projectDb, []);
 
-        var failure = AssertSweepKeptBothRoots();
+        var result = Sweep();
 
+        Assert.Equal(_orphanRoot, Assert.Single(result.ReclaimedGoalRoots!));
+        Assert.False(Directory.Exists(_orphanRoot));
+        Assert.True(Directory.Exists(_projectRoot));
+        var failure = Assert.Single(result.GoalRootReclaimFailures!);
+        Assert.Contains($"SWEEP_GOAL_ROOT_RECLAIM_FAILED detail=\"{failure}\"", result.OperatorEvents);
         Assert.Equal($"shared goal store unavailable or not migrated: {_projectDb}", failure);
     }
 
@@ -81,9 +86,50 @@ public sealed class TerminalGoalSweepSchemaBehindGoalRootTests : IDisposable
     {
         File.WriteAllText(_projectDb, "not a SQLite database");
 
-        var failure = AssertSweepKeptBothRoots();
+        var result = Sweep();
 
+        Assert.Equal(_orphanRoot, Assert.Single(result.ReclaimedGoalRoots!));
+        Assert.False(Directory.Exists(_orphanRoot));
+        Assert.True(Directory.Exists(_projectRoot));
+        var failure = Assert.Single(result.GoalRootReclaimFailures!);
+        Assert.Contains($"SWEEP_GOAL_ROOT_RECLAIM_FAILED detail=\"{failure}\"", result.OperatorEvents);
+        Assert.Contains(_projectDb, failure);
         Assert.StartsWith("shared goal store read failed:", failure, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Unreadable_canonical_store_keeps_every_goal_root_and_reports_that_store()
+    {
+        // Leave the index and migration metadata readable so the sweep reaches the goal query.
+        using (var connection = new SqliteConnection($"Data Source={_defaultDb};Pooling=False"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "ALTER TABLE goals RENAME TO hidden_goals";
+            command.ExecuteNonQuery();
+        }
+        Assert.True(StateDbMigrations.IsUpToDate(_defaultDb));
+
+        Assert.Contains(_defaultDb, AssertSweepKeptBothRoots());
+    }
+
+    [Fact]
+    public void Two_unreadable_project_stores_each_emit_their_own_reclaim_failure()
+    {
+        var third = Directory.CreateDirectory(Path.Combine(_temp, "third")).FullName;
+        var thirdDb = _registry.CreateProject("third", third).ResolveWorkspace().SqliteStatePath;
+        StateDbMigrations.EnsureUpToDate(thirdDb);
+        File.WriteAllBytes(_projectDb, []);
+        File.WriteAllText(thirdDb, "not a SQLite database");
+
+        var result = Sweep();
+
+        Assert.Equal(_orphanRoot, Assert.Single(result.ReclaimedGoalRoots!));
+        var events = result.OperatorEvents.Where(line =>
+            line.StartsWith("SWEEP_GOAL_ROOT_RECLAIM_FAILED", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, events.Length);
+        Assert.Contains(events, line => line.Contains(_projectDb, StringComparison.Ordinal));
+        Assert.Contains(events, line => line.Contains(thirdDb, StringComparison.Ordinal));
     }
 
     private TerminalGoalSweepOwnedRootResult Sweep() =>

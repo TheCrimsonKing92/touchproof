@@ -290,8 +290,19 @@ internal static partial class TerminalGoalSweep
             {
                 if (state.Index is null)
                 {
-                    if (!File.Exists(stateDbPath) || !StateDbMigrations.IsUpToDate(stateDbPath))
-                        return new TerminalGoalSweepOwnedRootResult(0, 0, 0, 0, []);
+                    bool indexAvailable;
+                    try
+                    {
+                        indexAvailable = File.Exists(stateDbPath) && StateDbMigrations.IsUpToDate(stateDbPath);
+                    }
+                    catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+                    {
+                        return UnavailableIndex(stateDbPath, usesSharedStorageRoot, canonicalRepoRoot, projectRegistry,
+                            $"shared goal store read failed: {stateDbPath}: {ex.Message}");
+                    }
+                    if (!indexAvailable)
+                        return UnavailableIndex(stateDbPath, usesSharedStorageRoot, canonicalRepoRoot, projectRegistry,
+                            $"shared goal store unavailable or not migrated: {stateDbPath}");
                     state.Index = new GoalBuildRootIndex(stateDbPath, state.OnBuildRootRowsRead);
                     state.IndexedRows = null;
                 }
@@ -414,23 +425,37 @@ internal static partial class TerminalGoalSweep
             selectedPaths.Remove(row.RootPath);
         }
 
+        var repositories = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var sharedStores = !reclaimGoalRoots || selectedPaths.Count == 0 ? null : usesSharedStorageRoot
-            ? GetSharedGoalStorePaths(stateDbPath, out discoveryFailure, repoRoot, projectRegistry)
+            ? GetSharedGoalStorePaths(stateDbPath, out discoveryFailure, repoRoot, projectRegistry, repositories)
             : [stateDbPath];
         if (sharedStores is null)
         {
             if (discoveryFailure is not null)
                 reclaimed = new GoalBuildRootReclaimResult([], [discoveryFailure]);
         }
-        else if (TryReadGoalIds(sharedStores, out var storedGoalIds, out var readFailure))
-        {
-            reclaimed = new GoalBuildRootReclaimer(storageRoot, registry, repoRoot, goalOwnerInspection)
-                .Reclaim(storedGoalIds, MaxOwnedBuildRootsPerSweep, index,
-                    selected.Where(row => selectedPaths.Contains(row.RootPath)).ToArray(), files, defer);
-            selectedPaths.ExceptWith(reclaimed.ReclaimedRoots);
-        }
         else
-            reclaimed = new GoalBuildRootReclaimResult([], [readFailure!]);
+        {
+            var (goalIds, unreadable) = ReadSharedGoalIds(sharedStores);
+            var protectedRepos = new HashSet<string>(GoalBuildRootIndex.PathComparer);
+            foreach (var store in unreadable)
+            {
+                // The canonical and standalone stores have no project registration.
+                if (PathsEqual(store.Path, stateDbPath) || !repositories.TryGetValue(store.Path, out var owners))
+                    protectedRepos.Add(GoalBuildRootIndex.Normalize(repoRoot));
+                else
+                    protectedRepos.UnionWith(owners);
+            }
+            if (!protectedRepos.Contains(GoalBuildRootIndex.Normalize(repoRoot)))
+            {
+                var eligible = selected.Where(row => selectedPaths.Contains(row.RootPath) &&
+                    GoalBuildRootIndex.SamePath(row.RepositoryRoot, repoRoot)).ToArray();
+                reclaimed = new GoalBuildRootReclaimer(storageRoot, registry, repoRoot, goalOwnerInspection)
+                    .Reclaim(goalIds, MaxOwnedBuildRootsPerSweep, index, eligible, files, defer);
+                selectedPaths.ExceptWith(reclaimed.ReclaimedRoots);
+            }
+            reclaimed = reclaimed with { Failures = [.. unreadable.Select(store => store.Failure), .. reclaimed.Failures] };
+        }
         string? retentionSummary = null;
         string? unstoredSummary = null;
         IReadOnlyList<BuildRootReclaimTarget>? unstoredReclaims = null;
