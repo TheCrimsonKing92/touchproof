@@ -186,6 +186,36 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
             {
                 timingFields.Add(ReadFieldNames(root));
             }
+            else if (eventKind.ValueEquals("tick-pass"))
+            {
+                var tokens = root.GetProperty("detail").GetString()!.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var fields = new List<string> { tokens[0] };
+                foreach (var token in tokens.Skip(1))
+                {
+                    var parts = token.Split('=', 2);
+                    var name = parts[0];
+                    if (name is "tick" or "mode" or "reason")
+                    {
+                        fields.Add(token);
+                    }
+                    else if (name == "steps" && parts[1] != "none")
+                    {
+                        // Keep ordered step identities and call counts across independent runs.
+                        var steps = parts[1].Split(',').Select(entry =>
+                        {
+                            var values = entry.Split(':');
+                            return $"{values[0]}:{values[3]}";
+                        });
+                        fields.Add("steps=" + string.Join(",", steps));
+                    }
+                    else
+                    {
+                        fields.Add(name == "steps" ? token : name);
+                    }
+                }
+
+                timingFields.Add((ReadFieldNames(root).Properties, fields.ToArray()));
+            }
             else if (eventKind.ValueEquals(SourceCacheSizeDiagnostics.EventKind))
             {
                 measurementFields.Add(ReadFieldNames(root));

@@ -34,6 +34,7 @@ internal static class ConductProgressEventClassifier
             "LOOP_RELAUNCH_NOT_REQUIRED" => "loop-relaunch",
             "LOOP_RELAUNCH_DRAIN" or "LOOP_RELAUNCH_DETACH" => "loop-relaunch",
             "LOOP_RELAUNCH_REBUILD" => "loop-relaunch",
+            ConductorTickPassLifecycle.OpenEvent or ConductorTickPassLifecycle.EndEvent => "tick-pass",
             UpgradeDrainEvent => UpgradeDrainKind,
             "LOOP_RELAUNCH_ROLLBACK" => "loop-relaunch-rollback",
             "LOOP_JANITORIAL_FAILED" => "loop-janitorial-failure",

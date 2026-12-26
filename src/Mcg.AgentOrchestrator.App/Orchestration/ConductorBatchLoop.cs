@@ -284,8 +284,10 @@ internal sealed partial class ConductorBatchLoop
         string? stopReason = null;
         ConductorLifecycleSession? lifecycleSession = null;
 
+        ConductorTickPassLifecycle? activePass = null;
         void StopLoop(string reason, string? detail = null)
         {
+            if (activePass is not null) activePass.Reason = "stopped";
             stopReason ??= reason;
             lifecycleSession?.Stop(reason, totalTicks, detail);
             EmitProgress($"LOOP_STOP tick={totalTicks} rechecks={totalBlockedRechecks} reason={reason}" +
@@ -369,6 +371,13 @@ internal sealed partial class ConductorBatchLoop
         var selfRelaunchDrainCap = new SelfRelaunchDrainCapState(
             ResolveRelaunchDrainCap(_readRelaunchDrainCap()));
         ConductorUpgradeDrainEpisode? upgradeDrain = null;
+        void DetachForStop(string kind, List<string>? lines = null)
+        {
+            DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, reapedGoals);
+            PersistGracefulDetachCheckpoint(persistTick, persistGoalTick, kernel, totalTicks, onlyGoalId, kind,
+                lines, busyWriteDelay, checkpointGoalTick, checkpointHeldGoals);
+        }
+
         bool HoldsRelaunchAdmission() => pendingSelfRelaunch is not null &&
             upgradeDrain?.Current != ConductorUpgradeDrainMachine.State.UpgradePending;
         ConductorLoopHandoffResult? selfRelaunchHandoff = null;
@@ -467,6 +476,8 @@ internal sealed partial class ConductorBatchLoop
             $"{ConductorPolicyResolution.FormatStartupPolicyValues(policy)} gitPath={SanitizeReason(ConductorGitResolution.Current.LogValue)}" +
             (string.IsNullOrWhiteSpace(journalMode) ? string.Empty : $" journalMode={Sanitize(journalMode)}") +
             $" pid={Environment.ProcessId} resolverObservationLaunch={(resolverObservation is null ? "unverified" : "verified")}");
+        if (observeTickWithoutDispatch is null && CurrentConductEventLogWriter.Value is { } passWriter)
+            ConductorTickPassRecovery.Recover(passWriter.CurrentPath, ConductorTickPassLifecycle.Append);
         if (failedRelaunchRetry is { RetryScheduled: true } carriedRetry)
             EmitProgress(carriedRetry.DescribePending("tick=0 carried=true"));
         else if (_initialPendingSelfRelaunch is not null && failedRelaunchRetry is null)
@@ -995,10 +1006,7 @@ internal sealed partial class ConductorBatchLoop
 
             stopRequested = true;
             StopLoop(ConductorDrainSignal.TimeoutReason, drain.FormatTimeout(inFlight));
-            DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, reapedGoals);
-            PersistGracefulDetachCheckpoint(
-                persistTick, persistGoalTick, kernel, totalTicks, onlyGoalId, ConductorDrainSignal.TimeoutReason, null,
-                busyWriteDelay, checkpointGoalTick, checkpointHeldGoals);
+            DetachForStop(ConductorDrainSignal.TimeoutReason);
             return true;
         }
 
@@ -1057,10 +1065,7 @@ internal sealed partial class ConductorBatchLoop
                 stopRequested = true;
                 StopLoop("stop-file");
                 Console.WriteLine($"[conduct --loop] Stop signal detected at tick {totalTicks + 1}; no new dispatches will be started.");
-                DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, reapedGoals);
-                PersistGracefulDetachCheckpoint(
-                    persistTick, persistGoalTick, kernel, totalTicks, onlyGoalId, "stop", null, busyWriteDelay,
-                    checkpointGoalTick, checkpointHeldGoals);
+                DetachForStop("stop");
                 break;
             }
 
@@ -1073,10 +1078,7 @@ internal sealed partial class ConductorBatchLoop
                 ReconcilePendingWakeMaintenance(totalTicks, []);
                 StopLoop("max-iter", $"max={maxIterations.Value}");
                 Console.WriteLine($"[conduct --loop] Max iterations ({maxIterations.Value}) reached after {totalTicks} ticks.");
-                DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, reapedGoals);
-                PersistGracefulDetachCheckpoint(
-                    persistTick, persistGoalTick, kernel, totalTicks, onlyGoalId, "max-iterations", null, busyWriteDelay,
-                    checkpointGoalTick, checkpointHeldGoals);
+                DetachForStop("max-iterations");
                 break;
             }
 
@@ -1109,10 +1111,7 @@ internal sealed partial class ConductorBatchLoop
                     onMaxDurationDeferralStateChanged?.Invoke(false);
                     StopLoop("max-duration", ConductorMaxDurationStopDeferral.FormatStopDetail(maxDuration.Value, verdict, snapshot.Failure));
                     Console.WriteLine($"[conduct --loop] Max duration ({maxDuration.Value.TotalSeconds:0}s) reached after {totalTicks} ticks.");
-                    DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, reapedGoals);
-                    PersistGracefulDetachCheckpoint(
-                        persistTick, persistGoalTick, kernel, totalTicks, onlyGoalId, "max-duration", null, busyWriteDelay,
-                        checkpointGoalTick, checkpointHeldGoals);
+                    DetachForStop("max-duration");
                     maxDurationReached = true;
                     break;
                 }
@@ -1121,6 +1120,8 @@ internal sealed partial class ConductorBatchLoop
             var nextTick = totalTicks + 1;
             using var tickSnapshotBytes = GoalSnapshotByteAccounting.Begin();
             using var tickStepLedger = BeginTickCpuAndStepLedger(kernel, nextTick);
+            using var pass = new ConductorTickPassLifecycle(nextTick, _stepLedger!, ConductorTickPassLifecycle.Append);
+            activePass = pass;
             if (reloadPolicy is not null)
             {
                 try
@@ -1234,11 +1235,13 @@ internal sealed partial class ConductorBatchLoop
                 pendingSelfRelaunch = RunJanitorialPhase("self-relaunch-reservation", nextTick, () => coordinator.TryReserve(nextTick, HomeBuildBlockers), isolateFailures: false);
             if (!drain.IsDraining && pendingSelfRelaunch is not null)
             {
-                var drainOutcome = RunJanitorialPhase("self-relaunch-drain", nextTick, () => DrainSelfRelaunch(nextTick,
-                    () => WalkIdleDrainGoals(nextTick, intentBoundary, sweepTerminalizedGoalIds, sweepResult)));
+                var drainOutcome = RunJanitorialPhase("self-relaunch-drain", nextTick, () =>
+                    DrainSelfRelaunch(nextTick,
+                        () => WalkIdleDrainGoals(nextTick, intentBoundary, sweepTerminalizedGoalIds, sweepResult)));
                 drainOutcome?.ThrowIfFaulted();
                 if (drainOutcome is null || drainOutcome.Disposition == SelfRelaunchDrainDisposition.ContinueTick)
                 {
+                    ConductorTickStepLedger.Measure("tick-pass-enter-drain", () => pass.EnterDrain());
                     if (ConductorRelaunchDrainIntentBoundary.RunsAfterDrainStep(
                         ranIntentBoundaryAtTickStart, drainOutcome, pendingSelfRelaunch is not null))
                     {
@@ -1274,9 +1277,10 @@ internal sealed partial class ConductorBatchLoop
                                 sweepTerminalizedGoalIds, checkpointHeldGoals, excludedGoals, setAsideGoals),
                             intentBoundary.ChangedGoalIds, goalProjectionCache, line => EmitProgress(line),
                             (drainEligible, drainScoped, drainVerifiedIds, drainLines, drainChangedIds, suppressDrainAdmission) =>
-                                RunParallelAcceptanceBatch(drainEligible, drainScoped, drainVerifiedIds, intentBoundary.ChangedGoalIds,
-                                    kernel, driver, policy, completedGoals, escalatedGoals, nextTick, drainLines, drainChangedIds, suppressDrainAdmission,
-                                    drainAdmissionOnly: true)));
+                                pass.RunDrainAdmission(() => RunParallelAcceptanceBatch(
+                                    drainEligible, drainScoped, drainVerifiedIds, intentBoundary.ChangedGoalIds,
+                                    kernel, driver, policy, completedGoals, escalatedGoals, nextTick,
+                                    drainLines, drainChangedIds, suppressDrainAdmission, pass, drainAdmissionOnly: true))));
                     }
                     ConductorTickStepLedger.Measure("resolver-drain-observation", () =>
                         resolverObservation?.ObserveDrainPass(policy.PreTesterResolverObservationWindowId));
@@ -1286,8 +1290,10 @@ internal sealed partial class ConductorBatchLoop
                 }
                 if (drainOutcome.Disposition == SelfRelaunchDrainDisposition.BreakLoop)
                 {
+                    ConductorTickStepLedger.Measure("tick-pass-enter-drain", () => pass.EnterDrain());
                     ConductorTickStepLedger.Measure("resolver-drain-observation", () =>
                         resolverObservation?.ObserveDrainPass(policy.PreTesterResolverObservationWindowId));
+                    pass.Reason = "stopped";
                     break;
                 }
             }
@@ -1519,18 +1525,7 @@ internal sealed partial class ConductorBatchLoop
                     {
                         stopRequested = true;
                         StopLoop("stop-after-operator-intent");
-                        DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, reapedGoals);
-                        PersistGracefulDetachCheckpoint(
-                            persistTick,
-                            persistGoalTick,
-                            kernel,
-                            totalTicks,
-                            onlyGoalId,
-                            "stop-after-operator-intent",
-                            null,
-                            busyWriteDelay,
-                            checkpointGoalTick,
-                            checkpointHeldGoals);
+                        DetachForStop("stop-after-operator-intent");
                         break;
                     }
 
@@ -1538,9 +1533,13 @@ internal sealed partial class ConductorBatchLoop
                     CompleteActivationTick(totalTicks);
                     resolverTick?.Complete();
                     if (drain.IsDraining || failedRelaunchRetry is { RetryScheduled: true })
+                    {
+                        pass.Reason = "idle";
                         continue;
+                    }
                     if (!(keepAliveWhenIdle && watchInterval is not null))
                     {
+                        pass.Reason = "idle";
                         continue;
                     }
                 }
@@ -1589,18 +1588,7 @@ internal sealed partial class ConductorBatchLoop
                             Console.WriteLine(exhaustedExplicitIterationBudget
                                 ? $"[conduct --loop] Max iterations ({blockedRecheckBudget.Value}) reached after {totalTicks} ticks and {blockedRecheckCycles} blocked rechecks."
                                 : $"[conduct --loop] Blocked recheck budget ({blockedRecheckBudget.Value}) exhausted after {totalTicks} ticks and {blockedRecheckCycles} blocked rechecks.");
-                            DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, reapedGoals);
-                            PersistGracefulDetachCheckpoint(
-                                persistTick,
-                                persistGoalTick,
-                                kernel,
-                                totalTicks,
-                                onlyGoalId,
-                                exhaustedExplicitIterationBudget ? "max-iterations" : "blocked-recheck-exhausted",
-                                null,
-                                busyWriteDelay,
-                                checkpointGoalTick,
-                                checkpointHeldGoals);
+                            DetachForStop(exhaustedExplicitIterationBudget ? "max-iterations" : "blocked-recheck-exhausted");
                             break;
                         }
                     }
@@ -1633,14 +1621,12 @@ internal sealed partial class ConductorBatchLoop
                         ReconcilePendingWakeMaintenance(nextTick, preTickTimingLines);
                         stopRequested = true;
                         StopLoop("stop-while-idle");
-                        DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, reapedGoals);
-                        PersistGracefulDetachCheckpoint(
-                            persistTick, persistGoalTick, kernel, totalTicks, onlyGoalId, "stop-while-idle", null, busyWriteDelay,
-                            checkpointGoalTick, checkpointHeldGoals);
+                        DetachForStop("stop-while-idle");
                         break;
                     }
 
                     ObserveDrain();
+                    pass.Reason = "idle";
                     continue;
                 }
 
@@ -1681,19 +1667,11 @@ internal sealed partial class ConductorBatchLoop
             var parallelLandingResults = drain.IsDraining
                 ? ReconcileDrainingAcceptance(drainGoals, kernel, driver, policy, totalTicks, changedGoalLines, changedGoalIds)
                 : RunParallelAcceptanceBatch(
-                eligible,
-                scopedGoals,
-                verifiedGoalIdsAtTickStart,
-                preWalkIntentChangedGoalIds,
-                kernel,
-                driver,
-                policy,
-                completedGoals,
-                escalatedGoals,
-                totalTicks,
-                changedGoalLines,
-                changedGoalIds,
-                suppressNewAcceptanceAdmission: () => admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()));
+                    eligible, scopedGoals, verifiedGoalIdsAtTickStart, preWalkIntentChangedGoalIds,
+                    kernel, driver, policy, completedGoals, escalatedGoals, totalTicks,
+                    changedGoalLines, changedGoalIds,
+                    suppressNewAcceptanceAdmission: () => admissionHold.Suppress(isDeferringMaxDurationStop, HoldsRelaunchAdmission()),
+                    pass: pass);
             admissionHold.Acknowledge();
             var previousPhaseTimingSink = driver.PhaseTimingSink;
             var perGoalPhaseTimingLines = new List<string>();
@@ -1908,6 +1886,7 @@ internal sealed partial class ConductorBatchLoop
                 PublishTick(tickSummary, tickSnapshotBytes, activationSweepFollows: true);
                 CompleteActivationTick(totalTicks);
                 resolverTick?.Complete();
+                pass.Reason = "stopped";
                 break;
             }
             if (drain.IsDraining || (tickAdvanced == 0 && tickDone == 0 && failedRelaunchRetry is not { RetryScheduled: true }))
@@ -1928,10 +1907,7 @@ internal sealed partial class ConductorBatchLoop
 
                     StopLoop("no-progress-no-watch");
                     Console.WriteLine($"[conduct --loop] No progress in tick {totalTicks}; all eligible goals held or escalated.");
-                    DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, reapedGoals);
-                    PersistGracefulDetachCheckpoint(
-                        persistTick, persistGoalTick, kernel, totalTicks, onlyGoalId, "no-progress", tickLines, busyWriteDelay,
-                        checkpointGoalTick, checkpointHeldGoals);
+                    DetachForStop("no-progress", tickLines);
                     PublishTick(tickSummary, tickSnapshotBytes);
                     resolverTick?.Complete();
                     break;
@@ -1987,10 +1963,7 @@ internal sealed partial class ConductorBatchLoop
                     stopRequested = true;
                     StopLoop("stop-file-during-sleep");
                     Console.WriteLine($"[conduct --loop --watch] Stop signal detected during sleep after tick {totalTicks}; no new dispatches.");
-                    DetachNonTerminalEligibleGoals(kernel, driver, onlyGoalId, excludedGoals, reapedGoals);
-                    PersistGracefulDetachCheckpoint(
-                        persistTick, persistGoalTick, kernel, totalTicks, onlyGoalId, "stop-during-sleep", tickLines, busyWriteDelay,
-                        checkpointGoalTick, checkpointHeldGoals);
+                    DetachForStop("stop-during-sleep", tickLines);
                     break;
                 }
 
@@ -2034,7 +2007,7 @@ internal sealed partial class ConductorBatchLoop
             PendingSelfRelaunch = observationRenewal && handedOffHomeBuild is null ? failedRelaunchRetry : null
         };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ConductorTickPassLifecycle.RecordFault(activePass, ex))
         {
             stopReason ??= "unintended-exit";
             var detail = $"exception={Sanitize(ex.GetType().Name)} message={SanitizeReason(ex.Message)}";
@@ -2364,7 +2337,7 @@ internal sealed partial class ConductorBatchLoop
         return state.Results;
     }
 
-    private IReadOnlyDictionary<string, ParallelLandingOutcome> RunParallelAcceptanceBatch(
+    internal IReadOnlyDictionary<string, ParallelLandingOutcome> RunParallelAcceptanceBatch(
         IReadOnlyList<Goal> eligible,
         IReadOnlyList<Goal> scopedGoals,
         IReadOnlySet<GoalId> verifiedGoalIdsAtTickStart,
@@ -2375,11 +2348,13 @@ internal sealed partial class ConductorBatchLoop
         HashSet<string> completedGoals, HashSet<string> escalatedGoals, int tick,
         List<string> changedGoalLines, HashSet<GoalId> changedGoalIds,
         Func<bool> suppressNewAcceptanceAdmission,
+        ConductorTickPassLifecycle pass,
         bool drainAdmissionOnly = false)
     {
         var configuredAcceptanceWidth = policy.AcceptanceWidth;
         if (configuredAcceptanceWidth < ConductorAutonomyPolicy.MinimumAcceptanceWidth)
         {
+            pass.WidthDisabled = true;
             return new Dictionary<string, ParallelLandingOutcome>(StringComparer.Ordinal);
         }
         var state = ConductorTickStepLedger.Measure("attempt-census", () => BeginParallelAcceptanceBatch(

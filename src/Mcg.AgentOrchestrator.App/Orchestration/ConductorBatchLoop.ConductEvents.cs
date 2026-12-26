@@ -17,7 +17,7 @@ internal sealed partial class ConductorBatchLoop
     internal static void EmitDueRoutineRollups(List<string> accumulator) =>
         ConductRoutineRollup.EmitDue(CurrentConductEventLogWriter.Value, DiagnosticTime.Value, accumulator);
 
-    private static void TryAppendConductEvent(string line, GoalProgressEventFields? fields)
+    internal static void TryAppendConductEvent(string line, GoalProgressEventFields? fields)
     {
         var writer = CurrentConductEventLogWriter.Value;
         if (writer is null || !ConductProgressEventClassifier.TryClassify(line, out var kind, out var goalId))

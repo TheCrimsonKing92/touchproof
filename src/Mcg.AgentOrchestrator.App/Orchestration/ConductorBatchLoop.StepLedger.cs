@@ -31,11 +31,13 @@ internal sealed partial class ConductorBatchLoop
         BeginTickCpuAccounting();
         _stepLedger = new(ReadProcessCpu, _stepProbe, root => ConductorTickGitScope.HasRunningDispatch(kernel, root));
         _stepLedger.LeavePhase();
-        var scope = ActivateDiagnosticTime(_stepLedger.Activate());
+        var scope = ActivatePassLedger(_stepLedger);
         _tickGitWindow = _gitCensus?.OpenWindow("tick");
         _tickGitTimer = _gitCensus is null ? null : StartDiagnosticTimer();
         return new ConductorTickGitScope(scope, _tickGitWindow, _stepLedger, tick);
     }
+    internal IDisposable ActivatePassLedger(ConductorTickStepLedger ledger) => ActivateDiagnosticTime(ledger.Activate());
+
     private string FormatWalkSteps(TimeSpan elapsed, TimeSpan cpu) =>
         $"{_stepLedger!.FormatWalk(elapsed, cpu, "walk")}{_stepLedger.FormatWalkSubsteps()} walk_root_wall={_stepLedger.FormatPhaseRootWall("walk", elapsed).Steps}";
 
@@ -66,5 +68,27 @@ internal sealed partial class ConductorBatchLoop
         }
         lines.Add(FormatPhaseTiming(tick, "prewalk", elapsed,
             $"{detail} prewalk_steps={ledger.FormatPhaseSteps("prewalk", ConductorTickStepLedger.PrewalkNames)} judge_panel_steps={ledger.FormatJudgePanelSteps("prewalk")} board_fill_steps={ledger.FormatBoardFill()} prewalk_root_wall={ledger.FormatPhaseRootWall("prewalk", elapsed).Steps}", cpuMs));
+    }
+}
+
+internal sealed partial class ConductorTickStepLedger
+{
+    // phase/name:elapsed_ms:cpu_ms:calls, in first-observed order.
+    internal string FormatPassSteps()
+    {
+        lock (_gate)
+        {
+            if (_steps.Count == 0) return "none";
+            return string.Join(",", _steps.Select(entry =>
+            {
+                var (phase, name) = entry.Key;
+                var step = entry.Value;
+                // Match FormatAdmission's inclusive parent for separately reported prep children.
+                var inclusive = phase == "admission" && name == "grouped-admission-prep";
+                var wall = (inclusive ? step.InclusiveWallTicks : step.WallTicks) / TimeSpan.TicksPerMillisecond;
+                var cpu = (inclusive ? step.InclusiveTicks : step.Ticks) / TimeSpan.TicksPerMillisecond;
+                return FormattableString.Invariant($"{phase}/{name}:{wall}:{cpu}:{step.Calls}");
+            }));
+        }
     }
 }
