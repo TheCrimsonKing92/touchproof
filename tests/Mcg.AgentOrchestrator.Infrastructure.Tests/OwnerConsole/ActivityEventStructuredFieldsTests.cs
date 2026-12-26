@@ -282,6 +282,68 @@ public sealed class ActivityEventStructuredFieldsTests
         Assert.Equal(new DecisionEventContext(party, expected), source.DecisionContext);
     }
 
+    [Fact]
+    public void DecisionContext_CapabilityProgramInvariantDecisions()
+    {
+        const string degraded = "CAPABILITY_DEGRADED capability=worker-build evidence=unevaluable: probe exited 1";
+        var capability = WriteEvent(writer => Assert.True(writer.AppendTrackedRequired(new("capability-health:1"),
+            CapabilityHealthMonitor.EventKind, degraded, DateTimeOffset.UnixEpoch)), degraded);
+        Assert.Equal(new DecisionEventContext("Operator", [
+            new("capability", "worker-build"), new("evidence", "unevaluable: probe exited 1")]), capability.DecisionContext);
+
+        // The assignment parser keeps camelCase fields inside the preceding lowercase key's value.
+        const string conditions = "held-receipt topBlocker=merge-train-receipt-1234567890 minutesSinceLanding=95 " +
+            "lastLanding=2026-10-15T04:25:00Z currentReceipts=1 overThreshold=1 verifiedGoals=4";
+        const string diagnosis = "Receipt held for 95 minutes";
+        const string alert = $"PROGRAM_HEALTH_ALERT conditions={conditions} diagnosis={diagnosis}";
+        var program = WriteEvent(writer => Assert.True(writer.AppendRequired(
+            ConductorProgramHealthMonitor.EventKind, null, alert)), alert);
+        Assert.Equal(new DecisionEventContext("Operator", [
+            new("conditions", conditions), new("diagnosis", diagnosis)]), program.DecisionContext);
+
+        const string breach = "INVARIANT_BREACH kind=gate-idle-while-ready record=goal-abc " +
+            "since=2026-12-13T03:14:00Z evidence=gate idle 12 min with 2 ready";
+        var invariant = WriteEvent(writer => Assert.True(writer.AppendRequired("invariant-breach", "goal-abc", breach)), breach);
+        Assert.Equal(new DecisionEventContext("Operator", [
+            new("kind", "gate-idle-while-ready"), new("record", "goal-abc"),
+            new("since", "2026-12-13T03:14:00Z"), new("evidence", "gate idle 12 min with 2 ready")]), invariant.DecisionContext);
+    }
+
+    [Fact]
+    public void DecisionContext_CapabilityProgramInvariantNonDecisions()
+    {
+        const string restored = "CAPABILITY_RESTORED capability=worker-build evidence=probe passed";
+        WriteEvent(writer => Assert.True(writer.AppendTrackedRequired(new("capability-health:2"),
+            CapabilityHealthMonitor.EventKind, restored, DateTimeOffset.UnixEpoch)), restored, expectContext: false);
+
+        const string cleared = "PROGRAM_HEALTH_CLEARED previous=held-receipt minutesSinceLanding=0 currentReceipts=0 verifiedGoals=4";
+        WriteEvent(writer => Assert.True(writer.AppendRequired(ConductorProgramHealthMonitor.EventKind, null, cleared)),
+            cleared, expectContext: false);
+
+        const string resolved = "INVARIANT_CLEARED kind=gate-idle-while-ready record=goal-abc";
+        WriteEvent(writer => Assert.True(writer.AppendRequired("invariant-breach", "goal-abc", resolved)),
+            resolved, expectContext: false);
+        const string finished = "INVARIANT_BREACH kind=finished-unreconciled record=a since=2026-12-13T03:14:00Z evidence=attempt finished";
+        WriteEvent(writer => Assert.True(writer.AppendRequired("invariant-breach", "a", finished)),
+            finished, expectContext: false);
+
+        const string degraded = "CAPABILITY_DEGRADED capability=worker-build evidence=unevaluable: probe exited 1";
+        Assert.NotNull(DecisionEventContext.From(CapabilityHealthMonitor.EventKind, degraded));
+        var progress = new GoalProgressEventFields(WaitsOn: "Author");
+        var source = WriteEvent(writer => writer.AppendGoalProgress(CapabilityHealthMonitor.EventKind, "abc", degraded, progress),
+            degraded, expectContext: false);
+        Assert.Equal(progress, source.GoalProgress);
+    }
+
+    [Fact]
+    public void DecisionContext_ProgramHealthLineLimitPreservesDetail()
+    {
+        var detail = "PROGRAM_HEALTH_ALERT conditions=held-receipt diagnosis=" + new string('x', 65000);
+        Assert.NotNull(DecisionEventContext.From(ConductorProgramHealthMonitor.EventKind, detail));
+        WriteEvent(writer => Assert.True(writer.AppendRequired(ConductorProgramHealthMonitor.EventKind, null, detail)),
+            detail, expectContext: false);
+    }
+
     [Theory]
     [InlineData("host-health", "HOST_HEALTH_RECOVERED launch_ms=12")]
     [InlineData("host-health", "HOST_HEALTH_REPOSITORY_LOW_WRITABLE_CLEARED paths=a")]

@@ -12,7 +12,8 @@ internal sealed record DecisionEventContext(string WaitingParty, IReadOnlyList<D
 
     internal static DecisionEventContext? From(string eventKind, string detail)
     {
-        if (eventKind is not ("host-health" or "remote-executor-health" or "sweep-blocker") ||
+        if (eventKind is not ("host-health" or "remote-executor-health" or "sweep-blocker" or
+            CapabilityHealthMonitor.EventKind or ConductorProgramHealthMonitor.EventKind or "invariant-breach") ||
             ConductEventOperatorClassifier.Classify(eventKind, detail) != ConductEventOperatorClassifier.Decision)
             return null;
 
