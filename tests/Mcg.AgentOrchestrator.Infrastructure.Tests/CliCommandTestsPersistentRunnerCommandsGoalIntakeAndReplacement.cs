@@ -559,9 +559,9 @@ public sealed class CliCommandTestsPersistentRunnerCommandsGoalIntakeAndReplacem
         Xunit.Assert.Equal("Competing intake winner", winner.Objective);
         Xunit.Assert.Equal(item.Id, winner.SourceBacklogItemId);
         Xunit.Assert.Empty(await CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory).ListAsync());
-        Xunit.Assert.Empty(Directory.Exists(workspace.GoalLifecycleEventsDirectory)
-            ? Directory.GetFiles(workspace.GoalLifecycleEventsDirectory, "*.jsonl")
-            : []);
+        Xunit.Assert.All(
+            Directory.GetFiles(workspace.GoalLifecycleEventsDirectory, "*.jsonl"),
+            path => Xunit.Assert.Equal($"{winner.Id.Value}.jsonl", Path.GetFileName(path)));
     }
 
     [Xunit.Fact(DisplayName = "CliPersistentStateRunner_goal_create_flushes_deferred_side_effects_after_commit")]

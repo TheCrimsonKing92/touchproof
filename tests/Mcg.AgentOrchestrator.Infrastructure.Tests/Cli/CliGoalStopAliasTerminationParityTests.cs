@@ -80,7 +80,12 @@ public sealed class CliGoalStopAliasTerminationParityTests : CliGoalStopAliasTes
                         $"Goal parked {seed.GoalId.Value[..8]}.", $"Cancelled running dispatches: {live}",
                         "Resolved human waits: 0", "Resolved attention items: 1", "");
                     Xunit.Assert.Equal(expected, result.Output);
-                    Xunit.Assert.False(File.Exists(EventPath(seed.Workspace, seed.GoalId)));
+                    var eventPath = EventPath(seed.Workspace, seed.GoalId);
+                    Xunit.Assert.True(File.Exists(eventPath));
+                    var timeline = stored.Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
+                    var logged = File.ReadLines(eventPath)
+                        .Select(StateLogDivergenceComparer.ParseLine).OfType<StateLogLine>().ToArray();
+                    Xunit.Assert.Empty(StateLogDivergenceComparer.Compare(timeline, logged).Items);
                 }
                 else
                 {
