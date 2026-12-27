@@ -18,18 +18,18 @@ public sealed class GoalTimelineUnitWriteSequenceTests
     {
         using var fixture = new GoalTaskHistoryTestFixture();
         var repository = fixture.Repository;
-        using var recovery = scenario == "evidence" ? new ReviewerPassingFindingEvidenceFixture() : null;
+        var recovery = scenario == "evidence" ? new ConductorFindingEvidenceLoopFixture() : null;
         var kernel = recovery?.Kernel ?? new AgentOrchestratorKernel();
         var goal = recovery?.Goal ?? CreateGoal(kernel, scenario);
         var id = goal.Id;
-        var task = recovery?.Reviewer ?? Assert.Single(goal.Tasks);
+        var task = recovery is null ? Assert.Single(goal.Tasks) : goal.Tasks.Single(item => item.Id == recovery.ReviewerId);
         var writer = Writer(fixture);
         kernel.SetEventWriter(writer);
         if (scenario is "background" or "train") ConductorBatchLoopTestsShared.PassVerification(kernel, goal, task);
         if (scenario == "park") kernel.RequestHumanInput(id, task.Id, "Which feed?");
-        recovery?.Report([ReviewerPassingFindingEvidenceFixture.CliFinding()]);
         await repository.SaveAsync(kernel);
         var baseline = kernel.ExportGoalSnapshot(id);
+        var operatorEntries = new List<StateLogEntry>();
 
         switch (scenario)
         {
@@ -54,7 +54,15 @@ public sealed class GoalTimelineUnitWriteSequenceTests
             case "park":
                 kernel.ParkGoal(id, "wait for feed");
                 Assert.Contains(goal.PendingTimeline, entry => entry.Kind == ProgressKind.GoalPolicyDecision);
+                operatorEntries.AddRange(goal.PendingTimeline.Select(StateLogEntry.FromProgressEvent));
+                await repository.SaveAsync(kernel);
                 kernel.UnparkGoal(id, "feed selected");
+                Assert.Contains(goal.PendingTimeline, entry => entry.Kind == ProgressKind.GoalPolicyDecision);
+                operatorEntries.AddRange(goal.PendingTimeline.Select(StateLogEntry.FromProgressEvent));
+                await repository.SaveAsync(kernel);
+                // A conductor tick cannot change the operator's disposition revision.
+                baseline = kernel.ExportGoalSnapshot(id);
+                kernel.RecordGoalPolicyDecision(id, "Resumed after operator input");
                 break;
             case "abandon":
                 kernel.CancelGoal(id, "withdraw");
@@ -65,9 +73,9 @@ public sealed class GoalTimelineUnitWriteSequenceTests
                 Assert.Contains(goal.PendingTimeline, entry => entry.Kind == ProgressKind.GoalSuperseded);
                 break;
             case "evidence":
-                Assert.Equal(GoalStatus.Failed, goal.Status);
-                recovery!.AdvanceToDecision();
-                Assert.Single(recovery.Executions);
+                Assert.Equal(WorkTaskStatus.Failed, task.Status);
+                recovery!.CreateDriver().AdvanceOnce(goal, ConductorAutonomyPolicy.Permissive);
+                Assert.Equal(1, recovery.FocusedRuns);
                 Assert.Contains(goal.PendingTimeline, entry => entry.Kind == ProgressKind.FindingEvidenceRequestRecorded);
                 break;
         }
@@ -90,7 +98,7 @@ public sealed class GoalTimelineUnitWriteSequenceTests
         Assert.Empty(kernel.GetGoal(id).PendingTimeline);
         var stored = (await repository.LoadAsync()).GetGoal(id).Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
         var logged = Read(writer, id);
-        foreach (var entry in expected)
+        foreach (var entry in operatorEntries.Concat(expected))
         {
             Assert.Contains(entry, stored);
             Assert.Single(logged, line => line.Entry == entry);
