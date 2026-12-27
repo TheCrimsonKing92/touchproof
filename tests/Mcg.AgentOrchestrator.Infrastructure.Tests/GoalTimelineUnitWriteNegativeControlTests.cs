@@ -19,6 +19,9 @@ public sealed class GoalTimelineUnitWriteNegativeControlTests
         Assert.Empty(StateLogDivergenceComparer.Compare(stored, logged).Items);
         var first = Assert.Single(logged, line => line.Entry.Message == "remove stored");
         var second = Assert.Single(logged, line => line.Entry.Message == "remove logged");
+        var original = stored.ToArray();
+        var secondPosition = Array.IndexOf(original, second.Entry);
+        Assert.Equal(second.Cursor, (long)secondPosition);
         Assert.True(stored.Remove(first.Entry));
         var lost = new StateLogDivergence(StateLogDivergenceClass.Lost, first.Entry, first.Cursor);
         Assert.Equal(lost, Assert.Single(StateLogDivergenceComparer.Compare(stored, logged).Items));
@@ -26,6 +29,7 @@ public sealed class GoalTimelineUnitWriteNegativeControlTests
         var final = StateLogDivergenceComparer.Compare(stored, logged);
         Assert.Equal(2, final.Items.Count);
         Assert.Contains(lost, final.Items);
-        Assert.Equal(second.Entry, Assert.Single(final.Items, item => item.Class == StateLogDivergenceClass.StoredOnly).Entry);
+        var storedOnly = Assert.Single(final.Items, item => item.Class == StateLogDivergenceClass.StoredOnly);
+        Assert.Equal(original[secondPosition], storedOnly.Entry);
     }
 }
