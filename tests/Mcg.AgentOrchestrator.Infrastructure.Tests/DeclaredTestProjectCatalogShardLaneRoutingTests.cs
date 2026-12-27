@@ -40,7 +40,7 @@ public sealed class DeclaredTestProjectCatalogShardLaneRoutingTests
     [Fact]
     public void PreTesterSelectionsRetainEachReverseDependentClassProject()
     {
-        using var repository = new PreTesterCoupledClassSelectionsTests.Fixture();
+        using var repository = new PreTesterCoupledClassSelectionsFixture();
         repository.Write(SharedSource, "public class CatalogSharedInput {}");
         repository.Test("InfrastructureConsumerTests", "CatalogSharedInput");
         repository.Write(SyntheticProject, """

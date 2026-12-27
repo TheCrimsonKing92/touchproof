@@ -152,7 +152,7 @@ public sealed class ReviewerSelectorCorrectionBatchTests
                 if (!GoalAcceptanceVerifier.TryBuildFocusedEvidenceChecks(request, new(), _worktree, out _, out _, out var rejection))
                     return new(request, false, false, rejection.Detail, [], Rejection: rejection);
 
-                return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root, request, Candidate, [DeclaredClass]);
+                return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_root, request, Candidate, [DeclaredClass]);
             },
             retryTaskWithCause: (goal, task, feedback, kind, cause) =>
             {

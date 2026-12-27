@@ -10,7 +10,7 @@ public sealed class LandingExecutorTestsGitRepositoryTemplate
         var roots = new List<string>();
         try
         {
-            roots.Add(LandingExecutorTests.CreateGitRepository());
+            roots.Add(LandingExecutorGitFixture.CreateGitRepository());
             var originalAuthorDate = Environment.GetEnvironmentVariable("GIT_AUTHOR_DATE");
             try
             {
@@ -20,7 +20,7 @@ public sealed class LandingExecutorTestsGitRepositoryTemplate
                     // The legacy GitCli calls bypass the counter and inherit this variable.
                     // Fixed, differing dates make per-call commits produce different HEADs.
                     Environment.SetEnvironmentVariable("GIT_AUTHOR_DATE", $"2000-01-{index + 1:00}T00:00:00Z");
-                    roots.Add(LandingExecutorTests.CreateGitRepository());
+                    roots.Add(LandingExecutorGitFixture.CreateGitRepository());
                 }
 
                 Assert.Equal(0, launches.Count);
@@ -55,7 +55,7 @@ public sealed class LandingExecutorTestsGitRepositoryTemplate
         finally
         {
             foreach (var root in roots)
-                LandingExecutorTests.TryDeleteDirectory(root);
+                LandingExecutorGitFixture.TryDeleteDirectory(root);
         }
     }
 
@@ -65,15 +65,15 @@ public sealed class LandingExecutorTestsGitRepositoryTemplate
         var roots = new List<string>();
         try
         {
-            roots.Add(LandingExecutorTests.CreateGitRepository());
-            roots.Add(LandingExecutorTests.CreateGitRepository());
+            roots.Add(LandingExecutorGitFixture.CreateGitRepository());
+            roots.Add(LandingExecutorGitFixture.CreateGitRepository());
             var initialHead = QueryGit(roots[1], "rev-parse", "HEAD");
             File.WriteAllText(Path.Combine(roots[0], "independent.txt"), "only in first root");
             InfrastructureTestSupport.RunGitWithCommitPostcondition(roots[0], ["add", "independent.txt"]);
             InfrastructureTestSupport.RunGitWithCommitPostcondition(roots[0], ["commit", "-m", "Independent"]);
 
             Assert.NotEqual(initialHead, QueryGit(roots[0], "rev-parse", "HEAD"));
-            roots.Add(LandingExecutorTests.CreateGitRepository());
+            roots.Add(LandingExecutorGitFixture.CreateGitRepository());
             foreach (var root in roots.Skip(1))
             {
                 Assert.False(File.Exists(Path.Combine(root, "independent.txt")));
@@ -85,7 +85,7 @@ public sealed class LandingExecutorTestsGitRepositoryTemplate
         finally
         {
             foreach (var root in roots)
-                LandingExecutorTests.TryDeleteDirectory(root);
+                LandingExecutorGitFixture.TryDeleteDirectory(root);
         }
     }
 

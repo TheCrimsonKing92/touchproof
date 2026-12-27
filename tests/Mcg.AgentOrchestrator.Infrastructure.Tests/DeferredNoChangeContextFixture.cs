@@ -75,7 +75,7 @@ internal sealed class DeferredNoChangeContextFixture : IDisposable
             focusedEvidenceAttemptCoordinator: Reader,
             runFocusedEvidence: (_, request) =>
             {
-                var source = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(GoalStore, request, Candidate, executedClasses);
+                var source = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(GoalStore, request, Candidate, executedClasses);
                 return source with { Arms = [source.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate)] };
             },
             dispatchAndStart: _ => DispatchStartOutcome.Started(),

@@ -36,7 +36,7 @@ public sealed class ConductorDriverTestsRetainedReuseExactClassMatch
                 {
                     focusedRuns++;
                     requests.Add(request);
-                    return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                    return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                         artifactRoot, request, candidateSha, [executedClass]);
                 },
                 dispatchAndStart: _ => DispatchStartOutcome.Started(),

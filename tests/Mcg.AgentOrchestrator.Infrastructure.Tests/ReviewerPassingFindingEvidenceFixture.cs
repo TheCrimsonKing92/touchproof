@@ -123,7 +123,7 @@ internal sealed class ReviewerPassingFindingEvidenceFixture : IDisposable
         var decision = coordinator.EvaluateFocusedEvidence(
             ConductorParallelAcceptanceCandidate.Create(Goal, 0, [], Candidate, "main123"),
             ConductorAutonomyPolicy.Permissive, selected,
-            (_, selection, _, _) => ConductorDriverTestsFindingEvidenceReuse
+            (_, selection, _, _) => RetainedFindingEvidenceResults
                 .RetainedEvidenceWithExecutedClasses(_root, selection, Candidate) with
                 { OutcomeReason = FindingEvidenceOutcomeReason.ValidEvidence },
             new ConductorFocusedEvidenceRequestContext("pre-tester-deferred", "incident-coverage", [],
@@ -143,7 +143,7 @@ internal sealed class ReviewerPassingFindingEvidenceFixture : IDisposable
         runFocusedEvidence: (_, request) =>
         {
             Executions.Add(request);
-            var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root, request, Candidate);
+            var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_root, request, Candidate);
             return green with { Arms = green.Arms!.Where(arm => arm.Arm == FindingEvidenceArm.Candidate).ToArray(),
                 OutcomeReason = FindingEvidenceOutcomeReason.ValidEvidence };
         },

@@ -121,7 +121,7 @@ internal static class MergeTrainRecheckFixtureTemplate
                 var seed = RunGitOutput(repo, "rev-parse", "HEAD").Trim();
                 AddAcceptanceManifest(repo);
                 var sharedLines = Enumerable.Range(0, 40).Select(index => $"// line {index}").ToArray();
-                var sharedPath = MergeTrainFocusedRecheckTests.SharedPath;
+                var sharedPath = MergeTrainFocusedRecheckPaths.SharedPath;
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(repo, sharedPath))!);
                 // Match the candidate line endings so A and C edit separate lines, not the whole file.
                 File.WriteAllText(Path.Combine(repo, sharedPath), string.Join('\n', sharedLines) + "\n");
@@ -142,7 +142,7 @@ internal static class MergeTrainRecheckFixtureTemplate
                         revision = CreateWorktreeCandidate(repo, id, sharedPath, string.Join('\n', lines) + "\n");
                     }
                     else
-                        revision = CreateWorktreeCandidate(repo, id, MergeTrainFocusedRecheckTests.Paths[index],
+                        revision = CreateWorktreeCandidate(repo, id, MergeTrainFocusedRecheckPaths.Paths[index],
                             index == 2 ? "namespace Ns; public class CulpritTests { }" : $"public class Member{index} {{ }}");
                     if (mode == "overlap" && index == 2)
                     {

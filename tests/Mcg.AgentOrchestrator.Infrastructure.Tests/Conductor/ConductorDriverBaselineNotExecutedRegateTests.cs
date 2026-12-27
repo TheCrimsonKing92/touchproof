@@ -124,7 +124,7 @@ public sealed class ConductorDriverBaselineNotExecutedRegateTests
     private sealed class Fixture : IDisposable
     {
         private const string Attempt = "baseline-not-executed-attempt";
-        internal string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        internal string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         internal AgentOrchestratorKernel Kernel { get; }
         internal Goal Goal { get; }
         internal AcceptanceFailingTestIndex Index { get; }

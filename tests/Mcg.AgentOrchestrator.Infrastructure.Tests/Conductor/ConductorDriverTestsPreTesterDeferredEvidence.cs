@@ -38,7 +38,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
         var driver = scenario.Driver(request =>
         {
             requests.Add(request);
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 scenario.Root, request, CandidateSha);
         }, roles.Add);
 
@@ -95,7 +95,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
                 // Recovery must record its replacement even when this attempt completes inline.
                 Assert.Equal("started", PreTesterEvidenceIndexLines.Latest(scenario.Goal, scenario.Tester.Id, CandidateSha)?.Outcome);
                 requests.Add(request);
-                return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     scenario.Root, request, CandidateSha);
             }, roles.Add, notes: notes.Add);
 
@@ -127,7 +127,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
             var driver = scenario.Driver(request =>
             {
                 requests.Add(request);
-                return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     scenario.Root, request, CandidateSha);
             }, roles.Add, notes: notes.Add);
 
@@ -158,7 +158,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
         var driver = scenario.Driver(request =>
         {
             requests.Add(request);
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 scenario.Root, request, CandidateSha);
         }, roles.Add);
 
@@ -364,7 +364,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
         var candidate = ConductorParallelAcceptanceCandidate.Create(scenario.Goal, 0, [], branchHeadSha: CandidateSha);
         coordinator.RunAttemptForTests(attempt, candidate, ConductorAutonomyPolicy.Conservative,
             (current, _, _, _, _) => ConductorParallelAcceptanceRunResult.Focused(current,
-                ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     scenario.Root, attempt.FocusedEvidenceRequest!, CandidateSha)));
         Assert.True(File.Exists(attempt.ResultPath), "The completed attempt must have a result artifact.");
         Assert.NotNull(coordinator.ReadFocusedReceiptEvidence(scenario.Goal.Id, attempt.FocusedEvidenceReceiptId!, CandidateSha));
@@ -382,7 +382,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
             {
                 order.Add("focused");
                 requests.Add(request);
-                return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     scenario.Root, request, CandidateSha);
             },
             role => order.Add(role.ToString()));
@@ -437,17 +437,17 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
             var driver = scenario.Driver(request =>
             {
                 order.Add("focused");
-                return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     scenario.Root, request, CandidateSha);
             }, role => order.Add(role.ToString()), changedPaths: [source]);
             var id = Guid.NewGuid();
             var workspace = InfrastructureTestSupport.CreateSetUpWorkspace(scenario.Root);
-            using var staged = new PreTesterResolverObservationTests.StagedProducerRevision();
+            using var staged = new PreTesterStagedProducerRevision();
             var policy = ConductorAutonomyPolicy.Conservative with { PreTesterResolverObservationWindowId = observe ? id : null };
             Directory.CreateDirectory(workspace.OrchestratorDirectory);
             var policyPath = Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json");
             File.WriteAllText(policyPath, policy.ToJson());
-            var path = PreTesterResolverObservationTests.CorpusPath(
+            var path = PreTesterResolverCorpusFiles.CorpusPath(
                 Path.Combine(workspace.OrchestratorDirectory, "pretester-resolver-observation"), id);
             var continuity = Path.Combine(workspace.OrchestratorDirectory, "continuity");
             var supervisorSeam = new SystemConductorSupervisorHandoffSeam(continuity);
@@ -505,7 +505,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
                 Assert.Equal(scenario.Goal.Id.Value, invocation.Boundary.GoalId);
                 Assert.Equal(scenario.Tester.Id.Value, invocation.Boundary.TesterTaskId);
                 Assert.Contains("DeferredAlphaTests", invocation.Names);
-                Assert.Equal("incomplete", PreTesterResolverObservationTests.Receipt(path).Status);
+                Assert.Equal("incomplete", PreTesterResolverCorpusFiles.Receipt(path).Status);
             }
             else
             {
@@ -556,7 +556,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
     {
         using var scenario = new Scenario("deferred - DeferredAlphaTests", BaseSha, ["DeferredAlphaTests"]);
         var trxPath = Path.Combine(scenario.Root, "candidate.trx");
-        ConductorDriverTestsActionableRedFailureDetail.WriteFailureTrx(
+        ActionableRedFailureTrx.WriteFailureTrx(
             trxPath, "DeferredAlphaTests.FailsOnCandidate");
         var roles = new List<AgentRole>();
         var feedback = new List<string>();
@@ -683,7 +683,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
             request =>
             {
                 requests.Add(request);
-                return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     scenario.Root, request, CandidateSha);
             },
             roles.Add);
@@ -734,7 +734,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
             request =>
             {
                 runs++;
-                return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     scenario.Root, request, CandidateSha);
             },
             roles.Add);
@@ -747,7 +747,7 @@ public sealed class ConductorDriverTestsPreTesterDeferredEvidence
 
     private sealed class Scenario : IDisposable
     {
-        public string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        public string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         public AgentOrchestratorKernel Kernel { get; }
         public Goal Goal { get; }
         public TaskSpec Developer { get; }

@@ -182,7 +182,13 @@ public static class GoalChangesReader
 
     private static IReadOnlyList<string> GetDiffFiles(string worktreePath, string baseCommit, string resultCommit)
     {
-        var result = RunGit(worktreePath, ["diff", $"{baseCommit}..{resultCommit}", "--name-only"]);
+        var answer = CommitPairChangedPathsReader.ReadOrLaunch(worktreePath, baseCommit, resultCommit,
+            CommitPairRenameHandling.Default, CommitPairListingFormat.Newline,
+            () => RunGit(worktreePath, ["diff", $"{baseCommit}..{resultCommit}", "--name-only"]));
+        if (answer.Paths is { } paths)
+            return ParseFileList(string.Join('\n', paths));
+
+        var result = answer.Git!.Value;
         return result.Succeeded ? ParseFileList(result.Output) : [];
     }
 

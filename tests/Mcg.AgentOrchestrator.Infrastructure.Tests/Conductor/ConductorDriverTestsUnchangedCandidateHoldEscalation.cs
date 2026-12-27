@@ -7,10 +7,10 @@ public sealed class ConductorDriverTestsUnchangedCandidateHoldEscalation
     [Xunit.Fact]
     public void PassedCandidateEscalatesOnceAtConfiguredTickAndStillHoldsAfterRestart()
     {
-        var (kernel, goal) = ConductorDriverTests.SimpleGoal();
+        var (kernel, goal) = ConductorDriverFixture.SimpleGoal();
         var task = Xunit.Assert.Single(goal.Tasks);
         var identity = new CandidateIdentity("patch", "base", "manifest");
-        ConductorDriverTests.DispatchTask(kernel, goal, task);
+        ConductorDriverFixture.DispatchTask(kernel, goal, task);
         kernel.RecordTaskVerification(goal.Id, task.Id, new TaskVerificationRecord(
             "test.exe", "C:\\tmp", 0, "ok", "", DateTimeOffset.UtcNow,
             WorkerResultPresent: true, CandidateIdentity: identity));
@@ -20,7 +20,7 @@ public sealed class ConductorDriverTestsUnchangedCandidateHoldEscalation
         var escalations = new List<string>();
         ConductorDriver MakeDriver()
         {
-            var driver = ConductorDriverTests.MakeDriver(
+            var driver = ConductorDriverFixture.MakeDriver(
                 getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
                 dispatchAndStart: _ => { dispatches++; return DispatchStartOutcome.Started(); },
                 recordTaskNote: (goalId, taskId, note) => kernel.RecordTaskNote(goalId, taskId, note),

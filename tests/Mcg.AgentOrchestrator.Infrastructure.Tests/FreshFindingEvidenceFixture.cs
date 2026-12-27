@@ -200,7 +200,7 @@ internal sealed class FreshFindingEvidenceFixture : IDisposable
             runFocusedEvidence: focusedExecution is null ? null : (_, request) =>
             {
                 focusedExecution(request);
-                var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, Candidate);
+                var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, Candidate);
                 return green with { Arms = green.Arms!.Where(arm => arm.Arm == FindingEvidenceArm.Candidate).ToArray(),
                     OutcomeReason = FindingEvidenceOutcomeReason.ValidEvidence };
             },

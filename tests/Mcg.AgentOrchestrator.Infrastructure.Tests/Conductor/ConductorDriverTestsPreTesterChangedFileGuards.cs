@@ -20,7 +20,7 @@ public sealed class ConductorDriverTestsPreTesterChangedFileGuards
     {
         using var scenario = new Scenario();
         var trx = Path.Combine(scenario.Root, "guard-failure.trx");
-        ConductorDriverTestsActionableRedFailureDetail.WriteFailureTrx(trx, FailureIdentity);
+        ActionableRedFailureTrx.WriteFailureTrx(trx, FailureIdentity);
         var requests = new List<string>();
         var driver = scenario.Driver(request =>
         {
@@ -158,7 +158,7 @@ public sealed class ConductorDriverTestsPreTesterChangedFileGuards
 
     private sealed class Scenario : IDisposable
     {
-        public string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        public string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         public AgentOrchestratorKernel Kernel { get; }
         public Goal Goal { get; }
         public TaskSpec Developer { get; }
@@ -211,7 +211,7 @@ public sealed class ConductorDriverTestsPreTesterChangedFileGuards
                 "started", CandidateSha, "pre-change-receipt", selections, [], null, [])));
 
         public FocusedEvidenceRunResult Green(string request) =>
-            ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
+            RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
 
         public ConductorDriver Driver(Func<string, FocusedEvidenceRunResult> run,
             ConductorParallelAcceptanceAttemptCoordinator? coordinator = null)

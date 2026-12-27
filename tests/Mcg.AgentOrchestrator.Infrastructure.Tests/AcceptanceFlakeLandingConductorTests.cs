@@ -440,12 +440,12 @@ public sealed class AcceptanceFlakeLandingConductorTests
             const string changedSource = "public class CandidateChanged { }";
             if (useRepository)
             {
-                _root = LandingExecutorTests.CreateGitRepository();
+                _root = LandingExecutorGitFixture.CreateGitRepository();
                 _workspace = OrchestratorWorkspace.ForDirectory(_root);
-                (_kernel, _goal) = LandingExecutorTests.CreateVerifiedGoal(_root);
-                LandingExecutorTests.AppendCommit(_root, firstPath, firstSource);
-                LandingExecutorTests.AppendCommit(_root, SecondPath, secondSource);
-                LandingExecutorTests.AddGoalBranchCommit(_root, GoalWorktrees.BranchName(_goal.Id), ChangedPath, changedSource);
+                (_kernel, _goal) = LandingExecutorGitFixture.CreateVerifiedGoal(_root);
+                LandingExecutorGitFixture.AppendCommit(_root, firstPath, firstSource);
+                LandingExecutorGitFixture.AppendCommit(_root, SecondPath, secondSource);
+                LandingExecutorGitFixture.AddGoalBranchCommit(_root, GoalWorktrees.BranchName(_goal.Id), ChangedPath, changedSource);
                 _sourceRoot = GoalWorktrees.Ensure(_root, _goal.Id);
                 CandidateSha = FixtureRefFileReader.Read(_sourceRoot, "HEAD");
                 MainSha = FixtureRefFileReader.Read(_root, "main");
@@ -573,6 +573,6 @@ public sealed class AcceptanceFlakeLandingConductorTests
             return path;
         }
 
-        public void Dispose() => LandingExecutorTests.TryDeleteDirectory(_root);
+        public void Dispose() => LandingExecutorGitFixture.TryDeleteDirectory(_root);
     }
 }

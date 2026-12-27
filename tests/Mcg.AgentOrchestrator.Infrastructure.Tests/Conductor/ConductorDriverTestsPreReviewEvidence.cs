@@ -12,7 +12,7 @@ using static ConductorDriverSharedHelpers;
 [Xunit.Collection("IsolatedProcessSpawning")]
 public sealed class ConductorDriverTestsPreReviewEvidence
 {
-    private static string CreateTempDirectory() => ConductorDriverTests.CreateTempDirectory();
+    private static string CreateTempDirectory() => ConductorDriverFixture.CreateTempDirectory();
 
     [Xunit.Theory(Timeout = TestHangGuard.WholeTestMilliseconds)]
     [Xunit.InlineData(false)]
@@ -20,7 +20,7 @@ public sealed class ConductorDriverTestsPreReviewEvidence
     [Xunit.Trait("Category", "CrossTick")]
     public void PreReview_ReloadAfterRejectedCheckpoint_ConsumesFailureOnce(bool receiptPersisted)
     {
-        PreReviewEvidenceRelaunchProvenanceLaunchPathTests.DriverRestartScenarios.AssertRejectedCheckpointRecovery(receiptPersisted);
+        PreReviewDriverRestartScenarios.AssertRejectedCheckpointRecovery(receiptPersisted);
     }
 
     [Xunit.Fact]
@@ -115,7 +115,7 @@ public sealed class ConductorDriverTestsPreReviewEvidence
     [Xunit.Trait("Category", "CrossTick")]
     public void PreReviewEvidence_InFlightRun_ReturnsThenReconcilesAfterRestart()
     {
-        PreReviewEvidenceRelaunchProvenanceLaunchPathTests.DriverRestartScenarios.AssertInFlightCompletionAfterRestart();
+        PreReviewDriverRestartScenarios.AssertInFlightCompletionAfterRestart();
     }
 
     [Xunit.Fact(Timeout = TestHangGuard.WholeTestMilliseconds)]

@@ -105,7 +105,7 @@ public sealed class ConductorDriverTestsPreTesterRedLoopConvergence
 
     private sealed class Scenario : IDisposable
     {
-        private string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        private string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         public AgentOrchestratorKernel Kernel { get; }
         public Goal Goal { get; }
         public TaskSpec Developer { get; }

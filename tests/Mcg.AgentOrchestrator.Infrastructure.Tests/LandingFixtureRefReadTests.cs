@@ -9,7 +9,7 @@ public sealed class LandingFixtureRefReadTests : IClassFixture<IsolatedDotnetRoo
     [InlineData(true, 1)]
     public void AcceptedCandidateRecordsGitRefsWithOnlyNecessaryLaunches(bool ambiguousMain, int expectedLaunches)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             if (ambiguousMain)
@@ -20,7 +20,7 @@ public sealed class LandingFixtureRefReadTests : IClassFixture<IsolatedDotnetRoo
             }
 
             var (setup, launches) = ObserveGitLaunches(
-                () => LandingExecutorTests.CreateAcceptedCandidate(repo, "src/accepted.txt"));
+                () => LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/accepted.txt"));
             var goal = setup.Goal;
             var worktree = GoalWorktrees.WorktreePath(repo, goal.Id);
             Assert.Empty(MatchingRefReads(launches, worktree, "HEAD"));
@@ -39,7 +39,7 @@ public sealed class LandingFixtureRefReadTests : IClassFixture<IsolatedDotnetRoo
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 
@@ -73,11 +73,11 @@ public sealed class LandingFixtureRefReadTests : IClassFixture<IsolatedDotnetRoo
             launch.Arguments.ElementAtOrDefault(GitCli.HardeningArguments.Count) is "checkout" or "add" or "commit"));
 
         var branchRef = $"refs/heads/{GoalWorktrees.BranchName(fixture.Goal.Id)}";
-        var referenceRepo = LandingExecutorTests.CreateGitRepository();
+        var referenceRepo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             const string referenceBranch = "git-built-candidate";
-            LandingExecutorTests.AddGoalBranchCommit(referenceRepo, referenceBranch, fileName, "goal work");
+            LandingExecutorGitFixture.AddGoalBranchCommit(referenceRepo, referenceBranch, fileName, "goal work");
             var expectedContent = ReadGitOutput(referenceRepo, "cat-file", "blob", $"{referenceBranch}:{fileName}");
             Assert.Equal("goal work\n", expectedContent.ReplaceLineEndings("\n"));
             AssertCandidateGitState(fixture.Repository, branchRef, fileName, fixture.Main, expectedContent);
@@ -86,7 +86,7 @@ public sealed class LandingFixtureRefReadTests : IClassFixture<IsolatedDotnetRoo
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(referenceRepo);
+            LandingExecutorGitFixture.TryDeleteDirectory(referenceRepo);
         }
     }
 
@@ -95,23 +95,23 @@ public sealed class LandingFixtureRefReadTests : IClassFixture<IsolatedDotnetRoo
     {
         const string fileName = "src/fallback.txt";
         const string refusedBranch = "refused-candidate";
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            LandingExecutorTests.AppendCommit(repo, ".gitattributes", $"{fileName} text eol=lf");
+            LandingExecutorGitFixture.AppendCommit(repo, ".gitattributes", $"{fileName} text eol=lf");
             var main = ReadGitOutput(repo, "rev-parse", "refs/heads/main").Trim();
             var refusal = Assert.Throws<InvalidDataException>(() =>
-                LandingExecutorTests.CreateGoalBranchCommitWithWriter(repo, refusedBranch, fileName, "goal work"));
+                LandingExecutorGitFixture.CreateGoalBranchCommitWithWriter(repo, refusedBranch, fileName, "goal work"));
             Assert.Contains("Git attributes", refusal.Message, StringComparison.Ordinal);
             Assert.Null(new FixtureRepositoryWriter(repo).ReadRef($"refs/heads/{refusedBranch}"));
 
-            var (_, _, goal) = LandingExecutorTests.CreateAcceptedCandidate(repo, fileName);
+            var (_, _, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, fileName);
             var branchRef = $"refs/heads/{GoalWorktrees.BranchName(goal.Id)}";
             AssertCandidateGitState(repo, branchRef, fileName, main, "goal work\n");
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 
@@ -121,12 +121,12 @@ public sealed class LandingFixtureRefReadTests : IClassFixture<IsolatedDotnetRoo
     [InlineData("missing-fixture-ref", false)]
     public void DeclinedReadLaunchesGitOnceAndPreservesItsResult(string revision, bool succeeds)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (_, _, goal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/candidate.txt");
+            var (_, _, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/candidate.txt");
             var worktree = GoalWorktrees.WorktreePath(repo, goal.Id);
-            LandingExecutorTests.AppendCommit(worktree, "src/second.txt", "second fixture commit");
+            LandingExecutorGitFixture.AppendCommit(worktree, "src/second.txt", "second fixture commit");
             var branch = GitCli.RunDirect(repo, "branch", "ambiguous", "main");
             Assert.True(branch.Succeeded, branch.Error);
             var tag = GitCli.RunDirect(worktree, "tag", "ambiguous", "HEAD");
@@ -144,7 +144,7 @@ public sealed class LandingFixtureRefReadTests : IClassFixture<IsolatedDotnetRoo
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 

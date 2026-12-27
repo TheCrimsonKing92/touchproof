@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using Scenario = ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.Scenario;
+using Scenario = PreTesterDeferredEvidenceExitScenario;
 
 public sealed class PreTesterPredictedOverBoundExitTests
 {
@@ -144,7 +144,7 @@ public sealed class PreTesterPredictedOverBoundExitTests
         var driver = scenario.Driver(request =>
         {
             executedRequests.Add(request);
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 scenario.Root, request, scenario.Candidate, names);
         }, _ => { }, settings);
         driver.PreTesterDiffSelection = (_, _, _) => [new(Project, filter)];
@@ -179,7 +179,7 @@ public sealed class PreTesterPredictedOverBoundExitTests
         var driver = scenario.Driver(request =>
         {
             order.Add("focused");
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(scenario.Root, request, scenario.Candidate);
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(scenario.Root, request, scenario.Candidate);
         }, role => order.Add(role.ToString()));
         driver.PreTesterLaunchRequestProbe = (request, _) => requests.Add(request);
         driver.PreTesterSerialCostInputs = (_, _) => CostInputs(alphaSeconds, betaSeconds);
@@ -207,7 +207,7 @@ public sealed class PreTesterPredictedOverBoundExitTests
         var driver = scenario.Driver(request =>
         {
             order.Add("focused");
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(scenario.Root, request, scenario.Candidate);
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(scenario.Root, request, scenario.Candidate);
         }, role => order.Add(role.ToString()));
         driver.PreTesterLaunchRequestProbe = (request, _) => launchRequests.Add(request);
 

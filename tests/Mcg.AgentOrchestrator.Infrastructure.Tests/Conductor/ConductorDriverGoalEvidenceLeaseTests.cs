@@ -13,7 +13,7 @@ public sealed class ConductorDriverGoalEvidenceLeaseTests
     [Xunit.Trait("Category", "CrossTick")]
     public void DeveloperIntegrationBusyReleaseReclaimsAcrossTicksWithoutOverlap()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         var dbPath = Path.Combine(root, "state.db");
         var store = new ReconcileSweepRemediationStore(SetUpStateDatabase(dbPath));
         var (kernel, goal) = SimpleGoal("Recover same-process integration lease");
@@ -144,7 +144,7 @@ public sealed class ConductorDriverGoalEvidenceLeaseTests
         string scenario,
         string expectedStatus)
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         var innerStore = new ReconcileSweepRemediationStore(SetUpStateDatabase(Path.Combine(root, "state.db")));
         var (kernel, goal) = SimpleGoal($"Terminal ordering {scenario}");
         GoalOperationStatus? statusObservedAtRelease = null;

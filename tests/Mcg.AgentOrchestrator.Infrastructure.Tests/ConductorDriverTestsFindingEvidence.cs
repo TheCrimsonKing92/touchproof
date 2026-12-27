@@ -1616,7 +1616,7 @@ public sealed partial class ConductorDriverTestsFindingEvidence
             runFocusedEvidence: (_, request) =>
             {
                 requests.Add(request);
-                return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(artifactRoot, request, "abc1234");
+                return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(artifactRoot, request, "abc1234");
             },
             retryTaskWithRoundKind: (goalId, taskId, message, roundKind) =>
                 kernel.RetryTask(goalId, taskId, message, retryRoundKind: roundKind),

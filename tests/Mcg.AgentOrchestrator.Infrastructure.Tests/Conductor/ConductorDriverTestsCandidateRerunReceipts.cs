@@ -183,7 +183,7 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
             repository.Git("commit", "--allow-empty", "-m", "advance candidate");
         var candidateHead = repository?.Git("rev-parse", "HEAD") ?? "abc1234";
         var mainHead = repository?.Git("rev-parse", "trunk") ?? "def5678";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = FailedReviewerWithBaselineRequest();
@@ -362,7 +362,7 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
     private sealed class UnstartedBaselineFixture : IDisposable
     {
         private const string CandidateAddedPath = "src/CandidateAddedReader.cs";
-        private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+        private readonly string _root = ConductorDriverFixture.CreateTempDirectory();
         private readonly bool _captureRedTerminal;
         private AgentOrchestratorKernel _kernel;
         private ConductorDriver _driver;
@@ -511,7 +511,7 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
     public void CandidateRerunUsesPositiveExecutionEvidence(string rerunOutcome)
     {
         const string candidateSha = "abc1234";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SoftwareGoal();
@@ -558,7 +558,7 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
                     }
                     if (runs == 4)
                     {
-                        var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                        var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                             root, request, candidateSha);
                         return green with
                         {
@@ -623,7 +623,7 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
     public void CandidateRerunRequiresExecutedBaseClassCoverage(string executedClass, bool expectedGreen)
     {
         const string candidateSha = "abc1234";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SoftwareGoal();
@@ -649,7 +649,7 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
                     Assert.Equal("Infrastructure.Tests:ConductorBatchLoopTests", request);
                     if (runs == 3)
                     {
-                        var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                        var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                             root, request, candidateSha, [executedClass]);
                         return green with
                         {
@@ -718,7 +718,7 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
     public void GreenRerunReceiptRunsQueuedRequestBeforeDelivery(bool refuseDispositionWrite, bool refuseCheckpoint)
     {
         const string candidateSha = "abc1234";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SoftwareGoal();
@@ -761,7 +761,7 @@ public sealed class ConductorDriverTestsCandidateRerunReceipts
                     requests.Add(request);
                     if (requests.Count is 3 or 4)
                     {
-                        var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                        var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                             root, request, candidateSha);
                         return green with
                         {

@@ -7,17 +7,17 @@ public sealed class ConductorDriverTestsUnchangedCandidateDecision
     [Xunit.Fact]
     public void SameCandidateHoldCarriesAttributedDecisionIntoTickPayload()
     {
-        var (kernel, goal) = ConductorDriverTests.SimpleGoal();
+        var (kernel, goal) = ConductorDriverFixture.SimpleGoal();
         var task = Assert.Single(goal.Tasks);
         var identity = new CandidateIdentity("patch", "base", "manifest");
-        ConductorDriverTests.DispatchTask(kernel, goal, task);
+        ConductorDriverFixture.DispatchTask(kernel, goal, task);
         kernel.RecordTaskVerification(goal.Id, task.Id,
             new TaskVerificationRecord("test.exe", "C:\\tmp", 0, "ok", "",
                 new DateTimeOffset(2026, 10, 7, 9, 15, 30, TimeSpan.FromHours(5.5)),
                 WorkerResultPresent: true, CandidateIdentity: identity));
         kernel.RetryTask(goal.Id, task.Id, "retry without new input", RetryCause.UnchangedContextRepeat);
         var dispatches = 0;
-        var driver = ConductorDriverTests.MakeDriver(
+        var driver = ConductorDriverFixture.MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             dispatchAndStart: _ => { dispatches++; return DispatchStartOutcome.Started(); });
         driver.OverrideCandidateIdentityResolverForTests(_ => identity);

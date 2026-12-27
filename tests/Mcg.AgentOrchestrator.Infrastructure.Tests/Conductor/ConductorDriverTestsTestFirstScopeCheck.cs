@@ -95,7 +95,7 @@ public sealed class ConductorDriverTestsTestFirstScopeCheck
     private static Scenario RunScenario(bool violation, bool repeat = false, bool testFirst = true,
         bool skip = false, bool implementerCompleted = false)
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var kernel = new AgentOrchestratorKernel();

@@ -9,10 +9,10 @@ public sealed class LandingExecutorGateTestObligationRenameTests : Xunit.IClassF
     [Fact]
     public void ProvenGoalRename_LandsWithoutObligationWaiver()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, originalKernel, originalGoal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/rename.txt");
+            var (workspace, originalKernel, originalGoal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/rename.txt");
             var candidate = PrepareCandidate(repo, originalGoal, unrelated: false);
             var kernel = GateTestObligationIntakeTests.Seed(originalKernel, originalGoal, ["OldNameTests"]);
             var goal = kernel.GetGoal(originalGoal.Id);
@@ -27,20 +27,20 @@ public sealed class LandingExecutorGateTestObligationRenameTests : Xunit.IClassF
             Assert.IsNotType<LandingDecision.Escalate>(result.Decision);
             Assert.Equal(0, GitCli.Run(repo, "merge-base", "--is-ancestor", candidate, "main").ExitCode);
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 
     [Fact]
     public void UnrelatedReplacement_HoldsMainAtRungTwo()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, originalKernel, originalGoal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/unrelated.txt");
+            var (workspace, originalKernel, originalGoal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/unrelated.txt");
             var candidate = PrepareCandidate(repo, originalGoal, unrelated: true);
             var kernel = GateTestObligationIntakeTests.Seed(originalKernel, originalGoal, ["OldNameTests"]);
             var goal = kernel.GetGoal(originalGoal.Id);
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, candidate);
             ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory, goal, candidate,
                 [("OtherWorkTests.Check", "Passed")]);
@@ -48,14 +48,14 @@ public sealed class LandingExecutorGateTestObligationRenameTests : Xunit.IClassF
             var result = LandingExecutor.Execute(kernel, goal, workspace);
 
             Assert.False(result.MainAdvanced);
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
             var escalation = Assert.IsType<LandingDecision.Escalate>(result.Decision);
             Assert.Equal(2, escalation.Decision!.Rung);
             Assert.Contains(Assert.Single(goal.GateTestObligations).Id[..8], escalation.Reason, StringComparison.Ordinal);
             Assert.Contains("selector-not-found", escalation.Reason, StringComparison.Ordinal);
             Assert.Contains("OldNameTests", escalation.Reason, StringComparison.Ordinal);
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 
     private static string PrepareCandidate(string repo, Goal goal, bool unrelated)
@@ -65,9 +65,9 @@ public sealed class LandingExecutorGateTestObligationRenameTests : Xunit.IClassF
         if (unrelated) TestClassRenameEvidenceTests.ReplaceWithUnrelated(worktree);
         else TestClassRenameEvidenceTests.Rename(worktree, TestClassRenameEvidenceTests.OldPath,
             TestClassRenameEvidenceTests.NewPath, "NewNameTests");
-        var candidate = LandingExecutorTests.ReadGit(worktree, "rev-parse", "HEAD");
+        var candidate = LandingExecutorGitFixture.ReadGit(worktree, "rev-parse", "HEAD");
         GoalOperationJournal.AcceptancePassed(repo, goal, "conductor:acceptance", candidate,
-            LandingExecutorTests.ReadGit(repo, "rev-parse", "main"), "passing acceptance for renamed candidate",
+            LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"), "passing acceptance for renamed candidate",
             DateTimeOffset.UtcNow.AddMinutes(-1));
         return candidate;
     }

@@ -166,7 +166,7 @@ public sealed class TesterDeveloperOwnedFindingRouteTests
             replay.Advance(runFocusedEvidence: (_, request) =>
             {
                 requests.Add(request);
-                return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(artifactRoot, request, Candidate);
+                return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(artifactRoot, request, Candidate);
             });
 
             Assert.Equal("Infrastructure.Tests:AlphaTests", Assert.Single(requests));
@@ -212,7 +212,7 @@ public sealed class TesterDeveloperOwnedFindingRouteTests
             var outcome = replay.Advance(runFocusedEvidence: (_, request) =>
             {
                 requests.Add(request);
-                var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(artifactRoot, request, Candidate);
+                var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(artifactRoot, request, Candidate);
                 return green with { Arms = green.Arms!.Where(arm => arm.Arm == FindingEvidenceArm.Candidate).ToArray() };
             });
 

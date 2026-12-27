@@ -29,7 +29,7 @@ public sealed class PostLandingObligationTests : Xunit.IClassFixture<IsolatedDot
                 : ["workspace", "merge", fixture.Goal.Id.Value],
             fixture.Repository, fixture.Workspace, ref agents, new InMemoryModelProviderRegistry([]),
             ref profiles, ref currentGoal));
-        Assert.Equal(fixture.MainBefore, LandingExecutorTests.ReadGit(fixture.Root, "rev-parse", "main"));
+        Assert.Equal(fixture.MainBefore, LandingExecutorGitFixture.ReadGit(fixture.Root, "rev-parse", "main"));
         Assert.Null(await fixture.Repository.ReadPromotionFactAsync(fixture.Goal.Id));
         await fixture.Reload();
         Assert.Null(Assert.Single(fixture.Goal.OutstandingPostLandingDuties).Publication);
@@ -93,7 +93,7 @@ public sealed class PostLandingObligationTests : Xunit.IClassFixture<IsolatedDot
         var result = LandingExecutor.Execute(fixture.Kernel, fixture.Goal, fixture.Workspace);
         Assert.False(result.MainAdvanced);
         Assert.IsType<LandingDecision.Escalate>(result.Decision);
-        Assert.Equal(fixture.MainBefore, LandingExecutorTests.ReadGit(fixture.Root, "rev-parse", "main"));
+        Assert.Equal(fixture.MainBefore, LandingExecutorGitFixture.ReadGit(fixture.Root, "rev-parse", "main"));
         Assert.Throws<InvalidOperationException>(() => fixture.Kernel.CompleteGoal(fixture.Goal.Id, "must block"));
         var control = Assert.Single(fixture.Goal.GetLandingPrerequisiteObligations(fixture.Candidate));
         Assert.Equal(CriterionEvidenceOwner.Operator, control.Owner);
@@ -138,10 +138,10 @@ public sealed class PostLandingObligationTests : Xunit.IClassFixture<IsolatedDot
 
         internal static async Task<Fixture> Create(bool includePreLandingOperator = false, bool legacyPreLanding = false)
         {
-            var root = LandingExecutorTests.CreateGitRepository();
+            var root = LandingExecutorGitFixture.CreateGitRepository();
             try
             {
-                var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(root, "src/behavior.txt");
+                var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(root, "src/behavior.txt");
                 var fixtureAt = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
                 kernel = AgentOrchestratorKernel.FromSnapshot(kernel.ExportSnapshot(), new PublicationClock(fixtureAt.AddHours(-1)));
                 goal = kernel.GetGoal(goal.Id);
@@ -173,19 +173,19 @@ public sealed class PostLandingObligationTests : Xunit.IClassFixture<IsolatedDot
                 await service.RefineAsync(kernel, goal.Id);
                 Assert.Single(goal.OutstandingPostLandingDuties);
                 Assert.False(goal.RefinedSpec!.HasOpenQuestions);
-                var candidate = LandingExecutorTests.ReadGit(root, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+                var candidate = LandingExecutorGitFixture.ReadGit(root, "rev-parse", GoalWorktrees.BranchName(goal.Id));
                 kernel.MapCriterionEvidenceOwner(goal.Id, 0, 1, CriterionEvidenceOwner.Acceptance,
                     "operator", CriterionEvidenceScopes.FullAcceptanceGate, expectedCandidateSha: candidate);
                 var fixture = new Fixture
                 {
                     Root = root, Workspace = workspace, Kernel = kernel, Goal = goal, Candidate = candidate,
-                    MainBefore = LandingExecutorTests.ReadGit(root, "rev-parse", "main"),
+                    MainBefore = LandingExecutorGitFixture.ReadGit(root, "rev-parse", "main"),
                     Repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath)
                 };
                 await fixture.Repository.SaveAsync(kernel);
                 return fixture;
             }
-            catch { LandingExecutorTests.TryDeleteDirectory(root); throw; }
+            catch { LandingExecutorGitFixture.TryDeleteDirectory(root); throw; }
         }
 
         internal async Task Land()
@@ -193,7 +193,7 @@ public sealed class PostLandingObligationTests : Xunit.IClassFixture<IsolatedDot
             var result = LandingExecutor.Execute(Kernel, Goal, Workspace, promotionClock: new PublicationClock(At));
             Assert.True(result.MainAdvanced, result.Message);
             Assert.IsType<LandingDecision.Promote>(result.Decision);
-            Assert.NotEqual(MainBefore, LandingExecutorTests.ReadGit(Root, "rev-parse", "main"));
+            Assert.NotEqual(MainBefore, LandingExecutorGitFixture.ReadGit(Root, "rev-parse", "main"));
             Assert.Equal(CriterionEvidenceState.Satisfied,
                 Goal.CriterionEvidenceObligations.Single(item => item.Owner == CriterionEvidenceOwner.Acceptance).State);
             Kernel.CompleteGoal(Goal.Id, result.Message);
@@ -212,7 +212,7 @@ public sealed class PostLandingObligationTests : Xunit.IClassFixture<IsolatedDot
             Goal = Kernel.GetGoal(id);
         }
 
-        public void Dispose() => LandingExecutorTests.TryDeleteDirectory(Root);
+        public void Dispose() => LandingExecutorGitFixture.TryDeleteDirectory(Root);
         private sealed record PublicationClock(DateTimeOffset UtcNow) : IClock;
     }
 }

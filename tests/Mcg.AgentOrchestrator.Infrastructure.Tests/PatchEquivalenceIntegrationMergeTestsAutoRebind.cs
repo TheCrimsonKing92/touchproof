@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 // Real Git repositories and an inline acceptance coordinator, isolated to each fixture root.
 [Xunit.Collection("IsolatedProcessSpawningShardF")]

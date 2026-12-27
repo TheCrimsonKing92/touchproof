@@ -297,7 +297,7 @@ public sealed class PreTesterCliSurfaceWiringTests
     public void IncompleteCliReceiptCannotClaimGreenCoverage()
     {
         using var scenario = new Scenario();
-        var driver = scenario.Driver(request => ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+        var driver = scenario.Driver(request => RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
             scenario.Root, request, CandidateSha, ["DeclaredCoreTests", Golden]));
         driver.AdvanceOnce(scenario.Goal, ConductorAutonomyPolicy.Conservative);
         Assert.Equal([CoreSelection, Cli(Golden), Cli(Writer)], Selections(Assert.Single(scenario.Requests)));
@@ -390,7 +390,7 @@ public sealed class PreTesterCliSurfaceWiringTests
         public PreTesterEvidenceEntry Latest() => Assert.IsType<PreTesterEvidenceEntry>(
             PreTesterEvidenceIndexLines.Latest(Goal, Tester.Id, CandidateSha));
         public FocusedEvidenceRunResult Green(string request) =>
-            ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
+            RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
         public ConductorParallelAcceptanceAttemptCoordinator Background(Action launched) => new(
             Path.Combine(Root, "attempts"), TrunkBranchName.Default, isProcessAlive: pid => pid == 7103,
             launchOwnedProcess: _ => { launched(); return new(7103); }, acquireStableSlotLease: (_, _) => null);

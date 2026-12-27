@@ -5,7 +5,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed class HeldGoalWorkerFixture : IDisposable, IClock
 {
-    internal string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+    internal string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
     internal AgentOrchestratorKernel Kernel { get; } = new();
     internal Goal Goal { get; }
     internal TaskSpec Task { get; }
@@ -36,7 +36,7 @@ internal sealed class HeldGoalWorkerFixture : IDisposable, IClock
             openLogReadStream: path => new CountingLogReadStream(
                 new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete),
                 read => BytesRead += read));
-        Driver = ConductorDriverTests.MakeDriver(getFacts: _ => new(WorkspaceExists: true), executionDirectory: Root);
+        Driver = ConductorDriverFixture.MakeDriver(getFacts: _ => new(WorkspaceExists: true), executionDirectory: Root);
     }
 
     internal void GrowTo(int bytes)

@@ -26,9 +26,9 @@ public sealed class PostLandingEvidenceClosureTests : Xunit.IClassFixture<Isolat
             : GitCli.Run(fixture.Root, "checkout", "-b", "non-integration", fixture.MainBefore);
         Assert.True(checkout.Succeeded, checkout.Error);
         Assert.Equal(detached ? "" : "non-integration",
-            LandingExecutorTests.ReadGit(fixture.Root, "branch", "--show-current"));
+            LandingExecutorGitFixture.ReadGit(fixture.Root, "branch", "--show-current"));
         Assert.NotEqual(fixture.Candidate, fixture.MainBefore);
-        Assert.Equal(fixture.MainBefore, LandingExecutorTests.ReadGit(fixture.Root, "rev-parse", "HEAD"));
+        Assert.Equal(fixture.MainBefore, LandingExecutorGitFixture.ReadGit(fixture.Root, "rev-parse", "HEAD"));
         Assert.Null(await fixture.Repository.ReadPromotionFactAsync(fixture.Goal.Id));
 
         IReadOnlyList<AgentDefinition> agents = AgentCatalog.Default().Agents;
@@ -43,11 +43,11 @@ public sealed class PostLandingEvidenceClosureTests : Xunit.IClassFixture<Isolat
                 ref profiles, ref currentGoal));
 
         Assert.Contains($"HEAD must be attached to integration branch '{fixture.Workspace.IntegrationBranch}'", output);
-        Assert.Equal(fixture.MainBefore, LandingExecutorTests.ReadGit(fixture.Root, "rev-parse", "HEAD"));
+        Assert.Equal(fixture.MainBefore, LandingExecutorGitFixture.ReadGit(fixture.Root, "rev-parse", "HEAD"));
         Assert.Equal(fixture.MainBefore,
-            LandingExecutorTests.ReadGit(fixture.Root, "rev-parse", fixture.Workspace.IntegrationBranch));
+            LandingExecutorGitFixture.ReadGit(fixture.Root, "rev-parse", fixture.Workspace.IntegrationBranch));
         Assert.Equal(fixture.Candidate,
-            LandingExecutorTests.ReadGit(fixture.Root, "rev-parse", GoalWorktrees.BranchName(fixture.Goal.Id)));
+            LandingExecutorGitFixture.ReadGit(fixture.Root, "rev-parse", GoalWorktrees.BranchName(fixture.Goal.Id)));
         Assert.Null(await fixture.Repository.ReadPromotionFactAsync(fixture.Goal.Id));
         await fixture.Reload();
         Assert.NotEqual(GoalStatus.Completed, fixture.Goal.Status);
@@ -78,7 +78,7 @@ public sealed class PostLandingEvidenceClosureTests : Xunit.IClassFixture<Isolat
                 fixture.Repository, fixture.Workspace, ref agents, new InMemoryModelProviderRegistry([]),
                 ref profiles, ref currentGoal));
         Assert.Contains("Fast-forwarded", output);
-        Assert.Equal(fixture.Candidate, LandingExecutorTests.ReadGit(fixture.Root, "rev-parse", "main"));
+        Assert.Equal(fixture.Candidate, LandingExecutorGitFixture.ReadGit(fixture.Root, "rev-parse", "main"));
         await fixture.Reload();
         if (acceptance) Assert.Equal(GoalStatus.Completed, fixture.Goal.Status);
         var duty = Assert.Single(fixture.Goal.OutstandingPostLandingDuties);
@@ -183,9 +183,9 @@ public sealed class PostLandingEvidenceClosureTests : Xunit.IClassFixture<Isolat
         using var fixture = await PostLandingObligationTests.Fixture.Create();
         await fixture.Land();
         var duty = Assert.Single(fixture.Goal.OutstandingPostLandingDuties);
-        LandingExecutorTests.AppendCommit(fixture.Root, "later-main.txt", "Unrelated later main change");
+        LandingExecutorGitFixture.AppendCommit(fixture.Root, "later-main.txt", "Unrelated later main change");
         Assert.NotEqual(duty.Publication!.PromotedMainRevision,
-            LandingExecutorTests.ReadGit(fixture.Root, "rev-parse", "main"));
+            LandingExecutorGitFixture.ReadGit(fixture.Root, "rev-parse", "main"));
         fixture.Kernel.RecordGoalRefinement(fixture.Goal.Id,
             new RefinedSpec("Later criteria", ["Separate later implementation proof"], VerificationClass.TestVerifiable, [], []));
         await fixture.Repository.SaveAsync(fixture.Kernel);

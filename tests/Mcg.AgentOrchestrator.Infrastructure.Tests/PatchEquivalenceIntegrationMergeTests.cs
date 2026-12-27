@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverSharedHelpers;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 [Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class PatchEquivalenceIntegrationMergeTests : HostCapacityBoundTestBase

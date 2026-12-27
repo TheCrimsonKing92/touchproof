@@ -9,14 +9,14 @@ public sealed class LandingExecutorGateTestObligationGoPackageTests : Xunit.ICla
     [InlineData("Failed")]
     public void AppliedResolution_PrintsSelectorPackageAndSource(string selectedOutcome)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, originalKernel, originalGoal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "a/run_test.go");
+            var (workspace, originalKernel, originalGoal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "a/run_test.go");
             var worktree = GoalWorktrees.Ensure(repo, originalGoal.Id);
             TestClassRenameEvidenceTests.Write(worktree, "a/run_test.go", "package a\n");
             TestClassRenameEvidenceTests.Commit(worktree, "Prepare Go package source", "a/run_test.go");
-            var candidate = LandingExecutorTests.ReadGit(worktree, "rev-parse", "HEAD");
+            var candidate = LandingExecutorGitFixture.ReadGit(worktree, "rev-parse", "HEAD");
             var kernel = GateTestObligationIntakeTests.Seed(originalKernel, originalGoal, ["TestRun"]);
             var goal = kernel.GetGoal(originalGoal.Id);
             var receipt = GateTestObligationGoPackageResolutionTests.WriteGoReceipt(worktree);
@@ -38,7 +38,7 @@ public sealed class LandingExecutorGateTestObligationGoPackageTests : Xunit.ICla
             Assert.Equal($"GATE_TEST_OBLIGATION_PACKAGE_RESOLVED id={Assert.Single(goal.GateTestObligations).Id[..8]} " +
                 $"selector=TestRun package=example.com/m/a directory=a source={source}", Assert.Single(lines));
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 
     [Theory]
@@ -46,12 +46,12 @@ public sealed class LandingExecutorGateTestObligationGoPackageTests : Xunit.ICla
     [InlineData("TestRun")]
     public void NoResolution_PrintsNoPackageProvenance(string selector)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, originalKernel, originalGoal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/change.txt");
+            var (workspace, originalKernel, originalGoal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/change.txt");
             var worktree = GoalWorktrees.Ensure(repo, originalGoal.Id);
-            var candidate = LandingExecutorTests.ReadGit(worktree, "rev-parse", "HEAD");
+            var candidate = LandingExecutorGitFixture.ReadGit(worktree, "rev-parse", "HEAD");
             var kernel = GateTestObligationIntakeTests.Seed(originalKernel, originalGoal, [selector]);
             var goal = kernel.GetGoal(originalGoal.Id);
             var receipt = GateTestObligationGoPackageResolutionTests.WriteGoReceipt(worktree);
@@ -67,6 +67,6 @@ public sealed class LandingExecutorGateTestObligationGoPackageTests : Xunit.ICla
 
             Assert.DoesNotContain("GATE_TEST_OBLIGATION_PACKAGE_RESOLVED", output, StringComparison.Ordinal);
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 }

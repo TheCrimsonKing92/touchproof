@@ -16,10 +16,10 @@ public sealed class LandingExecutorGateTestObligationAnsweredRebindTests : Xunit
     public void Landing_AnswerAndPassingReplacement_ControlObligationHold(
         bool answered, string row, string outcome, string suffix, bool shouldLand)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, originalKernel, originalGoal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/obligation.txt");
+            var (workspace, originalKernel, originalGoal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/obligation.txt");
             var kernel = GateTestObligationIntakeTests.Seed(originalKernel, originalGoal, ["OldNameTests"]);
             var goal = kernel.GetGoal(originalGoal.Id);
             if (answered)
@@ -29,15 +29,15 @@ public sealed class LandingExecutorGateTestObligationAnsweredRebindTests : Xunit
             }
             Assert.Equal(GoalStatus.Verified, goal.Status);
             Assert.Empty(kernel.GetPendingHumanInput(goal.Id));
-            var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, candidate);
             ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory, goal, candidate, [(row, outcome)]);
 
             var result = LandingExecutor.Execute(kernel, goal, workspace);
 
             Assert.Equal(shouldLand, result.MainAdvanced);
-            var mainAfter = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainAfter = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             if (shouldLand)
             {
                 Assert.IsNotType<LandingDecision.Escalate>(result.Decision);
@@ -55,6 +55,6 @@ public sealed class LandingExecutorGateTestObligationAnsweredRebindTests : Xunit
                 Assert.Contains("OldNameTests", escalation.Reason, StringComparison.Ordinal);
             }
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 }

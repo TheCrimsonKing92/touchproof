@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 // Parallel-safe: all admission state is in memory and the live census override is scoped to this async context.
 public sealed class PairMergeTrainAdmissionTests : ConductorBatchLoopTests

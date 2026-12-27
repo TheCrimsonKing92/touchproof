@@ -374,7 +374,7 @@ public sealed class ConductorDriverTestsOutsideDiffFindingRerun
 
     private sealed class Fixture : IDisposable
     {
-        private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+        private readonly string _root = ConductorDriverFixture.CreateTempDirectory();
         private ConductorDriver _driver = null!;
         private readonly string _candidateOutcome;
         private readonly string _baselineOutcome;

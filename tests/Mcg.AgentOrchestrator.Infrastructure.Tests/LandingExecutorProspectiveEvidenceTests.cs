@@ -7,12 +7,12 @@ public sealed class LandingExecutorProspectiveEvidenceTests : Xunit.IClassFixtur
     [Fact]
     public void WaitIntroducedAtFinalCallbackPreventsIndividualRefPublication()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/late-wait.txt");
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
-            var integrationBefore = LandingExecutorTests.ReadGit(repo, "for-each-ref", "--format=%(objectname)", "refs/heads/integration");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/late-wait.txt");
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
+            var integrationBefore = LandingExecutorGitFixture.ReadGit(repo, "for-each-ref", "--format=%(objectname)", "refs/heads/integration");
             HumanInputRequest? wait = null;
             var callbacks = 0;
 
@@ -29,14 +29,14 @@ public sealed class LandingExecutorProspectiveEvidenceTests : Xunit.IClassFixtur
             Assert.False(result.MainAdvanced);
             Assert.Contains(wait.Id.Value, result.Message, StringComparison.Ordinal);
             Assert.False(wait.IsCompleted);
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
-            Assert.Equal(integrationBefore, LandingExecutorTests.ReadGit(repo, "for-each-ref", "--format=%(objectname)", "refs/heads/integration"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(integrationBefore, LandingExecutorGitFixture.ReadGit(repo, "for-each-ref", "--format=%(objectname)", "refs/heads/integration"));
             Assert.DoesNotContain(GoalOperationJournal.Read(repo, goal.Id).Entries,
                 entry => entry.Operation == "conductor:land" && entry.Status == GoalOperationStatus.Completed);
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 
@@ -45,12 +45,12 @@ public sealed class LandingExecutorProspectiveEvidenceTests : Xunit.IClassFixtur
     [InlineData(true)]
     public void Execute_WriterFails_EscalatesWithFailureAndKeepsMain(bool blockEventFile)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/writer-failure.txt");
-            var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/writer-failure.txt");
+            var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, candidate);
             var wait = kernel.RequestHumanInputDeduplicated(goal.Id, goal.Tasks.Single().Id,
                 "Named gate results", kind: HumanWaitKind.ProspectiveAcceptanceEvidence,
@@ -69,7 +69,7 @@ public sealed class LandingExecutorProspectiveEvidenceTests : Xunit.IClassFixtur
             var result = LandingExecutor.Execute(kernel, goal, workspace);
 
             Assert.False(result.MainAdvanced);
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
             var escalation = Assert.IsType<LandingDecision.Escalate>(result.Decision);
             Assert.Equal(2, escalation.Decision!.Rung);
             Assert.Contains(wait.Id.Value[..8], escalation.Reason, StringComparison.Ordinal);
@@ -85,19 +85,19 @@ public sealed class LandingExecutorProspectiveEvidenceTests : Xunit.IClassFixtur
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 
     [Fact]
     public void PassingNamedGateEvidenceLandsCandidateWithoutRungTwoEscalation()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/named-evidence.txt");
-            var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/named-evidence.txt");
+            var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, candidate);
             var wait = kernel.RequestHumanInputDeduplicated(goal.Id, goal.Tasks.Single().Id,
                 "Named gate results", kind: HumanWaitKind.ProspectiveAcceptanceEvidence,
@@ -109,11 +109,11 @@ public sealed class LandingExecutorProspectiveEvidenceTests : Xunit.IClassFixtur
 
             Assert.True(result.MainAdvanced);
             Assert.IsNotType<LandingDecision.Escalate>(result.Decision);
-            var mainAfter = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainAfter = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, mainAfter);
             Assert.Equal(result.MergeCommitSha, mainAfter);
             Assert.Equal(0, GitCli.Run(repo, "merge-base", "--is-ancestor", candidate, "main").ExitCode);
-            Assert.Equal("goal work", LandingExecutorTests.ReadGit(repo, "show", "main:src/named-evidence.txt"));
+            Assert.Equal("goal work", LandingExecutorGitFixture.ReadGit(repo, "show", "main:src/named-evidence.txt"));
             Assert.True(wait.IsCompleted);
             Assert.Contains(attemptId, wait.Answer, StringComparison.Ordinal);
             Assert.Contains(trx, wait.Answer, StringComparison.Ordinal);
@@ -121,19 +121,19 @@ public sealed class LandingExecutorProspectiveEvidenceTests : Xunit.IClassFixtur
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 
     [Fact]
     public void FailedNamedRowEscalatesAtRungTwoWithWaitAndTestDetailsAndKeepsMain()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/failed-evidence.txt");
-            var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/failed-evidence.txt");
+            var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             var names = ProspectiveEvidenceGateFixture.IncidentRows;
             var wait = kernel.RequestHumanInputDeduplicated(goal.Id, goal.Tasks.Single().Id,
                 "Named gate results", kind: HumanWaitKind.ProspectiveAcceptanceEvidence,
@@ -145,7 +145,7 @@ public sealed class LandingExecutorProspectiveEvidenceTests : Xunit.IClassFixtur
             var result = LandingExecutor.Execute(kernel, goal, workspace);
 
             Assert.False(result.MainAdvanced);
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
             var escalation = Assert.IsType<LandingDecision.Escalate>(result.Decision);
             Assert.Equal(2, escalation.Decision!.Rung);
             Assert.Contains(wait.Id.Value[..8], escalation.Reason, StringComparison.Ordinal);
@@ -156,7 +156,7 @@ public sealed class LandingExecutorProspectiveEvidenceTests : Xunit.IClassFixtur
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 }

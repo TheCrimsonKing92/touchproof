@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static SliceBatchExecutionTests;
+using static SliceBatchExecutionFixture;
 
 // Parallel-safe: each case owns its workspace and attempt files; all worker and landing I/O is seamed.
 public sealed class SliceBatchStreamCompleteHoldTests

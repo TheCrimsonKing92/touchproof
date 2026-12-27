@@ -117,7 +117,7 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
     public void GenuineDuplicateWithoutRejectionStillReportsRepeated()
     {
         var (kernel, goal) = SimpleGoal();
-        var workspace = OrchestratorWorkspace.ForDirectory(ConductorDriverTests.CreateTempDirectory());
+        var workspace = OrchestratorWorkspace.ForDirectory(ConductorDriverFixture.CreateTempDirectory());
         var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
         var repository = InfrastructureTestSupport.CreateMigratedStateRepository(workspace.SqliteStatePath);
         kernel.SetEventWriter(writer);

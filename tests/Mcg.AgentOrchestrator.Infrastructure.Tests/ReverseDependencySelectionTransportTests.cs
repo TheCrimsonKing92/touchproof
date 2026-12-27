@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
-using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
+using Fixture = PreTesterCoupledClassSelectionsFixture;
 
 // Parallel-safe: private source and response-file trees; command composition only, no processes.
 public sealed class ReverseDependencySelectionTransportTests

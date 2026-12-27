@@ -548,7 +548,7 @@ public sealed class FailedTesterOutOfDiffRedRecoveryTests
         {
             Assert.Equal("Infrastructure.Tests:" + TestClass, request);
             var candidate = candidateGreen
-                ? ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root.FullName, request, candidateSha)
+                ? RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_root.FullName, request, candidateSha)
                     .Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate)
                 : new FocusedEvidenceArmRunResult(FindingEvidenceArm.Candidate, candidateSha, FindingEvidenceArmDisposition.Red,
                     true, false, "candidate failed", [new("candidate", false, 1, "candidate failed",

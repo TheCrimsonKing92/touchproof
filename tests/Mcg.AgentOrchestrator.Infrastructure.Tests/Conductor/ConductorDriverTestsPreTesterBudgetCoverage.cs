@@ -11,7 +11,7 @@ public sealed class ConductorDriverTestsPreTesterBudgetCoverage : IDisposable
 {
     private const string CandidateSha = "abc1234";
     private const string Project = "Infrastructure.Tests";
-    private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+    private readonly string _root = ConductorDriverFixture.CreateTempDirectory();
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
@@ -161,7 +161,7 @@ public sealed class ConductorDriverTestsPreTesterBudgetCoverage : IDisposable
         acquireStableSlotLease: (_, _) => null);
 
     private FocusedEvidenceRunResult Green(string request) =>
-        ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root, request, CandidateSha) with
+        RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_root, request, CandidateSha) with
         { OutcomeReason = FindingEvidenceOutcomeReason.ValidEvidence };
 
     private ConductorParallelAcceptanceAttempt ExecutePreTester(

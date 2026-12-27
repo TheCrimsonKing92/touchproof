@@ -179,7 +179,7 @@ public sealed class ConductorBatchLoopTestsPassedGateHoldWorkflow : ConductorBat
         private readonly string _attemptRoot;
         private readonly string _manifest;
         private readonly string _worktree;
-        internal string Root { get; } = LandingExecutorTests.CreateGitRepository();
+        internal string Root { get; } = LandingExecutorGitFixture.CreateGitRepository();
         internal AgentOrchestratorKernel Kernel { get; } = new();
         internal Goal Goal { get; }
         internal string Candidate { get; }
@@ -205,11 +205,11 @@ public sealed class ConductorBatchLoopTestsPassedGateHoldWorkflow : ConductorBat
             Goal = CreateVerifiedSimpleGoal(Kernel, "Passed gate workflow");
             // The gate refreshes revisions from Git after rebasing. A synthetic pair
             // in a plain directory produces an unbound result that cannot be replayed.
-            LandingExecutorTests.AddGoalBranchCommit(Root, GoalWorktrees.BranchName(Goal.Id),
+            LandingExecutorGitFixture.AddGoalBranchCommit(Root, GoalWorktrees.BranchName(Goal.Id),
                 "docs/workflow.md", "held candidate");
             _worktree = GoalWorktrees.Ensure(Root, Goal.Id);
-            Candidate = LandingExecutorTests.ReadGit(_worktree, "rev-parse", "HEAD");
-            Main = LandingExecutorTests.ReadGit(Root, "rev-parse", "HEAD");
+            Candidate = LandingExecutorGitFixture.ReadGit(_worktree, "rev-parse", "HEAD");
+            Main = LandingExecutorGitFixture.ReadGit(Root, "rev-parse", "HEAD");
             Assert.NotEqual(Candidate, Main);
             Directory.CreateDirectory(Path.Combine(_worktree, "config"));
             _manifest = Path.Combine(_worktree, "config", "acceptance-manifest.json");

@@ -1,6 +1,4 @@
-using Mcg.AgentOrchestrator.Infrastructure;
-
-namespace Mcg.AgentOrchestrator.App.Orchestration;
+namespace Mcg.AgentOrchestrator.Infrastructure;
 
 internal sealed class MergeTrainGitObjectReader(string commonDirectory)
 {

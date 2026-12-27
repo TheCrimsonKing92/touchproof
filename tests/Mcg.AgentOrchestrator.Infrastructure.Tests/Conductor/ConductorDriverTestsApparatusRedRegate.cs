@@ -25,7 +25,7 @@ public sealed class ConductorDriverTestsApparatusRedRegate
     [Fact(DisplayName = "ConductorDriver_b2f52d39_shape_regates_on_prior_cross_goal_failure")]
     public void PriorCrossGoalFailureOutsideChangedPathsRegatesWithoutDeveloperRetry()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             WriteTestSource(root, "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchHostTests.cs");
@@ -107,7 +107,7 @@ public sealed class ConductorDriverTestsApparatusRedRegate
     [Fact(DisplayName = "ConductorDriver_bbcc2fd2_rollup_shape_regates_on_prior_cross_goal_failures")]
     public void CoveredRollupUsesIdentityBearingChecksForCrossGoalRegate()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             const string sourcePath = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchHostTests.cs";
@@ -168,7 +168,7 @@ public sealed class ConductorDriverTestsApparatusRedRegate
         string scenario,
         string expectedReason)
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             const string sourcePath = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchHostTests.cs";
@@ -225,7 +225,7 @@ public sealed class ConductorDriverTestsApparatusRedRegate
     [Fact(DisplayName = "ConductorDriver_genuine_journal_failure_stops_before_developer_reopen")]
     public void GenuineJournalFailureStopsBeforeDeveloperReopen()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             const string sourcePath = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/WorkerDispatchHostTests.cs";
@@ -270,7 +270,7 @@ public sealed class ConductorDriverTestsApparatusRedRegate
     [Fact(DisplayName = "ConductorDriver_bf434fdb_shape_regates_on_infrastructure_exception_and_journals_it")]
     public void InfrastructureExceptionOutsideChangedPathsRegatesAndJournalsClassification()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             WriteTestSource(root, "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PostLandingCanaryTests.cs");
@@ -336,7 +336,7 @@ public sealed class ConductorDriverTestsApparatusRedRegate
     [Fact(DisplayName = "ConductorDriver_failing_test_inside_changed_paths_reopens_developer_as_today")]
     public void FailingTestInsideChangedPathsReopensDeveloperExactlyAsToday()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             const string sourcePath = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProviderCommandBuilderTests.cs";
@@ -387,7 +387,7 @@ public sealed class ConductorDriverTestsApparatusRedRegate
     [Fact(DisplayName = "ConductorDriver_unknown_changed_paths_keep_apparatus_shaped_red_genuine")]
     public void UnknownChangedPathsKeepApparatusShapedRedGenuine()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             WriteTestSource(root, "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PostLandingCanaryTests.cs");
@@ -430,7 +430,7 @@ public sealed class ConductorDriverTestsApparatusRedRegate
     [Fact(DisplayName = "ConductorDriver_apparatus_regate_bound_escalates_with_a_distinct_reason")]
     public void ApparatusRegateBoundEscalatesInsteadOfRegatingAgain()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             WriteTestSource(root, "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PostLandingCanaryTests.cs");

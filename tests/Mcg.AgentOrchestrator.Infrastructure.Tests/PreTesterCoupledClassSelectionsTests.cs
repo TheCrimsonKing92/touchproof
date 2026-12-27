@@ -9,24 +9,24 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [Fact]
     public void RenamedCoreTypeSelectsConsumersAsCoupledImpact()
     {
-        using var fixture = new Fixture();
-        fixture.Write(Fixture.OldSource, "public class OldContract {}");
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
+        fixture.Write(PreTesterCoupledClassSelectionsFixture.OldSource, "public class OldContract {}");
         fixture.Test("FirstConsumerTests", "OldContract");
         fixture.Test("SecondConsumerTests", "OldContract");
         fixture.Test("UnrelatedTests");
-        Assert.Equal(2, fixture.Select(Fixture.OldSource).Selections.Count);
-        File.Delete(Path.Combine(fixture.Root, Fixture.OldSource));
-        fixture.Write(Fixture.Source, "public class NewContract {}");
+        Assert.Equal(2, fixture.Select(PreTesterCoupledClassSelectionsFixture.OldSource).Selections.Count);
+        File.Delete(Path.Combine(fixture.Root, PreTesterCoupledClassSelectionsFixture.OldSource));
+        fixture.Write(PreTesterCoupledClassSelectionsFixture.Source, "public class NewContract {}");
         fixture.Test("FirstConsumerTests", "NewContract");
         fixture.Test("SecondConsumerTests", "NewContract");
 
-        var result = fixture.Select(Fixture.OldSource, Fixture.Source);
+        var result = fixture.Select(PreTesterCoupledClassSelectionsFixture.OldSource, PreTesterCoupledClassSelectionsFixture.Source);
 
         Assert.Equal(["FirstConsumerTests", "SecondConsumerTests"], result.Selections.Select(item => item.TestClass).Order());
         Assert.All(result.Selections, item => Assert.Equal("Infrastructure.Tests", item.TestProject));
         Assert.All(result.Provenance, item => Assert.Equal("coupled-impact", item.Kind));
         Assert.All(result.Selections, item => Assert.Contains(result.Provenance, reason =>
-            reason.Class == item.TestClass && reason.Path == Fixture.Source));
+            reason.Class == item.TestClass && reason.Path == PreTesterCoupledClassSelectionsFixture.Source));
         Assert.DoesNotContain(result.Selections, item => item.TestClass == "UnrelatedTests");
     }
 
@@ -35,11 +35,11 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [InlineData(true)]
     public void DegradationRetainsOnlyPlannerNamedCoupledClasses(bool broad)
     {
-        using var fixture = new Fixture();
-        fixture.Write(Fixture.Source, "public class Broken {");
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
+        fixture.Write(PreTesterCoupledClassSelectionsFixture.Source, "public class Broken {");
         fixture.Test("TreeReaderTests", prefix: "[LiveTreeStructural]");
         fixture.Write("Directory.Build.props", "<Project />");
-        var paths = broad ? new[] { "Directory.Build.props" } : [Fixture.Source];
+        var paths = broad ? new[] { "Directory.Build.props" } : [PreTesterCoupledClassSelectionsFixture.Source];
         var plan = ManifestScopedImpactPlan.Plan(paths, fixture.Root, fixture.Settings.DeclaredDotnetTestChecks);
         if (broad) Assert.True(plan.RequiresBroadVerification);
         else Assert.Equal(ReverseDependencyDegradationKind.Unreadable, plan.ReverseDependencyDegradation?.Kind);
@@ -58,7 +58,7 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [Fact]
     public void AddedTestClassSelectionEqualsPlannerPlusExistingGuards()
     {
-        using var fixture = new Fixture();
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
         fixture.Test("ExistingTests");
         fixture.Test("CallerFilePathRootSourceGuardTests");
         fixture.Test("StructuralTests", prefix: "[LiveTreeStructural]");
@@ -97,11 +97,11 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [InlineData(true)]
     public void NestedProjectTestChangeRetainsPlannerSelectionInItsOwningProject(bool namespaced)
     {
-        using var fixture = new Fixture();
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
         const string project = PreTesterCliSurfaceSelections.Project;
         const string changed = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/NestedConsumerTests.cs";
         fixture.Write(project, "<Project />");
-        fixture.Write(changed, (namespaced ? "namespace Fixture; " : "") +
+        fixture.Write(changed, (namespaced ? "namespace PreTesterCoupledClassSelectionsFixture; " : "") +
             "public class NestedConsumerTests { [Fact] public void Works() {} }");
         fixture.Write("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Cli/UnrelatedTests.cs",
             "public class UnrelatedTests { [Fact] public void Works() {} }");
@@ -131,7 +131,7 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [Fact]
     public void UnresolvedPlannerHintsDoNotBecomeExecutionObligations()
     {
-        using var fixture = new Fixture();
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
         var path = "src/Mcg.AgentOrchestrator.App/Cli/Handler.cs";
         fixture.Write(path, "public class Driver {}");
         var lines = new List<string>();
@@ -154,7 +154,7 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [InlineData("src/Mcg.AgentOrchestrator.Core/Removed.cs", true)]
     [InlineData("src/Mcg.AgentOrchestrator.Core/Edited.cs", false)]
     [InlineData("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/EditedTests.cs", false)]
-    [InlineData(Fixture.Project, false)]
+    [InlineData(PreTesterCoupledClassSelectionsFixture.Project, false)]
     [InlineData("Mcg.AgentOrchestrator.sln", false)]
     [InlineData("Mcg.AgentOrchestrator.slnx", false)]
     [InlineData("Directory.Build.props", false)]
@@ -162,7 +162,7 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [InlineData("config/acceptance-manifest.json", false)]
     public void StructuralChangesSelectEveryMarkedClass(string changed, bool topologyChanged)
     {
-        using var fixture = new Fixture();
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
         fixture.Test("TreeReaderTests", prefix: "[LiveTreeStructural]");
         fixture.Test("OtherTreeReaderTests", prefix: "[global::LiveTreeStructuralAttribute]");
         fixture.Test("UnmarkedTests");
@@ -199,7 +199,7 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [InlineData("docsx/guide.md", null)]
     public void GuidanceChangesSelectEveryMarkedClass(string changed, string? triggerPath)
     {
-        using var fixture = new Fixture();
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
         fixture.Test("TreeReaderTests", prefix: "[LiveTreeStructural]");
         fixture.Test("OtherTreeReaderTests", prefix: "[LiveTreeStructural]");
         fixture.Test("UnmarkedTests");
@@ -225,7 +225,7 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [Fact]
     public void GuidanceOnlyCandidateSelectsEachMarkedClassOnceThroughCreate()
     {
-        using var fixture = new Fixture();
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
         fixture.Test("TreeReaderTests", prefix: "[LiveTreeStructural]");
         fixture.Write("tests/Mcg.AgentOrchestrator.Core.Tests/GuidanceTextBudgetTests.cs",
             """
@@ -262,10 +262,10 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [Fact]
     public void MissingTopologySelectsStructuralClassesAndReportsUnavailable()
     {
-        using var fixture = new Fixture();
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
         fixture.Test("TreeReaderTests", prefix: "[LiveTreeStructural]");
         var lines = new List<string>();
-        var result = PreTesterCoupledClassSelections.Select(fixture.Root, [Fixture.Source], null, lines.Add);
+        var result = PreTesterCoupledClassSelections.Select(fixture.Root, [PreTesterCoupledClassSelectionsFixture.Source], null, lines.Add);
         Assert.Equal("TreeReaderTests", Assert.Single(result.Selections).TestClass);
         Assert.Equal("live-tree-structural", Assert.Single(result.Provenance).Kind);
         Assert.Contains("kind=live-tree-structural-unavailable", Assert.Single(lines), StringComparison.Ordinal);
@@ -274,7 +274,7 @@ public sealed class PreTesterCoupledClassSelectionsTests
     [Fact]
     public void DiscoveryReadsClassAttributesRatherThanNamesOrComments()
     {
-        using var fixture = new Fixture();
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
         fixture.Test("ArbitraryTests", prefix: "[global::LiveTreeStructural]");
         fixture.Test("LiveTreeStructuralTests", prefix: "// [LiveTreeStructural]\n");
         fixture.Test("StringTests", prefix: "[Other(\"LiveTreeStructural\")]");
@@ -332,43 +332,5 @@ public sealed class PreTesterCoupledClassSelectionsTests
             PreTesterLiveTreeStructuralSelections.DiscoverMarkedClasses(root)
                 .Where(item => !nestedOwners.Contains(item.TestProject))
                 .Select(ConductorDriver.FormatFindingEvidenceSelection).Order().ToArray());
-    }
-
-    internal sealed class Fixture : IDisposable
-    {
-        internal const string Project = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
-        internal const string OldSource = "src/Mcg.AgentOrchestrator.Core/OldContract.cs";
-        internal const string Source = "src/Mcg.AgentOrchestrator.Core/NewContract.cs";
-        internal string Root { get; }
-        internal AcceptanceGateEngineSettings Settings { get; } = AcceptanceGateEngineSettings.Parse("""
-            { "checks": [
-              { "name": "infra", "type": "dotnet-test", "project": "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj" },
-              { "name": "core", "type": "dotnet-test", "project": "tests/Mcg.AgentOrchestrator.Core.Tests/Mcg.AgentOrchestrator.Core.Tests.csproj" }
-            ] }
-            """);
-        internal Fixture(string? root = null)
-        {
-            Root = root ?? ConductorDriverTests.CreateTempDirectory();
-            Write(".git", "gitdir: fixture");
-            Write("Mcg.AgentOrchestrator.sln", "");
-            Write("src/Mcg.AgentOrchestrator.Core/Mcg.AgentOrchestrator.Core.csproj", "<Project />");
-            Write(Project, """
-                <Project><ItemGroup><ProjectReference Include="../../src/Mcg.AgentOrchestrator.Core/Mcg.AgentOrchestrator.Core.csproj" /></ItemGroup></Project>
-                """);
-            Write("tests/Mcg.AgentOrchestrator.Core.Tests/Mcg.AgentOrchestrator.Core.Tests.csproj", "<Project />");
-        }
-        internal void Test(string name, string? dependency = null, string prefix = "") =>
-            Write("tests/Mcg.AgentOrchestrator.Infrastructure.Tests/" + name + ".cs", prefix + " public class " + name +
-                " { [Fact] public void Works() { " + (dependency is null ? "" : "_ = new " + dependency + "();") + " } }");
-        internal void Write(string path, string text)
-        {
-            var target = Path.Combine(Root, path);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.WriteAllText(target, text);
-        }
-        internal (IReadOnlyList<FindingEvidenceSelection> Selections,
-            IReadOnlyList<PreTesterChangedFileGuardClasses.Provenance> Provenance) Select(params string[] paths) =>
-            PreTesterCoupledClassSelections.Select(Root, paths, Settings, _ => { });
-        public void Dispose() => SharedTestSupport.RemoveTempDirectory(Root);
     }
 }

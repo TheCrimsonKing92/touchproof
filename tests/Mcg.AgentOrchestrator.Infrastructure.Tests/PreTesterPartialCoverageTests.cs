@@ -482,7 +482,7 @@ public sealed class PreTesterPartialCoverageTests
         }
 
         public FocusedEvidenceRunResult Green(string request) =>
-            ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, Candidate) with
+            RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, Candidate) with
             { OutcomeReason = FindingEvidenceOutcomeReason.ValidEvidence };
 
         public FocusedEvidenceRunResult Unsuccessful(string request, string outcome)

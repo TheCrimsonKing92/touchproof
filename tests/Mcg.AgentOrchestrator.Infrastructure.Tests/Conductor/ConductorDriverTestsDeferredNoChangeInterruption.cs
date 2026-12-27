@@ -26,7 +26,7 @@ public sealed class ConductorDriverTestsDeferredNoChangeInterruption
         var driver = scenario.Driver(inline, request =>
         {
             runs++;
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 scenario.Root, request, Candidate);
         });
         scenario.Now = scenario.Now.AddMinutes(1);
@@ -99,7 +99,7 @@ public sealed class ConductorDriverTestsDeferredNoChangeInterruption
         var driver = scenario.Driver(inline, request =>
         {
             runs++;
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 scenario.Root, request, Candidate, ["OtherAlphaTests", "AlphaDeferredAlphaTests"]);
         });
 
@@ -124,7 +124,7 @@ public sealed class ConductorDriverTestsDeferredNoChangeInterruption
 
     private sealed class Scenario : IDisposable
     {
-        public string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        public string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         public string AttemptRoot => Path.Combine(Root, "attempts");
         public AgentOrchestratorKernel Kernel { get; }
         public Goal Goal { get; }

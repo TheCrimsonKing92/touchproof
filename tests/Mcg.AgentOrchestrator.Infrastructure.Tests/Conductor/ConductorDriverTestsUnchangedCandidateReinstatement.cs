@@ -172,7 +172,7 @@ public sealed class ConductorDriverTestsUnchangedCandidateReinstatement
         {
             Kernel = new AgentOrchestratorKernel(_clock);
             Goal = Kernel.CreateGoal("Restore prior unchanged-candidate verdicts", [Developer, Tester, Reviewer]);
-            Kernel.ActivateGoal(Goal.Id, ConductorDriverTests.DefaultAgents());
+            Kernel.ActivateGoal(Goal.Id, ConductorDriverFixture.DefaultAgents());
             if (withSpec)
                 Kernel.SetGoalRefinedSpec(Goal.Id, new RefinedSpec(
                     "Restore verdicts", ["Verify the candidate"], VerificationClass.TestVerifiable, [], []));
@@ -231,7 +231,7 @@ public sealed class ConductorDriverTestsUnchangedCandidateReinstatement
 
         public ConductorDriver Driver()
         {
-            var driver = ConductorDriverTests.MakeDriver(
+            var driver = ConductorDriverFixture.MakeDriver(
                 getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
                 dispatchAndStart: _ => { Dispatches++; return DispatchStartOutcome.Started(); },
                 recordTaskNote: (goalId, taskId, note) => Kernel.RecordTaskNote(goalId, taskId, note),

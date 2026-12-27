@@ -189,7 +189,7 @@ public sealed class ConductorDriverTestsPreTesterNamedEvidence
 
     private sealed class Scenario : IDisposable
     {
-        public string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        public string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         public AgentOrchestratorKernel Kernel { get; } = new();
         public Goal Goal { get; }
         public TaskSpec Developer { get; }
@@ -237,7 +237,7 @@ public sealed class ConductorDriverTestsPreTesterNamedEvidence
         }
 
         public FocusedEvidenceRunResult Green(string request) =>
-            ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
+            RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
 
         public ConductorDriver Driver(
             Func<string, FocusedEvidenceRunResult> run,

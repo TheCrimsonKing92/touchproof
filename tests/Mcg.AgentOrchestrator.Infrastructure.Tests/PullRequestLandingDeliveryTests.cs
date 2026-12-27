@@ -34,7 +34,7 @@ public sealed class PullRequestLandingDeliveryTests : Xunit.IClassFixture<Isolat
         Assert.False(CliCommandHandlers.Execute(["land", goal.Id.Value[..8]], CliContext(fixture, restored)));
 
         Assert.Equal(calls, fixture.Forge.Calls.Count);
-        Assert.Equal(fixture.Main, LandingExecutorTests.ReadGit(fixture.Repository, "rev-parse", "main"));
+        Assert.Equal(fixture.Main, LandingExecutorGitFixture.ReadGit(fixture.Repository, "rev-parse", "main"));
         Assert.Null(repository.ReadPromotionFactAsync(goal.Id).GetAwaiter().GetResult());
     }
 
@@ -88,8 +88,8 @@ public sealed class PullRequestLandingDeliveryTests : Xunit.IClassFixture<Isolat
         Assert.Equal(GoalStatus.Verified, fixture.Goal.Status);
         Assert.Equal(result.Message, fixture.Goal.CurrentHold!.Blocker);
         Assert.Contains(fixture.Goal.Timeline, progress => progress.Message == result.Message);
-        Assert.Equal(fixture.Main, LandingExecutorTests.ReadGit(fixture.Repository, "rev-parse", "main"));
-        Assert.Equal(fixture.Main, LandingExecutorTests.ReadGit(fixture.Repository, "rev-parse", "integration"));
+        Assert.Equal(fixture.Main, LandingExecutorGitFixture.ReadGit(fixture.Repository, "rev-parse", "main"));
+        Assert.Equal(fixture.Main, LandingExecutorGitFixture.ReadGit(fixture.Repository, "rev-parse", "integration"));
         var push = Assert.Single(fixture.Forge.Calls.Where(call => call.Command == "git" && call.Arguments[0] == "push"));
         Assert.Contains($"--force-with-lease=refs/heads/{GoalWorktreeLayout.BranchName(fixture.Goal.Id)}:", push.Arguments);
         Assert.Contains($"{fixture.Candidate}:refs/heads/{GoalWorktreeLayout.BranchName(fixture.Goal.Id)}", push.Arguments);
@@ -147,7 +147,7 @@ public sealed class PullRequestLandingDeliveryTests : Xunit.IClassFixture<Isolat
         Assert.IsType<LandingDecision.Promote>(result.Decision);
         Assert.Empty(fixture.Forge.Calls);
         Assert.Null(fixture.Goal.DeliveredForReview);
-        Assert.NotEqual(fixture.Main, LandingExecutorTests.ReadGit(fixture.Repository, "rev-parse", "main"));
+        Assert.NotEqual(fixture.Main, LandingExecutorGitFixture.ReadGit(fixture.Repository, "rev-parse", "main"));
         var repository = new SqliteOrchestratorStateRepository(fixture.Workspace.SqliteStatePath);
         Assert.NotNull(repository.ReadPromotionFactAsync(fixture.Goal.Id).GetAwaiter().GetResult());
     }
@@ -206,8 +206,8 @@ public sealed class PullRequestLandingDeliveryTests : Xunit.IClassFixture<Isolat
         // Re-gate an actual new commit before retrying the interrupted local record write.
         var branch = GoalWorktreeLayout.BranchName(goal.Id);
         var worktree = GoalWorktrees.WorktreePath(fixture.Repository, goal.Id);
-        LandingExecutorTests.AppendCommit(worktree, "src/delivery.txt", "updated candidate");
-        var candidate = LandingExecutorTests.ReadGit(worktree, "rev-parse", "HEAD");
+        LandingExecutorGitFixture.AppendCommit(worktree, "src/delivery.txt", "updated candidate");
+        var candidate = LandingExecutorGitFixture.ReadGit(worktree, "rev-parse", "HEAD");
         Assert.NotEqual(fixture.Candidate, candidate);
         var metadataPath = Path.Combine(fixture.Workspace.OrchestratorDirectory,
             "acceptance-gate-attempts", goal.Id.Value, PullRequestLandingTestFixture.Attempt + ".attempt.json");
@@ -225,7 +225,7 @@ public sealed class PullRequestLandingDeliveryTests : Xunit.IClassFixture<Isolat
         Assert.Contains($"--force-with-lease=refs/heads/{branch}:{fixture.Candidate}", pushes[1].Arguments);
         Assert.Contains($"{candidate}:refs/heads/{branch}", pushes[1].Arguments);
         Assert.Equal(1, fixture.Forge.Creates);
-        Assert.Equal(fixture.Main, LandingExecutorTests.ReadGit(fixture.Repository, "rev-parse", "main"));
+        Assert.Equal(fixture.Main, LandingExecutorGitFixture.ReadGit(fixture.Repository, "rev-parse", "main"));
         Assert.Null(repository.ReadPromotionFactAsync(goal.Id).GetAwaiter().GetResult());
     }
 

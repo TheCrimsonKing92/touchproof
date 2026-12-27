@@ -10,13 +10,13 @@ public sealed class LandingExecutorSelectorlessGateEvidenceTests : Xunit.IClassF
     [InlineData(true)]
     public void CurrentGateReceiptRemovesHoldAndAllowsLanding(bool hasReceipt)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             const string changedPath = "src/selectorless-evidence.txt";
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(repo, changedPath);
-            var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, changedPath);
+            var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, candidate);
             var wait = ProspectiveEvidenceGateResolverSelectorlessTests.CreateWait(kernel, goal);
 
@@ -48,11 +48,11 @@ public sealed class LandingExecutorSelectorlessGateEvidenceTests : Xunit.IClassF
             {
                 Assert.True(result.MainAdvanced);
                 Assert.IsNotType<LandingDecision.Escalate>(result.Decision);
-                var mainAfter = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+                var mainAfter = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
                 Assert.NotEqual(mainBefore, mainAfter);
                 Assert.Equal(result.MergeCommitSha, mainAfter);
                 Assert.Equal(0, GitCli.Run(repo, "merge-base", "--is-ancestor", candidate, "main").ExitCode);
-                Assert.Equal("goal work", LandingExecutorTests.ReadGit(repo, "show", "main:" + changedPath));
+                Assert.Equal("goal work", LandingExecutorGitFixture.ReadGit(repo, "show", "main:" + changedPath));
                 Assert.True(wait.IsCompleted);
                 Assert.Contains(attemptId!, wait.Answer, StringComparison.Ordinal);
                 Assert.Contains(candidate, wait.Answer, StringComparison.Ordinal);
@@ -66,7 +66,7 @@ public sealed class LandingExecutorSelectorlessGateEvidenceTests : Xunit.IClassF
                 Assert.Equal(2, escalation.Decision!.Rung);
                 Assert.Equal("acceptance-not-accepted", escalation.Decision.DiscriminatingEvidence);
                 Assert.Contains(wait.Id.Value[..8], escalation.Reason, StringComparison.Ordinal);
-                Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+                Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
                 Assert.False(wait.IsCompleted);
                 Assert.Null(wait.Answer);
                 Assert.Empty(wait.AnswerHistory);
@@ -74,7 +74,7 @@ public sealed class LandingExecutorSelectorlessGateEvidenceTests : Xunit.IClassF
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 }

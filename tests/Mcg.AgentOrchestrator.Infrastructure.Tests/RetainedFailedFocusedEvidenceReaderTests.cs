@@ -100,7 +100,7 @@ public sealed class RetainedFailedFocusedEvidenceReaderTests
             _coordinator = new ConductorParallelAcceptanceAttemptCoordinator(
                 Path.Combine(_root, "attempts"), TrunkBranchName.Default, isProcessAlive: _ => false,
                 attemptCompletionGateForTests: _completion, acquireStableSlotLease: (_, _) => null);
-            Evidence = PreReviewEvidenceRelaunchProvenanceLaunchPathTests.FailedTrxEvidence(
+            Evidence = PreReviewFailedTrxEvidence.FailedTrxEvidence(
                 Request, Path.Combine(_root, "result.trx"));
         }
 

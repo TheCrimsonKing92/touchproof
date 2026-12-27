@@ -87,7 +87,7 @@ public sealed class ConductorDriverTestsPreReviewEvidenceHoldDecision
 
     private sealed class EvidenceFixture : IDisposable
     {
-        private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+        private readonly string _root = ConductorDriverFixture.CreateTempDirectory();
         private readonly ConductorDriver _driver;
         private readonly ConductorParallelAcceptanceAttemptCoordinator _coordinator;
         private readonly ConductorParallelAcceptanceAttemptCompletionGateForTests _gate = new();

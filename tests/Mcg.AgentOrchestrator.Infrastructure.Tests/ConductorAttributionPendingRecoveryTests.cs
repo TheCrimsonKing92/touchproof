@@ -6,7 +6,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverSharedHelpers;
-using Fixture = ConductorDriverTestsAttributionPending.Fixture;
+using Fixture = AttributionPendingFixture;
 
 public sealed class ConductorAttributionPendingRecoveryTests : GoalWorktreeTestBase
 {
@@ -231,7 +231,7 @@ public sealed class ConductorAttributionPendingRecoveryTests : GoalWorktreeTestB
             recordAcceptanceFailure: (goal, checks, branch, main, attrs, baseline) =>
                 fixture.Kernel.RecordAcceptanceFailure(goal.Id, checks, branch, main, attrs, baseline),
             getLandingFileScopes: _ => ["src/Changed.cs"], apparatusRedGate: fixture.Gate);
-        ConductorDriverTestsAttributionPending.AssertPending(
+        AttributionPendingAssertions.AssertPending(
             driver.AdvanceOnce(fixture.Goal, ConductorAutonomyPolicy.Conservative), fixture.Goal);
         return fixture.Goal;
     }
@@ -335,7 +335,7 @@ public sealed class ConductorAttributionPendingRecoveryTests : GoalWorktreeTestB
                     fixture.Kernel.RecordAcceptanceFailure(goal.Id, checks, branch, main, attrs, baseline),
                 getLandingFileScopes: _ => ["src/Changed.cs"], apparatusRedGate: fixture.Gate,
                 writeEscalationWithResult: (goal, _, reason) => OperatorInbox.RecordLandingEscalation(workspace, goal, reason, "conductor:acceptance", collaborationStore: store));
-            var held = ConductorDriverTestsAttributionPending.AssertPending(initial.AdvanceOnce(fixture.Goal, ConductorAutonomyPolicy.Conservative), fixture.Goal);
+            var held = AttributionPendingAssertions.AssertPending(initial.AdvanceOnce(fixture.Goal, ConductorAutonomyPolicy.Conservative), fixture.Goal);
             var attention = Assert.Single(await store.ListAsync(fixture.Goal.Id.Value));
             Assert.Equal(CollaborationItemStatus.Raised, attention.Status);
             await repository.SaveAsync(fixture.Kernel);

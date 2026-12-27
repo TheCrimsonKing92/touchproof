@@ -46,7 +46,7 @@ public sealed class WorkerResultClassificationFixtureSetupBudgetTests : WorkerDi
                 return dispatch.Task.Status;
             });
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(root); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(root); }
     }
 
     [Theory]
@@ -76,8 +76,8 @@ public sealed class WorkerResultClassificationFixtureSetupBudgetTests : WorkerDi
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(twin);
-            LandingExecutorTests.TryDeleteDirectory(root);
+            LandingExecutorGitFixture.TryDeleteDirectory(twin);
+            LandingExecutorGitFixture.TryDeleteDirectory(root);
         }
     }
 

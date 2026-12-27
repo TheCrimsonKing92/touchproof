@@ -223,7 +223,7 @@ public sealed class FindingUnavailableBaselineRoutingTests
 
     private static FocusedEvidenceRunResult GreenRerun(string root, string request, string testClass = TestClass)
     {
-        var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(root, request, CandidateSha, [testClass]);
+        var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(root, request, CandidateSha, [testClass]);
         return green with
         {
             Arms = [green.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate)],

@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverSharedHelpers;
-using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
+using Fixture = PreTesterCoupledClassSelectionsFixture;
 
 // Parallel-safe: private candidate files/kernel/attempts; process launch and evidence execution are seamed.
 public sealed class PreTesterReverseDependencySelectionTests
@@ -436,7 +436,7 @@ public sealed class PreTesterReverseDependencySelectionTests
                 runFocusedEvidence: (_, request) =>
                 {
                     Requests.Add(request);
-                    if (!red) return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
+                    if (!red) return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(Root, request, CandidateSha);
                     var evidence = CandidateRedFindingEvidence(request, CandidateSha, Failure);
                     var candidate = evidence.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate);
                     return evidence with { Checks = candidate.Checks, Arms = [candidate] };

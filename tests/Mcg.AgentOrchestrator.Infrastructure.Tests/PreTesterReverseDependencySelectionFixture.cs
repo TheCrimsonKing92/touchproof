@@ -6,9 +6,9 @@ using Mcg.AgentOrchestrator.Infrastructure;
 internal sealed class PreTesterReverseDependencySelectionFixture : IDisposable
 {
     internal const string Source = "src/Mcg.AgentOrchestrator.App/Orchestration/AppContract.cs";
-    internal const string Project = PreTesterCoupledClassSelectionsTests.Fixture.Project;
+    internal const string Project = PreTesterCoupledClassSelectionsFixture.Project;
     internal const string TestRoot = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/";
-    private readonly PreTesterCoupledClassSelectionsTests.Fixture _files = new();
+    private readonly PreTesterCoupledClassSelectionsFixture _files = new();
     internal string Root => _files.Root;
 
     internal PreTesterReverseDependencySelectionFixture()

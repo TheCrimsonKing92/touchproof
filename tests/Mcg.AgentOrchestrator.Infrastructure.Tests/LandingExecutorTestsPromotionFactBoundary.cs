@@ -13,10 +13,10 @@ public sealed class LandingExecutorTestsPromotionFactBoundary : Xunit.IClassFixt
     [Fact]
     public async Task AncestorBranch_NoNewPromotion_RetainsUnknownDateWithoutSamplingClock()
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(root, "src/ancestor.txt");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(root, "src/ancestor.txt");
             var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
             await repository.SaveAsync(kernel);
             var branch = GoalWorktrees.BranchName(goal.Id);
@@ -39,10 +39,10 @@ public sealed class LandingExecutorTestsPromotionFactBoundary : Xunit.IClassFixt
     [Fact]
     public async Task NativePromotion_LaterObservationAndRestart_KeepOriginalWindow()
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(root, "src/promotion.txt");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(root, "src/promotion.txt");
             var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
             await repository.SaveAsync(kernel);
             var prior = GitCli.Run(root, "rev-parse", "main").Output.Trim();
@@ -82,11 +82,11 @@ public sealed class LandingExecutorTestsPromotionFactBoundary : Xunit.IClassFixt
     [InlineData(true)]
     public async Task PostPromotionFailure_Recovery_RetainsKnownOrUnknownDate(bool failPersistence)
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         var previousRunner = LandingExecutor.GitRunner;
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(root, "src/failure.txt");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(root, "src/failure.txt");
             var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
             await repository.SaveAsync(kernel);
             var mainBefore = GitCli.Run(root, "rev-parse", "main").Output.Trim();
@@ -130,11 +130,11 @@ public sealed class LandingExecutorTestsPromotionFactBoundary : Xunit.IClassFixt
     [InlineData(true)]
     public async Task PendingOrFailedMainMutation_ProducesNoPromotionFact(bool pending)
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         var previousRunner = LandingExecutor.GitRunner;
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(root, "src/negative.txt");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(root, "src/negative.txt");
             var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
             await repository.SaveAsync(kernel);
             var mainBefore = GitCli.Run(root, "rev-parse", "main").Output.Trim();

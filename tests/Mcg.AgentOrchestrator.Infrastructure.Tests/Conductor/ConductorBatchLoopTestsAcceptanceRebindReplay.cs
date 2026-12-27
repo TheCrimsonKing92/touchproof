@@ -106,7 +106,7 @@ public sealed class ConductorBatchLoopTestsAcceptanceRebindReplay : ConductorBat
         }
         var original = scene.Receipt;
         var originalMetadata = File.ReadAllText(original.MetadataPath);
-        var mainBefore = LandingExecutorTests.ReadGit(scene.Root, "rev-parse", "main");
+        var mainBefore = LandingExecutorGitFixture.ReadGit(scene.Root, "rev-parse", "main");
         Assert.Null(scene.Driver.TryReplayPassedAcceptance(scene.Goal, ConductorAutonomyPolicy.Conservative));
         scene.AssertPending();
         var gateEntered = false;
@@ -115,7 +115,7 @@ public sealed class ConductorBatchLoopTestsAcceptanceRebindReplay : ConductorBat
             gateEntered = true;
             scene.AssertPending();
             Assert.Equal(0, scene.Landings);
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(scene.Root, "rev-parse", "main"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(scene.Root, "rev-parse", "main"));
         };
 
         scene.Advance(fallback: false);
@@ -135,16 +135,16 @@ public sealed class ConductorBatchLoopTestsAcceptanceRebindReplay : ConductorBat
         Assert.Equal(scene.Candidate, fresh.BranchHeadSha);
         Assert.Equal(scene.Main, fresh.MainHeadSha);
         Assert.Equal(originalMetadata, File.ReadAllText(original.MetadataPath));
-        var mainAfter = LandingExecutorTests.ReadGit(scene.Root, "rev-parse", "main");
+        var mainAfter = LandingExecutorGitFixture.ReadGit(scene.Root, "rev-parse", "main");
         Assert.NotEqual(mainBefore, mainAfter);
-        Assert.Equal("goal work", LandingExecutorTests.ReadGit(scene.Root, "show", "main:src/rebound.txt"));
+        Assert.Equal("goal work", LandingExecutorGitFixture.ReadGit(scene.Root, "show", "main:src/rebound.txt"));
         Assert.Single(GoalOperationJournal.Read(scene.Root, scene.Goal.Id).Entries.Where(entry =>
             entry.Operation == "conductor:land" && entry.Status == GoalOperationStatus.Completed));
         scene.Reload();
         scene.Advance(fallback: false);
         scene.Advance(fallback: false);
         scene.AssertSatisfied(replayed: false);
-        Assert.Equal(mainAfter, LandingExecutorTests.ReadGit(scene.Root, "rev-parse", "main"));
+        Assert.Equal(mainAfter, LandingExecutorGitFixture.ReadGit(scene.Root, "rev-parse", "main"));
         Assert.Equal(1, scene.GateLaunches);
         Assert.Equal(1, scene.Landings);
         Assert.Equal(0, scene.WorkerLaunches);
@@ -168,7 +168,7 @@ public sealed class ConductorBatchLoopTestsAcceptanceRebindReplay : ConductorBat
             "Required gate evidence", kind: HumanWaitKind.ProspectiveAcceptanceEvidence,
             evidenceOwner: "acceptance-gate", testNames: ["ReplayFixture.Check"]).Request;
         scene.Kernel.SubmitHumanInput(wait.Id, "Passing retained gate rows inspected");
-        var mainBefore = LandingExecutorTests.ReadGit(scene.Root, "rev-parse", "main");
+        var mainBefore = LandingExecutorGitFixture.ReadGit(scene.Root, "rev-parse", "main");
         scene.AssertPending();
 
         scene.Advance(fallback: false);
@@ -179,15 +179,15 @@ public sealed class ConductorBatchLoopTestsAcceptanceRebindReplay : ConductorBat
         Assert.Equal(0, scene.WorkerLaunches);
         Assert.True(wait.IsCompleted);
         Assert.Empty(scene.Kernel.GetPendingHumanInput(scene.Goal.Id));
-        var mainAfter = LandingExecutorTests.ReadGit(scene.Root, "rev-parse", "main");
+        var mainAfter = LandingExecutorGitFixture.ReadGit(scene.Root, "rev-parse", "main");
         Assert.NotEqual(mainBefore, mainAfter);
         Assert.Equal(0, GitCli.Run(scene.Root, "merge-base", "--is-ancestor", scene.Candidate, "main").ExitCode);
-        Assert.Equal("goal work", LandingExecutorTests.ReadGit(scene.Root, "show", "main:src/rebound.txt"));
+        Assert.Equal("goal work", LandingExecutorGitFixture.ReadGit(scene.Root, "show", "main:src/rebound.txt"));
         Assert.Single(GoalOperationJournal.Read(scene.Root, scene.Goal.Id).Entries.Where(entry =>
             entry.Operation == "conductor:land" && entry.Status == GoalOperationStatus.Completed));
         scene.Reload();
         scene.Advance(fallback: false);
-        Assert.Equal(mainAfter, LandingExecutorTests.ReadGit(scene.Root, "rev-parse", "main"));
+        Assert.Equal(mainAfter, LandingExecutorGitFixture.ReadGit(scene.Root, "rev-parse", "main"));
         Assert.Equal(1, scene.Landings);
         Assert.Equal(1, scene.AttemptCount);
         Assert.Equal(0, scene.GateLaunches);
@@ -483,14 +483,14 @@ public sealed class ConductorBatchLoopTestsAcceptanceRebindReplay : ConductorBat
             string rebindActor = Provenance, string? rebindFindingId = null)
         {
             _native = native;
-            Root = native ? LandingExecutorTests.CreateGitRepository() : CreateTempDirectory("mcg-rebound-replay");
+            Root = native ? LandingExecutorGitFixture.CreateGitRepository() : CreateTempDirectory("mcg-rebound-replay");
             if (native)
             {
-                var seeded = LandingExecutorTests.CreateAcceptedCandidate(Root, "src/rebound.txt");
+                var seeded = LandingExecutorGitFixture.CreateAcceptedCandidate(Root, "src/rebound.txt");
                 Kernel = seeded.Kernel;
                 Goal = seeded.Goal;
-                Candidate = LandingExecutorTests.ReadGit(Root, "rev-parse", GoalWorktrees.BranchName(Goal.Id));
-                Main = LandingExecutorTests.ReadGit(Root, "rev-parse", "main");
+                Candidate = LandingExecutorGitFixture.ReadGit(Root, "rev-parse", GoalWorktrees.BranchName(Goal.Id));
+                Main = LandingExecutorGitFixture.ReadGit(Root, "rev-parse", "main");
             }
             else
             {

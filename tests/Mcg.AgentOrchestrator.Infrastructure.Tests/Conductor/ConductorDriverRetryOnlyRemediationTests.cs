@@ -38,7 +38,7 @@ public sealed class ConductorDriverRetryOnlyRemediationTests
         Assert.Equal(typeof(GoalWorktrees), hook.Method.DeclaringType);
         Assert.Equal("NoOpBuildServerShutdown", hook.Method.Name);
 
-        var directory = ConductorDriverTests.CreateTempDirectory();
+        var directory = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             Directory.CreateDirectory(Path.Combine(directory, "nested"));
