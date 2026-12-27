@@ -116,7 +116,7 @@ public sealed class HeadLookupReaderRoutingTests : IDisposable
     {
         if (helper == typeof(CliCommandHandlers))
             return Context().Worktrees.ResolveHead(path);
-        var result = GitCli.Run(path, "rev-parse", "HEAD");
+        var result = GitCli.RunDirect(path, "rev-parse", "HEAD");
         return result.Succeeded ? result.Output.Trim() : null;
     }
 
@@ -146,7 +146,7 @@ public sealed class HeadLookupReaderRoutingTests : IDisposable
 
     private static string Oracle(string repo)
     {
-        var result = GitCli.Run(repo, "rev-parse", "HEAD");
+        var result = GitCli.RunDirect(repo, "rev-parse", "HEAD");
         Assert.True(result.Succeeded, result.Error);
         Assert.False(string.IsNullOrWhiteSpace(result.Output));
         return result.Output.Trim();
