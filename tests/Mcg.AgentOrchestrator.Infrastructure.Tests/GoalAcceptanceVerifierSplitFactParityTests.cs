@@ -179,17 +179,11 @@ public sealed class GoalAcceptanceVerifierSplitFactParityTests
     private static bool CollectionDisablesParallelization(Type type) =>
         type.GetCustomAttribute<Xunit.CollectionDefinitionAttribute>()?.DisableParallelization == true;
 
-    private static string SourceDirectory(
-        [System.Runtime.CompilerServices.CallerFilePath] string sourceFilePath = "") =>
-        Path.GetDirectoryName(sourceFilePath)
-            ?? throw new InvalidOperationException("Parity test source path has no directory.");
+    private static string SourceDirectory() =>
+        Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
 
-    private static string[] LoadBaseline(
-        [System.Runtime.CompilerServices.CallerFilePath] string sourceFilePath = "") =>
-        File.ReadAllLines(Path.Combine(
-                Path.GetDirectoryName(sourceFilePath)
-                    ?? throw new InvalidOperationException("Parity test source path has no directory."),
-                "GoalAcceptanceVerifierSplitFactBaseline.txt"))
+    private static string[] LoadBaseline() =>
+        File.ReadAllLines(Path.Combine(SourceDirectory(), "GoalAcceptanceVerifierSplitFactBaseline.txt"))
             .Where(line => !string.IsNullOrWhiteSpace(line))
             .OrderBy(line => line, StringComparer.Ordinal)
             .ToArray();

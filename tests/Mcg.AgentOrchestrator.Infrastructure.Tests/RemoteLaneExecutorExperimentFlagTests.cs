@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
@@ -231,5 +230,5 @@ public sealed class RemoteLaneExecutorExperimentFlagTests
     private static bool? Prior(ExperimentFlagTestFixture fixture, ExperimentRecord record) =>
         fixture.Experiments.ResolveAsync(record.Id).GetAwaiter().GetResult()!.Spec.Intervention.FlagTarget!.PriorValue;
 
-    private static string RepositoryRoot([CallerFilePath] string source = "") => VerifiedRepositoryRoot.Find(source);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

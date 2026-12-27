@@ -3,18 +3,8 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 public sealed class CallerFilePathRootSourceGuardTests
 {
-    private static readonly IReadOnlyDictionary<string, string> Exceptions =
-        new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierSplitFactParityTests.cs"] =
-                "Reads the baseline beside the source file compiled into the executing assembly."
-        };
-
-    private static readonly HashSet<string> ApprovedExceptionPaths =
-    [
-        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/GoalAcceptanceVerifierSplitFactParityTests.cs"
-    ];
-
+    // SourceFiles mirrors the pre-snapshot fixture inventory for SourceGuardSnapshotEquivalenceTests.
+    // The repository guard below scans every source, including these helper copies.
     private static readonly HashSet<string> HelperPaths =
     [
         "tests/Mcg.AgentOrchestrator.Core.Tests/VerifiedRepositoryRoot.cs",
@@ -27,37 +17,23 @@ public sealed class CallerFilePathRootSourceGuardTests
     {
         var repositoryRoot = VerifiedRepositoryRoot.Find();
         var snapshot = RepositorySourceSnapshotCache.Get(repositoryRoot);
-        var activeExceptions = new HashSet<string>(StringComparer.Ordinal);
         var violations = new List<string>();
         foreach (var project in new[]
                  {
                      "Mcg.AgentOrchestrator.Core.Tests",
-                     "Mcg.AgentOrchestrator.Infrastructure.Tests"
+                     "Mcg.AgentOrchestrator.Infrastructure.Tests",
+                     "Mcg.AgentOrchestrator.TestSupport"
                  })
         {
             var projectRoot = Path.Combine(repositoryRoot, "tests", project);
-            foreach (var path in SourceFiles(repositoryRoot, projectRoot))
+            foreach (var path in snapshot.EnumerateFiles(projectRoot)
+                         .Where(path => !SourceGuardFileFilter.CallerPathScan.Excludes(Path.GetRelativePath(repositoryRoot, path))))
             {
-                var relative = Path.GetRelativePath(repositoryRoot, path).Replace('\\', '/');
-                var methods = CallerPathMethods(snapshot.GetSyntaxTree(path));
-                if (Exceptions.ContainsKey(relative))
-                {
-                    if (methods.Count != 0)
-                        activeExceptions.Add(relative);
-                    continue;
-                }
-
-                violations.AddRange(methods.Where(method => !method.ToFullString().Contains("VerifiedRepositoryRoot.", StringComparison.Ordinal))
-                    .Select(method => $"{relative}: {method.Identifier.ValueText} bypasses VerifiedRepositoryRoot"));
+                foreach (var parameter in CallerPathParameters(snapshot.GetSyntaxTree(path)))
+                    violations.Add($"{Path.GetRelativePath(repositoryRoot, path)}: {parameter.Identifier.ValueText}");
             }
         }
 
-        Assert.All(Exceptions, entry =>
-        {
-            Assert.Contains(entry.Key, ApprovedExceptionPaths);
-            Assert.False(string.IsNullOrWhiteSpace(entry.Value));
-            Assert.Contains(entry.Key, activeExceptions);
-        });
         Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
     }
 
@@ -67,6 +43,20 @@ public sealed class CallerFilePathRootSourceGuardTests
         const string source = "using System.Runtime.CompilerServices; class Example { string Root([CallerFilePath] string path = \"\") => path; }";
         Assert.Single(CallerPathMethods(source));
         Assert.Empty(CallerPathMethods("class Example { string Text = \"[CallerFilePath] string path\"; }"));
+    }
+
+    [Xunit.Fact]
+    public void RejectsRoutedAndNonMethodParameters()
+    {
+        const string source = """
+            class Example([CallerFilePath] string first = "")
+            {
+                string Root([CallerFilePathAttribute] string second = "") => VerifiedRepositoryRoot.Find();
+                void Check() { void Local([System.Runtime.CompilerServices.CallerFilePath] string third = "") { } }
+            }
+            """;
+        Assert.Equal(new[] { "first", "second", "third" },
+            CallerPathParameters(source).Select(p => p.Identifier.ValueText));
     }
 
     [Xunit.Fact]
@@ -91,15 +81,28 @@ public sealed class CallerFilePathRootSourceGuardTests
 
     internal static IEnumerable<string> SourceFiles(string repositoryRoot, string projectRoot) =>
         RepositorySourceSnapshotCache.Get(repositoryRoot).EnumerateFiles(projectRoot)
-            .Where(path => !SourceGuardFileFilter.CallerPathScan.Excludes(Path.GetRelativePath(repositoryRoot, path)) &&
+            .Where(path => !SourceGuardFileFilter.CallerPathScan.Excludes(path) &&
                 !HelperPaths.Contains(Path.GetRelativePath(repositoryRoot, path).Replace('\\', '/')));
 
     internal static IReadOnlyList<MethodDeclarationSyntax> CallerPathMethods(Microsoft.CodeAnalysis.SyntaxTree tree) =>
-        tree.GetRoot().DescendantNodes()
-            .OfType<MethodDeclarationSyntax>()
-            .Where(method => method.ParameterList.Parameters.Any(parameter =>
-                parameter.AttributeLists.SelectMany(list => list.Attributes).Any(attribute =>
-                    attribute.Name.ToString().EndsWith("CallerFilePath", StringComparison.Ordinal) ||
-                    attribute.Name.ToString().EndsWith("CallerFilePathAttribute", StringComparison.Ordinal))))
-            .ToArray();
+        CallerPathParameters(tree).Select(parameter => parameter.Parent?.Parent)
+            .OfType<MethodDeclarationSyntax>().Distinct().ToArray();
+
+    private static IEnumerable<ParameterSyntax> CallerPathParameters(string source) =>
+        CallerPathParameters(CSharpSyntaxTree.ParseText(source));
+
+    private static IEnumerable<ParameterSyntax> CallerPathParameters(Microsoft.CodeAnalysis.SyntaxTree tree)
+    {
+        var root = tree.GetRoot();
+        var aliases = root.DescendantNodes().OfType<UsingDirectiveSyntax>()
+            .Where(directive => directive.Alias is not null && IsCallerPath(directive.Name))
+            .Select(directive => directive.Alias!.Name.Identifier.ValueText)
+            .ToHashSet(StringComparer.Ordinal);
+        return root.DescendantNodes().OfType<ParameterSyntax>()
+            .Where(parameter => parameter.AttributeLists.SelectMany(list => list.Attributes)
+                .Any(attribute => IsCallerPath(attribute.Name) || aliases.Contains(attribute.Name.ToString())));
+    }
+
+    private static bool IsCallerPath(NameSyntax? name) =>
+        name is not null && (name.GetLastToken().ValueText is "CallerFilePath" or "CallerFilePathAttribute");
 }

@@ -7,6 +7,94 @@ using Xunit;
 
 public sealed class OperatorIntentAnswerRouteTests
 {
+    [Fact]
+    public async Task Routed_answer_resolves_workspace_relative_operator_evidence()
+    {
+        using var harness = new Harness();
+        const string reference = "operator-evidence:evidence/route-proof.txt";
+        var directory = Directory.CreateDirectory(Path.Combine(harness.Workspace.RootDirectory, "evidence"));
+        byte[] proof = "route proof"u8.ToArray();
+        File.WriteAllBytes(Path.Combine(directory.FullName, "route-proof.txt"), proof);
+        var intent = await harness.Enqueue(OperatorIntentVerbs.Answer,
+            new AnswerOperatorIntentPayload(OperatorAnswerTargetKind.HumanInput, harness.Request.Id.Value,
+                harness.Goal.Id.Value, Harness.Guidance, OperatorActorKind.Human, ["receipt-1", reference],
+                RouteRole: "developer", WorkingDirectory: harness.Workspace.RootDirectory));
+
+        harness.Apply();
+
+        Assert.Equal(OperatorIntentStatus.Applied, (await harness.Intents.GetAsync(intent.Id))!.Status);
+        var route = await harness.Decisions.GetDecisionStateAsync($"adjudicate-{intent.Id}");
+        Assert.Equal(EffectReceiptStatus.Applied, route!.Effect!.Status);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(proof)).ToLowerInvariant();
+        Assert.Contains(new EvidenceManifestEntry(reference, hash), route.Receipt!.EvidenceHashes);
+    }
+
+    [Fact]
+    public async Task Routed_answer_rejects_missing_relative_operator_evidence_with_base_directory()
+    {
+        using var harness = new Harness();
+        var before = JsonSerializer.Serialize(harness.Kernel.ExportSnapshot());
+        var intent = await harness.Enqueue(OperatorIntentVerbs.Answer,
+            new AnswerOperatorIntentPayload(OperatorAnswerTargetKind.HumanInput, harness.Request.Id.Value,
+                harness.Goal.Id.Value, Harness.Guidance, OperatorActorKind.Human,
+                ["receipt-1", "operator-evidence:evidence/route-proof.txt"],
+                RouteRole: "developer", WorkingDirectory: harness.Workspace.RootDirectory));
+
+        Assert.False(harness.Coordinator.ExecutePending(harness.Kernel, harness.Goal).MutatedGoalState);
+
+        var rejected = await harness.Intents.GetAsync(intent.Id);
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected!.Status);
+        Assert.StartsWith("Rejected answer: evidence-reference-unresolved", rejected.Outcome);
+        Assert.Contains($"[base-directory: {harness.Workspace.RootDirectory}]", rejected.Outcome);
+        Assert.Equal(before, JsonSerializer.Serialize(harness.Kernel.ExportSnapshot()));
+        Assert.Null(await harness.Decisions.GetDecisionStateAsync($"answer-{intent.Id}"));
+        Assert.Null(await harness.Decisions.GetDecisionStateAsync($"adjudicate-{intent.Id}"));
+    }
+
+    [Fact]
+    public async Task Routed_answer_without_working_directory_preserves_unresolved_evidence_reason()
+    {
+        using var harness = new Harness();
+        var fileName = $"proof-{Guid.NewGuid():N}.txt";
+        File.WriteAllText(Path.Combine(harness.Workspace.RootDirectory, fileName), "route proof");
+        var intent = await harness.Enqueue(OperatorIntentVerbs.Answer,
+            new AnswerOperatorIntentPayload(OperatorAnswerTargetKind.HumanInput, harness.Request.Id.Value,
+                harness.Goal.Id.Value, Harness.Guidance, OperatorActorKind.Human,
+                ["receipt-1", $"operator-evidence:{fileName}"], RouteRole: "developer"));
+
+        Assert.False(harness.Coordinator.ExecutePending(harness.Kernel, harness.Goal).MutatedGoalState);
+
+        var rejected = await harness.Intents.GetAsync(intent.Id);
+        Assert.Equal(OperatorIntentStatus.Rejected, rejected!.Status);
+        Assert.Equal("Rejected answer: evidence-reference-unresolved", rejected.Outcome);
+    }
+
+    [Fact]
+    public async Task Cli_routed_answer_records_workspace_root_for_relative_evidence()
+    {
+        using var harness = new Harness();
+        const string reference = "operator-evidence:answer.txt";
+        var intent = await harness.CliAnswer(["--route", "developer", "--evidence", reference]);
+
+        using var json = JsonDocument.Parse(intent.PayloadJson);
+        Assert.Equal(harness.Workspace.RootDirectory, json.RootElement.GetProperty("workingDirectory").GetString());
+        var payload = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(intent.PayloadJson, OperatorIntentJson.Options)!;
+        Assert.Contains(reference, payload.EvidenceReferences!);
+
+        harness.Apply();
+        Assert.Equal(OperatorIntentStatus.Applied, (await harness.Intents.GetAsync(intent.Id))!.Status);
+    }
+
+    [Fact]
+    public void Answer_payload_without_working_directory_omits_field()
+    {
+        var payload = JsonSerializer.Deserialize<AnswerOperatorIntentPayload>(
+            """{"targetKind":2,"targetId":"request","goalId":"goal","text":"answer","actorKind":1}""",
+            OperatorIntentJson.Options)!;
+        Assert.Null(payload.WorkingDirectory);
+        Assert.DoesNotContain("\"workingDirectory\"", JsonSerializer.Serialize(payload, OperatorIntentJson.Options));
+    }
+
     [Theory]
     [InlineData(null, RetryCause.ContractClarification)]
     [InlineData("NewSourceFinding", RetryCause.NewSourceFinding)]

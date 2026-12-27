@@ -2,9 +2,7 @@ using System.Text.Json.Nodes;
 
 internal static class AcceptanceManifestTestDefaults
 {
-    public static string WithEngine(
-        string manifest,
-        [System.Runtime.CompilerServices.CallerFilePath] string sourceFilePath = "")
+    public static string WithEngine(string manifest)
     {
         var candidate = JsonNode.Parse(manifest)?.AsObject()
             ?? throw new InvalidOperationException("Expected acceptance manifest JSON object.");
@@ -13,22 +11,7 @@ internal static class AcceptanceManifestTestDefaults
             return candidate.ToJsonString();
         }
 
-        var hasVerifiedRoot = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot);
-        var directory = hasVerifiedRoot
-            ? new DirectoryInfo(verifiedRoot)
-            : new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)
-                ?? throw new DirectoryNotFoundException(
-                    $"Could not locate tracked acceptance manifest from source path '{sourceFilePath}'."));
-        while (!hasVerifiedRoot && directory is not null &&
-            !File.Exists(Path.Combine(directory.FullName, "config", "acceptance-manifest.json")))
-        {
-            directory = directory.Parent;
-        }
-
-        var trackedManifest = directory is not null
-            ? Path.Combine(directory.FullName, "config", "acceptance-manifest.json")
-            : throw new DirectoryNotFoundException(
-                $"Could not locate tracked acceptance manifest from source path '{sourceFilePath}'.");
+        var trackedManifest = Path.Combine(VerifiedRepositoryRoot.Find(), "config", "acceptance-manifest.json");
         var tracked = JsonNode.Parse(File.ReadAllText(trackedManifest))?.AsObject()
             ?? throw new InvalidOperationException("Expected tracked acceptance manifest JSON object.");
         var engine = tracked["engine"]?.DeepClone()?.AsObject()

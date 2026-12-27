@@ -754,26 +754,7 @@ public sealed class RepositoryChangeClassifierTests
         Assert.Contains(check.Command, argument => argument.Contains("AutoReviewRetryConvergenceBriefBuilderTests", StringComparison.Ordinal));
     }
 
-    private static string FindRepositoryRootFromSource(
-        [System.Runtime.CompilerServices.CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-        while (directory is not null)
-        {
-            var gitPath = Path.Combine(directory.FullName, ".git");
-            if (Directory.Exists(gitPath) || File.Exists(gitPath))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException("Repository root was not found from the test source path.");
-    }
+    private static string FindRepositoryRootFromSource() => VerifiedRepositoryRoot.Find();
 
     [Xunit.Fact(DisplayName = "RepositoryTestImpactPlanner_falls_back_to_full_infrastructure_tests_for_shared_infrastructure")]
     public void RepositoryTestImpactPlannerFallsBackToFullInfrastructureTestsForSharedInfrastructure()

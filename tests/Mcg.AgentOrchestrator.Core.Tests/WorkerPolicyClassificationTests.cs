@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -496,24 +495,5 @@ public sealed class WorkerPolicyClassificationTests
     private sealed record SourceUnit(string Section, bool IsHeading, string Text);
     private sealed record UnitClassification(string Id, string StartsWith, string Classification, string Reason);
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-        {
-            return verifiedRoot;
-        }
-
-        for (var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-             directory is not null;
-             directory = directory.Parent)
-        {
-            var gitPath = Path.Combine(directory.FullName, ".git");
-            if (Directory.Exists(gitPath) || File.Exists(gitPath))
-            {
-                return directory.FullName;
-            }
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate the repository from '{sourceFilePath}'.");
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

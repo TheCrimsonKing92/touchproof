@@ -10,6 +10,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
 [Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
+[LiveTreeStructural]
 public sealed class MtpTestRunnerScriptTests
 {
     private const string SandboxProject = "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj";
@@ -2663,10 +2664,7 @@ public sealed class MtpTestRunnerScriptTests
         return document.RootElement.Clone();
     }
 
-    internal static string RepositoryRoot([CallerFilePath] string sourceFile = "") =>
-        VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? verifiedRoot
-            : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourceFile)!, "..", ".."));
+    internal static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     internal sealed record ProcessResult(int ExitCode, string Stdout, string Stderr);
 

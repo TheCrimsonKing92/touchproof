@@ -372,10 +372,9 @@ public sealed class DispatchProcessHostTestsConductorSupervisorRealHandoff(Xunit
         SealClosure(destination);
     }
 
-    private static void SealClosure(string directory, [CallerFilePath] string sourceFile = "")
+    private static void SealClosure(string directory)
     {
-        var repositoryRoot = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? verifiedRoot : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourceFile)!, "..", ".."));
+        var repositoryRoot = VerifiedRepositoryRoot.Find();
         var resolver = Path.Combine(repositoryRoot, "scripts", "resolve-run-dir.ps1").Replace("'", "''");
         var folder = directory.Replace("'", "''");
         // Use the launcher's snapshot function so the real, handed-off supervisor

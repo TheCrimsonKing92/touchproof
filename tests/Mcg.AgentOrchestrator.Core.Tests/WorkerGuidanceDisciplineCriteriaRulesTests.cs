@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 public sealed class WorkerGuidanceDisciplineCriteriaRulesTests
 {
     private const string ScopeHeading = "## Declaring and forbidding file scopes";
@@ -58,30 +56,5 @@ public sealed class WorkerGuidanceDisciplineCriteriaRulesTests
         return indices[0];
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-        while (directory is not null)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, ".git")) ||
-                File.Exists(Path.Combine(directory.FullName, ".git")))
-            {
-                return directory.FullName;
-            }
-
-            if (File.Exists(Path.Combine(directory.FullName, "AGENTS.md")) &&
-                File.Exists(Path.Combine(directory.FullName, "CLAUDE.md")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException(
-            $"Could not locate repository root from source file path '{sourceFilePath}'.");
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

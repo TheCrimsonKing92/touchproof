@@ -1094,27 +1094,7 @@ public abstract class GoalWorktreeTestBase : HostCapacityBoundTestBase
         return true;
     }
 
-    private protected static string FindCurrentSourceRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(sourceFilePath))
-            ?? throw new DirectoryNotFoundException($"Could not resolve source directory from '{sourceFilePath}'."));
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "mcg-orchestrator.cmd")) &&
-                File.Exists(Path.Combine(directory.FullName, "scripts", "Start-OrchestratorCommand.ps1")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException(
-            $"Could not locate launcher source files from source file path '{sourceFilePath}'.");
-    }
+    private protected static string FindCurrentSourceRoot() => VerifiedRepositoryRoot.Find();
 
     private protected sealed class RecordingSandboxAclHelper : ISandboxAclHelper
     {

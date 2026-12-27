@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.Core;
 
@@ -100,22 +99,5 @@ public sealed class RepositoryChangeClassifierConductorRuntimePathsTests
         Assert.Equal(RepositoryChangeClassifier.ConductorSourceRoots.Order(StringComparer.OrdinalIgnoreCase), actual);
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        for (var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-             directory is not null;
-             directory = directory.Parent)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, ".git")) ||
-                File.Exists(Path.Combine(directory.FullName, ".git")))
-            {
-                return directory.FullName;
-            }
-        }
-
-        throw new DirectoryNotFoundException(sourceFilePath);
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

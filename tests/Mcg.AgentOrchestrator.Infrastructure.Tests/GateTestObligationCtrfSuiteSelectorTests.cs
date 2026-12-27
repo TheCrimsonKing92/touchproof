@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 
@@ -51,11 +50,9 @@ public sealed class GateTestObligationCtrfSuiteSelectorTests
         Assert.Equal([selector], result.Selectors);
     }
 
-    internal static string CopyFixture(string directory, [CallerFilePath] string sourceFile = "")
+    internal static string CopyFixture(string directory)
     {
-        var sourceDirectory = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root)
-            ? Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests")
-            : Path.GetDirectoryName(sourceFile)!;
+        var sourceDirectory = Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
         var destination = Path.Combine(directory, "busted-gate.ctrf.json");
         File.Copy(Path.Combine(sourceDirectory, "Fixtures", "GateCtrf", "busted-gate.ctrf.json"), destination);
         return destination;

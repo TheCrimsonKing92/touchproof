@@ -14,6 +14,6 @@ internal static class ManagedRebuildReceipt
             GateLoadSample.Unavailable("not-sampled")).CpuMilliseconds;
         // This lane owns builds inside its tests: its job CPU includes that test overhead.
         ledger.Record(worktree, new(now, goalId, "managed-rebuild", BuildReceipt.Digest(tree), [lane],
-            wall.TotalMilliseconds, cpu.Value, cpu.UnavailableReason, "none"));
+            wall.TotalMilliseconds, cpu.Value, cpu.UnavailableReason, "none", RefusalReason: "excluded:managed-rebuild-isolated"));
     }
 }

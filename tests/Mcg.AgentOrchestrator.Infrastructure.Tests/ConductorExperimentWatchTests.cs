@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -400,7 +399,7 @@ public sealed class ConductorExperimentWatchTests(ITestOutputHelper output) : Co
         });
     }
 
-    private static string RepositoryRoot([CallerFilePath] string source = "") => VerifiedRepositoryRoot.Find(source);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
     private static string Key(ExperimentRecord record, string trigger) => $"{Prefix}{record.Id}:{trigger}";
     private static ExperimentSpec Spec() => new("A shorter brief reduces rounds per landing",
         new(ExperimentInterventionKind.BriefOrPromptChange, "Remove repeated preamble"),

@@ -485,8 +485,7 @@ public sealed class AcceptanceExecutionCacheIsolatedBuildTests(ITestOutputHelper
         }
     }
 
-    private static string RepositoryRoot([CallerFilePath] string source = "") =>
-        VerifiedRepositoryRoot.Resolve(source, Environment.GetEnvironmentVariable);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     public void Dispose()
     {

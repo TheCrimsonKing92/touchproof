@@ -7,6 +7,7 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection(TestCollections.ProcessSpawning)]
 [Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
+[LiveTreeStructural]
 public sealed class ProcessTreeGuiSuppressionTests
 {
     [Fact(DisplayName = "Error_mode_only_spawn_suppresses_child_error_dialogs_without_hidden_console_attachment")]
@@ -554,24 +555,7 @@ public sealed class ProcessTreeGuiSuppressionTests
         CreateNoWindow = true
     };
 
-    private static string FindRepoRoot([System.Runtime.CompilerServices.CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath) ?? AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "Mcg.AgentOrchestrator.sln")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new InvalidOperationException("Could not locate repository root.");
-    }
+    private static string FindRepoRoot() => VerifiedRepositoryRoot.Find();
 
     private static class WindowsProbe
     {

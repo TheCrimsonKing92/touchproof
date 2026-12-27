@@ -11,12 +11,7 @@ internal static class FailureClusterFixtureData
 
     internal static string FilePath(string name) => Path.Combine(FixtureDirectory(), name);
 
-    private static string FixtureDirectory([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root))
-            return Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "Fixtures", "FailureClusters");
-        return Path.Combine(Path.GetDirectoryName(sourceFilePath)!, "Fixtures", "FailureClusters");
-    }
+    private static string FixtureDirectory() => Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "Fixtures", "FailureClusters");
 
     internal static FailureClusterInputs Read() => new(ReadGoals("goal-events.jsonl"),
         ReadLines("conduct-events.jsonl", e => new FailureClusterConductEvent(

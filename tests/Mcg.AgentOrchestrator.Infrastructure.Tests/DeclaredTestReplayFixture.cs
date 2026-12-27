@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -11,11 +10,9 @@ internal sealed class DeclaredTestReplayFixture : IDisposable
     internal string Path { get; }
     internal const string SourceId = "declared-replay";
 
-    internal DeclaredTestReplayFixture([CallerFilePath] string source = "")
+    internal DeclaredTestReplayFixture()
     {
-        var root = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verified)
-            ? System.IO.Path.Combine(verified, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests")
-            : System.IO.Path.GetDirectoryName(source)!;
+        var root = System.IO.Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
         var directory = System.IO.Path.Combine(Gate.OrchestratorDirectory, "acceptance-gate-attempts", Gate.Goal.Id.Value);
         Directory.CreateDirectory(directory);
         Path = System.IO.Path.Combine(directory, "declared.ctrf.json");

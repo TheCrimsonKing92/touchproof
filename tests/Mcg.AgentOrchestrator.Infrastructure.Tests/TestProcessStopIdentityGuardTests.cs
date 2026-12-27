@@ -37,11 +37,9 @@ public sealed class TestProcessStopIdentityGuardTests
             string.Join(", ", offenders.Except(ExistingExceptions)));
     }
 
-    private static HashSet<string> FindOffenders([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
+    private static HashSet<string> FindOffenders()
     {
-        var root = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? Path.Combine(verifiedRoot, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests")
-            : Path.GetDirectoryName(thisFile)!;
+        var root = Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
         var offenders = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
         {

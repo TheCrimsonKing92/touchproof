@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core.Conductor;
@@ -164,5 +163,5 @@ public sealed class BuildGcEnvironmentPolicyTests
         Assert.Equal(0, policy.BuildGcHeapCount);
     }
 
-    private static string RepositoryRoot([CallerFilePath] string source = "") => VerifiedRepositoryRoot.Find(source);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

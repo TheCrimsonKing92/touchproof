@@ -59,17 +59,20 @@ internal static class TreeBuildOutputIdentityResolver
             arguments[2].StartsWith('-') || arguments[2].StartsWith('@'))
             return TreeBuildOutputIdentityResolution.Refused(IdentityBuildArgumentsShape);
         var target = Path.GetFullPath(arguments[2], worktree);
+        var relativeTarget = Path.GetRelativePath(worktree, target).Replace('\\', '/');
+        if (Path.IsPathRooted(relativeTarget) || relativeTarget.StartsWith("..", StringComparison.Ordinal))
+            return TreeBuildOutputIdentityResolution.Refused("not-attempted:identity-target-outside-worktree");
         if (!File.Exists(target)) return TreeBuildOutputIdentityResolution.Refused(IdentityTargetMissing);
         var properties = DotnetBaseBuildCacheIdentityResolver.EvaluationArguments(buildArguments, environment.Arguments);
         if (properties is null) return TreeBuildOutputIdentityResolution.Refused(IdentityEvaluationArguments);
 
-        // Only relocate the output-root argument. All other effective values stay in their original order.
+        // Relocate only the target and the artifacts root. Preserve all other arguments.
         var artifactSwitch = Array.IndexOf(arguments, "--artifacts-path");
         if (artifactSwitch < 3 || artifactSwitch >= arguments.Length - 1 ||
             arguments[artifactSwitch + 1] != environment.ArtifactsPath ||
             Array.LastIndexOf(arguments, "--artifacts-path") != artifactSwitch)
             return TreeBuildOutputIdentityResolution.Refused(IdentityArtifactsPathSwitch);
-        arguments[2] = target;
+        arguments[2] = relativeTarget;
         arguments[artifactSwitch + 1] = "<artifacts>";
 
         using var overallDeadline = new CancellationTokenSource(deadline ?? TimeSpan.FromSeconds(30));

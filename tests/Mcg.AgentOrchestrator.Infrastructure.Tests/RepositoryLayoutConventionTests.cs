@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 public sealed class RepositoryLayoutConventionTests
 {
     [Fact]
@@ -133,9 +131,9 @@ public sealed class RepositoryLayoutConventionTests
         Assert.Equal("ambient-repository-root-resolution", violation.Rule);
         Assert.Contains(ambientRoot, violation.Message, StringComparison.Ordinal);
         Assert.Contains("FindRepositoryRoot", violation.Message, StringComparison.Ordinal);
-        Assert.Contains("[CallerFilePath]", violation.Message, StringComparison.Ordinal);
+        Assert.Contains("VerifiedRepositoryRoot.Find()", violation.Message, StringComparison.Ordinal);
         Assert.Contains(
-            "tests/Mcg.AgentOrchestrator.Core.Tests/AgentHarnessDocsDriftTests.cs",
+            "tests/Mcg.AgentOrchestrator.TestSupport/VerifiedRepositoryRoot.cs",
             violation.Message,
             StringComparison.Ordinal);
     }
@@ -164,32 +162,15 @@ public sealed class RepositoryLayoutConventionTests
     }
 
     [Fact]
-    public void CallerFilePathRepositoryRootResolutionPasses()
+    public void ExplicitRepositoryRootResolutionPasses()
     {
         using var fixture = RepositoryFixture.Create();
         fixture.Write(
-            "tests/Synthetic/CallerFilePathRepositoryRootTests.cs",
+            "tests/Synthetic/ExplicitRepositoryRootTests.cs",
             """
-            using System.Runtime.CompilerServices;
-
-            public sealed class CallerFilePathRepositoryRootTests
+            public sealed class ExplicitRepositoryRootTests
             {
-                private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-                {
-                    var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-                    while (directory is not null)
-                    {
-                        if (Directory.Exists(Path.Combine(directory.FullName, ".git")) ||
-                            File.Exists(Path.Combine(directory.FullName, ".git")))
-                        {
-                            return directory.FullName;
-                        }
-
-                        directory = directory.Parent;
-                    }
-
-                    throw new DirectoryNotFoundException();
-                }
+                private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
             }
             """);
 
@@ -204,10 +185,7 @@ public sealed class RepositoryLayoutConventionTests
             string.Join(Environment.NewLine, violations.Select(violation => violation.Message)));
     }
 
-    private static string RepositoryRoot([CallerFilePath] string sourcePath = "") =>
-        VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? verifiedRoot
-            : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourcePath)!, "..", ".."));
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     private sealed class RepositoryFixture : IDisposable
     {

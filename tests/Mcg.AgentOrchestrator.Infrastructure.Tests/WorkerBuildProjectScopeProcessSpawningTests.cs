@@ -181,6 +181,5 @@ public sealed class WorkerBuildProjectScopeProcessSpawningTests
         Assert.Contains(mutateMetadata ? "scope identity changed" : "worktree identity changed", result.Stdout, StringComparison.Ordinal);
     }
 
-    private static string RepositoryRoot([CallerFilePath] string sourcePath = "") =>
-        VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root) ? root : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourcePath)!, "..", ".."));
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

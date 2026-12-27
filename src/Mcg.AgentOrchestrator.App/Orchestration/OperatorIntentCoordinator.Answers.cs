@@ -94,10 +94,16 @@ internal sealed partial class OperatorIntentCoordinator
             developer = goal.Tasks.LastOrDefault(task => task.RequiredRole == AgentRole.Developer)
                 ?? throw new KeyNotFoundException($"Developer task was not found for goal '{goal.Id.Value}'.");
             route = new AdjudicateOperatorIntentPayload("route", payload.Text, payload.EvidenceReferences ?? [],
-                0, string.Empty, payload.RouteCause ?? nameof(RetryCause.ContractClarification));
+                0, payload.WorkingDirectory ?? string.Empty, payload.RouteCause ?? nameof(RetryCause.ContractClarification));
             var reason = (_adjudication ?? throw new InvalidOperationException("Operator adjudication is not configured."))
                 .RouteRejection(goal, developer, intent, route, _utcNow());
-            if (reason is not null) throw new InvalidOperationException(reason);
+            if (reason is not null)
+            {
+                if (payload.WorkingDirectory is { } baseDirectory &&
+                    reason.StartsWith("evidence-reference-unresolved", StringComparison.Ordinal))
+                    reason += $" [base-directory: {baseDirectory}]";
+                throw new InvalidOperationException(reason);
+            }
         }
         var priorDecision = decisions.GetDecisionStateAsync($"answer-{intent.Id}").GetAwaiter().GetResult();
         var targetRequest = payload.TargetKind == OperatorAnswerTargetKind.HumanInput
