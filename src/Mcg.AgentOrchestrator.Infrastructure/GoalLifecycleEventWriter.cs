@@ -53,6 +53,10 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
         _committed = committed;
     }
 
+    // The dispatch gate forwards committed notifications through the interface.
+    // The repository already published those entries with the checkpoint.
+    void IGoalLifecycleEventWriter.AppendTimelineEvent(ProgressEvent progressEvent) { }
+
     // Compatibility for test fixtures that construct an isolated log.
     public void AppendTimelineEvent(ProgressEvent progressEvent) =>
         Append(progressEvent.GoalId, GoalEventsJournal.ToLifecycleEventType(progressEvent.Kind),

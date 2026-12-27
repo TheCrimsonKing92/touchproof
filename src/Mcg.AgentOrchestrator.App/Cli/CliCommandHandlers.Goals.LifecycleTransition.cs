@@ -33,6 +33,7 @@ internal static partial class CliCommandHandlers
         int? ResolvedHumanWaits = null,
         IReadOnlyList<ProgressEvent>? ClosureEvents = null)
     {
+        internal Action? DeliverTimeline { get; set; }
         internal bool ShouldSave => Disposition is
             GoalLifecycleTransitionDisposition.Applied or
             GoalLifecycleTransitionDisposition.AppliedWithLiveDispatches;
@@ -135,8 +136,7 @@ internal static partial class CliCommandHandlers
         }
     }
 
-    internal static void AppendCommittedLifecycleEvent(
-        GoalLifecycleTransitionOutcome outcome,
+    internal static void AppendCommittedLifecycleEvent(GoalLifecycleTransitionOutcome outcome,
         OrchestratorWorkspace workspace,
         GoalStatus committedStatus) =>
         LifecycleProjection.Append(outcome, workspace, committedStatus);

@@ -3842,8 +3842,11 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
             }
 
             var updatedAt = DateTimeOffset.UtcNow.ToString("O");
+            var register = snapshot.RegisterCommittedProjection;
+            var deliveryId = register is null ? null : Guid.NewGuid().ToString("N");
             telemetry.AddWrite(await UpsertGoalRowAsync(conn, snapshot, updatedAt,
-                versionSql: "$version", terminalGoals, cancellationToken, currentVersion + 1));
+                versionSql: "$version", terminalGoals, cancellationToken, currentVersion + 1,
+                outboxMessages: outboxMessages, deliveryId: deliveryId));
             telemetry.AddWrite(await UpsertModelFitHistoryRowsAsync(conn, snapshot, cancellationToken));
             if (humanInputRequests is not null)
             {
@@ -3873,7 +3876,12 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
                     await InsertOutboxMessageAsync(conn, message, cancellationToken);
             }
             beforeCommit?.Invoke();
-            await CommitTimelineAsync(conn, cancellationToken);
+            await CommitTimelineAsync(conn, cancellationToken, deferProjection: register is not null);
+            register?.Invoke(() =>
+            {
+                using var delivery = OpenConnection();
+                DrainTimeline(delivery, deliveryId);
+            });
             telemetry.Emit("commit");
         }
         catch (Exception ex)
@@ -3914,7 +3922,9 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         Dictionary<string, GoalStatus> terminalGoals,
         CancellationToken cancellationToken,
         int? version = null,
-        bool skipUnchanged = false)
+        bool skipUnchanged = false,
+        IReadOnlyList<OrchestratorStateOutboxMessage>? outboxMessages = null,
+        string? deliveryId = null)
     {
         if (goal.IsMetadataOnly)
         {
@@ -3932,7 +3942,7 @@ public sealed partial class SqliteOrchestratorStateRepository : IOrchestratorSta
         var timelineStore = new GoalTimelineStore(SerializerOptions);
         var (preparedGoal, additions) = await timelineStore.PrepareAsync(conn, goal, cancellationToken);
         goal = preparedGoal;
-        await QueueTimelineAsync(conn, additions, goal.AcknowledgeTimeline, cancellationToken);
+        await QueueTimelineAsync(conn, additions, goal.AcknowledgeTimeline, cancellationToken, outboxMessages, deliveryId);
         var timeline = await timelineStore.WriteAsync(conn, goal, cancellationToken);
         using var measurement = GoalSnapshotByteAccounting.PrepareWriteMeasurement();
         var prepared = TaskHistoryStore.PrepareWrite(goal, timeline.MarkerCount, measurement);

@@ -11,6 +11,7 @@ public sealed class GoalTimelineUnitWriteSourceGuardTests
     [InlineData("GoalEventsJournal.AddProgressFields(entry, obj);")]
     [InlineData("var forged = new { progressKind = entry.Kind };")]
     [InlineData("GoalEventsJournal.Deliver(directory, entry, id);")]
+    [InlineData("GoalEventsJournal.Deliver(workspace.GoalLifecycleEventsDirectory, payload.Event, message.Id);")]
     [InlineData("GoalEventsJournal.Append(path, line);")]
     [InlineData("var other = new GoalTimelineStore(options); other.WriteAsync(db, goal, token);")]
     [InlineData("QueueTimelineAsync(db, batch, acknowledge, token);")]
@@ -67,7 +68,7 @@ public sealed class GoalTimelineUnitWriteSourceGuardTests
                 var target = call.Expression.GetLastToken().ValueText;
                 var receiver = (call.Expression as MemberAccessExpressionSyntax)?.Expression;
                 var forwardsTimeline = path == "Mcg.AgentOrchestrator.App/Orchestration/CriticalDispatchLifecycleEventGate.cs" &&
-                    name is "Release" or "EndHold" or "AppendTimelineEvent" && receiver?.ToString() == "inner";
+                    name is "Release" or "EndHold" or "ObserveTimelineAppend" && receiver?.ToString() == "inner";
                 if (target == "AppendTimelineEvent" && !forwardsTimeline ||
                     target == "Append" && receiver?.GetLastToken().ValueText == "GoalEventsJournal" &&
                         !(path == "Mcg.AgentOrchestrator.Infrastructure/GoalLifecycleEventWriter.cs" && name == "Append") ||
@@ -75,7 +76,8 @@ public sealed class GoalTimelineUnitWriteSourceGuardTests
                         !(path == persistence + "GoalEventsJournal.cs" && name == "Deliver") &&
                         !(path == "Mcg.AgentOrchestrator.Infrastructure/GoalLifecycleEventWriter.cs" && name == "AppendTimelineEvent") ||
                     target is "Deliver" && call.Expression.ToString().Contains("GoalEventsJournal", StringComparison.Ordinal) &&
-                        !(path == persistence + "SqliteOrchestratorStateRepository.Timeline.cs" && name == "DrainTimeline") ||
+                        !(path == persistence + "SqliteOrchestratorStateRepository.Timeline.cs" && name == "DrainTimeline") &&
+                        !(path == "Mcg.AgentOrchestrator.App/Cli/GoalLifecycleEventOutbox.cs" && name == "AppendForMessage") ||
                     target is "QueueTimelineAsync" && !isSave ||
                     target is "WriteAsync" && !isSave &&
                         (stores.Contains(receiver?.GetLastToken().ValueText ?? "") ||

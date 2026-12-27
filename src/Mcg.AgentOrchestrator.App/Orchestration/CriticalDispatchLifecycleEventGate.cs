@@ -6,7 +6,8 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 /// Holds conductor dispatch projections until their critical snapshot checkpoint commits.
 /// Other lifecycle events retain their existing emission points.
 /// </summary>
-internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWriter inner) : IGoalLifecycleEventWriter
+internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWriter inner)
+    : IGoalLifecycleEventWriter, ITimelineAppendObserver
 {
     private readonly object _sync = new();
     private readonly Dictionary<GoalId, DispatchHold> _holds = [];
@@ -54,7 +55,12 @@ internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWrit
         lock (_sync)
         {
             if (_holds.TryGetValue(goalId, out var hold))
+            {
+                var goal = hold.Kernel.Goals.FirstOrDefault(current => current.Id == goalId);
+                foreach (var entry in hold.Pending)
+                    goal?.RemoveStagedProgress(entry);
                 hold.Pending.Clear();
+            }
         }
     }
 
@@ -70,6 +76,13 @@ internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWrit
             var goal = hold.Kernel.Goals.FirstOrDefault(goal => goal.Id == hold.GoalId);
             foreach (var entry in hold.Pending)
             {
+                // A rebase carries unsaved records by reference. A speculative dispatch
+                // carried into a replacement aggregate did not survive the checkpoint.
+                if (goal is not null && goal != hold.Original && goal.PendingTimeline.Any(item => ReferenceEquals(item, entry)))
+                {
+                    goal.RemoveStagedProgress(entry);
+                    continue;
+                }
                 if (goal?.Timeline.Any(current =>
                     current.Kind == entry.Kind && current.OccurredAt == entry.OccurredAt &&
                     current.TaskId == entry.TaskId && current.Message == entry.Message) == true)
@@ -78,7 +91,9 @@ internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWrit
         }
     }
 
-    public void AppendTimelineEvent(ProgressEvent progressEvent)
+    public void AppendTimelineEvent(ProgressEvent progressEvent) => ObserveTimelineAppend(progressEvent);
+
+    public void ObserveTimelineAppend(ProgressEvent progressEvent)
     {
         lock (_sync)
         {
@@ -120,6 +135,7 @@ internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWrit
     {
         internal GoalId GoalId { get; } = goalId;
         internal AgentOrchestratorKernel Kernel { get; } = kernel;
+        internal Goal Original { get; } = kernel.GetGoal(goalId);
         internal List<ProgressEvent> Pending { get; } = [];
         private int _disposed;
 

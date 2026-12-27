@@ -19,12 +19,13 @@ internal static class GoalLifecycleEventOutbox
     internal static OrchestratorStateOutboxMessage CreateMessage(ProgressEvent progressEvent) =>
         new(Guid.NewGuid().ToString("N"), Kind,
             JsonSerializer.Serialize(new Payload(progressEvent.GoalId.Value,
-                progressEvent.Kind.ToString(), progressEvent), JsonOptions), DateTimeOffset.UtcNow);
+                progressEvent.Kind.ToString(), progressEvent), JsonOptions), DateTimeOffset.UtcNow)
+        { TimelineEntry = progressEvent };
 
     internal static void AppendForMessage(OrchestratorWorkspace workspace, OrchestratorStateOutboxMessage message)
     {
-        // Previously queued projections already have a committed timeline.
-        _ = Deserialize(message);
+        var payload = Deserialize(message);
+        GoalEventsJournal.Deliver(workspace.GoalLifecycleEventsDirectory, payload.Event, message.Id);
     }
 
     internal static async Task<OrchestratorStateOutboxProcessingResult> Process(
@@ -77,7 +78,18 @@ internal static class LifecycleProjection
         outcome.ClosureEvents ?? (outcome.CommittedTimelineEvent is { } entry ? [entry] : []);
 
     internal static void Append(CliCommandHandlers.GoalLifecycleTransitionOutcome outcome,
-        OrchestratorWorkspace workspace, GoalStatus committedStatus) { }
+        OrchestratorWorkspace workspace, GoalStatus committedStatus)
+    {
+        try
+        {
+            outcome.DeliverTimeline?.Invoke();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new CliCommandHandlers.GoalLifecycleProjectionException(
+                $"Goal '{outcome.GoalId.Value[..8]}' is committed {committedStatus}, but lifecycle event projection failed: {ex.Message}", ex);
+        }
+    }
 }
 
 internal static class GoalLifecycleBatch
@@ -101,6 +113,9 @@ internal static class GoalLifecycleBatch
     internal static IReadOnlyList<OrchestratorStateOutboxMessage> Messages(
         CliCommandHandlers.GoalLifecycleTransitionOutcome outcome)
     {
-        return [];
+        if (!outcome.ShouldSave) return [];
+        var start = DateTimeOffset.UtcNow;
+        return LifecycleProjection.Events(outcome).Select((entry, index) =>
+            GoalLifecycleEventOutbox.CreateMessage(entry) with { CreatedAt = start.AddTicks(index) }).ToArray();
     }
 }
