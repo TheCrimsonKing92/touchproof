@@ -13,7 +13,8 @@ internal enum ConductorStewardTriggerKind
     DeveloperReviewerFindingNoCommit,
     ReviewerOrTesterBlockerWithAnswer,
     VerifyingWithoutLiveGate,
-    DeveloperMainDriftConflict
+    DeveloperMainDriftConflict,
+    AcceptanceApparatusGateFailure
 }
 
 internal sealed record ConductorStewardTrigger(
@@ -36,6 +37,7 @@ internal sealed record ConductorStewardTrigger(
         ConductorStewardTriggerKind.ReviewerOrTesterBlockerWithAnswer => "F",
         ConductorStewardTriggerKind.VerifyingWithoutLiveGate => "G",
         ConductorStewardTriggerKind.DeveloperMainDriftConflict => ConductorStewardMainDriftDetector.CaseLetter,
+        ConductorStewardTriggerKind.AcceptanceApparatusGateFailure => ConductorStewardApparatusGateDetector.CaseLetter,
         _ => "C"
     };
 
@@ -48,7 +50,8 @@ internal sealed partial class ConductorStewardTriggerDetector(
     Func<Goal, IReadOnlyList<string>>? acceptanceTrxPaths = null,
     ConductorStewardCaseDSources? caseDSources = null,
     ConductorStewardAnsweredBlockerDetector? answeredBlockers = null,
-    ConductorStewardMainDriftDetector? mainDrift = null)
+    ConductorStewardMainDriftDetector? mainDrift = null,
+    ConductorStewardApparatusGateDetector? apparatusGate = null)
 {
     private const string GuardName = "AcceptanceGateEngine_disabled_collections_spanning_lanes_share_an_exclusive_resource";
     private static readonly Regex OffendingClass = new(
@@ -97,13 +100,16 @@ internal sealed partial class ConductorStewardTriggerDetector(
             }
         }
 
+        // An existing case C may already own the failure even when this tick skips its TRX inspection.
+        var guardAlreadyObserved = false;
         if (goal.Status == GoalStatus.AcceptanceFailed && goal.LatestAcceptanceFailure is { } failure &&
             !string.IsNullOrWhiteSpace(failure.BranchHeadSha))
         {
             var developer = goal.Tasks.LastOrDefault(task => task.RequiredRole == AgentRole.Developer);
-            if (developer is not null &&
-                (needsInspection?.Invoke(ConductorStewardTriggerKind.AcceptanceCollectionGuardClass,
-                    developer.Id.Value, failure.BranchHeadSha!) ?? true))
+            guardAlreadyObserved = developer is not null &&
+                needsInspection?.Invoke(ConductorStewardTriggerKind.AcceptanceCollectionGuardClass,
+                    developer.Id.Value, failure.BranchHeadSha!) == false;
+            if (developer is not null && !guardAlreadyObserved)
             {
                 var sources = (failure.CheckAttributions ?? [])
                     .Select(attribution => (Evidence: $"{attribution.CheckName}: {attribution.Evidence}", TrxPath: (string?)null))
@@ -141,6 +147,9 @@ internal sealed partial class ConductorStewardTriggerDetector(
         DetectCaseE(goal, needsInspection, result);
         if (answeredBlockers is not null) result.AddRange(answeredBlockers.Detect(goal, needsInspection));
         if (mainDrift?.Detect(goal, needsInspection) is { } drift) result.Add(drift);
+        if (!guardAlreadyObserved && !result.Any(t => t.Kind == ConductorStewardTriggerKind.AcceptanceCollectionGuardClass) &&
+            apparatusGate?.Detect(goal) is { } gate)
+            result.Add(gate);
         return result;
     }
 

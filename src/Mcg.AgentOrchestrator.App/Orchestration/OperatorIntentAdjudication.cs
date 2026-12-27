@@ -246,7 +246,8 @@ internal sealed class OperatorIntentAdjudication(
         stewardClose = intent.AuthenticationAssurance == StewardAssurance && shape == "close" &&
             AdmitsStewardClose(goal, task, payload);
         stewardRegate = intent.AuthenticationAssurance == StewardAssurance && shape == "reopen-regate" &&
-            ConductorStewardCaseG.Admits(goal, task, payload, now);
+            (ConductorStewardCaseG.Admits(goal, task, payload, now) ||
+             ConductorStewardApparatusGateDetector.Admits(goal, payload));
         var conductorRegate = stewardRegate && ConductorStewardCaseG.IsConductorRegate(intent) &&
             ResolveHead(goal.Id) is { Length: > 0 } head &&
             string.Equals(payload.Precedent, $"{ConductorStewardCaseG.ConductorPrecedentPrefix}{head}",
@@ -258,7 +259,9 @@ internal sealed class OperatorIntentAdjudication(
             !conductorRegate &&
             (intent.ActorKind != OperatorActorKind.Agent || intent.Actor != "steward" ||
              intent.Channel != "conductor-steward" ||
-             !(stewardClose || legacyRegate || shape == "route" &&
+             !(stewardClose || legacyRegate ||
+               stewardRegate && ConductorStewardApparatusGateDetector.Admits(goal, payload) ||
+               shape == "route" &&
                (driftRoute || retryCause is (RetryCause.NewTestFinding or RetryCause.ContractClarification)) &&
                (!caseE || ConductorStewardCaseEAdmission.AdmitsReviewerRetry(goal, task, payload, ResolveHead(goal.Id))))))
             reason = "steward-capability-boundary";

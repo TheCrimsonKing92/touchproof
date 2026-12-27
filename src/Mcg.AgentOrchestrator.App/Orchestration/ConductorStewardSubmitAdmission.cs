@@ -17,7 +17,8 @@ internal static class ConductorStewardSubmitAdmission
             return "goal-not-live";
         }
         if (AdjudicationPrecondition.IsStale(payload, goal, task)) return "stale-precondition";
-        return ConductorStewardCaseG.Admits(goal, task, payload, now)
+        return ConductorStewardCaseG.Admits(goal, task, payload, now) ||
+            ConductorStewardApparatusGateDetector.Admits(goal, payload)
             ? null : "steward-capability-boundary";
     }
 }
