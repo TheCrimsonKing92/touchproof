@@ -91,13 +91,14 @@ internal static class AuthorBriefDraftLiveMeasurementCheck
             return false;
 
         // A command argument can select a sample, but cannot supply the acceptance bar.
-        var command = Regex.Match(body,
+        var commands = Regex.Matches(body,
             @"`[\w./\\:-]+ +[^`]+`|\b(?:run|runs|re-?run|executes?) +[\w./\\:-]+ +(?:[\w-]+ +)*--?[\w-]+", Options);
-        if (!command.Success)
+        if (commands.Count == 0)
             return false;
         var prose = Regex.Replace(body, @"`[^`]* [^`]*`|--[\w-]+=\S+", " ");
         var bars = Regex.Split(prose, @"(?<=[.!?;]) +").Where(part => NumericBar.IsMatch(part)).ToArray();
-        return bars.Length > 0 && counts.Any(sentence => AddressesMeasurement(sentence, command.Value, bars));
+        return bars.Length > 0 && commands.Any(command =>
+            counts.Any(sentence => AddressesMeasurement(sentence, command.Value, bars)));
     }
 
     private static bool AddressesMeasurement(string sentence, string command, string[] bars)

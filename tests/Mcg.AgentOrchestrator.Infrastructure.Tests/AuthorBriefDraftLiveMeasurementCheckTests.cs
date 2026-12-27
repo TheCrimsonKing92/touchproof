@@ -42,6 +42,15 @@ public sealed class AuthorBriefDraftLiveMeasurementCheckTests
     public void Run_OperatorOwnedLiveRerunCriterion_Passes() =>
         Assert.True(Check(Brief(extra: $"6. {Command}\n   {Bar}\n   {Owner}")).Passed);
 
+    [Theory]
+    [InlineData("Build with `dotnet build -c Release`")]
+    [InlineData("Run the candidate build with --configuration Release")]
+    public void Run_LiveReportAfterBuildCommand_Passes(string build)
+    {
+        var criterion = $"6. {build}, then run `orchestrator gate-stats landings --last 30` against live ledgers. {Bar} {Owner}";
+        Assert.True(Check(Brief(extra: criterion)).Passed);
+    }
+
     [Fact]
     public void Run_OperatorCriterionWithoutNumericBar_Fails() =>
         Assert.False(Check(Brief(extra: $"6. {Command} {Count} {Owner}")).Passed);
