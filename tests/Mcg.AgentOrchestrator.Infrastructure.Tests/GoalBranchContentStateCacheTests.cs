@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: each test owns its cache and uses no I/O or shared state.
 public sealed class GoalBranchContentStateCacheTests

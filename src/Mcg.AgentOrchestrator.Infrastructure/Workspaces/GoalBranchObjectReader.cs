@@ -4,9 +4,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using Mcg.AgentOrchestrator.Core;
-using Mcg.AgentOrchestrator.Infrastructure;
 
-namespace Mcg.AgentOrchestrator.App.Orchestration;
+namespace Mcg.AgentOrchestrator.Infrastructure;
 
 // One immutable fact snapshot owns the object memo and the cat-file session.
 internal sealed class GoalBranchObjectReader(string executionDirectory, Func<string, string, byte[]>? readStoredObject = null) : IDisposable

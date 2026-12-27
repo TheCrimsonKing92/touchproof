@@ -4,15 +4,6 @@ using Mcg.AgentOrchestrator.Infrastructure;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-internal enum GoalBranchContentState
-{
-    NotChecked,
-    NoCommitsAhead,
-    EquivalentToMain,
-    AbsentFromMain,
-    Inconclusive
-}
-
 internal sealed record GoalBranchFacts(
     bool IsAcceptedOrVerifiedGitGoal,
     bool IsCompletedGitGoal,

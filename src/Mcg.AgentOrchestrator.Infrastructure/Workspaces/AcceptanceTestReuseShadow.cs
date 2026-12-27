@@ -39,10 +39,18 @@ internal sealed class AcceptanceTestReuseShadow
         string worktreePath, string mainSha, string verifyingCommitSha)
     {
         // NUL delimiters preserve git paths containing spaces, quotes, or line breaks.
-        var result = GitCli.Run(worktreePath, "diff", "--name-only", "-z", mainSha, verifyingCommitSha, "--");
-        if (!result.Succeeded || result.DrainTimedOut)
-            throw new IOException($"git diff failed: exit={result.ExitCode}, drain_timeout={result.DrainTimedOut}");
-        return result.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        var answer = CommitPairChangedPathsReader.ReadOrLaunch(worktreePath, mainSha, verifyingCommitSha,
+            CommitPairRenameHandling.Default, CommitPairListingFormat.Nul,
+            () => GitCli.Run(worktreePath, "diff", "--name-only", "-z", mainSha, verifyingCommitSha, "--"));
+        var paths = answer.Paths;
+        if (paths is null)
+        {
+            var result = answer.Git!.Value;
+            if (!result.Succeeded || result.DrainTimedOut)
+                throw new IOException($"git diff failed: exit={result.ExitCode}, drain_timeout={result.DrainTimedOut}");
+            paths = result.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        }
+        return paths
             .Select(path => path.Replace('\\', '/')).Distinct(StringComparer.Ordinal).ToArray();
     }
 
