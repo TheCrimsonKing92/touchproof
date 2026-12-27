@@ -123,6 +123,7 @@ internal static class AuthorBriefDraftChecks
             AuthorBriefDraftSwitchEnablingPathCheck.Run(markdown),
             .. AuthorBriefDraftRuntimeRecordRealismCheck.ApplicableChecks(markdown),
             CostGoalOutcomeMetric.Check(markdown, costGoal),
+            AuthorBriefDraftLiveMeasurementCheck.Run(markdown, costGoal),
             NewTestClassNamedCheck.Run(markdown),
             AuthorBriefDraftScopeGapCheck.Run(markdown, mainHead, repository)
         ];
