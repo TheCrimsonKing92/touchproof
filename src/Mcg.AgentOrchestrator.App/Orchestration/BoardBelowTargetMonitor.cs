@@ -13,7 +13,7 @@ internal sealed class BoardBelowTargetMonitor
     private bool _alerted;
     private string? _lastReason;
 
-    internal string? Observe(int count, int target, string? reason, DateTimeOffset now)
+    internal string? Observe(int count, int target, string? reason, DateTimeOffset now, string? detailSuffix = null)
     {
         if (count >= target)
         {
@@ -38,7 +38,8 @@ internal sealed class BoardBelowTargetMonitor
 
         _alerted = true;
         _lastReason = reason;
-        return string.Create(CultureInfo.InvariantCulture,
+        var detail = string.Create(CultureInfo.InvariantCulture,
             $"BOARD_BELOW_TARGET count={count} target={target} reason={reason}");
+        return string.IsNullOrEmpty(detailSuffix) ? detail : $"{detail} {detailSuffix}";
     }
 }
