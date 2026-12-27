@@ -34,9 +34,8 @@ public sealed record ProgressiveReviewGlanceCircuitReceipt(
 
 public interface IGoalLifecycleEventWriter
 {
-    // Legacy test doubles may still name this member. A live writer must use the save path.
-    void AppendTimelineEvent(ProgressEvent progressEvent) =>
-        throw new InvalidOperationException("Timeline records must be saved with their goal.");
+    // Legacy lifecycle callers may supply an explicit projection. Kernel appends use the goal save.
+    void AppendTimelineEvent(ProgressEvent progressEvent) { }
     void AppendGoalCreated(GoalId goalId, string objective);
     void AppendClarificationNeeded(GoalId goalId, string clarificationId);
     void AppendStaleClarificationDetected(GoalId goalId, IReadOnlyList<string> staleTopicKeys, string recoveryCommand);

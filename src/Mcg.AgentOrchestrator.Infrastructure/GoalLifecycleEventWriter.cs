@@ -54,7 +54,7 @@ public sealed class GoalLifecycleEventWriter : IGoalLifecycleEventWriter
     }
 
     // Compatibility for test fixtures that construct an isolated log.
-    internal void AppendTimelineEvent(ProgressEvent progressEvent) =>
+    public void AppendTimelineEvent(ProgressEvent progressEvent) =>
         Append(progressEvent.GoalId, GoalEventsJournal.ToLifecycleEventType(progressEvent.Kind),
             obj => GoalEventsJournal.AddProgressFields(progressEvent, obj));
 

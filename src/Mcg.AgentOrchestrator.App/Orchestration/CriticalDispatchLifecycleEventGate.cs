@@ -2,17 +2,95 @@ using Mcg.AgentOrchestrator.Core;
 
 namespace Mcg.AgentOrchestrator.App.Orchestration;
 
-// Critical dispatch still invokes the same checkpoint synchronously. The save owns
-// all timeline entries, so the gate forwards only independent lifecycle signals.
+/// <summary>
+/// Holds conductor dispatch projections until their critical snapshot checkpoint commits.
+/// Other lifecycle events retain their existing emission points.
+/// </summary>
 internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWriter inner) : IGoalLifecycleEventWriter
 {
-    // Timeline durability now belongs to persist itself.
-    internal IDisposable Hold(GoalId goalId, AgentOrchestratorKernel kernel) => new EmptyHold();
-    internal void CommitCheckpoint(GoalId goalId, Action persist) => persist();
+    private readonly object _sync = new();
+    private readonly Dictionary<GoalId, DispatchHold> _holds = [];
 
+    internal IDisposable Hold(GoalId goalId, AgentOrchestratorKernel kernel)
+    {
+        lock (_sync)
+        {
+            var hold = new DispatchHold(this, goalId, kernel);
+            _holds.Add(goalId, hold);
+            return hold;
+        }
+    }
 
-    internal void AppendTimelineEvent(ProgressEvent progressEvent) =>
-        throw new InvalidOperationException("Timeline records must be saved with their goal.");
+    internal void CommitCheckpoint(GoalId goalId, Action persist)
+    {
+        try
+        {
+            persist();
+        }
+        catch
+        {
+            Discard(goalId);
+            throw;
+        }
+        Release(goalId);
+    }
+
+    internal void Release(GoalId goalId)
+    {
+        lock (_sync)
+        {
+            if (_holds.TryGetValue(goalId, out var hold))
+            {
+                var committed = hold.Pending.ToArray();
+                hold.Pending.Clear();
+                foreach (var entry in committed)
+                    inner.AppendTimelineEvent(entry);
+            }
+        }
+    }
+
+    internal void Discard(GoalId goalId)
+    {
+        lock (_sync)
+        {
+            if (_holds.TryGetValue(goalId, out var hold))
+                hold.Pending.Clear();
+        }
+    }
+
+    private void EndHold(DispatchHold hold)
+    {
+        lock (_sync)
+        {
+            if (!_holds.Remove(hold.GoalId))
+                return;
+
+            // Preparation can stop without reaching a checkpoint. Preserve its existing
+            // projection only when it survived rollback or an authoritative rebase.
+            var goal = hold.Kernel.Goals.FirstOrDefault(goal => goal.Id == hold.GoalId);
+            foreach (var entry in hold.Pending)
+            {
+                if (goal?.Timeline.Any(current =>
+                    current.Kind == entry.Kind && current.OccurredAt == entry.OccurredAt &&
+                    current.TaskId == entry.TaskId && current.Message == entry.Message) == true)
+                    inner.AppendTimelineEvent(entry);
+            }
+        }
+    }
+
+    public void AppendTimelineEvent(ProgressEvent progressEvent)
+    {
+        lock (_sync)
+        {
+            if (progressEvent.Kind == ProgressKind.TaskDispatchRecorded &&
+                _holds.TryGetValue(progressEvent.GoalId, out var hold))
+            {
+                hold.Pending.Add(progressEvent);
+                return;
+            }
+            inner.AppendTimelineEvent(progressEvent);
+        }
+    }
 
     public void AppendGoalCreated(GoalId goalId, string objective) => inner.AppendGoalCreated(goalId, objective);
     public void AppendClarificationNeeded(GoalId goalId, string clarificationId) => inner.AppendClarificationNeeded(goalId, clarificationId);
@@ -38,8 +116,17 @@ internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWrit
     public void AppendProgressiveReviewGlanceCircuitReceipt(GoalId goalId, TaskId taskId, ProgressiveReviewGlanceCircuitReceipt receipt) => inner.AppendProgressiveReviewGlanceCircuitReceipt(goalId, taskId, receipt);
     public void AppendProgressiveReviewGlanceSummary(GoalId goalId, int totalGlances, int onTrack, int concern, int fundamentalMisdirection, int invalid, int totalTokens) => inner.AppendProgressiveReviewGlanceSummary(goalId, totalGlances, onTrack, concern, fundamentalMisdirection, invalid, totalTokens);
 
-    private sealed class EmptyHold : IDisposable
+    private sealed class DispatchHold(CriticalDispatchLifecycleEventGate owner, GoalId goalId, AgentOrchestratorKernel kernel) : IDisposable
     {
-        public void Dispose() { }
+        internal GoalId GoalId { get; } = goalId;
+        internal AgentOrchestratorKernel Kernel { get; } = kernel;
+        internal List<ProgressEvent> Pending { get; } = [];
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                owner.EndHold(this);
+        }
     }
 }

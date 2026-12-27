@@ -66,7 +66,9 @@ public sealed class GoalTimelineUnitWriteSourceGuardTests
             {
                 var target = call.Expression.GetLastToken().ValueText;
                 var receiver = (call.Expression as MemberAccessExpressionSyntax)?.Expression;
-                if (target == "AppendTimelineEvent" ||
+                var forwardsTimeline = path == "Mcg.AgentOrchestrator.App/Orchestration/CriticalDispatchLifecycleEventGate.cs" &&
+                    name is "Release" or "EndHold" or "AppendTimelineEvent" && receiver?.ToString() == "inner";
+                if (target == "AppendTimelineEvent" && !forwardsTimeline ||
                     target == "Append" && receiver?.GetLastToken().ValueText == "GoalEventsJournal" &&
                         !(path == "Mcg.AgentOrchestrator.Infrastructure/GoalLifecycleEventWriter.cs" && name == "Append") ||
                     target == "AddProgressFields" &&

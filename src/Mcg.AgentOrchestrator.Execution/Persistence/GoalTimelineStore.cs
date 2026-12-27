@@ -62,6 +62,13 @@ internal sealed class GoalTimelineStore(JsonSerializerOptions options)
         using var document = JsonDocument.Parse(text);
         var stored = await ReadAsync(connection, goal.Id, document.RootElement, token);
         var existing = stored.Select(item => item.Deserialize<ProgressEventSnapshot>(options)!).ToArray();
+        // A snapshot can correct historical timestamps without appending any entries.
+        // Match the entire ordered history before accepting this as a rewrite.
+        if (goal.AcknowledgeTimeline is null && existing.Length == goal.Timeline.Count &&
+            existing.Where((entry, index) => entry.OccurredAt != goal.Timeline[index].OccurredAt).Any() &&
+            existing.Select(Identity).SequenceEqual(goal.Timeline.Select(Identity)))
+            return (goal, []);
+
         var counts = existing.GroupBy(Key).ToDictionary(group => group.Key, group => group.Count());
         var added = new List<ProgressEventSnapshot>();
         foreach (var entry in goal.Timeline)
@@ -79,6 +86,9 @@ internal sealed class GoalTimelineStore(JsonSerializerOptions options)
 
         static (string?, ProgressKind, DateTimeOffset, string) Key(ProgressEventSnapshot entry) =>
             (entry.TaskId, entry.Kind, entry.OccurredAt, entry.Message);
+
+        static (string?, ProgressKind, string) Identity(ProgressEventSnapshot entry) =>
+            (entry.TaskId, entry.Kind, entry.Message);
     }
 
     // The caller owns the write transaction. Never create the table here: absence means inline.
