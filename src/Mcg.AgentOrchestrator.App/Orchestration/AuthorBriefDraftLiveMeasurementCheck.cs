@@ -119,8 +119,13 @@ internal static class AuthorBriefDraftLiveMeasurementCheck
         // A report name such as gate-stats can measure CPU without spelling out CPU.
         var matchesReport = terms.Any(term => Regex.IsMatch(term, "^" + Unit, Options) &&
             Regex.IsMatch(command, $@"\b{term.TrimEnd('s', 'S')}s?-stats\b", Options));
-        return (matchesReport || commandTerms.Any(term => Mentions(command, term))) &&
-            bars.Any(bar => barTerms.Any(term => Mentions(bar, term)));
+        if (!matchesReport && !commandTerms.Any(term => Mentions(command, term)))
+            return false;
+
+        // A related command can be judged by how many results remain unknown.
+        var reportsUnknown = subjects.Contains("unknown", StringComparer.OrdinalIgnoreCase);
+        return bars.Any(bar => barTerms.Any(term => Mentions(bar, term)) ||
+            (reportsUnknown && Mentions(bar, "unknown")));
     }
 
     private static bool Mentions(string text, string term) =>
