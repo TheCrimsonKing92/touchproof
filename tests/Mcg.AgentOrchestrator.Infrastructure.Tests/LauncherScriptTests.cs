@@ -9,6 +9,7 @@ using System.Text.Json;
 
 [Xunit.Collection("ProcessSpawning")]
 [Xunit.Trait("Isolation", "ProcessSpawningSerialized")]
+[LiveTreeStructural]
 public sealed class LauncherScriptTests
 {
     internal static readonly TimeSpan RealProcessFileHangGuard = TimeSpan.FromSeconds(60);
@@ -2640,28 +2641,7 @@ public sealed class LauncherScriptTests
             root.GetProperty("args").EnumerateArray().Select(argument => argument.GetString()).ToArray());
     }
 
-    internal static string FindLauncherSourceRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(sourceFilePath))
-            ?? throw new DirectoryNotFoundException($"Could not resolve source directory from '{sourceFilePath}'."));
-        while (directory is not null)
-        {
-            var launcherPath = Path.Combine(directory.FullName, "mcg-orchestrator.cmd");
-
-            if (File.Exists(launcherPath))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException(
-            $"Could not locate launcher source files from source file path '{sourceFilePath}'.");
-    }
+    internal static string FindLauncherSourceRoot() => VerifiedRepositoryRoot.Find();
 
     internal static LauncherRepositorySandbox CreateLauncherRepositorySandbox(string? sourceRoot = null)
     {
@@ -3266,32 +3246,5 @@ public sealed class LauncherScriptTests
 
     internal sealed record ProcessResult(int ExitCode, string Stdout, string Stderr);
 
-    private static string FindRepositoryRoot()
-    {
-        return TryFindRepositoryRoot(Environment.CurrentDirectory)
-            ?? TryFindRepositoryRoot(AppContext.BaseDirectory)
-            ?? InfrastructureTestSupport.FindRepositoryRoot();
-    }
-
-    private static string? TryFindRepositoryRoot(string? candidate)
-    {
-        if (string.IsNullOrWhiteSpace(candidate))
-        {
-            return null;
-        }
-
-        var directory = new DirectoryInfo(Path.GetFullPath(candidate));
-        while (directory is not null)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, ".git")) ||
-                File.Exists(Path.Combine(directory.FullName, ".git")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        return null;
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

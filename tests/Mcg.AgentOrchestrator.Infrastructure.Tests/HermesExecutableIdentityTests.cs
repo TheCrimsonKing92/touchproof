@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 [Xunit.Collection("IsolatedProcessSpawningShardE")]
+[LiveTreeStructural]
 public sealed class HermesExecutableIdentityTests
 {
     [Xunit.Fact]
@@ -332,10 +333,7 @@ public sealed class HermesExecutableIdentityTests
         $"Install directory: {installRoot}{Environment.NewLine}" +
         "Install method: git";
 
-    private static string RepositoryRoot([CallerFilePath] string sourcePath = "") =>
-        VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? verifiedRoot
-            : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourcePath)!, "..", ".."));
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 }
 
 internal sealed class HermesIdentityTestFixture : IDisposable

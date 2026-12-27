@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
@@ -83,11 +82,9 @@ public sealed class DeclaredTestSegmentSelectorReplayTests
         Assert.Equal(DeclaredTestReplayFixture.SourceId, result.SourceId);
     }
 
-    private static void LoadReplay(DeclaredTestReplayFixture fixture, [CallerFilePath] string source = "")
+    private static void LoadReplay(DeclaredTestReplayFixture fixture)
     {
-        var root = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verified)
-            ? Path.Combine(verified, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests")
-            : Path.GetDirectoryName(source)!;
+        var root = Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
         File.Copy(Path.Combine(root, "Fixtures", "GateCtrf", "conduct-tail-segment-selectors.ctrf.json"),
             fixture.Path, overwrite: true);
         var report = fixture.Read();

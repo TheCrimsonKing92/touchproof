@@ -37,10 +37,6 @@ internal static class RepositoryLayoutConventions
         new[]
         {
             "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/DotnetBuildEnvironmentManagerTests.cs",
-            "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/LauncherScriptTests.cs",
-            "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/PostLandingCanaryTests.cs",
-            "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProcessStartInfoSourceGuardTests.cs",
-            "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/ProcessTreeGuiSuppressionTests.cs",
             "tests/Mcg.AgentOrchestrator.TestSupport/SharedTestSupport.cs",
         });
 
@@ -144,9 +140,10 @@ internal static class RepositoryLayoutConventions
                         relativePath,
                         "ambient-repository-root-resolution",
                         $"Test source '{relativePath}' derives a repository root from ambient process state in " +
-                        $"{string.Join(", ", ambientRootFindings)}. Seed repository walks from [CallerFilePath] instead; " +
-                        "read tests/Mcg.AgentOrchestrator.Core.Tests/AgentHarnessDocsDriftTests.cs for the sanctioned " +
-                        $"source-path pattern. See {DocumentationPath}."));
+                        $"{string.Join(", ", ambientRootFindings)}. Use VerifiedRepositoryRoot.Find() with " +
+                        "MCG_ORCHESTRATOR_REPOSITORY_ROOT as documented in " +
+                        "tests/Mcg.AgentOrchestrator.TestSupport/VerifiedRepositoryRoot.cs. " +
+                        $"See {DocumentationPath}."));
                 }
             }
         }

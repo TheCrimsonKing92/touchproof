@@ -32,6 +32,22 @@ public sealed class TreeBuildOutputStoreBudgetTests
         Assert.Contains("treeOutputStoreMaxBytes",
             Assert.Throws<FormatException>(() => ConductorAutonomyPolicy.ParseJson(PolicyJson(setting))).Message);
 
+    [Fact]
+    public void DefaultBudgetRetainsObservedDay()
+    {
+        const int entriesPerDay = 26;
+        const long meanBytes = (long)(2.55m * 1024 * 1024 * 1024);
+        var entries = Enumerable.Range(0, entriesPerDay)
+            .Select(index => (new DirectoryInfo($"entry-{index}"), meanBytes)).ToArray();
+        var budget = TreeBuildOutputStoreBudget.Resolve(null);
+
+        Assert.Equal(85899345920L, budget);
+        Assert.True(entriesPerDay <= TreeBuildOutputStore.EntryLimit);
+        Assert.Empty(TreeBuildOutputStore.OverBudget(entries, null, budget));
+        var evicted = TreeBuildOutputStore.OverBudget(entries, null, 20L << 30).ToArray();
+        Assert.Equal(entries.Take(19).Select(entry => entry.Item1), evicted);
+    }
+
     private static string PolicyJson(string? setting)
     {
         var defaults = ConductorAutonomyPolicy.Default.ToJson();

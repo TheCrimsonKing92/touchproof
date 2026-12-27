@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 
 // Parallel-safe: reads the verification worktree; negative controls mutate only in-memory XML.
@@ -42,27 +41,16 @@ public sealed class ExecutionTestProjectReferenceGuardTests
     private static string ProjectName(XElement reference) =>
         Path.GetFileNameWithoutExtension(reference.Attribute("Include")!.Value.Replace('\\', '/'));
 
-    private static string ProjectPath([CallerFilePath] string sourceFile = "")
+    private static string ProjectPath()
     {
-        // Cache-restored assemblies can carry a source path from a different worktree.
-        var candidate = Environment.GetEnvironmentVariable("MCG_ORCHESTRATOR_REPOSITORY_ROOT");
-        if (!string.IsNullOrWhiteSpace(candidate))
-        {
-            try
-            {
-                var root = Path.GetFullPath(candidate);
-                var marker = Path.Combine(root, ".git");
-                if ((Directory.Exists(marker) || File.Exists(marker)) &&
-                    File.Exists(Path.Combine(root, "Mcg.AgentOrchestrator.sln")) &&
-                    Directory.Exists(Path.Combine(root, "tests")))
-                    return Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "Execution", ProjectFile);
-            }
-            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
-            {
-                // Invalid overrides retain the source-path fallback, like VerifiedRepositoryRoot.
-            }
-        }
+        const string variable = "MCG_ORCHESTRATOR_REPOSITORY_ROOT";
+        var root = Environment.GetEnvironmentVariable(variable);
+        if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root) ||
+            (!Directory.Exists(Path.Combine(root, ".git")) && !File.Exists(Path.Combine(root, ".git"))) ||
+            !File.Exists(Path.Combine(root, "Mcg.AgentOrchestrator.sln")) ||
+            !Directory.Exists(Path.Combine(root, "tests")))
+            throw new DirectoryNotFoundException($"Set {variable} to the repository under verification.");
 
-        return Path.Combine(Path.GetDirectoryName(sourceFile)!, ProjectFile);
+        return Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "Execution", ProjectFile);
     }
 }

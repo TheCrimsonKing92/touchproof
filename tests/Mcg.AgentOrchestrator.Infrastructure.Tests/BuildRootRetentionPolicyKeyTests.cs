@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
@@ -74,5 +73,5 @@ public sealed class BuildRootRetentionPolicyKeyTests
         Assert.Contains(message, error.Message);
     }
 
-    private static string RepositoryRoot([CallerFilePath] string source = "") => VerifiedRepositoryRoot.Find(source);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

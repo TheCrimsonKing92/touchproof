@@ -13,8 +13,14 @@ public sealed class GoalAcceptanceVerifierDotnetBuildSlotTestsSourceRevertedPoli
         public sealed class AddedProbeTests {
             [Xunit.Fact] public void AddedBehavior() => Xunit.Assert.Equal(
                 "*.probe probe-policy=candidate", System.IO.File.ReadAllText(PolicyPath()));
-            private static string PolicyPath([System.Runtime.CompilerServices.CallerFilePath] string source = "") =>
-                System.IO.Path.Combine(System.IO.Path.GetDirectoryName(source)!, "..", "..", ".gitattributes");
+            private static string PolicyPath()
+            {
+                const string variable = "MCG_ORCHESTRATOR_REPOSITORY_ROOT";
+                var root = System.Environment.GetEnvironmentVariable(variable);
+                if (string.IsNullOrWhiteSpace(root) || !System.IO.Path.IsPathFullyQualified(root))
+                    throw new System.IO.DirectoryNotFoundException(variable);
+                return System.IO.Path.Combine(root, ".gitattributes");
+            }
         }
         """;
 

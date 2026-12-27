@@ -23,7 +23,11 @@ public sealed class GateStatsBuildsTests : CliTaskQueryTestSupport, IDisposable
             "origin=pre-review-evidence\tbuilds=1\tcpu_ms=500\twall_ms=10\tcache_hits=0\tcpu_unavailable=0",
             "origin=train\tbuilds=1\tcpu_ms=200\twall_ms=10\tcache_hits=1\tcpu_unavailable=0",
             "repeated_trees=1\trepeat_builds=1\trepeat_cpu_ms=3000",
+            "repeat_basis_cpu_ms=4700\texcluded_origins=managed-rebuild",
             "tree=wbc1:git-tree:a\tcompiles=2\torigins=gate,worker-check\trepeat_cpu_ms=3000",
+            "refusal origin=gate\treason=unspecified\tcount=1",
+            "refusal origin=pre-review-evidence\treason=unspecified\tcount=1",
+            "refusal origin=worker-check\treason=unspecified\tcount=1",
             "lines=4\tskipped=0"
         }, Report());
     }
@@ -37,6 +41,8 @@ public sealed class GateStatsBuildsTests : CliTaskQueryTestSupport, IDisposable
         {
             "origin=train\tbuilds=1\tcpu_ms=200\twall_ms=10\tcache_hits=0\tcpu_unavailable=0",
             "repeated_trees=0\trepeat_builds=0\trepeat_cpu_ms=0",
+            "repeat_basis_cpu_ms=200\texcluded_origins=managed-rebuild",
+            "refusal origin=train\treason=unspecified\tcount=1",
             "lines=4\tskipped=2"
         }, Report("--last-hours", "24"));
     }
@@ -103,6 +109,34 @@ public sealed class GateStatsBuildsTests : CliTaskQueryTestSupport, IDisposable
         Assert.Contains("origin=worker-check\tbuilds=1\tcpu_ms=100", output.ToString());
         Assert.Contains("repeated_trees=1\trepeat_builds=1\trepeat_cpu_ms=200", output.ToString());
         Assert.Contains("lines=2\tskipped=0", output.ToString());
+    }
+
+    [Fact]
+    public void Builds_GroupsRefusalsAndExcludesManagedRebuildFromRepeatCpu()
+    {
+        const string at = "2026-11-09T10:00:00Z";
+        Write(WithReason("managed-rebuild", "a", 900, "none", at, "excluded:managed-rebuild-isolated"),
+            WithReason("worker-check", "a", 0, "hit", at, "ignored"),
+            WithReason("worker-check", "a", 50, "miss", at, "not-found"),
+            WithReason("gate", "a", 100, "miss", at, "not-found"),
+            WithReason("gate", "b", 100, "miss", at, "not-found"),
+            WithReason("gate", "c", 100, "miss", at, "hash-mismatch"));
+
+        var lines = Report();
+        Assert.Contains("origin=worker-check\tbuilds=2\tcpu_ms=50\twall_ms=20\tcache_hits=1\tcpu_unavailable=0", lines);
+        Assert.Contains("repeated_trees=1\trepeat_builds=1\trepeat_cpu_ms=100", lines);
+        Assert.Contains("repeat_basis_cpu_ms=350\texcluded_origins=managed-rebuild", lines);
+        Assert.Equal(new[]
+        {
+            "refusal origin=gate\treason=hash-mismatch\tcount=1",
+            "refusal origin=gate\treason=not-found\tcount=2",
+            "refusal origin=managed-rebuild\treason=excluded:managed-rebuild-isolated\tcount=1",
+            "refusal origin=worker-check\treason=not-found\tcount=1"
+        }, lines.Where(line => line.StartsWith("refusal ", StringComparison.Ordinal)));
+
+        static string WithReason(string origin, string tree, int cpu, string cache, string time, string reason) =>
+            new Mcg.AgentOrchestrator.Core.BuildReceipt(DateTimeOffset.Parse(time, System.Globalization.CultureInfo.InvariantCulture),
+                "goal", origin, "wbc1:git-tree:" + tree, ["app.csproj"], 10, cpu, null, cache, RefusalReason: reason).ToJson();
     }
 
     private string CreateRepositoryMetadata()

@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 // Parallel-safe: committed fixtures are read-only and each generated report has its own temp directory.
@@ -260,12 +259,7 @@ public sealed class NormalizedTestResultSourceTests
         "{\"reportFormat\":\"CTRF\",\"schemaVersion\":\"mcg-test-result/1\",\"unknown\":null," +
         "\"results\":{\"tool\":{\"name\":\"tool\",\"unknown\":null},\"tests\":[" + tests + "],\"unknown\":null}}";
 
-    private static string FixturePath(string name, [CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root))
-            return Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "Fixtures", "TestResultRecords", name);
-        return Path.Combine(Path.GetDirectoryName(sourceFilePath)!, "Fixtures", "TestResultRecords", name);
-    }
+    private static string FixturePath(string name) => Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests", "Fixtures", "TestResultRecords", name);
 
     private static void WithReport(string json, Action<string> assertion)
     {

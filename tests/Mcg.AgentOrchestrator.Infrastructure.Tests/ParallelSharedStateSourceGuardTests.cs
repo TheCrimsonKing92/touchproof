@@ -114,21 +114,5 @@ public sealed class ParallelSharedStateSourceGuardTests
     private static int LineNumber(string text, int index) =>
         text[..index].Count(character => character == '\n') + 1;
 
-    private static string FindTestsRoot([System.Runtime.CompilerServices.CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return Path.Combine(verifiedRoot, "tests");
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-        while (directory is not null)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, ".git")) ||
-                File.Exists(Path.Combine(directory.FullName, ".git")))
-                return Path.Combine(directory.FullName, "tests");
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException(
-            $"Could not locate checked-out tests directory from source file path '{sourceFilePath}'.");
-    }
+    private static string FindTestsRoot() => Path.Combine(VerifiedRepositoryRoot.Find(), "tests");
 }

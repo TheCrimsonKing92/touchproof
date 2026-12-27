@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -216,11 +215,9 @@ public sealed class ProspectiveEvidenceCtrfRowsTests
         AssertInsufficient(GroupedGateReceiptTrxEvidence.Evaluate([EngineFile], [path], fixture.Root));
     }
 
-    internal static string CopyFixture(string directory, [CallerFilePath] string sourceFile = "")
+    internal static string CopyFixture(string directory)
     {
-        var sourceDirectory = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root)
-            ? Path.Combine(root, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests")
-            : Path.GetDirectoryName(sourceFile)!;
+        var sourceDirectory = Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
         Directory.CreateDirectory(directory);
         var destination = Path.Combine(directory, "vitest-gate.ctrf.json");
         File.Copy(Path.Combine(sourceDirectory, "Fixtures", "GateCtrf", "vitest-gate.ctrf.json"), destination);

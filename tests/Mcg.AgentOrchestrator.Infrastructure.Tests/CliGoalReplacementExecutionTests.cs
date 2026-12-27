@@ -8,6 +8,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 // Parallel-safe: pure helper calls, source reads, and reflection.
+[LiveTreeStructural]
 public sealed class CliGoalReplacementExecutionTests
 {
     [Fact]
@@ -225,10 +226,9 @@ public sealed class CliGoalReplacementExecutionTests
         Assert.Contains(bindCalls, method => method.Name == nameof(GoalIntakeRequestStore.MarkCreated));
     }
 
-    private static void AssertKeyedRunnerDispatch([CallerFilePath] string testSourcePath = "")
+    private static void AssertKeyedRunnerDispatch()
     {
-        // Inspect the worktree used to compile this test. The harness root can point to the publishing checkout.
-        var path = Path.Combine(VerifiedRepositoryRoot.Resolve(testSourcePath, static _ => null),
+        var path = Path.Combine(VerifiedRepositoryRoot.Find(),
             "src/Mcg.AgentOrchestrator.App/Cli/CliPersistentStateRunner.cs");
         var root = CSharpSyntaxTree.ParseText(File.ReadAllText(path)).GetRoot();
         var runner = Assert.Single(root.DescendantNodes().OfType<ClassDeclarationSyntax>(),

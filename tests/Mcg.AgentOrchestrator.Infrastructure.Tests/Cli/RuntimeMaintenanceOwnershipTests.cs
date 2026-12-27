@@ -139,10 +139,7 @@ public sealed class RuntimeMaintenanceOwnershipTests
         return root;
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourcePath = "") =>
-        CliVerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? verifiedRoot
-            : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourcePath)!, "..", "..", ".."));
+    private static string FindRepositoryRoot() => CliVerifiedRepositoryRoot.Find();
 
     private static int CountOccurrences(string source, string value) =>
         source.Split(value, StringSplitOptions.None).Length - 1;

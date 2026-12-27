@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 public sealed class OperatorIntentGoalApplicationBoundaryTests
 {
     [Xunit.Fact]
@@ -19,23 +17,5 @@ public sealed class OperatorIntentGoalApplicationBoundaryTests
         Assert.DoesNotContain("ConductorBatchLoop", File.ReadAllText(applicationPath), StringComparison.Ordinal);
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-        while (directory is not null)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, ".git")) ||
-                File.Exists(Path.Combine(directory.FullName, ".git")) ||
-                (File.Exists(Path.Combine(directory.FullName, "AGENTS.md")) &&
-                 File.Exists(Path.Combine(directory.FullName, "CLAUDE.md"))))
-                return directory.FullName;
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root from '{sourceFilePath}'.");
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

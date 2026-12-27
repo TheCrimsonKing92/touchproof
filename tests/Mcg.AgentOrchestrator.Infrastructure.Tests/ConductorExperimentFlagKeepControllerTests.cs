@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -197,7 +196,7 @@ public sealed class ConductorExperimentFlagKeepControllerTests
         Assert.Null(unchanged.Decision);
     }
 
-    private static string RepositoryRoot([CallerFilePath] string source = "") => VerifiedRepositoryRoot.Find(source);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     private static ExperimentRecord Apply(ExperimentFlagTestFixture fixture, bool executors = false)
     {

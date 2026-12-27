@@ -111,7 +111,8 @@ public sealed record AnswerOperatorIntentPayload(
     IReadOnlyList<OperatorScopeGrant>? AdditionalScopeGrants = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OperatorEvidenceVerdict? Verdict = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OperatorScopeGrantAllListed? ScopeGrantAllListed = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SupersedeReason = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SupersedeReason = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WorkingDirectory = null);
 
 public sealed record OperatorScopeGrantAllListed(string Purpose);
 

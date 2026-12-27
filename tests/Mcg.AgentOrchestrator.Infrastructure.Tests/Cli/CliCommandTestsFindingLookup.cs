@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
@@ -116,7 +115,7 @@ public sealed class CliCommandTestsFindingLookup : CliTaskQueryTestSupport
         Assert.Contains("replaces searching `.orchestrator` for a finding id", runbook);
     }
 
-    private static string RepositoryRoot([CallerFilePath] string sourcePath = "") => VerifiedRepositoryRoot.Find(sourcePath);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     private static void AssertFindingOutput(string output, Goal goal)
     {

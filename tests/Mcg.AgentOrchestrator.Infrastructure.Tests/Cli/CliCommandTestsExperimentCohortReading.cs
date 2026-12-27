@@ -296,5 +296,5 @@ public sealed class CliCommandTestsExperimentCohortReading
         Assert.Contains($"{label}: baseline={Format(before)} comparison={Format(after)}{Environment.NewLine}", output);
     }
 
-    private static string RepositoryRoot([CallerFilePath] string sourcePath = "") => VerifiedRepositoryRoot.Find(sourcePath);
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

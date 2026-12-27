@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 [Xunit.Collection("EnvMutation")]
 [Xunit.Trait("Isolation", "EnvMutation")]
+[LiveTreeStructural]
 public sealed class DispatchHostLifetimeHandoffTestsIdentityPolicy
 {
     private static readonly ConcurrentDictionary<string, int> ReservedPids = new(StringComparer.Ordinal);
@@ -156,12 +157,10 @@ public sealed class DispatchHostLifetimeHandoffTestsIdentityPolicy
         return tokens.Where(token => body.Contains(token, StringComparison.Ordinal));
     }
 
-    private static string ThisSourcePath([CallerFilePath] string sourcePath = "")
+    private static string ThisSourcePath()
     {
-        var root = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? Path.Combine(verifiedRoot, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests")
-            : Path.GetDirectoryName(sourcePath)!;
-        return Path.Combine(root, Path.GetFileName(sourcePath));
+        var root = Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
+        return Path.Combine(root, "DispatchHostLifetimeHandoffTestsIdentityPolicy.cs");
     }
 
     private static int ReserveNonRunningProcessId([CallerMemberName] string fact = "")

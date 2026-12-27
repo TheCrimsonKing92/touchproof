@@ -73,32 +73,5 @@ public sealed class ProcessStartInfoSourceGuardTests
             !line.Contains("\"Start-Process\"", StringComparison.Ordinal);
     }
 
-    private static string FindTestRoot([System.Runtime.CompilerServices.CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return Path.Combine(verifiedRoot, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
-
-        var sourceDirectory = Path.GetDirectoryName(sourceFilePath);
-        if (Directory.Exists(sourceDirectory) &&
-            Path.GetFileName(sourceDirectory).Equals("Mcg.AgentOrchestrator.Infrastructure.Tests", StringComparison.Ordinal))
-        {
-            return sourceDirectory;
-        }
-
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            var candidate = Path.Combine(directory.FullName, "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
-            if (Directory.Exists(candidate))
-            {
-                return candidate;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new InvalidOperationException(
-            "Could not locate tests/Mcg.AgentOrchestrator.Infrastructure.Tests. " +
-            "The source guard needs repository sources; CallerFilePath did not resolve to a checked-out test source directory.");
-    }
+    private static string FindTestRoot() => Path.Combine(VerifiedRepositoryRoot.Find(), "tests", "Mcg.AgentOrchestrator.Infrastructure.Tests");
 }

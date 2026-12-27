@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 [LiveTreeStructural]
@@ -483,32 +482,7 @@ public sealed class AgentHarnessDocsDriftTests
         return line[field.Length..].Trim();
     }
 
-    private static string FindRepositoryRoot([CallerFilePath] string sourceFilePath = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot))
-            return verifiedRoot;
-
-        var directory = new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)!);
-        while (directory is not null)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, ".git")) ||
-                File.Exists(Path.Combine(directory.FullName, ".git")))
-            {
-                return directory.FullName;
-            }
-
-            if (File.Exists(Path.Combine(directory.FullName, "AGENTS.md")) &&
-                File.Exists(Path.Combine(directory.FullName, "CLAUDE.md")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException(
-            $"Could not locate repository root from source file path '{sourceFilePath}'.");
-    }
+    private static string FindRepositoryRoot() => VerifiedRepositoryRoot.Find();
 
     private static void RequireContains(string value, string expected, string message)
     {

@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mcg.AgentOrchestrator.Core;
@@ -31,7 +33,7 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
         var store = Assert.IsType<TreeBuildOutputStore>(TreeBuildOutputStore.ForRepository(_root, storageRoot: storage));
         var report = store.GetSizeReport();
 
-        Assert.EndsWith("size-budget-bytes=21474836480", report, StringComparison.Ordinal);
+        Assert.EndsWith("size-budget-bytes=85899345920", report, StringComparison.Ordinal);
         Assert.DoesNotContain("size-budget-bytes=none", report, StringComparison.Ordinal);
         var configured = Assert.IsType<TreeBuildOutputStore>(TreeBuildOutputStore.ForRepository(_root, 0, storage));
         Assert.EndsWith("size-budget-bytes=0", configured.GetSizeReport(), StringComparison.Ordinal);
@@ -659,6 +661,179 @@ public sealed class TreeBuildOutputStoreTests : IDisposable
         Assert.Equal(0, report.Skipped);
         Assert.Equal(1, Assert.Single(report.Origins, origin => origin.Origin == "pre-review-evidence").CacheHits);
         Assert.Empty(report.Repeats);
+    }
+
+    [Fact]
+    public async Task DifferentWorktrees_RecordCrossOriginHitAndRejectStaleOrDamagedOutputs()
+    {
+        var producer = CreatePortableProject("producer");
+        var consumer = CreatePortableProject("consumer");
+        var store = new TreeBuildOutputStore(StoreRoot);
+        var receipts = new List<string>();
+        var ledger = new BuildReceiptLedger((_, line) => receipts.Add(line));
+
+        await Run(producer, Source, "pre-review-evidence", Tree);
+        await Run(consumer, Target, "worker-check", Tree);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(Source, "bin", "app.dll")),
+            File.ReadAllBytes(Path.Combine(Target, "bin", "app.dll")));
+        await Run(consumer, Target, "gate", OtherTree);
+        File.WriteAllText(Assert.Single(Directory.GetFiles(TreeDirectory(Tree), "app.dll", SearchOption.AllDirectories)), "damaged");
+        await Run(consumer, Target, "train", Tree);
+
+        Assert.Equal(new[]
+        {
+            ("pre-review-evidence", "miss", (string?)"not-found"),
+            ("worker-check", "hit", null),
+            ("gate", "miss", "not-found"),
+            ("train", "miss", "hash-mismatch")
+        }, receipts.Select(Parse).Select(row => (row.Origin, row.Cache, row.RefusalReason)));
+
+        async Task Run(string root, string outputs, string origin, string tree)
+        {
+            string[] arguments = ["dotnet", "build", Path.Combine(root, "Probe.csproj")];
+            var phase = new DotnetTestBuildPhase(arguments, null);
+            var environment = OutputEnvironment(root, outputs);
+            var reuse = new TreeBuildOutputReuse(store, (build, lease) => ResolveProbe(root, build.BuildArguments, lease));
+            var hooks = new AcceptanceDotnetBuildPhaseHooks(
+                (_, _, _, _) =>
+                {
+                    Assert.NotEqual("worker-check", origin);
+                    WriteOutputs(outputs);
+                    return Task.FromResult((new AcceptanceCheckResult("build", true, 0, null, outputs), false));
+                },
+                _ => environment, value => value, () => throw new InvalidOperationException("Unexpected base cache."),
+                (_, _) => Task.FromResult<DotnetBaseBuildCacheIdentity?>(null),
+                ReceiptSite: new BuildReceiptSite(root, "goal", origin, tree, ledger, reuse));
+            var result = await AcceptanceDotnetBuildPhase.EnsureAsync(phase, origin, hooks);
+            Assert.True(result.Run.Result.Passed);
+        }
+    }
+
+    private static DotnetBuildEnvironment OutputEnvironment(string root, string outputs) =>
+        new("lease", root, outputs, Path.Combine(root, "lock"), ["--artifacts-path", outputs], "owner");
+
+    private static Task<TreeBuildOutputIdentity?> ResolveProbe(string root, string[] arguments, DotnetBuildEnvironment environment) =>
+        TreeBuildOutputIdentityResolver.ResolveAsync(arguments, environment, root, null, CancellationToken.None,
+            (_, _) => Task.FromResult<string?>("""{"Properties":{"Configuration":"Debug","NETCoreSdkVersion":"10.0.100"}}"""));
+
+    [Fact]
+    public async Task RestoredAssemblyReadsConsumerSentinelAndEmbedsOnlyMappedSource()
+    {
+        var producer = CreatePortableProject("producer");
+        var consumer = CreatePortableProject("consumer");
+        var output = Path.Combine(_root, "producer-output");
+        var second = Path.Combine(_root, "consumer-output");
+        var roots = new[] { producer, consumer };
+
+        Build(producer, output);
+        Build(consumer, second);
+        var store = new TreeBuildOutputStore(StoreRoot);
+        var identity = await ResolveProbe(producer, ["dotnet", "build", "Probe.csproj"], OutputEnvironment(producer, output));
+        Assert.NotNull(identity);
+        Assert.True(store.Publish(Tree, identity, output));
+        var relocated = await ResolveProbe(consumer, ["dotnet", "build", "Probe.csproj"], OutputEnvironment(consumer, Target));
+        Assert.True(store.TryRestore(Tree, relocated, Target).Hit);
+
+        var restored = Path.Combine(Target, "Probe.dll");
+        Assert.Equal(File.ReadAllBytes(Path.Combine(output, "Probe.dll")), File.ReadAllBytes(restored));
+        Assert.Equal("consumer", RunProbe(consumer, consumer, restored));
+        Assert.Equal("producer", RunProbe(consumer, producer, restored));
+        Assert.Equal(VerifiedRepositoryRoot.VariableName, RunProbe(consumer, null, restored));
+
+        void Build(string root, string destination)
+        {
+            var result = RunDotnet(root, root, "build", "Probe.csproj", "--output", destination,
+                "--disable-build-servers", "-p:UseAppHost=false", "-v:q");
+            Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
+            foreach (var file in new[] { "Probe.dll", "Probe.pdb" })
+            {
+                var bytes = File.ReadAllBytes(Path.Combine(destination, file));
+                foreach (var path in roots.SelectMany(path => new[] { path, path.Replace('\\', '/') }))
+                {
+                    Assert.True(bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(path)) < 0, file);
+                    Assert.True(bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(path)) < 0, file);
+                }
+            }
+            Assert.Equal("/_/Program.cs",
+                RunProbe(root, root, Path.Combine(destination, "Probe.dll"), "source").Replace('\\', '/'));
+        }
+    }
+
+    private string CreatePortableProject(string name)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_root, name)).FullName;
+        var repository = VerifiedRepositoryRoot.Find();
+        Directory.CreateDirectory(Path.Combine(root, "tests"));
+        // Receipt custody requires a common Git directory with both stores present.
+        Directory.CreateDirectory(Path.Combine(root, ".git", "objects"));
+        Directory.CreateDirectory(Path.Combine(root, ".git", "refs"));
+        File.WriteAllText(Path.Combine(root, "Mcg.AgentOrchestrator.sln"), "");
+        File.WriteAllText(Path.Combine(root, "sentinel.txt"), name);
+        File.Copy(Path.Combine(repository, "Directory.Build.props"), Path.Combine(root, "Directory.Build.props"));
+        File.Copy(Path.Combine(repository, "tests", "Mcg.AgentOrchestrator.TestSupport", "VerifiedRepositoryRoot.cs"),
+            Path.Combine(root, "VerifiedRepositoryRoot.cs"));
+        File.WriteAllText(Path.Combine(root, "Probe.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <OutputType>Exe</OutputType>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <Nullable>enable</Nullable>
+                <NuGetAudit>false</NuGetAudit>
+                <DebugType>portable</DebugType>
+              </PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(root, "Program.cs"), """
+            static string Source([System.Runtime.CompilerServices.CallerFilePath] string file = "") => file;
+            if (args.Length > 0)
+                Console.Write(Source());
+            else
+            {
+                try { Console.Write(File.ReadAllText(Path.Combine(VerifiedRepositoryRoot.Find(), "sentinel.txt"))); }
+                catch (DirectoryNotFoundException error) when (error.Message.Contains(VerifiedRepositoryRoot.VariableName, StringComparison.Ordinal))
+                {
+                    Console.Write(VerifiedRepositoryRoot.VariableName);
+                }
+            }
+            """);
+        return root;
+    }
+
+    private string RunProbe(string root, string? selected, string assembly, params string[] arguments)
+    {
+        var result = RunDotnet(root, selected, [assembly, .. arguments]);
+        Assert.True(result.ExitCode == 0, result.Stdout + result.Stderr);
+        return result.Stdout.Trim();
+    }
+
+    private TestChildProcessCapture.Result RunDotnet(string root, string? selected, params string[] arguments)
+    {
+        var start = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = root,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var environment = start.Environment.ToDictionary(pair => pair.Key, pair => pair.Value);
+        var environmentRoot = Path.Combine(_root, "environment");
+        GoalAcceptanceVerifier.ConfigureHermeticVerificationEnvironment(environment, root, environmentRoot);
+        var profile = Directory.CreateDirectory(Path.Combine(environmentRoot, "profile")).FullName;
+        environment["HOME"] = profile;
+        environment["USERPROFILE"] = profile;
+        DotnetChildProfileEnvironment.Apply(environment);
+        environment["NUGET_PACKAGES"] = Path.Combine(environmentRoot, "packages");
+        environment["TEMP"] = environment["TMP"] = Directory.CreateDirectory(Path.Combine(environmentRoot, "temp")).FullName;
+        start.Environment.Clear();
+        foreach (var pair in environment) start.Environment[pair.Key] = pair.Value;
+        if (selected is null)
+            start.Environment.Remove(VerifiedRepositoryRoot.VariableName);
+        else
+            start.Environment[VerifiedRepositoryRoot.VariableName] = selected;
+        return TestChildProcessCapture.Run(start, hangBound: TimeSpan.FromMinutes(3));
     }
 
     private static BuildReceipt Parse(string line)

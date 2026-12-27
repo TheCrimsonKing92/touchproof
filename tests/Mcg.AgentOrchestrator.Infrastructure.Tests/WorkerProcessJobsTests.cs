@@ -3300,12 +3300,9 @@ public sealed class WorkerProcessJobsTests : IDisposable
                previousLine.Length > exemptionPrefix.Length;
     }
 
-    private static void AssertProductionCallersObserveRegistrationFailure(
-        [CallerFilePath] string sourceFilePath = "")
+    private static void AssertProductionCallersObserveRegistrationFailure()
     {
-        var repoRoot = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? verifiedRoot
-            : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourceFilePath)!, "..", ".."));
+        var repoRoot = VerifiedRepositoryRoot.Find();
         var checkedCallers = new Dictionary<string, string>
         {
             [Path.Combine("src", "Mcg.AgentOrchestrator.Execution", "Processes", "BackgroundDispatchRunner.cs")] =
@@ -3366,12 +3363,9 @@ public sealed class WorkerProcessJobsTests : IDisposable
                 StringComparison.Ordinal));
     }
 
-    private static void AssertOwnedGroupCloseRoutesThroughAccountingHelper(
-        [CallerFilePath] string sourceFilePath = "")
+    private static void AssertOwnedGroupCloseRoutesThroughAccountingHelper()
     {
-        var repoRoot = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot)
-            ? verifiedRoot
-            : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourceFilePath)!, "..", ".."));
+        var repoRoot = VerifiedRepositoryRoot.Find();
         var productionRoot = Path.Combine(repoRoot, "src", "Mcg.AgentOrchestrator.Infrastructure");
         var offenders = Directory.EnumerateFiles(productionRoot, "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))

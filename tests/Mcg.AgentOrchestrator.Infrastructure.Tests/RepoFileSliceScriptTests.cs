@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 // Parallel-safe: each test owns its copied real script, temporary files and child process.
+[LiveTreeStructural]
 public sealed class RepoFileSliceScriptTests
 {
     [Theory]
@@ -210,11 +211,5 @@ public sealed class RepoFileSliceScriptTests
         public void Dispose() => Directory.Delete(Container, recursive: true);
     }
 
-    private static string RepositoryRoot([CallerFilePath] string source = "")
-    {
-        if (VerifiedRepositoryRoot.TryGetVerifiedRoot(out var root)) return root;
-        for (var directory = new DirectoryInfo(Path.GetDirectoryName(source)!); directory is not null; directory = directory.Parent)
-            if (File.Exists(Path.Combine(directory.FullName, "Mcg.AgentOrchestrator.sln"))) return directory.FullName;
-        throw new DirectoryNotFoundException("Repository root missing.");
-    }
+    private static string RepositoryRoot() => VerifiedRepositoryRoot.Find();
 }

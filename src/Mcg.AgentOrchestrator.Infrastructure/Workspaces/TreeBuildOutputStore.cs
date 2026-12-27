@@ -52,7 +52,7 @@ internal sealed class TreeBuildOutputStore(
     internal const string DirectoryName = "tree-output-store";
     private const string ManifestName = "manifest.json";
     private const string OutputsName = "outputs";
-    private const int EntryLimit = 48;
+    internal const int EntryLimit = 48;
     private const int ManifestVersion = 1;
     private static readonly TimeSpan MaxAge = TimeSpan.FromDays(7);
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
@@ -511,17 +511,24 @@ internal sealed class TreeBuildOutputStore(
             var byLastUse = retained.OrderBy(entry => entry.LastWriteTimeUtc)
                 .ThenBy(entry => entry.FullName, StringComparer.Ordinal)
                 .Select(entry => (Entry: entry, Bytes: EntryBytes(entry))).ToArray();
-            var total = byLastUse.Sum(item => item.Bytes);
-            foreach (var (entry, bytes) in byLastUse)
-            {
-                if (total <= budget) break;
-                if (entry == protectedEntry) continue;
+            foreach (var entry in OverBudget(byLastUse, protectedEntry, budget))
                 DeleteDirectory(entry.FullName);
-                total -= bytes;
-            }
         }
         foreach (var tree in trees)
             if (!tree.EnumerateFileSystemInfos().Any()) tree.Delete();
+    }
+
+    internal static IEnumerable<DirectoryInfo> OverBudget(
+        (DirectoryInfo Entry, long Bytes)[] byLastUse, DirectoryInfo? protectedEntry, long budget)
+    {
+        var total = byLastUse.Sum(item => item.Bytes);
+        foreach (var (entry, bytes) in byLastUse)
+        {
+            if (total <= budget) yield break;
+            if (entry == protectedEntry) continue;
+            yield return entry;
+            total -= bytes;
+        }
     }
 
     private void RejectOverlappingRoots(string artifactsPath)
