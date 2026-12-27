@@ -337,10 +337,95 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
         AssertJson(Measure(7, 0), passed["partial"].GetProperty("processesCreated"));
     }
 
+    private const string TrainId = "78c97ec1e4b04fe5b9e2e4133cb9c9b5";
+    private const string FirstMember = "e5616ed8aaaaaaaaaaaaaaaaaaaaaaaa";
+    private const string SecondMember = "adefe271bbbbbbbbbbbbbbbbbbbbbbbb";
+
+    [Fact]
+    public void Landings_TrainWithoutOwnHostRecordUsesMemberHostSamples()
+    {
+        var sources = IsolatedSources();
+        SeedTrain(sources, [FirstMember], 3);
+        WriteHostWindow(sources, "e5616ed8-gate-20261201000200000-" + TrainId, 2, new { }, "failed");
+        var store = new HostAttributionStore(HostAttributionStore.Beside(sources.HostSamplesPath));
+        AppendGateOwner(store, Filed.AddSeconds(109), 9000, 100);
+        AppendGateOwner(store, Filed.AddSeconds(110), 4000, 3);
+        AppendGateOwner(store, Filed.AddSeconds(120), 2000, 5);
+        AppendGateOwner(store, Filed.AddSeconds(121), 9000, 100);
+
+        using var report = JsonDocument.Parse(Run(sources, ["--json"]));
+        var gates = Assert.Single(report.RootElement.GetProperty("landings").EnumerateArray()).GetProperty("gates");
+        AssertJson(Gate(1, 30, 8), gates.GetProperty("failed"));
+        AssertJson(Gate(0, 0, 0), gates.GetProperty("unclassified"));
+    }
+
+    [Theory]
+    [InlineData("E5616ed8-gate-other", 2, 3)]
+    [InlineData("e5616ed8-gate-before", 0, 3)]
+    [InlineData("e5616ed8-gate-after", 4, 3)]
+    [InlineData("e5616ed8-gate-open", 1, null)]
+    public void Landings_TrainWithoutInWindowMemberHostStaysUnclassified(string id, int minute, int? end)
+    {
+        var sources = IsolatedSources();
+        SeedTrain(sources, [FirstMember], end);
+        Write(sources.HostSamplesPath, Host(id, "completed", 1, 2, 4, minute));
+
+        using var report = JsonDocument.Parse(Run(sources, ["--json"]));
+        var gates = Assert.Single(report.RootElement.GetProperty("landings").EnumerateArray()).GetProperty("gates");
+        AssertJson(new { attemptCount = 1, jobCpuSeconds = Measure(null, 1), processesCreated = Measure(null, 1) },
+            gates.GetProperty("unclassified"));
+    }
+
+    [Fact]
+    public void Landings_TrainCountsLatestMemberHostOnceAndSplitsAcrossGoals()
+    {
+        var sources = IsolatedSources();
+        SeedTrain(sources, [FirstMember, SecondMember], 3);
+        WriteHostWindow(sources, "e5616ed8-gate-early", 2, new { }, "failed");
+        WriteHostWindow(sources, "adefe271-gate-late", 3, new { }, "completed");
+        var store = new HostAttributionStore(HostAttributionStore.Beside(sources.HostSamplesPath));
+        AppendGateOwner(store, Filed.AddMinutes(2), 9000, 100);
+        AppendGateOwner(store, Filed.AddMinutes(3), 4000, 8);
+
+        using var report = JsonDocument.Parse(Run(sources, ["--json"]));
+        var landings = report.RootElement.GetProperty("landings");
+        Assert.Equal(2, landings.GetArrayLength());
+        foreach (var row in landings.EnumerateArray())
+            AssertJson(Gate(0.5, 10, 4), row.GetProperty("gates").GetProperty("passed"));
+        var fleet = report.RootElement.GetProperty("fleet");
+        Assert.Equal(20d, fleet.GetProperty("gates.passed.jobCpuSeconds").GetProperty("total").GetDouble());
+        Assert.Equal(8d, fleet.GetProperty("gates.passed.processesCreated").GetProperty("total").GetDouble());
+    }
+
+    [Fact]
+    public void Landings_TrainWithOwnHostRecordIgnoresMemberHostRecords()
+    {
+        var sources = IsolatedSources();
+        SeedTrain(sources, [FirstMember], 3);
+        Write(sources.HostSamplesPath, Host(TrainId, "completed", 2, 3, 4, 1),
+            Host("e5616ed8-gate-later", "failed", 10, 20, 80, 2));
+
+        using var report = JsonDocument.Parse(Run(sources, ["--json"]));
+        var gates = Assert.Single(report.RootElement.GetProperty("landings").EnumerateArray()).GetProperty("gates");
+        AssertJson(Gate(1, 5, 4), gates.GetProperty("passed"));
+    }
+
+    private static void SeedTrain(GateLandingsSources sources, string[] goals, int? end)
+    {
+        foreach (var goal in goals)
+            WriteEvents(sources, goal, Event(goal, "GoalCreated", 0, 0), Event(goal, "GoalLanded", 5, 1));
+        WriteGrouped(sources, TrainId, goals, end is int minute ? Filed.AddMinutes(minute) : null);
+    }
+
     private static void SeedGateWindow(GateLandingsSources sources, string goal, int minute, object resources)
     {
         WriteEvents(sources, goal, Event(goal, "GoalCreated", 0, 0), Event(goal, "GoalLanded", minute, 1));
         WriteSolo(sources, goal, goal, SoloOutcome.Passed, minute - 1);
+        WriteHostWindow(sources, goal, minute, resources, "completed");
+    }
+
+    private static void WriteHostWindow(GateLandingsSources sources, string goal, int minute, object resources, string outcome)
+    {
         var end = Filed.AddMinutes(minute);
         Directory.CreateDirectory(Path.GetDirectoryName(sources.HostSamplesPath)!);
         File.AppendAllLines(sources.HostSamplesPath, new[]
@@ -349,7 +434,7 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
             JsonSerializer.Serialize(new { kind = "sample", version = 1, attemptKey = goal, observedAt = end }),
             JsonSerializer.Serialize(new
             {
-                kind = "summary", version = 1, gateAttemptId = goal, attemptKey = goal, outcome = "completed",
+                kind = "summary", version = 1, gateAttemptId = goal, attemptKey = goal, outcome,
                 observedAt = end, sampleCount = 2, launchesPerSecond = 0, resources
             })
         });
@@ -472,12 +557,12 @@ public sealed class GateStatsLandingsTests : CliTaskQueryTestSupport, IDisposabl
         Write(path, JsonSerializer.Serialize(attempt, new JsonSerializerOptions(WebJson) { WriteIndented = true }));
     }
 
-    private static void WriteGrouped(GateLandingsSources sources, string attemptId, string[] goals)
+    private static void WriteGrouped(GateLandingsSources sources, string attemptId, string[] goals, DateTimeOffset? reconciledAt = null)
     {
         var path = Path.Combine(sources.GroupedAttemptsRoot, attemptId + ".attempt.json");
         var members = goals.Select(id => new ConductorGroupedGateMember(id, "", "", [], [], ChangeRiskTier.Behavior)).ToArray();
         var attempt = new ConductorGroupedGateAttempt(attemptId, "merge-train", members, "", "", "", "", Filed.AddMinutes(1), 0, 0,
-            path, "", "", "", "", "", "{}", Outcome: "Reconciled");
+            path, "", "", "", "", "", "{}", Outcome: "Reconciled", ReconciledAt: reconciledAt);
         Write(path, JsonSerializer.Serialize(attempt, new JsonSerializerOptions { WriteIndented = true }));
     }
 
