@@ -178,15 +178,19 @@ internal sealed class CommitPairReadMemo
 
         Answer<T> ReadOnMiss()
         {
-            // Test the original operands. Resolving a symbolic revision is only for the memo key and Git fallback.
+            // The single-parent shortcut still requires literal commit ids.
             if (singleParentAnswer is not null &&
                 first.Length == objectIdLength && IsFullCommitId(first) &&
                 second.Length == objectIdLength && IsFullCommitId(second) &&
                 LinearCommitPairReader.IsSingleParentEdge(common, first, second))
                 return new Answer<T>(singleParentAnswer(first), null);
 
-            if (inProcess is not null && first.Length == objectIdLength && second.Length == objectIdLength &&
-                IsFullCommitId(first) && IsFullCommitId(second) && inProcess(common, first, second) is { } answer)
+            bool Eligible(string operand) =>
+                (operand.Length == objectIdLength && IsFullCommitId(operand)) ||
+                (operation == Operation.MergeBase && (operand == "HEAD" || operand.StartsWith("refs/", StringComparison.Ordinal)));
+
+            if (inProcess is not null && Eligible(first) && Eligible(second) &&
+                inProcess(common, firstId, secondId) is { } answer)
                 return answer;
 
             return execute(firstId, secondId);

@@ -103,11 +103,12 @@ public sealed class CommitPairReadMemoTests
                 break;
         }
 
-        AssertCommitPairMatchesGit(repo, baseline, tip, expectGit: true, expectFailure: shape == "failed read");
+        AssertCommitPairMatchesGit(repo, baseline, tip, expectGit: true, expectFailure: shape == "failed read",
+            expectedCommands: shape == "symbolic" ? ["rev-list"] : null);
     }
 
     private static void AssertCommitPairMatchesGit(Repository repo, string baseline, string tip, bool expectGit,
-        bool expectFailure = false)
+        bool expectFailure = false, string[]? expectedCommands = null)
     {
         var expectedBase = repo.GitResult("merge-base", baseline, tip);
         var expectedCount = repo.GitResult("rev-list", "--merges", "--count", $"{baseline}..{tip}");
@@ -132,8 +133,100 @@ public sealed class CommitPairReadMemoTests
             Assert.Null(mergeCount.UncacheableCommand);
         }
 
-        Assert.Equal(expectGit ? ["merge-base", "rev-list"] : Array.Empty<string>(),
+        Assert.Equal(expectedCommands ?? (expectGit ? ["merge-base", "rev-list"] : Array.Empty<string>()),
             repo.Launches.Select(args => args[0]));
+    }
+
+    [Theory]
+    [InlineData("fast-forward")]
+    [InlineData("packed-only")]
+    [InlineData("criss-cross")]
+    [InlineData("unrelated")]
+    public void MergeBase_FullRefAndHead_MatchGitWithoutLaunch(string history)
+    {
+        using var repo = new Repository();
+        const string branch = "refs/heads/main";
+        repo.Git("checkout", "-b", "feature");
+        var first = repo.Commit("first.txt");
+        var tip = repo.Commit("tip.txt");
+        switch (history)
+        {
+            case "packed-only":
+                repo.Git("repack", "-a", "-d");
+                repo.Git("prune-packed");
+                foreach (var id in new[] { repo.Base, first, tip })
+                    Assert.False(File.Exists(Path.Combine(repo.Root, ".git", "objects", id[..2], id[2..])));
+                break;
+            case "criss-cross":
+                // Cross the two merges, then fork from one parent so the best base is unique.
+                var tree = repo.Git("rev-parse", "HEAD^{tree}");
+                var other = repo.Git("commit-tree", tree, "-p", repo.Base, "-m", "other");
+                var left = repo.Git("commit-tree", tree, "-p", first, "-p", other, "-m", "left");
+                var right = repo.Git("commit-tree", tree, "-p", other, "-p", first, "-m", "right");
+                repo.Git("update-ref", branch, repo.Git("commit-tree", tree, "-p", left, "-p", right, "-m", "join"));
+                Assert.Equal(first, repo.Git("merge-base", "--all", branch, "HEAD"));
+                break;
+            case "unrelated":
+                repo.Git("checkout", "--orphan", "unrelated");
+                repo.Git("commit", "--allow-empty", "-m", "other root");
+                break;
+        }
+
+        var expected = repo.GitResult("merge-base", branch, "HEAD");
+        repo.Launches.Clear();
+        var memo = new CommitPairReadMemo(8);
+        var answer = memo.MergeBase(repo.Root, branch, "HEAD");
+        Assert.Equal(expected.Output.Trim(), answer.Value);
+        if (history == "unrelated")
+        {
+            Assert.Equal(1, expected.ExitCode);
+            Assert.Empty(expected.Output);
+            Assert.Equal(1, Assert.IsType<GitCli.GitResult>(answer.UncacheableCommand).ExitCode);
+            Assert.Null(memo.ResolveMergeBaseScalar(repo.Root, branch, "HEAD"));
+        }
+        else
+        {
+            Assert.True(expected.Succeeded, expected.Error);
+            Assert.Null(answer.UncacheableCommand);
+        }
+        Assert.Empty(repo.Launches);
+    }
+
+    [Theory]
+    [InlineData("replace")]
+    [InlineData("shallow")]
+    public void MergeBase_HistoryOverride_UsesGitOnce(string marker)
+    {
+        using var source = marker == "shallow" ? new Repository() : null;
+        source?.Commit("boundary.txt");
+        using var repo = new Repository(source?.Root);
+        var baseline = repo.Commit("baseline.txt");
+        repo.Git("checkout", "-b", "feature");
+        var tip = repo.Commit("tip.txt");
+        if (marker == "replace")
+            repo.Git("replace", "--graft", tip, repo.Base);
+        const string branch = "refs/heads/main";
+        var expected = repo.Git("merge-base", branch, "HEAD");
+        Assert.Equal(marker == "replace" ? repo.Base : baseline, expected);
+        repo.Launches.Clear();
+
+        var answer = new CommitPairReadMemo(8).MergeBase(repo.Root, branch, "HEAD");
+        Assert.Null(answer.UncacheableCommand);
+        Assert.Equal(expected, answer.Value);
+        Assert.Equal(new[] { "merge-base", branch, "HEAD" }, Assert.Single(repo.Launches));
+    }
+
+    [Fact]
+    public void MergeBase_ShortBranch_LaunchesWithResolvedIds()
+    {
+        using var repo = new Repository();
+        repo.Git("checkout", "-b", "feature");
+        var tip = repo.Commit("tip.txt");
+        repo.Launches.Clear();
+
+        var answer = new CommitPairReadMemo(8).MergeBase(repo.Root, "main", "HEAD");
+        Assert.Equal(repo.Base, answer.Value);
+        Assert.Equal(new[] { "merge-base", repo.Base, tip }, Assert.Single(repo.Launches));
     }
 
     [Fact]
@@ -271,7 +364,7 @@ public sealed class CommitPairReadMemoTests
         Assert.True(GoalWorktrees.TryResolveCandidateMergeBase(repo.Root, "main", out var candidateBase));
         Assert.Equal(repo.Base, candidateBase);
         Assert.Equal(candidateBase, GoalAcceptanceVerifier.ResolveGitScalar(repo.Root, "merge-base", "main", "HEAD"));
-        Assert.Equal(new[] { "merge-base", repo.Base, tip }, Assert.Single(repo.Launches));
+        Assert.Empty(repo.Launches);
     }
 
     [Fact]

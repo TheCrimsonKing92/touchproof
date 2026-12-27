@@ -52,7 +52,7 @@ public sealed class CandidateIdentityGitLaunchBudgetTests
         }, fixture.ReadEnvironment);
 
         var (_, warmupCommands) = Measure("warmup", Direct, null);
-        Assert.Single(warmupCommands, command => command == "merge-base");
+        Assert.DoesNotContain("merge-base", warmupCommands);
         var (baseline, baselineCommands) = Measure("manifest memo bypass", Direct, null);
         var (miss, missCommands) = Measure("memo miss", null, memo);
         var (hit, hitCommands) = Measure("memo hit", null, memo);
