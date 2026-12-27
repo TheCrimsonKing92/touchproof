@@ -49,7 +49,7 @@ public sealed class GitRefFileResolverParityTests
         HostCapacitySlotGitCensus.EnsureInstalled(nameof(GitRefFileResolverParityTests));
         foreach (var revision in new[] { "fixture-main", "HEAD^{commit}", "fixture-main^{commit}" })
         {
-            var expected = GitCli.Run(fixture.Repo, "rev-parse", "--verify", revision);
+            var expected = GitCli.RunDirect(fixture.Repo, "rev-parse", "--verify", revision);
             Assert.Equal(shape != "missing", expected.Succeeded);
             var shouldResolve = shape is "loose" or "packed" ||
                 revision == "HEAD^{commit}" && (shape.StartsWith("ambiguous", StringComparison.Ordinal) ||
@@ -88,7 +88,7 @@ public sealed class GitRefFileResolverParityTests
         foreach (var suffix in new[] { "", "^{commit}", "^{tree}" })
         {
             var expression = revision + suffix;
-            var expected = GitCli.Run(fixture.Repo, "rev-parse", "--verify", expression);
+            var expected = GitCli.RunDirect(fixture.Repo, "rev-parse", "--verify", expression);
             Assert.False(GitRefFileResolver.TryResolve(fixture.Repo, expression, out var fileValue));
             Assert.Empty(fileValue);
             using var reader = new GitRevisionReader();
@@ -125,7 +125,7 @@ public sealed class GitRefFileResolverParityTests
             File.SetAttributes(path, FileAttributes.Normal);
             File.WriteAllText(path, "not a compressed Git object");
         }
-        var expected = GitCli.Run(fixture.Repo, "rev-parse", "--verify", revision);
+        var expected = GitCli.RunDirect(fixture.Repo, "rev-parse", "--verify", revision);
         Assert.False(GitRefFileResolver.TryResolve(fixture.Repo, revision, out var fileValue));
         Assert.Empty(fileValue);
         using var reader = new GitRevisionReader();
@@ -234,7 +234,7 @@ public sealed class GitRefFileResolverParityTests
         }
         else if (!shape.StartsWith("unborn-", StringComparison.Ordinal)) Assert.True(File.Exists(loose));
 
-        var expected = GitCli.Run(repo, "rev-parse", "--verify", revision);
+        var expected = GitCli.RunDirect(repo, "rev-parse", "--verify", revision);
         var decided = GitRefFileResolver.TryResolve(repo, revision, out var actual);
         Assert.Equal(expected.Succeeded, decided);
         Assert.Equal(decided ? expected.Output.Trim() : string.Empty, actual);
@@ -265,7 +265,7 @@ public sealed class GitRefFileResolverParityTests
         }
         internal string Oracle(string revision)
         {
-            var result = GitCli.Run(Repo, "rev-parse", "--verify", revision);
+            var result = GitCli.RunDirect(Repo, "rev-parse", "--verify", revision);
             Assert.True(result.Succeeded, result.Error);
             return result.Output.Trim();
         }

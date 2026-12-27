@@ -330,7 +330,7 @@ public sealed class WorktreeVerifyLookupReaderTests : IDisposable
 
     private static string Oracle(string repo, string revision)
     {
-        var result = GitCli.Run(repo, "rev-parse", "--verify", revision);
+        var result = GitCli.RunDirect(repo, "rev-parse", "--verify", revision);
         Assert.True(result.Succeeded && !result.DrainTimedOut, result.Error);
         Assert.False(string.IsNullOrWhiteSpace(result.Output));
         return result.Output.Trim();
