@@ -180,7 +180,7 @@ internal sealed partial class ConductorConflictIntegration(
                 ReadRef(worktree, "HEAD") != round.OriginalHead)
                 return false;
 
-            var mergeBase = Run(worktree, "merge-base", round.OriginalHead, round.MainSha).Trim();
+            var mergeBase = MergeBaseId(worktree, round.OriginalHead, round.MainSha);
             var instruction = RenderConflictRoundInstruction(worktree, round.ConflictPaths, round.OriginalHead,
                 round.MainSha, mergeBase, CaptureBriefScope(goal, developer));
             var note = instruction + "\nThe previous result wrongly reported this round's own merge markers as pre-existing: " + blocker;
@@ -443,7 +443,9 @@ internal sealed partial class ConductorConflictIntegration(
     private CandidateValidation ValidateCandidate(string worktree, string goalId, Round round, string head)
     {
         if (ReadRef(worktree, "MERGE_HEAD") is not null) return new("merge still in progress");
-        Run(worktree, "merge-base", "--is-ancestor", round.OriginalHead, head);
+        var ancestry = CommitPairReadMemo.Shared.IsAncestor(worktree, round.OriginalHead, head);
+        if (!ancestry.Value || ancestry.UncacheableCommand is { DrainTimedOut: true })
+            throw new InvalidOperationException($"git merge-base --is-ancestor {round.OriginalHead} {head}: {ancestry.UncacheableCommand?.Error}");
         var commits = Run(worktree, "rev-list", "--first-parent", "--reverse", round.OriginalHead + ".." + head)
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         if (commits.Length == 0) return new("merge parent check: no resolution commit");
@@ -491,7 +493,7 @@ internal sealed partial class ConductorConflictIntegration(
                 return new PathDiff(fields[2], fields[0], fields[1]);
             }).ToArray();
         // Anchor the goal paths to the recorded original head so the candidate cannot widen its own scope.
-        var mergeBase = Run(worktree, "merge-base", round.OriginalHead, round.MainSha).Trim();
+        var mergeBase = MergeBaseId(worktree, round.OriginalHead, round.MainSha);
         var goalPaths = Run(worktree, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", mergeBase, round.OriginalHead)
             .Split('\0', StringSplitOptions.RemoveEmptyEntries);
         var admitted = mergePaths.Concat(goalPaths).ToHashSet(StringComparer.Ordinal);
@@ -708,7 +710,7 @@ internal sealed partial class ConductorConflictIntegration(
     {
         var note = new StringBuilder();
         var goals = new HashSet<string>(StringComparer.Ordinal);
-        var mergeBase = Run(worktree, "merge-base", original, main).Trim();
+        var mergeBase = MergeBaseId(worktree, original, main);
         var total = 0;
         foreach (var path in paths)
         {
@@ -862,6 +864,14 @@ internal sealed partial class ConductorConflictIntegration(
         if (result.ExitCode == 1 && !result.DrainTimedOut) return null;
         throw new InvalidOperationException("Could not read git reference " + reference + ": " + result.Error);
     }
+    private static string MergeBaseId(string worktree, string first, string second)
+    {
+        var answer = CommitPairReadMemo.Shared.MergeBase(worktree, first, second);
+        if (answer.UncacheableCommand is { } command && (!command.Succeeded || command.DrainTimedOut))
+            throw new InvalidOperationException($"git merge-base {first} {second}: {command.Error}");
+        return answer.Value;
+    }
+
     private static string Run(string worktree, params string[] args)
     {
         var result = GitCli.Run(worktree, args);

@@ -51,7 +51,7 @@ internal sealed partial class ConductorDriver
 
         var mainRevision = mainHead.Output.Trim();
         var branchRevision = branchHead.Output.Trim();
-        if (GitCli.Run(worktreePath, "merge-base", "--is-ancestor", mainRevision, branchRevision).ExitCode == 0)
+        if (CommitPairReadMemo.Shared.IsAncestor(worktreePath, mainRevision, branchRevision).Value)
         {
             return new DeveloperBranchIntegrationResult(
                 DeveloperBranchIntegrationStatus.Current,
@@ -113,12 +113,7 @@ internal sealed partial class ConductorDriver
 
         var integratedHead = GitCli.Run(worktreePath, "rev-parse", "--verify", "HEAD^{commit}");
         var integrationIsCurrent = integratedHead.ExitCode == 0 &&
-            GitCli.Run(
-                worktreePath,
-                "merge-base",
-                "--is-ancestor",
-                mainRevision,
-                integratedHead.Output.Trim()).ExitCode == 0;
+            CommitPairReadMemo.Shared.IsAncestor(worktreePath, mainRevision, integratedHead.Output.Trim()).Value;
         if (!integrationIsCurrent || GitCli.IsWorktreeDirty(worktreePath))
         {
             return DeveloperIntegrationFailure(
