@@ -13,7 +13,7 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
     [Trait("Category", "CrossTick")]
     public void Run_StandaloneProbeDefersWhileGateIsLive()
     {
-        using var workspace = new ConductorVerbStartTests.Fixture();
+        using var workspace = new ConductorStartSupport.Fixture();
         var calls = 0;
         var gates = 1;
         var fixture = new WatchFixture(workspace.Workspace, exhausted: true,
@@ -38,7 +38,7 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
     [InlineData(typeof(InvalidDataException))]
     public void Run_GateCountThrows_DefersProbeAndCompletesTick(Type exceptionType)
     {
-        using var workspace = new ConductorVerbStartTests.Fixture();
+        using var workspace = new ConductorStartSupport.Fixture();
         var calls = 0;
         var gateReads = 0;
         var failure = (Exception)Activator.CreateInstance(exceptionType, "fixture gate read failure")!;
@@ -65,7 +65,7 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
     [Fact]
     public void Run_RepeatedHeldTicksAndSuccessfulVerification_AnnounceOnceEach()
     {
-        using var workspace = new ConductorVerbStartTests.Fixture();
+        using var workspace = new ConductorStartSupport.Fixture();
         var fixture = new WatchFixture(workspace.Workspace, exhausted: true);
         fixture.Run(2);
         var placed = Assert.Single(fixture.Events());
@@ -80,7 +80,7 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
     [Fact]
     public void Run_UnverifiedSuccess_RetainsHoldWithoutRestoration()
     {
-        using var workspace = new ConductorVerbStartTests.Fixture();
+        using var workspace = new ConductorStartSupport.Fixture();
         var fixture = new WatchFixture(workspace.Workspace, exhausted: true);
         fixture.Run(2);
         var placed = Assert.Single(fixture.Events());
@@ -94,7 +94,7 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
     [Fact]
     public void Run_WithoutExhaustion_MatchesInertWatchBytes()
     {
-        using var workspace = new ConductorVerbStartTests.Fixture();
+        using var workspace = new ConductorStartSupport.Fixture();
         var fixture = new WatchFixture(workspace.Workspace, exhausted: false);
         ConductorProviderHoldWatch.Attach(fixture.Loop, new ConductorProviderHoldWatch(null));
         var before = fixture.Bytes();
@@ -244,7 +244,7 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
     [Fact]
     public void Observe_NoHeldOrAnnouncedBindings_CreatesNoLog()
     {
-        using var workspace = new ConductorVerbStartTests.Fixture();
+        using var workspace = new ConductorStartSupport.Fixture();
         var writer = new ConductEventLogWriter(workspace.Workspace.ConductEventsLogPath);
         var watch = new ConductorProviderHoldWatch(writer);
         var now = DateTimeOffset.Parse("2026-10-17T11:09:00Z");
@@ -258,7 +258,7 @@ public sealed class ConductorProviderHoldWatchLoopTests(ITestOutputHelper output
     [Fact]
     public void Observe_WriterFailure_ReportsDiagnosticAndDoesNotThrow()
     {
-        using var workspace = new ConductorVerbStartTests.Fixture();
+        using var workspace = new ConductorStartSupport.Fixture();
         var fixture = new WatchFixture(workspace.Workspace, exhausted: true);
         var failing = new ConductEventLogWriter(Path.Combine(workspace.Workspace.LogDirectory, "failing.log"),
             beforeAppendCommit: () => throw new IOException("fixture write failure"));

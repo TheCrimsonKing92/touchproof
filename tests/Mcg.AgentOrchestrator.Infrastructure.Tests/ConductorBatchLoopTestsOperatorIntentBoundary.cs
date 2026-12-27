@@ -757,8 +757,8 @@ public sealed class ConductorBatchLoopTestsOperatorIntentBoundary(ITestOutputHel
             var (kernel, _) = SimpleGoal();
             GoalLifecycleCommands.CreateAndActivateSimpleGoal(kernel, DefaultAgents(), "Later walk goal");
             var loop = new ConductorBatchLoop(operatorIntents: new OperatorIntentCoordinator(Store(root)));
-            var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, WalkBoundaryDriver());
-            var walk = ConductorBatchLoopTestsStepLedger.Phase(tick, "per-goal-walk");
+            var tick = ConductorLoopStepFixture.OneTick(loop, kernel, WalkBoundaryDriver());
+            var walk = ConductorLoopStepFixture.Phase(tick, "per-goal-walk");
 
             Assert.Matches(@"(?:=|,)walk-intent-checkpoint:\d+:\d+:2(?:,| )", walk);
             Assert.DoesNotContain("operator-intent-list:", walk, StringComparison.Ordinal);

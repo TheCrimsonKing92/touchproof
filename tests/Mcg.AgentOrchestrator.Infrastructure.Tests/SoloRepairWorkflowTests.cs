@@ -113,7 +113,7 @@ public sealed class SoloRepairWorkflowTests
             // Test paths reserve distinct resources so both goals have a projectable landing scope.
             static string[] LandingScope(GoalId id) => [$"tests/{id.Value}/Candidate.cs"];
 
-            Finding = SoloRepairReplayTests.Finding() with
+            Finding = SoloRepairReplaySupport.Finding() with
             {
                 Candidate = ReadRevisions(Waiter).BranchRevision!,
                 Main = main,
@@ -353,10 +353,10 @@ public sealed class SoloRepairWorkflowTests
         var checkout = Worktree(fixture, goal);
         var main = fixture.Git("rev-parse", "main");
         var candidate = RunGit(checkout, "rev-parse", "HEAD");
-        var original = SoloRepairReplayTests.Finding() with { Candidate = candidate, Main = main, Baseline = main };
+        var original = SoloRepairReplaySupport.Finding() with { Candidate = candidate, Main = main, Baseline = main };
         var path = Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
         new SoloBaselineRepairStore(path).Retain(goal.Id.Value, [original]);
-        SoloRepairReplayTests.ExecuteSql(path,
+        SoloRepairReplaySupport.ExecuteSql(path,
             "UPDATE solo_repair_finding SET finding = json_remove(finding, '$.LaneEnvironmentVerified')");
         var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         await repository.SaveAsync(fixture.Kernel);
@@ -374,7 +374,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.True(CliWorkspaceMerge.ReportRepairHoldBeforeVerification(context, goal, pair, checkout, false, out _, out _));
         Assert.False(CliCommandHandlers.RunAcceptanceWorkspaceMergeCore(context));
         Assert.Empty(verifier.NormalRuns);
-        Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_dependency"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(path, "solo_repair_dependency"));
         Assert.Equal(main, fixture.Git("rev-parse", "main"));
     }
 
@@ -851,7 +851,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.Equal(First, finding.Identity);
         Assert.Equal(receipt.Evidence, finding.Proof);
         Assert.NotNull(store.ReadGroup(finding.GroupKey)?.RepairGoal);
-        Assert.Equal(1, SoloRepairReplayTests.Count(storePath, "solo_repair_dependency"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(storePath, "solo_repair_dependency"));
     }
 
     [Theory]
@@ -871,7 +871,7 @@ public sealed class SoloRepairWorkflowTests
         if (beforeAcknowledgement)
         {
             var storePath = Path.Combine(context.Workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName);
-            SoloRepairReplayTests.ExecuteSql(storePath, $"""
+            SoloRepairReplaySupport.ExecuteSql(storePath, $"""
                 CREATE TRIGGER stop_gate_ack BEFORE INSERT ON solo_repair_check
                 WHEN NEW.request_key = '{key}'
                 BEGIN SELECT RAISE(ABORT, 'lost normal gate acknowledgement'); END
@@ -879,7 +879,7 @@ public sealed class SoloRepairWorkflowTests
             Assert.Contains("lost normal gate acknowledgement",
                 Assert.Throws<SqliteException>(() => CliCommandHandlers.RunAcceptanceWorkspaceMergeCore(context)).Message);
             Assert.Null(store.ReadCheck(key));
-            SoloRepairReplayTests.ExecuteSql(storePath, "DROP TRIGGER stop_gate_ack");
+            SoloRepairReplaySupport.ExecuteSql(storePath, "DROP TRIGGER stop_gate_ack");
         }
         else
         {
@@ -1060,7 +1060,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.NotNull(unresolved.Reason);
         Assert.False(unresolved.Inherited);
         Assert.Null(unresolved.Feedback);
-        Assert.Equal(0, SoloRepairReplayTests.Count(path, "solo_repair_dependency"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(path, "solo_repair_dependency"));
     }
 
     [Theory]
@@ -1338,7 +1338,7 @@ public sealed class SoloRepairWorkflowTests
 
     private static SoloRepairFinding CapturePublicationFinding(PullRequestLandingTestFixture fixture)
     {
-        var finding = SoloRepairReplayTests.Finding() with
+        var finding = SoloRepairReplaySupport.Finding() with
             { Candidate = fixture.Candidate, Main = fixture.Main, Baseline = fixture.Main };
         var root = Path.Combine(fixture.Workspace.OrchestratorDirectory, "retained-solo-proof");
         Directory.CreateDirectory(root);
@@ -1395,11 +1395,11 @@ public sealed class SoloRepairWorkflowTests
         var collaboration = CollaborationItemStore.ForDirectory(workspace.OrchestratorDirectory);
         Assert.Empty(await collaboration.ListAsync(goal.Id.Value));
         if (failCollaborationSink)
-            SoloRepairReplayTests.ExecuteSql(collabPath, """
+            SoloRepairReplaySupport.ExecuteSql(collabPath, """
                 CREATE TRIGGER stop_collab BEFORE INSERT ON collaboration_items
                 BEGIN SELECT RAISE(ABORT, 'controlled collaboration failure'); END
                 """);
-        SoloRepairReplayTests.ExecuteSql(storePath, """
+        SoloRepairReplaySupport.ExecuteSql(storePath, """
             CREATE TRIGGER stop_escalation_ack BEFORE INSERT ON solo_repair_check
             BEGIN SELECT RAISE(ABORT, 'lost escalation acknowledgement'); END
             """);
@@ -1413,8 +1413,8 @@ public sealed class SoloRepairWorkflowTests
         var deliveryId = initial.RootElement.GetProperty("deliveryId").GetString()!;
         Assert.Null(new SoloBaselineRepairStore(storePath).ReadCheck(deliveryId));
 
-        SoloRepairReplayTests.ExecuteSql(storePath, "DROP TRIGGER stop_escalation_ack");
-        if (failCollaborationSink) SoloRepairReplayTests.ExecuteSql(collabPath, "DROP TRIGGER stop_collab");
+        SoloRepairReplaySupport.ExecuteSql(storePath, "DROP TRIGGER stop_escalation_ack");
+        if (failCollaborationSink) SoloRepairReplaySupport.ExecuteSql(collabPath, "DROP TRIGGER stop_collab");
         var repository = new SqliteOrchestratorStateRepository(workspace.SqliteStatePath);
         await repository.SaveAsync(fixture.Kernel);
         var restarted = await repository.LoadAsync();
@@ -1669,9 +1669,9 @@ public sealed class SoloRepairWorkflowTests
         Assert.Equal((firstFinding.Project, firstFinding.Identity), (secondFinding.Project, secondFinding.Identity));
         Assert.Equal(group, store.ReadGroup(secondFinding.GroupKey));
         Assert.Equal(request, intake.Get(requestKey));
-        Assert.Equal(1, SoloRepairReplayTests.Count(workspace.SqliteStatePath, "goal_intake_requests"));
-        Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_group"));
-        Assert.Equal(2, SoloRepairReplayTests.Count(path, "solo_repair_dependency"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(workspace.SqliteStatePath, "goal_intake_requests"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(path, "solo_repair_group"));
+        Assert.Equal(2, SoloRepairReplaySupport.Count(path, "solo_repair_dependency"));
         Assert.Equal(group.Key, ReadDependency(path, first));
         Assert.Equal(group.Key, ReadDependency(path, second));
 
@@ -1775,8 +1775,8 @@ public sealed class SoloRepairWorkflowTests
         Assert.NotNull(store.ReadGroup(first.Group.Key)?.ValidatedAt);
         Assert.Equal(new[] { (first.Finding.Request!, preLandingMain), (first.Finding.Request!, main) }, verifier.FocusedRuns);
         Assert.Null(store.ReadGroup(first.Finding.GroupKey));
-        Assert.Equal(2, SoloRepairReplayTests.Count(path, "solo_repair_group"));
-        Assert.Equal(2, SoloRepairReplayTests.Count(workspace.SqliteStatePath, "goal_intake_requests"));
+        Assert.Equal(2, SoloRepairReplaySupport.Count(path, "solo_repair_group"));
+        Assert.Equal(2, SoloRepairReplaySupport.Count(workspace.SqliteStatePath, "goal_intake_requests"));
     }
 
     [Fact]
@@ -1844,9 +1844,9 @@ public sealed class SoloRepairWorkflowTests
             var goal = kernel.GetGoal(id);
             AssertHold(Complete(driver, goal, await ProduceFailure(fixture, goal)), SoloHoldReasons.RepairPending);
         }
-        Assert.Equal(1, SoloRepairReplayTests.Count(storePath, "solo_repair_group"));
-        Assert.Equal(4, SoloRepairReplayTests.Count(storePath, "solo_repair_dependency"));
-        Assert.Equal(0, SoloRepairReplayTests.Count(storePath, "solo_repair_check"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(storePath, "solo_repair_group"));
+        Assert.Equal(4, SoloRepairReplaySupport.Count(storePath, "solo_repair_dependency"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(storePath, "solo_repair_check"));
         var corroboration = new SoloInheritedReceiptStore(
             Path.Combine(workspace.OrchestratorDirectory, "solo-inherited-receipts.db"));
         Assert.Equal(4, corroboration.Read(oldMain, repair.Id, oldMain).Count);
@@ -1915,7 +1915,7 @@ public sealed class SoloRepairWorkflowTests
 
         Assert.Contains(LandingBlocker, Assert.IsType<ConductorAdvanceOutcome.Held>(
             Complete(driver, first, firstPass).Outcome).Reason);
-        Assert.Equal(2, SoloRepairReplayTests.Count(storePath, "solo_repair_check"));
+        Assert.Equal(2, SoloRepairReplaySupport.Count(storePath, "solo_repair_check"));
         Assert.Single(verifier.FocusedRuns);
 
         await fixture.Produce(attemptId: "normal-introduced-" + second.Id.Value, singleRow: true,
@@ -1931,7 +1931,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.Contains($"reproduced {First}:", retry.Message);
         Assert.Equal(RetryCause.NewTestFinding, second.Tasks.Single().PendingRetryCause);
         Assert.Null(store.ReadCheck(GateKey(secondAdmission)));
-        Assert.Equal(4, SoloRepairReplayTests.Count(storePath, "solo_repair_dependency"));
+        Assert.Equal(4, SoloRepairReplaySupport.Count(storePath, "solo_repair_dependency"));
 
         fixture.Git("commit", "--allow-empty", "-m", "Move integration before another candidate gate");
         Assert.Null(driver.TryBuildParallelAcceptanceCandidate(first, Policy, 0, out var decline));
@@ -1946,8 +1946,8 @@ public sealed class SoloRepairWorkflowTests
         Assert.Equal(finding.GroupKey, otherFinding.GroupKey);
         Assert.Equal(currentMain, otherFinding.Baseline);
         Assert.Equal(repair.Id.Value, store.ReadGroup(otherFinding.GroupKey)?.RepairGoal);
-        Assert.Equal(1, SoloRepairReplayTests.Count(storePath, "solo_repair_group"));
-        Assert.Equal(5, SoloRepairReplayTests.Count(storePath, "solo_repair_dependency"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(storePath, "solo_repair_group"));
+        Assert.Equal(5, SoloRepairReplaySupport.Count(storePath, "solo_repair_dependency"));
         Assert.Equal((otherFinding.Request!, currentMain), verifier.FocusedRuns[1]);
     }
 
@@ -2021,7 +2021,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.Equal(First, inherited.Identity);
         var group = Assert.IsType<SoloRepairGroup>(store.ReadGroup(inherited.GroupKey));
         Assert.Equal(maintenance.Id, (await portfolio.GetGoalMembershipAsync(Assert.IsType<string>(group.RepairGoal)))?.EpicId);
-        Assert.Equal(1, SoloRepairReplayTests.Count(storePath, "solo_repair_dependency"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(storePath, "solo_repair_dependency"));
 
         var unresolved = Assert.Single(findings.Where(row => !row.Inherited));
         Assert.Equal(Unknown, unresolved.Identity);
@@ -2077,7 +2077,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.False(unresolved.Inherited);
         Assert.Null(unresolved.Proof);
         Assert.Equal((request, candidate), Assert.Single(verifier.FocusedRuns));
-        Assert.Equal(0, SoloRepairReplayTests.Count(path, "solo_repair_dependency"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(path, "solo_repair_dependency"));
     }
 
     [Theory]
@@ -2155,7 +2155,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.Equal(SoloHoldReasons.CaptureUnavailable, unresolved.Reason);
         Assert.False(unresolved.Inherited);
         Assert.Null(unresolved.Proof);
-        Assert.Equal(0, SoloRepairReplayTests.Count(path, "solo_repair_dependency"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(path, "solo_repair_dependency"));
 
         var evidenceHold = Driver(restarted, workspace, verifier).AdvanceOnce(reloaded, Policy);
         AssertHold(evidenceHold, SoloHoldReasons.RepairEvidenceRequired, "operator");
@@ -2178,7 +2178,7 @@ public sealed class SoloRepairWorkflowTests
         }
         Assert.Equal((request, candidate), Assert.Single(verifier.FocusedRuns));
         Assert.Empty(verifier.NormalRuns);
-        Assert.Equal(0, SoloRepairReplayTests.Count(path, "solo_repair_dependency"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(path, "solo_repair_dependency"));
     }
 
     [Fact]
@@ -2214,7 +2214,7 @@ public sealed class SoloRepairWorkflowTests
         Assert.False(unresolved.Inherited);
         Assert.Empty(unresolved.CandidateArtifacts);
         Assert.Equal((request, completion.BranchHeadSha!), Assert.Single(verifier.FocusedRuns));
-        Assert.Equal(0, SoloRepairReplayTests.Count(path, "solo_repair_dependency"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(path, "solo_repair_dependency"));
     }
 
     [Fact]
@@ -2256,7 +2256,7 @@ public sealed class SoloRepairWorkflowTests
         var store = new SoloBaselineRepairStore(storePath);
         var inherited = Assert.Single(store.ReadFindings(goal.Id.Value).Where(row => row.Inherited));
         Assert.Equal((candidate, main, main), (inherited.Candidate, inherited.Main, inherited.Baseline));
-        Assert.Equal(1, SoloRepairReplayTests.Count(storePath, "solo_repair_check"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(storePath, "solo_repair_check"));
     }
 
     [Fact]
@@ -2443,7 +2443,7 @@ public sealed class SoloRepairWorkflowTests
 
         AssertHold(Complete(driver, repair, failure), SoloHoldReasons.RepairOwnerActionRequired, "repair owner");
         AssertHold(driver.AdvanceOnce(repair, Policy), SoloHoldReasons.RepairOwnerActionRequired, "repair owner");
-        Assert.Equal(0, SoloRepairReplayTests.Count(path, "solo_repair_dependency"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(path, "solo_repair_dependency"));
         Assert.Equal(finding.GroupKey, Assert.Single(store.ReadFindings(repair.Id.Value)).GroupKey);
         Assert.Empty(verifier.FocusedRuns);
     }

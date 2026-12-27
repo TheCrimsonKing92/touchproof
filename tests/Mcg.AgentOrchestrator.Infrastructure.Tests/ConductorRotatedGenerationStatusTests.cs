@@ -12,7 +12,7 @@ public sealed class ConductorRotatedGenerationStatusTests
     [Fact]
     public void Status_RecoversLifecycleAndBuildFromRotatedGeneration()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteLive(fixture.Workspace, Event(StartedAt.AddHours(6), "goal", "GOAL"));
         WriteRotated(fixture.Workspace, NewerName,
             Event(StartedAt, "loop-start", "LOOP_START"), Build(StartedAt.AddMinutes(10), BuildCommit));
@@ -27,7 +27,7 @@ public sealed class ConductorRotatedGenerationStatusTests
     [Fact]
     public void Status_UsesNewestGenerationNameInsteadOfMtimeOrEventTimestamp()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteLive(fixture.Workspace);
         var older = WriteRotated(fixture.Workspace, OlderName, Build(StartedAt.AddHours(2), "older-build"));
         var newer = WriteRotated(fixture.Workspace, NewerName, Build(StartedAt, BuildCommit));
@@ -43,7 +43,7 @@ public sealed class ConductorRotatedGenerationStatusTests
     [Fact]
     public void Status_LiveStopWinsOverLaterRotatedStartWhileBuildFallsBack()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteLive(fixture.Workspace, Event(StartedAt, "loop-stop", "LOOP_STOP reason=operator-stop\r"));
         WriteRotated(fixture.Workspace, NewerName,
             Event(StartedAt.AddHours(1), "loop-start", "LOOP_START"), Build(StartedAt, BuildCommit));
@@ -64,7 +64,7 @@ public sealed class ConductorRotatedGenerationStatusTests
     [InlineData("pending-events/conduct-events-20261002152748.log")]
     public void Status_IgnoresNonGenerationFilesAndSubdirectories(string name)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteLive(fixture.Workspace);
         var ignored = WriteRotated(fixture.Workspace, name,
             Event(StartedAt, "loop-start", "LOOP_START"), Build(StartedAt, BuildCommit));
@@ -88,7 +88,7 @@ public sealed class ConductorRotatedGenerationStatusTests
     [InlineData("live-build")]
     public void Status_LiveBuildEventSuppressesFallbackEvenWithUnavailableCommit(string? commit)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteLive(fixture.Workspace, Build(StartedAt, commit));
         WriteRotated(fixture.Workspace, NewerName,
             Event(StartedAt, "loop-start", "LOOP_START"), Build(StartedAt.AddHours(1), BuildCommit));
@@ -110,7 +110,7 @@ public sealed class ConductorRotatedGenerationStatusTests
     [InlineData("not-json\r\n{}\r\n")]
     public void Status_AbsentEmptyOrMalformedLiveLogFallsBack(string? liveContent)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteRotated(fixture.Workspace, NewerName,
             Event(StartedAt, "loop-start", "LOOP_START"), Build(StartedAt, BuildCommit));
         if (liveContent is not null) File.WriteAllText(fixture.Workspace.ConductEventsLogPath, liveContent);
@@ -124,7 +124,7 @@ public sealed class ConductorRotatedGenerationStatusTests
     [Fact]
     public void Status_OrdersCollisionSuffixesNumericallyAfterBareGeneration()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteLive(fixture.Workspace);
         WriteRotated(fixture.Workspace, NewerName, Build(StartedAt, "bare-build"));
         WriteRotated(fixture.Workspace, "conduct-events-20261002152748-1.log", Build(StartedAt, "first-build"));
@@ -137,7 +137,7 @@ public sealed class ConductorRotatedGenerationStatusTests
     [Fact]
     public void Status_ResolvesKindsIndependentlyAndSelectsLatestEventWithinFirstMatch()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteLive(fixture.Workspace);
         WriteRotated(fixture.Workspace, "conduct-events-20261002160000.log", "not-json", "{}");
         WriteRotated(fixture.Workspace, NewerName,
@@ -160,7 +160,7 @@ public sealed class ConductorRotatedGenerationStatusTests
     [InlineData(true)]
     public void Status_PreservesHostRestartRuleForRecoveredLifecycle(bool liveEventAfterBoot)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteLive(fixture.Workspace);
         if (liveEventAfterBoot)
             WriteLive(fixture.Workspace, Event(StartedAt.AddHours(2), "goal", "GOAL"));
@@ -177,7 +177,7 @@ public sealed class ConductorRotatedGenerationStatusTests
     [Fact]
     public void Status_SkipsUnreadableGenerationAndContinuesToOlderFile()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         WriteLive(fixture.Workspace);
         var newer = WriteRotated(fixture.Workspace, NewerName, Build(StartedAt, "locked-build"));
         WriteRotated(fixture.Workspace, OlderName,
@@ -196,7 +196,7 @@ public sealed class ConductorRotatedGenerationStatusTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         var exit = CliConductorCommand.Run(["conductor", "status"], workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => boot ?? StartedAt.AddDays(-1),
+            lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => boot ?? StartedAt.AddDays(-1),
             mainCommit: mainCommit ?? (() => BuildCommit), output: output, error: error);
         Assert.Equal(0, exit);
         Assert.Equal("", error.ToString());

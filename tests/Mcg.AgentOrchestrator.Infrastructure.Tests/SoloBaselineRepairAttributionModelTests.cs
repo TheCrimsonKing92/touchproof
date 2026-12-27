@@ -332,7 +332,7 @@ public sealed class SoloBaselineRepairAttributionModelTests
         var workspace = SoloRepairWorkflowTests.Workspace(fixture);
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName), clock);
         var goal = fixture.Goal.Id.Value;
-        var finding = SoloRepairReplayTests.Finding() with
+        var finding = SoloRepairReplaySupport.Finding() with
         {
             Candidate = new string('c', 40), Main = fixture.Context.MainSha, Baseline = fixture.Context.MainSha,
             Inherited = false, Reason = "capture unavailable"

@@ -8,10 +8,10 @@ public sealed class AcceptanceCohortWorkflowTestsMainSuspectReleaseField
     [Fact]
     public async Task LegacyPersistedPayload_DeserializesWithNullSharedTests()
     {
-        using var fixture = new AcceptanceEngineMainSuspectReleaseTests.Fixture();
+        using var fixture = new MainSuspectReleaseSupport.Fixture();
         var now = DateTimeOffset.UtcNow;
         var payload = new PostLandingCanaryEventPayload(PostLandingCanaryEventPayload.CanaryTag,
-            AcceptanceEngineMainSuspectReleaseTests.S, [], "main-suspect", 1, "legacy", null, now);
+            MainSuspectReleaseSupport.S, [], "main-suspect", 1, "legacy", null, now);
         var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         Assert.DoesNotContain("sharedFailingTests", json);
         await new SqliteRunEventStore(fixture.Events.Identity).AppendAsync(new RunEventAppend(

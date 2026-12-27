@@ -233,7 +233,7 @@ public sealed class ExecutorSettingIntentScenarioTests
     internal sealed class Harness : IDisposable
     {
         internal static readonly DateTimeOffset At = new(2026, 10, 18, 10, 11, 12, TimeSpan.Zero);
-        private readonly ConductorVerbStartTests.Fixture fixture = new();
+        private readonly ConductorStartSupport.Fixture fixture = new();
         internal OrchestratorWorkspace Workspace => fixture.Workspace;
         internal SqliteOperatorIntentStore Intents { get; }
         internal string Path => RemoteLaneExecutorConfiguration.ResolveStorePath(Workspace.ExecutionDirectory);

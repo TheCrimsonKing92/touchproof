@@ -27,7 +27,7 @@ public sealed class SoloRepairOperatorResolutionGroupingTests
         Assert.Equal(5, classified.Count);
         var focusedRuns = await FileRepairs(fixture, classified);
 
-        Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_group"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(path, "solo_repair_group"));
         var repair = Assert.Single(fixture.Kernel.Goals.Where(goal => goal.Id != fixture.Goal.Id));
         Assert.False(string.IsNullOrWhiteSpace(fixture.Context.MainSha));
         Assert.Contains($"on revision {fixture.Context.MainSha}.", repair.AuthoritativeBrief.Text);
@@ -51,7 +51,7 @@ public sealed class SoloRepairOperatorResolutionGroupingTests
             classified[$"{FailureClass}.Second"].FailureSignature);
         await FileRepairs(fixture, classified.Values);
 
-        Assert.Equal(2, SoloRepairReplayTests.Count(path, "solo_repair_group"));
+        Assert.Equal(2, SoloRepairReplaySupport.Count(path, "solo_repair_group"));
         Assert.All(classified.Values, finding => Assert.NotNull(store.ReadGroup(finding.GroupKey)));
     }
 
@@ -73,7 +73,7 @@ public sealed class SoloRepairOperatorResolutionGroupingTests
         await FileRepairs(fixture, classified.Values);
 
         Assert.NotNull(store.ReadGroup(unsigned.GroupKey)?.RepairGoal);
-        Assert.Equal(2, SoloRepairReplayTests.Count(path, "solo_repair_group"));
+        Assert.Equal(2, SoloRepairReplaySupport.Count(path, "solo_repair_group"));
         Assert.Equal(new SoloRepairFailureSignature(FailureClass, "shared cause"),
             classified[findings[1].Identity].FailureSignature);
     }
@@ -100,7 +100,7 @@ public sealed class SoloRepairOperatorResolutionGroupingTests
         Assert.False(resolved.Inherited);
         Assert.Equal(priorSignature, resolved.FailureSignature);
         Assert.Empty(store.ReadDependencies(goal));
-        Assert.Equal(0, SoloRepairReplayTests.Count(path, "solo_repair_group"));
+        Assert.Equal(0, SoloRepairReplaySupport.Count(path, "solo_repair_group"));
 
         // The same evidence also contains a readable row that an inherited resolution must use.
         Resolve(fixture, store, path, findings[1], AttributionResolutionOperatorIntentPayload.Inherited);

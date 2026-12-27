@@ -280,7 +280,7 @@ public sealed class MainFullVerificationYieldTests(ITestOutputHelper output) : C
 
     private sealed class Scenario : IDisposable
     {
-        private readonly ConductorVerbStartTests.Fixture _fixture = new();
+        private readonly ConductorStartSupport.Fixture _fixture = new();
         private ProcessInspectionRecord? _child;
         internal OrchestratorWorkspace Workspace => _fixture.Workspace;
         internal DateTimeOffset Now { get; set; } = Start;

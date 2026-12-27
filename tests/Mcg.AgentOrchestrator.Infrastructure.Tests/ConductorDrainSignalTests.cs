@@ -5,7 +5,7 @@ public sealed class ConductorDrainSignalTests
     [Fact]
     public void ObservedDeadlineSurvivesReplacementAndDeletion()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = ConductorDrainSignal.PathFor(fixture.Workspace.ConductorStopFilePath);
         var clock = new DrainClock();
         var signal = new ConductorDrainSignal(path, clock, ignoreInitial: false);
@@ -28,7 +28,7 @@ public sealed class ConductorDrainSignalTests
     [Fact]
     public void MalformedRequestUsesDefaultAndReportsTheFallback()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = ConductorDrainSignal.PathFor(fixture.Workspace.ConductorStopFilePath);
         File.WriteAllText(path, "{");
         var signal = new ConductorDrainSignal(path, new DrainClock(), ignoreInitial: false);
@@ -41,7 +41,7 @@ public sealed class ConductorDrainSignalTests
     [Fact]
     public void ScopedWatchObservesReplacementOfAnInitialRequest()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = ConductorDrainSignal.PathFor(fixture.Workspace.ConductorStopFilePath);
         ConductorDrainSignal.Write(path, 1);
         var signal = new ConductorDrainSignal(path, new DrainClock(), ignoreInitial: true);

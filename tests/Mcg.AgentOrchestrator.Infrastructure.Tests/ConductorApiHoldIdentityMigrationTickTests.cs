@@ -10,7 +10,7 @@ public sealed class ConductorApiHoldIdentityMigrationTickTests(ITestOutputHelper
     [InlineData(false)]
     public void Tick_PersistsRewrittenTerminalGoalThroughGoalCallback(bool hasEligibleGoal)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var clock = new ProviderHoldScenarioClock();
         var kernel = new AgentOrchestratorKernel(clock);
         var goal = ProviderHoldDispatchScenarioTests.Record(kernel, clock, "You've hit your weekly limit", "",

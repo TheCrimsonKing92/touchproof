@@ -10,7 +10,7 @@ public sealed class OperatorDirectiveStoreTests
     [Fact]
     public void RoundTrip_PreservesAttributionAndExpiry_AndReplaysOnce()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var store = new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath);
         var expected = Directive(Id, At.AddHours(1));
         Assert.True(store.TryAppendDirective(expected, "record"));
@@ -26,7 +26,7 @@ public sealed class OperatorDirectiveStoreTests
     [InlineData(1, false)]
     public void Expiry_ComputedAtReadTime_IncludesEquality(int hours, bool expired)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var store = new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath);
         store.TryAppendDirective(Directive(Id, At.AddHours(hours)), "source");
         Assert.Equal(expired, Assert.Single(store.List(At)).Expired);
@@ -40,7 +40,7 @@ public sealed class OperatorDirectiveStoreTests
     [InlineData(1, true)]
     public void UntilHandoff_RequiresStrictlyLaterMarker(int minutes, bool expired)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var store = new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath);
         store.TryAppendDirective(Directive(Id) with { UntilHandoff = true }, "record");
         Assert.False(Assert.Single(store.List(At)).Expired);
@@ -55,7 +55,7 @@ public sealed class OperatorDirectiveStoreTests
     [Fact]
     public void Retirement_DistinguishesUnknownRetiredAndReplay_AndKeepsAudit()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var store = new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath);
         Assert.Equal((false, false, "directive-not-found"), Retire(store, "bbbbbbbb", "unknown"));
         Assert.False(File.Exists(fixture.Workspace.OperatorDirectivesStorePath));
@@ -76,7 +76,7 @@ public sealed class OperatorDirectiveStoreTests
     [Fact]
     public void Prefixes_RejectAmbiguousAndShort_AndResolveUniqueCaseInsensitively()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var store = new SqliteOperatorDirectiveStore(fixture.Workspace.OperatorDirectivesStorePath);
         store.TryAppendDirective(Directive(Id), "one");
         store.TryAppendDirective(Directive("aaaaaaaa222222222222222222222222"), "two");
@@ -90,7 +90,7 @@ public sealed class OperatorDirectiveStoreTests
     [Fact]
     public void ReadOnlyStore_PreservesBytesAndRejectsAllWrites()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.OperatorDirectivesStorePath;
         new SqliteOperatorDirectiveStore(path).TryAppendDirective(Directive(Id), "record");
         var before = File.ReadAllBytes(path);

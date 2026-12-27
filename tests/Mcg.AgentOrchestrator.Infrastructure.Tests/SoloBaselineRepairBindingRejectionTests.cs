@@ -33,7 +33,7 @@ public sealed class SoloBaselineRepairBindingRejectionTests
     public void A_disposed_binding_rejects_late_evidence_and_same_intake_recovery(bool retire)
     {
         using var model = new BindingModel();
-        var finding = SoloRepairReplayTests.Finding();
+        var finding = SoloRepairReplaySupport.Finding();
         model.Apply(new Binding.Reserve(finding.GroupKey, "payload", Guid.NewGuid()));
         var acknowledgment = new Binding.Acknowledge(finding.GroupKey, "repair", Guid.NewGuid());
         model.Apply(acknowledgment);

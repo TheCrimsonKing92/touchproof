@@ -16,7 +16,7 @@ public sealed class ConductorStatusRecoverySurfaceTests
     [Fact]
     public async Task Status_NewerIntents_ReportsCompatibleRuntimeInTextAndJsonWithoutWrites()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         await SeedStatusSources(workspace);
         var path = IntentPath(workspace);
@@ -53,7 +53,7 @@ public sealed class ConductorStatusRecoverySurfaceTests
     [Fact]
     public async Task Status_TwoGenerations_ReportsLatestSummaryAndOnlyItsIdentityDeferrals()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         await SeedStatusSources(workspace);
         var store = new SqliteRunEventStore(workspace.RunEventStorePath);
@@ -84,7 +84,7 @@ public sealed class ConductorStatusRecoverySurfaceTests
     [Fact]
     public async Task Status_MissingDatabases_ReportsUnavailableAndCreatesNeitherStore()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         await SeedStatusSources(workspace);
         var intentPath = IntentPath(workspace);
@@ -103,7 +103,7 @@ public sealed class ConductorStatusRecoverySurfaceTests
     [Fact]
     public async Task Status_NoAdoptionSummary_ReportsAdoptionUnavailable()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         await SeedStatusSources(workspace);
         var store = new SqliteRunEventStore(workspace.RunEventStorePath);
@@ -116,7 +116,7 @@ public sealed class ConductorStatusRecoverySurfaceTests
     [Fact]
     public async Task Status_AppliedIntent_ReportsNoneAndPreservesIntent()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         await SeedStatusSources(workspace);
         var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
@@ -136,7 +136,7 @@ public sealed class ConductorStatusRecoverySurfaceTests
     [Fact]
     public async Task Status_TwoPendingGoals_OrdersCountsAndHintsByOwnerWithoutChangingIntents()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         await SeedStatusSources(workspace);
         var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
@@ -176,7 +176,7 @@ public sealed class ConductorStatusRecoverySurfaceTests
     [Fact]
     public async Task Status_ClaimedAndWorkspaceIntents_ReportsOnlyGoalAndPreservesClaim()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         await SeedStatusSources(workspace);
         var store = SqliteOperatorIntentStore.ForDirectories(workspace.OrchestratorDirectory, workspace.LogDirectory);
@@ -199,7 +199,7 @@ public sealed class ConductorStatusRecoverySurfaceTests
     [Fact]
     public async Task Status_UnreadableIntentDatabase_ReportsUnavailableWithoutRewritingFile()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         await SeedStatusSources(workspace);
         File.WriteAllText(IntentPath(workspace), "not a SQLite database");
@@ -228,7 +228,7 @@ public sealed class ConductorStatusRecoverySurfaceTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         var exit = CliConductorCommand.Run(["conductor", "status"], workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(owner), bootTime: () => RecordedAt.AddDays(-2),
+            lockProbe: new ConductorStartSupport.FixedProbe(owner), bootTime: () => RecordedAt.AddDays(-2),
             mainCommit: () => null, output: output, error: error);
         Assert.Equal(0, exit);
         Assert.Equal("", error.ToString());

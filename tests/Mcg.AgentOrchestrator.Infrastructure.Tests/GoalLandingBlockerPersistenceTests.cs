@@ -24,7 +24,7 @@ public sealed class GoalLandingBlockerPersistenceTests
     [Fact]
     public async Task Save_Record_ReadOnlyReloadPreservesEveryField()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("persist blocker");
         goal.ObserveLandingBlocker(Blocker);
@@ -41,7 +41,7 @@ public sealed class GoalLandingBlockerPersistenceTests
     [InlineData(true)]
     public async Task SaveTick_StoredRowAdvanced_MergesTickRecordOrClear(bool clear)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var repo = InfrastructureTestSupport.CreateMigratedStateRepository(fixture.Workspace.SqliteStatePath);
         var kernel = new AgentOrchestratorKernel();
         var goal = kernel.CreateGoal("merge blocker");

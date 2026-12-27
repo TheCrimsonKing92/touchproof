@@ -352,7 +352,7 @@ public sealed class SoloBaselineRepairBindingLifecycleModelTests
         internal BindingModel(bool legacy = false)
         {
             if (legacy)
-                SoloRepairReplayTests.ExecuteSql(DatabasePath, """
+                SoloRepairReplaySupport.ExecuteSql(DatabasePath, """
                     CREATE TABLE solo_repair_group (group_key TEXT PRIMARY KEY, intake_payload TEXT NOT NULL, repair_goal TEXT);
                     CREATE TABLE solo_repair_dependency (goal TEXT NOT NULL, group_key TEXT NOT NULL, PRIMARY KEY (goal, group_key));
                     INSERT INTO solo_repair_group VALUES ('group', 'payload', 'repair');
@@ -369,7 +369,7 @@ public sealed class SoloBaselineRepairBindingLifecycleModelTests
             Apply(new Binding.Acknowledge("group", "repair", tick));
         }
 
-        internal void SeedLink() => SoloRepairReplayTests.ExecuteSql(DatabasePath,
+        internal void SeedLink() => SoloRepairReplaySupport.ExecuteSql(DatabasePath,
             "INSERT INTO solo_repair_dependency (goal, group_key) VALUES ('dependent', 'group')");
 
         internal Binding.DeadlineObserved Observation(string? identity = "group", bool validated = false,

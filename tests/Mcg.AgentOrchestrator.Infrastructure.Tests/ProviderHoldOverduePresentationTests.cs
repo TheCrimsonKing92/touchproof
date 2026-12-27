@@ -18,7 +18,7 @@ public sealed class ProviderHoldOverduePresentationTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "status"], fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => fixture.Due.AddDays(-1),
+            lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => fixture.Due.AddDays(-1),
             mainCommit: () => "fixture", output: output, error: error, time: new FixedTime(fixture.Clock.UtcNow)));
         Assert.Equal("", error.ToString());
         Assert.Contains("state=probe-overdue", output.ToString());

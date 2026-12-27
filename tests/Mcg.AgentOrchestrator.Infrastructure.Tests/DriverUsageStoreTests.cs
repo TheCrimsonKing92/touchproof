@@ -6,7 +6,7 @@ public sealed class DriverUsageStoreTests
     [Fact]
     public void RecollectionPreservesSourceAndRecordProvenanceWithoutDuplicatingRows()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = fixture.Workspace.DriverUsageStorePath;
         SqliteDriverUsageStore.Setup(path);
         var store = new SqliteDriverUsageStore(path);

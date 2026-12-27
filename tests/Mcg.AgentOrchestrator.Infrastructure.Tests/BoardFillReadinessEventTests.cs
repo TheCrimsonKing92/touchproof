@@ -95,7 +95,7 @@ public sealed class BoardFillReadinessEventTests
 
     private static BacklogItem Blocked(char id, string prerequisite, BacklogDependencyTargetKind kind)
     {
-        var item = BoardFillReadyItemSelectorTests.Item(id);
+        var item = BoardFillReadyItems.Item(id);
         return item with { Dependencies = [new(item.Id, prerequisite, kind, item.CreatedAt)] };
     }
 

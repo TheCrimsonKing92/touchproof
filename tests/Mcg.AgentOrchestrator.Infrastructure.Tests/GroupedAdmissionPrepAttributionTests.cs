@@ -270,8 +270,8 @@ public sealed class GroupedAdmissionPrepAttributionTests(ITestOutputHelper outpu
         var loop = new ConductorBatchLoop(processCpuTime: () => TimeSpan.Zero, janitorialTimestamp: () => 0)
             .WithDiagnosticTimeProvider(clock);
         if (probe is not null) loop.WithStepProbe(probe);
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, driver);
-        return ConductorBatchLoopTestsStepLedger.Phase(tick, "acceptance-admission");
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, driver);
+        return ConductorLoopStepFixture.Phase(tick, "acceptance-admission");
     }
 
     private static void AtTickClock(FixtureTimeProvider clock, Action action)

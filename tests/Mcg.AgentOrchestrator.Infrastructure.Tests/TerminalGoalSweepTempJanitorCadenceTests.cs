@@ -156,9 +156,9 @@ public sealed class TerminalGoalSweepTempJanitorCadenceTests : IDisposable
         try
         {
             TempRootJanitor.TempLocationEnumerated.Value = enumerated.Add;
-            var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, ConductorBatchLoopTestsStepLedger.FixtureDriver());
+            var tick = ConductorLoopStepFixture.OneTick(loop, kernel, ConductorLoopStepFixture.FixtureDriver());
             Assert.NotNull(ownedRoots);
-            return (ConductorBatchLoopTestsStepLedger.Phase(tick, "sweep"), ownedRoots.OperatorEvents);
+            return (ConductorLoopStepFixture.Phase(tick, "sweep"), ownedRoots.OperatorEvents);
         }
         finally { TempRootJanitor.TempLocationEnumerated.Value = previousObserver; }
     }

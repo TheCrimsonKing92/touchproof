@@ -123,7 +123,7 @@ public sealed class BoardFillDraftRoundCacheTests
     {
         using var h = new BoardFillTestHarness();
         var first = h.Items[0];
-        var second = BoardFillReadyItemSelectorTests.Item('b');
+        var second = BoardFillReadyItems.Item('b');
         BacklogItem[] items = [first, second];
         var seed = h.Store.Begin(second, h.Clock.UtcNow);
         h.Store.Finish(seed, h.Draft(), h.Clock.UtcNow);
@@ -160,7 +160,7 @@ public sealed class BoardFillDraftRoundCacheTests
     {
         using var h = new BoardFillTestHarness();
         var first = h.Items[0];
-        var second = BoardFillReadyItemSelectorTests.Item('b');
+        var second = BoardFillReadyItems.Item('b');
         BacklogItem[] items = [first, second];
         var draft = h.Store.Begin(first, h.Clock.UtcNow);
         h.Store.Finish(draft, h.Draft(), h.Clock.UtcNow);
@@ -194,7 +194,7 @@ public sealed class BoardFillDraftRoundCacheTests
     {
         using var h = new BoardFillTestHarness();
         var first = h.Items[0];
-        var second = BoardFillReadyItemSelectorTests.Item('b');
+        var second = BoardFillReadyItems.Item('b');
         BacklogItem[] items = [first, second];
         var pending = h.Store.Begin(first, h.Clock.UtcNow);
         var cache = new BoardFillDraftRoundCache(h.Store);

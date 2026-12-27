@@ -127,8 +127,8 @@ public sealed class AcceptanceAdmissionAttributionTests(ITestOutputHelper output
         var loop = new ConductorBatchLoop(processCpuTime: cpu, janitorialTimestamp: () => 0)
             .WithDiagnosticTimeProvider(clock);
         if (probe is not null) loop.WithStepProbe(probe);
-        var tick = ConductorBatchLoopTestsStepLedger.OneTick(loop, kernel, MakeDriver());
-        return ConductorBatchLoopTestsStepLedger.Phase(tick, "acceptance-admission");
+        var tick = ConductorLoopStepFixture.OneTick(loop, kernel, MakeDriver());
+        return ConductorLoopStepFixture.Phase(tick, "acceptance-admission");
     }
 
     private static Dictionary<string, (long Wall, long Cpu, long Count)> Steps(string line)

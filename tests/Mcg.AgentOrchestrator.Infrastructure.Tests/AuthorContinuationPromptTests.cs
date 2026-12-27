@@ -12,7 +12,7 @@ public sealed class AuthorContinuationPromptTests
     {
         const string header = "Recorded slice landing for goal abcdef1234567890. integrateCommit=1234567890abcdef";
         var landingNote = scope is null ? header : header + "\n" + scope;
-        var item = BoardFillReadyItemSelectorTests.Item() with
+        var item = BoardFillReadyItems.Item() with
         {
             Notes = [new BacklogNote(DateTimeOffset.UnixEpoch, landingNote)]
         };

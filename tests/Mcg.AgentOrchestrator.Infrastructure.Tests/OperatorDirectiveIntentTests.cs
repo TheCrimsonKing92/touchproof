@@ -165,7 +165,7 @@ public sealed class OperatorDirectiveIntentTests
 
     private sealed class Harness : IDisposable
     {
-        private readonly ConductorVerbStartTests.Fixture fixture = new();
+        private readonly ConductorStartSupport.Fixture fixture = new();
         internal OrchestratorWorkspace Workspace => fixture.Workspace;
         internal SqliteOperatorIntentStore Intents => SqliteOperatorIntentStore.ForDirectories(Workspace.OrchestratorDirectory, Workspace.LogDirectory);
         internal SqliteOperatorDirectiveStore Store => new(Workspace.OperatorDirectivesStorePath);

@@ -197,7 +197,7 @@ public sealed class ProviderHoldStandaloneProbeTests
 
     internal sealed class Fixture : IDisposable
     {
-        private readonly ConductorVerbStartTests.Fixture _workspace = new();
+        private readonly ConductorStartSupport.Fixture _workspace = new();
         internal OrchestratorWorkspace Workspace => _workspace.Workspace;
         internal readonly Clock Clock = new();
         internal readonly AgentOrchestratorKernel Kernel;

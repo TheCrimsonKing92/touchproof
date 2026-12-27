@@ -461,7 +461,7 @@ public sealed class CriterionEvidenceSupersedeIntentTests
                 loadOperatorIntentTargets: ids => Repository.LoadGoalsAsync(ids).GetAwaiter().GetResult());
             var runner = new BackgroundDispatchRunner(isStillRunning: _ => false);
             var observations = new Dictionary<string, ConductorGoalReloadObservation>();
-            return ConductorOperatorIntentBoundary.Apply(Kernel, ConductorBatchLoopTestsStepLedger.FixtureDriver(),
+            return ConductorOperatorIntentBoundary.Apply(Kernel, ConductorLoopStepFixture.FixtureDriver(),
                 onlyGoalId: Goal.Id.Value, new Dictionary<string, GoalSnapshotCheckpointResult>(), coordinator,
                 (kernel, goalId, skipGoalPreparation) => OperatorIntentTargetPreparation.PrepareOperatorIntentTarget(context,
                     kernel, goalId, runner, observations, gitRunner: (_, _) => throw new InvalidOperationException("Unexpected git probe."),
