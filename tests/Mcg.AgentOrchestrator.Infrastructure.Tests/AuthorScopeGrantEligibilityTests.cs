@@ -22,6 +22,79 @@ public sealed class AuthorScopeGrantEligibilityTests
         Assert.Equal($"{InputTests}:1", path.Citation);
     }
 
+    private const string GateTest = """
+        public class GateTests
+        {
+            [Fact] public void First_load() => Assert.True(IncludesGateOnlyGoals);
+        }
+        """;
+    private const string GateCriterion = "Preserve `IncludesGateOnlyGoals`.";
+
+    [Fact]
+    public void Rewrite_omitting_a_symbol_the_added_test_names_without_naming_the_test_is_refused()
+    {
+        var candidate = EvaluateRewrite(InputTests, Ownership, current: GateCriterion,
+            expectation: "Exclude gate-only goals.", content: GateTest);
+
+        Assert.False(candidate.Eligible);
+        var path = Assert.Single(candidate.Paths);
+        Assert.Equal(InputTests, path.CanonicalPath);
+        var reason = Assert.Single(path.Reasons);
+        Assert.Equal(Reason.UnnamedReversedExpectation, reason.Code);
+        Assert.Contains("condition (3)", reason.Detail);
+        Assert.Contains("IncludesGateOnlyGoals", reason.Detail);
+        Assert.Contains("without naming", reason.Detail);
+    }
+
+    [Theory]
+    [InlineData("First_load")]
+    [InlineData("GateTests")]
+    public void Rewrite_omitting_a_test_symbol_is_eligible_when_it_names_a_declared_test_member(string name)
+    {
+        var candidate = EvaluateRewrite(InputTests, Ownership, current: GateCriterion,
+            expectation: $"Exclude gate-only goals in `{name}`.", content: GateTest);
+
+        Assert.True(candidate.Eligible, candidate.Describe());
+        Assert.Equal($"{InputTests}:1", Assert.Single(candidate.Paths).Citation);
+    }
+
+    [Fact]
+    public void Rewrite_omitting_no_symbol_the_added_test_names_stays_eligible()
+    {
+        var candidate = EvaluateRewrite(InputTests, Ownership, current: GateCriterion + " Keep `OtherGoal`.",
+            expectation: "Preserve IncludesGateOnlyGoals.", content: GateTest);
+
+        Assert.True(candidate.Eligible, candidate.Describe());
+        Assert.Empty(Assert.Single(candidate.Paths).Reasons);
+    }
+
+    [Fact]
+    public void Rewrite_naming_only_an_undeclared_symbol_is_still_refused()
+    {
+        var candidate = EvaluateRewrite(InputTests, Ownership, current: GateCriterion,
+            expectation: "Exclude gate-only goals in `Fourth_load`.", content: GateTest + "\n// Fourth_load");
+
+        Assert.False(candidate.Eligible);
+        Assert.Equal(Reason.UnnamedReversedExpectation, Assert.Single(Assert.Single(candidate.Paths).Reasons).Code);
+    }
+
+    [Fact]
+    public void Worker_request_and_non_test_rewrite_paths_are_unaffected_by_the_reversed_expectation_rule()
+    {
+        using var fixture = new Fixture(criterion: GateCriterion);
+        using var repository = SeedSource(GateTest, InputTests);
+        var request = fixture.WorkerRequest($"May I edit `{InputTests}:3` to update the expected load set?");
+        var worker = Assert.IsType<AuthorScopeGrantEligibility.Candidate>(
+            AuthorScopeGrantEligibility.ForRequest(request, fixture.Goal, _ => repository.CheckoutPath));
+        Assert.True(worker.Eligible, worker.Describe());
+        Assert.Equal($"{InputTests}:3", Assert.Single(worker.Paths).Citation);
+
+        var rewrite = EvaluateRewrite("src/Example/Gate.cs", Ownership, current: GateCriterion,
+            expectation: "Exclude gate-only goals.", content: GateTest);
+        Assert.True(rewrite.Eligible, rewrite.Describe());
+        Assert.Equal("src/Example/Gate.cs:1", Assert.Single(rewrite.Paths).Citation);
+    }
+
     [Theory]
     [InlineData("Operator owns; Operator executes. TEST-VERIFIABLE.")]
     [InlineData("Developer owns; Acceptance executes. REAL-WORLD-DEPENDENT.")]
@@ -323,23 +396,27 @@ public sealed class AuthorScopeGrantEligibilityTests
         Assert.False(blocked.CitationSupplied);
     }
 
-    private static GoalRepositoryWorktreeProvisionerFixture SeedSource(string content)
+    private static GoalRepositoryWorktreeProvisionerFixture SeedSource(string content, string path = Fixture.Source)
     {
         var repository = new GoalRepositoryWorktreeProvisionerFixture();
-        var file = Path.Combine(repository.CheckoutPath, Fixture.Source);
+        var file = Path.Combine(repository.CheckoutPath, path);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         File.WriteAllText(file, content);
-        repository.Git("add", "--", Fixture.Source);
+        repository.Git("add", "--", path);
         repository.Git("commit", "-m", "Seed symbol evidence");
         return repository;
     }
 
     private static AuthorScopeGrantEligibility.Candidate EvaluateRewrite(
         string path, string ownership, string prefix = "3. ", (string Path, string Mention)? uncitedFile = null,
-        string uncitedContent = "using System;\n// First_load input\n")
+        string uncitedContent = "using System;\n// First_load input\n",
+        string current = "Change only the declared file and preserve every existing test expectation.",
+        string expectation = "In the tests `InputTests.First_load`, `InputTests.Second_load` and `InputTests.Third_load`, exclude gate-only goals from the expected load set. Every payload-equality and other assertion is kept unchanged.",
+        string? content = null)
     {
-        using var repository = new GoalRepositoryWorktreeProvisionerFixture();
-        Fixture.CommitFiles(repository, path);
+        using var repository = content is null ? new GoalRepositoryWorktreeProvisionerFixture() : SeedSource(content, path);
+        if (content is null)
+            Fixture.CommitFiles(repository, path);
         if (uncitedFile is { } file)
         {
             var target = Path.Combine(repository.CheckoutPath, file.Path);
@@ -355,7 +432,7 @@ public sealed class AuthorScopeGrantEligibilityTests
             ## Acceptance Criteria
             1. Existing payloads are preserved.
             2. Input loads exclude gate-only goals.
-            3. Change only the declared file and preserve every existing test expectation. {Ownership}
+            3. {current} {Ownership}
 
             ## Scope
             - `{Fixture.Source}`
@@ -363,7 +440,7 @@ public sealed class AuthorScopeGrantEligibilityTests
         kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
         var additionalFile = uncitedFile is { } extra ? $" and {extra.Mention}" : "";
         var proposed = $"""
-            {prefix}Change only `{Fixture.Source}` and `{path}`{additionalFile}. In the tests `InputTests.First_load`, `InputTests.Second_load` and `InputTests.Third_load`, exclude gate-only goals from the expected load set. Every payload-equality and other assertion is kept unchanged. {ownership}
+            {prefix}Change only `{Fixture.Source}` and `{path}`{additionalFile}. {expectation} {ownership}
             """;
         var request = kernel.RequestHumanInputDeduplicated(goal.Id, goal.Tasks.Single().Id,
             $"Defect: Three input tests expect gate-only goals.\nEvidence: {path}:1",

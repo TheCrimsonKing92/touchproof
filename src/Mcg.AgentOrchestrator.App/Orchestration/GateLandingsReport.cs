@@ -50,7 +50,8 @@ internal sealed record GateLandingsReport(
 
     private sealed record GoalEvent(string Kind, DateTimeOffset? At, string? Role);
     private sealed record GoalHistory(string Id, DateTimeOffset? LandedAt, DateTimeOffset? CreatedAt, GoalEvent[] Dispatches);
-    private sealed record AttemptRecord(string Id, string[] Members, DateTimeOffset? StartedAt, DateTimeOffset? UpdatedAt, GateOutcome Outcome);
+    private sealed record AttemptRecord(string Id, string[] Members, DateTimeOffset? StartedAt, DateTimeOffset? UpdatedAt,
+        GateOutcome Outcome, GateHostHeadroomReport.Gate? Host = null);
     private sealed record Attempt(string Id, string[] Members, DateTimeOffset? StartedAt, GateOutcome Outcome, double? CpuSeconds, double? ProcessesCreated);
     private sealed record AttemptShare(Attempt Attempt, double Share);
 
@@ -251,18 +252,24 @@ internal sealed record GateLandingsReport(
         var grouped = EnumerateFiles(() => AttemptReceiptEnumerator.Enumerate(sources.GroupedAttemptsRoot))
             .Select(path => DeserializeAttempt<ConductorGroupedGateAttempt>(path, readLines))
             .OfType<ConductorGroupedGateAttempt>()
-            .Select(item => new AttemptRecord(item.AttemptId, item.Members?.OfType<ConductorGroupedGateMember>().Select(member => member.GoalId).ToArray() ?? [],
-                Usable(item.StartedAt), item.ReconciledAt ?? Usable(item.StartedAt),
-                item.Outcome == "LaunchFailed" ? GateOutcome.Failed : ClassifyHost(hosts.GetValueOrDefault(item.AttemptId ?? "")?.Outcome)));
+            .Select(item =>
+            {
+                var members = item.Members?.OfType<ConductorGroupedGateMember>().Select(member => member.GoalId).ToArray() ?? [];
+                var start = Usable(item.StartedAt);
+                var host = GateLandingsHostResolver.Resolve(hosts, item.AttemptId, members, start, item.ReconciledAt);
+                return new AttemptRecord(item.AttemptId, members, start, item.ReconciledAt ?? start,
+                    item.Outcome == "LaunchFailed" ? GateOutcome.Failed : ClassifyHost(host?.Outcome), host);
+            });
 
         HostAttributionSample[]? samples = null;
         foreach (var records in solo.Concat(grouped).Where(item => !string.IsNullOrWhiteSpace(item.Id))
                      .GroupBy(item => item.Id, StringComparer.Ordinal))
         {
             var members = Dimensions(records.SelectMany(item => item.Members).Where(id => !string.IsNullOrWhiteSpace(id)));
-            var outcome = records.OrderByDescending(item => item.UpdatedAt).ThenByDescending(item => item.Outcome != GateOutcome.Unclassified)
-                .First().Outcome;
-            var host = hosts.GetValueOrDefault(records.Key);
+            var selected = records.OrderByDescending(item => item.UpdatedAt).ThenByDescending(item => item.Outcome != GateOutcome.Unclassified)
+                .First();
+            var outcome = selected.Outcome;
+            var host = selected.Host ?? hosts.GetValueOrDefault(records.Key);
             var cpu = JobCpuSeconds(host);
             var processes = ProcessesCreated(host);
             if (host is { ObservedAt: { } end, WallSeconds: { } seconds } &&

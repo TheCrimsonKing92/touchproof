@@ -9,9 +9,7 @@ internal static class ExperimentReplaySelectionReader
     internal static ExperimentReplaySelection Read(string checkout, string baseCommit, string candidateCommit, string arm, bool includeWorkingChanges = false)
     {
         if (arm is not ("A" or "B")) throw new ArgumentException("Unknown replay arm.");
-        var diff = GitCli.RunForRepository(checkout, "diff", "--name-only", "-z", "--no-renames", baseCommit, candidateCommit, "--");
-        if (!diff.ProcessStarted || !diff.Succeeded || diff.DrainTimedOut) throw new InvalidDataException("Pinned source diff unavailable.");
-        var paths = diff.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        var paths = ReadPinnedPaths(checkout, baseCommit, candidateCommit).ToHashSet(StringComparer.Ordinal);
         if (includeWorkingChanges)
         {
             var mutation = GitCli.RunForRepository(checkout, "diff", "--name-only", "-z", "--no-renames", candidateCommit, "--");
@@ -19,6 +17,17 @@ internal static class ExperimentReplaySelectionReader
             paths.UnionWith(mutation.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries));
         }
         return Select(checkout, paths.Order(StringComparer.Ordinal).ToArray(), arm);
+    }
+
+    internal static string[] ReadPinnedPaths(string checkout, string baseCommit, string candidateCommit)
+    {
+        var result = CommitPairChangedPathsReader.ReadOrLaunch(checkout, baseCommit, candidateCommit,
+            CommitPairRenameHandling.NoRenames, CommitPairListingFormat.Nul,
+            () => GitCli.RunForRepository(checkout, "diff", "--name-only", "-z", "--no-renames", baseCommit, candidateCommit, "--"));
+        if (result.Paths is { } paths) return paths;
+        var diff = result.Git!.Value;
+        if (!diff.ProcessStarted || !diff.Succeeded || diff.DrainTimedOut) throw new InvalidDataException("Pinned source diff unavailable.");
+        return diff.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
     }
 
     internal static ExperimentReplaySelection Select(string checkout, IReadOnlyList<string> changedFiles, string arm)
