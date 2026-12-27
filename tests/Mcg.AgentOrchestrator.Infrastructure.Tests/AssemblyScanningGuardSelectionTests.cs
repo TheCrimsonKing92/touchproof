@@ -53,7 +53,8 @@ public sealed class AssemblyScanningGuardSelectionTests
         const string project = "src/Mcg.AgentOrchestrator.App/Mcg.AgentOrchestrator.App.csproj";
         const string guard = "OrchestrationCliCommandViewArchitectureTests";
 
-        var input = AcceptanceImpactSelectionReader.ReadLive(VerifiedRepositoryRoot.Find(), [path]);
+        using var fixture = new Repository(withApp: true);
+        var input = AcceptanceImpactSelectionReader.ReadLive(fixture.Root, [path]);
 
         Assert.Equal(ReverseDependencySelectionOutcome.Resolved, input.Selection.Outcome);
         Assert.Contains(guard, input.Selection.TestClassNames);
@@ -105,7 +106,7 @@ public sealed class AssemblyScanningGuardSelectionTests
         internal string Root { get; } = Path.Combine(Path.GetTempPath(), $"mcg-assembly-scan-{Guid.NewGuid():N}");
         private string? _integrationBranch;
 
-        internal Repository()
+        internal Repository(bool withApp = false)
         {
             Write(ScannedProject, """<Project Sdk="Microsoft.NET.Sdk" />""");
             Write(OtherProject, """<Project Sdk="Microsoft.NET.Sdk" />""");
@@ -113,11 +114,13 @@ public sealed class AssemblyScanningGuardSelectionTests
             Write("src/Other/OtherWidget.cs", "namespace Other; public class Widget { }");
             Write(SameProjectChange, "namespace Scanned; public class Unrelated { }");
             Write(OtherProjectChange, "namespace Other; public class OtherUnrelated { }");
-            Write(TestDirectory + "/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj", """
+            const string appProject = "src/Mcg.AgentOrchestrator.App/Mcg.AgentOrchestrator.App.csproj";
+            var appReference = withApp ? $"<ProjectReference Include=\"../../{appProject}\" />\n    " : "";
+            Write(TestDirectory + "/Mcg.AgentOrchestrator.Infrastructure.Tests.csproj", $"""
                 <Project Sdk="Microsoft.NET.Sdk">
                   <ItemGroup>
                     <ProjectReference Include="../../src/Scanned/Scanned.csproj" />
-                    <ProjectReference Include="../../src/Other/Other.csproj" />
+                    {appReference}<ProjectReference Include="../../src/Other/Other.csproj" />
                   </ItemGroup>
                 </Project>
                 """);
@@ -151,6 +154,23 @@ public sealed class AssemblyScanningGuardSelectionTests
                     private static object SecondaryIndex => DependencyIndexCache.Get(typeof(global::Scanned.Widget).Assembly);
                 }
                 """);
+
+            if (withApp)
+            {
+                Write(appProject, """<Project Sdk="Microsoft.NET.Sdk" />""");
+                Write("src/Mcg.AgentOrchestrator.App/OrphanFixtureReaper.cs",
+                    "namespace Mcg.AgentOrchestrator.App; public class OrphanFixtureReaper { }");
+                Write("src/Mcg.AgentOrchestrator.App/Orchestration/WorkerUsageSampleSource.cs",
+                    "namespace Mcg.AgentOrchestrator.App.Orchestration; public class WorkerUsageSampleSource { }");
+                Write(TestDirectory + "/OrchestrationCliCommandViewArchitectureTests.cs", """
+                    using Mcg.AgentOrchestrator.App;
+                    public sealed class OrchestrationCliCommandViewArchitectureTests
+                    {
+                        private static object Index => DependencyIndexCache.Get(typeof(OrphanFixtureReaper).Assembly);
+                        [Fact] public void ChecksAppAssembly() { _ = Index; }
+                    }
+                    """);
+            }
         }
 
         internal JsonElement Publish(params string[] changes)
