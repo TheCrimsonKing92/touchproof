@@ -108,7 +108,7 @@ internal sealed class WorkerGitContext
 
         var resolved = (resolveRevision ?? ResolveRevision)(workingDirectory, $"{integrationBranch}^{{commit}}");
         var mainResult = resolved is not null ? new GitCli.GitResult(0, resolved + "\n", "") :
-            GitCli.Run(workingDirectory, "rev-parse", "--verify", $"{integrationBranch}^{{commit}}");
+            GitCli.RunDirect(workingDirectory, "rev-parse", "--verify", $"{integrationBranch}^{{commit}}");
         if (!mainResult.Succeeded || string.IsNullOrWhiteSpace(mainResult.Output))
         {
             throw new ReviewerChangedFileScopeException(
@@ -121,7 +121,7 @@ internal sealed class WorkerGitContext
         var candidateCommit = (resolveRevision ?? ResolveRevision)(workingDirectory, "HEAD^{commit}");
         if (candidateCommit is null)
         {
-            var headResult = GitCli.Run(workingDirectory, "rev-parse", "--verify", "HEAD^{commit}");
+            var headResult = GitCli.RunDirect(workingDirectory, "rev-parse", "--verify", "HEAD^{commit}");
             if (!headResult.Succeeded || string.IsNullOrWhiteSpace(headResult.Output))
             {
                 throw new ReviewerChangedFileScopeException(
