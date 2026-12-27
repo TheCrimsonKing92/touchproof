@@ -39,19 +39,20 @@ public sealed class OwnedRunRootTestBindingGuardTests
         var project = Path.Combine(repository, ProjectPath);
         var snapshot = RepositorySourceSnapshotCache.Get(repository);
         var initializer = Path.GetFullPath(Path.Combine(project, nameof(AssemblyDotnetBuildStorageRootIsolation) + ".cs"));
-        bool LinksInitializer(string relativePath)
+        string[] LinkedPaths(string file)
         {
-            var file = Path.Combine(project, relativePath);
             var directory = Path.GetDirectoryName(file)!;
             return XDocument.Load(file).Descendants("Compile")
-                .Any(element => (string?)element.Attribute("Include") is { } include &&
-                    Path.GetFullPath(include.Replace('\\', '/'), directory) == initializer);
+                .Select(element => (string?)element.Attribute("Include")).OfType<string>()
+                .Select(include => Path.GetFullPath(include.Replace('\\', '/'), directory))
+                .ToArray();
         }
 
         var nestedProjects = Directory.EnumerateFiles(project, "*.csproj", SearchOption.AllDirectories)
             .Select(path => Path.GetRelativePath(project, path).Replace('\\', '/'))
             .Where(path => path.Contains('/') && !SourceGuardFileFilter.WorkspaceAndReports.Excludes(path))
-            .Select(path => (Prefix: path[..(path.LastIndexOf('/') + 1)], UsesBaseline: LinksInitializer(path)))
+            .Select(path => (Prefix: path[..(path.LastIndexOf('/') + 1)], Links: LinkedPaths(Path.Combine(project, path))))
+            .Select(item => (item.Prefix, item.Links, UsesBaseline: item.Links.Contains(initializer, StringComparer.OrdinalIgnoreCase)))
             .OrderByDescending(item => item.Prefix.Length).ToArray();
         var sources = snapshot.EnumerateFiles(project)
             .Select(path => (File: path, Relative: Path.GetRelativePath(project, path).Replace('\\', '/')))
@@ -60,10 +61,8 @@ public sealed class OwnedRunRootTestBindingGuardTests
                 nested => item.Relative.StartsWith(nested.Prefix, StringComparison.Ordinal))))
             .ToArray();
         var projectFile = Path.Combine(project, "Mcg.AgentOrchestrator.Infrastructure.Tests.csproj");
-        var linkedFiles = XDocument.Load(projectFile).Descendants("Compile")
-            .Select(element => (string?)element.Attribute("Include")).OfType<string>()
-            .Select(path => snapshot.GetSyntaxTree(Path.Combine(project, path.Replace('\\', Path.DirectorySeparatorChar))));
-        var mainTrees = sources.Where(source => source.Owner.Prefix is null).Select(source => source.Tree).Concat(linkedFiles).Distinct();
+        var mainTrees = sources.Where(source => source.Owner.Prefix is null).Select(source => source.Tree)
+            .Concat(LinkedPaths(projectFile).Select(snapshot.GetSyntaxTree)).Distinct();
         // The initializer publishes BaselineRoot only after it has installed the private registrar.
         var hasBaselineBinding = AssemblyDotnetBuildStorageRootIsolation.BaselineRoot is not null;
 
@@ -71,8 +70,14 @@ public sealed class OwnedRunRootTestBindingGuardTests
         Assert.Equal(ReachableSourceTreeSelector.Select(mainTrees.ToArray()).Select(tree => Path.GetFullPath(tree.FilePath)),
             ProjectSourceCompilationCache.GetProjectTreePaths(compilation));
         var bindings = sources.Select(source => (source.Tree, source.Owner.Prefix is null || source.Owner.UsesBaseline));
-        var violations = FindViolations(bindings, FindRootMutators(compilation, hasBaselineBinding),
-            hasBaselineBinding, AllowList);
+        var mutators = FindRootMutators(compilation, hasBaselineBinding);
+        foreach (var owner in nestedProjects.Where(item => item.UsesBaseline))
+        {
+            var owned = sources.Where(source => source.Owner.Prefix == owner.Prefix).Select(source => source.Tree);
+            var trees = owned.Concat(owner.Links.Select(snapshot.GetSyntaxTree)).Distinct();
+            mutators.UnionWith(FindRootMutators(trees, hasBaselineBinding));
+        }
+        var violations = FindViolations(bindings, mutators, hasBaselineBinding, AllowList);
 
         Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
     }
