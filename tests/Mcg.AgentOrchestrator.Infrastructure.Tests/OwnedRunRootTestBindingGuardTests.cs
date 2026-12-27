@@ -38,28 +38,40 @@ public sealed class OwnedRunRootTestBindingGuardTests
         var repository = VerifiedRepositoryRoot.Find();
         var project = Path.Combine(repository, ProjectPath);
         var snapshot = RepositorySourceSnapshotCache.Get(repository);
+        var initializer = Path.Combine(project, nameof(AssemblyDotnetBuildStorageRootIsolation) + ".cs");
+        bool LinksInitializer(string relativePath)
+        {
+            var file = Path.Combine(project, relativePath);
+            var directory = Path.GetDirectoryName(file)!;
+            return XDocument.Load(file).Descendants("Compile")
+                .Any(element => (string?)element.Attribute("Include") is { } include &&
+                    Path.GetFullPath(include.Replace('\\', '/'), directory) == initializer);
+        }
+
         var nestedProjects = Directory.EnumerateFiles(project, "*.csproj", SearchOption.AllDirectories)
             .Select(path => Path.GetRelativePath(project, path).Replace('\\', '/'))
             .Where(path => path.Contains('/') && !SourceGuardFileFilter.WorkspaceAndReports.Excludes(path))
-            .Select(path => path[..(path.LastIndexOf('/') + 1)]).ToArray();
+            .Select(path => (Prefix: path[..(path.LastIndexOf('/') + 1)], UsesBaseline: LinksInitializer(path)))
+            .OrderByDescending(item => item.Prefix.Length).ToArray();
         var sources = snapshot.EnumerateFiles(project)
             .Select(path => (File: path, Relative: Path.GetRelativePath(project, path).Replace('\\', '/')))
             .Where(item => !SourceGuardFileFilter.WorkspaceAndReports.Excludes(item.Relative))
-            .Select(item => (Tree: snapshot.GetSyntaxTree(item.File),
-                UsesBaseline: !nestedProjects.Any(prefix => item.Relative.StartsWith(prefix, StringComparison.Ordinal))))
+            .Select(item => (Tree: snapshot.GetSyntaxTree(item.File), Owner: nestedProjects.FirstOrDefault(
+                nested => item.Relative.StartsWith(nested.Prefix, StringComparison.Ordinal))))
             .ToArray();
         var projectFile = Path.Combine(project, "Mcg.AgentOrchestrator.Infrastructure.Tests.csproj");
         var linkedFiles = XDocument.Load(projectFile).Descendants("Compile")
             .Select(element => (string?)element.Attribute("Include")).OfType<string>()
             .Select(path => snapshot.GetSyntaxTree(Path.Combine(project, path.Replace('\\', Path.DirectorySeparatorChar))));
-        var mainTrees = sources.Where(source => source.UsesBaseline).Select(source => source.Tree).Concat(linkedFiles).Distinct();
+        var mainTrees = sources.Where(source => source.Owner.Prefix is null).Select(source => source.Tree).Concat(linkedFiles).Distinct();
         // The initializer publishes BaselineRoot only after it has installed the private registrar.
         var hasBaselineBinding = AssemblyDotnetBuildStorageRootIsolation.BaselineRoot is not null;
 
         var compilation = LiveCompilation(repository);
         Assert.Equal(ReachableSourceTreeSelector.Select(mainTrees.ToArray()).Select(tree => Path.GetFullPath(tree.FilePath)),
             ProjectSourceCompilationCache.GetProjectTreePaths(compilation));
-        var violations = FindViolations(sources, FindRootMutators(compilation, hasBaselineBinding),
+        var bindings = sources.Select(source => (source.Tree, source.Owner.Prefix is null || source.Owner.UsesBaseline));
+        var violations = FindViolations(bindings, FindRootMutators(compilation, hasBaselineBinding),
             hasBaselineBinding, AllowList);
 
         Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
