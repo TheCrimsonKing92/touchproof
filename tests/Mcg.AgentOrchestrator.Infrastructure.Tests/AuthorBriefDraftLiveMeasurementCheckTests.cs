@@ -75,6 +75,18 @@ public sealed class AuthorBriefDraftLiveMeasurementCheckTests
     }
 
     [Theory]
+    [InlineData("queue time --live --windows", "Windows queue time = 0.", false)]
+    [InlineData("queue time --live --windows", "CPU time = 0.", false)]
+    [InlineData("cpu time --live --windows", "Windows queue time = 0.", false)]
+    [InlineData("cpu time --live --windows", "CPU time = 0.", true)]
+    public void Run_WindowsCpuTimeRequiresRelatedCommandAndBar(string command, string bar, bool expected)
+    {
+        const string premise = "Gate CPU time is unknown for 30 of 30 landings on Windows.";
+        var criterion = $"6. Run `{command}`. {bar} {Owner}";
+        Assert.Equal(expected, Check(Brief(premise, extra: criterion)).Passed);
+    }
+
+    [Theory]
     [InlineData("disk usage --live", "Disk usage = 0.", false)]
     [InlineData("disk usage --live", "Unknown count = 0.", false)]
     [InlineData("cpu usage --live", "Disk usage = 0.", false)]
