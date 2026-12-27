@@ -16,7 +16,9 @@ internal static class AcceptanceManifestTestDefaults
         var hasVerifiedRoot = VerifiedRepositoryRoot.TryGetVerifiedRoot(out var verifiedRoot);
         var directory = hasVerifiedRoot
             ? new DirectoryInfo(verifiedRoot)
-            : new DirectoryInfo(Path.GetDirectoryName(sourceFilePath) ?? AppContext.BaseDirectory);
+            : new DirectoryInfo(Path.GetDirectoryName(sourceFilePath)
+                ?? throw new DirectoryNotFoundException(
+                    $"Could not locate tracked acceptance manifest from source path '{sourceFilePath}'."));
         while (!hasVerifiedRoot && directory is not null &&
             !File.Exists(Path.Combine(directory.FullName, "config", "acceptance-manifest.json")))
         {
