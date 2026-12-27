@@ -16,7 +16,7 @@ public sealed class ConductorBatchLoopTestsRetryReservationReadmit : ConductorBa
     public void ExpiredReservationReadmitsOnceWithoutDurableTaskChange()
     {
         var now = DateTimeOffset.Parse("2026-09-05T15:48:00Z");
-        var (kernel, goal) = ConductorDriverTests.SimpleGoal("Readmit an expired retry reservation");
+        var (kernel, goal) = ConductorDriverFixture.SimpleGoal("Readmit an expired retry reservation");
         var task = goal.Tasks.Single();
         var dispatchAt = now.AddMinutes(-1);
         kernel.RecordTaskDispatch(
@@ -53,7 +53,7 @@ public sealed class ConductorBatchLoopTestsRetryReservationReadmit : ConductorBa
 
         var taskStateBeforeExpiry = JsonSerializer.Serialize(kernel.ExportGoalSnapshot(goal.Id).Tasks.Single());
         var snapshots = new List<string>();
-        var driver = ConductorDriverTests.MakeDriver(
+        var driver = ConductorDriverFixture.MakeDriver(
             getFacts: _ => new GoalLifecycleFacts(WorkspaceExists: true),
             startRecordedDispatches: _ => DispatchStartOutcome.EmptyBatch(
                 $"Prepared retry reservation is owned until {ownerReceipt.ReservationLeaseExpiresAt:u}."));

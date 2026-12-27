@@ -237,7 +237,7 @@ public sealed class PostIntegrationFindingRerunTests
             if (testClass != GreenClass || File.ReadAllText(Path.Combine(_worktree, BaselinePath)) != "updated baseline")
                 return CandidateRedFindingEvidence(request, sha, $"{testClass}.Runs");
 
-            var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root, request, sha, [testClass]);
+            var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_root, request, sha, [testClass]);
             var arm = green.Arms!.Single(item => item.Arm == FindingEvidenceArm.Candidate);
             return green with
             {

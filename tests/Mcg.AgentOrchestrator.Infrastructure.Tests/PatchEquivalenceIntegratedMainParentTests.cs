@@ -1,6 +1,6 @@
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 [Xunit.Collection("IsolatedProcessSpawningShardD")]
 public sealed class PatchEquivalenceIntegratedMainParentTests : HostCapacityBoundTestBase

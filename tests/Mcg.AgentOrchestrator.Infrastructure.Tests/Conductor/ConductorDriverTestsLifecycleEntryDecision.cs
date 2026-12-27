@@ -9,13 +9,13 @@ public sealed class ConductorDriverTestsLifecycleEntryDecision
     [Xunit.Fact]
     public void ActiveSliceBatchParent_HoldsAtWorkspaceReady_WithOriginalOwnerAndDecision()
     {
-        var (kernel, workspace, agents, providers) = SliceBatchExecutionTests.CreateContext(SliceBatchExecutionTests.DisjointSliceBatchJson);
-        var parent = SliceBatchExecutionTests.CreateBatch(kernel, workspace, agents, providers);
+        var (kernel, workspace, agents, providers) = SliceBatchExecutionFixture.CreateContext(SliceBatchExecutionFixture.DisjointSliceBatchJson);
+        var parent = SliceBatchExecutionFixture.CreateBatch(kernel, workspace, agents, providers);
         kernel.ActivateGoal(parent.Id, agents);
         Assert.Equal(GoalStatus.Active, parent.Status);
         var creations = new List<GoalId>();
         var dispatches = new List<GoalId>();
-        var driver = SliceBatchExecutionTests.CreateDriver(kernel, creations, dispatches);
+        var driver = SliceBatchExecutionFixture.CreateDriver(kernel, creations, dispatches);
         Assert.Equal(GoalLifecycleState.WorkspaceReady, GoalLifecycle.ResolveState(parent, driver.GetFacts(parent)));
         // The parent hold must precede even a missing policy transition entry.
         var policy = ConductorAutonomyPolicy.Conservative with { TransitionMap = new Dictionary<GoalLifecycleState, ConductorTransitionDecision>() };

@@ -180,25 +180,25 @@ public sealed class PostLandingFollowUpAttentionTests : Xunit.IClassFixture<Isol
     [Fact]
     public void Land_OriginalWaitRemainsVisibleAndAnswerableAfterGoalCompletes()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/landed-follow-up.txt");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/landed-follow-up.txt");
             var wait = PostLandingOperatorCheckTests.Request(kernel, goal, PostLandingOperatorCheck.Availability);
             var payload = wait.PlannerEvidence;
             var question = wait.Question;
             Assert.Equal(GoalStatus.Verified, goal.Status);
             Assert.Equal(wait.Id, Assert.Single(CliCommandHandlers.HumanWaitsForAttention(kernel, null, false)).Id);
             AssertFollowUpAbsent(kernel, goal);
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
-            var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
+            var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
             Assert.NotEqual(mainBefore, candidate);
 
             var result = LandingExecutor.Execute(kernel, goal, workspace);
 
             Assert.True(result.MainAdvanced, result.Message);
             Assert.IsNotType<LandingDecision.Escalate>(result.Decision);
-            Assert.Equal(result.MergeCommitSha, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(result.MergeCommitSha, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
             Assert.Equal(0, GitCli.Run(repo, "merge-base", "--is-ancestor", candidate, "main").ExitCode);
             Assert.NotEqual(mainBefore, result.MergeCommitSha);
             kernel.CompleteGoalFromMergeEvidence(goal.Id, result.MergeCommitSha!, "Landed candidate with operator follow-up");
@@ -232,7 +232,7 @@ public sealed class PostLandingFollowUpAttentionTests : Xunit.IClassFixture<Isol
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 

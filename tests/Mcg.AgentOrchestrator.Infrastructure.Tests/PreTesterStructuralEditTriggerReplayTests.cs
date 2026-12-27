@@ -1,6 +1,6 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Infrastructure;
-using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
+using Fixture = PreTesterCoupledClassSelectionsFixture;
 
 // Parallel-safe: each replay owns its candidate files and injects the relevant Git reads.
 public sealed class PreTesterStructuralEditTriggerReplayTests

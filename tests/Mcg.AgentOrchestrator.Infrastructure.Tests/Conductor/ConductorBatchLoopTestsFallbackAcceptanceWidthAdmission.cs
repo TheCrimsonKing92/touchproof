@@ -567,7 +567,7 @@ public sealed class ConductorBatchLoopTestsFallbackAcceptanceWidthAdmission : Co
                 SoloBaselineRepairTransitions.Apply(store, wait with { Tick = Guid.NewGuid() }, clock).State);
 
             static GateReadyCandidateRevisionPair ReadRevisions(Goal current) => new(RepairBranch(current), RepairMain);
-            var repair = new SoloBaselineRepairCoordinator(workspace, Kernel, new ConductorDriverTests.FakeAcceptanceVerifier(),
+            var repair = new SoloBaselineRepairCoordinator(workspace, Kernel, new ConductorDriverFixture.FakeAcceptanceVerifier(),
                 ReadRevisions, _ => null, () => throw new InvalidOperationException("Unexpected repair routing."),
                 _ => new(WorkspaceExists: true), (_, _, _, _) => LandingEscalationWriteResult.CompletedWithoutExternalSinks,
                 (_, _) => throw new InvalidOperationException("Unexpected repair verification."),

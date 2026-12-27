@@ -102,7 +102,7 @@ public sealed class AttentionOperatorPreLandingEvidenceTests : IClassFixture<Iso
             new InMemoryModelProviderRegistry([]), ref profiles, ref currentGoal));
         Assert.Contains("Workspace merge blocked by outstanding criterion evidence", merge);
         Assert.Contains(control.Id, merge);
-        Assert.Equal(fixture.MainBefore, LandingExecutorTests.ReadGit(fixture.Root, "rev-parse", "main"));
+        Assert.Equal(fixture.MainBefore, LandingExecutorGitFixture.ReadGit(fixture.Root, "rev-parse", "main"));
 
         fixture.Kernel.RecordCriterionEvidence(fixture.Goal.Id, control.Id, control.Owner, fixture.Candidate,
             "failed-check", control.RequiredScope, false, "Control failed.");

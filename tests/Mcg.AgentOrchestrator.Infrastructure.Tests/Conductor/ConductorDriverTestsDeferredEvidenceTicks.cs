@@ -15,7 +15,7 @@ public sealed class ConductorDriverTestsDeferredEvidenceTicks
         PassVerification(kernel, goal, goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer));
         var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);
         var at = DateTimeOffset.UnixEpoch;
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var dispatch = new TaskDispatchRecord("codex-cli", "review", root, at,

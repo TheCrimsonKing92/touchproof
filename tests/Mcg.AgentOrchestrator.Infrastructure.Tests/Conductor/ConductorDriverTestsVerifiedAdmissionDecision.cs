@@ -156,7 +156,7 @@ public sealed class ConductorDriverTestsVerifiedAdmissionDecision
 
     private sealed class OwnerFixture : IDisposable
     {
-        private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+        private readonly string _root = ConductorDriverFixture.CreateTempDirectory();
         private readonly AgentOrchestratorKernel _kernel;
         private readonly ICollaborationItemStore _decisions;
         internal readonly Goal Goal;

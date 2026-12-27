@@ -1,4 +1,5 @@
 using System.Text.Json;
+using static MergeTrainFocusedRecheckPaths;
 using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -11,10 +12,6 @@ public sealed class MergeTrainFocusedRecheckTests(ITestOutputHelper output) : Ac
     internal const string FailingTest = "Ns.CulpritTests.Fails";
     internal static readonly string[] DependencyClasses = ["Ns.DependentOneTests", "Ns.DependentTwoTests"];
     internal static readonly string[] ExpectedSelection = [FailingTest, .. DependencyClasses];
-    internal static readonly string[] Paths = ["src/Mcg.AgentOrchestrator.Infrastructure/First.cs",
-        "src/Mcg.AgentOrchestrator.Infrastructure/Second.cs",
-        "tests/Mcg.AgentOrchestrator.Infrastructure.Tests/CulpritTests.cs"];
-    internal const string SharedPath = "src/Mcg.AgentOrchestrator.Infrastructure/Shared.cs";
 
     [Theory]
     [InlineData(false)]

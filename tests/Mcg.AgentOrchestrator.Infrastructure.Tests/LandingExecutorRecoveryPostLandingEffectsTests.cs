@@ -9,15 +9,15 @@ public sealed class LandingExecutorRecoveryPostLandingEffectsTests : Xunit.IClas
     [Fact]
     public async Task SynchronizationFailure_NextLandingCallRecovers_EmitsOneGoalLandedAndReleasesHoldsOnce()
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             const string landedPath = "src/recovered-effects.txt";
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(root, landedPath);
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(root, landedPath);
             await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(kernel);
             var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
-            var goalRevision = LandingExecutorTests.ReadGit(root, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-            var mainBefore = LandingExecutorTests.ReadGit(root, "rev-parse", "main");
+            var goalRevision = LandingExecutorGitFixture.ReadGit(root, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(root, "rev-parse", "main");
             Assert.NotEqual(mainBefore, goalRevision);
             var hold = RecordHold(workspace, goal, "original");
             var realRunner = LandingExecutor.GitRunner;
@@ -39,11 +39,11 @@ public sealed class LandingExecutorRecoveryPostLandingEffectsTests : Xunit.IClas
             Assert.NotNull(intent);
             // Landing prepares a --no-ff merge; its durable intent identifies the candidate, not the goal tip.
             var candidate = intent.MergeCommitSha;
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(root, "rev-parse", $"{candidate}^1"));
-            Assert.Equal(goalRevision, LandingExecutorTests.ReadGit(root, "rev-parse", $"{candidate}^2"));
-            Assert.Equal(candidate, LandingExecutorTests.ReadGit(root, "rev-parse", "main"));
-            Assert.Equal(LandingExecutorTests.ReadGit(root, "rev-parse", $"{mainBefore}^{{tree}}"),
-                LandingExecutorTests.ReadGit(root, "write-tree"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(root, "rev-parse", $"{candidate}^1"));
+            Assert.Equal(goalRevision, LandingExecutorGitFixture.ReadGit(root, "rev-parse", $"{candidate}^2"));
+            Assert.Equal(candidate, LandingExecutorGitFixture.ReadGit(root, "rev-parse", "main"));
+            Assert.Equal(LandingExecutorGitFixture.ReadGit(root, "rev-parse", $"{mainBefore}^{{tree}}"),
+                LandingExecutorGitFixture.ReadGit(root, "write-tree"));
             Assert.False(File.Exists(Path.Combine(root, landedPath)));
             Assert.Empty(ReadLanded(workspace, goal));
             Assert.Empty(ReadClearances(workspace, goal));
@@ -58,10 +58,10 @@ public sealed class LandingExecutorRecoveryPostLandingEffectsTests : Xunit.IClas
             Assert.True(recovered.MainAdvanced, recovered.Message);
             Assert.Equal(candidate, recovered.MergeCommitSha);
             AssertRecoveredEffects(workspace, kernel, goal, candidate, hold.Id);
-            Assert.Equal(candidate, LandingExecutorTests.ReadGit(root, "rev-parse", "main"));
-            Assert.Equal("main", LandingExecutorTests.ReadGit(root, "branch", "--show-current"));
-            Assert.Equal(LandingExecutorTests.ReadGit(root, "rev-parse", "main^{tree}"),
-                LandingExecutorTests.ReadGit(root, "write-tree"));
+            Assert.Equal(candidate, LandingExecutorGitFixture.ReadGit(root, "rev-parse", "main"));
+            Assert.Equal("main", LandingExecutorGitFixture.ReadGit(root, "branch", "--show-current"));
+            Assert.Equal(LandingExecutorGitFixture.ReadGit(root, "rev-parse", "main^{tree}"),
+                LandingExecutorGitFixture.ReadGit(root, "write-tree"));
             Assert.Equal(0, GitCli.Run(root, "diff", "--cached", "--quiet", "main", "--").ExitCode);
             var committedFile = GitCli.Run(root, "show", $"main:{landedPath}");
             Assert.True(committedFile.Succeeded, committedFile.Error);
@@ -69,7 +69,7 @@ public sealed class LandingExecutorRecoveryPostLandingEffectsTests : Xunit.IClas
                 File.ReadAllText(Path.Combine(root, landedPath)).ReplaceLineEndings("\n"));
             Assert.Equal(0, GitCli.Run(root, "diff", "--quiet", "main", "--", landedPath).ExitCode);
             Assert.Equal(localReadme, File.ReadAllText(Path.Combine(root, "README.md")));
-            Assert.Equal("README.md", LandingExecutorTests.ReadGit(root, "diff", "--name-only"));
+            Assert.Equal("README.md", LandingExecutorGitFixture.ReadGit(root, "diff", "--name-only"));
 
             var sentinel = RecordHold(workspace, goal, "after-recovery");
             var later = LandingExecutor.Execute(kernel, goal, workspace, eventWriter: writer);
@@ -87,14 +87,14 @@ public sealed class LandingExecutorRecoveryPostLandingEffectsTests : Xunit.IClas
     [InlineData(true)]
     public async Task FirstAttemptLanding_LaterLandingCall_DoesNotRepeatGoalLandedOrHoldRelease(bool recordConductorLandCompleted)
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(root, "src/first-attempt.txt");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(root, "src/first-attempt.txt");
             await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(kernel);
             var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
-            var goalRevision = LandingExecutorTests.ReadGit(root, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-            var mainBefore = LandingExecutorTests.ReadGit(root, "rev-parse", "main");
+            var goalRevision = LandingExecutorGitFixture.ReadGit(root, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(root, "rev-parse", "main");
             var hold = RecordHold(workspace, goal, "original");
 
             var first = LandingExecutor.Execute(kernel, goal, workspace, eventWriter: writer);
@@ -104,8 +104,8 @@ public sealed class LandingExecutorRecoveryPostLandingEffectsTests : Xunit.IClas
             var intent = GoalOperationJournal.TryGetLatestLandingIntent(GoalOperationJournal.Read(root, goal.Id));
             Assert.NotNull(intent);
             var candidate = intent.MergeCommitSha;
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(root, "rev-parse", $"{candidate}^1"));
-            Assert.Equal(goalRevision, LandingExecutorTests.ReadGit(root, "rev-parse", $"{candidate}^2"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(root, "rev-parse", $"{candidate}^1"));
+            Assert.Equal(goalRevision, LandingExecutorGitFixture.ReadGit(root, "rev-parse", $"{candidate}^2"));
             Assert.Equal(candidate, first.MergeCommitSha);
             var landed = Assert.Single(ReadLanded(workspace, goal));
             Assert.Equal(candidate, landed.GetProperty("admissionCandidateSha").GetString());
@@ -135,15 +135,15 @@ public sealed class LandingExecutorRecoveryPostLandingEffectsTests : Xunit.IClas
     [Fact]
     public async Task Recovery_PriorLandingForAnotherCandidate_DoesNotSuppressEffects()
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, kernel, goal) = LandingExecutorTests.CreateAcceptedCandidate(root, "src/new-candidate.txt");
+            var (workspace, kernel, goal) = LandingExecutorGitFixture.CreateAcceptedCandidate(root, "src/new-candidate.txt");
             await new SqliteOrchestratorStateRepository(workspace.SqliteStatePath).SaveAsync(kernel);
             var writer = new GoalLifecycleEventWriter(workspace.GoalLifecycleEventsDirectory);
-            var priorMain = LandingExecutorTests.ReadGit(root, "rev-parse", "main");
+            var priorMain = LandingExecutorGitFixture.ReadGit(root, "rev-parse", "main");
             var branch = GoalWorktrees.BranchName(goal.Id);
-            var candidate = LandingExecutorTests.ReadGit(root, "rev-parse", branch);
+            var candidate = LandingExecutorGitFixture.ReadGit(root, "rev-parse", branch);
             Assert.NotEqual(priorMain, candidate);
             writer.AppendGoalLanded(goal.Id, LandingExecutor.IntegrationBranchName, branch,
                 LandingAdmissionReceipt.Recovered(priorMain));

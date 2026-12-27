@@ -96,7 +96,7 @@ public sealed class DeliveredForReviewHoldRecognitionTests : Xunit.IClassFixture
         using var fixture = new PullRequestTrackingTestFixture();
         RecordDelivery(fixture, "touchproof[bot]");
         var coordinator = WritePassedReceipt(fixture);
-        LandingExecutorTests.AppendCommit(fixture.Workspace.ExecutionDirectory, "trunk.txt", "new trunk work");
+        LandingExecutorGitFixture.AppendCommit(fixture.Workspace.ExecutionDirectory, "trunk.txt", "new trunk work");
         var trunk = fixture.Git("rev-parse", "main");
         Assert.NotEqual(fixture.Delivery.Main, trunk);
         fixture.Git("update-ref", "refs/remotes/origin/main", trunk);

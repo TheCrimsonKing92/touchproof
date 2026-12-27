@@ -18,6 +18,6 @@ public sealed class PullRequestLandingDeliveryFailureTests : Xunit.IClassFixture
         Assert.Contains("pull request delivery failed: " + expected, Assert.IsType<LandingDecision.Escalate>(result.Decision).Reason);
         Assert.Null(fixture.Goal.DeliveredForReview);
         Assert.False(result.MainAdvanced);
-        Assert.Equal(fixture.Main, LandingExecutorTests.ReadGit(fixture.Repository, "rev-parse", "main"));
+        Assert.Equal(fixture.Main, LandingExecutorGitFixture.ReadGit(fixture.Repository, "rev-parse", "main"));
     }
 }

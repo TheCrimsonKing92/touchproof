@@ -1,4 +1,5 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
+using static ActionableRedFailureTrx;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 
@@ -113,13 +114,4 @@ public sealed class ConductorDriverTestsActionableRedFailureDetail
         $"ACTIONABLE_CANDIDATE_RED candidate_sha={CandidateSha}; receipt_id={receiptId}; " +
         $"finding_ids=fixture-red; failing_tests={TestIdentity}.  " +
         "Repair the Developer-owned source/test anchor before any remaining focused evidence or downstream verification runs.";
-
-    internal static void WriteFailureTrx(string path, string testName) =>
-        File.WriteAllText(path, $"""
-            <TestRun><Results><UnitTestResult testName="{testName}" outcome="Failed">
-            <Output><ErrorInfo><Message>fatal: synthetic too big</Message>
-            <StackTrace>at Synthetic.First()
-            at Synthetic.Second()</StackTrace></ErrorInfo></Output>
-            </UnitTestResult></Results></TestRun>
-            """);
 }

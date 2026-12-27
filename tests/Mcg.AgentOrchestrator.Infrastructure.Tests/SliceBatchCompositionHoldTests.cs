@@ -1,7 +1,7 @@
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static SliceBatchExecutionTests;
+using static SliceBatchExecutionFixture;
 
 // Parallel-safe: the fixture owns its temporary workspace and kernel; no shared mutable state.
 public sealed class SliceBatchCompositionHoldTests

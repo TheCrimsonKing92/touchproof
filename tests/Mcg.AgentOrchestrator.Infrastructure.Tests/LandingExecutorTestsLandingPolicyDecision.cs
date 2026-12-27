@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 // Parallel safe: owns a temporary repository; LandingExecutor git overrides are flow-local.
 public sealed class LandingExecutorTestsLandingPolicyDecision : Xunit.IClassFixture<IsolatedDotnetRootFixture>

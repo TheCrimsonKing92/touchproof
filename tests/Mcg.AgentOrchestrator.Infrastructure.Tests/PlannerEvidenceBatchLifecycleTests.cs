@@ -506,7 +506,7 @@ public sealed class PlannerEvidenceBatchLifecycleTests
             retryTaskWithCause: (_, _, _, _, _) => throw new InvalidOperationException("Unexpected Developer retry"),
             dispatchAndStart: _ => throw new InvalidOperationException("Unexpected worker dispatch"),
             writeEscalation: (_, _, reason) => escalations.Add(reason));
-        var held = ConductorDriverTestsAttributionPending.AssertPending(
+        var held = AttributionPendingAssertions.AssertPending(
             driver.AdvanceOnce(f.Goal, Mcg.AgentOrchestrator.Core.Conductor.ConductorAutonomyPolicy.Conservative), f.Goal);
         Assert.Equal(pending.Identity, held.StableIdentity);
         Assert.Contains("--confirm-acceptance-retry", Assert.Single(escalations));

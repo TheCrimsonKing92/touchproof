@@ -244,14 +244,14 @@ public sealed class CanaryTaskDrainTests(ITestOutputHelper output) : ConductorBa
             RunGit(root, "add", "--all");
             RunGit(root, "-c", "user.name=Canary Test", "-c", "user.email=canary@localhost",
                 "commit", "--quiet", "--no-gpg-sign", "-m", "canary fixture");
-            var sha = LandingExecutorTests.ReadGit(root, "rev-parse", "HEAD");
-            var originalWorktrees = LandingExecutorTests.ReadGit(root, "worktree", "list", "--porcelain");
+            var sha = LandingExecutorGitFixture.ReadGit(root, "rev-parse", "HEAD");
+            var originalWorktrees = LandingExecutorGitFixture.ReadGit(root, "worktree", "list", "--porcelain");
             using var ownedRunner = execution.RegisterRunner(sha);
             var resolver = new StopDuringBinaryResolution(sourceRoot =>
             {
                 isolatedWorktree = sourceRoot;
                 Assert.True(Directory.Exists(sourceRoot));
-                Assert.NotEqual(originalWorktrees, LandingExecutorTests.ReadGit(root, "worktree", "list", "--porcelain"));
+                Assert.NotEqual(originalWorktrees, LandingExecutorGitFixture.ReadGit(root, "worktree", "list", "--porcelain"));
                 Assert.Same(ownedRunner, Assert.Single(execution.Stop(graceDeadline.Task)));
             });
             var runner = new PostLandingCanaryRunner(root,
@@ -265,7 +265,7 @@ public sealed class CanaryTaskDrainTests(ITestOutputHelper output) : ConductorBa
             Assert.True(execution.Token.IsCancellationRequested);
             var removedWorktree = Assert.IsType<string>(isolatedWorktree);
             Assert.False(Directory.Exists(removedWorktree), $"Canary worktree still exists at {removedWorktree}");
-            Assert.Equal(originalWorktrees, LandingExecutorTests.ReadGit(root, "worktree", "list", "--porcelain"));
+            Assert.Equal(originalWorktrees, LandingExecutorGitFixture.ReadGit(root, "worktree", "list", "--porcelain"));
         }
         finally
         {

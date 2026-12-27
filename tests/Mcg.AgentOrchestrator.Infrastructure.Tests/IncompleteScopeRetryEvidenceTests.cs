@@ -166,7 +166,7 @@ public sealed class IncompleteScopeRetryEvidenceTests
     private static FindingEvidenceReceipt Receipt(string id, string sha, string path, string identity,
         FindingEvidenceArm arm = FindingEvidenceArm.Candidate)
     {
-        var receipt = ConductorDriverTestsIncompleteScopeRetryContext.Receipt(id, sha, path, arm);
+        var receipt = IncompleteScopeRetryRecovery.Receipt(id, sha, path, arm);
         return receipt with { Arms = [receipt.Arms![0] with { FailingTestIdentities = [identity] }] };
     }
 

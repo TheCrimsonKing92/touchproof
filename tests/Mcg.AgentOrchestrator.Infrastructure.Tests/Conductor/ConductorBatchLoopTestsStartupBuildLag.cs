@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 // Each test uses its own landing repository and store. The loop collection owns build-slot state.
 public sealed class ConductorBatchLoopTestsStartupBuildLag(ITestOutputHelper output)

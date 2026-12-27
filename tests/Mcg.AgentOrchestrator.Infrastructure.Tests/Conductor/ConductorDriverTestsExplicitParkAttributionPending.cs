@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static ConductorDriverSharedHelpers;
-using Fixture = ConductorDriverTestsAttributionPending.Fixture;
+using Fixture = AttributionPendingFixture;
 
 // Each case owns its SQLite store, TRX receipts and injected operations; parallel-safe.
 public sealed class ConductorDriverTestsExplicitParkAttributionPending
@@ -39,7 +39,7 @@ public sealed class ConductorDriverTestsExplicitParkAttributionPending
         var summary = AcceptanceVerificationSummary.FromVerification(verification, [fixture.Check],
             [fixture.Check.Name], Fixture.Candidate, Fixture.Main, verification.TestResultPaths,
             [new AcceptanceCheckAttribution(fixture.Check.Name, AcceptanceFailureOrigin.Unattributed,
-                ConductorDriverTestsAttributionPending.BaselineUnavailable)], "unattested baseline");
+                AttributionPendingAssertions.BaselineUnavailable)], "unattested baseline");
         Assert.Equal(Fixture.Attempt, summary.AttemptId);
         var candidate = ConductorParallelAcceptanceCandidate.Create(goal, 0, ["src/Changed.cs"],
             Fixture.Candidate, Fixture.Main);
@@ -99,7 +99,7 @@ public sealed class ConductorDriverTestsExplicitParkAttributionPending
         Assert.Equal("unattested baseline", goal.LatestAcceptanceFailure.BaselineAttestation);
         var attribution = Assert.Single(goal.LatestAcceptanceFailure.CheckAttributions!);
         Assert.Equal(AcceptanceFailureOrigin.Unattributed, attribution.Origin);
-        Assert.Equal(ConductorDriverTestsAttributionPending.BaselineUnavailable, attribution.Evidence);
+        Assert.Equal(AttributionPendingAssertions.BaselineUnavailable, attribution.Evidence);
         var parked = Assert.IsType<ConductorAdvanceOutcome.Held>(
             driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative).Outcome);
         Assert.Equal("Goal is parked; explicit unpark is required before admission.", parked.Reason);
@@ -113,7 +113,7 @@ public sealed class ConductorDriverTestsExplicitParkAttributionPending
         driver.BeginTick(kernel, 3);
         Assert.Equal(new GoalExplicitDisposition(2, GoalExplicitDispositionAction.Unpark), goal.ExplicitDisposition);
         Assert.Null(goal.ParkedLifecycleStatus);
-        var held = ConductorDriverTestsAttributionPending.AssertPending(
+        var held = AttributionPendingAssertions.AssertPending(
             driver.AdvanceOnce(goal, ConductorAutonomyPolicy.Conservative), goal);
         Assert.Equal(pendingHold.StableIdentity, held.StableIdentity);
         Assert.Equal(serializedPending, System.Text.Json.JsonSerializer.Serialize(

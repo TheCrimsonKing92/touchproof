@@ -12,7 +12,7 @@ public sealed class ConductorDriverTestsFindingEvidenceRevertSetReceipt
     public void TesterFinding_PersistsRestoredAndDroppedPaths()
     {
         const string candidate = "0123456789abcdef0123456789abcdef01234567";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SoftwareGoal();
@@ -41,7 +41,7 @@ public sealed class ConductorDriverTestsFindingEvidenceRevertSetReceipt
                 runFocusedEvidence: (_, request) =>
                 {
                     calls++;
-                    var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(root, request, candidate);
+                    var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(root, request, candidate);
                     var candidateArm = green.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate);
                     return green with
                     {

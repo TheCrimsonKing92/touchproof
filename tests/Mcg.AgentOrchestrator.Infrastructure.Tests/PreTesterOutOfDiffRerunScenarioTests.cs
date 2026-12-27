@@ -253,7 +253,7 @@ public sealed class PreTesterOutOfDiffRerunScenarioTests
         public AttributedFailure? Route() => InconclusiveTesterRedRoute.ReadPreTesterRed(Goal, Tester, Candidate);
 
         public FocusedEvidenceRunResult Green(string request) =>
-            ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root, request, Candidate);
+            RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_root, request, Candidate);
 
         public PreTesterOutOfDiffRerun Rerun(PreTesterOutOfDiffRerun.ReconcileAttempt reconcile,
             Func<Goal, IReadOnlyList<string>, IReadOnlyDictionary<string, IReadOnlyList<string>>> history) =>
@@ -288,7 +288,7 @@ public sealed class PreTesterOutOfDiffRerunScenarioTests
                 {
                     Requests.Add(request);
                     return (Requests.Count > 1 || _seeded) && _rerunGreen
-                        ? ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root, request, Candidate)
+                        ? RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_root, request, Candidate)
                         : Red(request);
                 },
                 dispatchAndStart: _ =>

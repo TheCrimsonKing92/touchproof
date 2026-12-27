@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using static AdditiveConflictGitFixture;
 using static ConductorDriverSharedHelpers;
-using static ConductorDriverTestsLandingCompletionDecision;
+using static LandingCompletionDecisionAssertions;
 using static ConductorConflictIntegrationRecordTests;
 
 // Parallel-safe: independent repositories and kernels; worker, build and acceptance effects are injected.

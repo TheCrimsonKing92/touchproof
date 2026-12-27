@@ -227,7 +227,7 @@ public sealed class TesterRedLabelledInconclusiveScenarioTests
         {
             const string request = "Core.Tests:DeclaredCoreTests";
             var evidence = outcome == "green"
-                ? ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root, request, Candidate)
+                ? RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_root, request, Candidate)
                 : CandidateRedFindingEvidence(request, Candidate, "ExternalTests.Fails");
             if (outcome == "red") evidence = evidence with { Arms = evidence.Arms!.Select(arm =>
                 arm with { Disposition = FindingEvidenceArmDisposition.Red,

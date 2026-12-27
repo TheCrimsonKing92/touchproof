@@ -12,7 +12,7 @@ using static ConductorDriverSharedHelpers;
 [Xunit.Collection("IsolatedProcessSpawningShardE")]
 public sealed class ConductorDriverTestsContractRepairBounds
 {
-    private static string CreateTempDirectory() => ConductorDriverTests.CreateTempDirectory();
+    private static string CreateTempDirectory() => ConductorDriverFixture.CreateTempDirectory();
 
     [Xunit.Fact(DisplayName = "Equal SHA identity violations salvage the prior ledger and converge normally")]
     public void IdentityViolations_EqualShaProof_SalvagePriorLedgerAndConvergeNormally()

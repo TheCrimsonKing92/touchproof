@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 // Each test owns its Git repository, worktree, kernel, journal and inline coordinator.
 public sealed class PassedHeadObligationRebindTests : ConductorBatchLoopTests

@@ -179,6 +179,6 @@ public sealed class ConductorOnlyCandidateRangeTests
             Directory.CreateDirectory(Path.GetDirectoryName(absolute)!);
             File.WriteAllText(absolute, text);
         }
-        public void Dispose() => LandingExecutorTests.TryDeleteDirectory(Root);
+        public void Dispose() => LandingExecutorGitFixture.TryDeleteDirectory(Root);
     }
 }

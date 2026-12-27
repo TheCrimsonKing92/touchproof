@@ -15,16 +15,16 @@ public sealed class LandingExecutorGateTestObligationSelectorFormTests : Xunit.I
 
     private static void VerifyLanding(bool missingNested)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var (workspace, originalKernel, originalGoal) =
-                LandingExecutorTests.CreateAcceptedCandidate(repo, "src/obligation.txt");
+                LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/obligation.txt");
             var kernel = GateTestObligationIntakeTests.Seed(originalKernel, originalGoal,
                 [Evidence.NestedSelector, Evidence.GoSelector]);
             var goal = kernel.GetGoal(originalGoal.Id);
-            var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, candidate);
             var paths = Evidence.WriteSelectorReceipts(Path.Combine(workspace.OrchestratorDirectory, "selector-evidence"),
                 missingNested ? "XWorkerDispatchPlannerHandoffTests" : Evidence.NestedClass);
@@ -36,7 +36,7 @@ public sealed class LandingExecutorGateTestObligationSelectorFormTests : Xunit.I
             if (missingNested)
             {
                 Assert.False(result.MainAdvanced);
-                Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+                Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
                 var escalation = Assert.IsType<LandingDecision.Escalate>(result.Decision);
                 Assert.Equal(2, escalation.Decision!.Rung);
                 Assert.Contains("selector-not-found", escalation.Reason, StringComparison.Ordinal);
@@ -47,13 +47,13 @@ public sealed class LandingExecutorGateTestObligationSelectorFormTests : Xunit.I
             {
                 Assert.True(result.MainAdvanced, result.Message);
                 Assert.IsNotType<LandingDecision.Escalate>(result.Decision);
-                var mainAfter = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+                var mainAfter = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
                 Assert.NotEqual(mainBefore, mainAfter);
                 Assert.Equal(result.MergeCommitSha, mainAfter);
                 Assert.Equal(0, GitCli.Run(repo, "merge-base", "--is-ancestor", candidate, "main").ExitCode);
             }
             Assert.Empty(kernel.GetPendingHumanInput(goal.Id));
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 }

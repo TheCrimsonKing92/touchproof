@@ -16,7 +16,7 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
     public void BaselineAttemptOutcomeRequiresPositiveFaultEvidence(string failure, bool isFault)
     {
         const string candidateSha = "abc1234";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SoftwareGoal();
@@ -94,7 +94,7 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
     public void CandidateOnlyBaselineAttemptRecordsOncePerBasis(bool changeBasisAfterRestart)
     {
         const string candidateSha = "abc1234";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var storeDirectory = Path.Combine(root, ".orchestrator");
@@ -132,7 +132,7 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
                     if (settings.EnforceStructuralCoverage)
                     {
                         newBasisRuns++;
-                        var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(root, request, candidateSha);
+                        var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(root, request, candidateSha);
                         return green with
                         {
                             Arms = green.Arms!.Where(arm => arm.Arm == FindingEvidenceArm.Candidate).ToArray(),
@@ -250,7 +250,7 @@ public sealed class ConductorDriverTestsBaselineArmAbsentOnce
     public void DetachedBaselineAttemptIsReconciledAsBaselineAcrossTicks(bool processDies)
     {
         const string candidateSha = "abc1234";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             Directory.CreateDirectory(Path.Combine(root, ".orchestrator"));

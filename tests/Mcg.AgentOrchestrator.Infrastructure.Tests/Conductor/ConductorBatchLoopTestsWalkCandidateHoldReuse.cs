@@ -152,7 +152,7 @@ public sealed class ConductorBatchLoopTestsWalkCandidateHoldReuse
     {
         internal static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
         internal static readonly DeveloperCompletionStructuralFindings Passed = new(false, "fixture structural check passed");
-        internal string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        internal string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         internal string Worktree { get; }
         internal Goal Goal { get; }
         internal ConductorDriver Driver { get; }

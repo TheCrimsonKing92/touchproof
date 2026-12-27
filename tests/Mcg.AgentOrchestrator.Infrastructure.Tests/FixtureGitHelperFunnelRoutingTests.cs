@@ -79,19 +79,19 @@ public sealed class FixtureGitHelperFunnelRoutingTests
         const string branch = "fixture-goal";
         AssertParity(() =>
         {
-            var repo = LandingExecutorTests.CreateGitRepository();
+            var repo = LandingExecutorGitFixture.CreateGitRepository();
             try
             {
-                LandingExecutorTests.AddGoalBranchCommit(repo, branch, "goal.txt", "fixture goal");
-                Assert.Equal(RealGit(repo, "rev-parse", branch), LandingExecutorTests.ReadGit(repo, "rev-parse", branch));
+                LandingExecutorGitFixture.AddGoalBranchCommit(repo, branch, "goal.txt", "fixture goal");
+                Assert.Equal(RealGit(repo, "rev-parse", branch), LandingExecutorGitFixture.ReadGit(repo, "rev-parse", branch));
                 File.WriteAllText(Path.Combine(repo, "README.md"), "updated\n");
-                LandingExecutorTests.ReadGit(repo, "add", "README.md");
-                LandingExecutorTests.ReadGit(repo, "commit", "-m", "Update main");
+                LandingExecutorGitFixture.ReadGit(repo, "add", "README.md");
+                LandingExecutorGitFixture.ReadGit(repo, "commit", "-m", "Update main");
                 return Snapshot(repo, "main", branch);
             }
             finally
             {
-                LandingExecutorTests.TryDeleteDirectory(repo);
+                LandingExecutorGitFixture.TryDeleteDirectory(repo);
             }
         }, ["checkout-new", "commit-message", "rev-parse", "add-paths", "commit-message"], "checkout");
     }

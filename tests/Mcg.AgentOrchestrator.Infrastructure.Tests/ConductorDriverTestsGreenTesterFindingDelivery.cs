@@ -51,7 +51,7 @@ public sealed class ConductorDriverTestsGreenTesterFindingDelivery
                 runFocusedEvidence: (_, request) =>
                 {
                     requests.Add(request);
-                    var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                    var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                         root, request, candidateSha);
                     return green with
                     {

@@ -4,8 +4,8 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
 using static ConductorDriverSharedHelpers;
-using static ConductorDriverTestsLandingCompletionDecision;
-using static LandingExecutorTests;
+using static LandingCompletionDecisionAssertions;
+using static LandingExecutorGitFixture;
 
 public sealed class AcceptanceVerdictCarryForwardTests : HostCapacityBoundTestBase
 {

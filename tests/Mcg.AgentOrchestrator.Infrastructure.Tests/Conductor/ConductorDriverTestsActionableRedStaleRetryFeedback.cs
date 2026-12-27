@@ -15,11 +15,11 @@ public sealed class ConductorDriverTestsActionableRedStaleRetryFeedback
     [Fact]
     public void ActionableCandidateRedRetryPublishesCurrentFailureInDeveloperBrief()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var trxPath = Path.Combine(root, "candidate.trx");
-            ConductorDriverTestsActionableRedFailureDetail.WriteFailureTrx(trxPath, TestIdentity);
+            ActionableRedFailureTrx.WriteFailureTrx(trxPath, TestIdentity);
             var (kernel, goal) = SoftwareGoal();
             var developer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Developer);
             var reviewer = goal.Tasks.Single(task => task.RequiredRole == AgentRole.Reviewer);

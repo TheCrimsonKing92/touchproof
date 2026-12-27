@@ -119,7 +119,7 @@ public sealed class ConductorDriverTestsCriticalDispatchLifecycleEventGate
     public void GenuineDuplicateWithoutRejectionStillReportsRepeated()
     {
         var (kernel, goal) = SimpleGoal();
-        var writer = new GoalLifecycleEventWriter(ConductorDriverTests.CreateTempDirectory());
+        var writer = new GoalLifecycleEventWriter(ConductorDriverFixture.CreateTempDirectory());
         foreach (var entry in goal.Timeline)
             writer.AppendTimelineEvent(entry);
         kernel.SetEventWriter(writer);

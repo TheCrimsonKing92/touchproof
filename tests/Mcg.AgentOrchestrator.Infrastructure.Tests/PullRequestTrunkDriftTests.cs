@@ -4,7 +4,7 @@ using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 // Parallel safe: repositories and bare origin are private; GitRunner overrides are flow-local.
 public sealed class PullRequestTrunkDriftTests(WorktreeSetupTemplate setupTemplate)

@@ -12,7 +12,7 @@ public sealed class ConductorDriverTestsPendingExecutionGateOnce
     public void RunningAttemptRecordsOnePendingRequestAcrossTicks()
     {
         const string candidateSha = "abc1234";
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         try
         {
             var (kernel, goal) = SoftwareGoal();

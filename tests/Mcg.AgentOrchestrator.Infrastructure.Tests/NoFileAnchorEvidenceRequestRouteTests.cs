@@ -61,7 +61,7 @@ public sealed class NoFileAnchorEvidenceRequestRouteTests
                 {
                     runs.Add(request);
                     return passed
-                        ? ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                        ? RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                             artifactRoot, request, CandidateSha)
                         : CandidateRedFindingEvidence(request, CandidateSha, Failure);
                 },

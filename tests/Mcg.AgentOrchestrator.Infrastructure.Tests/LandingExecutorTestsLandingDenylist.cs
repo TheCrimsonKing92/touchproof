@@ -3,7 +3,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static LandingExecutorTests;
+using static LandingExecutorGitFixture;
 
 namespace Mcg.AgentOrchestrator.Infrastructure.Tests;
 

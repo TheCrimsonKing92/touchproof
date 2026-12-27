@@ -21,7 +21,7 @@ public sealed class ConductorDriverTestsDeferredNoChangePrefixCoverage
             request =>
             {
                 requests.Add(request);
-                return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     scenario.Root, request, Candidate,
                     ["DeferredAlphaTestsFirst", "DeferredAlphaTestsSecond"]);
             },
@@ -49,7 +49,7 @@ public sealed class ConductorDriverTestsDeferredNoChangePrefixCoverage
         var feedback = new List<string>();
         var dispatches = new List<AgentRole>();
         var driver = scenario.Driver(
-            request => ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            request => RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 scenario.Root, request, Candidate, [first, second]),
             dispatches.Add, feedback.Add);
         driver.OverrideCandidateIdentityResolverForTests(_ => scenario.Identity);
@@ -66,7 +66,7 @@ public sealed class ConductorDriverTestsDeferredNoChangePrefixCoverage
 
     private sealed class Scenario : IDisposable
     {
-        public string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        public string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         public AgentOrchestratorKernel Kernel { get; }
         public Goal Goal { get; }
         public TaskSpec Developer { get; }

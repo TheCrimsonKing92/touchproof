@@ -1121,7 +1121,7 @@ public sealed class FindingRoundBatchCompletionTests
                 var partialGreen = _failure == "partial-green" && Runs.Count == 1;
                 var groupedPartial = _failure == "regrouped-green" && Runs.Count == 1 ||
                     _failure == "regrouped-failure" && Runs.Count == 2;
-                var green = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                var green = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     _root, request, Candidate, groupedPartial ? ["AlphaTests", "BetaTests"] : partialGreen ? ["AlphaTests"] : null);
                 var arm = green.Arms!.Single(arm => arm.Arm == FindingEvidenceArm.Candidate);
                 if (partialGreen) arm = arm with { NotRunSelections = [new("Infrastructure.Tests", "BetaTests")] };

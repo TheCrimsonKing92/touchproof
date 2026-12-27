@@ -296,7 +296,7 @@ public sealed class ConductorDriverTestsPreTesterEvidenceRefresh
 
     private sealed class Scenario : IDisposable
     {
-        private readonly string _root = ConductorDriverTests.CreateTempDirectory();
+        private readonly string _root = ConductorDriverFixture.CreateTempDirectory();
         private readonly FixtureClock _clock = new();
         private readonly bool _secondUnusable;
         private readonly bool _buildPhaseOnly;
@@ -406,7 +406,7 @@ public sealed class ConductorDriverTestsPreTesterEvidenceRefresh
         }
 
         private FocusedEvidenceRunResult Green(string request) =>
-            ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(_root, request, CandidateSha,
+            RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(_root, request, CandidateSha,
                 _subclassOnlyGreen ? request.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .Select(selection => selection.Split(':', 2)[1])
                     .Select(name => name == "DeclaredCoreTests" ? "DeclaredCoreTestsFirst" : name).ToArray() : null);

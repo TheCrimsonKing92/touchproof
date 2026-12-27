@@ -12,7 +12,7 @@ public sealed class ConductorDriverTestsSourceSizePreflight
     [Xunit.Fact]
     public void ViolatingAuthority_FailsBeforeLeaseOrAcceptanceRunner()
     {
-        var root = ConductorDriverTests.CreateTempDirectory();
+        var root = ConductorDriverFixture.CreateTempDirectory();
         MainBranchGitRepositoryTemplate.CopyTo(root, includeSkillCatalog: false);
 
         var workspace = OrchestratorWorkspace.ForDirectory(root);

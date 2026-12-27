@@ -71,7 +71,7 @@ public sealed class PreTesterTypedEntryWritePointTests
                 runFocusedEvidence: (_, request) =>
                 {
                     requests.Add(request);
-                    return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(root, request, Candidate);
+                    return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(root, request, Candidate);
                 },
                 recordTaskNote: (gid, tid, message) => kernel.RecordTaskNote(gid, tid, message),
                 recordFindingEvidenceRequest: (gid, tid, message) => kernel.RecordFindingEvidenceRequest(gid, tid, message),

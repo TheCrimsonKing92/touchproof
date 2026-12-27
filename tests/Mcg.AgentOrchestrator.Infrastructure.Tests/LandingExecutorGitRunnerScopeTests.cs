@@ -108,7 +108,7 @@ public sealed class LandingExecutorGitRunnerScopeTests
     [Fact]
     public async Task DefaultRunner_UpdatesRealRef_AndCensusNamesLandingCaller()
     {
-        var root = LandingExecutorTests.CreateGitRepository();
+        var root = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var revision = GitCli.Run(root, "rev-parse", "HEAD");

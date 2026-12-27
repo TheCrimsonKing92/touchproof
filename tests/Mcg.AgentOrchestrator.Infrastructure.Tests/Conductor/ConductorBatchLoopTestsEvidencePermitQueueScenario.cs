@@ -194,7 +194,7 @@ public sealed class ConductorBatchLoopTestsEvidencePermitQueueScenario : Conduct
                     Assert.NotNull(lease);
                     EvidenceRunCount++;
                     EvidenceRunPermit = lease.Environment.BuildPermitIndex;
-                    return ConductorDriverTests.PassingPreReviewEvidence(request);
+                    return ConductorDriverFixture.PassingPreReviewEvidence(request);
                 }));
             Assert.NotNull(decision);
             return (decision, output);

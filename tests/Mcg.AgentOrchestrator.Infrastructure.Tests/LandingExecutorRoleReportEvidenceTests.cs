@@ -11,12 +11,12 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
     [InlineData(false)]
     public void Execute_ReviewerExecutedDeveloperReport_RequiresPassingReview(bool reviewed)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var (workspace, kernel, goal, wait, candidate) = CreateCandidate(repo,
                 criterion: RoleReportEvidenceClosureTestsReviewerExecutor.ReportCriterion);
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             TaskSpec? reviewer = null;
             if (reviewed)
             {
@@ -47,7 +47,7 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
             {
                 Assert.True(result.MainAdvanced, result.Message);
                 Assert.IsNotType<LandingDecision.Escalate>(result.Decision);
-                var mainAfter = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+                var mainAfter = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
                 Assert.NotEqual(mainBefore, mainAfter);
                 Assert.Equal(result.MergeCommitSha, mainAfter);
                 Assert.Equal(0, GitCli.Run(repo, "merge-base", "--is-ancestor", candidate, "main").ExitCode);
@@ -63,7 +63,7 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
                 var escalation = Assert.IsType<LandingDecision.Escalate>(result.Decision);
                 Assert.Equal(2, escalation.Decision!.Rung);
                 Assert.Contains(wait.Id.Value[..8], escalation.Reason, StringComparison.Ordinal);
-                Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+                Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
                 Assert.False(wait.IsCompleted);
                 Assert.Null(wait.Answer);
                 Assert.Same(wait, Assert.Single(kernel.GetPendingHumanInput(goal.Id)));
@@ -72,17 +72,17 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
                         "ROLE_REPORT_EVIDENCE_SKIPPED", StringComparison.Ordinal))).Message);
             }
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 
     [Fact]
     public void Execute_WorkerOwnedDeveloperReport_LandsLikeIncident()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var (workspace, kernel, goal, wait, candidate) = CreateCandidate(repo, owner: "worker");
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             var (attemptId, _, _) = ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory,
                 goal, candidate, ProspectiveEvidenceGateFixture.PassingRows);
 
@@ -90,7 +90,7 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
 
             Assert.True(result.MainAdvanced);
             Assert.IsNotType<LandingDecision.Escalate>(result.Decision);
-            var mainAfter = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainAfter = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, mainAfter);
             Assert.Equal(result.MergeCommitSha, mainAfter);
             Assert.Equal(0, GitCli.Run(repo, "merge-base", "--is-ancestor", candidate, "main").ExitCode);
@@ -103,18 +103,18 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 
     [Fact]
     public void Execute_WorkerOwnedEmptyReport_EscalatesAndKeepsWait()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var (workspace, kernel, goal, wait, candidate) = CreateCandidate(repo, owner: "worker", tests: "deferred - ");
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory,
                 goal, candidate, ProspectiveEvidenceGateFixture.PassingRows);
 
@@ -124,7 +124,7 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
             var escalation = Assert.IsType<LandingDecision.Escalate>(result.Decision);
             Assert.Equal(2, escalation.Decision!.Rung);
             Assert.Contains(wait.Id.Value[..8], escalation.Reason, StringComparison.Ordinal);
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
             Assert.False(wait.IsCompleted);
             Assert.Null(wait.Answer);
             Assert.Same(wait, Assert.Single(kernel.GetPendingHumanInput(goal.Id)));
@@ -134,18 +134,18 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 
     [Fact]
     public void Execute_PassedDeveloperReport_LandsAndClosesWait()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var (workspace, kernel, goal, wait, candidate) = CreateCandidate(repo);
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             var (attemptId, _, _) = ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory,
                 goal, candidate, ProspectiveEvidenceGateFixture.PassingRows);
 
@@ -153,7 +153,7 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
 
             Assert.True(result.MainAdvanced);
             Assert.IsNotType<LandingDecision.Escalate>(result.Decision);
-            var mainAfter = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainAfter = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, mainAfter);
             Assert.Equal(result.MergeCommitSha, mainAfter);
             Assert.Equal(0, GitCli.Run(repo, "merge-base", "--is-ancestor", candidate, "main").ExitCode);
@@ -165,18 +165,18 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 
     [Fact]
     public void Execute_FailedDeveloperRound_EscalatesAndDeduplicatesSkip()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var (workspace, kernel, goal, wait, candidate) = CreateCandidate(repo, failed: true);
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory,
                 goal, candidate, ProspectiveEvidenceGateFixture.PassingRows);
 
@@ -192,14 +192,14 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
             var notes = goal.Timeline.Where(item => item.Message.StartsWith("ROLE_REPORT_EVIDENCE_SKIPPED", StringComparison.Ordinal));
             Assert.Equal($"ROLE_REPORT_EVIDENCE_SKIPPED request={wait.Id.Value[..8]} reason=owner-round-incomplete",
                 Assert.Single(notes).Message);
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
             Assert.False(wait.IsCompleted);
             Assert.Null(wait.Answer);
             Assert.Same(wait, Assert.Single(kernel.GetPendingHumanInput(goal.Id)));
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 
@@ -209,7 +209,7 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
     [InlineData("goal-work")]
     public void Execute_OwnerRoundsBeforeMerge_UsesRangeProof(string change)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             // Seed a real ceiling row before C, then follow C with an integration merge and retighten.
@@ -219,7 +219,7 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
             ConductorOnlyCandidateRangeTests.Commit(repo);
             var (workspace, kernel, goal, reviewerWait, reviewed) = CreateCandidate(repo, owner: "reviewer");
             var worktree = workspace.ResolveExecutionDirectory(goal.Id);
-            LandingExecutorTests.AppendCommit(repo, "upstream.txt", "new main content");
+            LandingExecutorGitFixture.AppendCommit(repo, "upstream.txt", "new main content");
             ConductorOnlyCandidateRangeTests.RunAs(worktree,
                 change == "worker" ? "worker" : "MCG Acceptance Gate",
                 change == "worker" ? "worker@example.invalid" : "acceptance-gate@localhost",
@@ -253,7 +253,7 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
                     goal.AuthoritativeBrief.Version, 1, "tester-report"),
                 plannerEvidence: new PlannerEvidencePayload(1, "tester-report", "post-implementation", "tester",
                     "Tester pass", "Tester owns; Acceptance executes", null, null, null)).Request;
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             GoalOperationJournal.AcceptancePassed(repo, goal, "conductor:acceptance", candidate, mainBefore,
                 "Passed latest candidate", DateTimeOffset.UtcNow);
             ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory,
@@ -276,7 +276,7 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
                     Assert.True(wait.IsCompleted);
                     Assert.Contains($"candidate={reviewed} landing_candidate={candidate}", wait.Answer);
                 });
-                Assert.Equal(result.MergeCommitSha, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+                Assert.Equal(result.MergeCommitSha, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
             }
             else
             {
@@ -291,10 +291,10 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
                     Assert.Contains(goal.Timeline, item => item.Kind == ProgressKind.TaskNote &&
                         item.Message == $"ROLE_REPORT_EVIDENCE_SKIPPED request={wait.Id.Value[..8]} reason=owner-candidate-differs");
                 });
-                Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+                Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
             }
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 
     [Theory]
@@ -318,11 +318,11 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
     [InlineData(false)]
     public void Execute_WrongCandidateOrFailedClass_KeepsWait(bool wrongCandidate)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
             var (workspace, kernel, goal, wait, candidate) = CreateCandidate(repo);
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             var rows = ProspectiveEvidenceGateFixture.PassingRows.ToArray();
             if (!wrongCandidate) rows[^1] = (rows[^1].Name, "Failed");
             ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory,
@@ -336,11 +336,11 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
             Assert.Null(wait.Answer);
             Assert.Contains(goal.Timeline, item => item.Message.EndsWith(
                 $"reason=class-not-in-passed-gate:{ProspectiveEvidenceGateFixture.IncidentClass}", StringComparison.Ordinal));
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repo);
+            LandingExecutorGitFixture.TryDeleteDirectory(repo);
         }
     }
 
@@ -356,9 +356,9 @@ public sealed class LandingExecutorRoleReportEvidenceTests : Xunit.IClassFixture
         kernel.RecordGoalRefinement(goal.Id, new RefinedSpec("Role report evidence",
             [criterion], VerificationClass.TestVerifiable, [], []));
         kernel.ActivateGoal(goal.Id, AgentCatalog.Default().Agents);
-        LandingExecutorTests.AddGoalBranchCommit(repo, GoalWorktrees.BranchName(goal.Id), "src/role-report.txt", "goal work");
-        var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-        var main = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+        LandingExecutorGitFixture.AddGoalBranchCommit(repo, GoalWorktrees.BranchName(goal.Id), "src/role-report.txt", "goal work");
+        var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+        var main = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
         var started = DateTimeOffset.UtcNow.AddMinutes(-2);
         kernel.RecordTaskDispatch(goal.Id, developer.Id, new TaskDispatchRecord(
             "codex-cli", "implement", repo, started, BaseCommit: main));

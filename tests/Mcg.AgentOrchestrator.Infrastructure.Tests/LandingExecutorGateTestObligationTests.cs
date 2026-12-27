@@ -9,14 +9,14 @@ public sealed class LandingExecutorGateTestObligationTests : Xunit.IClassFixture
     [Fact]
     public void MissingSelector_HoldsAtRungTwoBeforeMutation()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, originalKernel, originalGoal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/obligation.txt");
+            var (workspace, originalKernel, originalGoal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/obligation.txt");
             var kernel = GateTestObligationIntakeTests.Seed(originalKernel, originalGoal, ["MissingTests"]);
             var goal = kernel.GetGoal(originalGoal.Id);
-            var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, candidate);
             ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory, goal, candidate,
                 [("OtherTests.Row", "Passed")]);
@@ -24,7 +24,7 @@ public sealed class LandingExecutorGateTestObligationTests : Xunit.IClassFixture
             var result = LandingExecutor.Execute(kernel, goal, workspace);
 
             Assert.False(result.MainAdvanced);
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
             var escalation = Assert.IsType<LandingDecision.Escalate>(result.Decision);
             Assert.Equal(2, escalation.Decision!.Rung);
             Assert.Contains(Assert.Single(goal.GateTestObligations).Id[..8], escalation.Reason, StringComparison.Ordinal);
@@ -32,7 +32,7 @@ public sealed class LandingExecutorGateTestObligationTests : Xunit.IClassFixture
             Assert.Contains("MissingTests", escalation.Reason, StringComparison.Ordinal);
             Assert.Empty(kernel.GetPendingHumanInput(goal.Id));
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 
     [Theory]
@@ -40,15 +40,15 @@ public sealed class LandingExecutorGateTestObligationTests : Xunit.IClassFixture
     [InlineData(true)]
     public void SatisfiedOrPriorVersionObligation_LandsWithoutWait(bool reviseBrief)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, originalKernel, originalGoal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/obligation.txt");
+            var (workspace, originalKernel, originalGoal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/obligation.txt");
             var kernel = GateTestObligationIntakeTests.Seed(originalKernel, originalGoal, ["AlphaTests", "BetaTests.Row"]);
             var goal = kernel.GetGoal(originalGoal.Id);
             if (reviseBrief) kernel.ReviseGoalBrief(goal.Id, "Revised gate evidence");
-            var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, candidate);
             ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory, goal, candidate,
                 reviseBrief ? [("OtherTests.Row", "Passed")] : [("AlphaTests.Check", "Passed"), ("BetaTests.Row", "Passed")]);
@@ -59,13 +59,13 @@ public sealed class LandingExecutorGateTestObligationTests : Xunit.IClassFixture
 
             Assert.True(result.MainAdvanced);
             Assert.IsNotType<LandingDecision.Escalate>(result.Decision);
-            var mainAfter = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainAfter = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, mainAfter);
             Assert.Equal(result.MergeCommitSha, mainAfter);
             Assert.Equal(0, GitCli.Run(repo, "merge-base", "--is-ancestor", candidate, "main").ExitCode);
             Assert.Empty(kernel.GetPendingHumanInput(goal.Id));
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
     [Fact]
     public void LinkedCriterionWaiver_AllowsPreviouslyHeldCandidateToLand() =>
@@ -77,16 +77,16 @@ public sealed class LandingExecutorGateTestObligationTests : Xunit.IClassFixture
 
     private static void VerifyCriterionWaiverLanding(int waivedCriterion)
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, originalKernel, originalGoal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/waiver.txt");
-            var candidate = LandingExecutorTests.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(originalGoal.Id));
+            var (workspace, originalKernel, originalGoal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/waiver.txt");
+            var candidate = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", GoalWorktrees.BranchName(originalGoal.Id));
             GateTestObligationEvaluatorWaiverTests.RecordRefinement(originalKernel, originalGoal, candidate);
             var kernel = GateTestObligationEvaluatorWaiverTests.SeedPlannerObligation(originalKernel, originalGoal);
             var goal = kernel.GetGoal(originalGoal.Id);
             var obligation = Assert.Single(goal.GateTestObligations);
-            var mainBefore = LandingExecutorTests.ReadGit(repo, "rev-parse", "main");
+            var mainBefore = LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main");
             Assert.NotEqual(mainBefore, candidate);
             var attempt = ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory, goal, candidate,
                 [("OtherTests.Row", "Passed")]);
@@ -98,7 +98,7 @@ public sealed class LandingExecutorGateTestObligationTests : Xunit.IClassFixture
             var held = LandingExecutor.Execute(kernel, goal, workspace);
 
             Assert.False(held.MainAdvanced);
-            Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+            Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
             var firstEscalation = Assert.IsType<LandingDecision.Escalate>(held.Decision);
             Assert.Equal(2, firstEscalation.Decision!.Rung);
             Assert.Contains(obligation.Id[..8], firstEscalation.Reason, StringComparison.Ordinal);
@@ -117,13 +117,13 @@ public sealed class LandingExecutorGateTestObligationTests : Xunit.IClassFixture
             else
             {
                 Assert.False(afterWaiver.MainAdvanced);
-                Assert.Equal(mainBefore, LandingExecutorTests.ReadGit(repo, "rev-parse", "main"));
+                Assert.Equal(mainBefore, LandingExecutorGitFixture.ReadGit(repo, "rev-parse", "main"));
                 var escalation = Assert.IsType<LandingDecision.Escalate>(afterWaiver.Decision);
                 Assert.Equal(2, escalation.Decision!.Rung);
                 Assert.Contains(obligation.Id[..8], escalation.Reason, StringComparison.Ordinal);
                 Assert.Contains("selector-not-found", escalation.Reason, StringComparison.Ordinal);
             }
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 }

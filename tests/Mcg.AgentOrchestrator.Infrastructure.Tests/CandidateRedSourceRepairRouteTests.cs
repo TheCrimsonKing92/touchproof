@@ -160,7 +160,7 @@ public sealed class CandidateRedSourceRepairRouteTests
                 return new FocusedEvidenceRunResult(request, true, false, zero.Summary, [check], Arms: [zero],
                     OutcomeReason: FindingEvidenceOutcomeReason.ApparatusFailure);
 
-            var retained = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            var retained = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 Path.GetDirectoryName(trx)!, request, Candidate, [TestClass]);
             var green = Assert.Single(retained.Arms!, arm => arm.Arm == FindingEvidenceArm.Candidate);
             return retained with
@@ -207,11 +207,11 @@ public sealed class CandidateRedSourceRepairRouteTests
             {
                 var root = Path.GetDirectoryName(trx)!;
                 var standalone = request == $"Infrastructure.Tests:{siblingClass}";
-                var candidate = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                var candidate = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     root, request, Candidate, standalone ? [siblingClass] : [TestClass, siblingClass]);
                 var green = Assert.Single(candidate.Arms!, arm => arm.Arm == FindingEvidenceArm.Candidate);
                 var candidateCheck = Assert.Single(green.Checks);
-                var retainedRevert = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+                var retainedRevert = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                     root, request, Candidate, [siblingClass]);
                 var siblingCheck = Assert.Single(retainedRevert.Checks) with { Name = candidateCheck.Name };
                 if (revertFails || standalone)
@@ -304,9 +304,9 @@ public sealed class CandidateRedSourceRepairRouteTests
             {
                 var root = Path.GetDirectoryName(trx)!;
                 if (request == $"Infrastructure.Tests:{pendingClass}")
-                    return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(root, request, Candidate);
+                    return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(root, request, Candidate);
 
-                var retained = ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(root, request, Candidate, [passingClass]);
+                var retained = RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(root, request, Candidate, [passingClass]);
                 var passingCheck = Assert.Single(retained.Checks);
                 var zeroCheck = new AcceptanceCheckResult("zero-test probe", false, 8, "No tests matched",
                     ExecutedTestCount: 0, FocusedEvidenceZeroTestFilter: filter);
@@ -483,7 +483,7 @@ public sealed class CandidateRedSourceRepairRouteTests
             Assert.Equal(findings.Select(finding => finding.StableId), _round.Findings.Select(finding => finding.StableId));
 
             var trx = Path.Combine(_root, "candidate.trx");
-            ConductorDriverTestsActionableRedFailureDetail.WriteFailureTrx(trx, FailingTest);
+            ActionableRedFailureTrx.WriteFailureTrx(trx, FailingTest);
             _driver = MakeDriver(
                 getPreReviewEvidenceContext: _ => NoPreReviewContext(Candidate),
                 getLandingFileScopes: _ => [],

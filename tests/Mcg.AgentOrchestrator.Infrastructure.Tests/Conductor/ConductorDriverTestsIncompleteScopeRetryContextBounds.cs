@@ -7,7 +7,7 @@ public sealed class ConductorDriverTestsIncompleteScopeRetryContextBounds
     public void AccountExtractionAcceptsCrLfAndKeepsLastTwentyFiveProseLines()
     {
         var lines = Enumerable.Range(0, 40).Select(index => $"account line {index:D2}").ToArray();
-        var lf = string.Join("\n", lines) + "\n" + ConductorDriverTestsIncompleteScopeRetryContext.ResultBlock;
+        var lf = string.Join("\n", lines) + "\n" + IncompleteScopeRetryRecovery.ResultBlock;
         var crlf = lf.Replace("\n", "\r\n", StringComparison.Ordinal);
 
         var account = ConductorDriver.BuildPreviousRoundAccount(lf);
@@ -25,7 +25,7 @@ public sealed class ConductorDriverTestsIncompleteScopeRetryContextBounds
     {
         var longProse = new string('x', 1500) + new string('y', 2500);
         var account = ConductorDriver.BuildPreviousRoundAccount(
-            longProse + "\n" + ConductorDriverTestsIncompleteScopeRetryContext.ResultBlock);
+            longProse + "\n" + IncompleteScopeRetryRecovery.ResultBlock);
         var prose = account[(account.LastIndexOf("assigned_scope_complete: false", StringComparison.Ordinal) +
             "assigned_scope_complete: false".Length + Environment.NewLine.Length)..];
         Assert.Equal(2500, prose.Length);
@@ -57,15 +57,15 @@ public sealed class ConductorDriverTestsIncompleteScopeRetryContextBounds
         var prose = string.Join("\n", Enumerable.Range(0, 40).Select(index => $"account line {index:D2}"));
         var output = shape switch
         {
-            0 => ConductorDriverTestsIncompleteScopeRetryContext.ClosingAccount + "\n" +
-                 ConductorDriverTestsIncompleteScopeRetryContext.ResultBlock,
-            1 => (ConductorDriverTestsIncompleteScopeRetryContext.ClosingAccount + "\n" +
-                  ConductorDriverTestsIncompleteScopeRetryContext.ResultBlock)
+            0 => IncompleteScopeRetryRecovery.ClosingAccount + "\n" +
+                 IncompleteScopeRetryRecovery.ResultBlock,
+            1 => (IncompleteScopeRetryRecovery.ClosingAccount + "\n" +
+                  IncompleteScopeRetryRecovery.ResultBlock)
                 .Replace("\n", "\r\n", StringComparison.Ordinal),
-            2 => prose + "\n" + ConductorDriverTestsIncompleteScopeRetryContext.ResultBlock,
+            2 => prose + "\n" + IncompleteScopeRetryRecovery.ResultBlock,
             _ => "closing prose without a WORKER_RESULT"
         };
-        var result = ConductorDriverTestsIncompleteScopeRetryContext.RunRecovery(output);
+        var result = IncompleteScopeRetryRecovery.RunRecovery(output);
 
         Assert.Equal(result.Developer.Id, result.RetriedTask);
         Assert.Equal(RetryCause.ContractClarification, result.RetryCause);

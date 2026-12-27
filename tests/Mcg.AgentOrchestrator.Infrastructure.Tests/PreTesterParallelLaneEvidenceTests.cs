@@ -7,7 +7,7 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
 using Check = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.AcceptanceManifestCheck;
 using CommandResult = Mcg.AgentOrchestrator.Infrastructure.GoalAcceptanceVerifier.CommandResult;
-using Scenario = ConductorDriverTestsPreTesterDeferredEvidenceExitNotes.Scenario;
+using Scenario = PreTesterDeferredEvidenceExitScenario;
 
 // Parallel-safe: each case owns its build artifacts, permit pool, receipts, and injected executor.
 public sealed class PreTesterParallelLaneEvidenceTests

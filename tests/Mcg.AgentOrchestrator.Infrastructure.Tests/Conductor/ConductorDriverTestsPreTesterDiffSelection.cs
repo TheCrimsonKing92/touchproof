@@ -2,7 +2,7 @@ using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Core.Conductor;
 using Mcg.AgentOrchestrator.Infrastructure;
-using static ConductorDriverTestsPreTesterDeferredEvidenceExitNotes;
+using Scenario = PreTesterDeferredEvidenceExitScenario;
 using static PreTesterDiffTestClassesTests;
 
 [Xunit.Collection("IsolatedProcessSpawning")]
@@ -66,7 +66,7 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
         var driver = scenario.Driver(request =>
         {
             requests.Add(request);
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 scenario.Root, request, scenario.Candidate);
         }, roles.Add);
         driver.PreTesterDiffSelection = (worktree, baseline, candidate) =>
@@ -134,7 +134,7 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
             Assert.All(checks, check => Assert.Equal(Umbrella, check.Project));
             Assert.Empty(coverage.DroppedSelections ?? []);
             order.Add("focused");
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 scenario.Root, request, scenario.Candidate);
         }, role => order.Add(role.ToString()), settings);
         driver.PreTesterDiffSelection = (worktree, baseline, candidate) =>
@@ -158,7 +158,7 @@ public sealed class ConductorDriverTestsPreTesterDiffSelection
         {
             requests.Add(request);
             order.Add("focused");
-            return ConductorDriverTestsFindingEvidenceReuse.RetainedEvidenceWithExecutedClasses(
+            return RetainedFindingEvidenceResults.RetainedEvidenceWithExecutedClasses(
                 scenario.Root, request, scenario.Candidate);
         }, role => order.Add(role.ToString()));
         driver.PreTesterDiffSelection = (worktree, baseline, candidate) =>

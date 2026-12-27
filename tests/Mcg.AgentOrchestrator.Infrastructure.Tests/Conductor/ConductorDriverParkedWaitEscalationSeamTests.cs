@@ -9,7 +9,7 @@ public sealed class ConductorDriverParkedWaitEscalationSeamTests
     [Fact(DisplayName = "Every advance resolves attention using the current clarification state")]
     public void AnsweredClarificationCallsResolverWithoutEscalatingAgain()
     {
-        var (_, goal) = ConductorDriverTests.SimpleGoal();
+        var (_, goal) = ConductorDriverFixture.SimpleGoal();
         var open = true;
         var calls = new List<(string Kind, Goal Goal, GoalLifecycleState State)>();
         var driver = MakeDriver(
@@ -38,7 +38,7 @@ public sealed class ConductorDriverParkedWaitEscalationSeamTests
     [Fact(DisplayName = "Attention resolution failure leaves the goal advance available")]
     public void ResolverFailureDoesNotPreventAdvance()
     {
-        var (_, goal) = ConductorDriverTests.SimpleGoal();
+        var (_, goal) = ConductorDriverFixture.SimpleGoal();
         var invoked = false;
         var driver = MakeDriver(_ => GoalLifecycleFacts.None, (_, _) =>
         {

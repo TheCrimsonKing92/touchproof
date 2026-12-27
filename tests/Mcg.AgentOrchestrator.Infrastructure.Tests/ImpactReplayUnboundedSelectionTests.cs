@@ -3,7 +3,7 @@ using System.Xml.Linq;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
 using Mcg.AgentOrchestrator.Infrastructure;
-using Fixture = PreTesterCoupledClassSelectionsTests.Fixture;
+using Fixture = PreTesterCoupledClassSelectionsFixture;
 
 // Parallel-safe: hand-written candidate sources and TRX in a private tree, no git or runners.
 public sealed class ImpactReplayUnboundedSelectionTests

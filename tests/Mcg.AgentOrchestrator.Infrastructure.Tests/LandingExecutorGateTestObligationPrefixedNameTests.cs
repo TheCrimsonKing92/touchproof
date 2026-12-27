@@ -7,15 +7,15 @@ public sealed class LandingExecutorGateTestObligationPrefixedNameTests : Xunit.I
     [Fact]
     public void UniqueAddedClass_PrintsBindingWithoutObligationHold()
     {
-        var repo = LandingExecutorTests.CreateGitRepository();
+        var repo = LandingExecutorGitFixture.CreateGitRepository();
         try
         {
-            var (workspace, originalKernel, originalGoal) = LandingExecutorTests.CreateAcceptedCandidate(repo, "src/change.txt");
+            var (workspace, originalKernel, originalGoal) = LandingExecutorGitFixture.CreateAcceptedCandidate(repo, "src/change.txt");
             var worktree = GoalWorktrees.Ensure(repo, originalGoal.Id);
             const string path = "tests/Fixture/FamilyPlannedTests.cs";
             TestClassRenameEvidenceTests.Write(worktree, path, TestClassRenameEvidenceTests.Source("FamilyPlannedTests"));
             TestClassRenameEvidenceTests.Commit(worktree, "Add prefixed class", path);
-            var candidate = LandingExecutorTests.ReadGit(worktree, "rev-parse", "HEAD");
+            var candidate = LandingExecutorGitFixture.ReadGit(worktree, "rev-parse", "HEAD");
             var kernel = GateTestObligationIntakeTests.Seed(originalKernel, originalGoal, ["PlannedTests"]);
             var goal = kernel.GetGoal(originalGoal.Id);
             var (source, _, _) = ProspectiveEvidenceGateFixture.WriteAttempt(workspace.OrchestratorDirectory,
@@ -35,6 +35,6 @@ public sealed class LandingExecutorGateTestObligationPrefixedNameTests : Xunit.I
                 $"old=PlannedTests new=FamilyPlannedTests old_path=none new_path={path} similarity=0 " +
                 $"evidence=prefixed-name planned=PlannedTests committed=FamilyPlannedTests candidate={candidate} source={source}", line);
         }
-        finally { LandingExecutorTests.TryDeleteDirectory(repo); }
+        finally { LandingExecutorGitFixture.TryDeleteDirectory(repo); }
     }
 }

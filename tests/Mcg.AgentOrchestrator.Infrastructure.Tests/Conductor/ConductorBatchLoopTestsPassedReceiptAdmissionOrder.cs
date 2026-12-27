@@ -538,14 +538,14 @@ public sealed class ConductorBatchLoopTestsPassedReceiptAdmissionOrder : Conduct
             string? operatorCandidate = null, bool blockMutationLease = false)
         {
             _native = native;
-            Root = native ? LandingExecutorTests.CreateGitRepository() : CreateTempDirectory("mcg-receipt-admission");
+            Root = native ? LandingExecutorGitFixture.CreateGitRepository() : CreateTempDirectory("mcg-receipt-admission");
             if (native)
             {
-                var seeded = LandingExecutorTests.CreateAcceptedCandidate(Root, "src/receipt.txt");
+                var seeded = LandingExecutorGitFixture.CreateAcceptedCandidate(Root, "src/receipt.txt");
                 Kernel = seeded.Kernel;
                 Goal = seeded.Goal;
-                Candidate = LandingExecutorTests.ReadGit(Root, "rev-parse", GoalWorktrees.BranchName(Goal.Id));
-                Main = LandingExecutorTests.ReadGit(Root, "rev-parse", "main");
+                Candidate = LandingExecutorGitFixture.ReadGit(Root, "rev-parse", GoalWorktrees.BranchName(Goal.Id));
+                Main = LandingExecutorGitFixture.ReadGit(Root, "rev-parse", "main");
             }
             else
             {
@@ -632,7 +632,7 @@ public sealed class ConductorBatchLoopTestsPassedReceiptAdmissionOrder : Conduct
                 {
                     if (!_native) return DefaultRebaseSuccess();
                     var result = GoalWorktrees.TryRebaseOntoMain(Root, goal.Id);
-                    CurrentCandidate = LandingExecutorTests.ReadGit(Root, "rev-parse", GoalWorktrees.BranchName(goal.Id));
+                    CurrentCandidate = LandingExecutorGitFixture.ReadGit(Root, "rev-parse", GoalWorktrees.BranchName(goal.Id));
                     return result;
                 },
                 land: goal =>
@@ -720,7 +720,7 @@ public sealed class ConductorBatchLoopTestsPassedReceiptAdmissionOrder : Conduct
             File.WriteAllText(fullPath, "main advanced");
             InfrastructureTestSupport.RunGitWithCommitPostcondition(Root, ["add", path]);
             InfrastructureTestSupport.RunGitWithCommitPostcondition(Root, ["commit", "-m", "Advance main"]);
-            CurrentMain = LandingExecutorTests.ReadGit(Root, "rev-parse", "main");
+            CurrentMain = LandingExecutorGitFixture.ReadGit(Root, "rev-parse", "main");
             Assert.NotEqual(Main, CurrentMain);
         }
 

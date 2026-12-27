@@ -1,4 +1,5 @@
 using System.Text.Json;
+using static PreTesterResolverCorpusFiles;
 using Mcg.AgentOrchestrator.App.Cli;
 using Mcg.AgentOrchestrator.App.Orchestration;
 using Mcg.AgentOrchestrator.Core;
@@ -32,7 +33,7 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         using var fixture = new PreTesterReverseDependencySelectionFixture();
         var workspace = OrchestratorWorkspace.ForDirectory(fixture.Root);
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
-        using var staged = new StagedProducerRevision();
+        using var staged = new PreTesterStagedProducerRevision();
         var supervisor = AcquireSupervisor(workspace);
         var args = ChildArguments(workspace, out var artifactPath);
         var directory = Path.Combine(workspace.OrchestratorDirectory, "pretester-resolver-observation");
@@ -66,7 +67,7 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         using var fixture = new PreTesterReverseDependencySelectionFixture();
         var workspace = OrchestratorWorkspace.ForDirectory(fixture.Root);
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
-        using var staged = new StagedProducerRevision();
+        using var staged = new PreTesterStagedProducerRevision();
         var supervisor = AcquireSupervisor(workspace);
         var windowId = Guid.NewGuid();
         var policyPath = Path.Combine(workspace.OrchestratorDirectory, "conductor-policy.json");
@@ -132,7 +133,7 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         using var fixture = new PreTesterReverseDependencySelectionFixture();
         var workspace = OrchestratorWorkspace.ForDirectory(fixture.Root);
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
-        using var staged = new StagedProducerRevision();
+        using var staged = new PreTesterStagedProducerRevision();
         var supervisor = AcquireSupervisor(workspace);
         int? ReadParent(int _) => supervisor.Self.ProcessId;
         var id = Guid.NewGuid();
@@ -174,7 +175,7 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         using var fixture = new PreTesterReverseDependencySelectionFixture();
         var workspace = OrchestratorWorkspace.ForDirectory(fixture.Root);
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
-        using var staged = new StagedProducerRevision();
+        using var staged = new PreTesterStagedProducerRevision();
         var supervisor = AcquireSupervisor(workspace);
         var id = Guid.NewGuid();
         var directory = Path.Combine(workspace.OrchestratorDirectory, "pretester-resolver-observation");
@@ -372,7 +373,7 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         using var fixture = new PreTesterReverseDependencySelectionFixture();
         fixture.Test("SecondTests", "AppContract");
         var workspace = OrchestratorWorkspace.ForDirectory(fixture.Root);
-        using var appRevision = new StagedProducerRevision();
+        using var appRevision = new PreTesterStagedProducerRevision();
         using var lease = ConductorLoopLease.Acquire(workspace.OrchestratorDirectory);
         var supervisor = AcquireSupervisor(workspace);
         ChildArguments(workspace, out var artifactPath);
@@ -511,11 +512,6 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         tick.Record(ordinal, BeforeTester, "project.csproj", names, [new("A", null), new("B", null), new("A", null)],
             ["src/Shipping.cs"], names[0], null);
 
-    internal static string CorpusPath(string root, Guid id) => Path.Combine(root, $"{id:D}.jsonl");
-
-    internal static Seal Receipt(string path) =>
-        JsonSerializer.Deserialize<Seal>(File.ReadAllText(path + ".receipt.json"))!;
-
     [Fact]
     public void DefaultAppOutputDirectoryResolvesLoadedAssemblyLocation()
     {
@@ -523,31 +519,5 @@ public sealed class PreTesterResolverObservationTests(ITestOutputHelper output)
         var tempRoot = Path.GetTempPath();
         Assert.Equal(loadedApp, AppPathFor(null));
         Assert.Equal(Path.Combine(tempRoot, Path.GetFileName(loadedApp)), AppPathFor(tempRoot));
-    }
-
-    internal sealed class StagedProducerRevision : IDisposable
-    {
-        internal string AppOutputDirectory { get; } = InfrastructureTestSupport.CreateTempDirectory();
-        internal string Revision { get; } = new('1', 40);
-        internal string AppSha256 { get; }
-
-        internal StagedProducerRevision()
-        {
-            try
-            {
-                var loadedApp = typeof(PreTesterReverseDependencyObservation).Assembly.Location;
-                var stagedApp = Path.Combine(AppOutputDirectory, Path.GetFileName(loadedApp));
-                File.Copy(loadedApp, stagedApp);
-                File.WriteAllText(stagedApp + ".git-head", Revision);
-                AppSha256 = Sha256(stagedApp);
-            }
-            catch
-            {
-                Dispose();
-                throw;
-            }
-        }
-
-        public void Dispose() => Directory.Delete(AppOutputDirectory, recursive: true);
     }
 }

@@ -98,7 +98,7 @@ public sealed class ConductorDriverTestsPreReviewEvidenceBuildSlotsBusy
 
     private sealed class EvidenceFixture : IDisposable
     {
-        internal string Root { get; } = ConductorDriverTests.CreateTempDirectory();
+        internal string Root { get; } = ConductorDriverFixture.CreateTempDirectory();
         internal Goal Goal { get; }
         internal TaskSpec Reviewer { get; }
         internal ConductorDriver Driver { get; }

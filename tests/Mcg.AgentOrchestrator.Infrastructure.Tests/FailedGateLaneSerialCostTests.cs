@@ -87,7 +87,7 @@ public sealed class FailedGateLaneSerialCostTests
         }
         finally
         {
-            LandingExecutorTests.TryDeleteDirectory(repository);
+            LandingExecutorGitFixture.TryDeleteDirectory(repository);
         }
     }
 

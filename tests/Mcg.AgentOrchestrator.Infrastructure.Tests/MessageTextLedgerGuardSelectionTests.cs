@@ -23,7 +23,7 @@ public sealed class MessageTextLedgerGuardSelectionTests
     [Fact]
     public void PreTesterSelectionIncludesCensusForUnledgeredMessageContains()
     {
-        using var fixture = new PreTesterCoupledClassSelectionsTests.Fixture();
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
         fixture.Test(CensusClass, prefix: "[LiveTreeStructural]");
         fixture.Write(ProbePath, ProbeBefore);
         fixture.Write(ProbePath, ProbeAfter);
@@ -47,7 +47,7 @@ public sealed class MessageTextLedgerGuardSelectionTests
         Assert.True(censusType.IsDefined(typeof(LiveTreeStructuralAttribute), inherit: false));
         var censusFullName = censusType.FullName!;
 
-        using var fixture = new PreTesterCoupledClassSelectionsTests.Fixture();
+        using var fixture = new PreTesterCoupledClassSelectionsFixture();
         fixture.Write("config/acceptance-manifest.json", """
             {
               "engine": { "laneTestSourceRoots": ["tests/Mcg.AgentOrchestrator.Infrastructure.Tests"] },
