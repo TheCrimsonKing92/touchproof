@@ -236,7 +236,8 @@ public sealed partial class AgentOrchestratorKernel
                 continue;
             }
 
-            if (previous.PendingTimeline.Count == 0 && (goal.Status == GoalStatus.Completed ||
+            goal.CarryPendingFrom(previous);
+            if (goal.PendingTimeline.Count == 0 && (goal.Status == GoalStatus.Completed ||
                 GoalStatusSemantics.ExcludesFromConductorWorkingSet(goal.Status)))
             {
                 _goals.Remove(goal.Id);
@@ -246,7 +247,6 @@ public sealed partial class AgentOrchestratorKernel
                 continue;
             }
 
-            goal.CarryPendingFrom(previous);
             _goals[goal.Id] = goal;
             _knownDependencyGoalStatuses[goal.Id] = goal.Status.ToString();
             refreshed++;

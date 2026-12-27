@@ -32,15 +32,10 @@ public sealed record ProgressiveReviewGlanceCircuitReceipt(
     int ElapsedTriggerCount,
     string ProbeOutcome);
 
-// Checkpoint observers receive in-memory notifications without owning persistence.
-internal interface ITimelineAppendObserver
-{
-    void ObserveTimelineAppend(ProgressEvent entry);
-}
-
 public interface IGoalLifecycleEventWriter
 {
-    // Legacy lifecycle callers may supply an explicit projection. Kernel appends use the goal save.
+    // Synchronous progress notification. The goal save owns timeline persistence.
+    void ObserveTimelineAppend(ProgressEvent entry) => AppendTimelineEvent(entry);
     void AppendTimelineEvent(ProgressEvent progressEvent) { }
     void AppendGoalCreated(GoalId goalId, string objective);
     void AppendClarificationNeeded(GoalId goalId, string clarificationId);

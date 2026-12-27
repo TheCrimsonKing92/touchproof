@@ -7,7 +7,7 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 /// Other lifecycle events retain their existing emission points.
 /// </summary>
 internal sealed class CriticalDispatchLifecycleEventGate(IGoalLifecycleEventWriter inner)
-    : IGoalLifecycleEventWriter, ITimelineAppendObserver
+    : IGoalLifecycleEventWriter
 {
     private readonly object _sync = new();
     private readonly Dictionary<GoalId, DispatchHold> _holds = [];
