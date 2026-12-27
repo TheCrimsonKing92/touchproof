@@ -24,6 +24,7 @@ public sealed class CliGoalStopAliasTerminationParityTests : CliGoalStopAliasTes
             {
                 var seed = await CreateActiveSeed(Path.Combine(root, "alias"), live);
                 var inMemoryKernel = await seed.Repository.LoadAsync();
+                var before = inMemoryKernel.GetGoal(seed.GoalId).Timeline.Count;
                 var inMemoryWorkspace = OrchestratorWorkspace.ForDirectory(Path.Combine(root, "legacy"));
                 StateDbMigrations.EnsureUpToDate(inMemoryWorkspace.SqliteStatePath);
                 var inMemorySeed = new ParkSeed(inMemoryWorkspace,
@@ -82,7 +83,9 @@ public sealed class CliGoalStopAliasTerminationParityTests : CliGoalStopAliasTes
                     Xunit.Assert.Equal(expected, result.Output);
                     var eventPath = EventPath(seed.Workspace, seed.GoalId);
                     Xunit.Assert.True(File.Exists(eventPath));
-                    var timeline = (await seed.Repository.LoadAsync()).GetGoal(seed.GoalId).Timeline.Select(StateLogEntry.FromProgressEvent).ToArray();
+                    var timeline = (await seed.Repository.LoadAsync()).GetGoal(seed.GoalId).Timeline
+                        .Skip(before).Select(StateLogEntry.FromProgressEvent).ToArray();
+                    Xunit.Assert.NotEmpty(timeline);
                     var logged = File.ReadLines(eventPath)
                         .Select(StateLogDivergenceComparer.ParseLine).OfType<StateLogLine>().ToArray();
                     Xunit.Assert.Empty(StateLogDivergenceComparer.Compare(timeline, logged).Items);
