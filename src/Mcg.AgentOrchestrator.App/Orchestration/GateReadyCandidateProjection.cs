@@ -21,7 +21,8 @@ internal enum GateReadyCandidateExclusionReason
     OwnerReviewHold,
     PassedTrainReceiptHeld,
     LandingHeld,
-    AdmissionFactsPending
+    AdmissionFactsPending,
+    EvidenceTranscriptionPending
 }
 
 internal enum GateReadyVerificationState

@@ -1875,7 +1875,7 @@ public sealed partial class AgentOrchestratorKernel
                 reopen, supersedeSiblings: true, _humanInputRequests.Values, EnsureGoalCanResumeWork) : null;
             if (reopen) HumanInputAnswerRouting.ValidateReopen(goal, request, task, EnsureGoalCanResumeWork);
             return HumanInputAnswerOutcomePredictor.Predict(goal, task, request, _humanInputRequests.Values,
-                _clock.UtcNow, ShouldRequeueAnsweredTesterBlocker, GetRefusedUnstartedDispatch, reopen, routedDeveloper);
+                _clock.UtcNow, ShouldRequeueAnsweredTesterBlocker, GetRefusedUnstartedDispatch, reopen, routedDeveloper, EnsureGoalCanResumeWork);
         }
     }
 
@@ -1920,12 +1920,9 @@ public sealed partial class AgentOrchestratorKernel
             if (HumanInputSubmission.TryCompleteGateEvidence(request, goal, answer, answeredAt,
                     gatedDeliverableIds, origin, supersedeSiblings, _eventWriter, () => RefreshGoalStatus(goal)))
                 return null;
-            request.Complete(
-                answer,
-                answeredAt,
-                gatedDeliverableIds,
-                origin,
-                briefVersion: goal.AuthoritativeBrief.Version,
+            var transcription = OperatorAnswerTranscriptionRoute.ValidateTarget(goal, request,
+                _humanInputRequests.Values, EnsureGoalCanResumeWork, origin, isAutoDefaulted);
+            request.Complete(answer, answeredAt, gatedDeliverableIds, origin, briefVersion: goal.AuthoritativeBrief.Version,
                 isAutoDefaulted: isAutoDefaulted, amendmentDisposition: amendmentDisposition);
             if (request.TaskId is not null)
                 RecordRetryAdmissionRecoveryEvidence(goal, goal.FindTask(request.TaskId), request, answeredAt);
@@ -1963,20 +1960,22 @@ public sealed partial class AgentOrchestratorKernel
             if (retryTarget is null)
                 RefreshGoalStatus(goal);
 
-            var siblingReceipt = siblingCount == 0
-                ? string.Empty
-                : $" Resolved {siblingCount} sibling duplicate request(s).";
+            var siblingReceipt = siblingCount == 0 ? string.Empty : $" Resolved {siblingCount} sibling duplicate request(s).";
             Append(goal, request.TaskId, ProgressKind.HumanInputReceived, answer + siblingReceipt);
-            if (retryTarget is not null)
-                ApplyTaskRetry(goal, retryTarget, answer.Trim(),
+            if (transcription is not null && OperatorAnswerTranscriptionRoute.TryAppend(transcription, request))
+            {
+                RecordEffectiveAcceptanceCriteriaCorrections(goal, transcription.Id, ProgressKind.TaskRetryFeedbackUpdated, answer.Trim());
+                Append(goal, transcription.Id, ProgressKind.TaskRetryFeedbackUpdated, answer.Trim());
+            }
+            else if ((retryTarget ?? transcription) is { } target)
+                ApplyTaskRetry(goal, target, answer.Trim(),
                     routedDeveloper is null ? RetryCause.ContractClarification : RetryCause.NewSourceFinding,
                     invalidateDownstream: true, retryRoundKind: null, authoritativeRetryFeedback: true);
             else if (answeredTesterToRequeue is not null)
                 RequeueAnsweredTesterBlocker(goal, answeredTesterToRequeue, answer);
 
-            return routedDeveloper is null
-                ? null
-                : new(HumanInputAnswerEffect.RoutesOwningDeveloper, routedDeveloper.Status) { RoutedTaskId = routedDeveloper.Id };
+            return (routedDeveloper ?? transcription) is { } routed
+                ? new(HumanInputAnswerEffect.RoutesOwningDeveloper, routed.Status) { RoutedTaskId = routed.Id } : null;
         }
     }
 

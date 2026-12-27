@@ -197,6 +197,9 @@ internal sealed partial record ConductorSpeculativeAcceptancePlan(
         ConductorSpeculativeAcceptanceExclusionEvidence.Upstream
             { Reason: GateReadyCandidateExclusionReason.LandingHeld, SoloHoldReason: { } solo } when !string.IsNullOrWhiteSpace(solo) =>
             $"LandingHeld(solo={Bound(solo)})",
+        ConductorSpeculativeAcceptanceExclusionEvidence.Upstream
+            { Reason: GateReadyCandidateExclusionReason.EvidenceTranscriptionPending, HoldRequestId: { Length: > 0 } heldId } =>
+            $"EvidenceTranscriptionPending(request={heldId[..Math.Min(8, heldId.Length)]})",
         ConductorSpeculativeAcceptanceExclusionEvidence.Upstream upstream => upstream.Reason.ToString(),
         ConductorSpeculativeAcceptanceExclusionEvidence.MainRevisionMismatch mismatch =>
             $"MainRevisionMismatch(conflict={Prefix(mismatch.ConflictingGoalId)},expected={Bound(mismatch.ExpectedMainRevision)},actual={Bound(mismatch.ActualMainRevision)})",
