@@ -32,8 +32,8 @@ public sealed class SoloRepairClassGroupingTests
         Assert.Equal("Sample.Tests.SoloTests", signature.ClassName);
         Assert.Equal(new string('x', 2100), signature.Assertion);
         Assert.Equal(signature, secondFinding.FailureSignature);
-        Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_group"));
-        Assert.Equal(1, SoloRepairReplayTests.Count(workspace.SqliteStatePath, "goal_intake_requests"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(path, "solo_repair_group"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(workspace.SqliteStatePath, "goal_intake_requests"));
         Assert.Null(store.ReadGroup(secondFinding.GroupKey));
         Assert.Equal(firstGroup.Key, ReadDependency(path, first));
         Assert.Equal(firstGroup.Key, ReadDependency(path, second));
@@ -52,7 +52,7 @@ public sealed class SoloRepairClassGroupingTests
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var store = new SoloBaselineRepairStore(Path.Combine(fixture.Root, SoloBaselineRepairStore.FileName));
-        var first = SignedFinding(SoloRepairReplayTests.Finding(), First + "(value: 1)", " expected true (trx: first.trx) ");
+        var first = SignedFinding(SoloRepairReplaySupport.Finding(), First + "(value: 1)", " expected true (trx: first.trx) ");
         var match = SignedFinding(first, First + "(value: 2)", "expected true\r\nother stack trace");
         store.Retain(fixture.Goal.Id.Value, [first]);
         var group = store.ReserveGroup(first.GroupKey, "{}");
@@ -81,7 +81,7 @@ public sealed class SoloRepairClassGroupingTests
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var store = new SoloBaselineRepairStore(Path.Combine(fixture.Root, SoloBaselineRepairStore.FileName));
-        var first = SignedFinding(SoloRepairReplayTests.Finding(), First + "(value: 1)", "expected true");
+        var first = SignedFinding(SoloRepairReplaySupport.Finding(), First + "(value: 1)", "expected true");
         var second = SignedFinding(first, First + "(value: 2)", "expected true");
         store.Retain(fixture.Goal.Id.Value, [first]);
         store.ReserveGroup(first.LegacyGroupKey, "{}");
@@ -148,7 +148,7 @@ public sealed class SoloRepairClassGroupingTests
         var firstFinding = await HoldOnRow(fixture, driver, store, first, "(value: 1)");
         var secondFinding = await HoldOnRow(fixture, driver, store, second, "(value: 2)");
         var groupKey = firstFinding.GroupKey;
-        Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_group"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(path, "solo_repair_group"));
         var group = Assert.IsType<SoloRepairGroup>(store.ReadGroup(groupKey));
         Assert.Equal(groupKey, ReadDependency(path, first));
         Assert.Equal(groupKey, ReadDependency(path, second));
@@ -197,7 +197,7 @@ public sealed class SoloRepairClassGroupingTests
         });
 
         var key = ReadDependency(path, goal);
-        Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_group"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(path, "solo_repair_group"));
         var group = Assert.IsType<SoloRepairGroup>(store.ReadGroup(key));
         Assert.Equal(SoloRepairGroupState.Bound, group.State);
         driver.BeginTick(fixture.Kernel, 2);
@@ -258,7 +258,7 @@ public sealed class SoloRepairClassGroupingTests
         Assert.NotEqual(earlierFinding.Main, boundRow.Main);
         Assert.Equal(group.Key, boundRow.GroupKey);
         Assert.Null(store.ReadGroup(unboundRow.GroupKey));
-        Assert.Equal(1, SoloRepairReplayTests.Count(path, "solo_repair_group"));
+        Assert.Equal(1, SoloRepairReplaySupport.Count(path, "solo_repair_group"));
 
         store.Retain(goal.Id.Value, [unboundRow, boundRow]);
         Assert.Equal(group.Key, ReadDependency(path, goal));
@@ -290,7 +290,7 @@ public sealed class SoloRepairClassGroupingTests
         var path = Path.Combine(fixture.Root, SoloBaselineRepairStore.FileName);
         var store = new SoloBaselineRepairStore(path);
         var goal = fixture.Goal.Id.Value;
-        var first = SignedFinding(SoloRepairReplayTests.Finding(), First + "(value: 1)", "expected true");
+        var first = SignedFinding(SoloRepairReplaySupport.Finding(), First + "(value: 1)", "expected true");
         var second = SignedFinding(first, First + "(value: 2)", "expected true");
         store.Retain(goal, [first, second]);
         var disputed = disputeFirst ? first : second;
@@ -314,7 +314,7 @@ public sealed class SoloRepairClassGroupingTests
     {
         using var fixture = new SoloAttributedFailureRouteFixture();
         var store = new SoloBaselineRepairStore(Path.Combine(fixture.Root, SoloBaselineRepairStore.FileName));
-        var first = SignedFinding(SoloRepairReplayTests.Finding(), First + "(value: 1)", "expected true");
+        var first = SignedFinding(SoloRepairReplaySupport.Finding(), First + "(value: 1)", "expected true");
         Assert.Empty(store.ReadTestGroups(first, out _));
         Assert.Equal(LegacyPerTestKey(first), first.GroupKey);
         store.Retain(fixture.Goal.Id.Value, [first]);

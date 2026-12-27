@@ -376,7 +376,7 @@ public sealed class MergeTrainAcceptanceStore
         command.Parameters.AddWithValue("$train", train);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return new(stage, generation, Wait: dto.Wait);
-        if (reader.GetString(3) == "finalized") return new(Stage.Finalized, generation);
+        if (reader.GetString(3) == "finalized") return new(Stage.Finalized, generation, Wait: dto.Wait);
         var intent = new Intent(reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
             DateTimeOffset.Parse(reader.GetString(4), System.Globalization.CultureInfo.InvariantCulture));
         if (stage == Stage.Passed)
@@ -391,7 +391,7 @@ public sealed class MergeTrainAcceptanceStore
         dto = dto with { Wait = decision.State.Wait };
         if (decision.Invalidation is { } reason)
             dto = dto with { Invalidation = new(reason.ToString(), decision.Reason[..Math.Min(1024, decision.Reason.Length)], now) };
-        if (decision.State.Stage == Stage.RecoveryEscalated)
+        if (decision.State.Stage == Stage.RecoveryEscalated && dto.RecoveryEscalation is null)
             dto = dto with { RecoveryEscalation = decision.Reason };
         Persistence.UpdateReceipt(connection, transaction, train, JsonSerializer.Serialize(dto, JsonOptions));
         return dto;
@@ -415,8 +415,10 @@ public sealed class MergeTrainAcceptanceStore
     }
 
     internal (IReadOnlySet<Generation> Waiting, IReadOnlyList<Generation> Prepared,
-        IReadOnlyList<(string Train, Generation Generation, GoalId[] Members)> Expired) ReconcilePassedReceipts(
-        Guid pass, IReadOnlySet<Generation> activeHolds)
+        IReadOnlyList<(string Train, Generation Generation, GoalId[] Members, PassDecision Decision)> Expired) ReconcilePassedReceipts(
+        Guid pass, IReadOnlySet<Generation> activeHolds,
+        IReadOnlyDictionary<string, (Generation Generation, PassDecision Decision)>? decisions = null,
+        bool suppressed = false)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
@@ -442,21 +444,46 @@ public sealed class MergeTrainAcceptanceStore
                     waiting.Add((reader.GetString(0), dto));
             }
         }
-        var expired = new List<(string, Generation, GoalId[])>();
+        var expired = new List<(string, Generation, GoalId[], PassDecision)>();
         var stillWaiting = new HashSet<Generation>();
         var now = _clock.GetUtcNow();
+        var remaining = decisions?.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal) ?? [];
         foreach (var (train, dto) in waiting)
         {
             var generation = new Generation(dto.ReceiptId, dto.CompletedAt);
+            PassDecided change;
+            if (remaining.Remove(train, out var submitted) && submitted.Generation == generation)
+                change = new(submitted.Decision, activeHolds.Contains(generation));
+            else if (suppressed)
+                change = new(new(pass, DecisionKind.Suppressed, "DrainAdmissionOnly drainAdmissionOnly=true", "drain", "drain-exit"), false);
+            else
+                change = new(new(pass, DecisionKind.Defer, "Unobserved \"receipt not offered to this admission pass\"",
+                    "receipt-admission", "next-owning-pass"), activeHolds.Contains(generation), InitializeOnly: true);
             var decision = Apply(new(ReceiptStage(dto), generation, Wait: dto.Wait),
-                new WaitTick(pass, activeHolds.Contains(generation)), now);
+                change, now);
             WriteDisposition(connection, transaction, train, dto, decision, now);
             if (decision.State.Stage == Stage.Passed) stillWaiting.Add(generation);
             if (decision.Invalidation == MergeTrainInvalidationReason.UnusedPassedExpired)
-                expired.Add((train, generation, dto.Members.Select(member => member.GoalId).ToArray()));
+                expired.Add((train, generation, dto.Members.Select(member => member.GoalId).ToArray(),
+                    decision.State.Wait!.LastDecision!));
+        }
+        // A landing or member observation can dispose of a snapshot generation before this transaction.
+        foreach (var (train, submitted) in remaining)
+        {
+            var dto = ReadReceipt(connection, train, transaction);
+            var state = ReadState(connection, transaction, train, dto);
+            if (state.Generation != submitted.Generation) continue;
+            var decision = Apply(state, new PassDecided(submitted.Decision, ActiveHold: true), now);
+            WriteDisposition(connection, transaction, train, dto!, decision, now);
         }
         transaction.Commit();
         return (stillWaiting, prepared, expired);
+    }
+
+    internal Wait? ReadReceiptWait(string trainId)
+    {
+        using var connection = Open();
+        return ReadReceipt(connection, trainId)?.Wait;
     }
 
     internal IReadOnlyList<MergeTrainReceipt> ReadWaitingPassedReceipts()

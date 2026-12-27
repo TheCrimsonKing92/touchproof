@@ -208,7 +208,7 @@ public sealed class ConductorBoardFillHostPlanOrderTests
                 command.CommandText = "INSERT INTO backlog_epic_memberships(backlog_item_id, epic_id, created_at, created_by) VALUES($id, $epic, $at, 'test')";
                 command.Parameters.AddWithValue("$id", independent.Id);
                 command.Parameters.AddWithValue("$epic", epic.Id);
-                command.Parameters.AddWithValue("$at", BoardFillReadyItemSelectorTests.Now.ToString("O"));
+                command.Parameters.AddWithValue("$at", BoardFillReadyItems.Now.ToString("O"));
                 command.ExecuteNonQuery();
             }
             host.ServiceTick(kernel);

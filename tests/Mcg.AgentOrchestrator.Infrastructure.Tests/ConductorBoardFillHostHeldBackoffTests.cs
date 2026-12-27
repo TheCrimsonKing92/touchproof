@@ -120,7 +120,7 @@ public sealed class ConductorBoardFillHostHeldBackoffTests
         };
         h.Host.ServiceTick(h.Kernel);
         h.Policy = h.Policy with { BoardFillMode = ConductorBoardFillMode.Shadow };
-        h.Items = [BoardFillReadyItemSelectorTests.Item('b')];
+        h.Items = [BoardFillReadyItems.Item('b')];
         h.Host.ServiceTick(h.Kernel);
 
         Assert.Null(h.Host.CurrentRound);

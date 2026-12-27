@@ -37,14 +37,14 @@ public sealed class AdmissionFactsPendingTickTests(ITestOutputHelper output) : C
             reader.Begin([ready, blocked], _ => []);
             Assert.True(entered.Wait(TimeSpan.FromSeconds(60)), "The candidate derivation did not block.");
             var pendingTimeline = blocked.Timeline.Count;
-            var tick = Task.Run(() => ConductorBatchLoopTestsStepLedger.OneTick(new(), kernel, driver));
+            var tick = Task.Run(() => ConductorLoopStepFixture.OneTick(new(), kernel, driver));
             AdmissionFactsTestData.Wait(tick, "The admission tick waited for the blocked derivation.");
             Assert.False(release.IsSet);
             Assert.Contains(tick.Result.ProgressLines!, line => line.Contains($"reason=admission-facts-pending goal={blocked.Id.Value[..8]} inputs=branch="));
             Assert.Contains(ready.Id, admitted);
             Assert.DoesNotContain(blocked.Id, admitted);
             Assert.Equal(pendingTimeline, blocked.Timeline.Count);
-            Assert.Contains("admission_facts=ready:1,pending:1", ConductorBatchLoopTestsStepLedger.Phase(tick.Result, "acceptance-admission"));
+            Assert.Contains("admission_facts=ready:1,pending:1", ConductorLoopStepFixture.Phase(tick.Result, "acceptance-admission"));
         }
         finally { release.Set(); reader.Derivation.Stop(); AdmissionFactsTestData.Wait(reader.Derivation.Completion, "Blocked worker did not exit."); }
     }

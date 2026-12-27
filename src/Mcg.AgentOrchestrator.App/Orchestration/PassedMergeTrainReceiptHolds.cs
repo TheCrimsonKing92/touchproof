@@ -10,7 +10,7 @@ internal sealed class PassedMergeTrainReceiptHolds
     internal const int PassedTrainReceiptHoldTickLimit = HoldTickLimit;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly HoldLedger _ledger = new();
-    private readonly Dictionary<Generation, PassedMergeTrainReceiptSelector.Decline> _lastDeclines = [];
+    private readonly Dictionary<string, (Generation Generation, PassedMergeTrainReceiptSelector.Decline Decline)> _passDecisions = [];
     private Guid _pass;
 
     internal PassedMergeTrainReceiptHolds(Func<DateTimeOffset>? utcNow = null)
@@ -37,6 +37,8 @@ internal sealed class PassedMergeTrainReceiptHolds
         string? HoldRequestId = null);
 
     internal IReadOnlySet<GoalId> HeldGoalIds => _ledger.HeldGoalIds.Concat(PendingLandings.HeldGoalIds).ToHashSet();
+
+    internal void BeginDrainPass() => _pass = Guid.NewGuid();
 
     internal IReadOnlyList<MergeTrainReceipt> BeginPass()
     {
@@ -116,10 +118,19 @@ internal sealed class PassedMergeTrainReceiptHolds
         _ledger.ApplyToAll(new MergeTrainReceiptTransitions.EndPass(), _utcNow());
     }
 
+    internal void RecordSilent(MergeTrainReceipt receipt, PassedMergeTrainReceiptSelector.Decline decline) =>
+        _passDecisions[receipt.Identity.Value] = (MergeTrainAcceptanceStore.GenerationOf(receipt), decline);
+
+    internal bool HasDecision(MergeTrainReceipt receipt) =>
+        _passDecisions.TryGetValue(receipt.Identity.Value, out var entry) &&
+        entry.Generation == MergeTrainAcceptanceStore.GenerationOf(receipt);
+
+    internal void DiscardPassDecisions() => _passDecisions.Clear();
+
     internal void RecordDecline(MergeTrainReceipt receipt, PassedMergeTrainReceiptSelector.Decline decline,
         int tick, Action<string> report)
     {
-        _lastDeclines[MergeTrainAcceptanceStore.GenerationOf(receipt)] = decline;
+        RecordSilent(receipt, decline);
         report($"TRAIN_RECEIPT_DECLINED tick={tick} train={receipt.Identity.Value} receipt={receipt.ReceiptId} " +
             $"reason={decline.Reason} {decline.Facts}");
         foreach (var member in receipt.Identity.Members)
@@ -128,15 +139,17 @@ internal sealed class PassedMergeTrainReceiptHolds
     }
 
     internal void Reconcile(MergeTrainAcceptanceStore store, IReadOnlyList<MergeTrainReceipt> pending,
-        HashSet<string> reported, Action<string>? reportExpiry = null)
+        HashSet<string> reported, Action<string>? reportExpiry = null, bool suppressed = false)
     {
         var active = _ledger.Active.Concat(pending.Select(MergeTrainAcceptanceStore.GenerationOf)).ToHashSet();
-        var (stillWaiting, prepared, expired) = store.ReconcilePassedReceipts(_pass, active);
+        var decisions = _passDecisions.ToDictionary(pair => pair.Key,
+            pair => (pair.Value.Generation, pair.Value.Decline.ForPass(_pass)));
+        var (stillWaiting, prepared, expired) = store.ReconcilePassedReceipts(_pass, active, decisions, suppressed);
+        DiscardPassDecisions();
         var now = _utcNow();
-        foreach (var (train, generation, members) in expired)
+        foreach (var (train, generation, members, decision) in expired)
         {
-            var reason = _lastDeclines.TryGetValue(generation, out var last)
-                ? $"{last.Reason} {last.Facts}" : "\"no decline recorded\"";
+            var reason = decision.Reason;
             reportExpiry?.Invoke($"TRAIN_RECEIPT_EXPIRED train={train} receipt={generation.ReceiptId} " +
                 $"invalidation=UnusedPassedExpired lastDecline={reason}");
             foreach (var member in members)
@@ -144,8 +157,6 @@ internal sealed class PassedMergeTrainReceiptHolds
                     $"goal={member.Value[..8]} reason=UnusedPassedExpired lastDecline={reason}");
         }
         var retained = stillWaiting.Concat(prepared).ToHashSet();
-        foreach (var generation in _lastDeclines.Keys.Where(key => !retained.Contains(key)).ToArray())
-            _lastDeclines.Remove(generation);
         _ledger.RetireDisposed(generation => !stillWaiting.Contains(generation), now);
         // A prepared generation can still be offered for replay and observed as stale.
         HoldLedger.RetireStaleReports(reported, retained, now);

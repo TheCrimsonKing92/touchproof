@@ -172,7 +172,7 @@ public sealed class ConductorBreakingUpgradeEndToEndTests(ITestOutputHelper outp
 
                 coordinator = new ConductorGroupedGateAttemptCoordinator(Path.Combine(root, "gates"),
                     generationId: 111, isProcessAlive: pid => pid == 222, utcNow: () => now, classifyHolder: holders.Classify);
-                gate = ConductorLiveGroupedGateCountTests.SaveAttempt(coordinator, root, "train") with
+                gate = GroupedGateSupport.SaveAttempt(coordinator, root, "train") with
                 {
                     Members = [new(landing.Id.Value, "branch", "candidate", [], [], ChangeRiskTier.Behavior)]
                 };
@@ -182,7 +182,7 @@ public sealed class ConductorBreakingUpgradeEndToEndTests(ITestOutputHelper outp
 
             var stopPath = Path.Combine(root, "stop");
             var eventPath = Path.Combine(root, "events.jsonl");
-            var driver = ConductorLiveGroupedGateCountTests.LandingDriver(
+            var driver = GroupedGateSupport.LandingDriver(
                 () => throw new InvalidOperationException("Upgrade drain fixture attempted to admit additional work."));
             var drainWaits = 0;
             var drainStarted = false;
@@ -202,7 +202,7 @@ public sealed class ConductorBreakingUpgradeEndToEndTests(ITestOutputHelper outp
                     countLiveGroupedGates: () => 0,
                     conductEventLogWriter: new ConductEventLogWriter(eventPath, utcNow: () => now),
                     selfRelaunchEnabled: true,
-                    selfRelaunch: _ => ConductorLiveGroupedGateCountTests.Handoff())
+                    selfRelaunch: _ => GroupedGateSupport.Handoff())
                 {
                     ReadUpgradeDrainGateDurations = _ => []
                 }.Run(kernel, driver, ConductorAutonomyPolicy.Conservative, stopPath,

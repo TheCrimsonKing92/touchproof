@@ -119,7 +119,7 @@ public sealed class ConductorSpeculativeAcceptanceCohortPlannerTests
         using var fixture = new SoloAttributedFailureRouteFixture();
         var workspace = SoloRepairWorkflowTests.Workspace(fixture);
         var context = fixture.Context;
-        var finding = SoloRepairReplayTests.Finding() with { Candidate = context.CandidateSha, Main = context.MainSha };
+        var finding = SoloRepairReplaySupport.Finding() with { Candidate = context.CandidateSha, Main = context.MainSha };
         var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
         store.Retain(fixture.Goal.Id.Value, [finding]);
         var coordinator = SoloRepairWorkflowTests.UnmovedPairCoordinator(

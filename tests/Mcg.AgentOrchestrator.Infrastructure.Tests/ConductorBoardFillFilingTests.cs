@@ -58,7 +58,7 @@ public sealed class ConductorBoardFillFilingTests
     {
         using var h = new BoardFillFilingTestFixture();
         var high = h.Drafts.Item with { Priority = "high" };
-        var other = BoardFillReadyItemSelectorTests.Item('b');
+        var other = BoardFillReadyItems.Item('b');
         Mcg.AgentOrchestrator.Infrastructure.BacklogItem[] items = single ? [high] : [high, other];
         var host = new ConductorBoardFillHost(h.Drafts.Store, (_, _) => throw new InvalidOperationException(),
             () => items, (_, _) => BoardFillAssessmentTestFixture.Ready, () => h.Policy,

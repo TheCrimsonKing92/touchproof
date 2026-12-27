@@ -6,7 +6,7 @@ public sealed class ClaudeCodeDriverTranscriptReaderTests
     [Fact]
     public void Read_SeparatesCacheFieldsAndExcludesOtherSessionsAndSidechains()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = Path.Combine(fixture.Workspace.RootDirectory, "claude.jsonl");
         File.WriteAllLines(path,
         [
@@ -31,7 +31,7 @@ public sealed class ClaudeCodeDriverTranscriptReaderTests
     [InlineData("2026-11-26T13:00:00.999999999+01:00")]
     public void Read_SubTickTimestampBelongsToEarlierWindow(string timestamp)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var path = Path.Combine(fixture.Workspace.RootDirectory, "claude.jsonl");
         File.WriteAllText(path, $$"""{"type":"assistant","sessionId":"direct","isSidechain":false,"timestamp":"{{timestamp}}","message":{"model":"alias","id":"m1","usage":{"input_tokens":10} } }""");
         var boundary = new DateTimeOffset(2026, 11, 26, 12, 0, 1, TimeSpan.Zero);

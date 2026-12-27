@@ -17,7 +17,7 @@ public sealed class ConductorStatusLoopBuildTests
     [InlineData(C, "differs")]
     public void AdoptedBuildDrivesGeneration(string main, string state)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Build(A), Activation("ACTIVATION_ADOPTED adoptedCommit=" + B));
 
         var snapshot = Read(fixture.Workspace, main);
@@ -33,7 +33,7 @@ public sealed class ConductorStatusLoopBuildTests
     [InlineData("ACTIVATION_SUPPRESSED suppressedCommit=" + B + " currentCommit=" + A, "ACTIVATION_SUPPRESSED")]
     public void LatestDecisionOverridesHandoffReadiness(string decision, string source)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Build(A), Activation("ACTIVATION_ADOPTED adoptedCommit=" + B),
             Activation("LOOP_HANDOFF stagedSourceCommit=" + B), Activation(decision));
 
@@ -48,7 +48,7 @@ public sealed class ConductorStatusLoopBuildTests
     [InlineData(true)]
     public void SupervisorBaselineDiscardsEarlierDecisions(bool unadoptedHandoff)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var events = new List<string> { Activation("ACTIVATION_ADOPTED adoptedCommit=" + B), Build(A) };
         if (unadoptedHandoff) events.Add(Activation("LOOP_HANDOFF stagedSourceCommit=" + B));
         Write(fixture.Workspace, events.ToArray());
@@ -74,7 +74,7 @@ public sealed class ConductorStatusLoopBuildTests
     [InlineData(" adoptedCommit=none")]
     public void MalformedLatestDecisionDoesNotReuseAnOlderBuild(string commitToken)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Build(A), Activation("ACTIVATION_ADOPTED adoptedCommit=" + B),
             Activation("ACTIVATION_ADOPTED" + commitToken));
 
@@ -93,7 +93,7 @@ public sealed class ConductorStatusLoopBuildTests
     [Fact]
     public void DecisionWithoutSupervisorStillIdentifiesTheLoop()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Activation("ACTIVATION_ADOPTED adoptedCommit=" + B));
 
         var snapshot = Read(fixture.Workspace, B);
@@ -106,7 +106,7 @@ public sealed class ConductorStatusLoopBuildTests
     [Fact]
     public void DecisionsUseAppendOrderDespiteTimestampSkew()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Build(A),
             Event(At.AddHours(1), "loop-handoff", "ACTIVATION_ADOPTED adoptedCommit=" + B),
             Event(At.AddMinutes(-1), "loop-handoff", "ACTIVATION_REVERTED restoredCommit=" + A));
@@ -117,7 +117,7 @@ public sealed class ConductorStatusLoopBuildTests
     [Fact]
     public void LiveDecisionUsesRotatedSupervisorAndIgnoresOlderHistory()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Activation("ACTIVATION_SUPPRESSED currentCommit=" + B));
         File.WriteAllLines(Path.Combine(fixture.Workspace.LogDirectory, "conduct-events-20261105080000.log"),
             [Activation("ACTIVATION_ADOPTED adoptedCommit=" + C), Build(A)]);
@@ -137,13 +137,13 @@ public sealed class ConductorStatusLoopBuildTests
     [Fact]
     public void HumanJsonAndConsoleExposeDistinctBuilds()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Build(A), Activation("ACTIVATION_ADOPTED adoptedCommit=" + B));
         using var output = new StringWriter();
         using var error = new StringWriter();
         ConductorStatusSnapshot? observed = null;
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "status", "--json"], fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => At,
+            lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => At,
             mainCommit: () => B, output: output, error: error, observeStatus: snapshot => observed = snapshot));
         Assert.Equal("", error.ToString());
         using var json = JsonDocument.Parse(output.ToString());
@@ -154,7 +154,7 @@ public sealed class ConductorStatusLoopBuildTests
         Assert.NotNull(observed);
         output.GetStringBuilder().Clear();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "status"], fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => At,
+            lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => At,
             mainCommit: () => B, output: output, error: error));
         Assert.Equal("", error.ToString());
         Assert.Contains($"Supervisor build: {A}", output.ToString());
@@ -168,7 +168,7 @@ public sealed class ConductorStatusLoopBuildTests
     [Fact]
     public void StagedHandoffWithoutActivationReportsSuccessorBuild()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Build(A), Activation(StagedHandoff));
 
         var snapshot = Read(fixture.Workspace, B);
@@ -187,14 +187,14 @@ public sealed class ConductorStatusLoopBuildTests
     [Fact]
     public void JsonAndConsoleExposeStagedSuccessor()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Build(A), Activation(StagedHandoff));
         using var output = new StringWriter();
         using var error = new StringWriter();
         ConductorStatusSnapshot? observed = null;
 
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "status", "--json"], fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => At,
+            lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => At,
             mainCommit: () => B, output: output, error: error, observeStatus: snapshot => observed = snapshot));
 
         Assert.Equal("", error.ToString());
@@ -218,7 +218,7 @@ public sealed class ConductorStatusLoopBuildTests
     [InlineData("ACTIVATION_SUPPRESSED suppressedCommit=" + B + " currentCommit=" + A, A, "ACTIVATION_SUPPRESSED")]
     public void LaterDecisionOverridesStagedHandoff(string decision, string commit, string source)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Build(A), Activation(StagedHandoff));
         Assert.Equal(new(B, "LOOP_HANDOFF"), Read(fixture.Workspace, B).LoopBuild);
 
@@ -239,7 +239,7 @@ public sealed class ConductorStatusLoopBuildTests
     [InlineData("LOOP_HANDOFF_SKIPPED attempt=22 stagedSourceCommit=" + B)]
     public void UnusableHandoffLeavesSupervisorBuild(string handoff)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         Write(fixture.Workspace, Build(A), Activation(handoff));
 
         var snapshot = Read(fixture.Workspace, A);

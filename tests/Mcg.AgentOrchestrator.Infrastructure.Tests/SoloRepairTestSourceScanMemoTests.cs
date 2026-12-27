@@ -119,7 +119,7 @@ public sealed class SoloRepairTestSourceScanMemoTests
             _workspace = SoloRepairWorkflowTests.Workspace(_fixture);
             Revisions = new(_fixture.Context.CandidateSha, _fixture.Context.MainSha);
             Store = new(Path.Combine(_workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
-            Finding = SoloRepairReplayTests.Finding() with
+            Finding = SoloRepairReplaySupport.Finding() with
             {
                 Candidate = _fixture.Context.CandidateSha,
                 Main = _fixture.Context.MainSha,

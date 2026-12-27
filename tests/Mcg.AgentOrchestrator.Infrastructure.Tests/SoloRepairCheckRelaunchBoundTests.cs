@@ -240,7 +240,7 @@ public sealed class SoloRepairCheckRelaunchBoundTests
 
             const string key = "repair-check";
             var main = _fixture.Context.MainSha;
-            var finding = SoloRepairReplayTests.Finding() with { Baseline = main };
+            var finding = SoloRepairReplaySupport.Finding() with { Baseline = main };
             Request = new(key, finding, main, main, false, false,
                 SoloBaselineRepairStore.FocusedProofIdentity(key, finding, main, main, false, false));
         }

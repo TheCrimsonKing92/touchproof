@@ -14,6 +14,72 @@ public sealed class MergeTrainReceiptTransitionModelTests
     private static readonly Generation Receipt = new("train-receipt", Start);
     private static readonly Intent Landing = new("commit", "prior", Start);
 
+    private static PassDecision Deferred(string reason = "NotSelected selection=none") =>
+        new(Guid.NewGuid(), DecisionKind.Defer, reason, "receipt-admission", "next-eligible-selection");
+
+    [Fact]
+    public void PassDecisionAppliesOncePerPassAndReplays()
+    {
+        var first = Deferred();
+        var applied = Apply(new(Stage.Passed, Receipt), new PassDecided(first, false), Start);
+        Assert.Equal(Result.Applied, applied.Result);
+        Assert.Equal(first, applied.State.Wait!.LastDecision);
+        Assert.Equal(first.Pass, Assert.Single(applied.State.Wait.CountedPasses!));
+        var replay = Apply(applied.State, new PassDecided(first with { Reason = "changed" }, false), Start);
+        Assert.Equal(Result.Replay, replay.Result);
+        Assert.Equal(applied.State, replay.State);
+        var later = Apply(applied.State, new PassDecided(Deferred(), false), Start);
+        Assert.Equal(later.State, Apply(later.State, new PassDecided(first, false), Start).State);
+    }
+
+    [Fact]
+    public void SuppressedPassDecisionNeverCountsTowardUnusedExpiry()
+    {
+        var state = new State(Stage.Passed, Receipt);
+        var drain = Deferred() with { Kind = DecisionKind.Suppressed };
+        for (var tick = 0; tick < UnusedPassedTickLimit; tick++)
+        {
+            state = Apply(state, new PassDecided(drain, false), Start).State;
+            Assert.Equal(drain, state.Wait!.LastDecision);
+            Assert.Empty(state.Wait.CountedPasses ?? []);
+            Assert.Equal(Stage.Passed, state.Stage);
+            drain = drain with { Pass = Guid.NewGuid() };
+        }
+        var first = state.Wait!.DecidedPasses![0];
+        Assert.Equal(Result.Replay, Apply(state, new PassDecided(Deferred() with { Pass = first }, false), Start).Result);
+    }
+
+    [Fact]
+    public void TenthQualifyingPassDecisionInvalidatesWithThatDecision()
+    {
+        var state = new State(Stage.Passed, Receipt);
+        for (var tick = 1; tick < UnusedPassedTickLimit; tick++)
+            state = Apply(state, new PassDecided(Deferred(), false), Start).State;
+        var final = Deferred("MemberDecidedThisTick member=54d11b73");
+        var expired = Apply(state, new PassDecided(final, false), Start);
+        Assert.Equal(Stage.Invalidated, expired.State.Stage);
+        Assert.Equal(MergeTrainInvalidationReason.UnusedPassedExpired, expired.Invalidation);
+        Assert.Equal(final, expired.State.Wait!.LastDecision);
+        Assert.Contains(final.Reason, expired.Reason, StringComparison.Ordinal);
+        Assert.Equal(Result.Replay, Apply(expired.State, new PassDecided(final, false), Start).Result);
+    }
+
+    [Fact]
+    public void PassDecisionPreservesMemberWaitAndGuardExits()
+    {
+        var held = Apply(new(Stage.Passed, Receipt), new MemberHoldStarted(), Start).State;
+        var drain = Deferred() with { Kind = DecisionKind.Suppressed };
+        var expired = Apply(held, new PassDecided(drain, true), Start.AddMinutes(30));
+        Assert.Equal(MergeTrainInvalidationReason.MemberWaitExpired, expired.Invalidation);
+        Assert.Equal("Member wait deadline expired.", expired.Reason);
+        Assert.Equal(drain, expired.State.Wait!.LastDecision);
+        var guarded = Apply(expired.State, new GuardAdded(), Start).State;
+        Assert.Equal(Start, Apply(guarded, new GuardRead(), Start.AddDays(7).AddTicks(-1)).State.GuardSince);
+        var retired = Apply(guarded, new GuardRead(), Start.AddDays(7)).State;
+        Assert.Null(retired.GuardSince);
+        Assert.Equal(drain, retired.Wait!.LastDecision);
+    }
+
     [Fact]
     public void InfrastructureFailureReceiptRoundTripsAttributionAndLegacyPayloadStillReads()
     {

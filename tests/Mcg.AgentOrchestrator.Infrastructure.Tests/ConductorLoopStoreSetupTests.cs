@@ -10,7 +10,7 @@ public sealed class ConductorLoopStoreSetupTests
     [Fact]
     public async Task Run_EmptyDirectory_CreatesReadableVersionedExperiments()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         Assert.False(File.Exists(workspace.ExperimentStorePath));
 
@@ -28,7 +28,7 @@ public sealed class ConductorLoopStoreSetupTests
     [Fact]
     public async Task Run_UnversionedExperiments_PreservesBothIdsAndSpecs()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         Directory.CreateDirectory(workspace.OrchestratorDirectory);
         var first = Spec("Keep the first hypothesis", "epic-one");
@@ -63,7 +63,7 @@ public sealed class ConductorLoopStoreSetupTests
     [Fact]
     public void Run_FutureVersion_RejectsWithoutChangingVersionsOrRows()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         StoreSetupRunner.Run(workspace.OrchestratorDirectory);
         using (var connection = Open(workspace.ExperimentStorePath, SqliteOpenMode.ReadWrite))
@@ -94,7 +94,7 @@ public sealed class ConductorLoopStoreSetupTests
     [Fact]
     public void Run_RepeatedCall_PreservesEveryStoresAppliedAt()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var directory = fixture.Workspace.OrchestratorDirectory;
         var first = ConductorLoopStoreSetup.Run(directory);
         Assert.NotEmpty(first);
@@ -123,7 +123,7 @@ public sealed class ConductorLoopStoreSetupTests
     [Fact]
     public void Run_InjectedSetup_ReceivesExactDirectoryOncePerCall()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var directory = fixture.Workspace.OrchestratorDirectory;
         var received = new List<string>();
         IReadOnlyList<StoreSetupResult> Setup(string path)
@@ -155,7 +155,7 @@ public sealed class ConductorLoopStoreSetupTests
     [Fact]
     public void PrepareConductLoopPolicy_SetupFailure_ReportsErrorAndPreventsStart()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var error = new StringWriter();
         var calls = 0;
 
@@ -178,7 +178,7 @@ public sealed class ConductorLoopStoreSetupTests
     [InlineData("access")]
     public void PrepareConductLoopPolicy_TransientFailure_WarnsAndAllowsStart(string kind)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var error = new StringWriter();
         var calls = 0;
         Exception failure = kind switch
@@ -204,7 +204,7 @@ public sealed class ConductorLoopStoreSetupTests
     [Fact]
     public void PrepareConductLoopPolicy_Success_RunsSetupBeforeResolvingPolicy()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         using var error = new StringWriter();
         var received = new List<string>();
 

@@ -11,7 +11,7 @@ public sealed class ConductorWakeSweepStepLedgerTests(ITestOutputHelper output) 
     {
         await Task.Yield();
         var (kernel, _) = SimpleGoal();
-        var clock = new ConductorTickPhaseRemainderTests.FixtureClock();
+        var clock = new TickPhaseSupport.FixtureClock();
         var cpu = TimeSpan.Zero;
         var wakeSweeps = 0;
         var activePhase = "";
@@ -52,8 +52,8 @@ public sealed class ConductorWakeSweepStepLedgerTests(ITestOutputHelper output) 
         Assert.Equal(1, wake.SignaledWaits);
         Assert.Equal(1, wakeSweeps);
         Assert.Equal(2, ticks.Count);
-        Assert.DoesNotContain(" wake_sweep_", ConductorBatchLoopTestsStepLedger.Phase(ticks[0], "sweep"), StringComparison.Ordinal);
-        var sweep = ConductorBatchLoopTestsStepLedger.Phase(ticks[1], "sweep");
+        Assert.DoesNotContain(" wake_sweep_", ConductorLoopStepFixture.Phase(ticks[0], "sweep"), StringComparison.Ordinal);
+        var sweep = ConductorLoopStepFixture.Phase(ticks[1], "sweep");
         Assert.Contains(" elapsed_ms=11 ", sweep, StringComparison.Ordinal);
         Assert.Contains(" wake_sweep_elapsed_ms=30 ", sweep, StringComparison.Ordinal);
         Assert.Contains(" wake_sweep_steps=kernel-reload:10:1,", sweep, StringComparison.Ordinal);

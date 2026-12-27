@@ -153,7 +153,7 @@ public sealed class OperatorHeldOldestWaiterFairnessTests(ITestOutputHelper outp
             Directory.CreateDirectory(workspace.OrchestratorDirectory);
             var store = new SoloBaselineRepairStore(Path.Combine(workspace.OrchestratorDirectory, SoloBaselineRepairStore.FileName));
             _store = store;
-            var finding = SoloRepairReplayTests.Finding() with
+            var finding = SoloRepairReplaySupport.Finding() with
             {
                 Candidate = Branch(goal), Main = Main, Baseline = Main, Inherited = false,
                 Proof = null, Reason = "Unresolved verifier evidence"

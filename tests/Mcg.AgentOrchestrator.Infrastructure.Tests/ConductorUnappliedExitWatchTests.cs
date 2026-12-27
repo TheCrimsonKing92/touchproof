@@ -11,7 +11,7 @@ public sealed class ConductorUnappliedExitWatchTests
         var root = Path.Combine(Path.GetTempPath(), $"mcg-unapplied-exit-{Guid.NewGuid():N}");
         try
         {
-            var (kernel, goal, task, process) = DispatchExitSweepEligibilityTests.SeedExitedRound(
+            var (kernel, goal, task, process) = DispatchExitSupport.SeedExitedRound(
                 WorkTaskStatus.Failed,
                 root);
             var watch = new ConductorUnappliedExitWatch();
@@ -47,7 +47,7 @@ public sealed class ConductorUnappliedExitWatchTests
         var root = Path.Combine(Path.GetTempPath(), $"mcg-unapplied-exit-rearm-{Guid.NewGuid():N}");
         try
         {
-            var (kernel, goal, task, _) = DispatchExitSweepEligibilityTests.SeedExitedRound(
+            var (kernel, goal, task, _) = DispatchExitSupport.SeedExitedRound(
                 WorkTaskStatus.Failed,
                 root);
             var watch = new ConductorUnappliedExitWatch();
@@ -79,7 +79,7 @@ public sealed class ConductorUnappliedExitWatchTests
         var root = Path.Combine(Path.GetTempPath(), $"mcg-unapplied-exit-live-{Guid.NewGuid():N}");
         try
         {
-            var (kernel, _, _, _) = DispatchExitSweepEligibilityTests.SeedExitedRound(
+            var (kernel, _, _, _) = DispatchExitSupport.SeedExitedRound(
                 WorkTaskStatus.Running,
                 root);
             // The round is durably Running and has published no exit artifact yet.
@@ -105,7 +105,7 @@ public sealed class ConductorUnappliedExitWatchTests
         var root = Path.Combine(Path.GetTempPath(), $"mcg-unapplied-exit-key-{Guid.NewGuid():N}");
         try
         {
-            var (kernel, goal, task, first) = DispatchExitSweepEligibilityTests.SeedExitedRound(
+            var (kernel, goal, task, first) = DispatchExitSupport.SeedExitedRound(
                 WorkTaskStatus.Failed,
                 root);
             var watch = new ConductorUnappliedExitWatch();

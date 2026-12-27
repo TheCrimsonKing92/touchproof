@@ -20,7 +20,7 @@ public sealed class MainVerificationShardRunTests
     [Fact]
     public async Task RedFirstShardPublishesHoldBeforeSecondShardStarts()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var root = workspace.ExecutionDirectory;
         Git(root, "init", "-b", "main");
@@ -94,7 +94,7 @@ public sealed class MainVerificationShardRunTests
     [Fact]
     public void ShardExecutesOnlyPlannedClasses()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var root = fixture.Workspace.ExecutionDirectory;
         var full = new GoalAcceptanceVerifier.AcceptanceManifestCheck
         {
@@ -130,7 +130,7 @@ public sealed class MainVerificationShardRunTests
     [InlineData(false, "shard-execution-unproven")]
     public void ShardRejectsMismatchedExecutionEvidence(bool outsideClass, string detail)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var executed = outsideClass ? Other : Green;
         var result = MainFullVerificationRunner.ExecuteShard(new([Red, Green], 1),
             _ => Verification(fixture.Workspace.ExecutionDirectory, true, executed),
@@ -146,7 +146,7 @@ public sealed class MainVerificationShardRunTests
     [InlineData(true, "verification-skipped")]
     public void IncompleteShardNamesTheOneMissingPlannedClass(bool skipped, string detail)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var verification = Verification(fixture.Workspace.ExecutionDirectory, true, Red, Other) with { Skipped = skipped };
         var result = MainFullVerificationRunner.ExecuteShard(new([Red, Green, Other], 1), _ => verification,
             _ => throw new InvalidOperationException("The shard is missing a planned class."));
@@ -172,7 +172,7 @@ public sealed class MainVerificationShardRunTests
         static string[] ClassNames(string prefix, int count) => Enumerable.Range(0, count)
             .Select(index => FormattableString.Invariant($"Example.{prefix}{index:D3}")).ToArray();
 
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var missing = ClassNames("Missing", 105);
         var outside = ClassNames("Outside", outsideCount);
         var passing = ClassNames("Passing", 105);
@@ -193,7 +193,7 @@ public sealed class MainVerificationShardRunTests
     [Fact]
     public async Task GreenShardRecordsCoverageRedShardRecordsNone()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var store = CreateStore(workspace);
         using var coordinator = Create(workspace, store, Main, new(UnexpectedFullRun, ShardExecutions:
@@ -215,7 +215,7 @@ public sealed class MainVerificationShardRunTests
     [InlineData("interrupted")]
     public async Task UnfinishedShardStopsThePlanAndRetainsPriorCoverage(string outcome)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var store = CreateStore(workspace);
         var thirdStarts = 0;
@@ -242,7 +242,7 @@ public sealed class MainVerificationShardRunTests
     [Fact]
     public void ShardAndFullRunShareWorktreeRootAndPinnedAttempt()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace with { IntegrationBranch = "main" };
         var root = workspace.ExecutionDirectory;
         Git(root, "init", "-b", "main");
@@ -278,7 +278,7 @@ public sealed class MainVerificationShardRunTests
     [Fact]
     public async Task AllGreenPlanPublishesNoHoldAndFullRunUnchanged()
     {
-        using var shardFixture = new ConductorVerbStartTests.Fixture();
+        using var shardFixture = new ConductorStartSupport.Fixture();
         var store = CreateStore(shardFixture.Workspace);
         var lines = new List<string>();
         using var sharded = Create(shardFixture.Workspace, store, Main, new(UnexpectedFullRun, ShardExecutions:
@@ -291,7 +291,7 @@ public sealed class MainVerificationShardRunTests
         Assert.DoesNotContain(lines, line => line.StartsWith(MainFullVerificationCoordinator.HoldEvent + " ", StringComparison.Ordinal));
         Assert.False(store.Contains(Main, "hold-published"));
 
-        using var fullFixture = new ConductorVerbStartTests.Fixture();
+        using var fullFixture = new ConductorStartSupport.Fixture();
         var fullStore = CreateStore(fullFixture.Workspace);
         var fullCalls = 0;
         var expected = new MainFullVerificationResult("passed", ExecutedClassCount: 2);

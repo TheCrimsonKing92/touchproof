@@ -20,7 +20,7 @@ public sealed class ConductorStatusReadObserverTests
     [InlineData(true)]
     public async Task Status_ObserverCoversEveryStateReadAndPreservesOutput(bool warm)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         await Seed(fixture.Workspace);
         if (warm)
             await new SqliteOrchestratorStateRepository(fixture.Workspace.SqliteStatePath)
@@ -59,7 +59,7 @@ public sealed class ConductorStatusReadObserverTests
     [Fact]
     public async Task Status_InvalidStoredEvidenceAccountsForFallbackDecode()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         await Seed(fixture.Workspace);
         await new SqliteOrchestratorStateRepository(fixture.Workspace.SqliteStatePath)
             .ReadProviderHoldSeedEvidenceAsync([new(Failed), new(Completed)]);
@@ -81,7 +81,7 @@ public sealed class ConductorStatusReadObserverTests
     [InlineData("Prøvider")]
     public async Task History_SelectiveReadPreservesCanonicalCandidates(string provider)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         await Seed(fixture.Workspace);
         using var connection = Open(fixture.Workspace);
         using var command = connection.CreateCommand();
@@ -110,7 +110,7 @@ public sealed class ConductorStatusReadObserverTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "status"], workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => At,
+            lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => At,
             mainCommit: () => null, time: new FixedTime(), output: output, error: error, readObserver: observer));
         Assert.Equal("", error.ToString());
         return output.ToString();

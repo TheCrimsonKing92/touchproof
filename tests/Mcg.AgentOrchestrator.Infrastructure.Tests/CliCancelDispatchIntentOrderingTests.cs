@@ -203,7 +203,7 @@ public sealed class CliCancelDispatchIntentOrderingTests
         var (context, goal, task) = CreateContext(DateTimeOffset.UtcNow.AddHours(-2));
         var store = SqliteOperatorIntentStore.ForDirectories(
             context.Workspace.OrchestratorDirectory, context.Workspace.LogDirectory);
-        await store.EnqueueAsync(BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.Intent(goal, task));
+        await store.EnqueueAsync(CancelDispatchSupport.Intent(goal, task));
         File.WriteAllText(task.LastProcess!.ExitCodePath, "1");
 
         try
@@ -222,7 +222,7 @@ public sealed class CliCancelDispatchIntentOrderingTests
 
     private static (CliExecutionContext Context, Goal Goal, TaskSpec Task) CreateContext(DateTimeOffset? startedAt = null)
     {
-        var (kernel, goal, task) = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.RunningTask(startedAt);
+        var (kernel, goal, task) = CancelDispatchSupport.RunningTask(startedAt);
         var workspace = OrchestratorWorkspace.ForDirectory(
             Path.Combine(Path.GetTempPath(), $"cancel-dispatch-test-{Guid.NewGuid():N}"));
         var context = new CliExecutionContext(kernel, workspace,

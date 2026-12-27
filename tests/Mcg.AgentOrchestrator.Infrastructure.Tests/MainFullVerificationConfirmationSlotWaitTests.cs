@@ -86,7 +86,7 @@ public sealed class MainFullVerificationConfirmationSlotWaitTests : DotnetBuildE
     public void ReservedUnshardedRunKeepsItsExecutionLockThroughConfirmation()
     {
         using var grid = new IsolatedBuildSlotGridScope(StorageRoot);
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace with { IntegrationBranch = "main" };
         var root = workspace.ExecutionDirectory;
         Git(root, "init", "-b", "main");

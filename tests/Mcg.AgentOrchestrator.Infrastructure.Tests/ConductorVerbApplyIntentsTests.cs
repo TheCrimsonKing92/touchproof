@@ -19,7 +19,7 @@ public sealed class ConductorVerbApplyIntentsTests
         var repositoryOpened = false;
 
         var exit = CliConductorCommand.Run(["conductor", "apply-intents", seed.GoalId.Value[..8]],
-            fixture.Workspace, lockProbe: new ConductorVerbStartTests.FixedProbe(4242),
+            fixture.Workspace, lockProbe: new ConductorStartSupport.FixedProbe(4242),
             output: output, error: error, stateRepository: _ =>
             {
                 repositoryOpened = true;
@@ -43,7 +43,7 @@ public sealed class ConductorVerbApplyIntentsTests
         using var error = new StringWriter();
 
         Assert.Equal(1, CliConductorCommand.Run(["conductor", "apply-intents", "12345678"],
-            fixture.Workspace, lockProbe: new ConductorVerbStartTests.FixedProbe(4242), error: error));
+            fixture.Workspace, lockProbe: new ConductorStartSupport.FixedProbe(4242), error: error));
 
         Assert.StartsWith("Refused: conductor running (pid 4242", error.ToString());
         Assert.False(File.Exists(fixture.Workspace.SqliteStatePath));
@@ -193,7 +193,7 @@ public sealed class ConductorVerbApplyIntentsTests
             : ["conductor", "apply-intents"];
 
         Assert.Equal(1, CliConductorCommand.Run(args, fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), output: output, error: error));
+            lockProbe: new ConductorStartSupport.FixedProbe(null), output: output, error: error));
         Assert.Equal(CliCommandHelp.ConductorUsage + Environment.NewLine, error.ToString());
         Assert.Empty(output.ToString());
         Assert.False(File.Exists(fixture.Workspace.SqliteStatePath));
@@ -203,7 +203,7 @@ public sealed class ConductorVerbApplyIntentsTests
     private static int Run(Fixture fixture, string prefix, TextWriter output, TextWriter error,
         Func<OrchestratorWorkspace, ITransactionalOrchestratorStateRepository>? repository = null) =>
         CliConductorCommand.Run(["conductor", "apply-intents", prefix], fixture.Workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), output: output, error: error,
+            lockProbe: new ConductorStartSupport.FixedProbe(null), output: output, error: error,
             stateRepository: repository);
 
     private static async Task AssertSnapshotUnchanged(Seed seed, GoalSnapshot? baseline) =>

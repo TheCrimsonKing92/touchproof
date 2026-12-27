@@ -106,7 +106,7 @@ public sealed class OperatorIntentBatchSnapshotTests
     public async Task CapturedRetry_LiveProcessRetainsExistingAdmissionRejection()
     {
         using var fixture = new Fixture();
-        var (kernel, goal, task) = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.RunningTask();
+        var (kernel, goal, task) = CancelDispatchSupport.RunningTask();
         var process = task.LastProcess;
         var intent = fixture.Intent("busy", OperatorIntentVerbs.Retry,
             new RetryOperatorIntentPayload("repair", null, RetryCause: RetryCause.ContractClarification))

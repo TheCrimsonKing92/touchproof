@@ -32,7 +32,7 @@ public sealed class BuildSlotTreeReferenceAcquirerTests : AcceptanceCohortWorkfl
     [Fact]
     public void MainFullVerification_RecordsTheReservedCommit()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace with { IntegrationBranch = "main" };
         var root = workspace.ExecutionDirectory;
         var events = new SqliteRunEventStore(workspace.RunEventStorePath);
@@ -58,7 +58,7 @@ public sealed class BuildSlotTreeReferenceAcquirerTests : AcceptanceCohortWorkfl
     [Fact]
     public void MergeTrainRounds_RecordsTheBuiltCommit()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var root = workspace.ExecutionDirectory;
         var acceptance = new ConductorParallelAcceptanceAttemptCoordinator(workspace.OrchestratorDirectory,
@@ -80,7 +80,7 @@ public sealed class BuildSlotTreeReferenceAcquirerTests : AcceptanceCohortWorkfl
     [Fact]
     public void Rounds_WithoutTreeReference_RecordsNoHeadOrTree()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var root = workspace.ExecutionDirectory;
         var acceptance = new ConductorParallelAcceptanceAttemptCoordinator(workspace.OrchestratorDirectory,
@@ -101,10 +101,10 @@ public sealed class BuildSlotTreeReferenceAcquirerTests : AcceptanceCohortWorkfl
     [Fact]
     public void SoloRepairCheck_SingleRequest_RecordsTheCheckoutCommit()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var storageRoot = new DotnetBuildStorageRoot(Path.Combine(workspace.ExecutionDirectory, "build-storage-single"));
-        var request = new SoloRepairCheckRequest("single", SoloRepairReplayTests.Finding(), new string('a', 40),
+        var request = new SoloRepairCheckRequest("single", SoloRepairReplaySupport.Finding(), new string('a', 40),
             new string('b', 40), RunBaseline: false, AllowCandidatePass: false, ProofIdentity: "proof-single");
         var attempt = new SoloRepairCheckAttempt(Guid.NewGuid(), request, workspace.OrchestratorDirectory,
             workspace.ExecutionDirectory, "main", null);
@@ -124,10 +124,10 @@ public sealed class BuildSlotTreeReferenceAcquirerTests : AcceptanceCohortWorkfl
     [Fact]
     public void SoloRepairCheck_Batch_RecordsTheFirstMembersCheckoutCommit()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var storageRoot = new DotnetBuildStorageRoot(Path.Combine(workspace.ExecutionDirectory, "build-storage-batch"));
-        var request = new SoloRepairCheckRequest("attempt", SoloRepairReplayTests.Finding(), new string('c', 40),
+        var request = new SoloRepairCheckRequest("attempt", SoloRepairReplaySupport.Finding(), new string('c', 40),
             new string('b', 40), RunBaseline: false, AllowCandidatePass: false, ProofIdentity: "proof-attempt");
         var first = request with { Key = "first", CheckoutSha = new string('d', 40), ProofIdentity = "proof-first" };
         var second = request with { Key = "second", CheckoutSha = new string('e', 40), ProofIdentity = "proof-second" };
@@ -262,7 +262,7 @@ public sealed class BuildSlotTreeReferenceAcquirerTests : AcceptanceCohortWorkfl
 
     private static (string Reason, string? TreeReference) ReadAttemptHold(string? head)
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         using var snapshot = DotnetBuildEnvironmentManager.UseProcessCommandLineSnapshot(() =>
             new ProcessCommandLineSnapshot(new Dictionary<int, string>()));

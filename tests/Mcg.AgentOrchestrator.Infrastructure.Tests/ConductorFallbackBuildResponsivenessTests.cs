@@ -16,10 +16,10 @@ public sealed class ConductorFallbackBuildResponsivenessTests : ConductorBatchLo
         var completed = new CompletionBuildEvidenceFixture();
         completed.WriteReceipt(["src/Feature/Feature.csproj"]);
         pending.Kernel.ReplaceGoalWithSnapshot(completed.Kernel.ExportSnapshot().Goals.Single());
-        var cancel = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.RunningTask();
+        var cancel = CancelDispatchSupport.RunningTask();
         pending.Kernel.ReplaceGoalWithSnapshot(cancel.Kernel.ExportSnapshot().Goals.Single());
         var store = new CancelDispatchIntentTestStore();
-        var intent = BackgroundDispatchRunnerTestsOperatorCancelRequeueRace.Intent(cancel.Goal, cancel.Task);
+        var intent = CancelDispatchSupport.Intent(cancel.Goal, cancel.Task);
         await store.EnqueueAsync(intent);
         var cancellationRunner = new BackgroundDispatchRunner(isStillRunning: _ => false, tryKillOwnedProcess: _ => false);
         var intents = new OperatorIntentCoordinator(store)

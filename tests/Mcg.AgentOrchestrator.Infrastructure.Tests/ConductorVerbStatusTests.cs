@@ -10,7 +10,7 @@ public sealed class ConductorVerbStatusTests
     [Fact]
     public async Task StatusReadsCrlfEventsGoalsWaitsAndLandingWithoutMutatingSourceFiles()
     {
-        using var fixture = new ConductorVerbStartTests.Fixture();
+        using var fixture = new ConductorStartSupport.Fixture();
         var workspace = fixture.Workspace;
         var kernel = new AgentOrchestratorKernel(new SystemClock());
         var goal = kernel.CreateGoal(new GoalId("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "Goal A");
@@ -41,7 +41,7 @@ public sealed class ConductorVerbStatusTests
 
         using var output = new StringWriter();
         var exit = CliConductorCommand.Run(["conductor", "status"], workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => start.AddDays(-1), output: output);
+            lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => start.AddDays(-1), output: output);
         Assert.Equal(0, exit);
         var text = output.ToString();
         Assert.Contains("Conductor: stopped", text);
@@ -56,7 +56,7 @@ public sealed class ConductorVerbStatusTests
 
         output.GetStringBuilder().Clear();
         Assert.Equal(0, CliConductorCommand.Run(["conductor", "status"], workspace,
-            lockProbe: new ConductorVerbStartTests.FixedProbe(null), bootTime: () => stop.AddHours(1), output: output));
+            lockProbe: new ConductorStartSupport.FixedProbe(null), bootTime: () => stop.AddHours(1), output: output));
         Assert.Contains($"stopped since host restart at {stop.AddHours(1):O}", output.ToString());
         foreach (var (path, hash) in original) Assert.Equal(hash, Hash(path));
     }
