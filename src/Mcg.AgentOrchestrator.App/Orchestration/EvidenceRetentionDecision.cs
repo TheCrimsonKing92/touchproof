@@ -18,7 +18,8 @@ internal enum EvidenceArtifactFamily
     RelaunchBuildCaches,
     WorkerBuildScopeToolCaches,
     BackupCopies,
-    WorkerSandboxTemp
+    WorkerSandboxTemp,
+    OperatorEvidenceTraces
 }
 
 internal enum EvidenceRetentionAction

@@ -93,7 +93,7 @@ public sealed class GitMetadataLookupSeamFallbackTests
     {
         using var fixture = new GitMetadataLookupFixture();
         GitMetadataLookupFixture.AssertInProcess(fixture.Main, "rev-parse", "--show-toplevel");
-        foreach (var arguments in new[] { new[] { "rev-parse", "--verify", "--quiet", "HEAD" },
+        foreach (var arguments in new[] { new[] { "rev-parse", "--verify", "--quiet", "HEAD^{commit}" },
             ["rev-parse", "--short", "HEAD"], ["branch", "--show-current", "--no-color"],
             ["rev-parse", "--git-path", "unknown-name"], ["rev-parse", "--show-toplevel", "--git-dir"] })
             GitMetadataLookupFixture.Fallback(fixture.Main, arguments);

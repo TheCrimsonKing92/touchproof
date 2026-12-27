@@ -47,6 +47,7 @@ public sealed class LaunchBudgetGuardClassificationArchitectureTests
         new(typeof(GitLaunchWindowCensusTests), "Checks census observer accounting with fixture probes and synthetic launch records."),
         new(typeof(GitMetadataCommonDirectoryProtectionTests), "Pins the rev-parse fallback and zero-launch cases for common-directory protection checks."),
         new(typeof(GitMetadataLookupCallSiteTests), "Checks that specific metadata lookup callers avoid path-query probes."),
+        new(typeof(GitMetadataLookupQuietVerifyParityTests), "Checks that quiet rev-parse verification is answered in process with git-identical output and that a resolving ReadReference starts no git process."),
         new(typeof(GitMetadataLookupSeamFallbackTests), "Pins the exact fallback probe for individual metadata lookups that decline in-process resolution."),
         new(typeof(GitMetadataLookupSeamParityTests), "Checks head lookup parity and probe routing at the metadata lookup seam."),
         new(typeof(GitPathQueryParityTests), "Checks the path-query fallback and the probes removed by in-process path resolution."),

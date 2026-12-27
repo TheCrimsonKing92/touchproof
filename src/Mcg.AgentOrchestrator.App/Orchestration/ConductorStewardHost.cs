@@ -123,7 +123,8 @@ internal sealed partial class ConductorStewardHost
                 new ConductorStewardMainDriftDetector(goal => MainDriftDispatchIntegration.ObserveMainDrift(
                     receipts, workspace.ExecutionDirectory, workspace.IntegrationBranch, goal.Id),
                     id => File.GetLastWriteTimeUtc(Path.Combine(workspace.OrchestratorDirectory,
-                        "main-drift-receipts", id.Value + ".json")))),
+                        "main-drift-receipts", id.Value + ".json"))),
+                new ConductorStewardApparatusGateDetector(workspace.OrchestratorDirectory)),
             new ClaudeConductorStewardModelRound(Path.Combine(workspace.OrchestratorDirectory, "steward-rounds"),
                 lessons: new ConductorLessonSelector(workspace.OperatorLessonsStorePath,
                     message => new ConductEventLogWriter(workspace.ConductEventsLogPath)
@@ -222,6 +223,11 @@ internal sealed partial class ConductorStewardHost
         foreach (var trigger in _detector.Detect(goal, (kind, taskId, sha) =>
                      _triggers.NeedsInspection(goal.Id.Value, taskId, sha, kind)))
         {
+            if (trigger.Kind == ConductorStewardTriggerKind.AcceptanceApparatusGateFailure)
+            {
+                ServiceApparatusGate(kernel, goal, trigger, changed);
+                continue;
+            }
             var stored = _triggers.Observe(trigger);
             if (stored.Status == "serviced" && stored.Outcome == "route-applied" &&
                 trigger.OccurredAt > stored.FirstOccurrence && !stored.RepeatQuestionRaised)
@@ -295,6 +301,99 @@ internal sealed partial class ConductorStewardHost
         return changed;
     }
 
+    private static string ApparatusPrefix(ConductorStewardTrigger trigger) =>
+        $"steward-case-i:{trigger.GoalId}:{trigger.CandidateSha.ToLowerInvariant()}:";
+
+    private OperatorIntentRecord[] RegatesForHead(ConductorStewardTrigger trigger)
+    {
+        var conductorPrefix = $"{ConductorStewardCaseG.Channel}:{trigger.GoalId}:{trigger.CandidateSha.ToLowerInvariant()}:";
+        var conductor = _intents.ListForGoalByIdempotencyPrefixAsync(trigger.GoalId, conductorPrefix)
+            .GetAwaiter().GetResult().Where(ConductorStewardCaseG.IsConductorRegate);
+        var steward = _intents.ListForGoalByIdempotencyPrefixAsync(trigger.GoalId, ApparatusPrefix(trigger))
+            .GetAwaiter().GetResult().Where(intent => intent.Verb == OperatorIntentVerbs.Adjudicate &&
+                intent.AuthenticationAssurance == OperatorIntentAdjudication.StewardAssurance);
+        return conductor.Concat(steward).ToArray();
+    }
+
+    private void HoldRepeatedRegate(AgentOrchestratorKernel kernel, Goal goal, TaskSpec task,
+        ConductorStewardTrigger detection, HashSet<GoalId> changed, string prefix,
+        OperatorIntentRecord[] applied, DateTimeOffset now)
+    {
+        var number = TaskDisplayNumber.Resolve(goal, task.Id);
+        var goalPrefix = ConductorBatchLoop.ShortGoalId(goal.Id.Value);
+        var blocker = $"branch-head={detection.CandidateSha} regates=adjudicate-{applied[0].Id},adjudicate-{applied[1].Id}. " +
+            $"To release this hold, use adjudicate --goal {goalPrefix} {number} reopen-regate, " +
+            $"adjudicate --goal {goalPrefix} {number} route --cause <cause>, " +
+            $"adjudicate --goal {goalPrefix} {number} close, park-goal, or abandon-goal.";
+        kernel.ObserveGoalHold(goal.Id, GoalHoldState.StrandedVerifyingRepeated, blocker, now,
+            TimeSpan.MaxValue, stableIdentity: prefix);
+        changed.Add(goal.Id);
+        var channel = detection.Kind == ConductorStewardTriggerKind.AcceptanceApparatusGateFailure
+            ? "conductor-steward" : ConductorStewardCaseG.Channel;
+        _conduct.Append(channel, goal.Id.Value, $"kind=hold {blocker}");
+    }
+
+    private void ServiceApparatusGate(AgentOrchestratorKernel kernel, Goal goal,
+        ConductorStewardTrigger trigger, HashSet<GoalId> changed)
+    {
+        void Escalate(string reason) => Question(kernel, goal, trigger, $"{reason} {trigger.Evidence}", [], changed);
+
+        var prefix = ApparatusPrefix(trigger);
+        var key = FormattableString.Invariant($"{prefix}{trigger.OccurredAt:O}:{goal.LatestAcceptanceFailure?.AttemptId}");
+        var prior = RegatesForHead(trigger);
+        if (prior.Any(i => i.Status is OperatorIntentStatus.Pending or OperatorIntentStatus.Claimed)) return;
+        var existing = prior.FirstOrDefault(i => i.IdempotencyKey == key);
+        if (existing is not null)
+        {
+            if (existing.Status == OperatorIntentStatus.Rejected)
+                Escalate($"regate-rejected intent={existing.Id}");
+            return;
+        }
+        if (!trigger.EvidenceReferences.Contains(ConductorStewardApparatusGateDetector.Regate))
+        {
+            Question(kernel, goal, trigger, trigger.Evidence, [], changed);
+            return;
+        }
+
+        var task = goal.Tasks.Single(t => t.Id.Value == trigger.TaskId);
+        var now = _utcNow();
+        var version = _version(goal.Id);
+        if (version is null)
+        {
+            Record(trigger, "skip", "goal-version-unavailable", null);
+            return;
+        }
+        var payload = new AdjudicateOperatorIntentPayload("reopen-regate",
+            trigger.Evidence, trigger.EvidenceReferences, version.Value, _workingDirectory(goal),
+            Reversibility: "reversible-with-cost",
+            Precedent: $"{ConductorStewardApparatusGateDetector.PrecedentPrefix}{trigger.Identity}",
+            Precondition: AdjudicationPrecondition.Capture(goal, task));
+        var rejection = ConductorStewardSubmitAdmission.Evaluate(goal, task, payload, now, _version);
+        if (rejection is not null)
+        {
+            Record(trigger, "skip", rejection, null);
+            return;
+        }
+        var applied = prior.Where(i => i.Status == OperatorIntentStatus.Applied).ToArray();
+        if (applied.Length >= 2)
+        {
+            HoldRepeatedRegate(kernel, goal, task, trigger, changed, prefix, applied, now);
+            return;
+        }
+        foreach (var reference in trigger.EvidenceReferences)
+        {
+            if (_evidence.TryResolve(reference, goal, payload, out _)) continue;
+            Escalate($"evidence-reference-unresolved ref={reference}");
+            return;
+        }
+        var intent = _intents.EnqueueAsync(new OperatorIntentRecord(
+            Guid.NewGuid().ToString("N"), key, OperatorIntentVerbs.Adjudicate,
+            trigger.GoalId, trigger.TaskId, JsonSerializer.Serialize(payload, _json), [],
+            "steward", "conductor-steward", OperatorIntentAdjudication.StewardAssurance,
+            now, ActorKind: OperatorActorKind.Agent)).GetAwaiter().GetResult();
+        Record(trigger, "reopen-regate", "reopen-regate-submitted", intent.Id);
+    }
+
     private OperatorIntentRecord? ServiceCaseG(AgentOrchestratorKernel kernel, Goal goal,
         ConductorStewardTrigger detection, HashSet<GoalId> changed, Func<Goal, bool?>? freshAcceptanceHold)
     {
@@ -305,8 +404,7 @@ internal sealed partial class ConductorStewardHost
             // reserve an in-flight application across checkpoints and conductor restarts.
             var prefix = $"{ConductorStewardCaseG.Channel}:{detection.GoalId}:{detection.CandidateSha.ToLowerInvariant()}:";
             var key = FormattableString.Invariant($"{prefix}{detection.OccurredAt:O}");
-            var prior = _intents.ListForGoalByIdempotencyPrefixAsync(detection.GoalId, prefix).GetAwaiter().GetResult()
-                .Where(ConductorStewardCaseG.IsConductorRegate).ToArray();
+            var prior = RegatesForHead(detection);
             if (prior.Any(record => record.Status is OperatorIntentStatus.Pending or OperatorIntentStatus.Claimed))
                 return null;
             var applied = prior.Where(record => record.Status == OperatorIntentStatus.Applied).ToArray();
@@ -329,19 +427,9 @@ internal sealed partial class ConductorStewardHost
 
             if (applied.Length >= 2)
             {
-                var number = TaskDisplayNumber.Resolve(goal, task.Id);
-                var goalPrefix = ConductorBatchLoop.ShortGoalId(goal.Id.Value);
-                var blocker = $"branch-head={detection.CandidateSha} regates=adjudicate-{applied[0].Id},adjudicate-{applied[1].Id}. " +
-                    $"To release this hold, use adjudicate --goal {goalPrefix} {number} reopen-regate, " +
-                    $"adjudicate --goal {goalPrefix} {number} route --cause <cause>, " +
-                    $"adjudicate --goal {goalPrefix} {number} close, park-goal, or abandon-goal.";
-                kernel.ObserveGoalHold(goal.Id, GoalHoldState.StrandedVerifyingRepeated, blocker, now,
-                    TimeSpan.MaxValue, stableIdentity: prefix);
-                changed.Add(goal.Id);
-                _conduct.Append(ConductorStewardCaseG.Channel, goal.Id.Value, $"kind=hold {blocker}");
+                HoldRepeatedRegate(kernel, goal, task, detection, changed, prefix, applied, now);
                 return null;
             }
-
             if (prior.Any(record => record.IdempotencyKey == key)) return null;
             intent = _intents.EnqueueAsync(new OperatorIntentRecord(
                 Guid.NewGuid().ToString("N"), key, OperatorIntentVerbs.Adjudicate,
