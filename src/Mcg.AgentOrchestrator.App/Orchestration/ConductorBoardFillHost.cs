@@ -99,15 +99,16 @@ internal sealed partial class ConductorBoardFillHost
         var errors = policy.Validate();
         if (errors.Count != 0) throw new InvalidOperationException(string.Join("; ", errors));
         var now = _utcNow();
-        var reason = ServiceDraftTick(kernel, policy, now);
+        var reason = ServiceDraftTick(kernel, policy, now, out var detailSuffix);
         var detail = _belowTarget.Observe(kernel.Goals.Count(goal => !goal.IsTerminal),
-            policy.BoardFillTargetActiveGoals, _round is not null || _filing is not null ? null : reason, now);
+            policy.BoardFillTargetActiveGoals, _round is not null || _filing is not null ? null : reason, now, detailSuffix);
         if (detail is not null) _events.AppendRequired("board-fill-draft", null, detail, now);
     }
 
     private string? ServiceDraftTick(AgentOrchestratorKernel kernel, ConductorAutonomyPolicy policy,
-        DateTimeOffset now)
+        DateTimeOffset now, out string? detailSuffix)
     {
+        detailSuffix = null;
         _stalledEpics?.Service(now);
         _kernel = kernel;
         if (!_recovered)
@@ -178,8 +179,12 @@ internal sealed partial class ConductorBoardFillHost
             nearDuplicate: BoardFillNearDuplicate.Lookup(items, goals, rounds, now),
             nearDuplicateSkipped: AnnotateNearDuplicate);
         if (item is null)
+        {
+            if (stopped.Count > 0)
+                detailSuffix = BoardFillConsecutiveNonDraftRounds.Summary(rounds, stopped, now);
             return policy.BoardFillMode == ConductorBoardFillMode.Shadow ? BoardBelowTargetMonitor.ModeNotFile
-                : stopped.Count > 0 ? BoardBelowTargetMonitor.AuthorRefusalStreak : BoardBelowTargetMonitor.NoReadyItem;
+                : BoardBelowTargetMonitor.NoReadyItem;
+        }
         _running = _store.Begin(item, now);
         // Only immutable identity crosses the thread boundary; the model never reads the live kernel.
         _round = Task.Run(() => RunRoundAsync(item.Id));

@@ -109,6 +109,19 @@ public sealed class BoardBelowTargetMonitorTests
         Assert.Null(monitor.Observe(4, 6, "daily-cap-reached", Now));
     }
 
+    [Fact]
+    public void Detail_suffix_appends_after_reason_and_reason_alone_drives_dedupe()
+    {
+        var monitor = new BoardBelowTargetMonitor();
+        Assert.Null(monitor.Observe(3, 9, "no-ready-item", Now));
+        Assert.Null(monitor.Observe(3, 9, "no-ready-item", Now));
+        Assert.Equal("BOARD_BELOW_TARGET count=3 target=9 reason=no-ready-item stopped=1 stale=1 failed=2",
+            monitor.Observe(3, 9, "no-ready-item", Now, "stopped=1 stale=1 failed=2"));
+        Assert.Null(monitor.Observe(3, 9, "no-ready-item", Now, "stopped=2 stale=3 failed=3"));
+        Assert.Equal("BOARD_BELOW_TARGET count=3 target=9 reason=author-refusal-streak",
+            monitor.Observe(3, 9, "author-refusal-streak", Now));
+    }
+
     private static BoardBelowTargetMonitor Alerted()
     {
         var monitor = new BoardBelowTargetMonitor();

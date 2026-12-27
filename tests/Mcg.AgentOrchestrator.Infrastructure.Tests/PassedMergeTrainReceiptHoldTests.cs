@@ -717,7 +717,143 @@ public sealed class PassedMergeTrainReceiptHoldTests(ITestOutputHelper output, C
     {
         using var fixture = CreatePassedTrain();
         var store = Assert.IsType<MergeTrainAcceptanceStore>(fixture.Driver.MergeTrainReceiptStore);
-        AssertUnusedExpiry(store, new(), fixture.Receipt, "\"no decline recorded\"");
+        AssertUnusedExpiry(store, new(), fixture.Receipt, "Unobserved \"receipt not offered to this admission pass\"");
+    }
+
+    [Theory]
+    [InlineData("existing", "MemberDecidedThisTick", "Defer", "receipt-admission", "next-pass")]
+    [InlineData("senior", "SeniorityBlock", "Defer", "bypass-seniority", "senior-resolves")]
+    [InlineData("stale", "StaleMember", "Retire", "merge-train-gate", "replacement-receipt")]
+    [InlineData("missing", "MissingMember", "Retire", "membership-reconciliation", "membership-reconciled")]
+    [InlineData("none", "NotSelected", "Defer", "receipt-admission", "next-eligible-selection")]
+    [InlineData("main", "StaleMain", "Retire", "merge-train-gate", "replacement-receipt")]
+    [InlineData("drain", "DrainAdmissionOnly", "Suppressed", "drain", "drain-exit")]
+    public void AdmissionPass_RecordsOneDecisionPerWaitingReceipt(string scenario, string reason, string kind,
+        string owner, string wake)
+    {
+        using var fixture = CreatePassedTrain();
+        var store = Assert.IsType<MergeTrainAcceptanceStore>(fixture.Driver.MergeTrainReceiptStore);
+        var snapshot = store.ReadWaitingPassedReceipts();
+        Assert.NotEmpty(snapshot);
+        var holds = new PassedMergeTrainReceiptHolds();
+        RunAdmissionPass(fixture, store, holds, scenario, 1, []);
+        foreach (var receipt in snapshot)
+        {
+            var wait = Assert.IsType<MergeTrainReceiptTransitions.Wait>(store.ReadReceiptWait(receipt.Identity.Value));
+            var decision = Assert.IsType<MergeTrainReceiptTransitions.PassDecision>(wait.LastDecision);
+            Assert.NotEqual(Guid.Empty, decision.Pass);
+            Assert.Equal(decision.Pass, Assert.Single(wait.DecidedPasses!));
+            Assert.StartsWith(reason + " ", decision.Reason, StringComparison.Ordinal);
+            Assert.Equal(kind, decision.Kind.ToString());
+            Assert.Equal(owner, decision.Owner);
+            Assert.Equal(wake, decision.Wake);
+            if (scenario == "drain") Assert.Empty(wait.CountedPasses ?? []);
+            else Assert.Equal(decision.Pass, Assert.Single(wait.CountedPasses!));
+        }
+    }
+
+    [Fact]
+    public void SoloStartInSamePass_Replay54d11b73_RecordsDecisionEveryPass()
+    {
+        using var fixture = CreatePassedTrain();
+        var store = Assert.IsType<MergeTrainAcceptanceStore>(fixture.Driver.MergeTrainReceiptStore);
+        var holds = new PassedMergeTrainReceiptHolds();
+        var train = fixture.Receipt.Identity.Value;
+        var expected = $"MemberDecidedThisTick member={fixture.Goals[0].Id.Value[..8]}";
+        var passes = new HashSet<Guid>();
+        var lines = new List<string>();
+        for (var tick = 1; tick <= 10; tick++)
+        {
+            RunAdmissionPass(fixture, store, holds, "existing", tick, lines);
+            var wait = store.ReadReceiptWait(train)!;
+            var decision = wait.LastDecision!;
+            Assert.True(passes.Add(decision.Pass));
+            Assert.Equal(tick, wait.DecidedPasses!.Count);
+            Assert.Equal(MergeTrainReceiptTransitions.DecisionKind.Defer, decision.Kind);
+            Assert.Equal(expected, decision.Reason);
+            Assert.Equal("receipt-admission", decision.Owner);
+            Assert.Equal("next-pass", decision.Wake);
+            if (tick < 10) Assert.Null(store.TryReadInvalidation(train));
+        }
+        Assert.Contains(expected, store.TryReadInvalidation(train)!.Detail, StringComparison.Ordinal);
+        Assert.Single(lines, line => line.StartsWith("TRAIN_RECEIPT_EXPIRED ", StringComparison.Ordinal) &&
+            line.Contains($"lastDecline={expected}", StringComparison.Ordinal));
+    }
+
+    private static void RunAdmissionPass(Fixture fixture, MergeTrainAcceptanceStore store,
+        PassedMergeTrainReceiptHolds holds, string scenario, int tick, List<string> lines)
+    {
+        var selection = ProjectTrainSelection(fixture.Driver, fixture.Goals);
+        var candidates = selection.Members.Select(member => new ConductorSpeculativeAcceptanceCandidate(
+            member.GoalId, new GateReadyCandidateProjectionResult.Ready(member))).ToArray();
+        var results = new Dictionary<string, ParallelLandingOutcome>();
+        if (scenario is "stale" or "main")
+        {
+            // A blocked observation reports movement only for a previously held receipt.
+            var identity = fixture.Receipt.Identity;
+            var original = identity.Members.ToDictionary(member => member.GoalId,
+                member => (string?)member.CandidateRevision);
+            holds.BeginPass();
+            holds.Observe(fixture.Receipt, new(identity.ObservedMainRevision, original,
+                new HashSet<GoalId> { fixture.Goals[^1].Id }, "main"));
+        }
+        if (scenario == "existing")
+        {
+            var id = fixture.Goals[0].Id.Value;
+            results[id] = new(new ConductorAdvanceResult(id, id[..8], "Permissive",
+                new ConductorAdvanceOutcome.Held(GoalLifecycleState.Verified, "solo-start")), SlotIndex: 0);
+        }
+        var operations = new PassedMergeTrainReceiptAdmission.Operations(
+            (_, _, _, blocked, _, _, _) =>
+            {
+                if (scenario == "existing") return [(selection, fixture.Receipt)];
+                if (scenario is "stale" or "main")
+                {
+                    var identity = fixture.Receipt.Identity;
+                    var revisions = identity.Members.ToDictionary(member => member.GoalId,
+                        member => (string?)member.CandidateRevision);
+                    if (scenario == "stale") revisions[fixture.Goals[0].Id] = new string('a', 40);
+                    blocked(fixture.Receipt, new(scenario == "main" ? new string('b', 40) : identity.ObservedMainRevision,
+                        revisions, new HashSet<GoalId> { fixture.Goals[^1].Id }, "main"));
+                }
+                return [];
+            },
+            (goal, _) => candidates.Single(item => item.GoalId == goal.Id).ProjectionResult,
+            (_, _, _) => throw new InvalidOperationException("Unexpected receipt landing."), ReceiptStore: store);
+        PassedMergeTrainReceiptAdmission.Apply(operations, ConductorAutonomyPolicy.Permissive,
+            fixture.Goals, candidates, scenario == "missing" ? fixture.Goals[1..] : fixture.Goals, results,
+            tick, [], holds, [], lines.Add, (line, _) => lines.Add(line),
+            (_, _) => throw new InvalidOperationException("Unexpected admission hold."),
+            senior: scenario == "senior" ? fixture.Goals[0].Id : null, drainAdmissionOnly: scenario == "drain");
+    }
+
+    [Fact]
+    public void UnusedExpiry_ReopenedStoreAndFreshHolds_CarryPersistedDecision()
+    {
+        using var fixture = CreatePassedTrain();
+        var database = Path.Combine(OrchestratorWorkspace.ForDirectory(fixture.Repo).OrchestratorDirectory,
+            "merge-train-acceptance.db");
+        var train = fixture.Receipt.Identity.Value;
+        var original = new MergeTrainAcceptanceStore(database);
+        RunAdmissionPass(fixture, original, new(), "senior", 1, []);
+        var first = original.ReadReceiptWait(train)!.LastDecision!;
+        Assert.Equal($"SeniorityBlock senior={fixture.Goals[0].Id.Value[..8]}", first.Reason);
+        var reopened = new MergeTrainAcceptanceStore(database);
+        var fresh = new PassedMergeTrainReceiptHolds();
+        var lines = new List<string>();
+        for (var tick = 2; tick <= 10; tick++)
+        {
+            fresh.BeginPass();
+            fresh.Reconcile(reopened, [], [], lines.Add);
+        }
+        var expired = new MergeTrainAcceptanceStore(database);
+        Assert.Equal(first, expired.ReadReceiptWait(train)!.LastDecision);
+        var invalidation = expired.TryReadInvalidation(train)!;
+        Assert.Equal(MergeTrainInvalidationReason.UnusedPassedExpired, invalidation.Reason);
+        Assert.Contains(first.Reason, invalidation.Detail, StringComparison.Ordinal);
+        Assert.Single(lines, line => line.StartsWith("TRAIN_RECEIPT_EXPIRED ", StringComparison.Ordinal) &&
+            line.Contains($"lastDecline={first.Reason}", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.Contains("no decline recorded", StringComparison.Ordinal));
     }
 
     private static void AssertUnusedExpiry(MergeTrainAcceptanceStore store, PassedMergeTrainReceiptHolds holds,

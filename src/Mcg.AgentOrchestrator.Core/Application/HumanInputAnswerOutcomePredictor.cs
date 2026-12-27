@@ -19,13 +19,30 @@ internal static class HumanInputAnswerOutcomePredictor
     internal static HumanInputAnswerOutcome Predict(Goal goal, TaskSpec? task, HumanInputRequest request,
         IEnumerable<HumanInputRequest> requests, DateTimeOffset answeredAt,
         Func<Goal, TaskSpec, HumanInputRequest, string, bool> shouldRequeueTester,
-        Func<TaskSpec, RetryAdmissionReceipt?> getRefusedDispatch, bool reopen, TaskSpec? routedDeveloper)
+        Func<TaskSpec, RetryAdmissionReceipt?> getRefusedDispatch, bool reopen, TaskSpec? routedDeveloper,
+        Action<Goal> ensureGoalCanResumeWork)
     {
         if (routedDeveloper is not null)
             return new(HumanInputAnswerEffect.RoutesOwningDeveloper, HumanInputAnswerRouting.GetRetryResetStatus(routedDeveloper))
             {
                 RoutedTaskId = routedDeveloper.Id
             };
+        TaskSpec? developer;
+        try
+        {
+            developer = OperatorAnswerTranscriptionRoute.ValidateTarget(goal, request, requests, ensureGoalCanResumeWork);
+        }
+        catch (InvalidOperationException) when (!reopen)
+        {
+            // A refused implicit retry has no task effect. Submission still enforces the guard.
+            return new(HumanInputAnswerEffect.NoTaskEffect, null);
+        }
+        if (developer is not null)
+        {
+            var status = developer.Status is WorkTaskStatus.Assigned or WorkTaskStatus.Pending
+                ? developer.Status : HumanInputAnswerRouting.GetRetryResetStatus(developer);
+            return new(HumanInputAnswerEffect.RoutesOwningDeveloper, status) { RoutedTaskId = developer.Id };
+        }
         if (task is null || !HumanWaitPolicyDefaults.BlocksActiveWork(request.Kind))
             return new(HumanInputAnswerEffect.NoTaskEffect, null);
 

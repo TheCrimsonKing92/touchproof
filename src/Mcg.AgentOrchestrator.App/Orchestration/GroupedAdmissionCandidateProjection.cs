@@ -10,7 +10,8 @@ internal static class GroupedAdmissionCandidateProjection
         GateReadyCandidateProjectionResult projection, Goal goal,
         IReadOnlyList<HumanInputRequest> pending, string? executionDirectory) =>
         GroupedAdmissionOwnerApprovalHold.Apply(
-            GroupedAdmissionLandingHold.Apply(projection, pending, goal), goal, executionDirectory);
+            OperatorAnswerTranscriptionHold.Apply(GroupedAdmissionLandingHold.Apply(projection, pending, goal),
+                pending, goal), goal, executionDirectory);
 
     internal static GateReadyCandidateProjectionResult Project(
         GateReadyCandidateProjectionResult projection, Goal goal, AgentOrchestratorKernel? kernel,
@@ -18,7 +19,8 @@ internal static class GroupedAdmissionCandidateProjection
     {
         var pending = kernel?.GetPendingHumanInput(goal.Id) ?? [];
         var landingProjection = GroupedAdmissionLandingHold.Apply(projection, pending, goal);
-        return facts.ApplyApproval(goal, landingProjection, executionDirectory, observeApproval);
+        var transcription = OperatorAnswerTranscriptionHold.Apply(landingProjection, kernel?.HumanInputRequests ?? [], goal);
+        return facts.ApplyApproval(goal, transcription, executionDirectory, observeApproval);
     }
 
     internal static ConductorSpeculativeAcceptanceCandidate[] ProjectAll(

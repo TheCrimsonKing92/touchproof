@@ -223,6 +223,69 @@ public sealed class ConductorBoardFillHostBelowTargetTests
         finally { restarted.Stop(); }
     }
 
+    [Fact]
+    public void No_ready_item_with_stopped_item_reports_stopped_stale_and_failed_counts()
+    {
+        using var h = new BoardFillTestHarness();
+        ConfigureFileMode(h);
+        foreach (var outcome in new[] { "failed", "stale", "failed" })
+        {
+            var round = h.Store.Begin(h.Items[0], h.Clock.UtcNow);
+            h.Store.Finish(round, new(outcome, 1, null, null, null, []), h.Clock.UtcNow);
+        }
+        h.Clock.UtcNow = h.Clock.UtcNow.AddMinutes(10);
+        AssertThirdTick(h, "no-ready-item stopped=1 stale=1 failed=2");
+        Assert.DoesNotContain(h.Events(), line => line.Contains("reason=author-refusal-streak", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Failure_streak_inside_backoff_delay_reports_refusal_streak_without_suffix()
+    {
+        using var h = new BoardFillTestHarness();
+        ConfigureFileMode(h);
+        for (var i = 0; i < 3; i++)
+        {
+            var round = h.Store.Begin(h.Items[0], h.Clock.UtcNow);
+            h.Store.Finish(round, new("failed", 1, null, null, null, [], "fixture refusal"), h.Clock.UtcNow);
+        }
+        AssertThirdTick(h, "author-refusal-streak");
+        Assert.Contains(h.Events(), line => line.Contains("BOARD_FILL_BACKOFF ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void No_ready_item_without_stopped_items_has_no_suffix()
+    {
+        using var h = new BoardFillTestHarness();
+        ConfigureFileMode(h);
+        h.Items = [];
+        AssertThirdTick(h, "no-ready-item");
+    }
+
+    private static void ConfigureFileMode(BoardFillTestHarness h)
+    {
+        h.Policy = h.Policy with
+        {
+            BoardFillMode = ConductorBoardFillMode.File,
+            BoardFillMaxDraftsPerDay = 10,
+            BoardFillTargetActiveGoals = 2
+        };
+        h.Kernel.CreateGoal("Active fixture");
+    }
+
+    private static void AssertThirdTick(BoardFillTestHarness h, string expectedReasonAndDetails)
+    {
+        for (var tick = 1; tick <= 3; tick++)
+        {
+            h.Clock.UtcNow = h.Clock.UtcNow.AddMinutes(1);
+            h.Host.ServiceTick(h.Kernel);
+            if (tick < 3) Assert.Empty(Observations(h));
+            Assert.Null(h.Host.CurrentRound);
+        }
+        AssertEvent(Assert.Single(Observations(h)),
+            $"BOARD_BELOW_TARGET count=1 target=2 reason={expectedReasonAndDetails}", "decision", h.Clock.UtcNow);
+        Assert.Equal(0, h.Calls);
+    }
+
     private static JsonElement[] Observations(BoardFillTestHarness h) => h.Events().Select(line =>
     {
         using var entry = BoardFillTestHarness.Event(line);
