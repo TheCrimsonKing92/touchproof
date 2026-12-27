@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -435,6 +436,9 @@ internal sealed partial class OperatorIntentCoordinator
                     return brief;
                 }
 
+                (int Index, string Before, string After)? criterion = candidate.CriterionRewrite is { } rewrite
+                    ? (request.Amendment!.CriterionIndex, rewrite.Current, rewrite.Proposed)
+                    : null;
                 if (candidate.AcceptsAmendment)
                 {
                     ReconcileExitedPlannerAmendmentRound(kernel, goal, request, payload.AmendmentDisposition);
@@ -455,7 +459,7 @@ internal sealed partial class OperatorIntentCoordinator
                     kernel.SubmitHumanInput(request.Id, payload.Text);
                 }
                 foreach (var path in paths)
-                    RecordAuthorGrantDecision(kernel, goal, intent, payload.TargetId, candidate.Purpose, path);
+                    RecordAuthorGrantDecision(kernel, goal, intent, payload.TargetId, candidate.Purpose, path, criterion);
             }
             catch (InvalidOperationException ex)
             {
@@ -500,18 +504,28 @@ internal sealed partial class OperatorIntentCoordinator
             (intentId is null || decision.Facts.Contains(new PolicyDecisionFact("intentId", intentId))));
 
     private static void RecordAuthorGrantDecision(AgentOrchestratorKernel kernel, Goal goal, OperatorIntentRecord intent,
-        string requestId, string purpose, AuthorScopeGrantEligibility.Result path)
+        string requestId, string purpose, AuthorScopeGrantEligibility.Result path,
+        (int Index, string Before, string After)? criterion)
     {
         if (HasAuthorGrantDecision(goal, requestId, path.CanonicalPath))
             return;
         var reason = $"Author granted {path.CanonicalPath} for human-input request {requestId}.";
+        List<PolicyDecisionFact> facts =
+        [
+            new("path", path.CanonicalPath), new("requestId", requestId), new("intentId", intent.Id),
+            new("origin", "author"), new("purpose", purpose), new("baseRevision", path.BaseRevision),
+            new("placement", "exists-at-base"), new("citation", path.Citation!),
+            new("citationSource", path.CitationSupplied ? "author-supplied" : "requester"),
+            new("denylist", path.DenylistSource), new("denylistMatch", "none"), new("metadata", "clear")
+        ];
+        if (criterion is { } rewrite)
+        {
+            facts.Add(new("criterionIndex", rewrite.Index.ToString(CultureInfo.InvariantCulture)));
+            facts.Add(new("criterionBefore", rewrite.Before));
+            facts.Add(new("criterionAfter", rewrite.After));
+        }
         kernel.RecordGoalPolicyDecision(goal.Id, reason, new("scope-grant", goal.Status.ToString(), null,
-            new("answer", AuthorScopeGrantEligibility.DecisionAction, 0, path.Citation!, reason,
-                [new("path", path.CanonicalPath), new("requestId", requestId), new("intentId", intent.Id),
-                 new("origin", "author"), new("purpose", purpose), new("baseRevision", path.BaseRevision),
-                 new("placement", "exists-at-base"), new("citation", path.Citation!),
-                 new("citationSource", path.CitationSupplied ? "author-supplied" : "requester"),
-                 new("denylist", path.DenylistSource), new("denylistMatch", "none"), new("metadata", "clear")])));
+            new("answer", AuthorScopeGrantEligibility.DecisionAction, 0, path.Citation!, reason, facts)));
     }
 
     internal static bool IsPlannerBriefAmendmentWithPayload(HumanInputRequest request) =>

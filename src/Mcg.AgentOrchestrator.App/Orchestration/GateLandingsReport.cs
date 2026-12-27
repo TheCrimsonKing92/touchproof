@@ -255,6 +255,7 @@ internal sealed record GateLandingsReport(
                 Usable(item.StartedAt), item.ReconciledAt ?? Usable(item.StartedAt),
                 item.Outcome == "LaunchFailed" ? GateOutcome.Failed : ClassifyHost(hosts.GetValueOrDefault(item.AttemptId ?? "")?.Outcome)));
 
+        HostAttributionSample[]? samples = null;
         foreach (var records in solo.Concat(grouped).Where(item => !string.IsNullOrWhiteSpace(item.Id))
                      .GroupBy(item => item.Id, StringComparer.Ordinal))
         {
@@ -262,8 +263,39 @@ internal sealed record GateLandingsReport(
             var outcome = records.OrderByDescending(item => item.UpdatedAt).ThenByDescending(item => item.Outcome != GateOutcome.Unclassified)
                 .First().Outcome;
             var host = hosts.GetValueOrDefault(records.Key);
-            yield return new(records.Key, members, records.Min(item => item.StartedAt), outcome, JobCpuSeconds(host), ProcessesCreated(host));
+            var cpu = JobCpuSeconds(host);
+            var processes = ProcessesCreated(host);
+            if (host is { ObservedAt: { } end, WallSeconds: { } seconds } &&
+                !host.Resources.ContainsKey("userTimeTicks") && !host.Resources.ContainsKey("kernelTimeTicks") &&
+                !host.Resources.ContainsKey("processesCreated"))
+            {
+                samples ??= ReadOptional(HostAttributionStore.Beside(sources.HostSamplesPath), readLines)
+                    .Select(HostAttributionStore.Parse).OfType<HostAttributionSample>().OrderBy(sample => sample.ObservedAt).ToArray();
+                (cpu, processes) = GateOwnerTotals(samples, end, seconds);
+            }
+            yield return new(records.Key, members, records.Min(item => item.StartedAt), outcome, cpu, processes);
         }
+    }
+
+    private static (double? Cpu, double? Processes) GateOwnerTotals(
+        HostAttributionSample[] samples, DateTimeOffset end, double wallSeconds)
+    {
+        // Match the inclusive window in GateHostOwnerSplit.
+        var ticks = (long)Math.Round(wallSeconds * TimeSpan.TicksPerSecond);
+        var start = end.ToUniversalTime().AddTicks(-Math.Min(end.UtcTicks, ticks));
+        double? cpu = 0;
+        double? processes = 0;
+        var found = false;
+        foreach (var sample in samples)
+        {
+            if (sample.ObservedAt < start) continue;
+            if (sample.ObservedAt > end) break;
+            var gate = sample.Owners[HostAttributionSample.Gate];
+            found = true;
+            cpu += gate.BusyMillicores / 1000d * HostAttributionSampler.SamplePeriod.TotalSeconds;
+            processes += gate.ProcessesCreated;
+        }
+        return found ? (cpu, processes) : (null, null);
     }
 
     private static T? DeserializeAttempt<T>(string path, Func<string, IEnumerable<string>> readLines,

@@ -65,6 +65,14 @@ public sealed class AuthorScopeGrantOwnerRoutingTests
         Assert.Contains($"- `{Fixture.Source}`", revised.Text, StringComparison.Ordinal);
         Assert.Contains($"- `{Fixture.Second}`", revised.Text, StringComparison.Ordinal);
         Assert.Equal(2, fixture.GrantDecisions().Length);
+        var criterionBefore = Assert.Single(AcceptanceCriteriaParser.ParseDeclared(before.Text));
+        Assert.NotEqual(criterionBefore, Assert.Single(AcceptanceCriteriaParser.ParseDeclared(revised.Text)));
+        Assert.All(fixture.GrantDecisions(), decision =>
+        {
+            Assert.Contains(new PolicyDecisionFact("criterionIndex", "1"), decision.Facts);
+            Assert.Contains(new PolicyDecisionFact("criterionBefore", criterionBefore), decision.Facts);
+            Assert.Contains(new PolicyDecisionFact("criterionAfter", proposed), decision.Facts);
+        });
     }
 
     [Fact]
