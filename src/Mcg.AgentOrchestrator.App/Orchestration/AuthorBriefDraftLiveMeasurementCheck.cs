@@ -110,7 +110,10 @@ internal static class AuthorBriefDraftLiveMeasurementCheck
         var commandTerms = barTerms.Where(term => !term.Equals("unknown", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (commandTerms.Length == 0)
             commandTerms = terms;
-        return commandTerms.Any(term => Mentions(command, term)) &&
+        // A report name such as gate-stats can measure CPU without spelling out CPU.
+        var matchesReport = terms.Any(term => Regex.IsMatch(term, "^" + Unit, Options) &&
+            Regex.IsMatch(command, $@"\b{term.TrimEnd('s', 'S')}s?-stats\b", Options));
+        return (matchesReport || commandTerms.Any(term => Mentions(command, term))) &&
             bars.Any(bar => barTerms.Any(term => Mentions(bar, term)));
     }
 
