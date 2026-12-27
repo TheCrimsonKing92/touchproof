@@ -2,9 +2,11 @@ namespace Mcg.AgentOrchestrator.App.Orchestration;
 
 internal sealed partial class ConductorBoardFillDraftStore
 {
-    internal BoardFillFilingAttempt BeginFiling(string draftId, DateTimeOffset now)
+    internal BoardFillFilingAttempt BeginFiling(string draftId, DateTimeOffset now,
+        BoardFillFilingCompetition? competition = null)
     {
-        var attempt = new BoardFillFilingAttempt(Guid.NewGuid().ToString("N"), "board-fill-" + draftId, now);
+        var attempt = new BoardFillFilingAttempt(Guid.NewGuid().ToString("N"), "board-fill-" + draftId, now,
+            Competition: competition);
         Update(draftId, current => (current.Filings ?? []).Any(row => row.Result is null)
             ? throw new InvalidOperationException("Board-fill filing is already in progress.")
             : current with { Filings = [.. current.Filings ?? [], attempt] });

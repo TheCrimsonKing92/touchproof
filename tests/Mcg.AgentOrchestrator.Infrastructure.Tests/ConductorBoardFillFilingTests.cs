@@ -5,6 +5,110 @@ using Mcg.AgentOrchestrator.Core.Conductor;
 
 public sealed class ConductorBoardFillFilingTests
 {
+    [Fact]
+    public async Task Freed_slot_files_high_priority_held_draft_before_newer_unprioritized_draft()
+    {
+        var result = await FileHeldDrafts();
+        Assert.Equal(result.High.Id, result.Request.DraftId);
+        Assert.Equal("filed", result.Attempt.Result);
+        Assert.Equal("target-reached", Assert.Single(result.Other!.Filings!).Reason);
+    }
+
+    [Fact]
+    public async Task Freed_slot_files_plan_preferred_held_draft_ahead_of_higher_priority()
+    {
+        var result = await FileHeldDrafts(preferOther: true);
+        Assert.Equal(result.Other!.Id, result.Request.DraftId);
+        Assert.Equal("filed", result.Attempt.Result);
+        Assert.Equal("plan-rank", result.Attempt.Competition?.DecidedBy);
+    }
+
+    [Fact]
+    public async Task Single_held_draft_files_with_unchanged_detail_when_slot_frees()
+    {
+        var result = await FileHeldDrafts(single: true);
+        Assert.Equal(result.High.Id, result.Request.DraftId);
+        Assert.Null(result.Attempt.Competition);
+        Assert.Equal($"BOARD_FILL_FILED backlog={result.High.BacklogItemId[..8]} draft={result.High.Id} result=filed " +
+            "goal=aaaaaaaa depends=none terminal=true reason=ok", result.Detail);
+    }
+
+    [Fact]
+    public async Task Competing_held_drafts_are_recorded_on_attempt_and_filed_detail()
+    {
+        var result = await FileHeldDrafts();
+        Assert.Equal(result.Other!.Id, Assert.Single(result.Attempt.Competition!.DraftIds));
+        Assert.Equal("priority", result.Attempt.Competition.DecidedBy);
+        Assert.Equal($"BOARD_FILL_FILED backlog={result.High.BacklogItemId[..8]} draft={result.High.Id} result=filed " +
+            $"goal=aaaaaaaa depends=none terminal=true competing={result.Other.Id} decided=priority reason=ok", result.Detail);
+    }
+
+    [Fact]
+    public async Task Competition_survives_pending_intake_and_resumed_finish()
+    {
+        var result = await FileHeldDrafts(resume: true);
+        Assert.Equal(result.High.Id, result.Request.DraftId);
+        Assert.Equal(result.Other!.Id, Assert.Single(result.Attempt.Competition!.DraftIds));
+        Assert.Contains($"competing={result.Other.Id} decided=priority reason=ok", result.Detail);
+    }
+
+    private static async Task<(BoardFillDraftRound High, BoardFillDraftRound? Other, BoardFillIntakeRequest Request,
+        BoardFillFilingAttempt Attempt, string Detail)> FileHeldDrafts(bool preferOther = false, bool single = false,
+        bool resume = false)
+    {
+        using var h = new BoardFillFilingTestFixture();
+        var high = h.Drafts.Item with { Priority = "high" };
+        var other = BoardFillReadyItemSelectorTests.Item('b');
+        Mcg.AgentOrchestrator.Infrastructure.BacklogItem[] items = single ? [high] : [high, other];
+        var host = new ConductorBoardFillHost(h.Drafts.Store, (_, _) => throw new InvalidOperationException(),
+            () => items, (_, _) => BoardFillAssessmentTestFixture.Ready, () => h.Policy,
+            new(h.Drafts.EventPath, utcNow: () => h.Drafts.Clock.UtcNow),
+            rows => rows.Select(row => row.Id).ToHashSet(StringComparer.Ordinal), () => h.Drafts.Clock.UtcNow,
+            filing: new(h.Intake, () => h.Board, () => h.Head, (_, _) => null),
+            preferredOrder: _ => preferOther ? [other.Id, high.Id] : []);
+        try
+        {
+            h.Board = new(h.Policy.BoardFillTargetActiveGoals, new HashSet<string>());
+            var older = h.Drafts.Clock.UtcNow.AddMinutes(-1);
+            h.Drafts.Item = high;
+            var highDraft = h.Assessed(at: preferOther ? h.Drafts.Clock.UtcNow : older);
+            Assert.Equal("target-reached", host.AttemptFiling(highDraft.Id).Reason);
+            BoardFillDraftRound? otherDraft = null;
+            if (!single)
+            {
+                h.Drafts.Item = other;
+                otherDraft = h.Assessed(at: preferOther ? older : h.Drafts.Clock.UtcNow);
+                Assert.Equal("target-reached", host.AttemptFiling(otherDraft.Id).Reason);
+            }
+            Assert.Empty(h.Intake.Requests);
+            h.Drafts.Clock.UtcNow = h.Drafts.Clock.UtcNow.AddMinutes(2);
+            h.Board = new(h.Policy.BoardFillTargetActiveGoals - 1, new HashSet<string>());
+            if (resume) h.Intake.Filing = _ => new("pending", null, "", "", 0);
+            host.ServiceTick(h.Drafts.Kernel);
+            await PanelTestHarness.Signal(host.CurrentFiling!, "freed slot intake completed");
+            var request = Assert.Single(h.Intake.Requests);
+            if (resume)
+            {
+                var pending = h.Drafts.Store.ReadAll().Single(row => row.Id == request.DraftId).Filings!.Last();
+                Assert.Null(pending.Result);
+                Assert.Equal(otherDraft!.Id, Assert.Single(pending.Competition!.DraftIds));
+                h.Intake.Filing = null;
+                host.ServiceTick(h.Drafts.Kernel);
+                await PanelTestHarness.Signal(host.CurrentFiling!, "pending intake resumed");
+                Assert.Equal(request.RequestKey, h.Intake.Requests.Last().RequestKey);
+            }
+            h.Policy = h.Policy with { BoardFillMode = ConductorBoardFillMode.Shadow };
+            host.ServiceTick(h.Drafts.Kernel);
+            var stored = h.Drafts.Store.ReadAll();
+            var attempt = stored.Single(row => row.Id == request.DraftId).Filings!.Last();
+            var filed = Assert.Single(h.FilingEvents(), line => line.Contains("result=filed", StringComparison.Ordinal));
+            using var receipt = JsonDocument.Parse(filed);
+            return (highDraft, stored.SingleOrDefault(row => row.Id == otherDraft?.Id), request, attempt,
+                receipt.RootElement.GetProperty("detail").GetString()!);
+        }
+        finally { host.Stop(); }
+    }
+
     [Theory]
     [InlineData("Follow-up slices: remaining work", "slice")]
     [InlineData("## Follow-up slices\nRemaining work", "slice")]
