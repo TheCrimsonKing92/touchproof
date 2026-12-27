@@ -11,7 +11,7 @@ public sealed class GitPathQueryParityTests
         using var fixture = new Fixture();
         var directory = Directory.CreateDirectory(Path.Combine(fixture.Root, "not-a-repository")).FullName;
         File.WriteAllText(Path.Combine(directory, ".git"), "gitdir: missing\n");
-        var expected = GitCli.Run(directory, "rev-parse", "--git-dir");
+        var expected = GitCli.RunDirect(directory, "rev-parse", "--git-dir");
         Assert.False(expected.Succeeded);
         var calls = 0;
         var actual = GitPathQuery.Run(directory, () =>

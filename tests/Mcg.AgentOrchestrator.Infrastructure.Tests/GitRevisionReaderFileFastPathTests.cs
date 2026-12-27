@@ -190,13 +190,13 @@ public sealed class GitRevisionReaderFileFastPathTests
         }
         else if (layout == "separate")
             fixture.Git("init", "--separate-git-dir=" + Path.Combine(fixture.Root, "metadata"));
-        var head = GitCli.Run(directory, "rev-parse", "HEAD").Output.Trim();
+        var head = GitCli.RunDirect(directory, "rev-parse", "HEAD").Output.Trim();
         foreach (var revision in new[] { "HEAD^{commit}", "HEAD^{tree}", "fixture-main^{commit}",
             head, head + "^{commit}", head + "^{tree}",
-            GitCli.Run(directory, "rev-parse", "HEAD^{tree}").Output.Trim(),
-            GitCli.Run(directory, "rev-parse", "HEAD^{tree}").Output.Trim() + "^{tree}" })
+            GitCli.RunDirect(directory, "rev-parse", "HEAD^{tree}").Output.Trim(),
+            GitCli.RunDirect(directory, "rev-parse", "HEAD^{tree}").Output.Trim() + "^{tree}" })
         {
-            var expected = GitCli.Run(directory, "rev-parse", "--verify", revision);
+            var expected = GitCli.RunDirect(directory, "rev-parse", "--verify", revision);
             Assert.True(expected.Succeeded, expected.Error);
             AssertResolutionAndCommands(reader, directory, revision, expected.Output.Trim());
             Assert.Null(reader.GetReader(directory));

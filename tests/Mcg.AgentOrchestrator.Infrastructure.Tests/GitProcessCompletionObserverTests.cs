@@ -36,7 +36,7 @@ public sealed class GitProcessCompletionObserverTests : IDisposable
         // An ancestry expression bypasses the ref-file resolver, including loose commit peeling.
         const string revision = "HEAD~0";
         Assert.False(GitRefFileResolver.TryResolve(root, revision, out _));
-        var oracle = GitCli.Run(root, "rev-parse", "--verify", revision);
+        var oracle = GitCli.RunDirect(root, "rev-parse", "--verify", revision);
         Succeeded(oracle);
         var expected = oracle.Output.Trim();
         using var capture = new Capture();

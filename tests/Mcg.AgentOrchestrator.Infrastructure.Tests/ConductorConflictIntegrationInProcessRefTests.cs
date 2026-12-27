@@ -64,13 +64,13 @@ public sealed class ConductorConflictIntegrationInProcessRefTests
         // A launch failure maps to exit 1 (null); a broken gitdir makes Git itself fail with 128.
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, ".git"), "gitdir: missing-git-directory\n");
-        legacy = GitCli.Run(directory, "rev-parse", "--verify", "--quiet", "HEAD");
+        legacy = GitCli.RunDirect(directory, "rev-parse", "--verify", "--quiet", "HEAD");
         Assert.True(legacy.ProcessStarted);
         Assert.Equal(128, legacy.ExitCode);
         var error = Assert.Throws<InvalidOperationException>(() =>
             ConductorConflictIntegration.ReadReference(directory, "HEAD", "trunk", Miss));
         Assert.Equal("Could not read git reference HEAD: " + legacy.Error, error.Message);
-        legacy = GitCli.Run(directory, "rev-parse", "HEAD");
+        legacy = GitCli.RunDirect(directory, "rev-parse", "HEAD");
         Assert.True(legacy.ProcessStarted);
         Assert.Equal(128, legacy.ExitCode);
         error = Assert.Throws<InvalidOperationException>(() =>
